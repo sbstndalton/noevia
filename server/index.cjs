@@ -1,6 +1,5 @@
 const reasoningEffort = require('./reasoning-effort.cjs');
 const diaryExtras = require('./diary-extras.cjs');
-const { projectAppearance } = require('./project-appearance.cjs');
 // Cowork UI proxy server — zero-dependency Node http server.
 //
 // This server IS the app's backend:
@@ -512,19 +511,17 @@ const visionDescriptions = new Map();
 // where only noevia can reach them.
 const PROJECT_ROOT_FOLDER = (process.env.PROJECT_ROOT_FOLDER || 'noevia projects').replace(/^\/+|\/+$/g, '');
 
-const { projectFolderName, createProjectFolder } = require('./project-folders.cjs');
+const { createProjectFolder } = require('./project-folders.cjs');
 
-const projectSweep = require('./project-sweep.cjs').createProjectSweep({ storage: storageClient, log: event => console.log('[projects]', JSON.stringify(event)) });
 // The project store: accessors, chat metas, transcripts and the source pipeline (projects.cjs).
 const projectStore = require('./projects.cjs').createProjectStore({
-  fs, path, reasoningEffort, projectAppearance, rag, storageClient, documentSources, authService, currentWorkspace,
-  PROJECTS, FREE_CHATS, sanitizeToolboxes: (boxes) => sanitizeToolboxes(boxes), defaultToolboxes: () => DEFAULT_TOOLBOXES,
-  PROJECT_ROOT_FOLDER, createProjectFolder, projectSweep, onProjectsChanged: (userId) => projectsChangedElsewhere(userId),
+  fs, path, rag, storageClient, documentSources, authService, currentWorkspace,
+  PROJECTS, FREE_CHATS, PROJECT_ROOT_FOLDER, createProjectFolder, onProjectsChanged: (userId) => projectsChangedElsewhere(userId),
   nativeTextWrite: process.env.NOEVIA_RUST_PROJECT_WRITE === '1' ? (user, projectId, name, text, options) => PROJECT_STORE.textWrite(user, projectId, name, text, options) : null,
 });
 const {
-  saveProjects, getProject, sanitizeChats, loadChats, saveChats, deleteChat, saveFreeChats, deleteFreeChat, createProject,
-  readHistory, ownsFile, ensureProjectFolder, withSourceLock, pruneDocuments, writeProjectTextFile, sweepDeletedProject, indexSource,
+  saveProjects, getProject, sanitizeChats, loadChats, saveChats, saveFreeChats,
+  readHistory, ensureProjectFolder, withSourceLock, pruneDocuments, writeProjectTextFile, indexSource,
 } = projectStore;
 // The front owns durable RAG outbox execution. Core keeps a read-only lifecycle
 // guard for its remaining request-time RAG calls and publishes the toolbox catalogue.
@@ -1112,10 +1109,6 @@ const chatRoutes = require('./routes/chat.cjs').createChatRoutes({
 // A project's configuration and instruction skills, its uploads, documents and folder sync, the Diary context and an
 // account's deletion are the Rust front's (#2191, #2190): there is no project route mount left here.
 // #1429: one hold per account, shared with the front's project source refresh and this process's Diary backup worker.
-// sbstndalton/noevia#2190: the Rust front's folder write and connection test prove a saved login
-// through storage-login-proofs.json, re-read when it changes.
-// #2191 round 8: the hold is UI_DATA_DIR/storage-latch.db, shared with the front's project source sync.
-const storageLatch = require('./storage-latch.cjs').createStorageLatch({ file: require('node:path').join(DATA_DIR, 'storage-latch.db'), proofOf: require('./rust-storage-integrations.cjs').createProofReader(DATA_DIR) });
 // Provider HTTP responses, including residual broker methods, are owned by the front.
 // Statistics, the auto-router roles, the model manager proxy and /api/models/* (routes/models.cjs).
 const modelAssignmentsFacts = require('./rust-model-assignments-facts.cjs').createModelAssignmentsFacts({
@@ -1688,4 +1681,4 @@ if (require.main === module) {
   })().catch(() => { console.error('[startup] readiness or initialisation failed'); process.exitCode = 1; });
 }
 
-module.exports = { readyFeatures, handleRequest, chatListHolder, sanitizeChats, MCP_SERVERS, toolboxOffered, ownsFile, projectFolderName, prefill, TOOL_PREFILL_TARGET_MS, isWriteTool, chatWideApproved, resolveTools, allToolboxes, mcpCredentialOriginAllowed, toolTokenBudgetFor, MCP_TOOLBOX_MANIFEST, estimateToolTokens, toolCapFor, sanitizeToolboxes, executeToolCall, TOOLBOXES, classifierVerdict, heuristicWantsSmart, heuristicWantsCode, CLASSIFIER_MAX_TOKENS, recordUsage, recordToolUse, readUsage, usageDayKey, USAGE_RETENTION_DAYS };
+module.exports = { readyFeatures, handleRequest, chatListHolder, sanitizeChats, MCP_SERVERS, toolboxOffered, prefill, TOOL_PREFILL_TARGET_MS, isWriteTool, chatWideApproved, resolveTools, allToolboxes, mcpCredentialOriginAllowed, toolTokenBudgetFor, MCP_TOOLBOX_MANIFEST, estimateToolTokens, toolCapFor, sanitizeToolboxes, executeToolCall, TOOLBOXES, classifierVerdict, heuristicWantsSmart, heuristicWantsCode, CLASSIFIER_MAX_TOKENS, recordUsage, recordToolUse, readUsage, usageDayKey, USAGE_RETENTION_DAYS };
