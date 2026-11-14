@@ -12,7 +12,8 @@ test('#2474: a resumed wizard starts past the Diary step when the account alread
 });
 
 test('#2474: steps the account already shows as done are marked on the progress dots', () => {
-  assert.match(wizard, /stepDone = \(s: Step\) => accountCreated && \(\(s === 'diary' && diaryEnabled\) \|\| \(s === 'passkey' && hasPasskey\)\)/);
+  // #2478: from the account's record of passed steps; without one, as #2474 read the account.
+  assert.match(wizard, /stepDone = \(s: Step\) => accountCreated && \(\(passed \? \(passed as readonly Step\[\]\)\.includes\(s\) : s === 'diary' && diaryEnabled\) \|\| \(s === 'passkey' && hasPasskey\)\)/);
   assert.match(wizard, /\(s !== step && stepDone\(s\)\) \? ' done'/);
 });
 

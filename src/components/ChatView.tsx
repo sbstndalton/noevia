@@ -61,6 +61,8 @@ interface ChatViewProps {
   installedModels?: InstalledModel[] | null;
   messages: Message[];
   streaming: boolean;
+  /** #2580: this chat's reply waits for an approval in another tab or window (that tab has the card). */
+  approvalElsewhere?: boolean;
   inferenceUp?: boolean | null;
   onSend: (text: string, turn?: SendTurn) => void;
   /** The session's harness (#236) and how to change it; `newSession` forks instead of switching. */
@@ -318,6 +320,7 @@ export function ChatView({
   installedModels,
   messages,
   streaming,
+  approvalElsewhere = false,
   inferenceUp = null,
   onSend,
   mode: askedMode = 'chat',
@@ -923,6 +926,7 @@ export function ChatView({
             </Fragment>
           );
         })}
+        {approvalElsewhere && <p className="msg-warning msg-elsewhere" role="status" data-testid="approval-elsewhere">{t('chat.approval.elsewhere')}</p>}
       </div>
 
       {/* #1534: the pill is not part of the scrolling transcript, which would draw it over answer and

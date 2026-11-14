@@ -20,6 +20,8 @@ import type { AuthUser } from '../api';
 import { classifyOrigin, isIpAddressHost } from '../browser-support';
 import { timezoneEnvSetting } from '../setup-timezone';
 import { deferPasskeyStep } from '../passkey-later';
+import { SETUP_STEPS, loadSetupSteps, resumeAt, saveSetupSteps, withStep } from '../setup-progress';
+import type { SetupStep } from '../setup-progress';
 import { ProviderForm } from './ProviderForm';
 import { StorageChoice } from './StorageChoice';
 import { GoogleDriveConnect, RecoveryKeyLink } from './offsite-backup/GoogleDriveSetup';
@@ -31,6 +33,8 @@ import { useT } from '../i18n';
 type Step = 'welcome' | 'choice' | 'account' | 'provider' | 'diary' | 'backup' | 'prefs' | 'passkey' | 'done';
 
 const STEP_ORDER: Step[] = ['welcome', 'choice', 'account', 'provider', 'diary', 'backup', 'prefs', 'passkey'];
+/** How long a resumed wizard waits for the account's record before it opens on #2474's reading of the account. */
+const RESUME_READ_MS = 5000;
 
 interface BackupState { ready: boolean; google: GoogleState | null }
 
@@ -70,9 +74,9 @@ export interface SetupWizardProps {
   initialUser?: AuthUser;
 }
 
-/** The step a resumed wizard opens at (#2474): the first one the server does not already show as done for the
- * account. Only the Diary choice (when it is on) and a registered passkey are visible in what the server reports,
- * so provider and preferences always count as open. */
+/** The step a resumed wizard opens at when the account's record of passed steps (#2478) cannot be read (#2474):
+ * the first one the server does not already show as done for the account. Only the Diary choice (when it is on)
+ * and a registered passkey are visible in what the server reports, so provider and preferences count as open. */
 export function resumeStep(mode: 'resume' | 'invited', diaryEnabled: boolean): Step {
   if (mode === 'resume') return 'provider';
   return diaryEnabled ? 'prefs' : 'diary';
@@ -89,15 +93,42 @@ export function SetupWizard({ onFinished, mode = 'fresh', initialUser }: SetupWi
   const [backup, setBackup] = useState<BackupState | null>(null);
   const loadBackup = useCallback(() => apiFetch('/api/admin/offsite-backup')
     .then(r => (r.ok ? r.json() : null))
-    .then((s: (BackupState & { enabled: boolean }) | null) => setBackup(s?.enabled && s.google?.configured ? s : null))
-    .catch(() => setBackup(null)), []);
-  useEffect(() => { if (accountCreated && mode !== 'invited') void loadBackup(); }, [accountCreated, mode, loadBackup]);
+    .then((s: (BackupState & { enabled: boolean }) | null) => { const shown = s?.enabled && s.google?.configured ? s : null; setBackup(shown); return shown; })
+    .catch(() => { setBackup(null); return null; }), []);
+  // A resumed administrator's wizard reads it with the passed steps, below.
+  useEffect(() => { if (accountCreated && mode === 'fresh') void loadBackup(); }, [accountCreated, mode, loadBackup]);
   const order = STEP_ORDER.filter(s => s !== 'backup' || backup);
   const steps = order.filter(s => !['account','welcome','choice'].includes(s) && (mode !== 'invited' || s !== 'provider'));
   const visibleSteps = mode === 'fresh' ? order : steps;
   const afterDiary: Step = backup ? 'backup' : 'prefs';
   const stepNumber = step === 'done' ? visibleSteps.length : visibleSteps.indexOf(step) + 1;
-  useEffect(() => { heading.current?.focus(); }, [step]);
+  // #2478: the steps this account has passed, from its record. A resumed wizard reads them (and, for an
+  // administrator, whether the backup step shows) before it opens, at the first step not passed; an unreadable
+  // record opens it where #2474 would. Each step left forward is recorded, so signing out resumes after it.
+  const [passed, setPassed] = useState<SetupStep[] | null>(null);
+  const passedRef = useRef<SetupStep[] | null>(null);
+  const saving = useRef<Promise<void>>(Promise.resolve());
+  const [resolving, setResolving] = useState(mode !== 'fresh');
+  useEffect(() => {
+    if (mode === 'fresh') return;
+    let settled = false;
+    const settle = (done: SetupStep[] | null, backupShown: boolean) => {
+      if (settled) return;
+      settled = true;
+      passedRef.current = done;
+      setPassed(done);
+      const seen = SETUP_STEPS.filter(s => (s !== 'provider' || mode === 'resume') && (s !== 'backup' || backupShown));
+      setStep(resumeAt(seen, done, resumeStep(mode, initialUser?.diaryEnabled ?? false)));
+      setResolving(false);
+    };
+    const timer = window.setTimeout(() => settle(null, false), RESUME_READ_MS);
+    void Promise.all([loadSetupSteps(), mode === 'resume' ? loadBackup() : Promise.resolve(null)])
+      .then(([done, shown]) => settle(done, !!shown));
+    return () => { settled = true; window.clearTimeout(timer); };
+    // Once per wizard: AuthGate keys it by account.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode]);
+  useEffect(() => { heading.current?.focus(); }, [step, resolving]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -116,7 +147,7 @@ export function SetupWizard({ onFinished, mode = 'fresh', initialUser }: SetupWi
     void fetchProfile().then(p => { if (live) setHasPasskey(p.passkeys.length > 0); }).catch(() => undefined);
     return () => { live = false; };
   }, [mode]);
-  const stepDone = (s: Step) => accountCreated && ((s === 'diary' && diaryEnabled) || (s === 'passkey' && hasPasskey));
+  const stepDone = (s: Step) => accountCreated && ((passed ? (passed as readonly Step[]).includes(s) : s === 'diary' && diaryEnabled) || (s === 'passkey' && hasPasskey));
 
   // Prefs-step fields.
   // #2236: a browser with no earlier choice follows its device, as the sign-in page before and Settings → Appearance
@@ -162,6 +193,15 @@ export function SetupWizard({ onFinished, mode = 'fresh', initialUser }: SetupWi
     setError(null);
     setStep(next);
   }, []);
+  // Leaves `from` forward and records it as passed. Best effort: a save that fails only means the step shows
+  // again when setup resumes. Saves run one after another, so the last list sent is the longest.
+  const pass = useCallback((from: SetupStep, next: Step) => {
+    go(next);
+    const done = withStep(passedRef.current ?? [], from);
+    passedRef.current = done;
+    setPassed(done);
+    saving.current = saving.current.then(() => saveSetupSteps(done)).catch(() => undefined);
+  }, [go]);
 
   // Categorized the same way the server's setup() will categorize it, so the
   // wizard never shows a green light for an origin the server then rejects.
@@ -244,6 +284,8 @@ export function SetupWizard({ onFinished, mode = 'fresh', initialUser }: SetupWi
     </div>
   );
 
+  if (resolving) return <main className="auth-screen"><div className="auth-card" role="status"><h1>Opening noevia…</h1></div></main>;
+
   return (
     <main className="auth-screen">
       <section className="auth-card wizard-card">
@@ -301,8 +343,8 @@ export function SetupWizard({ onFinished, mode = 'fresh', initialUser }: SetupWi
               autoFocus
               submitLabel="Connect provider"
               cancelLabel="Skip — set up later in Settings"
-              onCancel={() => go('diary')}
-              onConnected={() => go('diary')}
+              onCancel={() => pass('provider', 'diary')}
+              onConnected={() => pass('provider', 'diary')}
             />
             {error && <p className="auth-error" role="alert">{error}</p>}
           </div>
@@ -318,12 +360,12 @@ export function SetupWizard({ onFinished, mode = 'fresh', initialUser }: SetupWi
             <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
               {diaryEnabled ? (
                 <>
-                  <StorageChoice onContinue={() => go(afterDiary)}/>
+                  <StorageChoice onContinue={() => pass('diary', afterDiary)}/>
                 </>
               ) : (
                 <>
                   <p>The Diary add-on is currently disabled for your account.</p>
-                  <button className="modal-btn primary" onClick={() => go(afterDiary)}>Continue</button>
+                  <button className="modal-btn primary" onClick={() => pass('diary', afterDiary)}>Continue</button>
                 </>
               )}
             </fieldset>
@@ -340,8 +382,8 @@ export function SetupWizard({ onFinished, mode = 'fresh', initialUser }: SetupWi
             {backup.ready && <p className="gdrive-note">Also download your recovery key and keep it in a password manager: without it, no backup can be opened. <RecoveryKeyLink/></p>}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
               {backup.google.state === 'connected'
-                ? <button className="modal-btn primary" onClick={() => go('prefs')}>Continue</button>
-                : <button className="modal-btn secondary" onClick={() => go('prefs')}>Skip — set up later in Settings</button>}
+                ? <button className="modal-btn primary" onClick={() => pass('backup', 'prefs')}>Continue</button>
+                : <button className="modal-btn secondary" onClick={() => pass('backup', 'prefs')}>Skip — set up later in Settings</button>}
             </div>
           </div>
         )}
@@ -394,10 +436,10 @@ export function SetupWizard({ onFinished, mode = 'fresh', initialUser }: SetupWi
             )}
             {error && <p className="auth-error" role="alert">{error}</p>}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button className="modal-btn secondary" onClick={() => go('passkey')}>Skip — set up later</button>
+              <button className="modal-btn secondary" onClick={() => pass('prefs', 'passkey')}>Skip — set up later</button>
               <button className="modal-btn primary" disabled={!timezoneSetting} onClick={() => {
                 void putRoutingDefault(autoRouting ? 'auto' : 'manual').catch(() => undefined); // changeable later in Models → Routing
-                go('passkey');
+                pass('prefs', 'passkey');
               }}>Use these preferences</button>
             </div>
           </div>
@@ -425,7 +467,8 @@ export function SetupWizard({ onFinished, mode = 'fresh', initialUser }: SetupWi
               onClick={() => go(steps[steps.indexOf(step) - 1])}>Back</button>}
             <button type="button" className="modal-btn secondary" disabled={busy} onClick={() => {
               setBusy(true);
-              void logout().then(() => window.location.reload()).catch(() => { setError('Could not sign out. Please retry.'); setBusy(false); });
+              // The step just left is recorded first, so the next sign-in resumes after it.
+              void saving.current.then(() => logout()).then(() => window.location.reload()).catch(() => { setError('Could not sign out. Please retry.'); setBusy(false); });
             }}>Sign out — resume later</button>
           </div>
         )}

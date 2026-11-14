@@ -1295,6 +1295,7 @@ export const EN_GB = {
   'code.active.untitled': "Code task",
   'code.active.openProject': "Open {name} · Code tab",
   'chat.approval.group': "Approval required for {name}",
+  'chat.approval.elsewhere': "Waiting for your approval in another tab or window. This chat updates once you answer there.",
   'chat.approval.ask': "Allow {name} to run? This changes data in your account.",
   'chat.approval.target': "File this changes:",
   'chat.approval.targetDrive': "Google Drive file this changes:",

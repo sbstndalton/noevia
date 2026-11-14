@@ -1284,6 +1284,7 @@ export const NL_NL: Catalogue = {
   'code.active.untitled': "Code-taak",
   'code.active.openProject': "{name} openen · tabblad Code",
   'chat.approval.group': "Goedkeuring vereist voor {name}",
+  'chat.approval.elsewhere': "Wacht op je goedkeuring in een ander tabblad of venster. Deze chat wordt bijgewerkt zodra je daar antwoordt.",
   'chat.approval.ask': "Toestaan dat {name} wordt uitgevoerd? Dit wijzigt gegevens in je account.",
   'chat.approval.target': "Bestand dat wordt gewijzigd:",
   'chat.approval.targetDrive': "Google Drive-bestand dat wordt gewijzigd:",
