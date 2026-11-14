@@ -13,7 +13,11 @@ fn script() -> Vec<u8> {
 }
 
 fn without(ids: &[&str]) -> Vec<&'static str> {
-    ENFORCED.iter().copied().filter(|id| !ids.contains(id)).collect()
+    ENFORCED
+        .iter()
+        .copied()
+        .filter(|id| !ids.contains(id))
+        .collect()
 }
 
 fn earned(text: &str) -> Vec<&'static str> {
@@ -41,12 +45,17 @@ fn the_assemblers_calibration_mutations_drop_only_that_guard() {
     // sed 's#rust-calibration-worker-v2#rust-calibration-worker#g; s#noevia-calibration-worker-rust/2#…/1#g'
     let v1 = text
         .replace("rust-calibration-worker-v2", "rust-calibration-worker")
-        .replace("noevia-calibration-worker-rust/2", "noevia-calibration-worker-rust/1");
+        .replace(
+            "noevia-calibration-worker-rust/2",
+            "noevia-calibration-worker-rust/1",
+        );
     assert_eq!(earned(&v1), without(&["calibration-worker-v2"]));
     // grep -v 'CALIBRATION_WORKER_OWNER\|rust-calibration-worker'
     let dropped: String = text
         .split_inclusive('\n')
-        .filter(|l| !l.contains("CALIBRATION_WORKER_OWNER") && !l.contains("rust-calibration-worker"))
+        .filter(|l| {
+            !l.contains("CALIBRATION_WORKER_OWNER") && !l.contains("rust-calibration-worker")
+        })
         .collect();
     assert_eq!(earned(&dropped), without(&["calibration-worker-v2"]));
 }
@@ -100,7 +109,10 @@ fn bin() -> Command {
 
 #[test]
 fn the_cli_prints_both_manifests_and_starts_nothing() {
-    let out = bin().arg("--guards").output().unwrap_or_else(|e| unreachable!("{e}"));
+    let out = bin()
+        .arg("--guards")
+        .output()
+        .unwrap_or_else(|e| unreachable!("{e}"));
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout), guards::manifest());
     assert!(out.stderr.is_empty());
@@ -119,10 +131,20 @@ fn the_cli_prints_both_manifests_and_starts_nothing() {
         .output()
         .unwrap_or_else(|e| unreachable!("{e}"));
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{MANIFEST_HEADER}\n"));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("{MANIFEST_HEADER}\n")
+    );
 
-    for bad in [&["--guards-of"][..], &["--guards-of", "a", "b"], &["--guards", "x"]] {
-        let out = bin().args(bad).output().unwrap_or_else(|e| unreachable!("{e}"));
+    for bad in [
+        &["--guards-of"][..],
+        &["--guards-of", "a", "b"],
+        &["--guards", "x"],
+    ] {
+        let out = bin()
+            .args(bad)
+            .output()
+            .unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!(out.status.code(), Some(2), "{bad:?}");
         assert!(out.stdout.is_empty(), "{bad:?}");
     }

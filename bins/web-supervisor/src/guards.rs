@@ -124,7 +124,10 @@ fn is_comment_line(line: &[u8]) -> bool {
         .position(|b| !matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r'))
         .unwrap_or(line.len());
     let rest = line.get(start..).unwrap_or_default();
-    rest.starts_with(b"//") || rest.starts_with(b"/*") || rest.starts_with(b"*") || rest.starts_with(b"#")
+    rest.starts_with(b"//")
+        || rest.starts_with(b"/*")
+        || rest.starts_with(b"*")
+        || rest.starts_with(b"#")
 }
 
 /// Whether a supervisor script passes one rule, as the assembler's grep would decide it. `None`
@@ -140,7 +143,10 @@ pub fn holds(rule: Rule, script: Option<&[u8]>) -> bool {
             .filter(|line| !is_comment_line(line))
             .any(|line| find(line, token.as_bytes())),
         Rule::Lines(literal, at_least) => {
-            lines(text).filter(|line| find(line, literal.as_bytes())).count() >= at_least
+            lines(text)
+                .filter(|line| find(line, literal.as_bytes()))
+                .count()
+                >= at_least
         }
     }
 }
@@ -194,6 +200,52 @@ pub fn parse_manifest(text: &str) -> Option<Vec<&'static Guard>> {
     Some(out)
 }
 
+/// The declaration line [`enforced_from_source`] looks for.
+pub const ENFORCED_DECL: &str = "pub const ENFORCED: &[&str] = &[";
+
+/// Reads [`ENFORCED`] from this file's source text, for a release tool that has the noevia-rs tree
+/// but not the built binary. Strict, so that what it reads is what the compiler builds: exactly one
+/// line equal to [`ENFORCED_DECL`] at the start of a line, then only lines of the form
+/// `    "<id>",` (four spaces, a known guard id, no escapes), then a line `];`. Anything else in
+/// between (a comment, an attribute, a `concat!`, a blank line, a raw string), an unknown or
+/// repeated id, a second declaration or none at all: None.
+pub fn enforced_from_source(source: &str) -> Option<Vec<&'static str>> {
+    let mut rows = source.split('\n');
+    let mut found = None;
+    // The last row that is neither blank nor a comment: an attribute there would apply to the
+    // declaration (`#[cfg(any())]` compiles it away).
+    let mut before = "";
+    while let Some(row) = rows.next() {
+        let lead = row.trim_start();
+        if lead.starts_with("pub const ENFORCED:") || lead.starts_with("pub const ENFORCED ") {
+            if found.is_some() || row != ENFORCED_DECL || before.starts_with('#') {
+                return None;
+            }
+            let mut ids: Vec<&'static str> = Vec::new();
+            loop {
+                let row = rows.next()?;
+                if row == "];" {
+                    break;
+                }
+                let id = row.strip_prefix("    \"")?.strip_suffix("\",")?;
+                if id.contains(['"', '\\']) {
+                    return None;
+                }
+                let g = guard(id)?;
+                if ids.contains(&g.id) {
+                    return None;
+                }
+                ids.push(g.id);
+            }
+            found = Some(ids);
+            before = "];";
+        } else if !lead.is_empty() && !lead.starts_with("//") {
+            before = lead;
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
@@ -201,6 +253,55 @@ mod tests {
     use crate::env::Env;
     use crate::pairing::tests::{features, refusal, run, Fake};
     use crate::plan;
+
+    const SOURCE: &str = include_str!("guards.rs");
+
+    #[test]
+    fn the_source_reader_reads_what_the_compiler_built() {
+        assert_eq!(enforced_from_source(SOURCE).unwrap(), ENFORCED);
+    }
+
+    #[test]
+    fn the_source_reader_refuses_anything_it_cannot_prove() {
+        let decl = format!("{ENFORCED_DECL}\n    \"budget-watch\",\n];\n");
+        assert_eq!(enforced_from_source(&decl).unwrap(), vec!["budget-watch"]);
+        // Doc comments and other items before it are fine.
+        let documented = format!("const X: u8 = 1;\n/// The list.\n// note\n\n{decl}");
+        assert_eq!(
+            enforced_from_source(&documented).unwrap(),
+            vec!["budget-watch"]
+        );
+        assert!(enforced_from_source("").is_none());
+        let cases = [
+            // An attribute, a comment or a blank line inside the list.
+            format!("{ENFORCED_DECL}\n    #[cfg(any())]\n    \"budget-watch\",\n];\n"),
+            format!("{ENFORCED_DECL}\n    // \"budget-watch\",\n];\n"),
+            format!("{ENFORCED_DECL}\n\n    \"budget-watch\",\n];\n"),
+            // An unknown, repeated or escaped id, another indentation, a missing comma.
+            format!("{ENFORCED_DECL}\n    \"unknown\",\n];\n"),
+            format!("{ENFORCED_DECL}\n    \"budget-watch\",\n    \"budget-watch\",\n];\n"),
+            format!("{ENFORCED_DECL}\n    \"\\x62udget-watch\",\n];\n"),
+            format!("{ENFORCED_DECL}\n  \"budget-watch\",\n];\n"),
+            format!("{ENFORCED_DECL}\n    \"budget-watch\"\n];\n"),
+            // Never closed, declared twice, declared another way.
+            format!("{ENFORCED_DECL}\n    \"budget-watch\",\n"),
+            format!("{decl}{decl}"),
+            "pub const ENFORCED: &[&str] = &[\"budget-watch\"];\n".to_owned(),
+            " pub const ENFORCED: &[&str] = &[\n];\n".to_owned(),
+            format!("#[cfg(any())]\n/// doc\n{ENFORCED_DECL}\n    \"budget-watch\",\n];\n"),
+            format!("{ENFORCED_DECL}\n];\npub const ENFORCED : &[&str] = &[];\n"),
+        ];
+        for case in &cases {
+            assert!(enforced_from_source(case).is_none(), "{case:?}");
+        }
+        // A list with every guard missing is a valid, empty answer, not a refusal.
+        assert_eq!(
+            enforced_from_source(&format!("{ENFORCED_DECL}\n];\n"))
+                .unwrap()
+                .len(),
+            0
+        );
+    }
 
     #[test]
     fn enforced_is_every_guard_in_order() {
@@ -216,7 +317,9 @@ mod tests {
         assert!(parse_manifest("").is_none());
         assert!(parse_manifest("noevia-web-supervisor-guards/2\n").is_none());
         assert!(parse_manifest(&format!("{MANIFEST_HEADER}\nunknown\n")).is_none());
-        assert!(parse_manifest(&format!("{MANIFEST_HEADER}\nbudget-watch\nbudget-watch\n")).is_none());
+        assert!(
+            parse_manifest(&format!("{MANIFEST_HEADER}\nbudget-watch\nbudget-watch\n")).is_none()
+        );
         assert!(parse_manifest(&format!("{MANIFEST_HEADER}\n budget-watch\n")).is_none());
         assert!(parse_manifest(&format!("{MANIFEST_HEADER}\n\n")).is_none());
     }
@@ -224,7 +327,10 @@ mod tests {
     #[test]
     fn fixed_tokens_match_anywhere_comments_included_but_all_must_be_there() {
         let rule = guard("diary-backup-worker").unwrap().rule;
-        assert!(holds(rule, Some(b"# DIARY_BACKUP_WORKER_OWNER\nx rust-diary-backup-worker")));
+        assert!(holds(
+            rule,
+            Some(b"# DIARY_BACKUP_WORKER_OWNER\nx rust-diary-backup-worker")
+        ));
         assert!(!holds(rule, Some(b"DIARY_BACKUP_WORKER_OWNER only")));
         assert!(!holds(rule, Some(b"")));
         assert!(!holds(rule, None));
@@ -271,7 +377,10 @@ mod tests {
         let one_line = "NOEVIA_START_ID=\"$start_id\" a; NOEVIA_START_ID=\"$start_id\" b\n";
         assert!(!holds(rule, Some(one_line.as_bytes())));
         // The literal: an unescaped `$start_id` value or another quote is not it.
-        assert!(!holds(rule, Some(b"NOEVIA_START_ID=$start_id a\nNOEVIA_START_ID=$start_id b\n")));
+        assert!(!holds(
+            rule,
+            Some(b"NOEVIA_START_ID=$start_id a\nNOEVIA_START_ID=$start_id b\n")
+        ));
         // A last line without its newline still counts.
         let no_newline = format!("{node}NOEVIA_START_ID=\"$start_id\" b");
         assert!(holds(rule, Some(no_newline.as_bytes())));
@@ -289,9 +398,16 @@ mod tests {
     fn diary_backup_worker_is_refused_mixed() {
         let core = Fake::default().probe("rust-diary.cjs", "rust");
         assert!(refusal(&core, &features("")).contains("diary backup worker ownership"));
-        assert!(refusal(&Fake::default(), &features("rust-diary-backup-worker"))
-            .contains("diary backup worker ownership"));
-        assert!(run(&core, &features("rust-diary-backup-worker"), &Env::default()).is_ok());
+        assert!(
+            refusal(&Fake::default(), &features("rust-diary-backup-worker"))
+                .contains("diary backup worker ownership")
+        );
+        assert!(run(
+            &core,
+            &features("rust-diary-backup-worker"),
+            &Env::default()
+        )
+        .is_ok());
     }
 
     #[test]
@@ -303,7 +419,10 @@ mod tests {
         ] {
             let core = Fake::default().probe("rust-budget-watch.cjs", out);
             assert!(run(&core, &features(cap), &Env::default()).is_ok(), "{cap}");
-            assert!(refusal(&core, &features("")).contains("budget watch ownership"), "{cap}");
+            assert!(
+                refusal(&core, &features("")).contains("budget watch ownership"),
+                "{cap}"
+            );
             assert!(refusal(&Fake::default(), &features(cap)).contains("budget watch ownership"));
         }
         let core = Fake::default().probe("rust-budget-watch.cjs", "v2");
@@ -313,12 +432,19 @@ mod tests {
     #[test]
     fn calibration_worker_pairs_only_at_one_generation() {
         let v2 = Fake::default().probe("rust-calibration-routes.cjs", "v2");
-        assert!(run(&v2, &features("rust-calibration-worker-v2"), &Env::default()).is_ok());
+        assert!(run(
+            &v2,
+            &features("rust-calibration-worker-v2"),
+            &Env::default()
+        )
+        .is_ok());
         assert!(refusal(&v2, &features("rust-calibration-worker"))
             .contains("calibration worker ownership"));
         assert!(refusal(&v2, &features("")).contains("calibration worker ownership"));
-        assert!(refusal(&Fake::default(), &features("rust-calibration-worker-v2"))
-            .contains("calibration worker ownership"));
+        assert!(
+            refusal(&Fake::default(), &features("rust-calibration-worker-v2"))
+                .contains("calibration worker ownership")
+        );
     }
 
     #[test]
@@ -333,10 +459,14 @@ mod tests {
         assert!(refusal(&core, &features("")).contains("web-address GET ownership"));
         assert!(refusal(&core, &features("rust-web-address-read"))
             .contains("web-address POST ownership"));
-        assert!(refusal(&Fake::default(), &features("rust-web-address-read"))
-            .contains("web-address GET ownership"));
-        assert!(refusal(&Fake::default(), &features("rust-web-address-write"))
-            .contains("web-address POST ownership"));
+        assert!(
+            refusal(&Fake::default(), &features("rust-web-address-read"))
+                .contains("web-address GET ownership")
+        );
+        assert!(
+            refusal(&Fake::default(), &features("rust-web-address-write"))
+                .contains("web-address POST ownership")
+        );
     }
 
     #[test]
@@ -358,7 +488,14 @@ mod tests {
     #[test]
     fn the_start_id_goes_to_both_children_and_is_the_same() {
         let paired = run(&Fake::default(), &features(""), &Env::default()).unwrap();
-        let l = plan::plan(&Env::default(), "/bin/front", &paired, &[7; 32], &[0x5a; 16]).unwrap();
+        let l = plan::plan(
+            &Env::default(),
+            "/bin/front",
+            &paired,
+            &[7; 32],
+            &[0x5a; 16],
+        )
+        .unwrap();
         let get = |set: &[(String, String)]| {
             set.iter()
                 .filter(|(k, _)| k == "NOEVIA_START_ID")
