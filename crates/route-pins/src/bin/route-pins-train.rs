@@ -130,7 +130,19 @@ fn probes_clean(noevia: Option<&Tree>, before: &Tree, after: &Tree) -> bool {
     let Some(n) = noevia else {
         return true;
     };
-    let effect = probes::flips(&probes::scan_noevia(n), before, after);
+    // A wrong directory would read as "no probes, nothing flips": refuse it.
+    if let Some(missing) = probes::SCRIPTS.iter().find(|s| !n.contains_key(**s)) {
+        println!();
+        println!("Refused: the noevia tree has no {missing} (point --noevia at the release pair's noevia checkout).");
+        return false;
+    }
+    let all = probes::scan_noevia(n);
+    if all.is_empty() {
+        println!();
+        println!("Refused: no probe of core found in the noevia scripts (the reader no longer understands them).");
+        return false;
+    }
+    let effect = probes::flips(&all, before, after);
     println!();
     print!("{}", probes::report(&effect).replacen("## ", "### ", 1));
     effect.clean()

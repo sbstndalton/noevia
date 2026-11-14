@@ -267,8 +267,9 @@ fn tokens(line: &str) -> Vec<Tok> {
                 i = j + 1;
             }
             '\\' => {
-                in_word = true;
+                // A trailing `\` (line continuation) is no word.
                 if let Some(&e) = chars.get(i + 1) {
+                    in_word = true;
                     push_lit(&mut parts, e);
                 }
                 i += 2;
@@ -461,7 +462,8 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
     let mut syntax = Syntax::Basic;
     let mut whole_line = false;
     let mut invert = false;
-    let mut pattern: Option<&[Part]> = None;
+    let mut patterns: Vec<&[Part]> = Vec::new();
+    let mut explicit = false;
     let mut files: Vec<&[Part]> = Vec::new();
     let mut here: Option<&[Part]> = None;
     let mut unsupported: Option<String> = None;
@@ -506,7 +508,8 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
                                         unsupported =
                                             Some("grep -e with an attached pattern".into());
                                     } else if let Some(Tok::Word(p)) = toks.get(j + 1) {
-                                        pattern = Some(p.as_slice());
+                                        patterns.push(p.as_slice());
+                                        explicit = true;
                                         j += 1;
                                     }
                                     break;
@@ -515,8 +518,8 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
                             }
                         }
                     }
-                } else if pattern.is_none() {
-                    pattern = Some(w.as_slice());
+                } else if !explicit && patterns.is_empty() {
+                    patterns.push(w.as_slice());
                 } else {
                     files.push(w.as_slice());
                 }
@@ -562,7 +565,9 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
     if let Some(why) = unsupported {
         return dynamic(Some(file), &why);
     }
-    let Some(pattern) = pattern.and_then(|p| ctx.text(p, 0)) else {
+    // Several -e patterns: grep matches any of them (one per line of a -F/-E list).
+    let texts: Option<Vec<String>> = patterns.iter().map(|p| ctx.text(p, 0)).collect();
+    let Some(pattern) = texts.filter(|t| !t.is_empty()).map(|t| t.join("\n")) else {
         return dynamic(Some(file), "the pattern is computed at run time");
     };
     Found::Probe(ProbeKind::Known {
@@ -613,7 +618,10 @@ fn function_at(ctx: &Ctx, toks: &[Tok], k: usize, requires: bool) -> Found {
 fn is_evaluator(word: &str) -> bool {
     word.chars()
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-        && (word.ends_with("_core_version")
+        && (matches!(
+            word,
+            "move_capability" | "storage_code_requires" | "check_machines_pair"
+        ) || word.ends_with("_core_version")
             || word.ends_with("_core_owner")
             || word.ends_with("_routes_core"))
 }
@@ -711,7 +719,7 @@ fn grep_lines(text: &str) -> Vec<&str> {
 }
 
 /// The lines a filter keeps.
-pub fn filtered<'a>(text: &'a str, filter: Filter) -> Vec<&'a str> {
+pub fn filtered(text: &str, filter: Filter) -> Vec<&str> {
     let lines = grep_lines(text);
     match filter {
         Filter::Raw => lines,
@@ -931,20 +939,24 @@ pub struct Effect {
     pub flips: Vec<Flip>,
     /// Known probes of a changed file that could not be decided (an unsupported pattern): read them by hand.
     pub unchecked: Vec<(Probe, String)>,
-    /// Dynamic probes of a changed file (or of no known file): the pairing loops the train edits by hand.
+    /// Computed probes of a changed file (a pattern or flag this reader cannot decide): they block too.
     pub dynamic: Vec<Probe>,
+    /// Computed probes of no known file (a helper's argument, a loop over modules), listed whenever any file
+    /// changed: the pairing loops the train reads by hand (not blocking: they name no file to compare).
+    pub unresolved: Vec<Probe>,
 }
 
 impl Effect {
-    /// Whether nothing blocks an apply (flips and undecided known probes do; dynamic ones are listed).
+    /// Whether nothing blocks an apply (flips, undecided probes and computed probes of an edited file do).
     pub fn clean(&self) -> bool {
-        self.flips.is_empty() && self.unchecked.is_empty()
+        self.flips.is_empty() && self.unchecked.is_empty() && self.dynamic.is_empty()
     }
 }
 
 /// The probes whose answer differs between `before` and `after` (only files whose text changed are read).
 pub fn flips(probes: &[Probe], before: &Tree, after: &Tree) -> Effect {
     let mut effect = Effect::default();
+    let any_change = before != after;
     for p in probes {
         let changed = |f: &str| before.get(f) != after.get(f);
         match &p.kind {
@@ -953,7 +965,11 @@ pub fn flips(probes: &[Probe], before: &Tree, after: &Tree) -> Effect {
                     effect.dynamic.push(p.clone());
                 }
             }
-            ProbeKind::Dynamic { file: None, .. } => {}
+            ProbeKind::Dynamic { file: None, .. } => {
+                if any_change {
+                    effect.unresolved.push(p.clone());
+                }
+            }
             ProbeKind::Known { file, .. } => {
                 if !changed(file) {
                     continue;
@@ -991,7 +1007,7 @@ fn answer_label(a: &Answer) -> String {
 /// Markdown for the train's dry run.
 pub fn report(effect: &Effect) -> String {
     let mut out = String::from("## noevia content probes\n\n");
-    if effect.clean() && effect.dynamic.is_empty() {
+    if effect.clean() && effect.unresolved.is_empty() {
         out.push_str("No probe of a changed core file changes its answer.\n");
         return out;
     }
@@ -1022,7 +1038,13 @@ pub fn report(effect: &Effect) -> String {
             ProbeKind::Known { .. } => "",
         };
         out.push_str(&format!(
-            "- computed (edit by hand with the pairing block) {}:{} ({why}): `{}`\n",
+            "- COMPUTED (blocks; check by hand) {}:{} ({why}): `{}`\n",
+            p.script, p.line, p.text
+        ));
+    }
+    for p in &effect.unresolved {
+        out.push_str(&format!(
+            "- no known file (read with the pairing block) {}:{}: `{}`\n",
             p.script, p.line, p.text
         ));
     }

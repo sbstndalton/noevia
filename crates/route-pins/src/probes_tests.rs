@@ -1,4 +1,9 @@
-#![allow(clippy::indexing_slicing, clippy::expect_used, clippy::unwrap_used)]
+#![allow(
+    clippy::indexing_slicing,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic
+)]
 use super::*;
 
 fn tree(files: &[(&str, &str)]) -> Tree {
@@ -397,7 +402,7 @@ fn undecided_and_computed_probes() {
     let md = report(&e);
     assert!(md.contains("- UNCHECKED s:1"), "{md}");
     assert!(
-        md.contains("- computed (edit by hand with the pairing block) s:3 (grep option -i)"),
+        md.contains("- COMPUTED (blocks; check by hand) s:3 (grep option -i)"),
         "{md}"
     );
 }
@@ -534,4 +539,38 @@ fn code_body_stops_at_a_rust_test_module() {
             && is_evaluator("project_routes_core")
             && !is_evaluator("code_has")
     );
+}
+
+#[test]
+fn review_fixes_continuations_patterns_helpers() {
+    // A trailing `\` (the assembler's continued `grep … FILE \`) leaves one known probe, not "several files".
+    let p = scan("s", "grep -qF 'x' \"$tree/core/a\" 2>/dev/null \\");
+    assert_eq!(known(&p[0]), ("a", Filter::Raw, &grep(Syntax::Fixed, "x")));
+    // Several -e patterns: any of them.
+    let p = scan("s", "grep -qF -e 'A' -e 'B' \"$tree/core/a\"");
+    assert_eq!(known(&p[0]).2, &grep(Syntax::Fixed, "A\nB"));
+    assert_eq!(
+        answer(&p[0], &tree(&[("a", "xBx\n")])),
+        Some(Answer::Match(true))
+    );
+    // move_capability of a core module is evaluated (blocks on an edit); of rs it is elsewhere.
+    let p = scan("s", "move_capability \"$tree/core/server/rust-diary.cjs\" X y\nmove_capability \"$tree/rs/x.rs\" F y\n");
+    assert_eq!(p.len(), 1);
+    assert_eq!(
+        known(&p[0]).2,
+        &Test::Evaluated {
+            helper: "move_capability".into()
+        }
+    );
+    // A probe of no known file is listed when anything changed, without blocking.
+    let p = scan(
+        "s",
+        "for f in x; do code_has \"$f\" 'y' && echo core; done\n",
+    );
+    assert_eq!(p.len(), 1);
+    let (b, a) = (tree(&[("a", "1\n")]), tree(&[("a", "2\n")]));
+    let e = flips(&p, &b, &a);
+    assert_eq!((e.unresolved.len(), e.clean()), (1, true));
+    assert!(report(&e).contains("- no known file (read with the pairing block) s:1"));
+    assert_eq!(flips(&p, &b, &b), Effect::default());
 }
