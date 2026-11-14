@@ -42,6 +42,11 @@ class WebDAVCorpusBackend:
     def __init__(self, base_url: str, username: str, password: str, timeout_s: float = 60.0, transport=None):
         self.base_url = base_url.rstrip("/") + "/"
         self.base_path = unquote(urlparse(self.base_url).path).rstrip("/") + "/"
+        # A space address (.../dav/spaces/<id>/) is served by a WebDAV layer that honours If-Match on
+        # PUT but ignores If-None-Match: * (a create-only PUT overwrites). There a create-only write
+        # checks first and answers 412 itself when something is at the path: a check, then the PUT,
+        # so not atomic (the window is one round trip). Every other address sends today's PUT only.
+        self.checks_first = "/dav/spaces/" in self.base_path
         self.auth = (username, password) if username else None
         self.timeout_s = timeout_s
         # follow_redirects=False (see util.make_client): a user-configured server
@@ -137,6 +142,8 @@ class WebDAVCorpusBackend:
         else:
             headers["If-None-Match"] = if_none_match
             self._ensure_parent_dirs(remote_path)
+            if if_none_match == "*" and self.checks_first and self.exists(remote_path):
+                return False, None, 412
 
         for attempt in range(max_retries):
             resp = self._client.put(url, content=data, headers=headers)
