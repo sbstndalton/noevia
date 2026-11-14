@@ -131,7 +131,10 @@ fn is_comment_line(line: &[u8]) -> bool {
 }
 
 /// Whether a supervisor script passes one rule, as the assembler's grep would decide it. `None`
-/// is a script that could not be read (`2>/dev/null`: every rule fails).
+/// is a script that could not be read: every rule fails. One deliberate divergence: for
+/// [`Rule::Lines`] the assembler's `[ "$(grep -c … 2>/dev/null)" -lt 2 ]` compares an empty string,
+/// `[` errors, and the check passes (fails open); here a missing script earns nothing
+/// (noevia#2840).
 pub fn holds(rule: Rule, script: Option<&[u8]>) -> bool {
     let Some(text) = script else { return false };
     match rule {
@@ -278,7 +281,12 @@ pub fn enforced_from_source(source: &str) -> Option<Vec<&'static str>> {
     while let Some(row) = rows.next() {
         let lead = row.trim_start();
         if lead.starts_with("pub const ENFORCED:") || lead.starts_with("pub const ENFORCED ") {
-            if found.is_some() || row != ENFORCED_DECL || before.starts_with('#') {
+            // `before` ending in `]` is the last line of a multi-line attribute (`  ))]`).
+            if found.is_some()
+                || row != ENFORCED_DECL
+                || before.starts_with('#')
+                || before.ends_with(']')
+            {
                 return None;
             }
             let mut ids: Vec<&'static str> = Vec::new();
@@ -349,6 +357,7 @@ mod tests {
             "pub const ENFORCED: &[&str] = &[\"budget-watch\"];\n".to_owned(),
             " pub const ENFORCED: &[&str] = &[\n];\n".to_owned(),
             format!("#[cfg(any())]\n/// doc\n{ENFORCED_DECL}\n    \"budget-watch\",\n];\n"),
+            format!("#[cfg(all(\n    any()\n))]\n{ENFORCED_DECL}\n    \"budget-watch\",\n];\n"),
             format!("{ENFORCED_DECL}\n];\npub const ENFORCED : &[&str] = &[];\n"),
         ];
         for case in &cases {

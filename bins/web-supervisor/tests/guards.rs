@@ -120,7 +120,7 @@ fn the_cli_prints_both_manifests_and_starts_nothing() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/parity/web-supervisor.sh");
     let out = bin()
         .arg("--guards-of")
-        .arg(&path)
+        .arg(path)
         .output()
         .unwrap_or_else(|e| unreachable!("{e}"));
     assert!(out.status.success());
