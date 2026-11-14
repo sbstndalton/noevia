@@ -313,8 +313,10 @@ tree c6; printf 'NOEVIA_QA_FRON ^1$ front' >>"$S/ws.txt"; rows
 check "#2808: a table whose last row has no final newline is refused (read would skip that row)" '[ $rc = 64 ] && grep -q rows_error=table_without_final_newline <<<"$out"'
 tree c7; printf 'NOEVIA_QA_DECL ^1$ front\nNOEVIA_QA_ATTR ^1$ front\nNOEVIA_QA_TMOD ^1$ front\n' >>"$S/ws.txt"; F7=$R/rs/bins/noevia-server/src
 printf '#[cfg(test)]\nmod tests;\n#[cfg(test)] mod backing_tests;\npub const K: &str = "NOEVIA_QA_DECL";\n#[cfg(test)]\n#[allow(dead_code)]\nmod more {\n    const A: &str = "NOEVIA_QA_ATTR";\n}\n' >"$F7/lib.rs"
-printf 'const T: &str = "NOEVIA_QA_TMOD";\n' >"$F7/backing_tests.rs"; rows
-check "#2808: a declared test module (mod x;) does not end the file, its own file and an attributed test module do not count" '[ $rc = 1 ] && grep -q "^row ok NOEVIA_QA_DECL side=front" <<<"$out" && grep -q "^ROW_WRONG NOEVIA_QA_ATTR declared=front code_reads=none" <<<"$out" && grep -q "^ROW_WRONG NOEVIA_QA_TMOD declared=front code_reads=none" <<<"$out"'
+printf 'const T: &str = "NOEVIA_QA_TMOD";\n' >"$F7/backing_tests.rs"; mkdir -p "$R/rs/crates/qb/src"
+printf '#[cfg(test)] mod qb_tests; // test helpers\nmod real;\n#[cfg(test)] use std::fmt;\nmod inline {\n    pub const B: &str = "NOEVIA_QA_INL";\n}\n' >"$R/rs/crates/qb/src/lib.rs"; printf 'pub const R: &str = "NOEVIA_QA_REAL";\n' >"$R/rs/crates/qb/src/real.rs"
+printf 'NOEVIA_QA_REAL ^1$ front\nNOEVIA_QA_INL ^1$ front\n' >>"$S/ws.txt"; rows
+check "#2808: a declared test module (mod x;) does not end the file, its own file and an attributed test module do not count" '[ $rc = 1 ] && grep -q "^row ok NOEVIA_QA_DECL side=front" <<<"$out" && grep -q "^ROW_WRONG NOEVIA_QA_ATTR declared=front code_reads=none" <<<"$out" && grep -q "^ROW_WRONG NOEVIA_QA_TMOD declared=front code_reads=none" <<<"$out" && grep -q "^row ok NOEVIA_QA_REAL side=front" <<<"$out" && grep -q "^row ok NOEVIA_QA_INL side=front" <<<"$out"'
 run bash "$kit/check-switch-rows.sh" "$work/none"
 check "#2808: an unreadable tree is refused (exit 64)" '[ $rc = 64 ] && grep -q rows_error=tree_unreadable <<<"$out"'
 

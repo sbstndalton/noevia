@@ -134,10 +134,10 @@ kit_code_lines() {
         o = o c }
       return o }
     # a top-level test module ends the file; a declared one (`mod x;`, its own file) is only skipped (kit_rs_test_file)
-    function testmod(l) { if (l ~ /;[ \t]*$/) return 1; exit }
+    function testmod(l) { if (cut(l) ~ /;[ \t]*$/) return 1; exit }
     block { if (index($0, "*/")) block = 0; next }
     /^#\[cfg\(test\)\]/ { r = $0; sub(/^#\[cfg\(test\)\][ \t]*/, "", r)
-      if (r ~ /^(pub(\([a-z]+\))? )?mod[ \t]/) { testmod(r); next } pend = 1; next }
+      if (r ~ /^(pub(\([a-z]+\))? )?mod[ \t]/) { testmod(r); next } if (r == "") { pend = 1; next } }
     pend && /^[ \t]*#\[/ { next }
     pend { pend = 0; if ($0 ~ /^(pub(\([a-z]+\))? )?mod[ \t]/) { testmod($0); next } }
     { line = $0; sub(/^[ \t]+/, "", line) }
@@ -153,8 +153,8 @@ kit_rs_test_file() { local f=$1 d n p
   [[ "$n" =~ ^[A-Za-z0-9_]+$ ]] || return 1
   for p in "$d/lib.rs" "$d/main.rs" "$d/mod.rs" "$d.rs"; do
     [ -f "$p" ] && [ "$p" != "$f" ] || continue
-    awk -v n="$n" 'BEGIN { m = "^[ \t]*(pub(\\([a-z]+\\))? )?mod[ \t]+" n "[ \t]*;" }
-      /^[ \t]*#\[cfg\(test\)\]/ { r = $0; sub(/^[ \t]*#\[cfg\(test\)\][ \t]*/, "", r); if (r ~ m) { f = 1; exit } pend = 1; next }
+    awk -v n="$n" 'BEGIN { m = "^[ \t]*(pub(\\([a-z]+\\))? )?mod[ \t]+" n "[ \t]*;([ \t]*//.*)?$" }
+      /^[ \t]*#\[cfg\(test\)\]/ { r = $0; sub(/^[ \t]*#\[cfg\(test\)\][ \t]*/, "", r); if (r ~ m) { f = 1; exit } if (r == "") pend = 1; next }
       pend && /^[ \t]*#\[/ { next }
       pend { pend = 0; if ($0 ~ m) { f = 1; exit } }
       END { exit !f }' "$p" && return 0
