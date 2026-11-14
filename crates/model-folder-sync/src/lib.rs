@@ -20,7 +20,7 @@
 //!   becomes its characters in both), and a file that is not UTF-8 or holds a lone surrogate escape reads
 //!   as no file (Node reads it with U+FFFD / keeps the surrogate);
 //! - `stop()` during a scan stops the schedule for good: Node's tick re-arms its timer after a scan that
-//!   was running when `stop()` cleared it (sbstndalton/noevia issue filed by council p19-3).
+//!   was running when `stop()` cleared it (sbstndalton/noevia#2841 item 1).
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
