@@ -28,3 +28,12 @@ owned by the unchanged caller. No workspace receipt schema is used.
 
 Native leaf unavailability is an OSError: journal replay applies its transient cooldown
 and retains intent past the usual quarantine-attempt threshold. No Python fallback occurs.
+
+`DIARY_CORPUS_BACKEND_IMPL` (default `python`, adapter `corpus_backend_native.py`, leaf
+`diary-corpus-backend` from noevia-rs crates/diary-corpus-backend): with `rust` every
+`LocalCorpusBackend` file operation (constructor included) and `dedicated_storage.tenant_volume`
+run in the leaf; replies map back to the same exceptions; writes share one lock per backend. A
+non-UTF-8 file name, a reply over 8 MiB (files of about 6 MiB) or a request over 4 MiB is
+`LeafUnavailable`. The image ships the leaf only once its noevia-rs pin contains the crate (then
+the Dockerfile list, the smoke's LEAVES, conftest's RUST_LEAF_MODULES and CI's
+`DIARY_CORPUS_BACKEND_BIN` gain it); until then the selector must stay `python`.
