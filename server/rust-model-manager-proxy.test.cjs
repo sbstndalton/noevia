@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { SWITCH, ROUTE_REFUSAL, frontOwns, owned, refuseOwned } = require('./rust-model-manager-proxy.cjs');
+const { SWITCH, SWEEP_SWITCH, ROUTE_REFUSAL, frontOwns, frontOwnsSweep, owned, refuseOwned } = require('./rust-model-manager-proxy.cjs');
 
 const parseRequestUrl = (req, base = 'http://localhost') => { try { return new URL(req.url, base); } catch { return null; } };
 const ask = (method, url, env) => {
@@ -44,4 +44,29 @@ test('index.cjs mounts the refusal before the scan read refusal and the models r
   const at = index.indexOf("require('./rust-model-manager-proxy.cjs').refuseOwned(req, res, { parseRequestUrl, json })");
   assert.ok(at > 0);
   assert.ok(at < index.indexOf("require('./rust-model-manager-scan.cjs').refuseOwned(req, res, { parseRequestUrl, json })"));
+});
+
+test('the sweep is the front\'s only with both switches set to rust (council p17-1)', () => {
+  assert.equal(SWEEP_SWITCH, 'NOEVIA_RUST_SWEEP_GUARD');
+  const sweeps = [['POST', '/api/model-manager/benchmark/sweep'], ['POST', '/api/model-manager/benchmark/sw%65ep'], ['POST', '/api/model-manager/%62enchmark/sweep']];
+  for (const env of [{}, { [SWEEP_SWITCH]: 'rust' }, { [SWITCH]: 'rust' }, { [SWITCH]: 'rust', [SWEEP_SWITCH]: 'on' }, { [SWITCH]: 'on', [SWEEP_SWITCH]: 'rust' }]) {
+    assert.equal(frontOwnsSweep(env), false, JSON.stringify(env));
+    for (const [m, p] of sweeps) assert.deepEqual(ask(m, p, env), { refused: false, seen: [] }, `${m} ${p} ${JSON.stringify(env)}`);
+  }
+  const env = { [SWITCH]: 'rust', [SWEEP_SWITCH]: 'rust' };
+  assert.equal(frontOwnsSweep(env), true);
+  for (const [m, p] of sweeps) assert.deepEqual(ask(m, p, env), { refused: true, seen: [[503, ROUTE_REFUSAL]] }, `${m} ${p}`);
+  // The scan read and paths outside the prefix are untouched by the second switch.
+  for (const [m, p] of [['GET', '/api/model-manager/models'], ['GET', '/api/model-manager'], ['GET', '/api/models/installed']]) {
+    assert.deepEqual(ask(m, p, env), { refused: false, seen: [] }, `${m} ${p}`);
+  }
+  // Everything the first switch hands over stays handed over.
+  for (const [m, p] of PROXIED) assert.deepEqual(ask(m, p, env), { refused: true, seen: [[503, ROUTE_REFUSAL]] }, `${m} ${p}`);
+});
+
+test('routes/models.cjs skips its own adopt when the front keeps the sweep', () => {
+  const routes = fs.readFileSync(path.join(__dirname, 'routes', 'models.cjs'), 'utf8');
+  const line = routes.split('\n').findIndex((l) => l.includes('const sweepAdopted ='));
+  assert.ok(line > 0);
+  assert.match(routes.split('\n')[line], /!require\('\.\.\/rust-model-manager-proxy\.cjs'\)\.frontOwnsSweep\(env\)/);
 });
