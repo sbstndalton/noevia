@@ -439,9 +439,9 @@ test('the sign-in row hands off only to a front naming both tokens, with this se
   assert.equal(native.refusal({ ...all, routeTarget: true }), 'provider');
   assert.equal(native.signinRowFacts(null), false);
   assert.deepEqual(native.refusals({ ...base, authorized: true }), ['provider', 'provider-key']);
-  // Every other reason still keeps the turn here.
+  // Every other reason still keeps the turn here (while the lock holds, after the row's own `provider`).
   assert.equal(native.refusal({ ...all, diary: true }), 'diary');
-  assert.equal(native.refusal({ ...all, provenance: true }), 'provenance');
+  assert.deepEqual(native.refusals({ ...all, provenance: true }).filter((r) => r === 'provider' || r === 'provenance'), ['provider', 'provenance']);
 
   // The frame carries the front row's facts, as for a plain provider row (chat.cjs passes frontRow as providerRow;
   // once the lock is lifted it is signinRowFacts' answer).
