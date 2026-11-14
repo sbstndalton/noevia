@@ -1,7 +1,7 @@
 # Native Docling HTTP/worker supervision (#1322). Engine layers below remain unchanged.
 FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS native-docling
-ARG NOEVIA_RS_REF=86c77d2532e9ece60b131414fd1995c2cc62045e
-ARG NOEVIA_RS_SHA256=768bf0dc502fdc262661ca2438a79e8b956ca2116c02aa82abdd4bb4faef363c
+ARG NOEVIA_RS_REF=6e47e5970d8b49d8f1375688a86fec83c18418dc
+ARG NOEVIA_RS_SHA256=eff5f7f24adb946fd3688faaedb3f9bfcc677110def7c5327453c6094795ef9a
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 WORKDIR /src
 ADD https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/${NOEVIA_RS_REF} /tmp/noevia-rs.tar.gz
