@@ -273,6 +273,8 @@ fn run_one(
     engine: &dyn Engine,
     limits: &Limits,
 ) -> Outcome {
+    // noevia#2798: a new reading's files are written before the record that names them is saved.
+    let _op = crate::in_progress::hold(dir, &job.project);
     let drop_it = || {
         let _ = done(conn, job);
         Outcome::Dropped

@@ -286,10 +286,15 @@ pub fn write_text(
         );
     };
     let env = &Env { ctx, ..*env };
+    // noevia#2798: marked as in progress until the record is saved (crate::in_progress).
+    let op = store::user_dir(ctx.data_dir, ctx.user_id)
+        .ok()
+        .map(|dir| crate::in_progress::hold(&dir, id));
     let result = locked(env, id, name, text, edit);
     if let Ok(dir) = store::user_dir(ctx.data_dir, ctx.user_id) {
         prune(&dir, ctx, id);
     }
+    drop(op);
     result
 }
 

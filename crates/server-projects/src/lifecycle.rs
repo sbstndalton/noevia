@@ -718,6 +718,11 @@ pub fn uploads_dir(dir: &Path, id: &str) -> PathBuf {
     dir.join("project-uploads").join(sha_hex(id))
 }
 
+/// noevia#2798: the in-progress markers of `id`'s operations (core project-operations.cjs `folder`).
+pub fn operations_dir(dir: &Path, id: &str) -> PathBuf {
+    dir.join(crate::in_progress::DIR).join(sha_hex(id))
+}
+
 /// document-sources.cjs `directory(workspace, id)`.
 pub fn documents_dir(dir: &Path, id: &str) -> PathBuf {
     dir.join("project-documents").join(sha_hex(id))

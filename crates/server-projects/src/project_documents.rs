@@ -248,6 +248,8 @@ fn post_waiting(
     let Some(project) = project else {
         return Reply::error(409, "Project changed; retry.");
     };
+    // noevia#2798: marked as in progress until the record is saved (crate::in_progress).
+    let _op = crate::in_progress::hold(&dir, &id);
     let listed = uploads(&project);
     if listed.len() >= UPLOAD_LIMIT && !listed.iter().any(|f| f.get("name").as_str() == Some(&name))
     {

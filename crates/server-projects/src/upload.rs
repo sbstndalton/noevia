@@ -454,6 +454,8 @@ fn organized(env: &Env<'_>, dir: &Path, id: &str, body: &JValue, input_name_raw:
         return project_documents::busy_reply();
     };
     let env = &Env { ctx, ..*env };
+    // noevia#2798: marked as in progress until the record is saved (crate::in_progress).
+    let op = crate::in_progress::hold(dir, id);
     let reply = organized_locked(
         env,
         dir,
@@ -465,6 +467,7 @@ fn organized(env: &Env<'_>, dir: &Path, id: &str, body: &JValue, input_name_raw:
         importing.then_some(import_rel.as_str()),
     );
     prune(dir, ctx, id);
+    drop(op);
     reply
 }
 
@@ -810,8 +813,11 @@ fn legacy(
         return project_documents::busy_reply();
     };
     let env = &Env { ctx, ..*env };
+    // noevia#2798: marked as in progress until the record is saved (crate::in_progress).
+    let op = crate::in_progress::hold(dir, id);
     let reply = legacy_locked(env, dir, id, body, raw_name, bytes);
     prune(dir, ctx, id);
+    drop(op);
     reply
 }
 
