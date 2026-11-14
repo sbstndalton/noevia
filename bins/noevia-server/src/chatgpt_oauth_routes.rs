@@ -814,6 +814,17 @@ impl Broker {
         Some(Arc::clone(self.keys.get_or_init(|| Arc::new(loaded))))
     }
 
+    /// The account's refresh lock: the secrets rotation re-seals its token row under it (noevia#2790;
+    /// public for the rotation's test).
+    pub fn refresh_lock(&self, user: &str) -> Arc<tokio::sync::Mutex<()>> {
+        lock_for(&self.locks, user)
+    }
+
+    /// [`Self::signal`], for a token row the secrets rotation re-sealed.
+    pub(crate) fn rows_changed(&self) {
+        self.signal();
+    }
+
     /// Tells Node a token row changed (its cache re-reads on this file's signal).
     fn signal(&self) {
         let doc = JValue::obj([
