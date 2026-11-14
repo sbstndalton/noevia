@@ -359,6 +359,18 @@ test('refusals lists every reason in refusal\'s order; refusal is its first', ()
   assert.equal(native.refusal({ chatIdNotText: true }), 'chat-id');
 });
 
+test('every turn reaching the cut is counted by what kept it from the native executor, names and counts only (R16, R8 D19)', async (t) => {
+  const lines = [];
+  const counts = require('./chat-handoff-counts.cjs').createCounts({ log: (line) => lines.push(line) });
+  const handed = await runTurn(t, { requested: true, frames: answer, deps: { handoffCounts: counts } });
+  assert.equal(handed.events.at(-1).type, 'prepared');
+  await runTurn(t, { requested: true, supervising: true, frames: answer, deps: { handoffCounts: counts } });
+  await runTurn(t, { frames: answer, deps: { handoffCounts: counts } });
+  assert.deepEqual(counts.snapshot(), { turns: 3, first: { native: 1, 'step-supervision': 1, 'not-requested': 1 }, any: { 'step-supervision': 1 } });
+  // The first counted turn logs a line; the next ones wait for the 25th turn or the hour.
+  assert.deepEqual(lines, ['[chat] native hand-off counts after 1 turns: first native=1; any none']);
+});
+
 test('a provenance policy turn hands off only to a front naming provenance, and its frame says so (#769, R15)', async (t) => {
   const on = { provenancePolicy: { enabled: () => true } };
   const logged = [];

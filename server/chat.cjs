@@ -262,6 +262,8 @@ function createChatHandler({
   stepSupervision = null, chatMachines = null, fs, path, crypto, fetch, codeTasksFor = () => [], heuristicWantsCode = require('./auto-router.cjs').createAutoRouter({}).heuristicWantsCode, reasoningEffort, diaryExtras, createToolExchange, rag, prefill, reduceToolResult, HISTORY_CAP, DEFAULT_PROVIDER_ID, DIARY_BASE, TOOL_RESULT_CAP, authService, toolPolicy, modelManager, requestScope, currentWorkspace, json, getProject, getProvider, providerHeaders, saveChats, endpointApproved, diaryHeaders, diaryStorageRetry = (send) => send(true), autoRoles, lastLoadedModel, classifyFastOrSmart, servedCatalogue, modelsInstalled, missingRoles, staleRolesError, visionProbe, visionDescriptions, skillsIndexFor, chatSkillRouter, chatToolRouter, toolGate = null, chatFramingEnabled = () => false, freeChats = () => [], framingReasoner = null, reasoningTraces = null, brainContext = null, DEFAULT_TOOLBOXES, CONNECTOR_BOXES, connectedBoxes, allToolboxes, resolveTools, isWriteTool: injectedIsWriteTool, executeToolCall, oauthServerIds, accountReady, chatWideApproved, redeemChatGrant = null, awaitApproval, openApproval = async () => true, recordUsage, recordToolUse, chatListHolder = () => undefined, revokeChatGrant = () => {}, grantContext = (chat) => currentWorkspace().chatPermissions.context(chat),
   // #1550: per request, whether a box Automatic may add is usable by this account (its Nextcloud connection, for one).
   automaticToolsReady = () => () => true,
+  // Track R16 (R8 D19): the log-only count of what keeps turns from the native executor, names and counts only.
+  handoffCounts = require('./chat-handoff-counts.cjs').counts,
   chatgptOAuth = null, chatgptEnabled = () => false, skillHistory = null,
   // #1002: per-model "may this request carry tools", from the engine's chat template.
   templateCaps = require('./chat-template-caps.cjs'), templateToolsGate = templateCaps.toolsGate,
@@ -1797,13 +1799,15 @@ function createChatHandler({
         }
         send(frame);
         res.end();
+        handoffCounts.note('native');
         return;
       }
       console.log(`[chat] native executor not used for this turn: ${why}`);
       // Track R15: what else keeps such turns here once the first reason is lifted (names only, as above).
       const also = refusalInput ? native.refusals(refusalInput).filter((r) => r !== why) : [];
       if (also.length) console.log(`[chat] native executor would also need: ${also.join(', ')}`);
-    }
+      handoffCounts.note(why, also);
+    } else handoffCounts.note('not-requested');
     const runTool = createToolExchange({ allowed: allowedToolNames, isWrite: isWriteTool, signal: chatSignal.signal });
     // In-flight revocation (#272): the loaded skills against the project as stored now. Once revoked
     // it stays revoked for the rest of the exchange: no further tool runs and no further model round
