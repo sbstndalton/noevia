@@ -2118,7 +2118,8 @@ if [ -f "$ex_rs_src/sweep_host.rs" ]; then
     || die "sweep guard pairing: the Rust front has sweep_host.rs but does not read NOEVIA_RUST_SWEEP_GUARD=rust as this guard expects (update this guard)"
   { code_has "$ex_core/rust-model-manager-proxy.cjs" "^const SWEEP_SWITCH = 'NOEVIA_RUST_SWEEP_GUARD';" \
     && code_has "$ex_core/rust-model-manager-proxy.cjs" "env\\[SWEEP_SWITCH\\][[:space:]]*===[[:space:]]*'rust'" \
-    && code_has "$ex_core/routes/models.cjs" "frontOwnsSweep\\(env\\)"; } \
+    && code_has "$ex_core/rust-model-manager-proxy.cjs" "\\(frontOwnsSweep\\(env\\)[[:space:]]*\\|\\|[[:space:]]*!KEPT\\.includes" \
+    && code_has "$ex_core/routes/models.cjs" "!require\\('\\.\\./rust-model-manager-proxy\\.cjs'\\)\\.frontOwnsSweep\\(env\\)"; } \
     || die "sweep guard pairing: the Rust front can keep the throughput sweep (sweep_host.rs, NOEVIA_RUST_SWEEP_GUARD=rust) but Core does not refuse it and skip its own adopt under the same switch (two guards would hold the gate)"
 elif ex_front_named NOEVIA_RUST_SWEEP_GUARD; then
   die "sweep guard pairing: the Rust front names NOEVIA_RUST_SWEEP_GUARD but has no bins/noevia-server/src/sweep_host.rs (the guard moved: update this guard)"
