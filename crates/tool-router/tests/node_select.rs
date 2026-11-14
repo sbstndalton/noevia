@@ -146,7 +146,9 @@ fn boxes() -> Vec<BoxRow> {
 }
 
 fn by_vec() -> Script {
-    Box::new(|_, texts, _| Reply::Vectors(texts.iter().map(|t| vec_of(t)).collect()))
+    Box::new(|_: usize, texts: &[String], _: EmbedKind| {
+        Reply::Vectors(texts.iter().map(|t| vec_of(t)).collect())
+    })
 }
 
 fn make(script: Script, options: Options) -> ChatToolRouter<Scripted> {
@@ -219,7 +221,7 @@ async fn fails_open_to_the_whole_selection_when_nothing_matches_embeddings_fail_
     assert_eq!(out.reason(), Some("no toolbox matched"));
 
     let broken = make(
-        Box::new(|_, _, _| Reply::Fail("embeddings 503".to_owned())),
+        Box::new(|_: usize, _: &[String], _: EmbedKind| Reply::Fail("embeddings 503".to_owned())),
         Options::default(),
     );
     let out = broken
@@ -286,7 +288,9 @@ async fn unknown_selected_ids_are_ignored_not_fatal() {
 #[tokio::test]
 async fn routed_ids_come_back_best_match_first_so_the_token_budget_keeps_the_best_box() {
     let r = make(
-        Box::new(|_, texts, _| Reply::Vectors(texts.iter().map(|t| counts_of(t)).collect())),
+        Box::new(|_: usize, texts: &[String], _: EmbedKind| {
+            Reply::Vectors(texts.iter().map(|t| counts_of(t)).collect())
+        }),
         Options::default(),
     );
     let out = r
@@ -315,7 +319,7 @@ async fn routed_ids_come_back_best_match_first_so_the_token_budget_keeps_the_bes
 #[tokio::test]
 async fn a_hung_embedder_does_not_hang_the_chat_it_falls_back_to_the_full_selection() {
     let r = make(
-        Box::new(|_, _, _| Reply::Hang),
+        Box::new(|_: usize, _: &[String], _: EmbedKind| Reply::Hang),
         Options {
             timeout_ms: 20.0,
             ..Options::default()
@@ -342,7 +346,7 @@ async fn a_hung_embedder_does_not_hang_the_chat_it_falls_back_to_the_full_select
 #[tokio::test]
 async fn a_hang_on_the_second_embedding_call_is_caught_too() {
     let r = make(
-        Box::new(|n, texts, _| {
+        Box::new(|n: usize, texts: &[String], _: EmbedKind| {
             if n == 1 {
                 Reply::Vectors(texts.iter().map(|t| vec_of(t)).collect())
             } else {
@@ -421,7 +425,9 @@ async fn narrowed_is_true_only_when_some_selected_toolbox_was_left_out() {
     let r = ChatToolRouter::new(
         Scripted::new(
             boxes,
-            Box::new(move |_, texts, _| Reply::Vectors(texts.iter().map(|t| vec2(t)).collect())),
+            Box::new(move |_: usize, texts: &[String], _: EmbedKind| {
+                Reply::Vectors(texts.iter().map(|t| vec2(t)).collect())
+            }),
         ),
         Options {
             threshold: 0.5,
@@ -487,7 +493,7 @@ async fn of_two_boxes_with_one_id_the_later_is_used() {
 #[tokio::test]
 async fn an_empty_query_reply_is_no_toolbox_matched() {
     let r = make(
-        Box::new(|_, texts, kind| match kind {
+        Box::new(|_: usize, texts: &[String], kind: EmbedKind| match kind {
             EmbedKind::Document => Reply::Vectors(texts.iter().map(|t| vec_of(t)).collect()),
             EmbedKind::Query => Reply::Vectors(vec![]),
         }),
@@ -497,7 +503,7 @@ async fn an_empty_query_reply_is_no_toolbox_matched() {
     assert_eq!(out.reason(), Some("no toolbox matched"));
     // An empty vector reads the same (route's `!taskEmbedding.length`).
     let r = make(
-        Box::new(|_, texts, kind| match kind {
+        Box::new(|_: usize, texts: &[String], kind: EmbedKind| match kind {
             EmbedKind::Document => Reply::Vectors(texts.iter().map(|t| vec_of(t)).collect()),
             EmbedKind::Query => Reply::Vectors(vec![vec![]]),
         }),
@@ -510,7 +516,9 @@ async fn an_empty_query_reply_is_no_toolbox_matched() {
 #[tokio::test]
 async fn top_k_and_threshold_reach_route() {
     let r = make(
-        Box::new(|_, texts, _| Reply::Vectors(texts.iter().map(|t| counts_of(t)).collect())),
+        Box::new(|_: usize, texts: &[String], _: EmbedKind| {
+            Reply::Vectors(texts.iter().map(|t| counts_of(t)).collect())
+        }),
         Options {
             top_k: 1.0,
             ..Options::default()
@@ -521,7 +529,9 @@ async fn top_k_and_threshold_reach_route() {
         .await;
     assert_eq!(out.ids(), ids(&["files"]));
     let r = make(
-        Box::new(|_, texts, _| Reply::Vectors(texts.iter().map(|t| counts_of(t)).collect())),
+        Box::new(|_: usize, texts: &[String], _: EmbedKind| {
+            Reply::Vectors(texts.iter().map(|t| counts_of(t)).collect())
+        }),
         Options {
             threshold: 0.9,
             ..Options::default()
@@ -553,7 +563,7 @@ async fn the_cache_forgets_the_oldest_inserted_first() {
 #[tokio::test]
 async fn timeout_text_writes_the_option_as_js_does() {
     let r = make(
-        Box::new(|_, _, _| Reply::Hang),
+        Box::new(|_: usize, _: &[String], _: EmbedKind| Reply::Hang),
         Options {
             timeout_ms: 0.5,
             ..Options::default()
@@ -571,7 +581,7 @@ async fn timeout_text_writes_the_option_as_js_does() {
 #[tokio::test]
 async fn a_short_reply_is_not_cached_and_the_box_is_asked_again() {
     let r = make(
-        Box::new(|n, texts, _| {
+        Box::new(|n: usize, texts: &[String], _: EmbedKind| {
             let all: Vec<Vec<f64>> = texts.iter().map(|t| vec_of(t)).collect();
             if n == 1 {
                 // One vector for two texts: calendar's position is missing.

@@ -63,7 +63,9 @@ fn vec_of(t: &str) -> Vec<f64> {
 }
 
 fn by_vec() -> Script {
-    Box::new(|_, texts, _| Some(Ok(texts.iter().map(|t| vec_of(t)).collect())))
+    Box::new(|_: usize, texts: &[String], _: EmbedKind| {
+        Some(Ok(texts.iter().map(|t| vec_of(t)).collect()))
+    })
 }
 
 fn router(script: Script, options: SkillOptions) -> ChatSkillRouter<Scripted> {
@@ -150,7 +152,7 @@ async fn loads_nothing_when_no_skill_matches_when_off_or_when_embeddings_fail() 
     assert!(off.ports().calls.lock().unwrap().is_empty());
 
     let failing = router(
-        Box::new(|_, _, _| Some(Err("down".to_owned()))),
+        Box::new(|_: usize, _: &[String], _: EmbedKind| Some(Err("down".to_owned()))),
         SkillOptions::default(),
     );
     let pick = failing.select(&skills, "a pdf").await;
@@ -163,7 +165,9 @@ async fn loads_nothing_when_no_skill_matches_when_off_or_when_embeddings_fail() 
 #[tokio::test]
 async fn a_near_tie_is_left_to_the_model() {
     let r = router(
-        Box::new(|_, texts, _| Some(Ok(texts.iter().map(|_| vec![1.0, 1.0, 0.0]).collect()))),
+        Box::new(|_: usize, texts: &[String], _: EmbedKind| {
+            Some(Ok(texts.iter().map(|_| vec![1.0, 1.0, 0.0]).collect()))
+        }),
         SkillOptions::default(),
     );
     let pick = r.select(&[skill("a", "one"), skill("b", "two")], "x").await;
@@ -199,7 +203,7 @@ async fn only_loadable_skills_count_and_a_blank_message_loads_nothing() {
 #[tokio::test]
 async fn one_matching_skill_loads_and_scores_round_to_three_places() {
     let r = router(
-        Box::new(|_, texts, kind| {
+        Box::new(|_: usize, texts: &[String], kind: EmbedKind| {
             Some(Ok(texts
                 .iter()
                 .map(|t| match kind {
@@ -242,7 +246,7 @@ async fn vectors_are_cached_by_identity() {
 #[tokio::test]
 async fn an_empty_query_reply_scores_zero() {
     let r = router(
-        Box::new(|_, texts, kind| {
+        Box::new(|_: usize, texts: &[String], kind: EmbedKind| {
             Some(Ok(match kind {
                 EmbedKind::Query => vec![],
                 EmbedKind::Document => texts.iter().map(|t| vec_of(t)).collect(),
@@ -266,7 +270,7 @@ async fn an_empty_query_reply_scores_zero() {
 #[tokio::test]
 async fn a_hung_embedder_fails_open_noevia_2822() {
     let r = router(
-        Box::new(|_, _, _| None),
+        Box::new(|_: usize, _: &[String], _: EmbedKind| None),
         SkillOptions {
             timeout_ms: 20.0,
             ..SkillOptions::default()
@@ -280,7 +284,9 @@ async fn a_hung_embedder_fails_open_noevia_2822() {
     );
     assert!(started.elapsed() < Duration::from_secs(2));
     let second = router(
-        Box::new(|n, texts, _| (n == 1).then(|| Ok(texts.iter().map(|t| vec_of(t)).collect()))),
+        Box::new(|n: usize, texts: &[String], _: EmbedKind| {
+            (n == 1).then(|| Ok(texts.iter().map(|t| vec_of(t)).collect()))
+        }),
         SkillOptions {
             timeout_ms: 20.0,
             ..SkillOptions::default()
@@ -297,7 +303,7 @@ async fn a_hung_embedder_fails_open_noevia_2822() {
 #[tokio::test]
 async fn a_short_reply_is_asked_again_noevia_2821() {
     let r = router(
-        Box::new(|n, texts, _| {
+        Box::new(|n: usize, texts: &[String], _: EmbedKind| {
             let all: Vec<Vec<f64>> = texts.iter().map(|t| vec_of(t)).collect();
             Some(Ok(if n == 1 {
                 all.into_iter().take(1).collect()
