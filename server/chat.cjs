@@ -1830,7 +1830,8 @@ function createChatHandler({
         }
         // A client gone before the frame goes out never gets it (send writes nothing then): a held journal is not
         // handed over, so handleChatTurn's finally finishes it at once, as when the turn stays here (track R16).
-        if (diaryJournal && (chatSignal.signal.aborted || res.destroyed)) { journals.release(diaryJournal); handoffCounts.note('aborted'); return; }
+        // res.end() as below: it stops the stream's heartbeat even when the client left before the stream opened.
+        if (diaryJournal && (chatSignal.signal.aborted || res.destroyed)) { journals.release(diaryJournal); handoffCounts.note('aborted'); res.end(); return; }
         send(frame);
         // The prepared frame was the journal's last event here; the front's op feeds and finishes it from now on.
         if (diaryJournal) { execution.journalHeld = true; journals.handedOver(diaryJournal); }
