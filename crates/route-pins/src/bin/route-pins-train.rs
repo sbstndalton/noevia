@@ -114,6 +114,7 @@ fn fn_problem_line(p: &FnProblem) -> String {
         FnProblem::Stranded { file } => {
             format!("- `{file}` is no longer reached from server/index.cjs")
         }
+        FnProblem::Broken { path, why } => format!("- `{path}` no longer lexes: {why}"),
     }
 }
 
