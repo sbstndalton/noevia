@@ -78,11 +78,10 @@ pub fn seal_user_file(
     keys: Option<&SecretKeys>,
     switch: server_store::RustProjects,
 ) -> Outcome {
+    // No credential store: nothing is read, written or logged, and the quiet window does not start
+    // (the crate's and the fixed core's answer, noevia#2814 item 2).
     let Some(keys) = keys else {
-        return Outcome::Nothing {
-            plan: Plan::NoSealer,
-            attempts: 1,
-        };
+        return Outcome::NoSealer;
     };
     match seal_under_lock(dir, keys, switch) {
         Ok(Ok(0)) => Outcome::Nothing {
@@ -305,13 +304,9 @@ mod tests {
         let (_root, dir, keys) = setup();
         let text = r#"{"providers":[{"id":"p","apiKey":"synthetic-plain-key"}]}"#;
         std::fs::write(dir.join("providers.json"), text).unwrap();
-        assert_eq!(
-            seal_user_file(&dir, None, server_store::RustProjects::owned()),
-            Outcome::Nothing {
-                plan: Plan::NoSealer,
-                attempts: 1
-            }
-        );
+        let no_keys = seal_user_file(&dir, None, server_store::RustProjects::owned());
+        assert_eq!(no_keys, Outcome::NoSealer);
+        assert!(!no_keys.quiets() && no_keys.warning().is_none());
         assert_eq!(
             std::fs::read_to_string(dir.join("providers.json")).unwrap(),
             text
