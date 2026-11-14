@@ -935,7 +935,8 @@ async fn a_slow_head_is_dropped_and_connections_are_capped() {
     let closed = tokio::time::timeout(Duration::from_secs(3), slow.read_to_end(&mut out)).await;
     assert!(closed.is_ok(), "slowloris kept");
 
-    // A body that never completes, with a live token: dropped after the request timeout, no answer.
+    // A body that never completes, with a live token: after the request timeout, Node's 408 with
+    // `Connection: close` and no body (noevia#2676 item 5), then the connection is closed.
     let lease = relay.open("slow-body", None, None).await.unwrap();
     let mut stalled = TcpStream::connect(addr).await.unwrap();
     stalled
@@ -951,7 +952,13 @@ async fn a_slow_head_is_dropped_and_connections_are_capped() {
     let mut out = Vec::new();
     let closed = tokio::time::timeout(Duration::from_secs(3), stalled.read_to_end(&mut out)).await;
     assert!(closed.is_ok(), "a stalled body kept its connection");
-    assert!(out.is_empty(), "{}", String::from_utf8_lossy(&out));
+    let answer = String::from_utf8_lossy(&out).to_ascii_lowercase();
+    assert!(answer.starts_with("http/1.1 408"), "{answer}");
+    assert!(answer.contains("connection: close"), "{answer}");
+    assert!(!answer.contains("cache-control"), "{answer}");
+    assert!(!answer.contains("keep-alive"), "{answer}");
+    assert!(answer.ends_with("\r\n\r\n"), "no body: {answer}");
+    drop(lease);
 
     // Two connections open: a third is closed at once.
     let _a = TcpStream::connect(addr).await.unwrap();
@@ -964,4 +971,121 @@ async fn a_slow_head_is_dropped_and_connections_are_capped() {
     )
     .await;
     assert_eq!(over, "", "the connection over the limit got an answer");
+}
+
+/// Reads one whole JSON answer (its `Content-Length`) off a kept-alive connection: the head, lowercased.
+async fn one_answer(s: &mut TcpStream) -> String {
+    let mut got = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let text = String::from_utf8_lossy(&got).to_string();
+        if let Some(end) = text.find("\r\n\r\n") {
+            let head = text[..end].to_ascii_lowercase();
+            let n: usize = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .map(|v| v.trim().parse().unwrap())
+                .unwrap();
+            if got.len() >= end + 4 + n {
+                return head;
+            }
+        }
+        let n = tokio::time::timeout(Duration::from_secs(5), s.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(n > 0, "closed early: {}", String::from_utf8_lossy(&got));
+        got.extend_from_slice(&buf[..n]);
+    }
+}
+
+const TOKENLESS: &str =
+    "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}";
+
+/// noevia#2676 item 5: Node's `keepAliveTimeout`. A kept-alive connection says so as Node does and
+/// is closed once idle for the keep-alive time after its answer, well before the head timeout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_kept_alive_connection_closes_after_the_keep_alive_time() {
+    let limits = bind::Limits {
+        headers_timeout: Duration::from_secs(5),
+        keep_alive_timeout: Duration::from_millis(1_500),
+        ..bind::SERVER_LIMITS
+    };
+    let (addr, _relay, _fake) = listening(rig(), limits).await;
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(TOKENLESS.as_bytes()).await.unwrap();
+    let head = one_answer(&mut s).await;
+    assert!(head.starts_with("http/1.1 401"), "{head}");
+    assert!(head.contains("connection: keep-alive"), "{head}");
+    // `Math.floor(1500 / 1000)`.
+    assert!(head.contains("keep-alive: timeout=1"), "{head}");
+    // Still served within the keep-alive time: a second request on the same connection.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    s.write_all(TOKENLESS.as_bytes()).await.unwrap();
+    assert!(one_answer(&mut s).await.starts_with("http/1.1 401"));
+    let idle_from = tokio::time::Instant::now();
+    let mut rest = Vec::new();
+    let closed = tokio::time::timeout(Duration::from_secs(4), s.read_to_end(&mut rest)).await;
+    let after = idle_from.elapsed();
+    assert!(
+        closed.is_ok(),
+        "an idle connection was kept past the keep-alive time"
+    );
+    assert!(rest.is_empty(), "{}", String::from_utf8_lossy(&rest));
+    assert!(
+        after >= Duration::from_millis(1_300) && after < Duration::from_millis(3_500),
+        "closed after {after:?}, not at the keep-alive time"
+    );
+
+    // A request that says `close` gets no keep-alive headers, as in Node.
+    let closing = raw(
+        addr,
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}",
+        Duration::from_secs(5),
+    )
+    .await
+    .to_ascii_lowercase();
+    assert!(closing.starts_with("http/1.1 401"), "{closing}");
+    assert!(!closing.contains("keep-alive"), "{closing}");
+    // HTTP/1.0 is kept alive only when it asks.
+    let old = raw(
+        addr,
+        "POST /v1/chat/completions HTTP/1.0\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}",
+        Duration::from_secs(5),
+    )
+    .await
+    .to_ascii_lowercase();
+    assert!(
+        old.starts_with("http/1.0 401") || old.starts_with("http/1.1 401"),
+        "{old}"
+    );
+    assert!(!old.contains("keep-alive: timeout"), "{old}");
+}
+
+/// A byte of a next request arrives inside the keep-alive time: the connection is the head
+/// timeout's from then on (Node clears the keep-alive timer on data), not closed as idle.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_next_request_begun_in_time_is_left_to_the_head_timeout() {
+    let limits = bind::Limits {
+        headers_timeout: Duration::from_secs(2),
+        keep_alive_timeout: Duration::from_millis(500),
+        ..bind::SERVER_LIMITS
+    };
+    let (addr, _relay, _fake) = listening(rig(), limits).await;
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(TOKENLESS.as_bytes()).await.unwrap();
+    one_answer(&mut s).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    s.write_all(b"POST /v1/chat").await.unwrap();
+    // Past the keep-alive time (the answer + 1.2 s): still open.
+    let mut one = [0u8; 1];
+    let early = tokio::time::timeout(Duration::from_millis(1_000), s.read(&mut one)).await;
+    assert!(
+        early.is_err(),
+        "closed as idle while a request was arriving: {early:?}"
+    );
+    // The head never ends: closed by the head timeout.
+    let mut rest = Vec::new();
+    let closed = tokio::time::timeout(Duration::from_secs(4), s.read_to_end(&mut rest)).await;
+    assert!(closed.is_ok(), "a head that never ends was kept");
 }
