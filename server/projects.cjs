@@ -475,9 +475,12 @@ function createProjectStore({
       } else if (remote && !project.projectFolder) project.projectFolder = await ensureProjectFolder(project);
       let file;
       try {
-        file = await uploads.ingest(currentWorkspace(), project, name, bytes, { connection: remote, storageImpl: storageClient, ...(adopt ? { ifNoneMatch } : edit && remote ? { ifMatch } : {}) });
+        // noevia#2799: a create is create-only, so a file of that name already in storage that no sync
+        // has listed yet is refused, never overwritten.
+        file = await uploads.ingest(currentWorkspace(), project, name, bytes, { connection: remote, storageImpl: storageClient, ...(adopt ? { ifNoneMatch } : edit && remote ? { ifMatch } : remote ? { ifNoneMatch: '*' } : {}) });
       } catch (err) {
         if (adopt && err && err.code === 'changed') throw new Error(`"${adoptTo}" appeared in storage while this edit was being saved, so it was not overwritten. Nothing was saved. Sync this project's Sources, then edit that file.`);
+        if (!edit && remote && err && err.code === 'changed') throw new Error(`"${uploads.destinationFor(project, name, { connection: remote })}" already exists in this project's storage and noevia has not read it, so it was not overwritten. Nothing was saved. Sync this project's Sources, then try again.`);
         if (err && err.code === 'changed') throw new Error(changedInStorage(expectName));
         if (edit && err && err.code === 'unknown') throw new Error(`The connection to storage failed while saving "${adopt ? adoptTo : expectName}", so noevia cannot tell whether the edit landed. Outcome unknown: sync this project's Sources to check whether it was saved before trying again.`);
         throw err;
