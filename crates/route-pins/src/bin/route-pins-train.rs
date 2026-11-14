@@ -1,5 +1,5 @@
-//! `route-pins-train --core DIR [--manifest FILE] [--noevia DIR] [--stage plain|edit-tests]... [--apply]`: the deletion
-//! train's core edits (route_pins::train) for the delete list rechecked at DIR, as Markdown on stdout.
+//! `route-pins-train --core DIR [--manifest FILE] [--noevia DIR] [--stage plain|edit-tests]... [--functions] [--apply]`:
+//! the deletion train's core edits (route_pins::train) for the delete list rechecked at DIR, as Markdown on stdout.
 //!
 //! It rechecks the recording's file facts at DIR (route_pins::recheck), classifies with the `--manifest` front
 //! (`noevia-server --owned-routes` of the binary the train ships; without it every refusal counts as answered), plans
@@ -12,11 +12,18 @@
 //! name the stub): edit those tests in the worktree first; the rerun then reads the stub as stage 1 (plain).
 //! The tree is read as UTF-8 (lossy) and files over 8 MiB are skipped, as in route-pins-recheck.
 //!
+//! With `--functions` it plans the "delete function" verdicts instead (route_pins::train_fn: the refusal function, its
+//! export entry, its index.cjs guard and the test statements naming it, in stubs that stay), as a separate step: run
+//! it after the file stages are applied and committed, so every plan reads the tree it edits. Stage 1 is the plans
+//! that edit no test, stage 2 the ones whose test edits were computed. `--apply` writes each edited file only when it
+//! is still byte-identical on disk to what was read.
+//!
 //! Exit codes: 0 clean (and applied with `--apply`), 1 not clean (drift needing a re-record, a plan that is not
 //! mechanical, or a post-condition problem; nothing written), 2 usage or I/O error. Inert: nothing calls it.
 
 use route_pins::recheck::{self, Tree};
 use route_pins::train::{self, Problem, SiteKind, Stage};
+use route_pins::train_fn::{self, FnProblem};
 use route_pins::{classify, embedded, Manifest};
 use std::path::Path;
 use std::process::ExitCode;
@@ -60,7 +67,7 @@ fn read_tree(dir: &str) -> Result<Tree, String> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: route-pins-train --core DIR [--manifest FILE] [--noevia DIR] [--stage plain|edit-tests]... [--apply]"
+        "usage: route-pins-train --core DIR [--manifest FILE] [--noevia DIR] [--stage plain|edit-tests]... [--functions] [--apply]"
     );
     ExitCode::from(2)
 }
@@ -89,9 +96,105 @@ fn problem_line(p: &Problem) -> String {
     }
 }
 
+fn fn_problem_line(p: &FnProblem) -> String {
+    match p {
+        FnProblem::StillInStub {
+            file,
+            function,
+            line,
+        } => format!("- `{file}`:{line} still declares, exports or uses `{function}`"),
+        FnProblem::StillCalled { file, function, at } => {
+            format!("- `{function}` of `{file}` is still called at {at}")
+        }
+        FnProblem::TestStillNames {
+            file,
+            function,
+            test,
+        } => format!("- the test {test} still names `{function}` of `{file}`"),
+        FnProblem::Stranded { file } => {
+            format!("- `{file}` is no longer reached from server/index.cjs")
+        }
+    }
+}
+
+/// `--functions`: plan, dry-run and (with `--apply`, only when clean) write the delete-function edits.
+fn run_functions(
+    core: &str,
+    tree: &Tree,
+    list: &[route_pins::Assessment],
+    stages: &[Stage],
+    write: bool,
+    mut clean: bool,
+) -> ExitCode {
+    let plans = train_fn::plan_functions(tree, list);
+    print!("{}", train_fn::report(&plans));
+    println!();
+    println!("### Dry run (functions)");
+    println!();
+    let after = match train_fn::apply_functions(tree, &plans, stages) {
+        Ok(a) => a,
+        Err(e) => {
+            println!("Refused: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let chosen: Vec<train_fn::FnPlan> = plans
+        .iter()
+        .filter(|p| stages.contains(&p.stage))
+        .cloned()
+        .collect();
+    let problems = train_fn::check_functions(tree, &after, &chosen);
+    let changed: Vec<&String> = after
+        .iter()
+        .filter(|(p, t)| tree.get(*p) != Some(*t))
+        .map(|(p, _)| p)
+        .collect();
+    println!(
+        "{} functions, {} files edited; {} problems.",
+        chosen.len(),
+        changed.len(),
+        problems.len()
+    );
+    for p in &problems {
+        println!("{}", fn_problem_line(p));
+    }
+    if !problems.is_empty() {
+        clean = false;
+    }
+    if !clean {
+        if write {
+            println!();
+            println!("Not applied: the dry run is not clean.");
+        }
+        return ExitCode::from(1);
+    }
+    if write {
+        let root = Path::new(core);
+        // Every file first checked unchanged on disk (and valid UTF-8), then all written.
+        for path in &changed {
+            let on_disk = std::fs::read(root.join(path)).unwrap_or_default();
+            if tree.get(*path).map(|t| t.as_bytes()) != Some(on_disk.as_slice()) {
+                eprintln!("route-pins-train: {path} changed or is not UTF-8; nothing written");
+                return ExitCode::from(2);
+            }
+        }
+        for path in &changed {
+            if let Some(text) = after.get(*path) {
+                if let Err(e) = std::fs::write(root.join(path), text) {
+                    eprintln!("route-pins-train: writing {path}: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        println!();
+        println!("Applied to {core}.");
+    }
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let (mut core, mut manifest, mut noevia) = (None, None, None);
-    let (mut stages, mut write) = (Vec::new(), false);
+    let (mut stages, mut write, mut functions) = (Vec::new(), false, false);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -113,6 +216,7 @@ fn main() -> ExitCode {
                 _ => return usage(),
             },
             "--apply" => write = true,
+            "--functions" => functions = true,
             _ => return usage(),
         }
     }
@@ -194,6 +298,9 @@ fn main() -> ExitCode {
             stale.len()
         );
         println!();
+    }
+    if functions {
+        return run_functions(&core, &tree, &list, &stages, write, clean);
     }
     print!("{}", train::report(&plans, noevia_tree.as_ref()));
     if let Some(n) = &noevia_tree {
