@@ -11,6 +11,10 @@
 //! - [`maybe_seal`], a front-side trigger behind `NOEVIA_RUST_PROVIDER_KEY_SEAL=1` (default off),
 //!   which nothing calls yet.
 //!
+//! With the feature and that switch, the internal store also refuses Node's own `providers.json`
+//! write ([`refuses_node_write`]); the same switch turns core onto the op (core index.cjs
+//! `frontKeySeal`), and a core whose op call meets a 404 front keeps its own write.
+//!
 //! While neither is called, core keeps sealing through the store.
 //!
 //! The front holds the file's own lock (server-projects `provider_rows::update_user`), so one
@@ -98,6 +102,17 @@ pub fn seal_user_file(
         },
         Err(_) => Outcome::Failed(Failure::StoreWrite),
     }
+}
+
+/// The 403's message for Node's `providers.json` write while the front seals the keys itself.
+pub const NODE_WRITE_REFUSED: &str =
+    "providers.json is written by the front alone while it seals provider keys (rust-provider-key-seal)";
+
+/// Whether the internal store refuses a write by Node: only one of `providers.json`, and only with
+/// the switch on (`NOEVIA_RUST_PROVIDER_KEY_SEAL=1`, read by core too, so core then asks
+/// [`seal_op`] instead). Built only with the cargo feature `rust-provider-key-seal`.
+pub fn refuses_node_write(providers_file: bool, switch_on: bool) -> bool {
+    providers_file && switch_on
 }
 
 /// The answer of `POST /v1/providers/seal-legacy { user }`.
@@ -509,5 +524,14 @@ mod tests {
             OpReply::Busy.status_body(),
             (503, serde_json::json!({ "error": "busy" }))
         );
+    }
+
+    #[test]
+    fn only_nodes_providers_write_is_refused_and_only_with_the_switch() {
+        assert!(refuses_node_write(true, true));
+        assert!(!refuses_node_write(true, false));
+        assert!(!refuses_node_write(false, true));
+        assert!(!refuses_node_write(false, false));
+        assert!(!NODE_WRITE_REFUSED.contains("enc:"));
     }
 }

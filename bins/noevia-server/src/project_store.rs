@@ -81,6 +81,9 @@
 //!                                                   | 500 `seal_failed` / `store_write_failed`
 //!   `sealed` counts the keys sealed by this call (0: none left, no file, or a file that is not rows,
 //!   which is never rewritten). The answer never holds a key. Without the feature: 404.
+//!   With the feature and `NOEVIA_RUST_PROVIDER_KEY_SEAL=1` (the same switch turns core's
+//!   migration onto this op), `POST /v1/write` of `providers.json` is refused, 403: the front is the
+//!   file's only writer.
 //!
 //! The preset reload baseline's authority (port contract 2026-11-04 §4, capability
 //! `rust-preset-baseline`; model_maint/reload.rs [`crate::model_maint::reload::Guard::bridge`]).
@@ -240,6 +243,15 @@ async fn handle(store: Store, headers: HeaderMap, raw: Bytes, write: bool) -> Re
         Ok(t) => t,
         Err(why) => return error(StatusCode::BAD_REQUEST, why),
     };
+    // With the front sealing provider keys itself, Node's one providers.json write (its own
+    // seal-on-load migration) is refused: the front is then the file's only writer.
+    #[cfg(feature = "rust-provider-key-seal")]
+    {
+        use crate::provider_key_seal_host::{enabled, refuses_node_write, NODE_WRITE_REFUSED};
+        if write && refuses_node_write(file == StoreFile::Providers, enabled()) {
+            return error(StatusCode::FORBIDDEN, NODE_WRITE_REFUSED);
+        }
+    }
     let done = tokio::task::spawn_blocking(move || {
         if !write {
             return match store_api::read(&store.data_dir, &user, file) {
