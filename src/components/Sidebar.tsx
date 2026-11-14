@@ -19,7 +19,7 @@ import { hasTag, tagTree } from '../chat-organise';
 import type { TagNode } from '../chat-organise';
 import { chatMoveTargets } from '../chat-move';
 import type { SearchResultKind } from '../sidebar-search';
-import { searchSpacePages } from '../space-page-search';
+import { createPageSearchSession } from '../space-page-search';
 import type { PageSearch } from '../space-page-search';
 import { fetchToolboxes, fetchProfile, searchChatText } from '../api';
 import { downloadChatExport } from '../chat-export';
@@ -287,11 +287,13 @@ export function Sidebar({
   // A `#tag` (with chat organisation on) filters chats only: pages carry no tags, so nothing is asked.
   const pageTagQuery = !!organise && parseSidebarQuery(query).tags.length > 0;
   const pageSearchOn = !!onOpenSpaces && !!onOpenSpacePage && mode !== 'code' && !pageTagQuery;
+  // #2617: the Space list is kept while a search is open (a minute at most), so refining a query asks only for the pages.
+  const pageSearchSession = useRef<ReturnType<typeof createPageSearchSession> | null>(null);
   useEffect(() => {
-    if (!pageSearchOn || textQuery.length < 2 || queryTooLong) { setPageHits(null); return; }
+    if (!pageSearchOn || textQuery.length < 2 || queryTooLong) { pageSearchSession.current?.clear(); setPageHits(null); return; }
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      searchSpacePages(textQuery, controller.signal)
+      (pageSearchSession.current ??= createPageSearchSession()).search(textQuery, controller.signal)
         .then((r) => { if (!controller.signal.aborted) setPageHits({ ...r, query: textQuery }); })
         .catch(() => { if (!controller.signal.aborted) setPageHits({ hits: [], incomplete: false, query: textQuery }); });
     }, 300);

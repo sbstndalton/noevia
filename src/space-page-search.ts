@@ -47,3 +47,37 @@ export async function searchSpacePages(query: string, signal?: AbortSignal, api:
   if (hits.length > PAGE_SEARCH_MAX) incomplete = true;
   return { hits: hits.slice(0, PAGE_SEARCH_MAX), incomplete };
 }
+
+export const SPACE_LIST_KEEP_MS = 60_000;
+export interface PageSearchSession {
+  search: (query: string, signal?: AbortSignal) => Promise<PageSearch>;
+  /** Forget the kept Space list (the search closed). */
+  clear: () => void;
+}
+
+/** One open sidebar search (#2617): the Space list is asked once and kept for a minute or until `clear`, so refining a query costs
+ *  only the page requests. A failed list is not kept. The list request is shared, so it is not tied to one query's `signal`; each
+ *  caller still stops waiting when its own signal aborts. */
+export function createPageSearchSession(api: PageSearchApi = { listSpaces, listPages }, now: () => number = Date.now): PageSearchSession {
+  let kept: { at: number; list: Promise<SpaceList> } | null = null;
+  const spacesFor = (signal?: AbortSignal): Promise<SpaceList> => {
+    if (!kept || now() - kept.at >= SPACE_LIST_KEEP_MS) {
+      const list = api.listSpaces();
+      const entry = { at: now(), list };
+      kept = entry;
+      list.catch(() => { if (kept === entry) kept = null; });
+    }
+    const list = kept.list;
+    if (!signal) return list;
+    if (signal.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'));
+    return new Promise<SpaceList>((resolve, reject) => {
+      const stop = () => reject(new DOMException('Aborted', 'AbortError'));
+      signal.addEventListener('abort', stop, { once: true });
+      list.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+    });
+  };
+  return {
+    search: (query, signal) => searchSpacePages(query, signal, { listSpaces: spacesFor, listPages: api.listPages }),
+    clear: () => { kept = null; },
+  };
+}
