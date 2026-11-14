@@ -56,7 +56,9 @@ pub(crate) fn normpath(p: &[u8]) -> Vec<u8> {
         if comp.is_empty() || comp == b"." {
             continue;
         }
-        if comp != b".." || (initial == 0 && comps.is_empty()) || comps.last() == Some(&&b".."[..])
+        if comp != b".."
+            || (initial == 0 && comps.is_empty())
+            || comps.last() == Some(&b"..".as_slice())
         {
             comps.push(comp);
         } else if !comps.is_empty() {
@@ -91,7 +93,10 @@ fn join_real(
     }
     while !rest.is_empty() {
         let (name, tail) = match rest.iter().position(|&b| b == b'/') {
-            Some(i) => (rest[..i].to_vec(), rest[i + 1..].to_vec()),
+            Some(i) => {
+                let (head, tail) = rest.split_at(i);
+                (head.to_vec(), tail.get(1..).unwrap_or_default().to_vec())
+            }
             None => (rest.clone(), Vec::new()),
         };
         rest = tail;
@@ -172,7 +177,7 @@ pub(crate) fn within(root: &[u8], candidate: &[u8]) -> bool {
     if root == b"/" {
         return candidate.first() == Some(&b'/');
     }
-    candidate.len() > root.len() && candidate.starts_with(root) && candidate[root.len()] == b'/'
+    candidate.starts_with(root) && candidate.get(root.len()) == Some(&b'/')
 }
 
 /// `str(pathlib.PurePosixPath(p))` for the paths the backends build: repeated and trailing
@@ -204,7 +209,7 @@ pub(crate) fn parent(p: &[u8]) -> Vec<u8> {
     match p.iter().rposition(|&b| b == b'/') {
         Some(0) => b"/".to_vec(),
         Some(1) if p.starts_with(b"//") => b"//".to_vec(),
-        Some(i) => p[..i].to_vec(),
+        Some(i) => p.get(..i).unwrap_or_default().to_vec(),
         None => b".".to_vec(),
     }
 }
@@ -213,13 +218,14 @@ pub(crate) fn parent(p: &[u8]) -> Vec<u8> {
 pub(crate) fn name(p: &[u8]) -> Vec<u8> {
     let p = pure(p);
     match p.iter().rposition(|&b| b == b'/') {
-        Some(i) => p[i + 1..].to_vec(),
+        Some(i) => p.get(i + 1..).unwrap_or_default().to_vec(),
         None if p == b"." => Vec::new(),
         None => p,
     }
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

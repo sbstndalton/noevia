@@ -19,6 +19,7 @@ pub mod py;
 pub mod realpath;
 pub mod s3;
 pub mod snapshot;
+pub mod tenant;
 pub mod volume;
 
 pub use error::Error;

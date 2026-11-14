@@ -3,6 +3,12 @@
 //! decoded query in order, the headers that matter, body digest) and, fed the recorded replies,
 //! return the recorded results. The fixture is `tests/fixtures/s3.json`, or the file named by
 //! `DIARY_CORPUS_BACKEND_S3_FIXTURES` (CI records a fresh one first).
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;

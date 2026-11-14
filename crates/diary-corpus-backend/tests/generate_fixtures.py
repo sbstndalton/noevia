@@ -14,18 +14,20 @@ runner's uid as "$UID". `--check` exits 1 when the fresh recording differs from 
 from __future__ import annotations
 
 import argparse
+import ast
 import base64
 import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
 import types
 from pathlib import Path
 
-SOURCES = ["dedicated_storage.py", "local_storage.py", "storage.py", "diary_migration.py", "managed_storage.py"]
+SOURCES = ["dedicated_storage.py", "local_storage.py", "storage.py", "diary_migration.py", "managed_storage.py", "app.py"]
 FIXED_NS = 1_731_600_000_123_456_789
 UUID_A = "0f8e2d1c-3b4a-4c5d-9e6f-a1b2c3d4e5f6"
 UUID_B = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
@@ -279,7 +281,7 @@ def local_cases(mods):
         ]),
         ("text-replacement", [{"write": "c/bad.md", "b64": b64(b"a\xffb\xc3(\xe2\x82\xed\xa0\x80z\xf0\x9f\x98\xf4\x90\x80\x80!")}],
          {"root": "$TMP/c"}, [{"op": "get_text", "path": "bad.md"}, get("bad.md")]),
-        ("nested-parents", [], {"root": "$TMP/c"}, [put("a/b/c/d.md", b"deep"), {"op": "tree"}, lst("a/b"), lst("/a/b/")]),
+        ("nested-parents", [], {"root": "$TMP/c"}, [put("a/b/c/d.md", b"deep"), {"op": "tree"}, {"op": "touch_all"}, lst("a/b"), lst("/a/b/")]),
         ("paths", [{"mkdir": "c/in"}, {"mkdir": "out"}, {"write": "out/secret.md", "text": "no"},
                    {"symlink": "c/escape", "target": "$TMP/out"}, {"symlink": "c/inside", "target": "$TMP/c/in"}],
          {"root": "$TMP/c"}, [
@@ -295,6 +297,7 @@ def local_cases(mods):
             get("in/via.md"),
             {"op": "exists", "path": "escape/secret.md"},
             lst("escape"),
+            {"op": "touch_all"},
             lst("inside"),
             get("a\u0000b.md"),
             put("é/ü ß.md", "Grüße".encode()),
@@ -321,7 +324,7 @@ def local_cases(mods):
          {"root": "$TMP/c"}, [
             {"op": "exists", "path": p} for p in ("f.md", "d", "lf", "broken", "missing", "", "loop", "f.md/x")
         ]),
-        ("listing", [{"write": "c/b.md", "text": "bb"}, {"write": "c/A.md", "text": "a"}, {"write": "c/a.md", "text": "aaa"},
+        ("listing", [{"write": "c/b.md", "text": "bb"}, {"write": "c/A.md", "text": "a"}, {"write": "c/a b.md", "text": "aaa"},
                      {"write": "c/C/x.md", "text": "x"}, {"write": "c/ä.md", "text": "u"}, {"write": "c/Z.md", "text": "z"},
                      {"write": "c/_.md", "text": "_"}, {"write": "c/.hidden", "text": "h"},
                      {"write": "outside.md", "text": "o"}, {"symlink": "c/out", "target": "$TMP/outside.md"},
@@ -336,7 +339,7 @@ def local_cases(mods):
             {"op": "close"}, get("f.md"), put("g.md", b"g"), put("deleted/tree.md", b"x"), {"op": "tree"}]),
         ("volume-ok", [{"mkdir": "v"}, {"write": f"v/{marker}", "text": UUID_A + "\n"}],
          {"root": "$TMP/v", "volume_identity": UUID_A}, [
-            put("diary/x.md", b"x"), get("diary/x.md"), lst("diary"), {"op": "exists", "path": "diary/x.md"},
+            put("diary/x.md", b"x"), get("diary/x.md"), {"op": "touch_all"}, lst("diary"), {"op": "exists", "path": "diary/x.md"},
             {"op": "corrupt_marker"}, get("diary/x.md"), put("diary/y.md", b"y"), lst("diary"),
             {"op": "exists", "path": "diary/x.md"}, {"op": "create_directory", "path": "z"}]),
         ("volume-missing-root", [], {"root": "$TMP/v", "volume_identity": UUID_A}, [{"op": "tree"}]),
@@ -344,7 +347,7 @@ def local_cases(mods):
         ("volume-empty-identity", [], {"root": "$TMP/v", "volume_identity": ""}, [{"op": "tree"}]),
         ("reader-uid", [], {"root": "$TMP/c", "reader_uid": "$UID"}, [put("x.md", b"owned"), {"op": "tree"}]),
         ("root-symlink", [{"mkdir": "real"}, {"symlink": "link", "target": "$TMP/real"}], {"root": "$TMP/link/sub"},
-         [put("x.md", b"x"), {"op": "tree"}, lst("")]),
+         [put("x.md", b"x"), {"op": "tree"}, {"op": "touch_all"}, lst("")]),
         ("root-dotdot", [{"mkdir": "a/b"}], {"root": "$TMP/a/b/../c"}, [put("x.md", b"x"), {"op": "tree"}]),
         ("root-under-file", [{"write": "f", "text": "f"}], {"root": "$TMP/f/c"}, []),
     ]
@@ -703,6 +706,101 @@ def guard_cases(mods):
     return out
 
 
+# Names the extracted app.py statements may use; anything else means the shipped code changed shape.
+TENANT_NAMES = {"user_id", "storage", "storage_header", "json", "base64", "volume", "_set_cfg", "cfg", "legacy_owner", "re",
+                "region", "tenant_root", "fresh", "tenant_db", "local_root", "Path", "str", "any", "Exception"}
+
+
+def tenant_choice(agent: Path):
+    """app.py _build_tenant_state_locked's corpus choice, from `storage = None` to the second `fresh =`,
+    compiled from the shipped source with _set_cfg (no FastAPI import, no managed activation)."""
+    tree = ast.parse((agent / "app.py").read_text(encoding="utf-8"))
+    funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    body = funcs["_build_tenant_state_locked"].body
+    start = next(i for i, st in enumerate(body) if ast.unparse(st) == "storage = None")
+    end = next(i for i, st in enumerate(body) if isinstance(st, ast.If) and ast.unparse(st.test).startswith("fresh and"))
+    stmts = body[start:end]
+    used = {n.id for st in stmts for n in ast.walk(st) if isinstance(n, ast.Name)}
+    assert used <= TENANT_NAMES, sorted(used - TENANT_NAMES)
+    params = ["cfg", "storage_header", "volume", "legacy_owner", "tenant_root", "tenant_db", "user_id"]
+    func = ast.FunctionDef(
+        name="corpus_choice",
+        args=ast.arguments(posonlyargs=[], args=[ast.arg(arg=a) for a in params], kwonlyargs=[], kw_defaults=[], defaults=[]),
+        body=stmts + [ast.parse("return fresh").body[0]], decorator_list=[], returns=None, type_params=[])
+    module = ast.Module(body=[funcs["_set_cfg"], func], type_ignores=[])
+    ast.fix_missing_locations(module)
+    namespace = {"json": json, "base64": base64, "re": re, "Path": Path}
+    exec(compile(module, "app.py:_build_tenant_state_locked", "exec"), namespace)  # noqa: S102 - the shipped source
+    return namespace["corpus_choice"]
+
+
+def header(descriptor):
+    return base64.urlsafe_b64encode(json.dumps(descriptor).encode()).decode().rstrip("=")
+
+
+def tenant_cases(mods, agent):
+    choose = tenant_choice(agent)
+    Config = mods["config"].Config
+    local_base = {"retrieval": {"db_path": "$TMP/data/index.db"},
+                  "corpus": {"backend": "local", "root": "Diary", "monthly_prefix": "Monthly",
+                             "local": {"root": "$TMP/base-corpus"}, "webdav": {"remote_root": "R"}}}
+    dav_base = {"corpus": {"backend": "webdav", "root": "Diary", "webdav": {"base_url": "https://dav.qa.example.invalid/remote.php/dav/files/qa",
+                                                                         "username": "qa-user", "password": "qa-secret"}}}
+    nextcloud = {"kind": "nextcloud", "baseUrl": "https://cloud.qa.example.invalid/remote.php/dav/files/qa", "username": "qa-user",
+                 "secret": "qa-app-token", "corpusRoot": "Cowork/Diary"}
+    s3 = {"kind": "s3", "baseUrl": "https://s3.qa.example.invalid", "bucket": "qa-bucket", "username": "QAKEY",
+          "secret": "qa-secret", "region": "eu-west-3", "corpusRoot": "qa/diary"}
+    volume = {"root": "$TMP/vol", "prefix": "d", "reader_uid": 1000}
+    tenant_files = [{"write": "users/t/corpus/2026/x.md", "text": "x"}]
+    cases = [
+        ("fresh-local", local_base, None, None, False, []),
+        ("existing-index", local_base, None, None, False, [{"write": "users/t/index.db", "text": ""}]),
+        ("existing-corpus", local_base, None, None, False, tenant_files),
+        ("empty-corpus-dir", local_base, None, None, False, [{"mkdir": "users/t/corpus"}]),
+        ("corpus-is-file", local_base, None, None, False, [{"write": "users/t/corpus", "text": "f"}]),
+        ("volume", local_base, None, volume, False, []),
+        ("volume-and-descriptor", local_base, nextcloud, volume, False, []),
+        ("volume-no-uid", local_base, None, {"root": "$TMP/vol", "prefix": ""}, False, []),
+        ("nextcloud", local_base, nextcloud, None, False, []),
+        ("webdav", local_base, {**nextcloud, "kind": "webdav"}, None, False, []),
+        ("webdav-missing-fields", local_base, {"kind": "webdav"}, None, False, []),
+        ("webdav-odd-values", local_base, {"kind": "webdav", "baseUrl": 5, "username": None, "secret": ["x"], "corpusRoot": 0}, None, False, []),
+        ("s3", local_base, s3, None, False, []),
+        ("s3-missing-fields", local_base, {"kind": "s3"}, None, False, []),
+        ("local-descriptor", local_base, {"kind": "local", "corpusRoot": "ignored"}, None, False, []),
+        ("unknown-kind", local_base, {"kind": "S3"}, None, False, []),
+        ("empty-descriptor", local_base, {}, None, False, []),
+        ("legacy-owner", local_base, None, None, True, []),
+        ("legacy-owner-dav-base", dav_base, None, None, True, []),
+        ("legacy-owner-nextcloud", local_base, nextcloud, None, True, []),
+        ("legacy-owner-local-descriptor", dav_base, {"kind": "local"}, None, True, []),
+        ("dav-base-tenant", dav_base, None, None, False, []),
+    ]
+    for region in ["EU-West-3", " eu-west-3 ", "", None, "bad region!", "x" * 33, "x" * 32, 5, 1.5, True, "\u212a", {"a": 1}, "us_east"]:
+        cases.append((f"s3-region-{json.dumps(region)}", local_base, {**s3, "region": region}, None, False, []))
+    out = []
+    for name, base, descriptor, vol, legacy, fs in cases:
+        tmp = os.path.realpath(tempfile.mkdtemp(prefix="r17-tenant-"))
+        rec = Recorder(tmp)
+        try:
+            setup(fs, tmp)
+            cfg = Config(expand(json.loads(json.dumps(base)), tmp))
+            tenant_root = Path(tmp) / "users" / "t"
+            tenant_root.mkdir(parents=True, exist_ok=True)
+            vol_value = expand(vol, tmp) if vol is not None else None
+            try:
+                fresh = choose(cfg, header(descriptor) if descriptor is not None else "", vol_value, legacy,
+                               tenant_root, tenant_root / "index.db", UUID_A)
+                expected = {"value": {"cfg": rec.sub(cfg.as_dict()), "fresh": fresh}}
+            except Exception as exc:  # noqa: BLE001
+                expected = {"error": rec.error(exc)}
+            out.append({"name": name, "base": base, "descriptor": descriptor, "volume": vol, "legacy_owner": legacy,
+                        "fs": fs, "expected": expected})
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    return out
+
+
 def main() -> int:
     argp = argparse.ArgumentParser()
     argp.add_argument("--source", required=True, type=Path, help="noevia-services diary/agent directory")
@@ -725,6 +823,7 @@ def main() -> int:
         "local_snapshot_cases": local_snapshot_cases(mods),
         "settings_cases": settings_cases(mods),
         "guard_cases": guard_cases(mods),
+        "tenant_cases": tenant_cases(mods, args.source),
     }
     text = json.dumps(data, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
     args.out.write_text(text, encoding="utf-8")

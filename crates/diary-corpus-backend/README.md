@@ -35,7 +35,12 @@ precedence, `tempfile.mkstemp`'s mode 0600 and name alphabet), because "inside t
 is decided on those results.
 
 ## Named differences
-- **D3** One write lock per backend instead of one per resolved path (stricter).
+- **D3** One write lock per backend instead of one per resolved path (stricter). Through the
+  leaf, each call is its own process: the Python adapter holds that lock and the closed flag
+  (src/leaf.rs lists the caller's duties).
+- **D3b** Leaf capacity: a file over about 6 MiB (an 8 MiB base64 reply) or a write over about
+  3 MiB cannot pass through the leaf (`LeafUnavailable`); an import snapshot of such a corpus
+  through the Python adapter fails retryably. Editor writes are capped at 512 KiB.
 - **D4** A file name that is not UTF-8 is refused (`UnicodeEncodeError`); Python carries it as
   surrogate escapes.
 - **D5** `DIARY_LOCAL_VOLUMES` JSON that Python reads but serde_json does not (`NaN`,

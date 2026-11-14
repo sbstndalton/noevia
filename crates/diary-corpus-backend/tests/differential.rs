@@ -1,6 +1,12 @@
 //! Replays the recording of the frozen Python backends (tests/generate_fixtures.py) against the
 //! port. The fixture is `tests/fixtures/corpus-backend.json`, or the file named by
 //! `DIARY_CORPUS_BACKEND_FIXTURES` (CI records a fresh one and replays it before comparing).
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -739,5 +745,34 @@ fn legacy_write_guard() {
             case["backend_events"],
             "{label}: backend events"
         );
+    }
+}
+
+#[test]
+fn tenant_corpus_choice() {
+    let f = fixtures();
+    let cases = f["tenant_cases"].as_array().unwrap();
+    assert!(cases.len() >= 30);
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let tmp = Tmp::new();
+        setup(&case["fs"], &tmp);
+        let expand = |v: &Value| -> Value {
+            serde_json::from_str(&tmp.expand(&serde_json::to_string(v).unwrap())).unwrap()
+        };
+        let base = expand(&case["base"]);
+        let tenant_root = Path::new(&tmp.path).join("users/t");
+        fs::create_dir_all(&tenant_root).unwrap();
+        let volume = expand(&case["volume"]);
+        let got = diary_corpus_backend::tenant::tenant_corpus(
+            &base,
+            "0f8e2d1c-3b4a-4c5d-9e6f-a1b2c3d4e5f6",
+            case["descriptor"].as_object(),
+            volume.as_object(),
+            case["legacy_owner"].as_bool().unwrap(),
+            &tenant_root,
+        )
+        .map(|t| json!({"cfg": t.cfg, "fresh": t.fresh}));
+        check(name, Some(&tmp), &case["expected"], got);
     }
 }

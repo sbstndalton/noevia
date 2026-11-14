@@ -168,7 +168,10 @@ fn parse_float(s: &str) -> Option<f64> {
     let mut clean = String::with_capacity(t.len());
     for (i, &b) in bytes.iter().enumerate() {
         if b == b'_' {
-            let before = i > 0 && bytes[i - 1].is_ascii_digit();
+            let before = i
+                .checked_sub(1)
+                .and_then(|j| bytes.get(j))
+                .is_some_and(u8::is_ascii_digit);
             let after = bytes.get(i + 1).is_some_and(u8::is_ascii_digit);
             if !before || !after {
                 return None;
@@ -208,16 +211,16 @@ fn dump(v: &Value, out: &mut String) {
             out.push(']');
         }
         Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
+            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
             out.push('{');
-            for (i, key) in keys.into_iter().enumerate() {
+            for (i, (key, value)) in entries.into_iter().enumerate() {
                 if i > 0 {
                     out.push_str(", ");
                 }
                 dump_str(key, out);
                 out.push_str(": ");
-                dump(&map[key], out);
+                dump(value, out);
             }
             out.push('}');
         }

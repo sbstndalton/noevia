@@ -130,7 +130,8 @@ fn temp_name(state: &RandomState, counter: u64) -> String {
     let mut bits = hasher.finish();
     (0..8)
         .map(|_| {
-            let c = TEMP_CHARS[(bits % TEMP_CHARS.len() as u64) as usize] as char;
+            let index = usize::try_from(bits % TEMP_CHARS.len() as u64).unwrap_or(0);
+            let c = char::from(TEMP_CHARS.get(index).copied().unwrap_or(b'a'));
             bits /= TEMP_CHARS.len() as u64;
             c
         })
@@ -414,6 +415,7 @@ impl CorpusBackend for LocalBackend {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

@@ -146,7 +146,9 @@ fn canonical_query(query: &[(String, String)]) -> String {
 
 fn hmac(key: &[u8], msg: &str) -> Vec<u8> {
     // HMAC accepts keys of any length; new_from_slice cannot fail for it.
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("hmac key");
+    let Ok(mut mac) = <Hmac<Sha256> as Mac>::new_from_slice(key) else {
+        return Vec::new(); // unreachable: HMAC takes keys of any length
+    };
     mac.update(msg.as_bytes());
     mac.finalize().into_bytes().to_vec()
 }
@@ -619,10 +621,9 @@ impl<T: Transport> CorpusBackend for S3Backend<T> {
             format!("{}/", self.prefix)
         };
         let relative = |full: &str| -> String {
-            if !stripped.is_empty() && full.starts_with(&stripped) {
-                full[stripped.len()..].to_owned()
-            } else {
-                full.to_owned()
+            match full.strip_prefix(stripped.as_str()) {
+                Some(rest) if !stripped.is_empty() => rest.to_owned(),
+                _ => full.to_owned(),
             }
         };
         let mut entries = Vec::new();
@@ -651,11 +652,7 @@ impl<T: Transport> CorpusBackend for S3Backend<T> {
             }
             let rel = relative(&full_key);
             let name = rel.rsplit('/').next().unwrap_or_default().to_owned();
-            let parent = if rel.contains('/') {
-                &rel[..rel.len() - name.len() - 1]
-            } else {
-                ""
-            };
+            let parent = rel.rsplit_once('/').map_or("", |(parent, _)| parent);
             if parent != directory {
                 continue;
             }

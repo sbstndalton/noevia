@@ -8,6 +8,15 @@
 //! `{"op": "check_volume", "root", "identity"}`. File bytes travel as standard base64.
 //! Replies: `{"value": …}` or `{"error": {"type", "message"?, "errno"?, "filename"?, …}}`; a
 //! malformed request is a non-zero exit (the caller's `LeafUnavailable`).
+//!
+//! The caller's duties (each call is its own process, with only PATH in its environment):
+//! - expand `~` in `open.root` itself (the leaf has no HOME and refuses a `~` root);
+//! - keep the backend's state: the write lock around `put` and `create_directory` (two
+//!   concurrent create-only puts would otherwise both see "missing") and the closed flag
+//!   (a `put` after `close` must be refused before any call);
+//! - stay within the transport's caps: an 8 MiB reply holds a file of about 6 MiB in base64,
+//!   a 4 MiB request a `put` of about 3 MiB; past them the call is unavailable.
+//! `if_none_match: null` means no precondition (as any value other than `"*"`).
 
 use crate::volume::{check_volume, tenant_volume};
 use crate::{CorpusBackend, Error, LocalBackend, Put};
@@ -85,7 +94,12 @@ pub fn handle(req: &Value) -> Result<Value, BadRequest> {
                 .map_err(|_| BadRequest("b64"))?;
             let put = Put {
                 if_match: opt_text(req, "if_match")?.map(str::to_owned),
-                if_none_match: opt_text(req, "if_none_match")?.unwrap_or("*").to_owned(),
+                if_none_match: match req.get("if_none_match") {
+                    None => "*".to_owned(),
+                    Some(_) => opt_text(req, "if_none_match")?
+                        .unwrap_or_default()
+                        .to_owned(),
+                },
                 max_retries: 5,
             };
             backend(req)?
