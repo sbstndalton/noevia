@@ -292,7 +292,8 @@ test('the files context request: plain records with their content read, the acce
     { projectId: 'p', files: [], query: 'q' }, { projectId: 'p', files: [null], query: 'q' }, { projectId: 'p', files: [['a']], query: 'q' },
     { projectId: 'p', files: [throwing], query: 'q' },
     { projectId: 'p', files: [small('big', 'x'.repeat(retrieval.FILES_CONTEXT_MAX_BYTES))], query: 'q' }]) {
-    assert.equal(retrieval.filesContextRequest(args), null, JSON.stringify(args).slice(0, 80));
+    // A static label: JSON.stringify(args) would run the throwing getter.
+    assert.equal(retrieval.filesContextRequest(args), null, Object.keys(args).join(','));
   }
 });
 
