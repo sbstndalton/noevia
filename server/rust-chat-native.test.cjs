@@ -454,10 +454,12 @@ test('a recoverable preparation that stays here after all lets go of its journal
   assert.equal(journals.size(), 0);
   // The client leaves before the cut: no frame goes out, the journal is not handed over and is finished at once.
   let res = null;
+  const counts = require('./chat-handoff-counts.cjs').createCounts({ log: () => {} });
   const left = await runTurn(t, { requested: true, caps, frames: answer, ...diary, before: (d) => { dir = d; }, onRes: (r) => { res = r; },
     body: body('qa-preparation-0004'),
-    deps: { ...diary.deps, chatToolRouter: { select: async (ids) => { res.emit('close'); return { ids, routed: false }; } } } });
+    deps: { ...diary.deps, handoffCounts: counts, chatToolRouter: { select: async (ids) => { res.emit('close'); return { ids, routed: false }; } } } });
   assert.equal(left.events.some((e) => e.type === 'prepared'), false);
+  assert.deepEqual(counts.snapshot().first, { aborted: 1 }, 'the client-gone check before the cut ended it');
   assert.equal(read(dir, 'qa-preparation-0004').state, 'uncertain');
   assert.equal(journals.size(), 0);
 });
