@@ -644,7 +644,10 @@ mod tests {
         }
     }
 
+    /// Moves the paused clock after every ready task ran: a timer task spawned just before must
+    /// have made its sleep first, or its deadline would count from the moved clock.
     async fn advance(ms: u64) {
+        settle().await;
         tokio::time::advance(Duration::from_millis(ms)).await;
         settle().await;
     }
