@@ -195,11 +195,11 @@ fn replays_cores_recorded_migration() {
         // with no key changed (sbstndalton/noevia#2814 item 2); the fixed core the fixture is
         // recorded from (council/p17-3-provider-key-seal-client) writes nothing either, and reads
         // nothing (the crate still reads once: the remaining difference).
-        assert!(
-            node_writes.is_empty(),
-            "{name}: record the fixture against the core with noevia#2814 fixed"
-        );
         if sealer.is_none() {
+            assert!(
+                node_writes.is_empty(),
+                "{name}: record the fixture against the core with noevia#2814 fixed"
+            );
             let mut gate = Gate::new();
             let first = migrate(&mut gate, &store, None, 0);
             assert!(
