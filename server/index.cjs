@@ -337,7 +337,10 @@ const modelManager = createModelManager({
   // noevia#2115: the inference gate's admin token, for an admin's "unload anyway" and the memory watchdog.
   gateAdminToken: process.env.INFERENCE_GATE_ADMIN_TOKEN || null,
 });
-const folderSync = process.env.MODEL_LOADER_URL ? require('./model-folder-sync.cjs').createFolderSync({
+// With NOEVIA_RUST_FOLDER_SYNC=rust the front scans the models folder (noevia-rs bins/noevia-server
+// folder_sync.rs, same state file); Core must not register the same files beside it.
+const FOLDER_SYNC_SWITCH = 'NOEVIA_RUST_FOLDER_SYNC';
+const folderSync = process.env.MODEL_LOADER_URL && process.env[FOLDER_SYNC_SWITCH] !== 'rust' ? require('./model-folder-sync.cjs').createFolderSync({
   stateFile: path.join(DATA_DIR, 'model-folder-sync.json'),
   listUnregistered: async () => {
     const r = await modelService.managerFetch('models');

@@ -167,3 +167,29 @@ test('#2305 configured loader wires the gated folder writer after manager creati
     assert.equal(writes, 1); assert.equal(reloads, 1); assert.equal(held, false);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// The front owns the scan under NOEVIA_RUST_FOLDER_SYNC=rust: Core's wiring builds no sync (and so starts none).
+test('NOEVIA_RUST_FOLDER_SYNC=rust leaves the folder scan to the front', async () => {
+  const vm = require('node:vm');
+  const source = fs.readFileSync(path.join(__dirname, 'index.cjs'), 'utf8');
+  const from = source.indexOf('// User-created projects;');
+  const to = source.indexOf('// noevia#2115: leases still held', from);
+  assert.ok(from >= 0 && to > from);
+  assert.match(source.slice(from, to), /process\.env\[FOLDER_SYNC_SWITCH\] !== 'rust'/);
+  for (const [value, built] of [['rust', false], ['', true], ['1', true], ['RUST', true]]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'folder-sync-switch-'));
+    const manager = { tuningActive: () => false, writePresets: async () => ({ reload: null }), reloadPresets: () => ({ ok: false }) };
+    const context = {
+      process: { env: { MODEL_LOADER_URL: 'http://synthetic-loader.invalid', LLAMACPP_AUTOCONFIG_MEMORY_GIB: '8', NOEVIA_RUST_FOLDER_SYNC: value } },
+      path, DATA_DIR: dir, MODEL_MANAGER_KIND: 'llamacpp', MODEL_MANAGER_BASE: 'http://synthetic-router.invalid', INFERENCE_KEY: 'synthetic',
+      require, console, inferenceBudget: {}, fetchJson: () => { throw Error('no network during construction'); },
+      PROJECT_STORE: null, FRONT_SECRET: '',
+      createModelManager: () => manager,
+      modelService: { async managerFetch() { throw Error('no scan in this test'); } },
+    };
+    try {
+      vm.runInNewContext(source.slice(from, to) + '\n;globalThis.sync = folderSync;', context, { timeout: 1000 });
+      assert.equal(context.sync !== null, built, `NOEVIA_RUST_FOLDER_SYNC=${JSON.stringify(value)}`);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+});
