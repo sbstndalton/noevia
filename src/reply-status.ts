@@ -4,8 +4,9 @@ import type { StatusDetail } from './chat-labels';
 // noevia#2115: a status line that describes a wait is true only until the wait ends. The server sends no further
 // status once the model is granted or loaded, so the client ends the line itself when the answer starts.
 
-/** Status ids that describe a wait the server never announces the end of. */
-const TRANSIENT_STATUS_IDS: ReadonlySet<string> = new Set(['waitingForModel', 'loadingModel']);
+/** Status ids that describe a wait the server never announces the end of. The compaction lines (#2137) are the same: core sends one just
+ *  before the context meter and no word when it is done, so "Compacting…" would stay next to the streamed answer. */
+const TRANSIENT_STATUS_IDS: ReadonlySet<string> = new Set(['waitingForModel', 'loadingModel', 'compactingOlder', 'compactingTools']);
 
 export type StatusPatch = { processingStatus?: string; processingStatusId?: string; processingStatusDetail?: StatusDetail };
 
