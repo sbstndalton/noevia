@@ -23,7 +23,7 @@
 //!   boxes as fallback, no tool cap, and the router's `topK`/`threshold`; no answer or an empty one
 //!   is `no toolbox matched`; `narrowed` is whether a selected box was left out.
 //!
-//! Fixed on the way (noevia#2830):
+//! Fixed on the way (noevia#2821):
 //! - Node caches whatever position `i` of the reply holds, so a reply with fewer vectors than texts
 //!   stores `undefined` for the rest and those boxes never rank again until the entry is evicted;
 //!   here a missing vector is not cached (the box goes unranked this turn and is asked again next
@@ -266,7 +266,7 @@ impl Selection {
     /// `reason` of a kept selection.
     pub fn reason(&self) -> Option<&str> {
         match self {
-            Selection::Kept { reason, .. } => Some(reason),
+            Selection::Kept { reason, .. } => Some(reason.as_str()),
             Selection::Routed { .. } => None,
         }
     }
