@@ -191,8 +191,14 @@ fn replays_cores_recorded_migration() {
         };
         let node_writes: Vec<String> = strings(c.get("writes")).into_iter().flatten().collect();
 
-        // The known difference: without secrets core rewrites the file on every migration with
-        // no key changed (sbstndalton/noevia#2814 item 2); the crate writes nothing.
+        // Without secrets: the crate writes nothing. Core main rewrote the file on every migration
+        // with no key changed (sbstndalton/noevia#2814 item 2); the fixed core the fixture is
+        // recorded from (council/p17-3-provider-key-seal-client) writes nothing either, and reads
+        // nothing (the crate still reads once: the remaining difference).
+        assert!(
+            node_writes.is_empty(),
+            "{name}: record the fixture against the core with noevia#2814 fixed"
+        );
         if sealer.is_none() {
             let mut gate = Gate::new();
             let first = migrate(&mut gate, &store, None, 0);

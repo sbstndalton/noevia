@@ -21,9 +21,11 @@
 //! Nothing calls it yet (inert). The recorded oracle is `tests/record-node-seal.cjs`, which runs
 //! core's own `createWorkspaceStore` against scripted stores; `tests/replay.rs` replays it.
 //!
-//! Differences from core, on purpose (both Node sides are sbstndalton/noevia#2814):
-//! - without a sealer core still "changes" every plaintext row (to itself) and writes the file on
-//!   every request; [`plan`] needs a sealer and writes nothing without one ([`Plan::NoSealer`]);
+//! Differences from core, on purpose:
+//! - without a sealer core main still "changes" every plaintext row (to itself) and writes the file
+//!   on every request (sbstndalton/noevia#2814 item 2; fixed on core
+//!   council/p17-3-provider-key-seal-client, which returns before reading); [`plan`] needs a sealer
+//!   and writes nothing without one ([`Plan::NoSealer`]), but still reads the file once;
 //! - text nested deeper than js-json follows (128 levels) or holding a character of the lone
 //!   surrogate range is refused by the parser: no write, where core would seal ([`Plan::NotJson`]
 //!   with [`Unparsed::Unsupported`]). Core never writes such a file.
