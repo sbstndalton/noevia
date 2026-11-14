@@ -95,7 +95,7 @@ import { answersBeforeRegenerate, branchesBeforeEdit, selectAnswer, selectBranch
 import { skippedChatIds, withoutSkipped } from './list-save';
 import { useSaveAfterCommit } from './use-save-after-commit';
 import { adoptMergedTranscript, enqueueKeyed, latestGate, resolveLoadedHistory, shouldSaveChat, upsertChatMeta } from './chat-save';
-import { readLastPlace, writeLastPlace, clearLastPlace, type LastPlace } from './last-view';
+import { readLastPlace, writeLastPlace, markLastPlaceFresh, clearLastPlace, type LastPlace } from './last-view';
 import { holdFreshChat, releaseFreshChat, leasedByAnotherTab, ownNewChat, rememberOwnNewChat, LEASE_BEAT_MS } from './fresh-chat-lease';
 import { historyMode, matchPath, parsePath, routeForState, toPath, type CustomiseTab, type ProjectTab, type Route, type SyncedPlace } from './routes';
 import { EmptyState } from './components/EmptyState';
@@ -749,7 +749,13 @@ export default function App(): JSX.Element {
   // #2579: an empty new chat is leased, and remembered for this tab's reloads, for as long as this tab shows it (fresh-chat-lease.ts).
   // A chat restored from the saved place waits for the workspace, which tells an empty new chat from one still being fetched.
   const restoredHere = restored.current?.view.kind === 'chat' && view.kind === 'chat' && restored.current.view.chatId === view.chatId;
-  const leasedChat = freshChatOpen && view.kind === 'chat' && (workspaceLoaded || !restoredHere) ? view.chatId : null;
+  // The saved place says when it was an empty new chat (`fresh`, #2691): that one is leased at once, so a second tab loading a moment
+  // later does not adopt it too.
+  const restoredEmpty = restoredHere && restored.current?.fresh === true;
+  const placeKnown = workspaceLoaded || !restoredHere;
+  const leasedChat = freshChatOpen && view.kind === 'chat' && (placeKnown || restoredEmpty) ? view.chatId : null;
+  // The saved place says whether this chat is an empty new one; not before the workspace tells a restored one from a chat still being fetched.
+  useEffect(() => { if (accountId && view.kind === 'chat' && placeKnown) markLastPlaceFresh(view.chatId, freshChatOpen); }, [view, freshChatOpen, accountId, placeKnown]);
   const leasedInProject = view.kind === 'chat' && !!view.projectId;
   useEffect(() => {
     if (!leasedChat) return;
