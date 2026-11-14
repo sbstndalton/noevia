@@ -74,7 +74,7 @@ later=$(env_keys_differing "$B/.env" "$W/env" | tr '\n' ' ')
 # The side(s) web-switches.txt names read the key in the target's code lines, and its switch-code.txt rows hold (lib.sh).
 unsup=; stale=
 cp "$OVR" "$W/ovr"
-while read -r k _ side _; do
+while read -r k _ side _ || [ -n "$k" ]; do
   case "$k" in '' | '#'*) continue ;; esac
   v=$(env_get "$W/env" "$k")
   if [ "$v" = - ] || [ -z "$v" ]; then

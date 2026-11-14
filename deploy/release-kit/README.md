@@ -50,14 +50,17 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
   files were not both edited (an interruption); nothing was put back. A forward flip still restores on a failed check
   of web (or of the Diary).
 - **Other containers only warn (#2807).** The egress (`{{.Id}} RestartCount StartedAt Status`) and the list of the
-  project's other containers are read before the edit and compared after it; a change is a `WARN …` line and is named
-  in `warnings=[…]` on the `switch=verified` line, on both kinds of run, never a restore. The egress RestartCount is a
-  delta, never required to be 0. A forward web flip needs a running egress before its edit. The Diary checks through
-  web (web → Diary health, signed-out 401) warn instead when web is not running.
+  project's other containers are read before the edit and compared after it; a change is a `WARN …` line, never a
+  restore, on both kinds of run: the run ends with `switch=verified_with_warnings … warnings=[…]` and exit 3 (the
+  switch is in place). The egress RestartCount is a delta, never required to be 0. A forward web flip needs a running
+  egress before its edit (a rollback prints a NOTE and goes on). A forward Diary flip needs a running web (its checks go
+  through it); a Diary rollback without one skips those two checks with a WARN.
 - **Kit rows are checked against the code (#2808).** `web-switches.txt` rows are `KEY ^pattern$ front|core|both`.
   `check-switch-rows.sh` (CI, "Assembled release") refuses a row whose key the pinned tree's code lines do not read on
   exactly that side (a typo reads as `code_reads=none`), a repeated or unreadable row, and a `switch-code.txt` row that
-  does not hold. Grow both files in the pin pull request that carries the switch, not before. Values are not checked.
+  does not hold, or a table without a final newline. Code lines leave out Rust modules declared under `#[cfg(test)]`
+  (inline, or `mod x;` with its own file). Grow both files in the pin pull request that carries the switch, not
+  before. Values are not checked.
 - **A web rollback can be finished after an interruption.** `rollback-web.sh` ignores HUP, logs to `FLIPS_DIR`, checks
   every preflight backup file before it commits, and records the commit; run again after a failure past that point,
   it resumes (recreate and checks only) when the committed files are unchanged.

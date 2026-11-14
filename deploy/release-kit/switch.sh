@@ -17,7 +17,8 @@
 # the image did not change. #2807: a rollback NEVER puts its files back (they hold the switch it removes): a failed
 # check after its edit prints `rollback=committed checks_failed=<reason>` (switch removed, health not confirmed) and
 # exits 1. Facts about other containers (the egress, the rest of the Compose project) are read before the edit and
-# compared after it; a change there is a WARN on both kinds of run, never a restore. Never touches SQLite, other
+# compared after it; a change there is a WARN on both kinds of run, never a restore: the run then ends with
+# `switch=verified_with_warnings` and exit 3 (the switch is in place; read the WARN lines). Never touches SQLite, other
 # containers, the key directory or models. Prints no env value except KEY's own. Every time it prints comes from the clock.
 # No `set -E`: a failure inside a $(...) check must not run the restore in that subshell (it runs once, from the check).
 set -euo pipefail; umask 077; trap '' HUP PIPE
@@ -76,7 +77,7 @@ else GATE_SKIP_SWITCHES=1 timeout 90 bash "$GATE" || echo gate_not_idle_rollback
 # #2807: the egress is read BEFORE the edit; after it only a change from this is reported (its RestartCount adds up over
 # the container's life, so it is compared, never required to be 0). A forward flip needs a running egress.
 EG0=$(insp "$EG" '{{.Id}} {{.RestartCount}} {{.State.StartedAt}} {{.State.Status}}' 2>/dev/null) || EG0="absent - - absent"
-[ "$R" = 1 ] || [ "${EG0##* }" = running ] || die "egress_not_running_before:$EG"
+if [ "${EG0##* }" != running ]; then [ "$R" = 1 ] || die "egress_not_running_before:$EG"; echo "NOTE $EG is ${EG0##* } before the edit (a rollback proceeds)"; fi
 install -d -m 0700 "$B"; cp -p "$ENV" "$B/.env"; cp -p "$OVR" "$B/override.yml"; cp "$BASE" "$B/base.yml"; ids >"$B/identity-before.txt"
 khash >"$B/key-before.sha256"; insp "$WEB" '{{.Id}} restarts={{.RestartCount}} started={{.State.StartedAt}}' >"$B/web-before.txt"; echo "$EG0" >"$B/egress-before.txt"
 (cd "$B" && sha256sum .env override.yml base.yml >SHA256SUMS); echo "backup=$B"
@@ -140,4 +141,5 @@ EG1=$(insp "$EG" '{{.Id}} {{.RestartCount}} {{.State.StartedAt}} {{.State.Status
 read -r _ r0 _ s0 <<<"$EG0"; read -r _ r1 _ s1 <<<"$EG1"
 [ "$EG1" = "$EG0" ] || warn "egress_changed_during_check:$EG(restarts=$r0->$r1,status=$s0->$s1)"
 trap - ERR TERM INT
-echo "switch=verified $KEY=[$NEW] web=$(insp "$WEB" '{{.Id}}' | cut -c1-12) image=${IMG0:7:12} restarts=0 healthy key=kept_no_rotation ready=$rv warnings=[$WARN] backup=$B $(kit_now)"
+[ -z "$WARN" ] || st=verified_with_warnings; echo "switch=${st:-verified} $KEY=[$NEW] web=$(insp "$WEB" '{{.Id}}' | cut -c1-12) image=${IMG0:7:12} restarts=0 healthy key=kept_no_rotation ready=$rv warnings=[$WARN] backup=$B $(kit_now)"
+[ -z "$WARN" ] || exit 3

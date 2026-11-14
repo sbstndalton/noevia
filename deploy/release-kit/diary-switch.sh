@@ -17,7 +17,9 @@
 # removed, after a Diary image rollback too; the image must stay the one that ran before. #2807: a rollback NEVER puts its
 # files back (they hold the value it takes away): a failed check after its edit prints `rollback=committed
 # checks_failed=<reason>` and exits 1. Another container of the project changing during the checks is a WARN on both
-# kinds of run, never a restore (compared with the list read before the edit). Prints no env value except
+# kinds of run, never a restore (compared with the list read before the edit): the run then ends with
+# `switch=verified_with_warnings` and exit 3. A forward run needs a running web (its checks go through it); a rollback
+# without one skips those two checks with a WARN. Prints no env value except
 # KEY's own (a tenant UUID is not a secret). Every time it prints comes from the clock.
 # No `set -E`: a failure inside a $(...) check must not run the restore in that subshell (it runs once, from the check).
 set -euo pipefail; umask 077; trap '' HUP PIPE
@@ -67,6 +69,8 @@ if [ "$R" != 1 ]; then
   [ "$DV" = "$V" ] || die env_diary_version
   [ "$(insp "$DI" '{{.State.Status}}')" = running ] || die diary_not_running
   [ "$(insp "$DI" '{{.State.Health.Status}}')" = healthy ] || die diary_not_healthy
+  # the checks after the edit reach the Diary through web (its token, the signed-out 401)
+  [ "$(insp "$WEB" '{{.State.Status}}' 2>/dev/null || true)" = running ] || die web_not_running
 else
   [ "$IMG0" = "$CAND_ID" ] && [ "$DV" = "$V" ] || echo "rollback on the live Diary image ${IMG0:7:12} (not this kit's release ${V:0:7}): image, version and Rust-process checks skipped (#2636)"
 fi
@@ -142,11 +146,12 @@ t_up0=$(kit_epoch)
 [ "$(insp "$DI" '{{.Image}}')" = "$IMG0" ] || fail image_changed
 [ "$(insp "$DI" '{{.State.Health.Status}}')" = healthy ] || fail not_healthy
 [ "$(cval "$KEY")" = "$NEW" ] || fail container_value
-# The two checks through web need a running web; web is another container, so without it they are a WARN.
+# The two checks through web need a running web: a forward run fails without it; a rollback warns (#2807).
 if [ "$(insp "$WEB" '{{.State.Status}}' 2>/dev/null || true)" = running ]; then
   docker exec "$WEB" node -e "fetch('$HEALTH',{headers:{Authorization:'Bearer '+process.env.DIARY_AUTH_TOKEN}}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))" || fail web_to_diary
   [ "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$URL/api/diary/source")" = 401 ] || fail signed_out_not_401
-else warn "web_not_running:$WEB(web_to_diary_and_signed_out_checks_skipped)"; fi
+elif [ "$R" = 1 ]; then warn "web_not_running:$WEB(web_to_diary_and_signed_out_checks_skipped)"
+else fail web_not_running_for_checks; fi
 sleep 15; [ "$(insp "$DI" '{{.RestartCount}}')" = 0 ] && [ "$(insp "$DI" '{{.State.Status}}')" = running ] || fail restarting
 if [ "$IMG0" = "$CAND_ID" ]; then
   wr=$(want_rust); n=0; ok=0; rp=x
@@ -163,4 +168,5 @@ ids >"$B/identity-after.txt"; ch=$(idcmp "$B/identity-before.txt" "$B/identity-a
 trap - ERR TERM INT
 # A leaf's value before its flip, for diary-rollback-switch.sh (back to what it was).
 if [[ "$KEY" == *_IMPL ]]; then if [ "$R" = 1 ]; then rm -f "$DF/state/$KEY.before"; else printf '%s\n' "$OLD" >"$DF/state/$KEY.before"; fi; fi
-echo "switch=verified $KEY=[$NEW] diary=$(insp "$DI" '{{.Id}}' | cut -c1-12) image=${IMG0:7:12} restarts=0 healthy rust_process=$(rust_procs) recreate_s=$(( $(kit_epoch) - t_up0 )) warnings=[$WARN] backup=$B $(kit_now)"
+[ -z "$WARN" ] || st=verified_with_warnings; echo "switch=${st:-verified} $KEY=[$NEW] diary=$(insp "$DI" '{{.Id}}' | cut -c1-12) image=${IMG0:7:12} restarts=0 healthy rust_process=$(rust_procs) recreate_s=$(( $(kit_epoch) - t_up0 )) warnings=[$WARN] backup=$B $(kit_now)"
+[ -z "$WARN" ] || exit 3

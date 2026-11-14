@@ -133,22 +133,38 @@ kit_code_lines() {
         if (c == "/" && substr(l, i + 1, 1) == "/") break
         o = o c }
       return o }
+    # a top-level test module ends the file; a declared one (`mod x;`, its own file) is only skipped (kit_rs_test_file)
+    function testmod(l) { if (l ~ /;[ \t]*$/) return 1; exit }
     block { if (index($0, "*/")) block = 0; next }
-    /^#\[cfg\(test\)\][ \t]*(pub(\([a-z]+\))? )?mod[ \t]/ { exit }
-    /^#\[cfg\(test\)\]/ { pend = 1; next }
-    pend { pend = 0; if ($0 ~ /^(pub(\([a-z]+\))? )?mod[ \t]/) exit }
+    /^#\[cfg\(test\)\]/ { r = $0; sub(/^#\[cfg\(test\)\][ \t]*/, "", r)
+      if (r ~ /^(pub(\([a-z]+\))? )?mod[ \t]/) { testmod(r); next } pend = 1; next }
+    pend && /^[ \t]*#\[/ { next }
+    pend { pend = 0; if ($0 ~ /^(pub(\([a-z]+\))? )?mod[ \t]/) { testmod($0); next } }
     { line = $0; sub(/^[ \t]+/, "", line) }
     line ~ /^\/\// { next }
     line ~ /^\/\*/ { if (!index(line, "*/")) block = 1; next }
     { print cut($0) }
   ' "$1"
 }
+# kit_rs_test_file <file>: 0 when the Rust file is a module its parent declares under #[cfg(test)] (`mod x;` in
+# lib.rs/main.rs/mod.rs beside it, or in the <dir>.rs whose module directory holds it; attributes may come between).
+kit_rs_test_file() { local f=$1 d n p
+  case "$f" in */mod.rs) d=${f%/mod.rs}; n=${d##*/}; d=${d%/*} ;; *) d=${f%/*}; n=${f##*/}; n=${n%.rs} ;; esac
+  [[ "$n" =~ ^[A-Za-z0-9_]+$ ]] || return 1
+  for p in "$d/lib.rs" "$d/main.rs" "$d/mod.rs" "$d.rs"; do
+    [ -f "$p" ] && [ "$p" != "$f" ] || continue
+    awk -v n="$n" 'BEGIN { m = "^[ \t]*(pub(\\([a-z]+\\))? )?mod[ \t]+" n "[ \t]*;" }
+      /^[ \t]*#\[cfg\(test\)\]/ { r = $0; sub(/^[ \t]*#\[cfg\(test\)\][ \t]*/, "", r); if (r ~ m) { f = 1; exit } pend = 1; next }
+      pend && /^[ \t]*#\[/ { next }
+      pend { pend = 0; if ($0 ~ m) { f = 1; exit } }
+      END { exit !f }' "$p" && return 0
+  done; return 1; }
 # kit_side_reads <tree> <key> <front|core>: 0 when a code line of that side of the tree reads KEY (see above).
 kit_side_reads() {
   local t=$1 k=$2 f
   [[ "$k" =~ ^[A-Z][A-Z0-9_]*$ ]] || return 1
   case "$3" in
-    front) while IFS= read -r -d '' f; do kit_code_lines "$t/$f" 0 | grep -F -- "\"$k\"" >/dev/null && return 0
+    front) while IFS= read -r -d '' f; do ! kit_rs_test_file "$t/$f" || continue; kit_code_lines "$t/$f" 0 | grep -F -- "\"$k\"" >/dev/null && return 0
            done < <(cd "$t" 2>/dev/null && find rs/bins/noevia-server/src rs/crates/*/src -type f -name '*.rs' ! -name tests.rs ! -path '*/tests/*' -print0 2>/dev/null | xargs -0r grep -lZF -- "$k" 2>/dev/null) ;;
     core)  while IFS= read -r -d '' f; do kit_code_lines "$t/$f" 1 | grep -E -- "[\"'\`]$k[\"'\`]|(^|[^A-Za-z0-9_\$])env\\.$k([^A-Za-z0-9_\$]|\$)" >/dev/null && return 0
            done < <(cd "$t" 2>/dev/null && find core/server -type f \( -name '*.cjs' -o -name '*.js' -o -name '*.mjs' \) ! -name '*.test.*' ! -name '*.spec.*' ! -path '*/test/*' ! -path '*/tests/*' ! -path '*/__tests__/*' ! -path '*/node_modules/*' -print0 2>/dev/null | xargs -0r grep -lZF -- "$k" 2>/dev/null) ;;
@@ -163,7 +179,7 @@ kit_reads() { case "$3" in front | core) kit_side_reads "$1" "$2" "$3" ;; both) 
 # kit_row_holds <tree> <switch-code.txt> <key>: every switch-code.txt row of KEY holds in the tree: the file is there and,
 # when the row names a string, one of its code lines carries it.
 kit_row_holds() { local k p s js
-  while read -r k p s; do
+  while read -r k p s || [ -n "$k" ]; do
     case "$k" in '' | '#'*) continue ;; esac; [ "$k" = "$3" ] || continue
     [ -f "$1/$p" ] || return 1; [ -n "$s" ] || continue
     js=0; case "$p" in *.cjs | *.js | *.mjs) js=1 ;; esac

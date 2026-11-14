@@ -122,11 +122,16 @@ setup d3; before=$(envh); flip DIARY_RUST_ANSWER shadow -; flip DIARY_RUST_ANSWE
 echo 1 >"$FAKE/diary_health_rc"; : >"$FAKE/events"; run bash "$K/diary-rollback-switch.sh" DIARY_RUST_ANSWER shadow; rm -f "$FAKE/diary_health_rc"
 check "#2807: a Diary rollback on -> shadow whose check fails keeps shadow, says so and exits 1 (no restore)" '[ $rc = 1 ] && grep -q "^rollback=committed checks_failed=web_to_diary" <<<"$out" && ! grep -qE "RESTORE|automatic_restore" <<<"$out" && grep -qx "DIARY_RUST_ANSWER=shadow" "$A/config/.env" && [ "$(ups)" = 1 ] && [ "$(cval DIARY_RUST_ANSWER)" = shadow ]'
 sandbox 05; : >"$FAKE/events"; run bash "$K/diary-rollback-switch.sh" DIARY_RUST_ANSWER
-check "#2807: another project container recreated during a Diary rollback's checks is a WARN; the removal stays" '[ $rc = 0 ] && grep -q "^WARN other_container_changed:changed:/cowork-qa-sandbox-1" <<<"$out" && ! grep -q RESTORE <<<"$out" && [ "$(ups)" = 1 ] && [ "$(envh)" = "$before" ]'
+check "#2807: another project container recreated during a Diary rollback's checks is a WARN; the removal stays" '[ $rc = 3 ] && grep -q "^WARN other_container_changed:changed:/cowork-qa-sandbox-1" <<<"$out" && ! grep -q RESTORE <<<"$out" && [ "$(ups)" = 1 ] && [ "$(envh)" = "$before" ]'
 run env DRY=1 bash "$K/diary-switch.sh" DIARY_RUST_ANSWER shadow -; d=$(dg); tick 75; sandbox 07; run env CONFIRM_DRY="$d" bash "$K/diary-switch.sh" DIARY_RUST_ANSWER shadow -
-check "#2807: the same during a forward Diary flip warns and keeps the flip" '[ $rc = 0 ] && grep -q "^WARN other_container_changed" <<<"$out" && grep -q "^switch=verified DIARY_RUST_ANSWER=\[shadow\].*warnings=\[other_container_changed" <<<"$out" && [ "$(cval DIARY_RUST_ANSWER)" = shadow ]'
+check "#2807: the same during a forward Diary flip warns, keeps the flip and exits 3" '[ $rc = 3 ] && grep -q "^WARN other_container_changed" <<<"$out" && grep -q "^switch=verified_with_warnings DIARY_RUST_ANSWER=\[shadow\].*warnings=\[other_container_changed" <<<"$out" && [ "$(cval DIARY_RUST_ANSWER)" = shadow ]'
 echo exited >"$FAKE/c/cowork-web-1/Status"; run bash "$K/diary-rollback-switch.sh" DIARY_RUST_ANSWER
-check "#2807: a Diary rollback with web not running skips the two checks through web with a WARN and verifies" '[ $rc = 0 ] && grep -q "^WARN web_not_running:cowork-web-1" <<<"$out" && grep -q "^switch=verified DIARY_RUST_ANSWER=\[-\]" <<<"$out" && [ "$(envh)" = "$before" ]'
+check "#2807: a Diary rollback with web not running skips the two checks through web with a WARN (exit 3)" '[ $rc = 3 ] && grep -q "^WARN web_not_running:cowork-web-1" <<<"$out" && grep -q "^switch=verified_with_warnings DIARY_RUST_ANSWER=\[-\]" <<<"$out" && [ "$(envh)" = "$before" ]'
+run env DRY=1 bash "$K/diary-switch.sh" DIARY_RUST_ANSWER shadow -
+check "a forward Diary flip refuses while web is not running (its checks go through web)" '[ $rc != 0 ] && grep -q switch_error=web_not_running <<<"$out" && [ "$(envh)" = "$before" ]'
+echo running >"$FAKE/c/cowork-web-1/Status"; run env DRY=1 bash "$K/diary-switch.sh" DIARY_RUST_ANSWER shadow -; d=$(dg); tick 75
+printf 'echo exited >"%s/c/cowork-web-1/Status"\n' "$FAKE" >"$FAKE/on_up"; run env CONFIRM_DRY="$d" bash "$K/diary-switch.sh" DIARY_RUST_ANSWER shadow -
+check "a forward Diary flip whose web stops during the checks restores (never verified without its sign-in check)" '[ $rc = 1 ] && grep -q "RESTORE reason=web_not_running_for_checks" <<<"$out" && [ "$(envh)" = "$before" ]'
 echo running >"$FAKE/c/cowork-web-1/Status"; flip DIARY_BACKUP_IMPL rust -; touch "$FAKE/up_fail"; run bash "$K/diary-rollback-switch.sh" DIARY_BACKUP_IMPL
 check "#2807: a leaf rollback whose recreate fails keeps the leaf removed and forgets its flip record" '[ $rc = 1 ] && grep -q "^rollback=committed checks_failed=diary_up_failed" <<<"$out" && ! grep -q RESTORE <<<"$out" && ! grep -q DIARY_BACKUP_IMPL "$A/config/.env" && [ ! -e "$F/diary/state/DIARY_BACKUP_IMPL.before" ]'
 
