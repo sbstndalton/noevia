@@ -24,6 +24,8 @@ run('settings-search-hint-2468', Number(process.env.QA_PORT || 32469), async (ch
         await search.fill('passkey');
         await row.locator('.settings-nav-match').waitFor({ timeout: 5000 });
         assert.equal((await row.locator('.settings-nav-match').textContent()).trim(), 'passkeys');
+        assert.equal(await settings.getByRole('button', { name: 'Security and login', exact: true }).count(), 1, 'the hint does not change the name of the button');
+        assert.equal(await row.getAttribute('aria-describedby'), await row.locator('.settings-nav-match').getAttribute('id'), 'it is the button\'s description');
         await page.waitForTimeout(700); // the Settings window has finished springing in
         await shot(page, `settings-search-hint-2468-keyword-${view[0]}-${view[2]}`);
         await search.fill('security');

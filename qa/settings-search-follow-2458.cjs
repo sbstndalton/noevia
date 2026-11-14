@@ -16,7 +16,7 @@ async function settingsAt(browser, origin, view) {
   await settings.locator('.settings-navigation nav button').first().waitFor();
   return { page, settings, search: settings.getByLabel('Search settings') };
 }
-const navNames = (settings) => settings.locator('.settings-navigation nav button').evaluateAll((els) => els.map((e) => e.textContent.trim()));
+const navNames = (settings) => settings.locator('.settings-navigation nav button').evaluateAll((els) => els.map((e) => e.querySelector('span').firstChild.textContent.trim()));
 const paneTitle = (settings) => settings.locator('.settings-detail h2, .settings-detail h1, .settings-detail-scroll h2').first().textContent();
 
 run('settings-search-follow-2458', Number(process.env.QA_PORT || 32458), async (check, browser, origin) => {

@@ -24,13 +24,17 @@ function read(chatId: string, now: number): Lease | null {
   return null;
 }
 
-/** Entries of tabs that crashed would pile up under their own keys: drop every expired one (and the old single-value lease). */
+/** Entries of tabs that crashed would pile up under their own keys: drop every malformed or expired one (and the old single-value lease).
+ *  An entry stamped a moment ahead of this tab's clock is another tab's fresh renewal and stays. */
 function sweep(now: number): void {
   try {
     localStorage.removeItem(OLD_KEY);
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const key = localStorage.key(i);
-      if (key?.startsWith(PREFIX) && !read(key.slice(PREFIX.length), now)) localStorage.removeItem(key);
+      if (!key?.startsWith(PREFIX)) continue;
+      let at: unknown;
+      try { at = (JSON.parse(localStorage.getItem(key) || 'null') as { at?: unknown } | null)?.at; } catch { at = undefined; }
+      if (typeof at !== 'number' || now - at >= LEASE_MS) localStorage.removeItem(key);
     }
   } catch { /* storage blocked */ }
 }

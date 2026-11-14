@@ -377,8 +377,9 @@ export function SettingsShell(props: SettingsViewProps & {initialSection?:Settin
       <nav aria-label={t('settings.categories')}>
         {filtered.map(g => g.items.length > 0 && <section key={g.name} className={g.admin ? 'settings-nav-admin' : undefined} aria-label={g.name}>
           {g.name && <h2>{g.name}{g.admin && <small className="settings-nav-badge">{t('settings.adminsOnly')}</small>}</h2>}
-          {g.items.map(([id, label, keywords]) => { const hint = matchedKeyword(label, keywords, query); return <button key={id} aria-current={section === id ? 'page' : undefined} className={section === id ? 'is-active' : ''} onClick={() => open(id)}>
-            <ShellIcon name={ICONS[id] || 'settings'} size={17}/><span>{label}{hint && <small className="settings-nav-match">{hint}</small>}</span><ShellIcon name="chevron-right" size={16}/>
+          {g.items.map(([id, label, keywords]) => { const hint = matchedKeyword(label, keywords, query); return <button key={id} aria-current={section === id ? 'page' : undefined} aria-describedby={hint ? `settings-match-${id}` : undefined} className={section === id ? 'is-active' : ''} onClick={() => open(id)}>
+            {/* #2468: the hint is the button's description, not part of its name, so the name stays the section's. */}
+            <ShellIcon name={ICONS[id] || 'settings'} size={17}/><span>{label}{hint && <small id={`settings-match-${id}`} className="settings-nav-match" aria-hidden="true">{hint}</small>}</span><ShellIcon name="chevron-right" size={16}/>
           </button>; })}
         </section>)}
         {filtered.every(g => !g.items.length) && <div className="settings-search-empty" role="status"><strong>{t('settings.noMatch')}</strong><p>{t('settings.noMatchHint')}</p><button className="btn btn-secondary" onClick={clearSearch}>{t('settings.clearSearch')}</button></div>}

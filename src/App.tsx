@@ -754,8 +754,9 @@ export default function App(): JSX.Element {
   const restoredEmpty = restoredHere && restored.current?.fresh === true;
   const placeKnown = workspaceLoaded || !restoredHere;
   const leasedChat = freshChatOpen && view.kind === 'chat' && (placeKnown || restoredEmpty) ? view.chatId : null;
-  // The saved place says whether this chat is an empty new one; not before the workspace tells a restored one from a chat still being fetched.
-  useEffect(() => { if (accountId && view.kind === 'chat' && placeKnown) markLastPlaceFresh(view.chatId, freshChatOpen); }, [view, freshChatOpen, accountId, placeKnown]);
+  // The saved place says whether this chat is an empty new one. The mark is set only once the workspace tells a restored chat from one still
+  // being fetched; taking it off is always safe.
+  useEffect(() => { if (accountId && view.kind === 'chat' && (placeKnown || !freshChatOpen)) markLastPlaceFresh(view.chatId, freshChatOpen); }, [view, freshChatOpen, accountId, placeKnown]);
   const leasedInProject = view.kind === 'chat' && !!view.projectId;
   useEffect(() => {
     if (!leasedChat) return;
