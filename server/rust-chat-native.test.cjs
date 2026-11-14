@@ -402,7 +402,7 @@ test('a plain provider row hands off only to a front naming providers, with the 
   }
 });
 
-test('the sign-in row hands off only to a front naming both tokens, with this server\'s switch on (council p10-1)', () => {
+test('the sign-in row hands off only to a front naming both tokens, with this server\'s switch on and core\'s egress lock lifted (council p10-1)', () => {
   assert.equal(native.SIGNIN_CAP, 'signin-transport-v1');
   assert.equal(native.SIGNIN_SWITCH, 'NOEVIA_RUST_SIGNIN_TRANSPORT');
   // The sign-in row as chat.cjs describes it: not the default row, external (provider-egress.cjs), the sign-in kind, no key.
@@ -410,15 +410,19 @@ test('the sign-in row hands off only to a front naming both tokens, with this se
     routeTarget: false, authorized: false, attachedImages: 0, retrievedImages: false, messages: [{ role: 'user', content: 'x' }], provenance: false,
     framingReasoner: false, narrowed: false, gate: false, supervision: false, injected: false, pageSave: false };
   const all = { ...base, providers: true, signin: true, signinSwitch: true };
-  assert.equal(native.signinRow(all), true);
-  assert.equal(native.frontRow(all), true);
+  assert.equal(native.signinRowFacts(all), true);
   assert.equal(native.plainProviderRow(all), false, 'not a plain row');
-  assert.equal(native.refusal(all), null);
+  // Core's own lock: the execute bridge does not run provider-egress.cjs's per-call rules yet, so the row stays here.
+  assert.equal(native.SIGNIN_EGRESS_AT_BRIDGE, false);
+  assert.equal(native.signinRow(all), false);
+  assert.equal(native.frontRow(all), false);
+  assert.equal(native.refusal(all), 'provider');
+  assert.equal(native.refusal({ ...all, authorized: true }), 'provider');
   // Each of the three is needed, and only `true` counts.
   for (const drop of ['providers', 'signin', 'signinSwitch']) {
     for (const v of [false, undefined, 'yes', 1]) {
       const t = { ...all, [drop]: v };
-      assert.equal(native.signinRow(t), false, `${drop}=${v}`);
+      assert.equal(native.signinRowFacts(t), false, `${drop}=${v}`);
       assert.equal(native.refusal(t), 'provider', `${drop}=${v}`);
     }
   }
@@ -428,27 +432,26 @@ test('the sign-in row hands off only to a front naming both tokens, with this se
   assert.equal(native.refusal({ ...base, signin: true, signinSwitch: true }), 'provider', 'the sign-in token alone lifts nothing');
   // Only the sign-in kind: an external row that is not it, a machine, a route target or the default row stays here.
   for (const change of [{ chatgpt: false }, { machine: true }, { routeTarget: true }, { providerId: 'default' }]) {
-    assert.equal(native.signinRow({ ...all, ...change }), false, JSON.stringify(change));
+    assert.equal(native.signinRowFacts({ ...all, ...change }), false, JSON.stringify(change));
   }
   assert.equal(native.refusal({ ...all, chatgpt: false }), 'provider', 'an external keyed row stays here');
   assert.equal(native.refusal({ ...all, machine: true }), 'provider');
   assert.equal(native.refusal({ ...all, routeTarget: true }), 'provider');
-  assert.equal(native.signinRow(null), false);
-  // A key on the row (never the sign-in provider's) is not this server's to keep once the row is the front's.
-  assert.equal(native.refusal({ ...all, authorized: true }), null);
+  assert.equal(native.signinRowFacts(null), false);
   assert.deepEqual(native.refusals({ ...base, authorized: true }), ['provider', 'provider-key']);
   // Every other reason still keeps the turn here.
   assert.equal(native.refusal({ ...all, diary: true }), 'diary');
   assert.equal(native.refusal({ ...all, provenance: true }), 'provenance');
 
-  // The frame carries the front row's facts, as for a plain provider row (chat.cjs passes frontRow as providerRow).
+  // The frame carries the front row's facts, as for a plain provider row (chat.cjs passes frontRow as providerRow;
+  // once the lock is lifted it is signinRowFacts' answer).
   const title = { chatId: 'qa-chat', listId: null, firstMessage: 'QA', firstReply: '', enabled: true };
   const turn = { startedAt: 1, model: 'qa-model', effort: 'default', providerId: 'qa-signin', providerLabel: 'QA sign-in',
     upstreamUrl: 'https://qa-signin.example/v1/chat/completions', limitScope: 'qa', messages: [], tools: [], routes: [], writes: [], public: [],
     automaticOnlyWrites: [], managerEnabled: true, modelLease: true, chatId: 'qa-chat', contextId: 'qa-chat', chatKey: 'qa-chat', title,
     message: 'QA', streamIdleMs: 0 };
   const limit = require('./chat-context.cjs').hostedLimit({ id: 'qa-signin', kind: 'chatgpt-oauth' });
-  const f = native.preparedTurn({ ...turn, providerRow: native.frontRow(all), runtimeLimit: limit });
+  const f = native.preparedTurn({ ...turn, providerRow: native.signinRowFacts(all), runtimeLimit: limit });
   assert.equal(f.managerEnabled, false);
   assert.equal(f.modelLease, false);
   assert.equal(f.chat.title.enabled, false);
