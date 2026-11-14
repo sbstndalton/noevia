@@ -26,20 +26,6 @@ jobs:
           repository: sbstndalton/noevia-services
           ref: ${{ steps.oracle.outputs.sha }}
           path: oracle-services
-      # webdav.py is recorded at track S1's noevia-services#239 (check first on a space address, 425
-      # propstats) until it merges; then this pin becomes the services merge commit above.
-      - name: Read the WebDAV recording's services pin
-        id: oracle_dav
-        run: |
-          set -euo pipefail
-          ref=$(tr -d ' \n' < crates/diary-corpus-backend/tests/oracle-services-webdav.ref)
-          [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
-          echo "sha=$ref" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: sbstndalton/noevia-services
-          ref: ${{ steps.oracle_dav.outputs.sha }}
-          path: oracle-services-dav
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
@@ -60,7 +46,7 @@ jobs:
       - name: Record the frozen Python WebDAV backend against its stub
         if: ${{ !cancelled() }}
         # An in-memory WebDAV stub behind httpx.MockTransport in two dialects; sleeps recorded; synthetic QA names.
-        run: python3 -I crates/diary-corpus-backend/tests/generate_webdav_fixtures.py --source oracle-services-dav/diary/agent --out "$RUNNER_TEMP/webdav.json"
+        run: python3 -I crates/diary-corpus-backend/tests/generate_webdav_fixtures.py --source oracle-services/diary/agent --out "$RUNNER_TEMP/webdav.json"
       - name: The port replays the fresh recordings
         run: |
           umask 022
