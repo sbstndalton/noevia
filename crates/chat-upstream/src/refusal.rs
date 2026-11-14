@@ -5,10 +5,20 @@
 //! with `provider` (a non-default or external row), never alone. Inference machines, the sign-in
 //! provider and route targets stay refused in this slice: they have their own transports
 //! ([`crate::target::Fetch`]) and their own checks (machine readiness, the broker, the cloud grant).
+//!
+//! One route target is lifted on its own, by [`ROUTED_LOCAL_CAP`]: a routing-modes turn the router
+//! kept local (chat.cjs `routeTarget.route === 'local'`, no cloud row). Its provider is the default
+//! row, so after the hand-off nothing in chat.cjs reads the route again (the cloud hold, the title
+//! rule and the off-box checks all ask for a cloud route); its `routing` meta line is core's, written
+//! before the cut. A cloud route stays refused whatever the caps say.
 
 /// The caps token a front sends when it runs this call path (not sent by any front yet; core
 /// does not know it yet, so it changes nothing).
 pub const CAP: &str = "providers";
+
+/// The caps token a front sends when it runs a turn routed local (core rust-chat-native.cjs
+/// `ROUTED_LOCAL_CAP`, behind the front's `NOEVIA_RUST_CHAT_ROUTED_LOCAL`; off by default).
+pub const ROUTED_LOCAL_CAP: &str = "routed-local";
 
 /// The facts `refusal()` reads for these two checks (`preparedTurn`'s `t`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -22,6 +32,9 @@ pub struct Facts {
     pub sign_in: bool,
     pub route_target: bool,
     pub authorized: bool,
+    /// `t.routeLocal === true`: the route target is a local route with no cloud row (chat.cjs
+    /// `routeTarget.route === 'local' && !routeTarget.row`); false on a turn with no route target.
+    pub route_local: bool,
 }
 
 /// Node's answer for these two checks, in its order.
@@ -42,8 +55,20 @@ pub fn node_reason(f: &Facts) -> Option<&'static str> {
 
 /// The reason for a front that sends [`CAP`]: a provider row (non-default, external, with or
 /// without a key) runs natively; a machine, the sign-in provider or a route target still answers
-/// `provider`. Without the token, exactly [`node_reason`].
+/// `provider`. Without the token, exactly [`node_reason`]. With [`ROUTED_LOCAL_CAP`] a local route
+/// target is no route target for these checks (core's `routedLocal(t)`); everything else about the
+/// row is checked as before, so a routed-local turn on a machine or a keyed row stays refused.
 pub fn with_caps(f: &Facts, caps: &[&str]) -> Option<&'static str> {
+    let lifted;
+    let f = if f.route_target && routed_local(f, caps) {
+        lifted = Facts {
+            route_target: false,
+            ..f.clone()
+        };
+        &lifted
+    } else {
+        f
+    };
     if !caps.contains(&CAP) {
         return node_reason(f);
     }
@@ -51,6 +76,11 @@ pub fn with_caps(f: &Facts, caps: &[&str]) -> Option<&'static str> {
         return Some("provider");
     }
     None
+}
+
+/// Core's `routedLocal(t)`: the front named [`ROUTED_LOCAL_CAP`] and the route is local.
+pub fn routed_local(f: &Facts, caps: &[&str]) -> bool {
+    f.route_local && caps.contains(&ROUTED_LOCAL_CAP)
 }
 
 /// The caps header's tokens as core reads them (`a,b,c`, trimmed, empty ones dropped); a header
