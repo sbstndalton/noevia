@@ -260,14 +260,28 @@ function refusals(t) {
   return out;
 }
 
+/**
+ * Council p8-3: whether this turn is a plain provider row's for a front naming the `providers` capability (noevia-rs
+ * chat_provider.rs, its switch NOEVIA_RUST_CHAT_PROVIDERS, off everywhere): a row other than the default one, which
+ * this server calls directly with the row's own key. Never an Inference machine, an external row (provider-egress.cjs
+ * isExternalProvider: its tool rules are this process's), the sign-in provider or a route target. The front checks
+ * the same row again at the cut (account, row, address, limit) and refuses the turn if they differ.
+ */
+function plainProviderRow(t) {
+  return !!t && t.providers === true && t.providerId !== t.defaultProviderId
+    && !t.machine && !t.external && !t.chatgpt && !t.routeTarget;
+}
+
 const REFUSALS = [
   // A chat id that is not text (a hand-made request): chat.cjs's permission checks throw on it, which the
   // native gate does not reproduce, so the turn stays here.
   (t) => (t.chatIdNotText ? 'chat-id' : null),
   (t) => (t.deleted ? 'deleted' : null),
   (t) => (t.diary ? 'diary' : null),
-  (t) => (t.providerId !== t.defaultProviderId || t.machine || t.external || t.chatgpt || t.routeTarget ? 'provider' : null),
-  (t) => (t.authorized ? 'provider-key' : null),
+  // A plain provider row (plainProviderRow) is the executor's for a front naming `providers`: it calls the row
+  // itself, with the row's key unsealed there, so neither the row nor its key keeps the turn here.
+  (t) => ((t.providerId !== t.defaultProviderId || t.machine || t.external || t.chatgpt || t.routeTarget) && !plainProviderRow(t) ? 'provider' : null),
+  (t) => (t.authorized && !plainProviderRow(t) ? 'provider-key' : null),
   // #1726's retrieved images (multimodal RAG: their notes, captions and parts) are not the executor's yet. A project's
   // attached images are: they ride on the last user message as image parts (chat.cjs's vision step), which the
   // executor carries, measures (context-fit counts each image_url) and sends as they are.
@@ -371,11 +385,16 @@ function preparedTurn(t) {
       asked: t.widen.asked } } : {}),
     routeNote: t.routeNote || '', templateGate: t.templateGate === true,
     // The local model manager answers health and load (resolveRuntimeLimit), and grants the model's lease.
-    managerEnabled: t.managerEnabled === true, modelLease: t.modelLease === true,
+    // A plain provider row's turn (plainProviderRow, `providerRow`) never uses the local model manager, its lease or
+    // a generated title (chat.cjs: the manager and the title are the default row's and an Inference machine's), and
+    // carries its hosted limit (chat-context.cjs hostedLimit), which the front checks against the row.
+    managerEnabled: t.providerRow !== true && t.managerEnabled === true, modelLease: t.providerRow !== true && t.modelLease === true,
+    ...(t.providerRow === true && t.runtimeLimit && typeof t.runtimeLimit === 'object'
+      ? { runtimeLimit: { tokens: t.runtimeLimit.limit, source: t.runtimeLimit.limitSource } } : {}),
     chat: {
       id: t.chatId || null, contextId: t.contextId || null, key: t.chatKey || null,
       grantScope: t.grantScope, grantHolder: t.grantHolder, recentWrites: t.recentWrites,
-      title: t.title,
+      title: t.providerRow === true && t.title && typeof t.title === 'object' ? { ...t.title, enabled: false } : t.title,
     },
     turn: {
       message: t.message, spaceId: t.spaceId || null, projectId: t.projectId || null,
@@ -858,4 +877,4 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
   };
 }
 
-module.exports = { HANDOFF_HEADER, CAPS_HEADER, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };
+module.exports = { HANDOFF_HEADER, CAPS_HEADER, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, plainProviderRow, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };

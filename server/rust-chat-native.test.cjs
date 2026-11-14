@@ -348,6 +348,59 @@ test('refusal names the first part of the turn the native executor does not do y
   assert.equal(native.refusal({ ...base, messages: [{ role: 'user', content: [] }] }), null, 'an empty list carries nothing the executor cannot');
 });
 
+test('a plain provider row hands off only to a front naming providers, with the frame facts it checks (council p8-3)', () => {
+  const base = { diary: false, compactOnly: false, providerId: 'qa-provider', defaultProviderId: 'default', machine: false, external: false, chatgpt: false,
+    routeTarget: false, authorized: true, attachedImages: 0, retrievedImages: false, messages: [{ role: 'user', content: 'x' }], provenance: false,
+    framingReasoner: false, narrowed: false, gate: false, supervision: false, injected: false, pageSave: false };
+  // Without the capability: as before (the row, then its key).
+  assert.equal(native.refusal(base), 'provider');
+  assert.equal(native.refusal({ ...base, providers: 'yes' }), 'provider', 'only true names it');
+  assert.deepEqual(native.refusals({ ...base, authorized: true }), ['provider', 'provider-key']);
+  // With it: the row and its key are the front's.
+  const named = { ...base, providers: true };
+  assert.equal(native.plainProviderRow(named), true);
+  assert.equal(native.refusal(named), null);
+  assert.equal(native.refusal({ ...named, authorized: false }), null);
+  // Never a machine, an external row, the sign-in provider or a route target; never the default row's key.
+  for (const change of [{ machine: true }, { external: true }, { chatgpt: true }, { routeTarget: true }]) {
+    assert.equal(native.plainProviderRow({ ...named, ...change }), false, JSON.stringify(change));
+    assert.equal(native.refusal({ ...named, ...change }), 'provider', JSON.stringify(change));
+  }
+  const local = { ...named, providerId: 'default' };
+  assert.equal(native.plainProviderRow(local), false);
+  assert.equal(native.refusal(local), 'provider-key');
+  assert.equal(native.refusal({ ...local, authorized: false }), null);
+  assert.equal(native.plainProviderRow(null), false);
+  // Every other reason still keeps the turn here.
+  assert.equal(native.refusal({ ...named, diary: true }), 'diary');
+  assert.equal(native.refusal({ ...named, provenance: true }), 'provenance');
+
+  // The frame: no manager, no lease, no title, and the hosted limit.
+  const title = { chatId: 'qa-chat', listId: null, firstMessage: 'QA', firstReply: '', enabled: true };
+  const turn = { startedAt: 1, model: 'qa-model', effort: 'default', providerId: 'qa-provider', providerLabel: 'QA provider',
+    upstreamUrl: 'https://qa-provider.example/v1/chat/completions', limitScope: 'qa', messages: [], tools: [], routes: [], writes: [], public: [],
+    automaticOnlyWrites: [], managerEnabled: true, modelLease: true, chatId: 'qa-chat', contextId: 'qa-chat', chatKey: 'qa-chat', title,
+    message: 'QA', streamIdleMs: 0 };
+  const limit = require('./chat-context.cjs').hostedLimit({ id: 'qa-provider' });
+  assert.deepEqual(limit, { limit: 32768, limitSource: 'Default for hosted providers' });
+  const row = native.preparedTurn({ ...turn, providerRow: true, runtimeLimit: limit });
+  assert.equal(row.managerEnabled, false);
+  assert.equal(row.modelLease, false);
+  assert.equal(row.chat.title.enabled, false);
+  assert.deepEqual(row.chat.title, { ...title, enabled: false });
+  assert.deepEqual(row.runtimeLimit, { tokens: 32768, source: 'Default for hosted providers' });
+  const stated = require('./chat-context.cjs').hostedLimit({ id: 'qa-provider', contextTokens: 65536 });
+  assert.deepEqual(native.preparedTurn({ ...turn, providerRow: true, runtimeLimit: stated }).runtimeLimit, { tokens: 65536, source: 'Provider setting' });
+  // Any other frame is the one the earlier executors read: no runtimeLimit key, the flags and the title as given.
+  for (const other of [turn, { ...turn, providerRow: false, runtimeLimit: limit }, { ...turn, providerRow: 'yes', runtimeLimit: limit }]) {
+    const f = native.preparedTurn(other);
+    assert.equal('runtimeLimit' in f, false);
+    assert.equal(f.managerEnabled, true);
+    assert.equal(f.modelLease, true);
+    assert.equal(f.chat.title, title);
+  }
+});
+
 test('refusals lists every reason in refusal\'s order; refusal is its first', () => {
   const base = { providerId: 'default', defaultProviderId: 'default', messages: [{ role: 'user', content: 'x' }] };
   assert.deepEqual(native.refusals(base), []);
