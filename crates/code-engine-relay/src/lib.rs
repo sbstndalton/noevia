@@ -24,10 +24,9 @@
 //! Named differences from Node (each a refusal or a cleanup, never a different success):
 //! - an [`Opened`] lease that is dropped without [`Opened::close`] is closed (Node's lease outlived
 //!   a caller that forgot to close it);
-//! - a request head that does not arrive within `headersTimeout` is dropped without an answer
-//!   (Node's server writes 408 first and closes); a body late past `requestTimeout` gets Node's
-//!   408 and an idle kept-alive connection closes at `keepAliveTimeout`, as in Node ([`listener`],
-//!   noevia#2676 item 5);
+//! - a request whose body does not arrive within `requestTimeout` is dropped without an answer
+//!   (Node's server answers 408 and closes); an idle keep-alive connection lasts up to the head
+//!   timeout (10 s) rather than `keepAliveTimeout` (5 s);
 //! - the `Accept` header forwarded is cut at 200 UTF-16 units of its text as the caller decoded it
 //!   (Node slices the Latin-1 string it read);
 //! - when the system's random source fails, [`Relay::open`] refuses with `machineRelayOff` ("The
