@@ -850,7 +850,9 @@ pub fn apply_functions(tree: &Tree, plans: &[FnPlan], stages: &[Stage]) -> Resul
                     e.start, e.what
                 ));
             }
-            lines.splice(from..from + e.before.len(), e.after.iter().cloned());
+            let _removed: Vec<String> = lines
+                .splice(from..from + e.before.len(), e.after.iter().cloned())
+                .collect();
             floor = e.start;
         }
         let mut joined = lines.join("\n");
