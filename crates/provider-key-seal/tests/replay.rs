@@ -20,7 +20,7 @@ use std::task::{Context, Poll, Waker};
 
 use js_json::{wtf16, JValue};
 use provider_key_seal::{
-    needs_key_seal, seal_legacy, Admit, Failure, Gate, Outcome, Plan, Read, Sealer, Store,
+    needs_key_seal, seal_legacy, Admit, Failure, Gate, Outcome, Read, Sealer, Store,
 };
 
 const FIXTURE: &str = concat!(
@@ -191,10 +191,10 @@ fn replays_cores_recorded_migration() {
         };
         let node_writes: Vec<String> = strings(c.get("writes")).into_iter().flatten().collect();
 
-        // Without secrets: the crate writes nothing. Core main rewrote the file on every migration
-        // with no key changed (sbstndalton/noevia#2814 item 2); the fixed core the fixture is
-        // recorded from (council/p17-3-provider-key-seal-client) writes nothing either, and reads
-        // nothing (the crate still reads once: the remaining difference).
+        // Without secrets: the crate reads and writes nothing. Core main rewrote the file on every
+        // migration with no key changed (sbstndalton/noevia#2814 item 2); the fixed core the
+        // fixture is recorded from (council/p17-3-provider-key-seal-client) returns before its
+        // first read, as seal_legacy does.
         if sealer.is_none() {
             assert!(
                 node_writes.is_empty(),
@@ -202,25 +202,29 @@ fn replays_cores_recorded_migration() {
             );
             let mut gate = Gate::new();
             let first = migrate(&mut gate, &store, None, 0);
-            assert!(
-                matches!(
-                    first,
-                    Some(Outcome::Nothing {
-                        plan: Plan::NoSealer | Plan::NothingToSeal,
-                        ..
-                    })
-                ),
-                "{name}: {first:?}"
-            );
+            assert_eq!(first, Some(Outcome::NoSealer), "{name}");
             assert!(store.writes.borrow().is_empty(), "{name}");
-            for w in &node_writes {
-                // Core's rewrite never changes a key: the doc reads the same.
-                assert_eq!(
-                    wtf16::parse(w).ok(),
-                    file.as_deref().and_then(|f| wtf16::parse(f).ok()),
-                    "{name}: core's no-secrets write changed the doc"
-                );
-            }
+            assert_eq!(*store.reads.borrow(), 0, "{name}: the crate reads");
+            assert_eq!(
+                *store.text.borrow(),
+                opt_str(c.get("final")),
+                "{name}: the file at the end"
+            );
+            assert_eq!(count(c.get("reads")), 0, "{name}: core reads");
+            assert_eq!(
+                count(c.get("readsSecond")),
+                0,
+                "{name}: core's second reads"
+            );
+            assert!(kind(&first).is_none(), "{name}: no warning");
+            assert!(
+                strings(c.get("warning"))
+                    .into_iter()
+                    .flatten()
+                    .next()
+                    .is_none(),
+                "{name}: core logs nothing"
+            );
             known += 1;
             continue;
         }

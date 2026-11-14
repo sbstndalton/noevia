@@ -404,6 +404,35 @@ mod driver {
     }
 
     #[test]
+    fn without_a_sealer_the_file_is_never_read_and_nothing_is_logged() {
+        // The fixed core's `if (!secrets) return;` comes before its first read (noevia#2814
+        // item 2): a plaintext key, nothing to seal, no file and a failing store all end the same.
+        let failing = Scripted {
+            fail_read: true,
+            fail_write: true,
+            ..Scripted::new(Some(PLAIN))
+        };
+        for store in [
+            Scripted::new(Some(PLAIN)),
+            Scripted::new(Some(r#"{"providers":[{"apiKey":""}]}"#)),
+            Scripted::new(None),
+            failing,
+        ] {
+            let mut gate = Gate::new();
+            assert_eq!(gate.begin(0), Admit::Run);
+            let out = block_on(seal_legacy(&store, None, "u"));
+            gate.end(&out, 0);
+            assert_eq!(out, Outcome::NoSealer);
+            assert_eq!(*store.reads.borrow(), 0);
+            assert!(store.writes.borrow().is_empty());
+            assert_eq!(out.warning(), None);
+            assert!(!out.quiets());
+            // Not quiet: the next request may try again (a key may have been set up meanwhile).
+            assert_eq!(gate.begin(1), Admit::Run);
+        }
+    }
+
+    #[test]
     fn three_conflicts_then_a_landing_write() {
         let store = Scripted::new(Some(PLAIN));
         for _ in 0..MAX_ATTEMPTS - 1 {

@@ -24,8 +24,9 @@
 //! Differences from core, on purpose:
 //! - without a sealer core main still "changes" every plaintext row (to itself) and writes the file
 //!   on every request (sbstndalton/noevia#2814 item 2; fixed on core
-//!   council/p17-3-provider-key-seal-client, which returns before reading); [`plan`] needs a sealer
-//!   and writes nothing without one ([`Plan::NoSealer`]), but still reads the file once;
+//!   council/p17-3-provider-key-seal-client, which returns before reading). Here, as in the fixed
+//!   core, [`seal_legacy`] returns [`Outcome::NoSealer`] before any read; [`plan`] given no sealer
+//!   writes nothing ([`Plan::NoSealer`]);
 //! - text nested deeper than js-json follows (128 levels) or holding a character of the lone
 //!   surrogate range is refused by the parser: no write, where core would seal ([`Plan::NotJson`]
 //!   with [`Unparsed::Unsupported`]). Core never writes such a file.
@@ -291,6 +292,9 @@ pub enum Outcome {
     Conflicted,
     /// The store or the sealer failed: core's [`WARN_FAILED`] and the quiet window.
     Failed(Failure),
+    /// There is no sealer (no credential store): nothing was read or written and nothing is logged
+    /// (the fixed core's `if (!secrets) return;` ahead of the first read, noevia#2814 item 2).
+    NoSealer,
 }
 
 impl Outcome {
@@ -311,6 +315,11 @@ impl Outcome {
 
 /// The migration for one account: core `sealLegacyProviders`'s async body.
 pub async fn seal_legacy<S: Store>(store: &S, sealer: Option<&dyn Sealer>, user: &str) -> Outcome {
+    // Nothing can be sealed without a sealer, so the file is not even read (no store round trip
+    // per request on an install without a credential key).
+    if sealer.is_none() {
+        return Outcome::NoSealer;
+    }
     for attempt in 1..=MAX_ATTEMPTS {
         let read = match store.read(user, FILE).await {
             Ok(read) => read,
