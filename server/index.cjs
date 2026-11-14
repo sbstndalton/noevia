@@ -1108,7 +1108,6 @@ const chatRoutes = require('./routes/chat.cjs').createChatRoutes({
 
 // A project's configuration and instruction skills, its uploads, documents and folder sync, the Diary context and an
 // account's deletion are the Rust front's (#2191, #2190): there is no project route mount left here.
-// #1429: one hold per account, shared with the front's project source refresh and this process's Diary backup worker.
 // Provider HTTP responses, including residual broker methods, are owned by the front.
 // Statistics, the auto-router roles, the model manager proxy and /api/models/* (routes/models.cjs).
 const modelAssignmentsFacts = require('./rust-model-assignments-facts.cjs').createModelAssignmentsFacts({
