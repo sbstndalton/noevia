@@ -136,11 +136,12 @@ fn the_cli_prints_both_manifests_and_starts_nothing() {
         format!("{MANIFEST_HEADER}\n")
     );
 
-    for bad in [
-        &["--guards-of"][..],
+    let bad_args: [&[&str]; 3] = [
+        &["--guards-of"],
         &["--guards-of", "a", "b"],
         &["--guards", "x"],
-    ] {
+    ];
+    for bad in bad_args {
         let out = bin()
             .args(bad)
             .output()
