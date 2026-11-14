@@ -2106,6 +2106,23 @@ if [ -f "$ex_rs_src/model_manager_routes.rs" ]; then
 elif ex_front_named NOEVIA_RUST_MODEL_MANAGER; then
   die "model manager proxy pairing: the Rust front names NOEVIA_RUST_MODEL_MANAGER but has no bins/noevia-server/src/model_manager_routes.rs (the proxy moved: update this guard)"
 fi
+# Council p17-1: the throughput sweep's guard (NOEVIA_RUST_SWEEP_GUARD, read only with NOEVIA_RUST_MODEL_MANAGER=rust).
+# The front's side is sweep_host.rs (it keeps POST benchmark/sweep, holds the gate and adopts after a restart); Core's is
+# rust-model-manager-proxy.cjs `frontOwnsSweep` (its refusal of the sweep under both switches) and routes/models.cjs's
+# adopt skipped under it. Two guards on one gate would both hold it: a front with the guard beside a Core without the
+# refusal, the skipped adopt or the same switch value is refused. old/old and a Core ahead assemble.
+if [ -f "$ex_rs_src/sweep_host.rs" ]; then
+  sg_front="$(code_body "$ex_rs_src/sweep_host.rs")"
+  { grep -qF 'pub const SWITCH: &str = "NOEVIA_RUST_SWEEP_GUARD";' <<<"$sg_front" \
+    && grep -qF 'get(crate::sweep_host::SWITCH).as_deref() == Some("rust")' <<<"$(code_body "$ex_rs_src/model_manager_routes.rs")"; } \
+    || die "sweep guard pairing: the Rust front has sweep_host.rs but does not read NOEVIA_RUST_SWEEP_GUARD=rust as this guard expects (update this guard)"
+  { code_has "$ex_core/rust-model-manager-proxy.cjs" "^const SWEEP_SWITCH = 'NOEVIA_RUST_SWEEP_GUARD';" \
+    && code_has "$ex_core/rust-model-manager-proxy.cjs" "env\\[SWEEP_SWITCH\\][[:space:]]*===[[:space:]]*'rust'" \
+    && code_has "$ex_core/routes/models.cjs" "frontOwnsSweep\\(env\\)"; } \
+    || die "sweep guard pairing: the Rust front can keep the throughput sweep (sweep_host.rs, NOEVIA_RUST_SWEEP_GUARD=rust) but Core does not refuse it and skip its own adopt under the same switch (two guards would hold the gate)"
+elif ex_front_named NOEVIA_RUST_SWEEP_GUARD; then
+  die "sweep guard pairing: the Rust front names NOEVIA_RUST_SWEEP_GUARD but has no bins/noevia-server/src/sweep_host.rs (the guard moved: update this guard)"
+fi
 # Rust port R11 step 10: /api/embedding (NOEVIA_RUST_EMBEDDING_ADMIN). The front's side is embedding_admin_routes.rs (it
 # answers the path, every method, and writes embedding-config.json); Core's is rust-embedding-admin.cjs (its refusal of the
 # path under the same switch) and embedding-config.cjs's `reread` (it reads the file again when the front changes it, so
