@@ -4,11 +4,14 @@
 //! order: tokio timers for the poll and the adopt waits, the model manager's progress read, the
 //! maintenance hold and its release, the chat barrier and the log lines, and feeds the answers back.
 //!
-//! **Nothing calls it yet.** The front still relays `POST /api/model-manager/benchmark/sweep` to core
-//! (model_manager_routes.rs, `Caps::sweep_guard: false`) and core keeps its own guard, including the
-//! start-up `adopt()`. Two guards on one gate would both hold it, so the front may only run this
-//! host together with a core that refuses the sweep start and skips its adopt under the same switch
-//! (see [`SWITCH`] and council/p17/opus-1.md CONTINUE).
+//! **Off by default.** Unless both `NOEVIA_RUST_MODEL_MANAGER=rust` and [`SWITCH`]`=rust` are set,
+//! nothing here runs: the front relays `POST /api/model-manager/benchmark/sweep` to core
+//! (model_manager_routes.rs, `Caps::sweep_guard: false`), [`start`] returns at once, and core keeps
+//! its own guard and its start-up `adopt()`. With both, the crate's flow holds the gate through
+//! [`front`] (`Host::sweep_hold`/`sweep_release`/`sweep_watch`) and [`start`] adopts. Two guards on
+//! one gate would both hold it, so this pairs with a core that refuses the sweep start and skips its
+//! adopt under the same switch (noevia-core rust-model-manager-proxy.cjs `frontOwnsSweep`; the
+//! release assembler's sweep guard pairing refuses anything else).
 //!
 //! The I/O is behind [`SweepIo`], so the whole flow is tested here on a scripted fake with tokio's
 //! paused clock; [`FrontSweepIo`] is the front's: core routes/models.cjs's `progress` (GET
@@ -49,8 +52,9 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
 
-/// The front switch that will hand the sweep to this host (read by nothing yet). Unset or anything
-/// but `rust`: core keeps the sweep start, its guard and its adopt, as today.
+/// The front switch that hands the sweep to this host (model_manager_routes.rs `Settings::sweep`,
+/// read only with `NOEVIA_RUST_MODEL_MANAGER=rust`). Unset or anything but `rust`: core keeps the
+/// sweep start, its guard and its adopt, as today.
 pub const SWITCH: &str = "NOEVIA_RUST_SWEEP_GUARD";
 /// routes/models.cjs `progress`: the model manager's benchmark progress.
 pub const PROGRESS_PATH: &str = "/api/v1/benchmark/progress";
