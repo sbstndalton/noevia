@@ -111,6 +111,8 @@ pub mod project_storage_io;
 pub mod project_store;
 pub mod provider_files;
 #[cfg(feature = "rust-storage-reads")]
+pub mod provider_key_seal_host;
+#[cfg(feature = "rust-storage-reads")]
 pub mod provider_models_routes;
 #[cfg(feature = "rust-storage-reads")]
 pub mod provider_reseal;

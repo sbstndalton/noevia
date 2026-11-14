@@ -2457,6 +2457,7 @@ dependencies = [
  "project-retrieval",
  "prompt-framing",
  "provider-egress",
+ "provider-key-seal",
  "rand_core 0.6.4",
  "regex",
  "reqwest",

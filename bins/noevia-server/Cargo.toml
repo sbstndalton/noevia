@@ -101,6 +101,8 @@ gguf = { path = "../../crates/gguf" }
 prompt-framing = { path = "../../crates/prompt-framing" }
 server-export = { path = "../../crates/server-export" }
 provider-egress = { path = "../../crates/provider-egress" }
+# council p15-1: the seal-on-load migration of a plaintext provider key (provider_key_seal_host.rs, off).
+provider-key-seal = { path = "../../crates/provider-key-seal" }
 server-chatgpt-status = { path = "../../crates/server-chatgpt-status", optional = true }
 # sbstndalton/noevia#2202: the MCP credential broker (mcp_broker.rs, mcp_egress.rs, mcp_routes.rs).
 secret-envelope = { path = "../../crates/secret-envelope" }
