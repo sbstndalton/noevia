@@ -11,6 +11,7 @@
 //! script at noevia 11bf2da7) runs against this binary in tests/parity.rs.
 
 pub mod env;
+pub mod guards;
 pub mod pairing;
 pub mod plan;
 pub mod supervise;
@@ -188,9 +189,14 @@ pub fn describe(launch: &plan::Launch) -> String {
 
 /// The entrypoint: the exit code the container ends with. With `--check` it runs every pre-launch
 /// check, prints the plan and exits (0 paired, 2 refused) without taking the lock or starting
-/// anything; any other argument is ignored, as the script ignored its arguments.
+/// anything; `--guards` and `--guards-of <script>` print a guard manifest ([`guards`]) and exit; any
+/// other argument is ignored, as the script ignored its arguments.
 pub fn run() -> i32 {
-    let check_only = std::env::args_os().skip(1).any(|a| a == "--check");
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if let Some(code) = guards_cli(&args) {
+        return code;
+    }
+    let check_only = args.iter().any(|a| a == "--check");
     let mut env = Env::from_process();
     let Ok(cwd) = std::env::current_dir() else {
         eprintln!("web-supervisor: no working directory");
@@ -213,4 +219,30 @@ pub fn run() -> i32 {
         dir => PathBuf::from(dir),
     };
     supervise::supervise(&env, &data, &launch)
+}
+
+/// `--guards` prints the pairing guards this binary enforces; `--guards-of <script>` prints the ones
+/// a supervisor script earns under the release assembler's rules (an unreadable script earns none).
+/// Both answer before the environment is read and start nothing. None: neither was asked for.
+fn guards_cli(args: &[std::ffi::OsString]) -> Option<i32> {
+    match args.first().and_then(|a| a.to_str()) {
+        Some("--guards") if args.len() == 1 => {
+            print!("{}", guards::manifest());
+            Some(0)
+        }
+        Some("--guards-of") => {
+            let [_, script] = args else {
+                eprintln!("web-supervisor: --guards-of takes one script path");
+                return Some(2);
+            };
+            let text = std::fs::read(script).ok();
+            print!("{}", guards::shell_manifest(text.as_deref()));
+            Some(0)
+        }
+        Some("--guards") => {
+            eprintln!("web-supervisor: --guards takes no argument");
+            Some(2)
+        }
+        _ => None,
+    }
 }
