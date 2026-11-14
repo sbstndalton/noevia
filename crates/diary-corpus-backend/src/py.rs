@@ -183,6 +183,49 @@ fn parse_float(s: &str) -> Option<f64> {
     clean.parse().ok()
 }
 
+/// `urllib.parse.unquote(s)`: `%XX` escapes inside each run of ASCII characters are decoded as
+/// UTF-8 with replacement; anything else (an invalid escape, non-ASCII text) is kept.
+pub fn unquote(s: &str) -> String {
+    if !s.contains('%') {
+        return s.to_owned();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut run: Vec<u8> = Vec::new();
+    let hex = |b: u8| char::from(b).to_digit(16);
+    let flush = |run: &mut Vec<u8>, out: &mut String| {
+        let bytes = std::mem::take(run);
+        let mut decoded = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while let Some(&b) = bytes.get(i) {
+            let pair = (
+                bytes.get(i + 1).copied().and_then(hex),
+                bytes.get(i + 2).copied().and_then(hex),
+            );
+            match (b, pair) {
+                (b'%', (Some(hi), Some(lo))) => {
+                    decoded.push(u8::try_from(hi * 16 + lo).unwrap_or(0));
+                    i += 3;
+                }
+                _ => {
+                    decoded.push(b);
+                    i += 1;
+                }
+            }
+        }
+        out.push_str(&String::from_utf8_lossy(&decoded));
+    };
+    for c in s.chars() {
+        if c.is_ascii() {
+            run.push(c as u8);
+        } else {
+            flush(&mut run, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
 /// `json.dumps(value, sort_keys=True)` with the default `ensure_ascii=True` and separators
 /// `", "` / `": "`, for strings, integers, booleans, null, arrays and objects.
 pub fn dumps_sorted(v: &Value) -> String {
@@ -285,6 +328,15 @@ mod tests {
             assert_eq!(parse_float(text), want, "{text:?}");
         }
         assert!(parse_float("nan").is_some_and(f64::is_nan));
+    }
+
+    #[test]
+    fn unquote_like_python() {
+        assert_eq!(unquote("a%20b%2Fc"), "a b/c");
+        assert_eq!(unquote("%C3%A9t%C3"), "\u{e9}t\u{fffd}");
+        assert_eq!(unquote("%zz%4"), "%zz%4");
+        assert_eq!(unquote("%C3\u{e9}%A9"), "\u{fffd}\u{e9}\u{fffd}");
+        assert_eq!(unquote("s1%24p1"), "s1$p1");
     }
 
     #[test]

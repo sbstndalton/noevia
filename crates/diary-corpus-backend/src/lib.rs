@@ -21,6 +21,7 @@ pub mod s3;
 pub mod snapshot;
 pub mod tenant;
 pub mod volume;
+pub mod webdav;
 
 pub use error::Error;
 pub use local::LocalBackend;
