@@ -18,9 +18,15 @@
 //! that edit no test, stage 2 the ones whose test edits were computed. `--apply` writes each edited file only when it
 //! is still byte-identical on disk to what was read.
 //!
+//! With `--noevia DIR` both steps also answer every content probe noevia's assembler and supervisor make of a core
+//! file (route_pins::probes: `code_has`, `code_lines` here-strings, `grep` of a file, `core_requires`) on the tree
+//! before and after the edits, and list each one whose answer changes; `--apply` needs `--noevia` and refuses on any
+//! changed answer or any probe of an edited file it cannot decide (computed probes are listed for the hand edit).
+//!
 //! Exit codes: 0 clean (and applied with `--apply`), 1 not clean (drift needing a re-record, a plan that is not
 //! mechanical, or a post-condition problem; nothing written), 2 usage or I/O error. Inert: nothing calls it.
 
+use route_pins::probes;
 use route_pins::recheck::{self, Tree};
 use route_pins::train::{self, Problem, SiteKind, Stage};
 use route_pins::train_fn::{self, FnProblem};
@@ -67,7 +73,7 @@ fn read_tree(dir: &str) -> Result<Tree, String> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: route-pins-train --core DIR [--manifest FILE] [--noevia DIR] [--stage plain|edit-tests]... [--functions] [--apply]"
+        "usage: route-pins-train --core DIR [--manifest FILE] [--noevia DIR] [--stage plain|edit-tests]... [--functions] [--apply (needs --manifest and --noevia)]"
     );
     ExitCode::from(2)
 }
@@ -118,10 +124,23 @@ fn fn_problem_line(p: &FnProblem) -> String {
     }
 }
 
+/// Prints what the edits do to noevia's content probes of core; false when an answer changes or a probe of an
+/// edited file cannot be decided. Without a noevia tree nothing is checked (and `--apply` was already refused).
+fn probes_clean(noevia: Option<&Tree>, before: &Tree, after: &Tree) -> bool {
+    let Some(n) = noevia else {
+        return true;
+    };
+    let effect = probes::flips(&probes::scan_noevia(n), before, after);
+    println!();
+    print!("{}", probes::report(&effect).replacen("## ", "### ", 1));
+    effect.clean()
+}
+
 /// `--functions`: plan, dry-run and (with `--apply`, only when clean) write the delete-function edits.
 fn run_functions(
     core: &str,
     tree: &Tree,
+    noevia: Option<&Tree>,
     list: &[route_pins::Assessment],
     stages: &[Stage],
     write: bool,
@@ -160,6 +179,9 @@ fn run_functions(
         println!("{}", fn_problem_line(p));
     }
     if !problems.is_empty() {
+        clean = false;
+    }
+    if !probes_clean(noevia, tree, &after) {
         clean = false;
     }
     if !clean {
@@ -232,6 +254,12 @@ fn main() -> ExitCode {
         );
         return ExitCode::from(2);
     }
+    if write && noevia.is_none() {
+        // An edit can flip an assembler or supervisor probe of core's content without touching a marker: never
+        // write without having answered them (route_pins::probes).
+        eprintln!("route-pins-train: --apply needs --noevia (the release pair's noevia tree, for its probes of core)");
+        return ExitCode::from(2);
+    }
     if stages.is_empty() {
         stages.push(Stage::Plain);
     }
@@ -301,7 +329,15 @@ fn main() -> ExitCode {
         println!();
     }
     if functions {
-        return run_functions(&core, &tree, &list, &stages, write, clean);
+        return run_functions(
+            &core,
+            &tree,
+            noevia_tree.as_ref(),
+            &list,
+            &stages,
+            write,
+            clean,
+        );
     }
     print!("{}", train::report(&plans, noevia_tree.as_ref()));
     if let Some(n) = &noevia_tree {
@@ -365,6 +401,9 @@ fn main() -> ExitCode {
         println!("```");
     }
     if !problems.is_empty() {
+        clean = false;
+    }
+    if !probes_clean(noevia_tree.as_ref(), &tree, &after) {
         clean = false;
     }
     if !clean {
