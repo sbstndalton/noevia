@@ -30,6 +30,8 @@ pub enum Error {
     /// `storage_backoff.StorageReply(message)` (a ValueError): storage answered 2xx with an
     /// unusable reply (a listing that does not parse, a path outside its root).
     StorageReply(String),
+    /// `AttributeError(message)` (a configuration node or descriptor that is not an object).
+    Attribute(String),
     /// httpx's `HTTPStatusError` from `raise_for_status()`: a reply that is not 2xx.
     Http { status: u16 },
     /// `xml.etree.ElementTree.ParseError`: a listing that is not well-formed XML (the message
@@ -83,6 +85,7 @@ impl Error {
             Self::NotADirectory(_) => "NotADirectoryError",
             Self::StoreClosed => "StoreClosed",
             Self::Type(_) => "TypeError",
+            Self::Attribute(_) => "AttributeError",
             Self::Unencodable => "UnicodeEncodeError",
             Self::Http { .. } => "HTTPStatusError",
             Self::StorageReply(_) => "StorageReply",
@@ -98,7 +101,8 @@ impl Error {
             | Self::StorageUnavailable(m)
             | Self::Runtime(m)
             | Self::NotADirectory(m)
-            | Self::Type(m) => Some(m),
+            | Self::Type(m)
+            | Self::Attribute(m) => Some(m),
             Self::StoreClosed => Some("storage is closed"),
             Self::Xml(m) | Self::StorageReply(m) => Some(m),
             Self::Os { .. } | Self::Unencodable | Self::Http { .. } => None,
