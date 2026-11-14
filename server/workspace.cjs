@@ -193,7 +193,11 @@ function createWorkspaceStore(rootDir, defaultProvider, secrets, { projectStore 
     const privateRows = createReread({
       signal: () => fileSignal(providerFile),
       load: () => {
-        const stored = readJson(providerFile, { providers: [] }).providers || [];
+        const listed = readJson(providerFile, { providers: [] }).providers || [];
+        // sbstndalton/noevia#2814 item 1: a row that is null or not an object (a damaged or
+        // hand-edited file) is skipped, as the front's reads and the migration skip it, instead of
+        // throwing here and dropping every private row; `providers` that is not a list is no rows.
+        const stored = Array.isArray(listed) ? listed.filter((provider) => provider && typeof provider === 'object') : [];
         let plaintext = false;
         for (const provider of stored) {
           if (isPlaintextKey(provider.apiKey)) plaintext = true;
