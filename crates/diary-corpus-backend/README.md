@@ -38,9 +38,9 @@ is decided on those results.
 - **D3** One write lock per backend instead of one per resolved path (stricter). Through the
   leaf, each call is its own process: the Python adapter holds that lock and the closed flag
   (src/leaf.rs lists the caller's duties).
-- **D3b** Leaf capacity: a file over about 6 MiB (an 8 MiB base64 reply) or a write over about
-  3 MiB cannot pass through the leaf (`LeafUnavailable`); an import snapshot of such a corpus
-  through the Python adapter fails retryably. Editor writes are capped at 512 KiB.
+- **D3b** Leaf capacity: requests and replies up to 96 MiB (a 64 MiB file, the import's
+  per-file limit, in base64); the Python adapter gives reads 10 s and writes 60 s, and a write
+  cut off there is uncertain (the leaf may have renamed its file, or left its temporary file).
 - **D4** A file name that is not UTF-8 is refused (`UnicodeEncodeError`); Python carries it as
   surrogate escapes.
 - **D5** `DIARY_LOCAL_VOLUMES` JSON that Python reads but serde_json does not (`NaN`,
