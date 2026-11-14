@@ -2,8 +2,10 @@
 
 use std::io::{Read, Write};
 
-const MAX_IN: usize = 4 * 1024 * 1024;
-const MAX_OUT: usize = 8 * 1024 * 1024;
+/// The import reads files of up to 64 MiB, about 86 MiB in base64: the Python adapter allows
+/// 96 MiB each way (corpus_backend_native.CAPACITY).
+const MAX_IN: usize = 96 * 1024 * 1024;
+const MAX_OUT: usize = 96 * 1024 * 1024;
 
 fn run() -> Result<(), &'static str> {
     if std::env::args().nth(1).as_deref() != Some("json-v1") {
