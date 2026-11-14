@@ -4348,6 +4348,8 @@ name = "tool-router"
 version = "0.1.0"
 dependencies = [
  "js-json",
+ "sha2",
+ "tokio",
 ]
 
 [[package]]

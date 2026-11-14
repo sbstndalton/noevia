@@ -1,7 +1,8 @@
 //! noevia-core's `server/tool-router.cjs` in Rust: task-conditional toolbox selection before the first
 //! model call (`route`) and the cosine it ranks by (`cosine`). Pure: the caller gives the toolbox rows
 //! with their precomputed embeddings, the task's embedding, the deployment ceiling and the cap. Unused
-//! until a native chat preparation calls it (core's caller is `chat-tool-routing.cjs`).
+//! until a native chat preparation calls it (core's caller is `chat-tool-routing.cjs`, ported in
+//! [`select`]: the box texts, the vector cache and the deadlines around `route`).
 //!
 //! The JS is followed rule by rule, including its edges:
 //! - `cosine` runs to the shorter vector and is `0` when either norm is `0` or NaN (`na && nb`);
@@ -26,6 +27,9 @@
 use js_json::JValue;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+
+pub mod select;
+pub use select::{box_text, BoxRow, ChatToolRouter, EmbedKind, Options, Ports, Selection, ToolRow};
 
 /// Node's default `topK`.
 pub const DEFAULT_TOP_K: f64 = 3.0;
