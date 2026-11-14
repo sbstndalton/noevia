@@ -25,7 +25,11 @@ class LocalCorpusBackend:
             # The leaf runs with only PATH in its environment, so "~" is expanded here, as Python would.
             opened = native.invoke(op="open", root=str(Path(root).expanduser()), volume_identity=volume_identity,
                                    reader_uid=reader_uid)
-            self.root = Path(native.field(opened, "root", str))
+            root = native.field(opened, "root", str)
+            if not Path(root).is_absolute():
+                from .leaf_native import LeafUnavailable
+                raise LeafUnavailable("Diary leaf reply is malformed")
+            self.root = Path(root)
             # The leaf resolves every path itself, so writes share one lock (never weaker than one per path).
             self._native_lock = threading.Lock()
             return
@@ -99,6 +103,9 @@ class LocalCorpusBackend:
         if self._native:
             from .corpus_backend_native import encode, field
             with self._native_lock:
+                if getattr(self, "closed", False):  # closed while this write waited for the lock
+                    from .corpus_store import StoreClosed
+                    raise StoreClosed("storage is closed")
                 reply = self._leaf("put", path=path, b64=encode(data), if_match=if_match, if_none_match=if_none_match)
             return field(reply, "ok", bool), field(reply, "version", (str, type(None))), field(reply, "status", int)
         target = self._path(path)
@@ -137,7 +144,9 @@ class LocalCorpusBackend:
         """Create exactly one collection; never create missing ancestors or replace."""
         if self._native:
             with self._native_lock:
-                self._leaf("create_directory", path=path)
+                if self._leaf("create_directory", path=path) is not None:
+                    from .leaf_native import LeafUnavailable
+                    raise LeafUnavailable("Diary leaf reply is malformed")
             return
         target = self._path(path)
         with self._lock(target):
@@ -156,11 +165,8 @@ class LocalCorpusBackend:
 
     def list_dir(self, path: str) -> list:
         if self._native:
-            entries = self._leaf("list_dir", path=path)
-            if not isinstance(entries, list):
-                from .leaf_native import LeafUnavailable
-                raise LeafUnavailable("Diary leaf reply is malformed")
-            return entries
+            from .corpus_backend_native import entries
+            return entries(self._leaf("list_dir", path=path))
         directory = self._path(path)
         if not directory.exists():
             return []

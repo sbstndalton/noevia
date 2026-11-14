@@ -11,9 +11,9 @@ class LeafUnavailable(OSError):
 def selected(name):
     return (os.environ.get(name) or 'python').strip().lower() == 'rust'
 
-def call(binary, payload, timeout=10):
+def call(binary, payload, timeout=10, max_in=4 * 1024 * 1024, max_out=8 * 1024 * 1024):
     raw = json.dumps(payload, ensure_ascii=False).encode()
-    if len(raw) > 4 * 1024 * 1024:
+    if len(raw) > max_in:
         raise LeafUnavailable('Diary leaf input exceeds capacity')
     proc = None
     try:
@@ -44,7 +44,7 @@ def call(binary, payload, timeout=10):
                         except BlockingIOError:
                             continue
                     else:
-                        target, cap = (output, 8*1024*1024) if pipe is proc.stdout else (errors, 256)
+                        target, cap = (output, max_out) if pipe is proc.stdout else (errors, 256)
                         try:
                             chunk = os.read(pipe.fileno(), min(65536, cap+1-len(target)))
                         except BlockingIOError:

@@ -23,11 +23,12 @@ TENANT = "0f8e2d1c-3b4a-4c5d-9e6f-a1b2c3d4e5f6"
 
 class FakeLeaf:
     def __init__(self, replies):
-        self.replies, self.requests = list(replies), []
+        self.replies, self.requests, self.limits = list(replies), [], []
 
-    def __call__(self, binary, payload, timeout=10):
+    def __call__(self, binary, payload, timeout=10, max_in=None, max_out=None):
         assert binary == native.DEFAULT_BIN
         self.requests.append(payload)
+        self.limits.append((payload.get("op"), timeout, max_in, max_out))
         reply = self.replies.pop(0)
         return reply(payload) if callable(reply) else reply
 
@@ -78,6 +79,9 @@ def test_requests_and_replies(tmp_path, monkeypatch):
         {"op": "list_dir", "path": "d", **common},
         {"op": "create_directory", "path": "e", **common},
     ]
+    cap = native.CAPACITY
+    assert leaf.limits == [(op, 60 if op in ("put", "create_directory") else 10, cap, cap)
+                           for op in ("open", "get", "put", "get", "get_bounded", "exists", "list_dir", "create_directory")]
     backend.close()
     with pytest.raises(StoreClosed):
         backend.put("d/b.md", b"y")
@@ -98,6 +102,9 @@ def test_requests_and_replies(tmp_path, monkeypatch):
     ({"type": "StoreClosed", "message": "storage is closed"}, StoreClosed, "storage is closed"),
     ({"type": "UnicodeEncodeError"}, LeafUnavailable, None),
     ({"type": "Surprise", "message": "x"}, LeafUnavailable, None),
+    ({"type": "OSError", "errno": True, "filename": None, "filename2": None}, LeafUnavailable, None),
+    ({"type": "OSError", "errno": 2 ** 40, "filename": None, "filename2": None}, LeafUnavailable, None),
+    ({"type": "OSError", "errno": 2, "filename": 5, "filename2": None}, LeafUnavailable, None),
     ("not an object", LeafUnavailable, None),
 ])
 def test_errors_map_to_python_exceptions(monkeypatch, error, raised, message):
@@ -123,13 +130,43 @@ def test_malformed_put_replies_are_unavailable(monkeypatch, reply):
         LocalCorpusBackend("/r").put("x.md", b"x")
 
 
-@pytest.mark.parametrize("reply", [{"value": None}, {"value": {"volumes": None}}, {"value": {"volume": "x"}}, {}])
+@pytest.mark.parametrize("reply", [{"value": None}, {"value": {"volumes": None}}, {"value": {"volume": "x"}}, {},
+                                   {"value": {"volume": {}}}, {"value": {"volume": {"prefix": ""}}},
+                                   {"value": {"volume": {"root": "relative", "prefix": ""}}},
+                                   {"value": {"volume": {"root": "/v", "prefix": 1}}},
+                                   {"value": {"volume": {"root": "/v", "prefix": "", "reader_uid": True}}},
+                                   {"value": {"volume": {"root": "/v", "prefix": "", "reader_uid": -1}}}])
 def test_malformed_volume_reply_fails_closed(monkeypatch, reply):
     """'No dedicated volume' would send the tenant to other storage: a bad reply must never mean that."""
     monkeypatch.setenv(native.SELECTOR, "rust")
     monkeypatch.setattr(native, "call", FakeLeaf([reply]))
     with pytest.raises(LeafUnavailable):
         dedicated_storage.tenant_volume(TENANT)
+
+
+@pytest.mark.parametrize("op, reply", [
+    ("get", {"value": {"b64": "eA==", "version": 7}}),
+    ("get", {"value": {"b64": None, "version": '"v"'}}),
+    ("get", {"value": {"b64": "not base64!", "version": '"v"'}}),
+    ("list_dir", {"value": [1]}),
+    ("list_dir", {"value": [{"name": "a", "path": "a", "etag": None, "lastmod": None}]}),
+    ("list_dir", {"value": [{"name": "a", "path": "a", "etag": None, "lastmod": True, "is_dir": False}]}),
+    ("list_dir", {"value": [{"name": "a", "path": "a", "etag": 1, "lastmod": None, "is_dir": False}]}),
+    ("create_directory", {"value": "made"}),
+    ("exists", {"value": "yes"}),
+])
+def test_malformed_replies_are_unavailable(monkeypatch, op, reply):
+    monkeypatch.setenv(native.SELECTOR, "rust")
+    monkeypatch.setattr(native, "call", FakeLeaf([{"value": {"root": "/r"}}, reply]))
+    with pytest.raises(LeafUnavailable):
+        getattr(LocalCorpusBackend("/r"), op)("x")
+
+
+def test_relative_open_root_is_unavailable(monkeypatch):
+    monkeypatch.setenv(native.SELECTOR, "rust")
+    monkeypatch.setattr(native, "call", FakeLeaf([{"value": {"root": "relative"}}]))
+    with pytest.raises(LeafUnavailable):
+        LocalCorpusBackend("/r")
 
 
 def test_volume_request(monkeypatch):

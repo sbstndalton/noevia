@@ -5,8 +5,10 @@ With DIARY_CORPUS_BACKEND_IMPL=rust (default python) the local corpus backend's 
 leaf. Its replies are mapped back to the exceptions the Python raises (OSError subclasses by errno,
 ValueError, StorageUnavailable, RuntimeError, StoreClosed). A failed or malformed leaf call, and a
 file name the leaf cannot carry (not UTF-8), is LeafUnavailable: never a silent Python fallback.
-Leaf capacity: a read reply above 8 MiB (files of about 6 MiB) and a write above 4 MiB of request
-(about 3 MiB of data) are LeafUnavailable.
+Every reply is checked for the exact shape the Python path returns.
+Capacity: requests and replies up to 96 MiB, so a 64 MiB file (the import's per-file limit) passes in
+base64. Deadline: 10 s per read, 60 s per write; a write the deadline cuts off is uncertain (the leaf may
+have renamed its file into place, or left its `.<name>.XXXXXXXX.tmp` behind), as any LeafUnavailable is.
 """
 import base64
 import os
@@ -15,6 +17,8 @@ from .leaf_native import LeafUnavailable, call, selected
 
 SELECTOR = 'DIARY_CORPUS_BACKEND_IMPL'
 DEFAULT_BIN = '/usr/local/bin/diary-corpus-backend'
+CAPACITY = 96 * 1024 * 1024
+WRITES = frozenset({'put', 'create_directory'})
 
 
 def enabled():
@@ -25,10 +29,15 @@ def _error(err):
     if not isinstance(err, dict):
         return LeafUnavailable('Diary leaf reply is malformed')
     kind, message = err.get('type'), err.get('message')
-    if kind == 'OSError' and isinstance(err.get('errno'), int):
-        errno = err['errno']
+    if kind == 'OSError':
+        errno, filename, filename2 = err.get('errno'), err.get('filename'), err.get('filename2')
+        if type(errno) is not int or not 0 < errno < 4096 or not all(
+                f is None or isinstance(f, str) for f in (filename, filename2)):
+            return LeafUnavailable('Diary leaf reply is malformed')
         # OSError(errno, ...) picks the subclass (FileNotFoundError, IsADirectoryError, ...).
-        return OSError(errno, os.strerror(errno), err.get('filename'), None, err.get('filename2'))
+        if filename is None and filename2 is None:
+            return OSError(errno, os.strerror(errno))
+        return OSError(errno, os.strerror(errno), filename, None, filename2)
     if not isinstance(message, str):
         return LeafUnavailable('Diary leaf failed')
     if kind == 'StorageUnavailable':
@@ -45,7 +54,8 @@ def _error(err):
 
 
 def invoke(**payload):
-    reply = call(DEFAULT_BIN, payload)
+    timeout = 60 if payload.get('op') in WRITES else 10
+    reply = call(DEFAULT_BIN, payload, timeout=timeout, max_in=CAPACITY, max_out=CAPACITY)
     if not isinstance(reply, dict) or ('value' in reply) == ('error' in reply):
         raise LeafUnavailable('Diary leaf reply is malformed')
     if 'error' in reply:
@@ -61,12 +71,45 @@ def field(value, key, kind):
 
 
 def file_reply(value):
-    """A get/get_bounded reply as (bytes or None, version or None)."""
+    """A get/get_bounded reply as (None, None) or (bytes, version str)."""
     try:
-        data = value['b64']
-        return (None if data is None else base64.b64decode(data, validate=True)), value['version']
+        data, version = value['b64'], value['version']
+        if data is None and version is None:
+            return None, None
+        if isinstance(data, str) and isinstance(version, str):
+            return base64.b64decode(data, validate=True), version
     except (TypeError, KeyError, ValueError):
-        raise LeafUnavailable('Diary leaf reply is malformed') from None
+        pass
+    raise LeafUnavailable('Diary leaf reply is malformed')
+
+
+def _number(value):
+    return value is None or (isinstance(value, (int, float)) and not isinstance(value, bool))
+
+
+def entries(value):
+    """A list_dir reply: rows of exactly the shape the Python listing returns."""
+    keys = {'name', 'path', 'etag', 'lastmod', 'is_dir'}
+    if not isinstance(value, list) or not all(
+            isinstance(row, dict) and set(row) == keys and isinstance(row['name'], str) and isinstance(row['path'], str)
+            and (row['etag'] is None or isinstance(row['etag'], str)) and _number(row['lastmod'])
+            and isinstance(row['is_dir'], bool) for row in value):
+        raise LeafUnavailable('Diary leaf reply is malformed')
+    return value
+
+
+def volume(value):
+    """A tenant_volume reply: None, or a volume with an absolute root, a str prefix and an optional uid."""
+    from pathlib import PurePosixPath
+    found = field(value, 'volume', (dict, type(None)))
+    if found is None:
+        return None
+    uid = found.get('reader_uid')
+    if (isinstance(found.get('root'), str) and PurePosixPath(found['root']).is_absolute()
+            and isinstance(found.get('prefix'), str)
+            and (uid is None or (type(uid) is int and uid >= 0))):
+        return found
+    raise LeafUnavailable('Diary leaf reply is malformed')
 
 
 def encode(data):

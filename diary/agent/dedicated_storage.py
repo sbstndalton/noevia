@@ -26,7 +26,7 @@ def tenant_volume(user_id: str) -> dict | None:
     if native.enabled():
         reply = native.invoke(op="tenant_volume", volumes=os.environ.get("DIARY_LOCAL_VOLUMES"), user_id=user_id)
         # A malformed reply is LeafUnavailable, never "no dedicated volume" (that would pick other storage).
-        return native.field(reply, "volume", (dict, type(None)))
+        return native.volume(reply)
     try:
         volumes = json.loads(os.environ.get("DIARY_LOCAL_VOLUMES") or "{}")
         if not isinstance(volumes, dict):
