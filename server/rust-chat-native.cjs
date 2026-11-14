@@ -123,6 +123,11 @@
 //        process's process.versions and its resolved zone (Intl.DateTimeFormat().resolvedOptions().timeZone, ''
 //        when none) (track R5): the front answers get_current_time itself (NOEVIA_RUST_CURRENT_TIME) only while
 //        this Node's ICU and tz data are the ones its recording was made with, in the zone this process uses.
+//   POST /internal/chat/native/diary-journal     {user, handle, events, finish} -> 204 | 400 | 404 (track R16)
+//        a handed-off Diary extras preparation's recovery journal (rust-chat-journal.cjs): `events` (each with a
+//        text `type`) fed in order as chat.cjs `send` feeds it, then finished once with `finish`. 404: no journal is
+//        held under the handle for this user. A call that fails is not retried: the front stops feeding, and the idle
+//        finish marks the record `uncertain`.
 //        the facts the turn reads of the local model manager, the engine's template and the chat lists, through
 //        the same functions chat.cjs calls, while those still live here. health and load answer 409 {enabled:false}
 //        when the local model manager is off; the executor never calls them then (the prepared frame's
@@ -605,7 +610,8 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
       // Track R16 (rust-chat-journal.cjs): a handed-off Diary extras preparation's recovery journal, fed the native
       // turn's events in the order it sent them (chat.cjs `send`), then finished once with `finish`. 404 when no
       // journal is held under the handle for this user (finished, idle too long, or never held).
-      const events = Array.isArray(body?.events) && body.events.length <= JOURNAL_EVENTS_CAP && body.events.every(plain) ? body.events : null;
+      const events = Array.isArray(body?.events) && body.events.length <= JOURNAL_EVENTS_CAP
+        && body.events.every((e) => plain(e) && text(e.type, 64)) ? body.events : null;
       if (typeof body?.handle !== 'string' || !events || typeof body?.finish !== 'boolean') return json(res, 400, { error: 'handle, events and finish are required.' });
       if (!require('./rust-chat-journal.cjs').journals.feed(body.handle, who, events, body.finish)) return json(res, 404, { error: 'no such journal' });
       return noContent(res);

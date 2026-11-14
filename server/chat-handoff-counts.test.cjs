@@ -11,7 +11,8 @@ test('counts each turn by its first reason and every reason it had, and logs nam
   counts.note('provenance', ['narrowed-tools', 'provenance']);
   counts.note('not-requested');
   counts.note('narrowed-tools');
-  assert.deepEqual(counts.snapshot(), { turns: 4, first: { native: 1, provenance: 1, 'not-requested': 1, 'narrowed-tools': 1 },
+  counts.note('aborted');
+  assert.deepEqual(counts.snapshot(), { turns: 5, first: { native: 1, provenance: 1, 'not-requested': 1, 'narrowed-tools': 1, aborted: 1 },
     any: { provenance: 1, 'narrowed-tools': 2 } });
   assert.deepEqual(lines, ['[chat] native hand-off counts after 1 turns: first native=1; any none']);
 });

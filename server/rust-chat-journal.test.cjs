@@ -34,6 +34,9 @@ test('a journal the front stops feeding is finished after the idle time; a relea
   const journals = createJournals({ idleMs: 1000, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
   const idle = fakeJournal();
   const handle = journals.hold(idle, 'qa-user');
+  assert.equal(clock.armed.length, 0, 'held for the turn: no idle clock before the hand-over');
+  assert.equal(journals.handedOver('0123456789abcdef0123456789abcdef'), false);
+  assert.equal(journals.handedOver(handle), true);
   journals.feed(handle, 'qa-user', [{ type: 'delta', text: 'x' }], false);
   const live = clock.armed.filter((t) => !t.cleared);
   assert.equal(live.length, 1, 'each feed re-arms the one timer');

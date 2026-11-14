@@ -7,8 +7,10 @@
 const EVERY = 25;
 const INTERVAL_MS = 60 * 60 * 1000;
 // Reasons are rust-chat-native.cjs REFUSALS names and chat.cjs's own ('refusal-input', 'reserved-text', 'frame-size'),
-// plus 'native' (handed off) and 'not-requested' (the front did not ask). Anything else is counted as 'other'.
+// plus the outcomes 'native' (handed off), 'not-requested' (the front did not ask) and 'aborted' (the client left
+// before the frame went out). Anything else is counted as 'other'.
 const NAME = /^[a-z][a-z-]{0,39}$/;
+const OUTCOMES = new Set(['native', 'not-requested', 'aborted']);
 
 function createCounts({ log = (line) => console.log(line), now = () => Date.now() } = {}) {
   const first = new Map(), any = new Map();
@@ -25,7 +27,7 @@ function createCounts({ log = (line) => console.log(line), now = () => Date.now(
       bump(first, outcome);
       const seen = new Set();
       for (const why of [outcome, ...(Array.isArray(also) ? also : [])]) {
-        if (why === 'native' || why === 'not-requested' || seen.has(why)) continue;
+        if (OUTCOMES.has(why) || seen.has(why)) continue;
         seen.add(why); bump(any, why);
       }
       const at = now();

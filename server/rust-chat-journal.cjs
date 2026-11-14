@@ -5,7 +5,8 @@
 // events after the cut are the front's: core holds the journal here under a handle the prepared frame names, and the
 // front's `diary-journal` op (rust-chat-native.cjs) feeds it the same events in the same order and finishes it.
 // A journal the front stops feeding is finished after IDLE_MS, as a running record is when this process stops
-// (diary-jobs.cjs finish: a record still running reads `uncertain`).
+// (diary-jobs.cjs finish: a record still running reads `uncertain`). That clock starts when the turn is handed over
+// (`handedOver`); before that the turn is chat.cjs's, whose handleChatTurn lets go of a journal it did not hand over.
 
 const crypto = require('node:crypto');
 
@@ -39,8 +40,14 @@ function createJournals({ idleMs = IDLE_MS, max = MAX, setTimer = setTimeout, cl
       if (typeof handle !== 'string' || !HANDLE.test(handle) || held.has(handle)) return null;
       const entry = { journal, user, timer: null };
       held.set(handle, entry);
-      arm(handle, entry);
       return handle;
+    },
+    /** The turn went to the front with the handle: the idle clock starts. False when nothing is held under it. */
+    handedOver(handle) {
+      const entry = held.get(handle);
+      if (!entry) return false;
+      arm(handle, entry);
+      return true;
     },
     /** Lets go of a held journal without finishing it (the turn stayed here after all: its finish is chat.cjs's). */
     release(handle) {

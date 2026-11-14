@@ -19,7 +19,7 @@ const grantFixture = require('../tests/server/chat-grant-fixture.cjs');
 const SECRET = 'qa-front-secret-0123456789abcdef';
 
 // One synthetic turn through the real handleChat: a manual project, the local default provider, a scripted engine.
-async function runTurn(t, { handoff = null, requested = false, caps = [], supervising = false, frames, headersFor = () => ({}), project: extra = {}, before = () => {}, headers = {}, deps = {}, history = [], boxes = {}, body: extraBody = {} } = {}) {
+async function runTurn(t, { handoff = null, requested = false, caps = [], supervising = false, frames, headersFor = () => ({}), project: extra = {}, before = () => {}, headers = {}, deps = {}, history = [], boxes = {}, body: extraBody = {}, onRes = () => {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-native-handoff-'));
   before(dir);
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -37,6 +37,7 @@ async function runTurn(t, { handoff = null, requested = false, caps = [], superv
   res.writeHead = () => {};
   res.write = (line) => { if (line.startsWith('data: ')) events.push(JSON.parse(line.slice(6))); return true; };
   res.end = () => { if (res.writableEnded) return; res.writableEnded = true; process.nextTick(() => { res.emit('finish'); res.emit('close'); }); };
+  onRes(res);
   const fetch = async (_url, options) => {
     requests.push(JSON.parse(options.body));
     const body = frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('');
@@ -435,6 +436,30 @@ test('a recoverable Diary extras preparation hands off to a front naming diary-j
   assert.deepEqual([record().state, record().content], ['complete', 'QA prepared answer.']);
   assert.deepEqual(active(), []);
   assert.equal((await call(op, { user: 'qa-user', handle, events: [], finish: true })).status, 404, 'finished once');
+  assert.equal(require('./rust-chat-journal.cjs').journals.size(), 0);
+});
+
+test('a recoverable preparation that stays here after all lets go of its journal, which Node finishes (R16)', async (t) => {
+  const journals = require('./rust-chat-journal.cjs').journals;
+  const caps = ['skills', 'once', 'provenance', 'more-tools', 'retrieved-images', 'supervise', 'tool-gate', 'reasoner', 'diary', 'diary-journal'];
+  const diary = { project: { id: require('./diary-extras.cjs').PROJECT_ID, name: 'QA Diary extras' },
+    deps: { authService: { audit() {}, diaryEnabled: () => true } } };
+  const body = (id, message) => ({ spaceId: 'diary-extras', extrasEnabled: true, sessionId: 'qa-session-3', recoveryId: id, entryDay: '2026-11-14', ...(message ? { message } : {}) });
+  const read = (dir, id) => JSON.parse(require('node:fs').readFileSync(path.join(dir, 'diary-conversations', '2026-11-14', `${id}.json`), 'utf8'));
+  // A text the executor cannot read (reserved-text): Node runs the turn, feeds the journal and finishes it complete.
+  let dir = null;
+  const reserved = await runTurn(t, { requested: true, caps, frames: answer, ...diary, before: (d) => { dir = d; }, body: body('qa-preparation-0003', 'QA \udbff\udc00 text') });
+  assert.notEqual(reserved.events.at(-1).type, 'prepared');
+  assert.equal(read(dir, 'qa-preparation-0003').state, 'complete');
+  assert.equal(journals.size(), 0);
+  // The client leaves before the cut: no frame goes out, the journal is not handed over and is finished at once.
+  let res = null;
+  const left = await runTurn(t, { requested: true, caps, frames: answer, ...diary, before: (d) => { dir = d; }, onRes: (r) => { res = r; },
+    body: body('qa-preparation-0004'),
+    deps: { ...diary.deps, chatToolRouter: { select: async (ids) => { res.emit('close'); return { ids, routed: false }; } } } });
+  assert.equal(left.events.some((e) => e.type === 'prepared'), false);
+  assert.equal(read(dir, 'qa-preparation-0004').state, 'uncertain');
+  assert.equal(journals.size(), 0);
 });
 
 test('a turn of a chat deleted while it was prepared hands off only to a front naming deleted (R16)', async (t) => {

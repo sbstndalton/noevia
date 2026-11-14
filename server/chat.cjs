@@ -350,8 +350,9 @@ function createChatHandler({
     }
     try{return await handleChatInner(req,res,body,authn,preparation,execution);}
     finally{
-      // Track R16: a journal the front's native executor feeds (rust-chat-journal.cjs) is finished by its op.
-      if (!execution.journalHeld) preparation?.finish();
+      // Track R16: a journal the front's native executor feeds (rust-chat-journal.cjs) is finished by its op; one held
+      // for a hand-off that did not happen (any return or throw before the cut) is let go of and finished here.
+      if (!execution.journalHeld) { execution.releaseJournal?.(); preparation?.finish(); }
       // #679: the client went away mid-reply (reload, closed tab). Keep the reply as stopped, with
       // any write that ran, after the user message the client saved as the turn started.
       let keep;
@@ -1764,6 +1765,7 @@ function createChatHandler({
       if (!why && preparation) {
         diaryJournal = journals.hold(preparation, authn?.user?.id, () => crypto.randomUUID().replace(/-/g, ''));
         if (!diaryJournal) why = 'diary-recovery';
+        else { const held = diaryJournal; execution.releaseJournal = () => journals.release(held); }
       }
       if (!why) {
         const names = activeTools.map((t) => t.function?.name).filter((n) => typeof n === 'string');
@@ -1818,11 +1820,14 @@ function createChatHandler({
           await routePreload.settled;
           if (chatSignal.signal.aborted) { if (diaryJournal) journals.release(diaryJournal); handoffCounts.note('aborted'); return; }
         }
-        // The prepared frame is the journal's last event from here; the front's op feeds and finishes it from now on.
-        if (diaryJournal) execution.journalHeld = true;
+        // A client gone before the frame goes out never gets it (send writes nothing then): a held journal is not
+        // handed over, so handleChatTurn's finally finishes it at once, as when the turn stays here (track R16).
+        if (diaryJournal && (chatSignal.signal.aborted || res.destroyed)) { journals.release(diaryJournal); handoffCounts.note('aborted'); return; }
         send(frame);
+        // The prepared frame was the journal's last event here; the front's op feeds and finishes it from now on.
+        if (diaryJournal) { execution.journalHeld = true; journals.handedOver(diaryJournal); }
         res.end();
-        handoffCounts.note('native');
+        handoffCounts.note(chatSignal.signal.aborted ? 'aborted' : 'native');
         return;
       }
       console.log(`[chat] native executor not used for this turn: ${why}`);
