@@ -1689,7 +1689,9 @@ function createChatHandler({
       // #740: a framed chat whose gate decided to prefetch: prefetchTool hands the read to the framing reasoner.
       const reasonerOnPrefetch = !!(framingReasoner && chatFrame && gate && gate.decision !== 'none' && gate.decision.mode === 'prefetch');
       try {
-        supervisingNow = nativeHandoff.supervising() === true;
+        // A Diary space's rounds are never supervised (superviseNextStep below gets no supervisor for it), so neither
+        // its refusal nor its frame asks for supervision (track R16).
+        supervisingNow = nativeHandoff.supervising() === true && !spaceId?.startsWith('diary');
         if (provenancePolicy) { try { provenanceOn = provenancePolicy.enabled() === true; } catch { provenanceOn = true; } }
         const diaryTurn = (typeof spaceId === 'string' && spaceId.startsWith('diary')) || project?.id === diaryExtras?.PROJECT_ID;
         const egressRules = require('./provider-egress.cjs');
@@ -1712,8 +1714,13 @@ function createChatHandler({
         refusalInput = {
           // A chat deleted while this turn was prepared: the cleanup below runs at the cut, the executor would write it back.
           chatIdNotText: chatId !== null && typeof chatId !== 'string',
-          deleted: !!chatId && !!chatWorkspace?.dir && require('./chat-lists.cjs').readTombstones(chatWorkspace.dir).has(require('./chat-lists.cjs').safeChatId(chatId)),
-          diary: diaryTurn, compactOnly: body.compactOnly === true,
+          // A front naming `deleted` ends such a turn as handleChatTurn's finally does (crates/chat-turn after.rs: the
+          // tombstoned chat's state is removed again after the reply), so the chat is not written back (track R16).
+          deleted: !handoffCaps.has('deleted') && !!chatId && !!chatWorkspace?.dir && require('./chat-lists.cjs').readTombstones(chatWorkspace.dir).has(require('./chat-lists.cjs').safeChatId(chatId)),
+          // A Diary turn (the extras project or a 'diary…' space; spaceId 'diary' itself never gets here) is the
+          // executor's for a front naming `diary`: its Diary tools run through the execute bridge as here, and the frame
+          // carries what differs (no record, no supervision, no title, declineEndsReply) (track R16).
+          diary: diaryTurn && !handoffCaps.has('diary'), compactOnly: body.compactOnly === true,
           providerId: provider.id, defaultProviderId: DEFAULT_PROVIDER_ID, machine: !!provider.machine, external: !!externalProvider, chatgpt: !!chatgptProvider, routeTarget: !!routeTarget,
           authorized: !!upstreamHeaders?.Authorization,
           // #1726: the retrieved images are settled above (notes, captions, parts on the last user message, the
@@ -1735,6 +1742,9 @@ function createChatHandler({
           // Step supervision: the front's executor asks the supervisor through the bridge when it names `supervise` (R15).
           supervision: supervisingNow && !handoffCaps.has('supervise'),
           injected: injectedEntries.some((e) => e && e.kind === 'file' && typeof e.file !== 'string'),
+          // A Diary extras preparation journals every event it sends (diary-jobs.cjs, handleChatTurn's `preparation`),
+          // and its finish is handleChatTurn's: the executor does not journal yet (track R16).
+          diaryRecovery: !!preparation,
           pageSave: mayOffer.some((t) => specialistPageSave.neverStanding(t.function?.name)) && !handoffCaps.has('once'),
           // #516: the stream guard's schema check runs before every call (egressToolRefusal) once it is on; the executor
           // does not run it yet. It answers for a call that cannot parse only when it is on and the tool has a schema.
@@ -1765,7 +1775,9 @@ function createChatHandler({
           chatId, contextId: chatId || spaceId, chatKey: chatId || spaceId || null,
           grantScope: writeGrantScope, grantHolder: expectedGrantHolder, recentWrites: [...recentWriteFps],
           title: { chatId: typeof body.chatId === 'string' ? body.chatId : '', listId: body.projectId && project ? project.id : null,
-            firstMessage: chatTitleLib.firstUserMessage(history, message), firstReply: chatTitleLib.firstReply(history), enabled: !!chatTitles },
+            firstMessage: chatTitleLib.firstUserMessage(history, message), firstReply: chatTitleLib.firstReply(history),
+            // No title for a Diary turn, as below (track R16).
+            enabled: !!chatTitles && !(typeof spaceId === 'string' && spaceId.startsWith('diary')) && project?.id !== diaryExtras?.PROJECT_ID },
           message, spaceId, projectId: project?.id, declineEndsReply: !spaceId?.startsWith('diary'), record: !!record, streamIdleMs, compactOnly: body.compactOnly === true,
           sources: native.injectedSources({ injected: injectedEntries, placed: placedEntries, readable: readableFiles, reply: replySources }),
           provenance: provenanceOn, widen, supervise: supervisingNow,

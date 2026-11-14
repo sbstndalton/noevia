@@ -287,6 +287,8 @@ const REFUSALS = [
   // names them (`editTools`).
   (t) => (t.pageSave ? 'page-save' : null),
   (t) => (t.streamGuard ? 'stream-guard' : null),
+  // A Diary extras preparation's journal (diary-jobs.cjs): its events and its finish are this process's (track R16).
+  (t) => (t.diaryRecovery ? 'diary-recovery' : null),
 ];
 
 /**

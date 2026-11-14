@@ -359,6 +359,58 @@ test('refusals lists every reason in refusal\'s order; refusal is its first', ()
   assert.equal(native.refusal({ chatIdNotText: true }), 'chat-id');
 });
 
+test('a Diary extras turn hands off only to a front naming diary, unsupervised and untitled; a journaled preparation stays (R16)', async (t) => {
+  const diary = { project: { id: require('./diary-extras.cjs').PROJECT_ID, name: 'QA Diary extras' },
+    body: { spaceId: 'diary-extras', extrasEnabled: true, sessionId: 'qa-session-1' },
+    deps: { authService: { audit() {}, diaryEnabled: () => true }, chatTitles: { save() {} } } };
+  const all = ['skills', 'once', 'provenance', 'more-tools', 'retrieved-images', 'supervise', 'tool-gate', 'reasoner'];
+  const turn = async (options) => {
+    const logged = [];
+    const log = console.log;
+    console.log = (line) => logged.push(String(line));
+    try { return { ...(await runTurn(t, { requested: true, frames: answer, ...diary, ...options })), logged }; } finally { console.log = log; }
+  };
+  const kept = await turn({ caps: all });
+  assert.notEqual(kept.events.at(-1).type, 'prepared');
+  assert.ok(kept.logged.includes('[chat] native executor not used for this turn: diary'));
+  // With `diary` (and step supervision on): handed off, with Node's Diary differences in the frame.
+  const handed = await turn({ caps: [...all, 'diary'], supervising: true });
+  const frame = handed.events.at(-1);
+  assert.equal(frame.type, 'prepared');
+  assert.equal(handed.requests.length, 0);
+  assert.equal(frame.chat.id, 'diary-extra-qa-session-1');
+  assert.equal('supervise' in frame, false, 'a Diary space is never supervised');
+  assert.equal(frame.chat.title.enabled, false, 'a Diary turn gets no title');
+  assert.equal(frame.turn.declineEndsReply, false);
+  assert.equal(frame.turn.record, false);
+  // An ordinary turn of the same front keeps its title and supervision.
+  const plain = await runTurn(t, { requested: true, caps: all, supervising: true, frames: answer, deps: { chatTitles: { save() {} } } });
+  assert.equal(plain.events.at(-1).chat.title.enabled, true);
+  assert.equal(plain.events.at(-1).supervise, true);
+  // A preparation the client can recover (recoveryId) journals every event (diary-jobs.cjs): it stays here.
+  const journaled = await turn({ caps: [...all, 'diary'], body: { ...diary.body, recoveryId: 'qa-preparation-0001', entryDay: '2026-11-14' } });
+  assert.notEqual(journaled.events.at(-1).type, 'prepared');
+  assert.ok(journaled.logged.includes('[chat] native executor not used for this turn: diary-recovery'), journaled.logged.join('|'));
+});
+
+test('a turn of a chat deleted while it was prepared hands off only to a front naming deleted (R16)', async (t) => {
+  const deleted = { before: (dir) => require('./chat-lists.cjs').addTombstone(dir, 'qa-chat-1') };
+  const caps = ['skills', 'once', 'provenance', 'more-tools', 'retrieved-images', 'supervise', 'tool-gate', 'reasoner'];
+  const logged = [];
+  const log = console.log;
+  console.log = (line) => logged.push(String(line));
+  let kept, handed;
+  try {
+    kept = await runTurn(t, { requested: true, caps, frames: answer, ...deleted });
+    handed = await runTurn(t, { requested: true, caps: [...caps, 'deleted'], frames: answer, ...deleted });
+  } finally { console.log = log; }
+  assert.notEqual(kept.events.at(-1).type, 'prepared');
+  assert.ok(logged.includes('[chat] native executor not used for this turn: deleted'));
+  assert.equal(handed.events.at(-1).type, 'prepared');
+  assert.equal(handed.events.at(-1).chat.id, 'qa-chat-1');
+  assert.equal(handed.requests.length, 0);
+});
+
 test('every turn reaching the cut is counted by what kept it from the native executor, names and counts only (R16, R8 D19)', async (t) => {
   const lines = [];
   const counts = require('./chat-handoff-counts.cjs').createCounts({ log: (line) => lines.push(line) });
