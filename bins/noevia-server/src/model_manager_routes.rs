@@ -14,7 +14,9 @@
 //! length corrected: core and the model manager are sent the value that was checked (core alone
 //! would read an unparseable body as `{}` and forward its raw bytes, and would let `[7]` or `[true]`
 //! through uncounted for the model manager to read as text). The crate's sweep host steps
-//! (`sweep_hold`, `sweep_release`, `sweep_watch`) are never reached through the front.
+//! (`sweep_hold`, `sweep_release`, `sweep_watch`) are reached only with `NOEVIA_RUST_SWEEP_GUARD=rust`
+//! as well (off by default; council p17-1): the sweep start then stays here and its hold is the
+//! front's guard (sweep_host.rs), which a core refusing the sweep under the same switch must pair.
 //!
 //! The flow is the crate's [`model_manager_proxy::handle`], run on the blocking pool with each host
 //! step run to its end on the runtime (as model_writes_routes.rs does), after the session gate. Its
@@ -82,6 +84,10 @@ const LOAD_UNCHECKED: &str = "The load could not be checked against the inferenc
 #[derive(Clone, Default)]
 pub struct Settings {
     pub on: bool,
+    /// `NOEVIA_RUST_SWEEP_GUARD=rust` with the proxy switch on: the front keeps the sweep start and
+    /// its guard (sweep_host.rs) instead of relaying it to core. Pair only with a core that refuses
+    /// the sweep and skips its adopt under the same switch.
+    pub sweep: bool,
     /// `MODEL_LOADER_URL` as set.
     pub loader_url: Option<String>,
     pub loader_token: Option<String>,
@@ -91,6 +97,7 @@ impl std::fmt::Debug for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Settings")
             .field("on", &self.on)
+            .field("sweep", &self.sweep)
             .field("loader_url", &self.loader_url.is_some())
             .field("loader_token", &self.loader_token.is_some())
             .finish()
@@ -99,8 +106,10 @@ impl std::fmt::Debug for Settings {
 
 impl Settings {
     pub fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Settings {
+        let on = get(SWITCH).as_deref() == Some("rust");
         Settings {
-            on: get(SWITCH).as_deref() == Some("rust"),
+            on,
+            sweep: on && get(crate::sweep_host::SWITCH).as_deref() == Some("rust"),
             loader_url: get("MODEL_LOADER_URL"),
             loader_token: get("MODEL_LOADER_TOKEN").filter(|t| !t.is_empty()),
         }
@@ -151,8 +160,8 @@ fn caps(app: &App) -> Caps {
         reload_presets: false,
         record_evidence: llama,
         unload: llama && app.config.maint.router.is_some(),
-        // The sweep is core's (see the module documentation).
-        sweep_guard: false,
+        // The sweep is core's (see the module documentation) unless the sweep switch is on too.
+        sweep_guard: llama && app.config.model_manager.sweep,
     }
 }
 
@@ -180,7 +189,7 @@ pub async fn serve(
     } else {
         "member"
     };
-    if sweep {
+    if sweep && !app.config.model_manager.sweep {
         return relay_sweep(app, conn, parts, body, role == "admin").await;
     }
     let method = parts.method.as_str().to_string();
@@ -217,6 +226,7 @@ pub async fn serve(
             sidecars: None,
             scan_token: None,
             hold: None,
+            sweep: None,
             clear_failed: false,
         };
         let request = model_manager_proxy::Request {
@@ -229,6 +239,8 @@ pub async fn serve(
         let out = model_manager_proxy::handle(&request, &cfg, &mut host);
         // Every path of the flow releases the hold; this is the backstop.
         host.preset_release();
+        // A sweep hold neither released nor watched (no path does that today) is given back.
+        host.sweep_release();
         out
     })
     .await;
@@ -339,6 +351,8 @@ struct FrontHost {
     /// The scan snapshot's token a publish is conditional on.
     scan_token: Option<String>,
     hold: Option<crate::model_maint::Hold>,
+    /// The sweep's hold, from `sweep_hold` until it is released or handed to the watch.
+    sweep: Option<crate::sweep_host::Ticket<crate::model_maint::Hold>>,
     /// A scan-cache clear core did not confirm: the forward that follows it is not sent.
     clear_failed: bool,
 }
@@ -493,14 +507,31 @@ impl Host for FrontHost {
         }
     }
     fn sweep_hold(&mut self, _reason: &str) -> Result<(), HoldError> {
-        // Not reachable: the sweep start is relayed to core before the flow runs.
-        Err(HoldError {
-            status: JValue::Undefined,
-            code: JValue::Undefined,
-        })
+        // Only with the sweep switch (caps): the front's guard, sweep_host.rs.
+        let guard = crate::sweep_host::front(&self.app);
+        match self.rt.block_on(guard.take()) {
+            Ok(ticket) => {
+                self.sweep = Some(ticket);
+                Ok(())
+            }
+            Err(r) => Err(HoldError {
+                status: r.status,
+                code: r.code,
+            }),
+        }
     }
-    fn sweep_release(&mut self) {}
-    fn sweep_watch(&mut self, _models: usize) {}
+    fn sweep_release(&mut self) {
+        if let Some(ticket) = self.sweep.take() {
+            let guard = crate::sweep_host::front(&self.app);
+            self.rt.block_on(guard.release(ticket));
+        }
+    }
+    fn sweep_watch(&mut self, _models: usize) {
+        if let Some(ticket) = self.sweep.take() {
+            let _entered = self.rt.enter();
+            crate::sweep_host::front(&self.app).watch(ticket);
+        }
+    }
     fn scan_cache_get(&mut self) -> JValue {
         let app = Arc::clone(&self.app);
         let snapshot = self.rt.block_on(async move {
@@ -720,5 +751,25 @@ mod tests {
             _ => None,
         });
         assert!(!format!("{s:?}").contains("qa-secret"));
+    }
+
+    #[test]
+    fn the_sweep_stays_cores_unless_both_switches_say_rust() {
+        let with = |proxy: Option<&str>, sweep: Option<&str>| {
+            let (proxy, sweep) = (proxy.map(String::from), sweep.map(String::from));
+            Settings::from_lookup(&move |k: &str| match k {
+                SWITCH => proxy.clone(),
+                crate::sweep_host::SWITCH => sweep.clone(),
+                _ => None,
+            })
+            .sweep
+        };
+        assert!(!with(None, None));
+        assert!(!with(Some("rust"), None));
+        assert!(!with(None, Some("rust")));
+        assert!(!with(Some("rust"), Some("1")));
+        assert!(!with(Some("shadow"), Some("rust")));
+        assert!(with(Some("rust"), Some("rust")));
+        assert!(!Settings::default().sweep);
     }
 }

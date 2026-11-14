@@ -147,10 +147,13 @@ impl<I: SweepIo> SweepHost<I> {
 
     /// `acquire()`: the hold for a sweep the client asked to start, or the client's 409/503.
     pub async fn acquire(&self) -> Result<Ticket<I::Held>, Failure> {
-        match self.inner.io.hold(false).await {
-            Ok(held) => Ok(Ticket { held }),
-            Err(e) => Err(acquire_failure(&e)),
-        }
+        self.take().await.map_err(|e| acquire_failure(&e))
+    }
+
+    /// `hold(SWEEP_PAUSE_REASON, { recovery: false })` with its refusal as thrown, for a caller that
+    /// maps the refusal itself (crates/model-manager-proxy's flow does: `Host::sweep_hold`).
+    pub async fn take(&self) -> Result<Ticket<I::Held>, Refusal> {
+        self.inner.io.hold(false).await.map(|held| Ticket { held })
     }
 
     /// The release `acquire` returned, called because the model manager refused the sweep.
@@ -464,6 +467,40 @@ impl SweepIo for FrontSweepIo {
         // core's `log: message => console.log(message)`.
         println!("{line}");
     }
+}
+
+static FRONT: std::sync::OnceLock<SweepHost<FrontSweepIo>> = std::sync::OnceLock::new();
+
+/// The process's one guard (core keeps one per process too). Made on first use from the app's
+/// maintenance and model manager settings, which do not change while the process runs.
+pub fn front(app: &crate::App) -> &'static SweepHost<FrontSweepIo> {
+    FRONT.get_or_init(|| {
+        SweepHost::new(
+            FrontSweepIo::new(
+                Arc::clone(&app.config.maint),
+                app.config.model_manager.clone(),
+            ),
+            FrontSweepIo::options(),
+        )
+    })
+}
+
+/// At start (main.rs): routes/models.cjs `sweepAdopted`, only when this front keeps the sweep
+/// (both switches, a llama.cpp deployment: core's guard exists only with its manager's hold) and
+/// `MODEL_LOADER_URL` is set. Unset switches: nothing at all happens.
+pub fn start(app: &crate::App) {
+    let settings = &app.config.model_manager;
+    let llama = app.config.maint.kind == server_stats::Kind::LlamaCpp;
+    if !(settings.sweep && llama) {
+        return;
+    }
+    let guard = front(app);
+    if !guard.inner.io.adopts() {
+        return;
+    }
+    tokio::spawn(async move {
+        let _ = guard.adopt().await;
+    });
 }
 
 #[cfg(test)]

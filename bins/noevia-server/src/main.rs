@@ -304,6 +304,8 @@ async fn server_main() -> ExitCode {
     );
     let app = App::new(config);
     noevia_server::extraction::spawn(&app);
+    // Council p17-1: a sweep that outlived a restart, only with NOEVIA_RUST_SWEEP_GUARD (off).
+    noevia_server::sweep_host::start(&app);
     // sbstndalton/noevia#2153: every chat change journal entry carries this start.
     server_projects::journal::set_start_id(app.config.start_id.as_deref().unwrap_or(""));
     app.statics.warm();
