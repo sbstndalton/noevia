@@ -94,6 +94,14 @@ export function filterGroups<G extends { items: Item[] }>(groups: G[], query: st
   return groups.map((g) => ({ ...g, items: q ? g.items.filter(([, label, keywords = '']) => label.toLowerCase().includes(q) || keywords.includes(q)) : g.items }));
 }
 
+/** #2468: the keyword that put a section in the list when its name does not hold the query (the whole word, or the query itself when it
+ *  spans several words); null when the name matches or nothing is searched. */
+export function matchedKeyword(label: string, keywords: string | undefined, query: string): string | null {
+  const q = query.trim().toLowerCase();
+  if (!q || label.toLowerCase().includes(q) || !keywords?.includes(q)) return null;
+  return keywords.split(/\s+/).find((word) => word.includes(q)) ?? q;
+}
+
 // Each section has its own symbol; names resolve through ShellIcon's Lucide map.
 const ICONS: Record<string, string> = { ...Object.fromEntries(['profile','security','appearance','personalization','capabilities','diary','providers','usage','data','planned','users','models','machines','status','features','backups','address','connectors'].map(id => [id, id])), keyboard: 'keyboard', memory: 'memory', notifications: 'bell' };
 
@@ -369,9 +377,10 @@ export function SettingsShell(props: SettingsViewProps & {initialSection?:Settin
       <nav aria-label={t('settings.categories')}>
         {filtered.map(g => g.items.length > 0 && <section key={g.name} className={g.admin ? 'settings-nav-admin' : undefined} aria-label={g.name}>
           {g.name && <h2>{g.name}{g.admin && <small className="settings-nav-badge">{t('settings.adminsOnly')}</small>}</h2>}
-          {g.items.map(([id, label]) => <button key={id} aria-current={section === id ? 'page' : undefined} className={section === id ? 'is-active' : ''} onClick={() => open(id)}>
-            <ShellIcon name={ICONS[id] || 'settings'} size={17}/><span>{label}</span><ShellIcon name="chevron-right" size={16}/>
-          </button>)}
+          {g.items.map(([id, label, keywords]) => { const hint = matchedKeyword(label, keywords, query); return <button key={id} aria-current={section === id ? 'page' : undefined} aria-describedby={hint ? `settings-match-${id}` : undefined} className={section === id ? 'is-active' : ''} onClick={() => open(id)}>
+            {/* #2468: the hint is the button's description, not part of its name, so the name stays the section's. */}
+            <ShellIcon name={ICONS[id] || 'settings'} size={17}/><span>{label}{hint && <small id={`settings-match-${id}`} className="settings-nav-match" aria-hidden="true">{hint}</small>}</span><ShellIcon name="chevron-right" size={16}/>
+          </button>; })}
         </section>)}
         {filtered.every(g => !g.items.length) && <div className="settings-search-empty" role="status"><strong>{t('settings.noMatch')}</strong><p>{t('settings.noMatchHint')}</p><button className="btn btn-secondary" onClick={clearSearch}>{t('settings.clearSearch')}</button></div>}
       </nav>

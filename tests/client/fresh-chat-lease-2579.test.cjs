@@ -6,7 +6,7 @@ const fs = require('node:fs'), path = require('node:path'), vm = require('node:v
 const ts = require('typescript');
 
 function tab(store, session = new Map()) {
-  const mk = (m) => ({ getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) });
+  const mk = (m) => ({ getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), key: (i) => [...m.keys()][i] ?? null, get length() { return m.size; } });
   const localStorage = mk(store), sessionStorage = mk(session);
   const exports_ = {};
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/fresh-chat-lease.ts'), 'utf8'), {
@@ -72,8 +72,35 @@ test('the tab remembers its own new chat for reloads only (session storage), and
 });
 
 test('unreadable storage reads as no lease', () => {
-  const store = new Map([['noevia:fresh-chat-leases', 'not json']]);
+  const store = new Map([['noevia:fresh-chat-lease:c-1', 'not json']]);
   assert.equal(tab(store).leasedByAnotherTab('c-1', T0), false);
-  const odd = new Map([['noevia:fresh-chat-leases', JSON.stringify({ 'c-1': { tab: 5, at: 'x' }, 'c-2': null })]]);
+  const odd = new Map([['noevia:fresh-chat-lease:c-1', JSON.stringify({ tab: 5, at: 'x' })], ['noevia:fresh-chat-lease:c-2', 'null']]);
   assert.equal(tab(odd).leasedByAnotherTab('c-1', T0) || tab(odd).leasedByAnotherTab('c-2', T0), false);
+});
+
+// #2691: every chat has its own key, so one tab's renewal or release is a write to that key only and cannot bring back or drop
+// an entry of another tab, as one shared JSON value did when two tabs read, edited and wrote it back at once.
+test('each lease is its own storage key; a release removes only its own', () => {
+  const store = new Map(), a = tab(store), b = tab(store);
+  a.holdFreshChat('c-A', T0);
+  b.holdFreshChat('c-B', T0 + 10);
+  assert.deepEqual([...store.keys()].sort(), ['noevia:fresh-chat-lease:c-A', 'noevia:fresh-chat-lease:c-B']);
+  a.releaseFreshChat('c-A', T0 + 20);
+  assert.deepEqual([...store.keys()], ['noevia:fresh-chat-lease:c-B']);
+  assert.equal(a.leasedByAnotherTab('c-B', T0 + 30), true);
+});
+
+test('a renewal never writes another chat\'s key', () => {
+  const store = new Map(), a = tab(store), b = tab(store);
+  a.holdFreshChat('c-A', T0);
+  const before = store.get('noevia:fresh-chat-lease:c-A');
+  b.holdFreshChat('c-B', T0 + 5000);
+  assert.equal(store.get('noevia:fresh-chat-lease:c-A'), before);
+});
+
+test('entries of crashed tabs are swept, and the old single-value lease is dropped', () => {
+  const store = new Map([['noevia:fresh-chat-leases', '{}']]), a = tab(store), b = tab(store);
+  a.holdFreshChat('c-gone', T0);
+  b.holdFreshChat('c-live', T0 + a.LEASE_MS + 1);
+  assert.deepEqual([...store.keys()], ['noevia:fresh-chat-lease:c-live']);
 });

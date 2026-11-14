@@ -10,6 +10,7 @@ import { listSpaces, SpacesError, type Space } from '../../spaces-api';
 import { listSpecialists, readSpecialist, type Specialist, type SpecialistList } from '../../specialists-api';
 import { EmptyState } from '../EmptyState';
 import { ShellIcon } from '../ShellIcon';
+import { CardNameButton } from '../spaces/CardNameButton';
 import { CoworkerGlyph } from './Glyph';
 import { CoworkerHeader, statusLine } from './CoworkerHeader';
 import { CoworkerSettings } from './CoworkerSettings';
@@ -55,7 +56,7 @@ function CoworkerList({ onNavigate }: { onNavigate: (id?: string) => void }): JS
             {items.map((c) => (
               <li key={c.id} className="space-card cw-card surface">
                 <CoworkerGlyph coworker={c} />
-                <h2 className="space-card-name"><button type="button" className="space-card-open" aria-label={t('coworkers.open', { name: c.name })} title={c.name} onClick={() => onNavigate(c.id)}>{c.name}</button></h2>
+                <h2 className="space-card-name"><CardNameButton name={c.name} label={t('coworkers.open', { name: c.name })} onOpen={() => onNavigate(c.id)} /></h2>
                 <p className="space-card-meta">{statusLine(t, c, spaces)}</p>
               </li>
             ))}

@@ -90,6 +90,9 @@
 .settings-stage .settings-navigation nav button { gap: 10px; min-height: 44px; margin: 1px 0; padding: 6px var(--space-3); border-radius: var(--radius-sm); color: var(--text-secondary); font-size: var(--text-callout); font-weight: 400;
   transition: background-color var(--duration-instant) var(--ease-standard), color var(--duration-instant) var(--ease-standard); }
 .settings-stage .settings-navigation nav button > svg:last-child { display: none; }
+/* #2468: while a search is typed, a section found through a keyword shows that keyword under its name. */
+.settings-stage .settings-navigation nav button .settings-nav-match { display: block; font-size: var(--text-caption); font-weight: 400; color: var(--text-secondary); overflow-wrap: anywhere; }
+.settings-stage .settings-navigation nav button.is-active .settings-nav-match { color: inherit; opacity: .8; }
 .settings-stage .settings-navigation nav button:hover { background: var(--nav-hover); color: var(--text-primary); }
 .settings-stage .settings-navigation nav button.is-active { background: var(--selected); color: var(--on-selected); font-weight: 500; box-shadow: none; }
 /* Rows fill the scrolling list edge to edge, so an outside focus ring would be cut off by the
