@@ -166,6 +166,7 @@ export const SV_SE_COWORKERS: CoworkersCatalogue = {
   'pageSave.titleLabel': "Titel",
   'pageSave.draftLabel': "Utkast",
   'pageSave.ask': "Den här sidan sparas i {space}.",
+  'pageSave.askTwin': "Den här sidan sparas i {space} (utrymmes-id: {id}). Ett annat Utrymme har samma namn.",
   'pageSave.notGranted': "Inte ett av kollegans Utrymmen, så den avvisas.",
   'pageSave.approve': "Godkänn och spara",
   'pageSave.decline': "Avvisa",

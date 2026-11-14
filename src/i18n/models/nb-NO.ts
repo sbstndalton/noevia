@@ -44,6 +44,7 @@ export const NB_NO_MODELS: ModelsCatalogue = {
   'mm.assign.healthFailed': "Kunne ikke sjekke om disse tjenestene svarer. De kan fortsatt kjøre.",
   'mm.assign.downSummary': "Svarer ikke: {services}.",
   'mm.assign.state.unset': "Ikke valgt",
+  'mm.assign.state.checking': "Sjekker …",
   'mm.assign.none': "Ingen",
   'mm.assign.builtIn': "Innebygd",
   'mm.assign.switchEmbedding': "Bytt embedding til",

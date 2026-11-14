@@ -167,6 +167,7 @@ export const EN_GB_COWORKERS = {
   'pageSave.titleLabel': 'Title',
   'pageSave.draftLabel': 'Draft',
   'pageSave.ask': 'This page will be saved to {space}.',
+  'pageSave.askTwin': 'This page will be saved to {space} (Space id: {id}). Another Space has the same name.',
   'pageSave.notGranted': 'Not one of this coworker’s Spaces, so it will be refused.',
   'pageSave.approve': 'Approve & save',
   'pageSave.decline': 'Decline',

@@ -15,7 +15,7 @@ import '../../i18n/coworkers';
  *  person is told rather than shown nothing. */
 export type Destination =
   | { kind: 'checking' }
-  | { kind: 'ok'; name: string }
+  | { kind: 'ok'; name: string; spaceId: string; twin: boolean }
   | { kind: 'notGranted' }
   | { kind: 'unverified'; spaceId: string | null };
 
@@ -25,7 +25,8 @@ export function destinationOf(draft: PageDraft, coworker: Pick<Specialist, 'spac
   if (!coworker || !spaces) return { kind: 'checking' };
   if (!spaceId || !coworker.spaces.includes(spaceId)) return { kind: 'notGranted' };
   const space = spaces.find((x) => x.id === spaceId);
-  return space ? { kind: 'ok', name: space.name } : { kind: 'unverified', spaceId };
+  // #2477: two Spaces with one name look alike on the card, so the id is shown when another Space carries the same name.
+  return space ? { kind: 'ok', name: space.name, spaceId, twin: spaces.some((x) => x.id !== spaceId && x.name === space.name) } : { kind: 'unverified', spaceId };
 }
 
 /** The approval card of `space_page_save` in a coworker's conversation (#2446): the title, the Space it would be saved
@@ -56,7 +57,7 @@ export function PageSaveApproval({ draft, coworkerId, locked, sent, err, onDecid
   const where = destinationOf(draft, coworker, spaces, failed);
   return (
     <div className="tool-approval" role="group" tabIndex={-1} ref={containerRef} aria-label={t('pageSave.group')} data-testid="page-save-approval">
-      {where.kind === 'ok' && <span className="tool-approval-ask" data-testid="page-save-destination">{t('pageSave.ask', { space: showDirectionControls(where.name) })}</span>}
+      {where.kind === 'ok' && <span className="tool-approval-ask" data-testid="page-save-destination">{where.twin ? t('pageSave.askTwin', { space: showDirectionControls(where.name), id: showDirectionControls(where.spaceId) }) : t('pageSave.ask', { space: showDirectionControls(where.name) })}</span>}
       {where.kind === 'checking' && <span className="tool-approval-ask" role="status" data-testid="page-save-checking">{t('pageSave.checking')}</span>}
       {where.kind === 'notGranted' && <span className="tool-approval-ask tool-approval-provenance" role="note" data-testid="page-save-not-granted">{t('pageSave.notGranted')}</span>}
       {where.kind === 'unverified' && <span className="tool-approval-ask tool-approval-provenance" role="note" data-testid="page-save-unverified">{t('pageSave.unverified', { space: showDirectionControls(where.spaceId ?? '') })}</span>}

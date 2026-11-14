@@ -118,7 +118,7 @@ test('a finished save shows a chip that opens the page; an error or a foreign li
 
 test('every shipped locale words the card', () => {
   const dir = path.join(__dirname, '../../src/i18n/coworkers');
-  const keys = ['pageSave.titleLabel', 'pageSave.draftLabel', 'pageSave.ask', 'pageSave.notGranted', 'pageSave.approve', 'pageSave.decline', 'pageSave.group', 'pageSave.checking', 'pageSave.unverified'];
+  const keys = ['pageSave.titleLabel', 'pageSave.draftLabel', 'pageSave.ask', 'pageSave.notGranted', 'pageSave.approve', 'pageSave.decline', 'pageSave.group', 'pageSave.checking', 'pageSave.unverified', 'pageSave.askTwin'];
   for (const file of fs.readdirSync(dir).filter((f) => /^[a-z]{2}-[A-Z]{2}\.ts$/.test(f) && f !== 'en-US.ts')) {
     const text = fs.readFileSync(path.join(dir, file), 'utf8');
     for (const key of keys) assert.ok(text.includes(`'${key}':`), `${file} lacks ${key}`);
@@ -131,8 +131,10 @@ test('the destination follows the server\'s rule and says so when it cannot be c
     const co = { spaces: ['s1', 's2'], defaultSpace: 's1' };
     const spaces = [{ id: 's1', name: 'QA notes' }, { id: 's2', name: 'QA notes' }, { id: 's3', name: 'QA other' }];
     const d = (spaceId) => ({ title: 't', content: 'c', spaceId });
-    assert.deepEqual({ ...destinationOf(d(null), co, spaces, false) }, { kind: 'ok', name: 'QA notes' });
-    assert.deepEqual({ ...destinationOf(d('s2'), co, spaces, false) }, { kind: 'ok', name: 'QA notes' });
+    // #2477: two Spaces named alike are told apart by id on the card; a name of its own needs none.
+    assert.deepEqual({ ...destinationOf(d(null), co, spaces, false) }, { kind: 'ok', name: 'QA notes', spaceId: 's1', twin: true });
+    assert.deepEqual({ ...destinationOf(d('s2'), co, spaces, false) }, { kind: 'ok', name: 'QA notes', spaceId: 's2', twin: true });
+    assert.deepEqual({ ...destinationOf(d('s3'), { spaces: ['s3'], defaultSpace: null }, spaces, false) }, { kind: 'ok', name: 'QA other', spaceId: 's3', twin: false });
     assert.equal(destinationOf(d('s3'), co, spaces, false).kind, 'notGranted', 'a Space outside the grant');
     assert.equal(destinationOf(d(null), { spaces: ['s1'], defaultSpace: null }, spaces, false).kind, 'notGranted', 'no default and none named');
     assert.equal(destinationOf(d(null), null, null, false).kind, 'checking');

@@ -44,6 +44,7 @@ export const DE_DE_MODELS: ModelsCatalogue = {
   'mm.assign.healthFailed': "Es konnte nicht geprüft werden, ob diese Dienste antworten. Sie laufen möglicherweise trotzdem.",
   'mm.assign.downSummary': "Antworten nicht: {services}.",
   'mm.assign.state.unset': "Nicht festgelegt",
+  'mm.assign.state.checking': "Wird geprüft …",
   'mm.assign.none': "Keins",
   'mm.assign.builtIn': "Integriert",
   'mm.assign.switchEmbedding': "Embedding umstellen auf",

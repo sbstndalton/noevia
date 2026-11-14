@@ -44,6 +44,7 @@ export const ES_ES_MODELS: ModelsCatalogue = {
   'mm.assign.healthFailed': "No se pudo comprobar si estos servicios responden. Puede que sigan funcionando.",
   'mm.assign.downSummary': "No responden: {services}.",
   'mm.assign.state.unset': "Sin definir",
+  'mm.assign.state.checking': "Comprobando…",
   'mm.assign.none': "Ninguno",
   'mm.assign.builtIn': "Integrado",
   'mm.assign.switchEmbedding': "Cambiar embeddings a",

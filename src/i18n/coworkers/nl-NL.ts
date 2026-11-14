@@ -166,6 +166,7 @@ export const NL_NL_COWORKERS: CoworkersCatalogue = {
   'pageSave.titleLabel': "Titel",
   'pageSave.draftLabel': "Concept",
   'pageSave.ask': "Deze pagina wordt opgeslagen in {space}.",
+  'pageSave.askTwin': "Deze pagina wordt opgeslagen in {space} (ruimte-id: {id}). Een andere Ruimte heeft dezelfde naam.",
   'pageSave.notGranted': "Geen van de Ruimtes van deze collega, dus het wordt geweigerd.",
   'pageSave.approve': "Goedkeuren en opslaan",
   'pageSave.decline': "Weigeren",

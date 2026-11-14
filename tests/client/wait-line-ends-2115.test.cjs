@@ -30,6 +30,9 @@ const t = (key, params) => core.translate('en-GB', key, params);
 const MODEL = 'Synthetic-Route-Smart-Q4';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const WAITING = { type: 'status', id: 'waitingForModel', text: 'Server English: waiting.', detail: { model: MODEL, role: 'smart', position: 1, waitedSeconds: 4 } };
+// noevia#2137: core's compaction lines end the same way (it sends one before the context meter and nothing when it is done).
+const COMPACTING_OLDER = { type: 'status', id: 'compactingOlder', text: 'Compacting older messages… Your full transcript stays available.' };
+const COMPACTING_TOOLS = { type: 'status', id: 'compactingTools', text: 'Compacting context before the next tool step… Your full transcript stays available.' };
 const LOADING = { type: 'status', id: 'loadingModel', text: 'Server English: loading.', detail: { model: MODEL, expectedSeconds: 20 } };
 
 /** The reply the way App keeps it, and the line ChatView draws while it streams. */
@@ -51,7 +54,7 @@ async function play(events, observe) {
   return m;
 }
 
-for (const [name, first, shownLine] of [['waitingForModel', WAITING, /^Waiting for another chat to finish before/], ['loadingModel', LOADING, /^Loading /]]) {
+for (const [name, first, shownLine] of [['waitingForModel', WAITING, /^Waiting for another chat to finish before/], ['loadingModel', LOADING, /^Loading /], ['compactingOlder', COMPACTING_OLDER, /^Compacting older messages/], ['compactingTools', COMPACTING_TOOLS, /^Compacting context before/]]) {
   test(`noevia#2115 the ${name} line is gone once the first text arrives, before done`, async () => {
     const m = reply(), state = { shown: false };
     feed(m, state, first);
