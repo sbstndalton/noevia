@@ -166,6 +166,7 @@ export const DE_DE_COWORKERS: CoworkersCatalogue = {
   'pageSave.titleLabel': "Titel",
   'pageSave.draftLabel': "Entwurf",
   'pageSave.ask': "Diese Seite wird in {space} gespeichert.",
+  'pageSave.askTwin': "Diese Seite wird in {space} gespeichert (Bereichs-ID: {id}). Ein anderer Bereich hat denselben Namen.",
   'pageSave.notGranted': "Keiner der Bereiche dieses Mitarbeiters, deshalb wird es abgelehnt.",
   'pageSave.approve': "Genehmigen & speichern",
   'pageSave.decline': "Ablehnen",

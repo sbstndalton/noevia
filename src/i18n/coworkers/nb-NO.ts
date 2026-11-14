@@ -166,6 +166,7 @@ export const NB_NO_COWORKERS: CoworkersCatalogue = {
   'pageSave.titleLabel': "Tittel",
   'pageSave.draftLabel': "Utkast",
   'pageSave.ask': "Denne siden lagres i {space}.",
+  'pageSave.askTwin': "Denne siden lagres i {space} (område-ID: {id}). Et annet område har samme navn.",
   'pageSave.notGranted': "Ikke et av kollegaens Områder, så den blir avvist.",
   'pageSave.approve': "Godkjenn og lagre",
   'pageSave.decline': "Avslå",

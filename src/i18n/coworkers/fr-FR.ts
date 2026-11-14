@@ -166,6 +166,7 @@ export const FR_FR_COWORKERS: CoworkersCatalogue = {
   'pageSave.titleLabel': "Titre",
   'pageSave.draftLabel': "Brouillon",
   'pageSave.ask': "Cette page sera enregistrée dans {space}.",
+  'pageSave.askTwin': "Cette page sera enregistrée dans {space} (id de l’Espace : {id}). Un autre Espace porte le même nom.",
   'pageSave.notGranted': "Ce n’est pas un des Espaces de ce collègue : elle sera refusée.",
   'pageSave.approve': "Approuver et enregistrer",
   'pageSave.decline': "Refuser",
