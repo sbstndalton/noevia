@@ -348,6 +348,21 @@ fn main() -> ExitCode {
     for p in &problems {
         println!("{}", problem_line(p));
     }
+    if !chosen.is_empty() {
+        // One line per deleted stub, as core's index.cjs probe names it: the noevia retired-stubs list of the same
+        // release pair (the pairing rule reads a listed, absent stub as retired, not as Node's).
+        println!();
+        println!("### Retired markers (noevia retired-stubs list, same release pair)");
+        println!();
+        println!("```");
+        for p in &chosen {
+            println!(
+                "require('./{}')",
+                p.file.strip_prefix("server/").unwrap_or(&p.file)
+            );
+        }
+        println!("```");
+    }
     if !problems.is_empty() {
         clean = false;
     }
