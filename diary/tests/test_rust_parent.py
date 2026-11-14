@@ -816,6 +816,7 @@ def test_the_parent_owning_embeddings_answers_as_the_python_main_process(tmp_pat
     assert 'start-up config shadow: same as the child' in logs['rust-owner-recovery'], logs['rust-owner-recovery'][-3000:]
     assert 'start-up config shadow' not in logs['rust-owner-writers']
     # (A tenant the child has not activated yet is the child's either way: never more reads there.)
+    assert 'a writer tenant was recovered here for its reads' in logs['rust-owner-recovery'], logs['rust-owner-recovery'][-3000:]
     assert logs['rust-owner-recovery'].count('"GET /api/months') <= logs['rust-owner-writers'].count('"GET /api/months')
     for name in ('rust-owner', 'rust-owner-writers', 'rust-owner-recovery'):
         assert [r[0] for r in results['python']] == [r[0] for r in results[name]]
