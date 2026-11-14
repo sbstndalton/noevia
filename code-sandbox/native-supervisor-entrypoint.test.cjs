@@ -16,6 +16,7 @@ const image = Object.freeze({
   nativeSupervisor: '/usr/local/libexec/noevia/code-sandbox-supervisor',
   sessionHelper: '/usr/local/libexec/noevia/code-sandbox-session-exec',
   opencode: '/usr/local/bin/opencode',
+  harnessBridge: '/usr/local/libexec/noevia/harness-bridge/code-harness-bridge',
 });
 
 function fixture(t) {
@@ -32,14 +33,16 @@ function fixture(t) {
     '  exit 0',
     'fi',
     'printf "node:%s\\n" "$1" >> "$NOEVIA_TEST_EVENTS"',
+    '[ "$NOEVIA_TEST_SHOW_HARNESS" = 1 ] && printf "harness:%s:%s\\n" "$CODE_HARNESS_COMMAND" "$CODE_HARNESS_ARGS" >> "$NOEVIA_TEST_EVENTS"',
     'exit 0',
   ].join('\n') + '\n', { mode: 0o555 });
   fs.writeFileSync(files.nativeSupervisor, [
     '#!/bin/sh',
     'printf "native:%s:%s\\n" "$CODE_HARNESS_COMMAND" "$SANDBOX_BRIDGE_IMPL" >> "$NOEVIA_TEST_EVENTS"',
+    '[ "$NOEVIA_TEST_SHOW_HARNESS" = 1 ] && printf "args:%s\\n" "$CODE_HARNESS_ARGS" >> "$NOEVIA_TEST_EVENTS"',
     'exit 0',
   ].join('\n') + '\n', { mode: 0o555 });
-  for (const key of ['sessionHelper', 'opencode', 'oldSupervisor', 'wasmLoader']) {
+  for (const key of ['sessionHelper', 'opencode', 'oldSupervisor', 'wasmLoader', 'harnessBridge']) {
     fs.writeFileSync(files[key], '#!/bin/sh\nexit 0\n', { mode: 0o555 });
   }
   let selector = selectorSource;
@@ -69,6 +72,7 @@ function fixture(t) {
           PATH: '/usr/bin:/bin',
           NOEVIA_TEST_EVENTS: events,
           NOEVIA_TEST_PREFLIGHT_FAIL: '0',
+          NOEVIA_TEST_SHOW_HARNESS: '0',
           CODE_HARNESS_COMMAND: 'opencode',
           SANDBOX_BRIDGE_IMPL: 'js',
           ...override,
@@ -88,7 +92,8 @@ test('Docker source pins the native archive and leaves verifier on explicit Node
   assert.match(dockerfile, /COPY --from=native-supervisor --chmod=0555 .*code-sandbox-supervisor/);
   assert.match(dockerfile, /COPY --from=native-supervisor --chmod=0555 .*code-sandbox-session-exec/);
   assert.match(dockerfile, /COPY --chmod=0555 native-supervisor-entrypoint\.sh \/srv\/native-supervisor-entrypoint\.sh/);
-  assert.match(dockerfile, /COPY supervisor\.cjs pi-acp-bridge\.cjs verifier\.cjs/);
+  // The JS verifier left the image (tests/oracles only); the bridge and supervisor stay.
+  assert.match(dockerfile, /^COPY supervisor\.cjs pi-acp-bridge\.cjs \.\/$/m);
   assert.match(dockerfile, /CMD \["\/srv\/native-supervisor-entrypoint\.sh"\]/);
   assert.doesNotMatch(dockerfile, /^ENTRYPOINT\b/m);
   assert.match(dockerfile, /FROM node:22-bookworm-slim\s*$/m);
@@ -178,4 +183,103 @@ test('symlinked helper is refused before preflight or native start', (t) => {
   const run = f.run({ CODE_SANDBOX_SUPERVISOR_IMPL: 'rust', SANDBOX_BRIDGE_IMPL: 'rust' });
   assert.equal(run.status, 2);
   assert.deepEqual(run.events, []);
+});
+
+// CODE_HARNESS_BRIDGE_IMPL (default js): the native pi bridge replaces node /srv/pi-acp-bridge.cjs.
+const piBridge = { CODE_HARNESS_COMMAND: 'node', CODE_HARNESS_ARGS: '/srv/pi-acp-bridge.cjs', NOEVIA_TEST_SHOW_HARNESS: '1' };
+
+test('Docker source builds the harness bridge only from its own pin, empty by default', () => {
+  assert.match(dockerfile, /^ARG CODE_HARNESS_BRIDGE_RS_REF=$/m);
+  assert.match(dockerfile, /^ARG CODE_HARNESS_BRIDGE_RS_SHA256=$/m);
+  assert.match(dockerfile, /echo "\$CODE_HARNESS_BRIDGE_RS_SHA256  \/harness-bridge-rs\.tgz" \| sha256sum -c -/);
+  assert.match(dockerfile, /cargo build --locked --release -p code-harness-bridge --bin code-harness-bridge/);
+  assert.match(dockerfile, /^COPY --from=harness-bridge --chmod=0555 \/out\/ \/usr\/local\/libexec\/noevia\/harness-bridge\/$/m);
+  assert.match(dockerfile, /^ {4}CODE_HARNESS_BRIDGE_IMPL=js \\$/m);
+  // The supervisor's own build line and pin are untouched by the bridge.
+  assert.match(dockerfile, /cargo build --locked --release -p code-sandbox-supervisor --bins \\$/m);
+});
+
+test('default and explicit js bridge leave the configured harness exactly as it was', (t) => {
+  const f = fixture(t);
+  f.remove('harnessBridge');
+  for (const mode of [undefined, 'js']) {
+    const bridge = mode === undefined ? {} : { CODE_HARNESS_BRIDGE_IMPL: mode };
+    const node = f.run({ ...piBridge, ...bridge });
+    assert.equal(node.status, 0, node.stderr);
+    assert.deepEqual(node.events, ['node:' + f.files.oldSupervisor, 'harness:node:/srv/pi-acp-bridge.cjs']);
+    const rust = f.run({ ...piBridge, ...bridge, CODE_SANDBOX_SUPERVISOR_IMPL: 'rust', SANDBOX_BRIDGE_IMPL: 'rust' });
+    assert.equal(rust.status, 0, rust.stderr);
+    assert.deepEqual(rust.events, ['preflight', 'native:' + f.files.node + ':rust', 'args:/srv/pi-acp-bridge.cjs']);
+  }
+});
+
+test('rust bridge swaps the JS bridge under either supervisor, with no arguments', (t) => {
+  const f = fixture(t);
+  assert.equal(fs.statSync(f.files.harnessBridge).mode & 0o222, 0);
+  const node = f.run({ ...piBridge, CODE_HARNESS_BRIDGE_IMPL: 'rust' });
+  assert.equal(node.status, 0, node.stderr);
+  assert.deepEqual(node.events, ['node:' + f.files.oldSupervisor, 'harness:' + f.files.harnessBridge + ':']);
+  const absolute = f.run({ ...piBridge, CODE_HARNESS_COMMAND: f.files.node, CODE_HARNESS_BRIDGE_IMPL: 'rust' });
+  assert.equal(absolute.status, 0, absolute.stderr);
+  assert.deepEqual(absolute.events, ['node:' + f.files.oldSupervisor, 'harness:' + f.files.harnessBridge + ':']);
+  const rust = f.run({ ...piBridge, CODE_HARNESS_BRIDGE_IMPL: 'rust', CODE_SANDBOX_SUPERVISOR_IMPL: 'rust', SANDBOX_BRIDGE_IMPL: 'rust' });
+  assert.equal(rust.status, 0, rust.stderr);
+  assert.deepEqual(rust.events, ['preflight', 'native:' + f.files.harnessBridge + ':rust', 'args:']);
+});
+
+test('rust bridge refuses anything but the image pi bridge, and never falls back to it', (t) => {
+  const f = fixture(t);
+  const refused = [
+    { ...piBridge, CODE_HARNESS_BRIDGE_IMPL: 'auto' },
+    { ...piBridge, CODE_HARNESS_BRIDGE_IMPL: '' },
+    { ...piBridge, CODE_HARNESS_BRIDGE_IMPL: 'rust', CODE_HARNESS_COMMAND: 'opencode', CODE_HARNESS_ARGS: 'acp' },
+    { ...piBridge, CODE_HARNESS_BRIDGE_IMPL: 'rust', CODE_HARNESS_COMMAND: 'opencode' },
+    { ...piBridge, CODE_HARNESS_BRIDGE_IMPL: 'rust', CODE_HARNESS_ARGS: '/srv/other.cjs' },
+    { ...piBridge, CODE_HARNESS_BRIDGE_IMPL: 'rust', CODE_HARNESS_ARGS: '/srv/pi-acp-bridge.cjs extra' },
+    { ...piBridge, CODE_HARNESS_BRIDGE_IMPL: 'rust', CODE_HARNESS_ARGS: '' },
+    { ...piBridge, CODE_HARNESS_BRIDGE_IMPL: 'rust', CODE_HARNESS_COMMAND: '/tmp/node' },
+    { ...piBridge, CODE_HARNESS_BRIDGE_IMPL: 'rust', CODE_SANDBOX_SUPERVISOR_IMPL: 'rust', SANDBOX_BRIDGE_IMPL: 'js' },
+  ];
+  for (const env of refused) {
+    const run = f.run(env);
+    assert.equal(run.status, 2, JSON.stringify(env));
+    assert.deepEqual(run.events, [], JSON.stringify(env));
+  }
+});
+
+test('the native supervisor takes the bridge path only when the selector chose it', (t) => {
+  const f = fixture(t);
+  for (const mode of [undefined, 'js']) {
+    const bridge = mode === undefined ? {} : { CODE_HARNESS_BRIDGE_IMPL: mode };
+    const run = f.run({ ...bridge, CODE_HARNESS_COMMAND: f.files.harnessBridge, CODE_SANDBOX_SUPERVISOR_IMPL: 'rust', SANDBOX_BRIDGE_IMPL: 'rust' });
+    assert.equal(run.status, 2);
+    assert.deepEqual(run.events, []);
+  }
+});
+
+test('missing, non-executable or symlinked bridge binary refuses before either supervisor starts', (t) => {
+  const f = fixture(t);
+  const node = { ...piBridge, CODE_HARNESS_BRIDGE_IMPL: 'rust' };
+  const rust = { ...node, CODE_SANDBOX_SUPERVISOR_IMPL: 'rust', SANDBOX_BRIDGE_IMPL: 'rust' };
+  fs.chmodSync(f.files.harnessBridge, 0o444);
+  for (const env of [node, rust]) {
+    const run = f.run(env);
+    assert.equal(run.status, 2);
+    assert.deepEqual(run.events, []);
+  }
+  f.remove('harnessBridge');
+  for (const env of [node, rust]) {
+    const run = f.run(env);
+    assert.equal(run.status, 2);
+    assert.match(run.stderr, /native harness bridge is unavailable/);
+    assert.deepEqual(run.events, []);
+  }
+  fs.chmodSync(f.immutable, 0o755);
+  fs.symlinkSync(f.files.oldSupervisor, f.files.harnessBridge);
+  fs.chmodSync(f.immutable, 0o555);
+  for (const env of [node, rust]) {
+    const run = f.run(env);
+    assert.equal(run.status, 2);
+    assert.deepEqual(run.events, []);
+  }
 });
