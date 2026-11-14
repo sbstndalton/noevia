@@ -28,11 +28,15 @@ function createJournals({ idleMs = IDLE_MS, max = MAX, setTimer = setTimeout, cl
   return {
     /** Whether one more journal can be held now. */
     room: () => held.size < max,
-    /** Holds `journal` ({event, finish}) for `user`'s front; its handle, or null when there is no room. */
-    hold(journal, user) {
+    /**
+     * Holds `journal` ({event, finish}) for `user`'s front; its handle (32 hex, from `mint`), or null when there is no
+     * room. chat.cjs mints it from its own crypto (a random UUID's hex), so a recording's handle is its counter's.
+     */
+    hold(journal, user, mint = () => crypto.randomBytes(16).toString('hex')) {
       if (!journal || typeof journal.event !== 'function' || typeof journal.finish !== 'function' || typeof user !== 'string' || !user) return null;
       if (held.size >= max) return null;
-      const handle = crypto.randomBytes(16).toString('hex');
+      const handle = mint();
+      if (typeof handle !== 'string' || !HANDLE.test(handle) || held.has(handle)) return null;
       const entry = { journal, user, timer: null };
       held.set(handle, entry);
       arm(handle, entry);

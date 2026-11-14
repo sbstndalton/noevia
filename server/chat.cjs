@@ -1762,7 +1762,7 @@ function createChatHandler({
       // executor cannot read (reservedText) still goes on here.
       let frame = null;
       if (!why && preparation) {
-        diaryJournal = journals.hold(preparation, authn?.user?.id);
+        diaryJournal = journals.hold(preparation, authn?.user?.id, () => crypto.randomUUID().replace(/-/g, ''));
         if (!diaryJournal) why = 'diary-recovery';
       }
       if (!why) {

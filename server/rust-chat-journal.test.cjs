@@ -54,6 +54,11 @@ test('room: at most MAX journals at once; a bad journal or user is not held', ()
   const journals = createJournals({ max: 2, setTimer: () => null, clearTimer: () => {} });
   assert.equal(journals.hold({ event() {} }, 'qa-user'), null);
   assert.equal(journals.hold(fakeJournal(), ''), null);
+  assert.equal(journals.hold(fakeJournal(), 'qa-user', () => 'not hex'), null);
+  const minted = journals.hold(fakeJournal(), 'qa-user', () => '0123456789abcdef0123456789abcdef');
+  assert.equal(minted, '0123456789abcdef0123456789abcdef');
+  assert.equal(journals.hold(fakeJournal(), 'qa-user', () => minted), null, 'a handle in use');
+  journals.release(minted);
   const a = journals.hold(fakeJournal(), 'qa-user');
   assert.ok(journals.room());
   journals.hold(fakeJournal(), 'qa-user');
