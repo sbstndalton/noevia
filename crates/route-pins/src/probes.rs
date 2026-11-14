@@ -37,6 +37,9 @@ pub enum Filter {
     CodeHas,
     /// The assembler's `code_lines`: `grep -vE '^[[:space:]]*(//|/\*|\*|#)'`.
     CodeLines,
+    /// The assembler's `code_body`: [`Filter::CodeHas`]'s rules, and the output stops at a `#[cfg(test)]` line
+    /// followed (after attribute and blank lines) by a `mod` line (a Rust test module).
+    CodeBody,
 }
 
 /// grep's pattern syntax.
@@ -59,6 +62,9 @@ pub enum Test {
     },
     /// `core_requires FILE MODULE`: a tokenized `require(<literal MODULE>)` call (yes/no/invalid).
     Requires { module: String },
+    /// A script helper that evaluates the module (`lease_core_version`, `auto_roles_core_owner`, …: node reads its
+    /// exports). Not answered here: a change to the file is undecided, so the train refuses to apply it.
+    Evaluated { helper: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -414,6 +420,7 @@ impl Ctx<'_> {
                 let toks = tokens(inner);
                 let filter = match lit(toks.first()) {
                     Some("code_lines") => Filter::CodeLines,
+                    Some("code_body") => Filter::CodeBody,
                     Some("cat") => Filter::Raw,
                     _ => return None,
                 };
@@ -537,6 +544,7 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
         let file = k.checked_sub(2).and_then(|i| toks.get(i));
         let filter = match lit(cmd) {
             Some("code_lines") => Filter::CodeLines,
+            Some("code_body") => Filter::CodeBody,
             Some("cat") => Filter::Raw,
             _ => return dynamic(None, "grep reads a pipe"),
         };
@@ -600,6 +608,33 @@ fn function_at(ctx: &Ctx, toks: &[Tok], k: usize, requires: bool) -> Found {
     Found::Probe(ProbeKind::Known { file, filter, test })
 }
 
+/// A helper of the scripts that reads a core module by evaluating it (`*_core_version`, `*_core_owner`,
+/// `project_routes_core`), as opposed to the text probes above.
+fn is_evaluator(word: &str) -> bool {
+    word.chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && (word.ends_with("_core_version")
+            || word.ends_with("_core_owner")
+            || word.ends_with("_routes_core"))
+}
+
+fn evaluator_at(ctx: &Ctx, toks: &[Tok], k: usize, helper: &str) -> Found {
+    let Some(Tok::Word(f)) = toks.get(k + 1) else {
+        return dynamic(None, "missing arguments");
+    };
+    match ctx.core_path(f) {
+        Some(Some(file)) => Found::Probe(ProbeKind::Known {
+            file,
+            filter: Filter::Raw,
+            test: Test::Evaluated {
+                helper: helper.to_string(),
+            },
+        }),
+        Some(None) => Found::Elsewhere,
+        None => dynamic(None, "the file is computed at run time"),
+    }
+}
+
 /// Every probe of a core file in `script` (named `name` in the result). Function definitions of the probe helpers
 /// themselves (`code_has() {` … with `"$1"`) are computed, so they come out as dynamic only if they name core.
 pub fn scan(name: &str, script: &str) -> Vec<Probe> {
@@ -638,6 +673,7 @@ pub fn scan(name: &str, script: &str) -> Vec<Probe> {
                     Some("grep") => grep_at(&ctx, toks, k),
                     Some("code_has") => function_at(&ctx, toks, k, false),
                     Some("core_requires") => function_at(&ctx, toks, k, true),
+                    Some(h) if is_evaluator(h) => evaluator_at(&ctx, toks, k, h),
                     _ => continue,
                 };
                 let Found::Probe(kind) = found else { continue };
@@ -689,8 +725,9 @@ pub fn filtered<'a>(text: &'a str, filter: Filter) -> Vec<&'a str> {
                     || t.starts_with('#'))
             })
             .collect(),
-        Filter::CodeHas => {
-            let mut block = false;
+        Filter::CodeHas | Filter::CodeBody => {
+            let body = filter == Filter::CodeBody;
+            let (mut block, mut pend) = (false, false);
             let mut out = Vec::new();
             for l in lines {
                 if block {
@@ -698,6 +735,21 @@ pub fn filtered<'a>(text: &'a str, filter: Filter) -> Vec<&'a str> {
                         block = false;
                     }
                     continue;
+                }
+                if body {
+                    if l.starts_with("#[cfg(test)]") {
+                        pend = true;
+                        continue;
+                    }
+                    if pend && (l.starts_with("#[") || l.chars().all(|c| c == ' ' || c == '\t')) {
+                        continue;
+                    }
+                    if pend {
+                        pend = false;
+                        if is_mod_line(l) {
+                            break;
+                        }
+                    }
                 }
                 let t = l.trim_start_matches([' ', '\t']);
                 if t.starts_with("//") {
@@ -714,6 +766,33 @@ pub fn filtered<'a>(text: &'a str, filter: Filter) -> Vec<&'a str> {
             out
         }
     }
+}
+
+/// `^(pub(\([a-z]+\))? )?mod[ \t]`
+fn is_mod_line(l: &str) -> bool {
+    let mut rest = l;
+    if let Some(r) = rest.strip_prefix("pub") {
+        let r = match r.strip_prefix('(') {
+            Some(inner) => match inner.find(')') {
+                Some(close)
+                    if close > 0
+                        && inner
+                            .get(..close)
+                            .is_some_and(|w| w.chars().all(|c| c.is_ascii_lowercase())) =>
+                {
+                    inner.get(close + 1..).unwrap_or_default()
+                }
+                _ => return false,
+            },
+            None => r,
+        };
+        match r.strip_prefix(' ') {
+            Some(r) => rest = r,
+            None => return false,
+        }
+    }
+    rest.strip_prefix("mod")
+        .is_some_and(|r| r.starts_with([' ', '\t']))
 }
 
 fn grep_answer(
@@ -816,7 +895,7 @@ pub fn answer(probe: &Probe, tree: &Tree) -> Option<Answer> {
     let Some(text) = tree.get(file) else {
         return Some(match test {
             Test::Requires { .. } => Answer::Requires("no"),
-            Test::Grep { .. } => Answer::Missing,
+            Test::Grep { .. } | Test::Evaluated { .. } => Answer::Missing,
         });
     };
     Some(match test {
@@ -833,6 +912,7 @@ pub fn answer(probe: &Probe, tree: &Tree) -> Option<Answer> {
             *invert,
         ),
         Test::Requires { module } => requires_answer(text, module),
+        Test::Evaluated { helper } => Answer::Unchecked(format!("{helper} evaluates the module")),
     })
 }
 

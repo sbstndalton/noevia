@@ -455,3 +455,83 @@ fn scan_noevia_reads_both_scripts() {
     assert_eq!(probes.len(), 7);
     assert!(probes.iter().all(|p| SCRIPTS.contains(&p.script.as_str())));
 }
+
+#[test]
+fn code_body_and_evaluated_modules() {
+    // noevia df816a8a assemble-release.sh:2121 (the embedding admin guard probe) and an evaluator helper, verbatim
+    // but for the leading `{ [ … ] &&` of the first.
+    let script = "ex_core=\"$tree/core/server\"\n    grep -qF \"require('./rust-embedding-admin.cjs').refuseOwned(req, res\" <<<\"$(code_body \"$ex_core/index.cjs\")\"; } \\\nlv=\"$(lease_core_version \"$tree/core/server/model-lease.cjs\")\"\n";
+    let probes = scan("assemble-release.sh", script);
+    assert_eq!(probes.len(), 2, "{probes:#?}");
+    assert_eq!(
+        known(&probes[0]),
+        (
+            "server/index.cjs",
+            Filter::CodeBody,
+            &grep(
+                Syntax::Fixed,
+                "require('./rust-embedding-admin.cjs').refuseOwned(req, res"
+            )
+        )
+    );
+    assert_eq!(
+        known(&probes[1]),
+        (
+            "server/model-lease.cjs",
+            Filter::Raw,
+            &Test::Evaluated {
+                helper: "lease_core_version".into()
+            }
+        )
+    );
+    // Removing the guard flips the code_body probe; any edit of an evaluated module is undecided (blocks).
+    let before = tree(&[
+        (
+            "server/index.cjs",
+            "  if (require('./rust-embedding-admin.cjs').refuseOwned(req, res, x)) return;\n",
+        ),
+        ("server/model-lease.cjs", "module.exports = { V: 1 };\n"),
+    ]);
+    let mut after = before.clone();
+    after.insert("server/index.cjs".into(), "\n".into());
+    after.insert(
+        "server/model-lease.cjs".into(),
+        "module.exports = { V: 2 };\n".into(),
+    );
+    let e = flips(&probes, &before, &after);
+    assert_eq!(e.flips.len(), 1);
+    assert_eq!(e.flips[0].probe.line, 2);
+    assert_eq!(e.unchecked.len(), 1);
+    assert!(e.unchecked[0].1.contains("lease_core_version"));
+}
+
+#[test]
+fn code_body_stops_at_a_rust_test_module() {
+    let text = "a\n// c\n#[cfg(test)]\n#[allow(x)]\n\npub(crate) mod tests {\nb\n";
+    assert_eq!(filtered(text, Filter::CodeBody), vec!["a"]);
+    // #[cfg(test)] before something else: that line is kept and output goes on.
+    let text = "a\n#[cfg(test)]\nfn f() {}\nb\n";
+    assert_eq!(
+        filtered(text, Filter::CodeBody),
+        vec!["a", "fn f() {}", "b"]
+    );
+    assert_eq!(
+        filtered(text, Filter::CodeHas),
+        vec!["a", "#[cfg(test)]", "fn f() {}", "b"]
+    );
+    for (l, want) in [
+        ("mod x", true),
+        ("pub mod x", true),
+        ("pub(crate) mod\tx", true),
+        ("pub(Crate) mod x", false),
+        ("module x", false),
+        ("pubmod x", false),
+    ] {
+        assert_eq!(is_mod_line(l), want, "{l}");
+    }
+    assert!(
+        is_evaluator("auto_roles_core_owner")
+            && is_evaluator("project_routes_core")
+            && !is_evaluator("code_has")
+    );
+}
