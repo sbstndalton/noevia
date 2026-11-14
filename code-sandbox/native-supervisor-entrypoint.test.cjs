@@ -16,6 +16,7 @@ const image = Object.freeze({
   nativeSupervisor: '/usr/local/libexec/noevia/code-sandbox-supervisor',
   sessionHelper: '/usr/local/libexec/noevia/code-sandbox-session-exec',
   opencode: '/usr/local/bin/opencode',
+  imageCheck: '/usr/local/libexec/noevia/image-check/code-sandbox-image-check',
 });
 
 function fixture(t) {
@@ -37,6 +38,12 @@ function fixture(t) {
   fs.writeFileSync(files.nativeSupervisor, [
     '#!/bin/sh',
     'printf "native:%s:%s\\n" "$CODE_HARNESS_COMMAND" "$SANDBOX_BRIDGE_IMPL" >> "$NOEVIA_TEST_EVENTS"',
+    'exit 0',
+  ].join('\n') + '\n', { mode: 0o555 });
+  fs.writeFileSync(files.imageCheck, [
+    '#!/bin/sh',
+    'printf "native-preflight:%s:%s\\n" "$1" "$#" >> "$NOEVIA_TEST_EVENTS"',
+    '[ "$NOEVIA_TEST_PREFLIGHT_FAIL" = 1 ] && exit 1',
     'exit 0',
   ].join('\n') + '\n', { mode: 0o555 });
   for (const key of ['sessionHelper', 'opencode', 'oldSupervisor', 'wasmLoader']) {
@@ -178,4 +185,60 @@ test('symlinked helper is refused before preflight or native start', (t) => {
   const run = f.run({ CODE_SANDBOX_SUPERVISOR_IMPL: 'rust', SANDBOX_BRIDGE_IMPL: 'rust' });
   assert.equal(run.status, 2);
   assert.deepEqual(run.events, []);
+});
+
+test('Docker image checks have their own empty pin and run beside the Node checks only when built', () => {
+  assert.match(dockerfile, /^ARG IMAGE_CHECK_RS_REF=$/m);
+  assert.match(dockerfile, /^ARG IMAGE_CHECK_RS_SHA256=$/m);
+  assert.match(dockerfile, /if \[ -z "\$IMAGE_CHECK_RS_REF\$IMAGE_CHECK_RS_SHA256" \]; then exit 0; fi/);
+  assert.match(dockerfile, /cargo build --locked --release -p reviewed-source --bin code-sandbox-image-check/);
+  assert.match(dockerfile, /COPY --from=image-check --chmod=0555 \/out\/ \/usr\/local\/libexec\/noevia\/image-check\//);
+  assert.match(dockerfile, /--capabilities \| "\$check" capabilities/);
+  // The Node capabilities check stays, unchanged, until the native one has run in a few image builds.
+  assert.match(dockerfile, /--capabilities \| node -e '/);
+});
+
+test('Rust preflight runs the fixed native check instead of Node, and default stays Node', (t) => {
+  const f = fixture(t);
+  const rust = { CODE_SANDBOX_SUPERVISOR_IMPL: 'rust', SANDBOX_BRIDGE_IMPL: 'rust' };
+  for (const env of [{}, { SANDBOX_BRIDGE_PREFLIGHT_IMPL: 'node' }]) {
+    const run = f.run({ ...rust, ...env });
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(run.events, ['preflight', 'native:' + f.files.opencode + ':rust']);
+  }
+  const native = f.run({ ...rust, SANDBOX_BRIDGE_PREFLIGHT_IMPL: 'rust' });
+  assert.equal(native.status, 0, native.stderr);
+  assert.deepEqual(native.events, ['native-preflight:bridge-wasm:1', 'native:' + f.files.opencode + ':rust']);
+  // The Node supervisor path never runs a preflight.
+  const node = f.run({ SANDBOX_BRIDGE_PREFLIGHT_IMPL: 'rust' });
+  assert.equal(node.status, 0, node.stderr);
+  assert.deepEqual(node.events, ['node:' + f.files.oldSupervisor]);
+});
+
+test('Rust preflight failure, unknown value, or missing check never falls back to Node', (t) => {
+  const f = fixture(t);
+  const rust = { CODE_SANDBOX_SUPERVISOR_IMPL: 'rust', SANDBOX_BRIDGE_IMPL: 'rust' };
+  const failed = f.run({ ...rust, SANDBOX_BRIDGE_PREFLIGHT_IMPL: 'rust', NOEVIA_TEST_PREFLIGHT_FAIL: '1' });
+  assert.equal(failed.status, 2);
+  assert.match(failed.stderr, /pinned sandbox bridge preflight failed/);
+  assert.deepEqual(failed.events, ['native-preflight:bridge-wasm:1']);
+  for (const value of ['', 'auto', 'js']) {
+    const run = f.run({ ...rust, SANDBOX_BRIDGE_PREFLIGHT_IMPL: value });
+    assert.equal(run.status, 2, value);
+    assert.match(run.stderr, /unknown SANDBOX_BRIDGE_PREFLIGHT_IMPL/);
+    assert.deepEqual(run.events, []);
+  }
+  fs.chmodSync(f.immutable, 0o755);
+  fs.rmSync(f.files.imageCheck);
+  fs.symlinkSync(f.files.opencode, f.files.imageCheck);
+  fs.chmodSync(f.immutable, 0o555);
+  const linked = f.run({ ...rust, SANDBOX_BRIDGE_PREFLIGHT_IMPL: 'rust' });
+  assert.equal(linked.status, 2);
+  assert.match(linked.stderr, /native image check is unavailable/);
+  assert.deepEqual(linked.events, []);
+  f.remove('imageCheck');
+  const missing = f.run({ ...rust, SANDBOX_BRIDGE_PREFLIGHT_IMPL: 'rust' });
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /native image check is unavailable/);
+  assert.deepEqual(missing.events, []);
 });

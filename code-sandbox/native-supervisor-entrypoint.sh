@@ -37,8 +37,25 @@ case "${CODE_SANDBOX_SUPERVISOR_IMPL-node}" in
         [ -f "$harness" ] && [ -x "$harness" ] ||
             fail "native harness executable is unavailable"
         export CODE_HARNESS_COMMAND="$harness"
-        /usr/local/bin/node -e 'require("/srv/sandbox-bridge-wasm.cjs").ensure()' ||
-            fail "pinned sandbox bridge preflight failed"
+        # The bridge preflight: sandbox-bridge-wasm.cjs ensure() through Node (default), or its native
+        # port (noevia-rs reviewed-source code-sandbox-image-check bridge-wasm: same lock, same module
+        # path, same refusals) at its fixed path. Neither falls back to the other.
+        case "${SANDBOX_BRIDGE_PREFLIGHT_IMPL-node}" in
+            node)
+                /usr/local/bin/node -e 'require("/srv/sandbox-bridge-wasm.cjs").ensure()' ||
+                    fail "pinned sandbox bridge preflight failed"
+                ;;
+            rust)
+                check=/usr/local/libexec/noevia/image-check/code-sandbox-image-check
+                [ -f "$check" ] && [ -x "$check" ] && [ ! -L "$check" ] ||
+                    fail "native image check is unavailable"
+                "$check" bridge-wasm ||
+                    fail "pinned sandbox bridge preflight failed"
+                ;;
+            *)
+                fail "unknown SANDBOX_BRIDGE_PREFLIGHT_IMPL"
+                ;;
+        esac
         exec "$supervisor"
         ;;
     *)
