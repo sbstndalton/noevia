@@ -354,54 +354,57 @@ impl FrontHost {
         }
         self.sidecars.as_ref().and_then(Option::as_ref)
     }
+}
 
-    async fn call(&self, request: &Fetch) -> Option<Reply> {
-        let url = reqwest::Url::parse(&request.url).ok()?;
-        // Node fetch refuses userinfo; never silently turn a URL into Basic credentials.
-        if !url.username().is_empty() || url.password().is_some() {
-            return None;
-        }
-        let method = reqwest::Method::from_bytes(request.method.as_bytes()).ok()?;
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .timeout(Duration::from_millis(request.timeout_ms))
-            .build()
-            .ok()?;
-        let mut req = client.request(method, url);
-        for (k, v) in &request.headers {
-            let mut value = reqwest::header::HeaderValue::from_str(v).ok()?;
-            if k.eq_ignore_ascii_case("x-model-loader-token") {
-                value.set_sensitive(true);
-            }
-            req = req.header(k.as_str(), value);
-        }
-        if let Some(b) = &request.body {
-            req = req.body(b.clone());
-        }
-        let mut res = req.send().await.ok()?;
-        // fetch with `redirect: 'error'` throws on a redirect.
-        if res.status().is_redirection() {
-            return None;
-        }
-        let status = res.status().as_u16();
-        let ok = res.status().is_success();
-        let mut buf = Vec::new();
-        while let Some(chunk) = res.chunk().await.ok()? {
-            buf.extend_from_slice(&chunk);
-            if buf.len() > ANSWER_CAP {
-                // http.cjs: `{ ok: false, status, error }`, no body.
-                return Some(Reply {
-                    ok: false,
-                    status,
-                    body: JValue::Undefined,
-                });
-            }
-        }
-        let text = String::from_utf8_lossy(&buf).into_owned();
-        let body = wtf16::parse(&text).unwrap_or(JValue::Str(text));
-        Some(Reply { ok, status, body })
+/// One call to the model manager (fetchJson's answer): no redirects, no proxy, the request's
+/// timeout, an answer past 8 MiB as `undefined`, the body as JSON or else its text; `None` when
+/// fetch would throw. The sweep host's progress poll (sweep_host.rs) asks through it too.
+pub(crate) async fn fetch_reply(request: &Fetch) -> Option<Reply> {
+    let url = reqwest::Url::parse(&request.url).ok()?;
+    // Node fetch refuses userinfo; never silently turn a URL into Basic credentials.
+    if !url.username().is_empty() || url.password().is_some() {
+        return None;
     }
+    let method = reqwest::Method::from_bytes(request.method.as_bytes()).ok()?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .timeout(Duration::from_millis(request.timeout_ms))
+        .build()
+        .ok()?;
+    let mut req = client.request(method, url);
+    for (k, v) in &request.headers {
+        let mut value = reqwest::header::HeaderValue::from_str(v).ok()?;
+        if k.eq_ignore_ascii_case("x-model-loader-token") {
+            value.set_sensitive(true);
+        }
+        req = req.header(k.as_str(), value);
+    }
+    if let Some(b) = &request.body {
+        req = req.body(b.clone());
+    }
+    let mut res = req.send().await.ok()?;
+    // fetch with `redirect: 'error'` throws on a redirect.
+    if res.status().is_redirection() {
+        return None;
+    }
+    let status = res.status().as_u16();
+    let ok = res.status().is_success();
+    let mut buf = Vec::new();
+    while let Some(chunk) = res.chunk().await.ok()? {
+        buf.extend_from_slice(&chunk);
+        if buf.len() > ANSWER_CAP {
+            // http.cjs: `{ ok: false, status, error }`, no body.
+            return Some(Reply {
+                ok: false,
+                status,
+                body: JValue::Undefined,
+            });
+        }
+    }
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    let body = wtf16::parse(&text).unwrap_or(JValue::Str(text));
+    Some(Reply { ok, status, body })
 }
 
 impl Host for FrontHost {
@@ -572,7 +575,7 @@ impl Host for FrontHost {
         if self.clear_failed {
             return None;
         }
-        self.rt.block_on(self.call(request))
+        self.rt.block_on(fetch_reply(request))
     }
     fn preset_hold(&mut self) -> Result<(), PresetHoldError> {
         let maint = Arc::clone(&self.app.config.maint);
