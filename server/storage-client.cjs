@@ -498,7 +498,8 @@ async function writeFile(conn, rawPath, bytes, { ifMatch, ifNoneMatch } = {}) {
 /** Best-effort removal of a file this process has just created with a create-only write (#1664),
  *  when a later step of the same upload failed and the file is therefore unrecorded. The DELETE
  *  always carries If-Match with the ETag the PUT returned, so a file that someone else wrote, or one
- *  that was edited since, is refused (412) and kept. Without an ETag nothing is deleted: an
+ *  that was edited since, is refused (412) and kept; on a space address, whose server ignores that
+ *  If-Match (#2751), the version is read first and anything else is kept. Without an ETag nothing is deleted: an
  *  unconditional DELETE could remove another writer's file. S3 is skipped: noevia cannot write to
  *  S3 (writeFile refuses it), so there is never a created object to remove, and there is no signed
  *  conditional DELETE here. Never throws; returns { deleted, reason? }. Not retried: a lost
