@@ -67,7 +67,10 @@ impl<'a> Scripted<'a> {
             .map(|m| {
                 m.iter()
                     .map(|(k, v)| {
-                        let q = v.as_array().map(|a| a.iter().cloned().collect()).unwrap_or_default();
+                        let q = v
+                            .as_array()
+                            .map(|a| a.iter().cloned().collect())
+                            .unwrap_or_default();
                         (k.clone(), q)
                     })
                     .collect()

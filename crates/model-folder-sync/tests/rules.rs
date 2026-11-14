@@ -291,7 +291,8 @@ fn the_state_file_keeps_its_last_500_and_unreadable_files_start_empty() {
         }),
         &dir,
     );
-    let after: serde_json::Value = serde_json::from_str(out.state_after.as_deref().unwrap()).unwrap();
+    let after: serde_json::Value =
+        serde_json::from_str(out.state_after.as_deref().unwrap()).unwrap();
     let skip = after["skip"].as_array().unwrap();
     assert_eq!(skip.len(), 500);
     assert_eq!(skip[0], "old-1");

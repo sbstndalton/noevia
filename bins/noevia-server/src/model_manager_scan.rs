@@ -70,6 +70,19 @@ impl Loader {
         query: &str,
         timeout: Duration,
     ) -> Option<(StatusCode, Option<JValue>)> {
+        self.send_with(method, path, query, timeout, None).await
+    }
+
+    /// One call to the model manager with this client's rules (no redirects, no proxy, the token, the
+    /// 8 MiB cap), with a JSON request body when given (index.cjs managerFetch's POST sends `{}`).
+    pub(crate) async fn send_with(
+        &self,
+        method: Method,
+        path: &str,
+        query: &str,
+        timeout: Duration,
+        body: Option<&'static str>,
+    ) -> Option<(StatusCode, Option<JValue>)> {
         let base = self.base.as_ref()?;
         let endpoint = if query.is_empty() {
             format!("{base}{path}")
@@ -90,6 +103,9 @@ impl Loader {
             let mut value = HeaderValue::from_str(token).ok()?;
             value.set_sensitive(true);
             request = request.header("x-model-loader-token", value);
+        }
+        if let Some(body) = body {
+            request = request.body(body);
         }
         let mut res = request.send().await.ok()?;
         let status = res.status();
