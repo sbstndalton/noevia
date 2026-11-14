@@ -199,11 +199,11 @@ pub fn spawn(
         let mut wait = model_folder_sync::FIRST_DELAY;
         loop {
             tokio::select! { biased; _ = stop.wait_for(|s| *s) => break, _ = tokio::time::sleep(wait) => {} }
-            let (sync, host) = (
+            let (job, host) = (
                 Arc::clone(&sync),
                 FrontHost::new(Arc::clone(&app), Handle::current()),
             );
-            let _ = tokio::task::spawn_blocking(move || sync.run(&host)).await;
+            let _ = tokio::task::spawn_blocking(move || job.run(&host)).await;
             if sync.stopped() {
                 break;
             }

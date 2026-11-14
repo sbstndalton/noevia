@@ -67,7 +67,7 @@ impl<'a> Scripted<'a> {
             .map(|m| {
                 m.iter()
                     .map(|(k, v)| {
-                        let q = v
+                        let q: VecDeque<Value> = v
                             .as_array()
                             .map(|a| a.iter().cloned().collect())
                             .unwrap_or_default();
