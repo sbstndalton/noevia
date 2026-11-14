@@ -7,8 +7,10 @@
 //! result: no production line names a deleted file, no test still requires one, nothing newly unreached. With
 //! `--noevia DIR` it lists each noevia line naming a planned file by kind (the pairing blocks the same train edits by
 //! hand). Only with `--apply`, and only when the dry run is clean (no drift needing a re-record, every planned stub
-//! mechanical, no problem), it deletes the files in DIR and rewrites DIR's server/index.cjs: point it at the train's
-//! own worktree, never a shared checkout.
+//! mechanical, no problem) and with `--manifest`, it rewrites DIR's server/index.cjs and then deletes the files: point
+//! it at the train's own worktree, never a shared checkout. Stage 2 never applies as it stands (its foreign tests still
+//! name the stub): edit those tests in the worktree first; the rerun then reads the stub as stage 1 (plain).
+//! The tree is read as UTF-8 (lossy) and files over 8 MiB are skipped, as in route-pins-recheck.
 //!
 //! Exit codes: 0 clean (and applied with `--apply`), 1 not clean (drift needing a re-record, a plan that is not
 //! mechanical, or a post-condition problem; nothing written), 2 usage or I/O error. Inert: nothing calls it.
@@ -93,9 +95,18 @@ fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--core" => core = args.next(),
-            "--manifest" => manifest = args.next(),
-            "--noevia" => noevia = args.next(),
+            "--core" => match args.next() {
+                Some(v) => core = Some(v),
+                None => return usage(),
+            },
+            "--manifest" => match args.next() {
+                Some(v) => manifest = Some(v),
+                None => return usage(),
+            },
+            "--noevia" => match args.next() {
+                Some(v) => noevia = Some(v),
+                None => return usage(),
+            },
             "--stage" => match args.next().as_deref() {
                 Some("plain") => stages.push(Stage::Plain),
                 Some("edit-tests") => stages.push(Stage::EditTests),
@@ -108,6 +119,14 @@ fn main() -> ExitCode {
     let Some(core) = core else {
         return usage();
     };
+    if write && manifest.is_none() {
+        // Without the shipped front's manifest every refusal counts as answered, so a stub the front still forwards
+        // would read as deletable: never write on that guess.
+        eprintln!(
+            "route-pins-train: --apply needs --manifest (the shipped front's --owned-routes)"
+        );
+        return ExitCode::from(2);
+    }
     if stages.is_empty() {
         stages.push(Stage::Plain);
     }
@@ -234,16 +253,26 @@ fn main() -> ExitCode {
     }
     if write {
         let root = Path::new(&core);
+        // The tree was read lossily: write only when index.cjs on disk is still exactly what was read (valid UTF-8,
+        // unchanged since).
+        let on_disk = std::fs::read(root.join(train::INDEX)).unwrap_or_default();
+        if tree.get(train::INDEX).map(|t| t.as_bytes()) != Some(on_disk.as_slice()) {
+            return fail(format!(
+                "{} changed or is not UTF-8; nothing written",
+                train::INDEX
+            ));
+        }
+        // index.cjs first: if a removal fails later, only files nothing requires are left behind.
+        if let Some(index) = after.get(train::INDEX) {
+            if let Err(e) = std::fs::write(root.join(train::INDEX), index) {
+                return fail(format!("writing {}: {e}", train::INDEX));
+            }
+        }
         for p in &chosen {
             for f in &p.delete {
                 if let Err(e) = std::fs::remove_file(root.join(f)) {
                     return fail(format!("removing {f}: {e}"));
                 }
-            }
-        }
-        if let Some(index) = after.get(train::INDEX) {
-            if let Err(e) = std::fs::write(root.join(train::INDEX), index) {
-                return fail(format!("writing {}: {e}", train::INDEX));
             }
         }
         println!();

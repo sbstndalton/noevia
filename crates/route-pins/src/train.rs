@@ -91,8 +91,8 @@ fn spec(file: &str) -> String {
     format!("./{}", file.strip_prefix("server/").unwrap_or(file))
 }
 
-/// The library's own-test rule (`rust-x.test.cjs`, `rust-x.boot.test.cjs` for `rust-x.cjs`): the test's file name is
-/// the stub's stem followed by a dot.
+/// The library's own-test rule (`rust-x.test.cjs`, `rust-x.boot.test.cjs` for `rust-x.cjs`, in any directory, as
+/// `foreign_tests` reads it): the test's file name is the stub's stem followed by a dot.
 fn own_test(file: &str, test: &str) -> bool {
     let stem = basename(file);
     let stem = stem.strip_suffix(".cjs").unwrap_or(stem);
@@ -147,6 +147,27 @@ fn naming_lines<'a>(
         })
 }
 
+/// Lines of production files that are not JavaScript (a Dockerfile `COPY`, a shell script, a manifest) naming `file`'s
+/// whole file name, quoted or not: the quoted-path rule does not see them, so each makes the plan manual.
+fn unquoted_names(tree: &Tree, file: &str) -> Vec<(String, usize)> {
+    let name = basename(file);
+    let mut out = Vec::new();
+    for (path, text) in tree {
+        if path == file || is_test_or_doc(path) || path.ends_with(".cjs") || path.ends_with(".js") {
+            continue;
+        }
+        if !text.contains(name) {
+            continue;
+        }
+        for (i, l) in text.lines().enumerate() {
+            if names_file(l, name) {
+                out.push((path.clone(), i + 1));
+            }
+        }
+    }
+    out
+}
+
 /// The train's core plans for the file verdicts in `list`, in list order. Other verdicts are left out.
 pub fn plan(tree: &Tree, list: &[Assessment]) -> Vec<CorePlan> {
     let mut out = Vec::new();
@@ -165,15 +186,9 @@ pub fn plan(tree: &Tree, list: &[Assessment]) -> Vec<CorePlan> {
         if tree.contains_key(&a.file) {
             delete.push(a.file.clone());
         }
-        let dir = a.file.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
         let mut own: Vec<String> = tree
             .keys()
-            .filter(|p| {
-                p.rsplit_once('/').map(|(d, _)| d).unwrap_or("") == dir
-                    && **p != a.file
-                    && reach::is_test(p)
-                    && own_test(&a.file, p)
-            })
+            .filter(|p| **p != a.file && reach::is_test(p) && own_test(&a.file, p))
             .cloned()
             .collect();
         own.sort();
@@ -189,6 +204,9 @@ pub fn plan(tree: &Tree, list: &[Assessment]) -> Vec<CorePlan> {
             } else if !delete.iter().any(|d| d == path) {
                 manual.push(format!("{path}:{line}: {}", text.trim()));
             }
+        }
+        for (path, line) in unquoted_names(tree, &a.file) {
+            manual.push(format!("{path}:{line}: names the file outside JavaScript"));
         }
         out.push(CorePlan {
             file: a.file.clone(),
@@ -239,6 +257,15 @@ pub fn apply(tree: &Tree, plans: &[CorePlan], stages: &[Stage]) -> Result<Tree, 
         let at = n.checked_sub(1).and_then(|i| lines.get(i).map(|l| (i, *l)));
         match at {
             Some((i, l)) if l.trim_end_matches('\r') == text.trim_end_matches('\r') => {
+                // A guard that is the braceless body of the line above (`if (x)`, `else`) changes that statement
+                // when removed: refuse.
+                let above = i
+                    .checked_sub(1)
+                    .and_then(|j| lines.get(j))
+                    .map(|l| l.trim_end());
+                if above.is_some_and(|a| a.ends_with(')') || a.ends_with("else")) {
+                    return Err(format!("{file}: {INDEX}:{n} is the body of the line above"));
+                }
                 gone.insert(i);
             }
             _ => {

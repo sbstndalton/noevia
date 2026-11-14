@@ -1,3 +1,4 @@
+#![allow(clippy::indexing_slicing, clippy::expect_used, clippy::unwrap_used)]
 use super::*;
 use crate::{Assessment, Verdict};
 use std::collections::BTreeSet;
@@ -22,14 +23,16 @@ fn assessment(file: &str, verdict: Verdict) -> Assessment {
 }
 
 /// The shape of core main's index.cjs around two plain stubs (index.cjs:1311 and :1434 at core 8f100d0).
-const INDEX_TEXT: &str = "'use strict';\n\
-const helper = require('./helper.cjs');\n\
-async function handleRequestInner(req, res) {\n\
-  if (require('./rust-tool-approvals.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;\n\
-  // rust-workspace.cjs: the workspace list is the front's\n\
-  if (require('./rust-workspace.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;\n\
-  helper.run(req, res);\n\
-}\n";
+const INDEX_TEXT: &str = concat!(
+    "'use strict';\n",
+    "const helper = require('./helper.cjs');\n",
+    "async function handleRequestInner(req, res) {\n",
+    "  if (require('./rust-tool-approvals.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;\n",
+    "  // rust-workspace.cjs: the workspace list is the front's\n",
+    "  if (require('./rust-workspace.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;\n",
+    "  helper.run(req, res);\n",
+    "}\n",
+);
 
 fn core() -> Tree {
     tree(&[
@@ -216,12 +219,14 @@ fn apply_removes_exactly_the_planned_files_and_lines_and_keeps_the_rest_byte_for
     }
     assert_eq!(
         after[INDEX],
-        "'use strict';\n\
-const helper = require('./helper.cjs');\n\
-async function handleRequestInner(req, res) {\n\
-  // rust-workspace.cjs: the workspace list is the front's\n\
-  helper.run(req, res);\n\
-}\n"
+        concat!(
+            "'use strict';\n",
+            "const helper = require('./helper.cjs');\n",
+            "async function handleRequestInner(req, res) {\n",
+            "  // rust-workspace.cjs: the workspace list is the front's\n",
+            "  helper.run(req, res);\n",
+            "}\n",
+        )
     );
     for kept in [
         "server/helper.cjs",
@@ -575,4 +580,53 @@ fn core_mains_guard_block_plans_every_pinned_file_verdict_mechanically() {
     assert_eq!(guards(&after[INDEX]), 34);
     let deleted: Vec<String> = plans.iter().map(|p| p.file.clone()).collect();
     assert!(check(&t, &after, &deleted).is_empty());
+}
+
+#[test]
+fn own_tests_in_another_directory_go_too_and_a_braceless_guard_is_refused() {
+    let mut t = core();
+    t.insert(
+        "tests/rust-workspace.test.cjs".into(),
+        "require('../server/rust-workspace.cjs');\n".into(),
+    );
+    let plans = plan(
+        &t,
+        &[assessment("server/rust-workspace.cjs", Verdict::DeleteFile)],
+    );
+    assert!(plans[0]
+        .delete
+        .contains(&"tests/rust-workspace.test.cjs".to_string()));
+    let after = apply(&t, &plans, &[Stage::Plain]).unwrap();
+    assert!(check(&t, &after, &["server/rust-workspace.cjs".to_string()]).is_empty());
+    let mut braceless = t.clone();
+    let idx = braceless.get_mut(INDEX).unwrap();
+    *idx = idx.replace(
+        "  // rust-workspace.cjs: the workspace list is the front's\n",
+        "  if (ready)\n",
+    );
+    let plans = plan(
+        &braceless,
+        &[assessment("server/rust-workspace.cjs", Verdict::DeleteFile)],
+    );
+    let err = apply(&braceless, &plans, &[Stage::Plain]).unwrap_err();
+    assert!(err.contains("body of the line above"), "{err}");
+}
+
+#[test]
+fn a_non_javascript_production_file_naming_the_stub_makes_the_plan_manual() {
+    let mut t = core();
+    t.insert(
+        "Dockerfile".into(),
+        "FROM x\nCOPY server/rust-workspace.cjs /app/server/\n".into(),
+    );
+    t.insert("README.md".into(), "rust-workspace.cjs\n".into());
+    let plans = plan(
+        &t,
+        &[assessment("server/rust-workspace.cjs", Verdict::DeleteFile)],
+    );
+    assert_eq!(
+        plans[0].manual,
+        ["Dockerfile:2: names the file outside JavaScript"]
+    );
+    assert!(!plans[0].mechanical());
 }
