@@ -114,6 +114,20 @@ jobs:
         if: env.RUN_JOB == 'true'
       - run: bash deploy/tools/test-build-web-release.sh
         if: env.RUN_JOB == 'true'
+      # Release kit (deploy/release-kit/): web switch, switch rollback, web rollback and record stamping against
+      # fixtures in a temporary directory (fake docker/curl/up.sh/date; no host, no container).
+      - name: Release kit web scripts
+        if: env.RUN_JOB == 'true'
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: bash deploy/release-kit/tests/test-web-kit.sh
+      # Release kit Diary scripts: switch (and rollback after an image rollback), image rollback, stop-backup and
+      # manifest comparison, against synthetic QA data in a temporary directory.
+      - name: Release kit Diary scripts
+        if: env.RUN_JOB == 'true'
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: bash deploy/release-kit/tests/test-diary-kit.sh
       # #1148: build/tag helpers refuse cowork-diary:* outside diary-overlay.sh (stub docker).
       - run: bash deploy/tools/test-diary-image-guard.sh
         if: env.RUN_JOB == 'true'
@@ -122,6 +136,9 @@ jobs:
         if: env.RUN_JOB == 'true'
       # Release lock vs sidecar Dockerfile rs pins, with and without NOEVIA_SERVICES_RS_REF/SHA256.
       - run: bash deploy/tools/test-check-services-rs-pins.sh
+        if: env.RUN_JOB == 'true'
+      # #2597: does a release have to rebuild the egress image (its Dockerfile's rs ref moved)? Synthetic git repo.
+      - run: bash deploy/tools/test-check-egress-ref.sh
         if: env.RUN_JOB == 'true'
       - run: bash deploy/tools/test-source-startup-pairing.sh
         if: env.RUN_JOB == 'true'
