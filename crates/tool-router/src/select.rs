@@ -305,8 +305,8 @@ impl Selection {
 
 /// The box-vector cache: a `Map` in insertion order.
 #[derive(Default)]
-struct Cache {
-    map: HashMap<String, Vec<f64>>,
+pub(crate) struct Cache {
+    pub(crate) map: HashMap<String, Vec<f64>>,
     order: VecDeque<String>,
 }
 
@@ -316,13 +316,13 @@ impl Cache {
         self.map.contains_key(key)
     }
 
-    fn set(&mut self, key: &str, v: Vec<f64>) {
+    pub(crate) fn set(&mut self, key: &str, v: Vec<f64>) {
         if self.map.insert(key.to_owned(), v).is_none() {
             self.order.push_back(key.to_owned());
         }
     }
 
-    fn evict_to(&mut self, max: f64) {
+    pub(crate) fn evict_to(&mut self, max: f64) {
         while (self.map.len() as f64) > max {
             let Some(oldest) = self.order.pop_front() else {
                 break;
@@ -331,7 +331,7 @@ impl Cache {
         }
     }
 
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.map.len()
     }
 }
@@ -344,7 +344,7 @@ pub struct ChatToolRouter<P> {
 }
 
 /// One awaited embed call under its deadline.
-async fn within<T>(
+pub(crate) async fn within<T>(
     fut: impl Future<Output = Result<T, String>>,
     ms: f64,
     label: &str,

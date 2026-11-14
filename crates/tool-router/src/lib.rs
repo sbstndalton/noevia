@@ -29,7 +29,9 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 pub mod select;
+pub mod skills;
 pub use select::{box_text, BoxRow, ChatToolRouter, EmbedKind, Options, Ports, Selection, ToolRow};
+pub use skills::{ChatSkillRouter, SkillOptions, SkillPick, SkillPorts, SkillRow};
 
 /// Node's default `topK`.
 pub const DEFAULT_TOP_K: f64 = 3.0;
