@@ -473,3 +473,25 @@ mod driver {
         );
     }
 }
+
+#[test]
+fn seal_rows_is_the_row_loop_for_a_writer_that_holds_the_lock() {
+    let JValue::Obj(fields) = wtf16::parse(
+        r#"{"providers":[null,{"id":"a","apiKey":"k"},[],{"id":"b","apiKey":"enc:v1:x"},{"id":"c","apiKey":"m"}]}"#,
+    )
+    .unwrap() else {
+        panic!("an object")
+    };
+    let Some((_, JValue::Arr(mut rows))) = fields.into_iter().find(|(k, _)| k == "providers")
+    else {
+        panic!("rows")
+    };
+    assert_eq!(seal_rows(&mut rows, &Stub), Ok(2));
+    assert_eq!(rows[1].get("apiKey").as_str(), Some("enc:v1:stub-6b"));
+    assert_eq!(rows[3].get("apiKey").as_str(), Some("enc:v1:x"));
+    assert_eq!(rows[4].get("apiKey").as_str(), Some("enc:v1:stub-6d"));
+    assert_eq!(seal_rows(&mut rows, &Stub), Ok(0), "nothing left: no write");
+    assert_eq!(seal_rows(&mut [], &Stub), Ok(0));
+    let mut again = vec![JValue::obj([("apiKey", s("k"))])];
+    assert_eq!(seal_rows(&mut again, &Refusing), Err(Failure::Seal));
+}

@@ -11,7 +11,8 @@
 //!   non-empty string that is not an `enc:v<digits>:` envelope).
 //! - [`needs_key_seal`]: what the load reports for a file's text (`legacyKeys`), including the
 //!   cases where core's load throws and fails closed to "nothing to seal".
-//! - [`plan`]: one attempt's read-modify step: the text to write, or why nothing is written.
+//! - [`plan`]: one attempt's read-modify step: the text to write, or why nothing is written;
+//!   [`seal_rows`] is its row loop, for a writer that holds the file's lock.
 //! - [`Gate`]: single flight plus the 30-second quiet window after a failure or a compare-and-swap
 //!   that never lands.
 //! - [`seal_legacy`]: the attempt loop (at most [`MAX_ATTEMPTS`]) over a [`Store`] and a
@@ -220,6 +221,23 @@ pub fn plan(text: Option<&str>, sealer: Option<&dyn Sealer>) -> Result<Plan, Fai
     let Some(sealer) = sealer else {
         return Ok(Plan::NoSealer);
     };
+    let sealed = seal_rows(rows, sealer)?;
+    // An object always stringifies; `None` is only for `undefined`.
+    let Some(text) = wtf16::stringify_pretty(&doc) else {
+        return Ok(Plan::NoRows);
+    };
+    Ok(Plan::Write { text, sealed })
+}
+
+/// Seals, in place, every plaintext `apiKey` of `rows` (objects only; `null`, primitive and array
+/// rows are left alone, as core's `row &&` and `(5).apiKey` do), in order, and returns how many.
+/// The first sealer error stops it (rows sealed before it stay sealed in `rows`; the caller writes
+/// nothing then, as core writes nothing when `encrypt` throws).
+///
+/// This is the form the Rust front runs under the file's own lock (server-projects
+/// `provider_rows::update_user`: the change is `(result, sealed > 0)`), where no compare-and-swap
+/// is needed; [`plan`] runs it over a whole document for a store client.
+pub fn seal_rows(rows: &mut [JValue], sealer: &dyn Sealer) -> Result<usize, Failure> {
     let mut sealed = 0;
     for row in rows.iter_mut() {
         // An array row never has an own `apiKey` from JSON; only objects can hold one.
@@ -235,11 +253,7 @@ pub fn plan(text: Option<&str>, sealer: Option<&dyn Sealer>) -> Result<Plan, Fai
         *key = JValue::Str(envelope);
         sealed += 1;
     }
-    // An object always stringifies; `None` is only for `undefined`.
-    let Some(text) = wtf16::stringify_pretty(&doc) else {
-        return Ok(Plan::NoRows);
-    };
-    Ok(Plan::Write { text, sealed })
+    Ok(sealed)
 }
 
 /// What the store's read returned: the file's version and its text (`None`: no file).
