@@ -265,6 +265,8 @@ function createChatHandler({
   stepSupervision = null, chatMachines = null, fs, path, crypto, fetch, codeTasksFor = () => [], heuristicWantsCode = require('./auto-router.cjs').createAutoRouter({}).heuristicWantsCode, reasoningEffort, diaryExtras, createToolExchange, rag, prefill, reduceToolResult, HISTORY_CAP, DEFAULT_PROVIDER_ID, DIARY_BASE, TOOL_RESULT_CAP, authService, toolPolicy, modelManager, requestScope, currentWorkspace, json, getProject, getProvider, providerHeaders, saveChats, endpointApproved, diaryHeaders, diaryStorageRetry = (send) => send(true), autoRoles, lastLoadedModel, classifyFastOrSmart, servedCatalogue, modelsInstalled, missingRoles, staleRolesError, visionProbe, visionDescriptions, skillsIndexFor, chatSkillRouter, chatToolRouter, toolGate = null, chatFramingEnabled = () => false, freeChats = () => [], framingReasoner = null, reasoningTraces = null, brainContext = null, DEFAULT_TOOLBOXES, CONNECTOR_BOXES, connectedBoxes, allToolboxes, resolveTools, isWriteTool: injectedIsWriteTool, executeToolCall, oauthServerIds, accountReady, chatWideApproved, redeemChatGrant = null, awaitApproval, openApproval = async () => true, recordUsage, recordToolUse, chatListHolder = () => undefined, revokeChatGrant = () => {}, grantContext = (chat) => currentWorkspace().chatPermissions.context(chat),
   // #1550: per request, whether a box Automatic may add is usable by this account (its Nextcloud connection, for one).
   automaticToolsReady = () => () => true,
+  // Track R16 (R8 D19): the log-only count of what keeps turns from the native executor, names and counts only.
+  handoffCounts = require('./chat-handoff-counts.cjs').counts,
   chatgptOAuth = null, chatgptEnabled = () => false, skillHistory = null,
   // #1002: per-model "may this request carry tools", from the engine's chat template.
   templateCaps = require('./chat-template-caps.cjs'), templateToolsGate = templateCaps.toolsGate,
@@ -351,7 +353,9 @@ function createChatHandler({
     }
     try{return await handleChatInner(req,res,body,authn,preparation,execution);}
     finally{
-      preparation?.finish();
+      // Track R16: a journal the front's native executor feeds (rust-chat-journal.cjs) is finished by its op; one held
+      // for a hand-off that did not happen (any return or throw before the cut) is let go of and finished here.
+      if (!execution.journalHeld) { execution.releaseJournal?.(); preparation?.finish(); }
       // #679: the client went away mid-reply (reload, closed tab). Keep the reply as stopped, with
       // any write that ran, after the user message the client saved as the turn started.
       let keep;
@@ -1691,11 +1695,14 @@ function createChatHandler({
     if (handoff) {
       const native = require('./rust-chat-native.cjs');
       // Reading what the refusal looks at must never fail the turn: an input that throws keeps the turn here.
-      let why, refusalInput = null, provenanceOn = false, widen = null, supervisingNow = false;
+      let why, refusalInput = null, provenanceOn = false, widen = null, supervisingNow = false, diaryJournal = null;
+      const journals = require('./rust-chat-journal.cjs').journals;
       // #740: a framed chat whose gate decided to prefetch: prefetchTool hands the read to the framing reasoner.
       const reasonerOnPrefetch = !!(framingReasoner && chatFrame && gate && gate.decision !== 'none' && gate.decision.mode === 'prefetch');
       try {
-        supervisingNow = nativeHandoff.supervising() === true;
+        // A Diary space's rounds are never supervised (superviseNextStep below gets no supervisor for it), so neither
+        // its refusal nor its frame asks for supervision (track R16).
+        supervisingNow = nativeHandoff.supervising() === true && !spaceId?.startsWith('diary');
         if (provenancePolicy) { try { provenanceOn = provenancePolicy.enabled() === true; } catch { provenanceOn = true; } }
         const diaryTurn = (typeof spaceId === 'string' && spaceId.startsWith('diary')) || project?.id === diaryExtras?.PROJECT_ID;
         const egressRules = require('./provider-egress.cjs');
@@ -1718,8 +1725,13 @@ function createChatHandler({
         refusalInput = {
           // A chat deleted while this turn was prepared: the cleanup below runs at the cut, the executor would write it back.
           chatIdNotText: chatId !== null && typeof chatId !== 'string',
-          deleted: !!chatId && !!chatWorkspace?.dir && require('./chat-lists.cjs').readTombstones(chatWorkspace.dir).has(require('./chat-lists.cjs').safeChatId(chatId)),
-          diary: diaryTurn, compactOnly: body.compactOnly === true,
+          // A front naming `deleted` ends such a turn as handleChatTurn's finally does (crates/chat-turn after.rs: the
+          // tombstoned chat's state is removed again after the reply), so the chat is not written back (track R16).
+          deleted: !handoffCaps.has('deleted') && !!chatId && !!chatWorkspace?.dir && require('./chat-lists.cjs').readTombstones(chatWorkspace.dir).has(require('./chat-lists.cjs').safeChatId(chatId)),
+          // A Diary turn (the extras project or a 'diary…' space; spaceId 'diary' itself never gets here) is the
+          // executor's for a front naming `diary`: its Diary tools run through the execute bridge as here, and the frame
+          // carries what differs (no record, no supervision, no title, declineEndsReply) (track R16).
+          diary: diaryTurn && !handoffCaps.has('diary'), compactOnly: body.compactOnly === true,
           providerId: provider.id, defaultProviderId: DEFAULT_PROVIDER_ID, machine: !!provider.machine, external: !!externalProvider, chatgpt: !!chatgptProvider, routeTarget: !!routeTarget,
           authorized: !!upstreamHeaders?.Authorization,
           // #1726: the retrieved images are settled above (notes, captions, parts on the last user message, the
@@ -1741,6 +1753,10 @@ function createChatHandler({
           // Step supervision: the front's executor asks the supervisor through the bridge when it names `supervise` (R15).
           supervision: supervisingNow && !handoffCaps.has('supervise'),
           injected: injectedEntries.some((e) => e && e.kind === 'file' && typeof e.file !== 'string'),
+          // A Diary extras preparation journals every event it sends (diary-jobs.cjs, handleChatTurn's `preparation`):
+          // a front naming `diary-journal` feeds it the events after the cut through its op, the journal held here
+          // (rust-chat-journal.cjs) while there is room (track R16).
+          diaryRecovery: !!preparation && !(handoffCaps.has('diary-journal') && journals.room()),
           pageSave: mayOffer.some((t) => specialistPageSave.neverStanding(t.function?.name)) && !handoffCaps.has('once'),
           // #516: the stream guard's schema check runs before every call (egressToolRefusal) once it is on; the executor
           // does not run it yet. It answers for a call that cannot parse only when it is on and the tool has a schema.
@@ -1754,6 +1770,11 @@ function createChatHandler({
       // The frame is built before anything below waits or lets go of the pre-load, so a turn whose text the
       // executor cannot read (reservedText) still goes on here.
       let frame = null;
+      if (!why && preparation) {
+        diaryJournal = journals.hold(preparation, authn?.user?.id, () => crypto.randomUUID().replace(/-/g, ''));
+        if (!diaryJournal) why = 'diary-recovery';
+        else { const held = diaryJournal; execution.releaseJournal = () => journals.release(held); }
+      }
       if (!why) {
         const names = activeTools.map((t) => t.function?.name).filter((n) => typeof n === 'string');
         frame = native.preparedTurn({
@@ -1771,10 +1792,12 @@ function createChatHandler({
           chatId, contextId: chatId || spaceId, chatKey: chatId || spaceId || null,
           grantScope: writeGrantScope, grantHolder: expectedGrantHolder, recentWrites: [...recentWriteFps],
           title: { chatId: typeof body.chatId === 'string' ? body.chatId : '', listId: body.projectId && project ? project.id : null,
-            firstMessage: chatTitleLib.firstUserMessage(history, message), firstReply: chatTitleLib.firstReply(history), enabled: !!chatTitles },
+            firstMessage: chatTitleLib.firstUserMessage(history, message), firstReply: chatTitleLib.firstReply(history),
+            // No title for a Diary turn, as below (track R16).
+            enabled: !!chatTitles && !(typeof spaceId === 'string' && spaceId.startsWith('diary')) && project?.id !== diaryExtras?.PROJECT_ID },
           message, spaceId, projectId: project?.id, declineEndsReply: !spaceId?.startsWith('diary'), record: !!record, streamIdleMs, compactOnly: body.compactOnly === true,
           sources: native.injectedSources({ injected: injectedEntries, placed: placedEntries, readable: readableFiles, reply: replySources }),
-          provenance: provenanceOn, widen, supervise: supervisingNow,
+          diaryJournal, provenance: provenanceOn, widen, supervise: supervisingNow,
           // The tool chat.cjs would force below (forcedTool: an offered read the gate decided on), and the arguments
           // it would prefetch it with (a prefetch decision with arguments).
           gateTool: gate && gate.decision !== 'none' && allowedToolNames.has(gate.decision.tool) && !isWriteTool(gate.decision.tool) ? gate.decision.tool : null,
@@ -1791,6 +1814,8 @@ function createChatHandler({
         if (native.reservedText(text)) { why = text === null ? 'refusal-input' : 'reserved-text'; frame = null; }
         else if (native.frameTooLarge(text)) { why = 'frame-size'; frame = null; }
       }
+      // The turn stays here after all: its journal is fed and finished here, as without the hand-off.
+      if (!frame && diaryJournal) { journals.release(diaryJournal); diaryJournal = null; }
       if (frame) {
         // The start of the rounds' preparation that only waits (as below): the route pre-load is used or let go here,
         // so nothing in this process is left holding it.
@@ -1801,17 +1826,25 @@ function createChatHandler({
           const seconds = ctx.expectedLoadSeconds(model);
           send({ type: 'status', text: ctx.loadingStatus(model, routedRole || null, seconds), id: 'loadingModel', detail: { model, ...(routedRole ? { role: routedRole } : {}), ...(seconds ? { expectedSeconds: seconds } : {}) } });
           await routePreload.settled;
-          if (chatSignal.signal.aborted) return;
+          if (chatSignal.signal.aborted) { if (diaryJournal) journals.release(diaryJournal); handoffCounts.note('aborted'); return; }
         }
+        // A client gone before the frame goes out never gets it (send writes nothing then): a held journal is not
+        // handed over, so handleChatTurn's finally finishes it at once, as when the turn stays here (track R16).
+        // res.end() as below: it stops the stream's heartbeat even when the client left before the stream opened.
+        if (diaryJournal && (chatSignal.signal.aborted || res.destroyed)) { journals.release(diaryJournal); handoffCounts.note('aborted'); res.end(); return; }
         send(frame);
+        // The prepared frame was the journal's last event here; the front's op feeds and finishes it from now on.
+        if (diaryJournal) { execution.journalHeld = true; journals.handedOver(diaryJournal); }
         res.end();
+        handoffCounts.note(chatSignal.signal.aborted ? 'aborted' : 'native');
         return;
       }
       console.log(`[chat] native executor not used for this turn: ${why}`);
       // Track R15: what else keeps such turns here once the first reason is lifted (names only, as above).
       const also = refusalInput ? native.refusals(refusalInput).filter((r) => r !== why) : [];
       if (also.length) console.log(`[chat] native executor would also need: ${also.join(', ')}`);
-    }
+      handoffCounts.note(why, also);
+    } else handoffCounts.note('not-requested');
     const runTool = createToolExchange({ allowed: allowedToolNames, isWrite: isWriteTool, signal: chatSignal.signal });
     // In-flight revocation (#272): the loaded skills against the project as stored now. Once revoked
     // it stays revoked for the rest of the exchange: no further tool runs and no further model round
