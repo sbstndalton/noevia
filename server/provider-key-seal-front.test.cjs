@@ -139,3 +139,17 @@ test('the client reads the op\'s answers as the front writes them', async () => 
     await assert.rejects(client(answer(status, body)).providersSealLegacy(USER_B_ID), { code: 'PROJECT_STORE_FAILED' }, `${status} ${JSON.stringify(body)}`);
   }
 });
+
+test('#2814 item 2: without secrets the migration reads and writes nothing, on any request', async (t) => {
+  const f = fixture(t);
+  let reads = 0, asked = 0;
+  const projectStore = { ...f.inner, read: async (...a) => { reads++; return f.inner.read(...a); }, write: f.inner.write,
+    providersSealLegacy: async () => { asked++; return { sealed: 0 }; } };
+  for (const frontKeySeal of [false, true]) {
+    const store = createWorkspaceStore(f.root, DEFAULT, null, { projectStore, frontKeySeal });
+    for (let i = 0; i < 3; i++) await store.get(USER_B_ID).sealLegacyProviders();
+  }
+  assert.deepEqual([reads, asked], [0, 0]);
+  assert.deepEqual(f.inner.writes, []);
+  assert.equal(JSON.parse(fs.readFileSync(f.file, 'utf8')).providers[0].apiKey, 'synthetic-plain-key');
+});

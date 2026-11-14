@@ -221,6 +221,9 @@ function createWorkspaceStore(rootDir, defaultProvider, secrets, { projectStore 
       // After a failure, not again for half a minute (every request would retry and log).
       if (sealing || Date.now() - sealFailedAt < 30000) return sealing || Promise.resolve();
       sealing = (async () => {
+        // sbstndalton/noevia#2814 item 2: without secrets nothing can be sealed, so nothing is read
+        // or written (the loop below used to rewrite the same file on every request).
+        if (!secrets) return;
         if (frontKeySeal && typeof projectStore.providersSealLegacy === 'function') {
           try { await projectStore.providersSealLegacy(userId); return; }
           catch (e) { if (!e || e.code !== 'SEAL_LEGACY_UNAVAILABLE') throw e; }
@@ -233,7 +236,7 @@ function createWorkspaceStore(rootDir, defaultProvider, secrets, { projectStore 
           if (!doc || !Array.isArray(doc.providers)) return;
           let changed = false;
           for (const row of doc.providers) {
-            if (row && isPlaintextKey(row.apiKey)) { row.apiKey = secrets ? secrets.encrypt(row.apiKey) : row.apiKey; changed = true; }
+            if (row && isPlaintextKey(row.apiKey)) { row.apiKey = secrets.encrypt(row.apiKey); changed = true; }
           }
           if (!changed) return;
           const saved = await projectStore.write(userId, 'providers.json', version, JSON.stringify(doc, null, 2));
