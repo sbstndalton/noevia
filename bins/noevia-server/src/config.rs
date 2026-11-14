@@ -109,8 +109,17 @@ pub struct Config {
     pub code_egress: Option<crate::code_egress::Settings>,
     /// Code mode's deployment configuration and the executor switch (code_routes.rs).
     pub code: crate::code_routes::Settings,
+    /// Browser tasks in the front (browser_routes.rs, `NOEVIA_RUST_BROWSER=1`).
+    pub browser: crate::browser_routes::Settings,
+    /// The Offline Wikipedia tools in the front (kiwix_tools.rs, `NOEVIA_RUST_KIWIX_TOOLS=1`).
+    pub kiwix: crate::kiwix_tools::Settings,
     /// Track R11: the inference budget and idle unload PUTs (`NOEVIA_RUST_MODEL_WRITES`).
     pub model_writes: crate::model_writes_routes::Settings,
+    /// Track R11 (S11): the public hub GET /api/models/mtp-artifact reads (always
+    /// `https://huggingface.co`; only a test sets another, through `Hub::for_tests`).
+    pub model_pull_hub: crate::model_pull_routes::Hub,
+    /// Track R11 (S9b): the `/api/model-manager/*` proxy (`NOEVIA_RUST_MODEL_MANAGER`).
+    pub model_manager: crate::model_manager_routes::Settings,
     /// Track R12, NOEVIA_RUST_SETTINGS_ROUTES=1: the front answers PUT /api/routing-default
     /// (routing_default_routes.rs) and GET /api/reasoning-settings (reasoning_settings_routes.rs)
     /// itself. Unset (anything but `1`): those methods stay Node's.
@@ -500,7 +509,11 @@ impl Config {
             project_store,
             code_egress: crate::code_egress::Settings::from_lookup(&get)?,
             code: crate::code_routes::Settings::from_lookup(&get),
+            browser: crate::browser_routes::Settings::from_lookup(&get),
+            kiwix: crate::kiwix_tools::Settings::from_lookup(&get),
             model_writes: crate::model_writes_routes::Settings::from_lookup(&get),
+            model_pull_hub: crate::model_pull_routes::Hub::default(),
+            model_manager: crate::model_manager_routes::Settings::from_lookup(&get),
             settings_routes: get(SETTINGS_ROUTES).as_deref() == Some("1"),
             reasoning_defaults: server_reasoning_settings::read::Defaults::from_lookup(&get),
             secrets_rotate: get("NOEVIA_RUST_SECRETS_ROTATE").as_deref() == Some("1"),
