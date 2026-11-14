@@ -136,7 +136,7 @@ export function AuthGate({ children }: { children: ReactNode }): JSX.Element {
     try {
       const challenge = await passkeyRegistrationOptions();
       const response = await (await webauthn()).startRegistration({ optionsJSON: challenge.options });
-      await passkeyRegistrationVerify(challenge.challengeToken, response, 'Primary passkey'); if (onboardingUser) clearPasskeyStepDeferral(onboardingUser.id); sessionStorage.setItem('cowork-new-account', '1'); setScreen('ready');
+      await passkeyRegistrationVerify(challenge.challengeToken, response, 'Primary passkey'); if (onboardingUser) clearPasskeyStepDeferral(onboardingUser.id); setScreen('ready'); // #2674: an onboarded account is not new, so the app stays where the address was (as "Set up later" does)
     } catch { setError('Passkey setup was cancelled or failed. You can add one later.'); }
     finally { setBusy(false); }
   };
