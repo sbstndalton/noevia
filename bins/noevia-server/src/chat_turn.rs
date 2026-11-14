@@ -158,7 +158,7 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     // in code_routes.rs `cowork`): a task it made must not be answered as lost, and a client that
     // leaves drops this future (and so the gate's lease) while the blocking start finishes on its
     // own. Then the gate is given back at once, before the answer: the task holds its own lease.
-    if target == chat_edge::COWORK_PATH && harness == Some(true) {
+    if front_cowork(target, harness) {
         if let Some(answer) = crate::code_routes::cowork(app, &authn, &bytes).await {
             lease.release().await;
             return answer;
@@ -257,5 +257,25 @@ pub(crate) async fn refused(
         }
         Err(gate_answer) if gate_answer.status() == StatusCode::SERVICE_UNAVAILABLE => *gate_answer,
         Err(_) => answer,
+    }
+}
+
+/// Whether a Cowork start may be the front's own (noevia#2675 item 2): only a start to Cowork whose
+/// harness flag was read as on. An unread flag (`None`) or an off one leaves the start to Core.
+fn front_cowork(target: &str, harness: Option<bool>) -> bool {
+    target == chat_edge::COWORK_PATH && harness == Some(true)
+}
+
+#[cfg(test)]
+mod front_cowork_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_cowork_start_with_the_harness_read_as_on_is_the_fronts() {
+        assert!(front_cowork(chat_edge::COWORK_PATH, Some(true)));
+        // noevia#2825 item 1: the unread setting goes to Core, as an off one does.
+        assert!(!front_cowork(chat_edge::COWORK_PATH, None));
+        assert!(!front_cowork(chat_edge::COWORK_PATH, Some(false)));
+        assert!(!front_cowork(TURN_PATH, Some(true)));
     }
 }
