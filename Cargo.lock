@@ -2191,6 +2191,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "model-folder-sync"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "model-manager-proxy"
 version = "0.1.0"
 dependencies = [
