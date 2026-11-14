@@ -51,7 +51,12 @@ pub enum Syntax {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Test {
     /// grep's question: a line matching `pattern` (`-v`: a line not matching it).
-    Grep { syntax: Syntax, pattern: String, whole_line: bool, invert: bool },
+    Grep {
+        syntax: Syntax,
+        pattern: String,
+        whole_line: bool,
+        invert: bool,
+    },
     /// `core_requires FILE MODULE`: a tokenized `require(<literal MODULE>)` call (yes/no/invalid).
     Requires { module: String },
 }
@@ -59,7 +64,11 @@ pub enum Test {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProbeKind {
     /// Fully known: evaluated on both trees.
-    Known { file: String, filter: Filter, test: Test },
+    Known {
+        file: String,
+        filter: Filter,
+        test: Test,
+    },
     /// A part is computed at run time (`why`); `file` when at least the core file is known.
     Dynamic { file: Option<String>, why: String },
 }
@@ -142,7 +151,8 @@ fn dollar(chars: &[char], i: usize) -> (Part, usize) {
                     (None, ')') => {
                         depth -= 1;
                         if depth == 0 {
-                            let inner: String = chars.get(i + 2..j).unwrap_or_default().iter().collect();
+                            let inner: String =
+                                chars.get(i + 2..j).unwrap_or_default().iter().collect();
                             return (Part::Subst(inner), j + 1);
                         }
                     }
@@ -163,13 +173,18 @@ fn dollar(chars: &[char], i: usize) -> (Part, usize) {
         }
         Some(c) if c.is_ascii_alphabetic() || *c == '_' => {
             let mut j = i + 1;
-            while chars.get(j).is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_') {
+            while chars
+                .get(j)
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
+            {
                 j += 1;
             }
             let name: String = chars.get(i + 1..j).unwrap_or_default().iter().collect();
             (Part::Var(name), j)
         }
-        Some(c) if c.is_ascii_digit() || "?#@*!$-".contains(*c) => (Part::Var(c.to_string()), i + 2),
+        Some(c) if c.is_ascii_digit() || "?#@*!$-".contains(*c) => {
+            (Part::Var(c.to_string()), i + 2)
+        }
         _ => (Part::Lit("$".into()), i + 1),
     }
 }
@@ -260,7 +275,10 @@ fn tokens(line: &str) -> Vec<Tok> {
             }
             '|' | '&' | ';' | '<' | '>' | '(' | ')' => {
                 // `2>` / `2>&1`: the digits are part of the redirection, not a word.
-                if c == '>' && in_word && matches!(parts.as_slice(), [Part::Lit(d)] if d.chars().all(|x| x.is_ascii_digit())) {
+                if c == '>'
+                    && in_word
+                    && matches!(parts.as_slice(), [Part::Lit(d)] if d.chars().all(|x| x.is_ascii_digit()))
+                {
                     parts.clear();
                     in_word = false;
                 }
@@ -309,8 +327,13 @@ fn assignments(script: &str) -> BTreeMap<String, Option<Vec<Part>>> {
             let Tok::Word(parts) = t else { continue };
             let at_command = k == 0
                 || matches!(toks.get(k - 1), Some(Tok::Op(_)))
-                || matches!(lit(toks.get(k - 1)), Some("local" | "then" | "do" | "else" | "{"));
-            let Some(Part::Lit(first)) = parts.first() else { continue };
+                || matches!(
+                    lit(toks.get(k - 1)),
+                    Some("local" | "then" | "do" | "else" | "{")
+                );
+            let Some(Part::Lit(first)) = parts.first() else {
+                continue;
+            };
             let Some(eq) = first.find('=') else { continue };
             let name = first.get(..eq).unwrap_or_default();
             if !at_command
@@ -381,7 +404,11 @@ impl Ctx<'_> {
     /// The input a here-string or substitution reads: `$(code_lines F)` / `$(cat F)` (also via one variable).
     fn input(&self, parts: &[Part], depth: usize) -> Option<(Option<String>, Filter)> {
         // `"$(…)"` reads as an empty literal then the substitution.
-        let parts: Vec<Part> = parts.iter().filter(|p| !matches!(p, Part::Lit(s) if s.is_empty())).cloned().collect();
+        let parts: Vec<Part> = parts
+            .iter()
+            .filter(|p| !matches!(p, Part::Lit(s) if s.is_empty()))
+            .cloned()
+            .collect();
         match parts.as_slice() {
             [Part::Subst(inner)] => {
                 let toks = tokens(inner);
@@ -390,7 +417,9 @@ impl Ctx<'_> {
                     Some("cat") => Filter::Raw,
                     _ => return None,
                 };
-                let [_, Tok::Word(file)] = toks.as_slice() else { return None };
+                let [_, Tok::Word(file)] = toks.as_slice() else {
+                    return None;
+                };
                 Some((self.core_path(file)?, filter))
             }
             [Part::Var(v)] if depth < 6 => {
@@ -414,7 +443,10 @@ enum Found {
 }
 
 fn dynamic(file: Option<String>, why: &str) -> Found {
-    Found::Probe(ProbeKind::Dynamic { file, why: why.to_string() })
+    Found::Probe(ProbeKind::Dynamic {
+        file,
+        why: why.to_string(),
+    })
 }
 
 /// The grep command whose name is at `toks[k]`.
@@ -464,7 +496,8 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
                                 'G' => syntax = Syntax::Basic,
                                 'e' => {
                                     if n + 1 < letters.len() {
-                                        unsupported = Some("grep -e with an attached pattern".into());
+                                        unsupported =
+                                            Some("grep -e with an attached pattern".into());
                                     } else if let Some(Tok::Word(p)) = toks.get(j + 1) {
                                         pattern = Some(p.as_slice());
                                         j += 1;
@@ -507,7 +540,9 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
             Some("cat") => Filter::Raw,
             _ => return dynamic(None, "grep reads a pipe"),
         };
-        let Some(Tok::Word(f)) = file else { return dynamic(None, "grep reads a pipe") };
+        let Some(Tok::Word(f)) = file else {
+            return dynamic(None, "grep reads a pipe");
+        };
         match ctx.core_path(f) {
             Some(Some(p)) => (p, filter),
             Some(None) => return Found::Elsewhere,
@@ -522,7 +557,16 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
     let Some(pattern) = pattern.and_then(|p| ctx.text(p, 0)) else {
         return dynamic(Some(file), "the pattern is computed at run time");
     };
-    Found::Probe(ProbeKind::Known { file, filter, test: Test::Grep { syntax, pattern, whole_line, invert } })
+    Found::Probe(ProbeKind::Known {
+        file,
+        filter,
+        test: Test::Grep {
+            syntax,
+            pattern,
+            whole_line,
+            invert,
+        },
+    })
 }
 
 /// `code_has F P` / `core_requires F M` at `toks[k]`.
@@ -541,9 +585,18 @@ fn function_at(ctx: &Ctx, toks: &[Tok], k: usize, requires: bool) -> Found {
     let test = if requires {
         Test::Requires { module: arg }
     } else {
-        Test::Grep { syntax: Syntax::Extended, pattern: arg, whole_line: false, invert: false }
+        Test::Grep {
+            syntax: Syntax::Extended,
+            pattern: arg,
+            whole_line: false,
+            invert: false,
+        }
     };
-    let filter = if requires { Filter::Raw } else { Filter::CodeHas };
+    let filter = if requires {
+        Filter::Raw
+    } else {
+        Filter::CodeHas
+    };
     Found::Probe(ProbeKind::Known { file, filter, test })
 }
 
@@ -554,26 +607,56 @@ pub fn scan(name: &str, script: &str) -> Vec<Probe> {
     let ctx = Ctx { vars: &vars };
     let mut out = Vec::new();
     for (n, line) in script.lines().enumerate() {
-        let toks = tokens(line);
-        for (k, t) in toks.iter().enumerate() {
-            // `code_has() {`: the helper's own definition, not a probe.
-            if matches!(toks.get(k + 1), Some(Tok::Op(o)) if o == "(") {
-                continue;
+        // The line's command and every command inside a `$(…)` of it (`x="$(core_requires F m)"`).
+        let mut commands = vec![tokens(line)];
+        let mut next = 0usize;
+        while let Some(toks) = commands.get(next) {
+            let inner: Vec<Vec<Tok>> = toks
+                .iter()
+                .filter_map(|t| match t {
+                    Tok::Word(parts) => Some(parts),
+                    Tok::Op(_) => None,
+                })
+                .flatten()
+                .filter_map(|p| match p {
+                    Part::Subst(cmd) => Some(tokens(cmd)),
+                    _ => None,
+                })
+                .collect();
+            next += 1;
+            if commands.len() < 64 {
+                commands.extend(inner);
             }
-            let found = match lit(Some(t)) {
-                Some("grep") => grep_at(&ctx, &toks, k),
-                Some("code_has") => function_at(&ctx, &toks, k, false),
-                Some("core_requires") => function_at(&ctx, &toks, k, true),
-                _ => continue,
-            };
-            let Found::Probe(kind) = found else { continue };
-            // A computed probe that names no core path at all is not one of core's (e.g. a helper's own body).
-            if let ProbeKind::Dynamic { file: None, .. } = kind {
-                if !(line.contains("$tree/core") || line.contains("$PWD/server") || line.contains("core")) {
+        }
+        for toks in &commands {
+            for (k, t) in toks.iter().enumerate() {
+                // `code_has() {`: the helper's own definition, not a probe.
+                if matches!(toks.get(k + 1), Some(Tok::Op(o)) if o == "(") {
                     continue;
                 }
+                let found = match lit(Some(t)) {
+                    Some("grep") => grep_at(&ctx, toks, k),
+                    Some("code_has") => function_at(&ctx, toks, k, false),
+                    Some("core_requires") => function_at(&ctx, toks, k, true),
+                    _ => continue,
+                };
+                let Found::Probe(kind) = found else { continue };
+                // A computed probe that names no core path at all is not one of core's (e.g. a helper's own body).
+                if let ProbeKind::Dynamic { file: None, .. } = kind {
+                    if !(line.contains("$tree/core")
+                        || line.contains("$PWD/server")
+                        || line.contains("core"))
+                    {
+                        continue;
+                    }
+                }
+                out.push(Probe {
+                    script: name.to_string(),
+                    line: n + 1,
+                    text: line.trim().to_string(),
+                    kind,
+                });
             }
-            out.push(Probe { script: name.to_string(), line: n + 1, text: line.trim().to_string(), kind });
         }
     }
     out
@@ -600,7 +683,10 @@ pub fn filtered<'a>(text: &'a str, filter: Filter) -> Vec<&'a str> {
             .into_iter()
             .filter(|l| {
                 let t = l.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '\u{b}');
-                !(t.starts_with("//") || t.starts_with("/*") || t.starts_with('*') || t.starts_with('#'))
+                !(t.starts_with("//")
+                    || t.starts_with("/*")
+                    || t.starts_with('*')
+                    || t.starts_with('#'))
             })
             .collect(),
         Filter::CodeHas => {
@@ -630,22 +716,40 @@ pub fn filtered<'a>(text: &'a str, filter: Filter) -> Vec<&'a str> {
     }
 }
 
-fn grep_answer(lines: &[&str], syntax: Syntax, pattern: &str, whole_line: bool, invert: bool) -> Answer {
+fn grep_answer(
+    lines: &[&str],
+    syntax: Syntax,
+    pattern: &str,
+    whole_line: bool,
+    invert: bool,
+) -> Answer {
     let hit: Box<dyn Fn(&str) -> bool> = match syntax {
         Syntax::Fixed => {
             let pats: Vec<String> = pattern.split('\n').map(str::to_string).collect();
             Box::new(move |l: &str| {
-                pats.iter().any(|p| if whole_line { l == p.as_str() } else { l.contains(p.as_str()) })
+                pats.iter().any(|p| {
+                    if whole_line {
+                        l == p.as_str()
+                    } else {
+                        l.contains(p.as_str())
+                    }
+                })
             })
         }
         Syntax::Extended | Syntax::Basic => {
             let mut res = Vec::new();
             for p in pattern.split('\n') {
-                let r = if syntax == Syntax::Extended { Regex::ere(p) } else { Regex::bre(p) };
+                let r = if syntax == Syntax::Extended {
+                    Regex::ere(p)
+                } else {
+                    Regex::bre(p)
+                };
                 match r {
                     Ok(r) => res.push(r),
                     Err(ere::Error::Unsupported(why)) => return Answer::Unchecked(why),
-                    Err(ere::Error::Invalid(why)) => return Answer::Unchecked(format!("grep would fail: {why}")),
+                    Err(ere::Error::Invalid(why)) => {
+                        return Answer::Unchecked(format!("grep would fail: {why}"))
+                    }
                 }
             }
             Box::new(move |l: &str| res.iter().any(|r| r.is_match(l, whole_line)))
@@ -706,7 +810,9 @@ fn requires_answer(text: &str, module: &str) -> Answer {
 
 /// The probe's answer on `tree`; None for a dynamic probe.
 pub fn answer(probe: &Probe, tree: &Tree) -> Option<Answer> {
-    let ProbeKind::Known { file, filter, test } = &probe.kind else { return None };
+    let ProbeKind::Known { file, filter, test } = &probe.kind else {
+        return None;
+    };
     let Some(text) = tree.get(file) else {
         return Some(match test {
             Test::Requires { .. } => Answer::Requires("no"),
@@ -714,9 +820,18 @@ pub fn answer(probe: &Probe, tree: &Tree) -> Option<Answer> {
         });
     };
     Some(match test {
-        Test::Grep { syntax, pattern, whole_line, invert } => {
-            grep_answer(&filtered(text, *filter), *syntax, pattern, *whole_line, *invert)
-        }
+        Test::Grep {
+            syntax,
+            pattern,
+            whole_line,
+            invert,
+        } => grep_answer(
+            &filtered(text, *filter),
+            *syntax,
+            pattern,
+            *whole_line,
+            *invert,
+        ),
         Test::Requires { module } => requires_answer(text, module),
     })
 }
@@ -763,12 +878,18 @@ pub fn flips(probes: &[Probe], before: &Tree, after: &Tree) -> Effect {
                 if !changed(file) {
                     continue;
                 }
-                let (Some(b), Some(a)) = (answer(p, before), answer(p, after)) else { continue };
+                let (Some(b), Some(a)) = (answer(p, before), answer(p, after)) else {
+                    continue;
+                };
                 match (&b, &a) {
                     (Answer::Unchecked(why), _) | (_, Answer::Unchecked(why)) => {
                         effect.unchecked.push((p.clone(), why.clone()));
                     }
-                    _ if b != a => effect.flips.push(Flip { probe: p.clone(), before: b, after: a }),
+                    _ if b != a => effect.flips.push(Flip {
+                        probe: p.clone(),
+                        before: b,
+                        after: a,
+                    }),
                     _ => {}
                 }
             }
@@ -810,20 +931,29 @@ pub fn report(effect: &Effect) -> String {
         out.push('\n');
     }
     for (p, why) in &effect.unchecked {
-        out.push_str(&format!("- UNCHECKED {}:{} ({why}): `{}`\n", p.script, p.line, p.text));
+        out.push_str(&format!(
+            "- UNCHECKED {}:{} ({why}): `{}`\n",
+            p.script, p.line, p.text
+        ));
     }
     for p in &effect.dynamic {
         let why = match &p.kind {
             ProbeKind::Dynamic { why, .. } => why.as_str(),
             ProbeKind::Known { .. } => "",
         };
-        out.push_str(&format!("- computed (edit by hand with the pairing block) {}:{} ({why}): `{}`\n", p.script, p.line, p.text));
+        out.push_str(&format!(
+            "- computed (edit by hand with the pairing block) {}:{} ({why}): `{}`\n",
+            p.script, p.line, p.text
+        ));
     }
     out
 }
 
 /// The scripts of a noevia tree that probe core.
-pub const SCRIPTS: &[&str] = &["deploy/tools/assemble-release.sh", "build/web-supervisor.sh"];
+pub const SCRIPTS: &[&str] = &[
+    "deploy/tools/assemble-release.sh",
+    "build/web-supervisor.sh",
+];
 
 /// [`scan`] over [`SCRIPTS`] of a noevia tree (a missing script is skipped).
 pub fn scan_noevia(noevia: &Tree) -> Vec<Probe> {

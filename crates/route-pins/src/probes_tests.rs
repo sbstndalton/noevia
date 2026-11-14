@@ -1,0 +1,457 @@
+#![allow(clippy::indexing_slicing, clippy::expect_used, clippy::unwrap_used)]
+use super::*;
+
+fn tree(files: &[(&str, &str)]) -> Tree {
+    files
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+fn known(p: &Probe) -> (&str, Filter, &Test) {
+    match &p.kind {
+        ProbeKind::Known { file, filter, test } => (file.as_str(), *filter, test),
+        other => panic!("not known: {other:?} at {}", p.text),
+    }
+}
+
+fn grep(syntax: Syntax, pattern: &str) -> Test {
+    Test::Grep {
+        syntax,
+        pattern: pattern.into(),
+        whole_line: false,
+        invert: false,
+    }
+}
+
+/// noevia df816a8a deploy/tools/assemble-release.sh: the helpers and the framing-suggest pairing block, verbatim
+/// (lines 53, 651-662, 1756-1781 with the routes.toml half elided), plus the explicit-owner lines 1934/1956/2011.
+const ASSEMBLER: &str = r#"code_lines() { grep -vE '^[[:space:]]*(//|/\*|\*|#)' "$1" 2>/dev/null || true; }
+code_has() {
+  [ -f "$1" ] || return 1
+  local code
+  code="$(awk '
+    block { if (index($0, "*/")) block = 0; next }
+    { line = $0; sub(/^[ \t]+/, "", line) }
+    line ~ /^\/\// { next }
+    line ~ /^\/\*/ { if (!index(line, "*/")) block = 1; next }
+    { print }
+  ' "$1")" || return 2
+  grep -qE -e "$2" <<<"$code"
+}
+fs_core_owner=""; fs_rs_owner=""
+grep -qF "require('./rust-chat-framing-suggest.cjs')" "$tree/core/server/index.cjs" 2>/dev/null && fs_core_owner=rust
+if [ "$fs_rs_owner" = rust ]; then
+  code_has "$tree/core/server/rust-chat-framing-suggest.cjs" "^const OWNED_ROUTES = Object[.]freeze[(]new Set[(][[]'POST /api/chat-framing/suggest'[]][)][)];$" \
+    || die "framing suggestion ownership pairing: Core must refuse exactly this POST"
+  ! code_has "$tree/core/server/routes/chat-framing.cjs" 'framing[.]suggest[(]' \
+    || die "framing suggestion ownership pairing: Core still carries the public suggestion handler"
+  fs_index="$(code_lines "$tree/core/server/index.cjs")"
+  grep -qE 'chatFramingSuggestBridge\(req, res\)' <<<"$fs_index" || die "framing suggestion ownership pairing: missing bridge mount"
+fi
+ex_core="$tree/core/server"
+  ce_loaded="$(core_requires "$ex_core/index.cjs" ./rust-chat-native.cjs)"
+  code_has "$ex_core/index.cjs" 'codeEngineBridge[(]req, res[)]' \
+  route_at="$(code_lines "$index" | grep -n 'await importRoutes(' | head -1 | cut -d: -f1)"
+grep -rqsF --include='*.rs' -e '"noevia-chat-delete-store/1"' "$tree/rs/crates/server-projects/src"
+"#;
+
+/// noevia df816a8a build/web-supervisor.sh lines 105 and 160 (a loop over its pairing table), verbatim.
+const SUPERVISOR: &str = r#"grep -qF "require('./rust-diary.cjs')" "$PWD/server/index.cjs" 2>/dev/null && diary_core_owner=rust
+  grep -qF "require('./$2')" <<<"$code"
+"#;
+
+#[test]
+fn shell_words() {
+    let t = tokens(r#"grep -qF "a \"b\" \$c $x${y}" 'q $z' 2>/dev/null && x=1; # c"#);
+    assert_eq!(
+        t,
+        vec![
+            Tok::Word(vec![Part::Lit("grep".into())]),
+            Tok::Word(vec![Part::Lit("-qF".into())]),
+            Tok::Word(vec![
+                Part::Lit("a \"b\" $c ".into()),
+                Part::Var("x".into()),
+                Part::Var("y".into())
+            ]),
+            Tok::Word(vec![Part::Lit("q $z".into())]),
+            Tok::Op(">".into()),
+            Tok::Word(vec![Part::Lit("/dev/null".into())]),
+            Tok::Op("&&".into()),
+            Tok::Word(vec![Part::Lit("x=1".into())]),
+            Tok::Op(";".into()),
+        ]
+    );
+    let t = tokens(r#"x <<<"$(code_lines "$tree/core/a b")" | y"#);
+    assert_eq!(t[1], Tok::Op("<<<".into()));
+    assert_eq!(
+        t[2],
+        Tok::Word(vec![
+            Part::Lit(String::new()),
+            Part::Subst(r#"code_lines "$tree/core/a b""#.into())
+        ])
+    );
+    assert_eq!(t[3], Tok::Op("|".into()));
+}
+
+#[test]
+fn assignments_resolve_once_and_refuse_two_values() {
+    let vars =
+        assignments("a=\"$tree/core\"\nb=\"$a/server\"\nlocal c=1\nc=2\nif x; then d=3; fi\n");
+    let ctx = Ctx { vars: &vars };
+    assert_eq!(
+        ctx.text(&[Part::Var("b".into())], 0).as_deref(),
+        Some("$tree/core/server")
+    );
+    assert_eq!(vars.get("c"), Some(&None));
+    assert!(vars.get("d").is_some_and(Option::is_some));
+    assert_eq!(ctx.text(&[Part::Var("nope".into())], 0), None);
+}
+
+#[test]
+fn scan_reads_the_assembler_block() {
+    let probes = scan("assemble-release.sh", ASSEMBLER);
+    let lines: Vec<usize> = probes.iter().map(|p| p.line).collect();
+    // The helpers' own bodies (lines 1, 2, 12) are not probes of core; `code_lines "$index" | grep` (27) reads a
+    // helper's argument and names no core path; the rs grep (28) is elsewhere.
+    assert_eq!(lines, vec![15, 17, 19, 22, 25, 26], "{probes:#?}");
+    assert_eq!(
+        known(&probes[0]),
+        (
+            "server/index.cjs",
+            Filter::Raw,
+            &grep(Syntax::Fixed, "require('./rust-chat-framing-suggest.cjs')")
+        )
+    );
+    assert_eq!(
+        known(&probes[1]),
+        (
+            "server/rust-chat-framing-suggest.cjs",
+            Filter::CodeHas,
+            &grep(
+                Syntax::Extended,
+                "^const OWNED_ROUTES = Object[.]freeze[(]new Set[(][[]'POST /api/chat-framing/suggest'[]][)][)];$"
+            )
+        )
+    );
+    assert_eq!(
+        known(&probes[2]),
+        (
+            "server/routes/chat-framing.cjs",
+            Filter::CodeHas,
+            &grep(Syntax::Extended, "framing[.]suggest[(]")
+        )
+    );
+    // The here-string reads a variable holding $(code_lines F).
+    assert_eq!(
+        known(&probes[3]),
+        (
+            "server/index.cjs",
+            Filter::CodeLines,
+            &grep(Syntax::Extended, "chatFramingSuggestBridge\\(req, res\\)")
+        )
+    );
+    assert_eq!(
+        known(&probes[4]),
+        (
+            "server/index.cjs",
+            Filter::Raw,
+            &Test::Requires {
+                module: "./rust-chat-native.cjs".into()
+            }
+        )
+    );
+    assert_eq!(
+        known(&probes[5]),
+        (
+            "server/index.cjs",
+            Filter::CodeHas,
+            &grep(Syntax::Extended, "codeEngineBridge[(]req, res[)]")
+        )
+    );
+}
+
+#[test]
+fn scan_reads_the_supervisor() {
+    let probes = scan("web-supervisor.sh", SUPERVISOR);
+    assert_eq!(
+        probes.len(),
+        1,
+        "the table loop's here-string of a local is not a core file: {probes:#?}"
+    );
+    assert_eq!(
+        known(&probes[0]),
+        (
+            "server/index.cjs",
+            Filter::Raw,
+            &grep(Syntax::Fixed, "require('./rust-diary.cjs')")
+        )
+    );
+}
+
+#[test]
+fn every_recorded_code_has_line_is_known() {
+    let fixture = include_str!("../fixtures/noevia-core-probes-df816a8a.txt");
+    let (mut n, mut computed) = (0, 0);
+    for row in fixture.lines().filter(|l| !l.starts_with('#')) {
+        let (_, text) = row.split_once('\t').expect("path:line<TAB>text");
+        if !text.contains("code_has \"$tree/core/") {
+            continue;
+        }
+        n += 1;
+        let probes = scan("f", text);
+        assert!(
+            probes.iter().all(|p| p.file().is_some()),
+            "{text}: {probes:#?}"
+        );
+        if !probes.iter().any(|p| {
+            matches!(
+                &p.kind,
+                ProbeKind::Known {
+                    filter: Filter::CodeHas,
+                    ..
+                }
+            )
+        }) {
+            // Only a loop variable in the pattern (models.cjs "$primitive", project-store-client.cjs "$op").
+            assert!(
+                probes.iter().any(
+                    |p| matches!(&p.kind, ProbeKind::Dynamic { why, .. } if why.contains("pattern"))
+                ),
+                "{text}"
+            );
+            computed += 1;
+        }
+    }
+    assert_eq!(
+        (n, computed),
+        (86, 2),
+        "the assembler's code_has probes of core at df816a8a"
+    );
+}
+
+#[test]
+fn filters_match_the_scripts() {
+    let text =
+        "a\n  // c1\n/* b1\n still\n*/ after\n  /* one */ x\n * star\n# hash\n\tcode\r\nlast";
+    assert_eq!(filtered(text, Filter::Raw).len(), 10);
+    // code_has: the block runs to the line holding */ (that line is dropped too); a one-line block is dropped.
+    assert_eq!(
+        filtered(text, Filter::CodeHas),
+        vec!["a", " * star", "# hash", "\tcode\r", "last"]
+    );
+    // code_lines: drops // /* * # lines only (block bodies stay).
+    assert_eq!(
+        filtered(text, Filter::CodeLines),
+        vec!["a", " still", "\tcode\r", "last"]
+    );
+    assert_eq!(filtered("x\n", Filter::Raw), vec!["x"]);
+    assert!(filtered("", Filter::Raw).is_empty());
+}
+
+#[test]
+fn answers_as_core_main_gives_them() {
+    // Shapes of core 55e007d (bash on MS02 with the assembler's own helpers: A=0 B=1 C=0 D=0).
+    let core = tree(&[
+        (
+            "server/rust-chat-framing-suggest.cjs",
+            "// owned\nconst OWNED_ROUTES = Object.freeze(new Set(['POST /api/chat-framing/suggest']));\n",
+        ),
+        ("server/routes/chat-framing.cjs", "// framing.suggest( was here\nmodule.exports = {};\n"),
+        (
+            "server/index.cjs",
+            "const x = require('./rust-chat-framing-suggest.cjs');\n  if (await chatFramingSuggestBridge(req, res)) return;\n",
+        ),
+    ]);
+    let probes = scan("assemble-release.sh", ASSEMBLER);
+    let got: Vec<Answer> = probes
+        .iter()
+        .take(4)
+        .map(|p| answer(p, &core).unwrap())
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            Answer::Match(true),
+            Answer::Match(true),
+            Answer::Match(false),
+            Answer::Match(true)
+        ]
+    );
+    assert_eq!(answer(&probes[4], &core), Some(Answer::Requires("no")));
+    assert_eq!(answer(&probes[1], &Tree::new()), Some(Answer::Missing));
+}
+
+#[test]
+fn requires_is_tokenized() {
+    let m = "./m.cjs";
+    for (text, want) in [
+        ("const a = require('./m.cjs');", "yes"),
+        ("const a = require ( \"./m.cjs\" );", "yes"),
+        ("const a = require(`./m.cjs`);", "yes"),
+        ("// require('./m.cjs')", "no"),
+        ("const s = \"require('./m.cjs')\";", "no"),
+        ("x.require('./m.cjs')", "no"),
+        ("require(`./${m}.cjs`)", "no"),
+        ("require('./m.cjs' + x)", "no"),
+        ("require('./other.cjs')", "no"),
+        ("const s = 'unterminated", "invalid"),
+    ] {
+        assert_eq!(requires_answer(text, m), Answer::Requires(want), "{text}");
+    }
+    assert!(matches!(
+        requires_answer("require('.\\/m.cjs')", m),
+        Answer::Unchecked(_)
+    ));
+}
+
+#[test]
+fn flips_name_the_probe_an_edit_changes() {
+    let before = tree(&[
+        (
+            "server/rust-chat-framing-suggest.cjs",
+            "const OWNED_ROUTES = Object.freeze(new Set(['POST /api/chat-framing/suggest']));\n",
+        ),
+        ("server/routes/chat-framing.cjs", "module.exports = {};\n"),
+        (
+            "server/index.cjs",
+            "require('./rust-chat-framing-suggest.cjs');\nchatFramingSuggestBridge(req, res);\n",
+        ),
+    ]);
+    let probes = scan("assemble-release.sh", ASSEMBLER);
+    assert_eq!(flips(&probes, &before, &before), Effect::default());
+
+    // A function train that also took the OWNED_ROUTES line and the bridge mount.
+    let mut after = before.clone();
+    after.insert(
+        "server/rust-chat-framing-suggest.cjs".into(),
+        "module.exports = {};\n".into(),
+    );
+    after.insert(
+        "server/index.cjs".into(),
+        "require('./rust-chat-framing-suggest.cjs');\n".into(),
+    );
+    let e = flips(&probes, &before, &after);
+    let at: Vec<(usize, Answer, Answer)> = e
+        .flips
+        .iter()
+        .map(|f| (f.probe.line, f.before.clone(), f.after.clone()))
+        .collect();
+    assert_eq!(
+        at,
+        vec![
+            (17, Answer::Match(true), Answer::Match(false)),
+            (22, Answer::Match(true), Answer::Match(false))
+        ]
+    );
+    assert!(e.unchecked.is_empty() && !e.clean());
+    let md = report(&e);
+    assert!(md.contains("| assemble-release.sh:17 | `server/rust-chat-framing-suggest.cjs` | match | no match |"), "{md}");
+
+    // An edit the probes do not see (a comment line) is clean; a negated probe starting to match is a flip.
+    let mut quiet = before.clone();
+    quiet.insert(
+        "server/index.cjs".into(),
+        "require('./rust-chat-framing-suggest.cjs');\n// x\nchatFramingSuggestBridge(req, res);\n"
+            .into(),
+    );
+    assert!(flips(&probes, &before, &quiet).clean());
+    let mut handler = before.clone();
+    handler.insert(
+        "server/routes/chat-framing.cjs".into(),
+        "const r = framing.suggest(x);\n".into(),
+    );
+    let e = flips(&probes, &before, &handler);
+    assert_eq!(e.flips.len(), 1);
+    assert_eq!(e.flips[0].probe.line, 19);
+    // Deleting the stub file: the probe reads no file.
+    let mut gone = before.clone();
+    gone.remove("server/rust-chat-framing-suggest.cjs");
+    assert_eq!(
+        flips(&probes, &before, &gone).flips[0].after,
+        Answer::Missing
+    );
+}
+
+#[test]
+fn undecided_and_computed_probes() {
+    let script = "code_has \"$tree/core/a.cjs\" '\\bword'\ngrep -qF \"$marker\" \"$tree/core/a.cjs\"\ngrep -qi x \"$tree/core/a.cjs\"\n";
+    let probes = scan("s", script);
+    assert_eq!(probes.len(), 3);
+    let before = tree(&[("a.cjs", "word\n")]);
+    let after = tree(&[("a.cjs", "other\n")]);
+    let e = flips(&probes, &before, &after);
+    assert!(e.flips.is_empty());
+    assert_eq!(
+        e.unchecked.len(),
+        1,
+        "an unsupported pattern on a changed file blocks"
+    );
+    assert_eq!(
+        e.dynamic.iter().map(|p| p.line).collect::<Vec<_>>(),
+        vec![2, 3]
+    );
+    assert!(!e.clean());
+    // Unchanged file: nothing is read.
+    assert_eq!(flips(&probes, &before, &before), Effect::default());
+    let md = report(&e);
+    assert!(md.contains("- UNCHECKED s:1"), "{md}");
+    assert!(
+        md.contains("- computed (edit by hand with the pairing block) s:3 (grep option -i)"),
+        "{md}"
+    );
+}
+
+#[test]
+fn grep_flags() {
+    let t = tree(&[("a", "abc\nxyz\n")]);
+    let one = |line: &str| scan("s", line).remove(0);
+    assert_eq!(
+        answer(&one("grep -qx 'abc' \"$tree/core/a\""), &t),
+        Some(Answer::Match(true))
+    );
+    assert_eq!(
+        answer(&one("grep -qx 'ab' \"$tree/core/a\""), &t),
+        Some(Answer::Match(false))
+    );
+    assert_eq!(
+        answer(&one("grep -qxF 'xyz' \"$tree/core/a\""), &t),
+        Some(Answer::Match(true))
+    );
+    assert_eq!(
+        answer(&one("grep -qv 'abc' \"$tree/core/a\""), &t),
+        Some(Answer::Match(true))
+    );
+    assert_eq!(
+        answer(&one("grep -q -e 'b.c' \"$tree/core/a\""), &t),
+        Some(Answer::Match(true))
+    );
+    assert_eq!(
+        answer(&one("grep -q 'a\\|q' \"$tree/core/a\""), &t),
+        Some(Answer::Match(true))
+    );
+    assert_eq!(
+        answer(&one("grep -qE 'a|q' \"$tree/core/a\""), &t),
+        Some(Answer::Match(true))
+    );
+    assert_eq!(
+        answer(&one("grep -q 'a|q' \"$tree/core/a\""), &t),
+        Some(Answer::Match(false))
+    );
+    assert_eq!(
+        answer(&one("code_lines \"$tree/core/a\" | grep -q 'xyz'"), &t),
+        Some(Answer::Match(true))
+    );
+}
+
+#[test]
+fn scan_noevia_reads_both_scripts() {
+    let n = tree(&[
+        (SCRIPTS[0], ASSEMBLER),
+        (SCRIPTS[1], SUPERVISOR),
+        ("other.sh", "grep -q x \"$tree/core/a\"\n"),
+    ]);
+    let probes = scan_noevia(&n);
+    assert_eq!(probes.len(), 7);
+    assert!(probes.iter().all(|p| SCRIPTS.contains(&p.script.as_str())));
+}
