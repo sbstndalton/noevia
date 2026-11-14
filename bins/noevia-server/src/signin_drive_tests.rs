@@ -288,6 +288,41 @@ async fn a_foreign_engine_is_refused_before_the_inner_host_is_touched() {
     }
 }
 
+/// A plan and engine of one user over another user's inner host is refused too: the inner host's
+/// stores, tools and approvals are its own user's (FakeInner is qa-user's).
+#[tokio::test]
+async fn a_plan_for_another_user_than_the_inner_host_is_refused() {
+    let p = frame(same);
+    let other = SigninCut {
+        owner: "qa-other",
+        ..cut()
+    };
+    let planned = plan(CAPS, "qa-other", &other, &p, 5_000.0).unwrap();
+    let process = Process::default();
+    let helpers = helpers!();
+    let inner = FakeInner::new(1_000.0);
+    let broker = NoBroker::default();
+    let checked = AtomicUsize::new(0);
+    let got = run(
+        &inner,
+        engine("qa-other", Some("qa-chat-1"), broker.clone()),
+        planned,
+        || {
+            checked.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        },
+        &process,
+        &helpers,
+        &p,
+    )
+    .await;
+    assert_eq!(got, Err(FOREIGN));
+    assert!(inner.calls().is_empty(), "{:?}", inner.calls());
+    assert!(inner.events.lock().unwrap().is_empty());
+    assert_eq!(checked.load(Ordering::SeqCst), 0);
+    assert!(!broker.asked.load(Ordering::SeqCst));
+}
+
 #[tokio::test]
 async fn an_inactive_account_ends_the_turn_before_the_broker_is_asked() {
     let p = frame(same);
