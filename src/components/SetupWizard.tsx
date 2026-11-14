@@ -107,6 +107,9 @@ export function SetupWizard({ onFinished, mode = 'fresh', initialUser }: SetupWi
   // record opens it where #2474 would. Each step left forward is recorded, so signing out resumes after it.
   const [passed, setPassed] = useState<SetupStep[] | null>(null);
   const passedRef = useRef<SetupStep[] | null>(null);
+  // Whether this wizard knows the whole record: a fresh one starts it; a resumed one only once it was read.
+  // Without it a save would replace the steps passed before with this session's alone, so none is made.
+  const recordKnown = useRef(mode === 'fresh');
   const saving = useRef<Promise<void>>(Promise.resolve());
   const [resolving, setResolving] = useState(mode !== 'fresh');
   useEffect(() => {
@@ -115,6 +118,7 @@ export function SetupWizard({ onFinished, mode = 'fresh', initialUser }: SetupWi
     const settle = (done: SetupStep[] | null, backupShown: boolean) => {
       if (settled) return;
       settled = true;
+      recordKnown.current = done !== null;
       passedRef.current = done;
       setPassed(done);
       const seen = SETUP_STEPS.filter(s => (s !== 'provider' || mode === 'resume') && (s !== 'backup' || backupShown));
@@ -200,6 +204,7 @@ export function SetupWizard({ onFinished, mode = 'fresh', initialUser }: SetupWi
     const done = withStep(passedRef.current ?? [], from);
     passedRef.current = done;
     setPassed(done);
+    if (!recordKnown.current) return;
     saving.current = saving.current.then(() => saveSetupSteps(done)).catch(() => undefined);
   }, [go]);
 
@@ -467,8 +472,8 @@ export function SetupWizard({ onFinished, mode = 'fresh', initialUser }: SetupWi
               onClick={() => go(steps[steps.indexOf(step) - 1])}>Back</button>}
             <button type="button" className="modal-btn secondary" disabled={busy} onClick={() => {
               setBusy(true);
-              // The step just left is recorded first, so the next sign-in resumes after it.
-              void saving.current.then(() => logout()).then(() => window.location.reload()).catch(() => { setError('Could not sign out. Please retry.'); setBusy(false); });
+              // The step just left is recorded first (waited for 3 s at most), so the next sign-in resumes after it.
+              void Promise.race([saving.current, new Promise<void>((r) => { window.setTimeout(r, 3000); })]).then(() => logout()).then(() => window.location.reload()).catch(() => { setError('Could not sign out. Please retry.'); setBusy(false); });
             }}>Sign out — resume later</button>
           </div>
         )}

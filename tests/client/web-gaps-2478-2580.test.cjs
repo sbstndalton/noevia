@@ -93,6 +93,11 @@ test('#2580 the saved copy fills a bare blank reply; it never replaces a settled
   assert.equal(tm.savedCopyFillsReply([user, blank], [user, blank]), false, 'still running there');
   assert.equal(tm.savedCopyFillsReply([user, { ...blank, stopped: true }], [user, written]), false, 'stopped here');
   assert.equal(tm.savedCopyFillsReply([user, { ...blank, failure: 'x' }], [user, written]), false, 'failed here');
+  assert.equal(tm.savedCopyFillsReply([user, blank], [user, { role: 'assistant', content: '', failure: 'engine_busy' }]), true, 'a reply that failed there is finished too');
+  assert.equal(tm.savedCopyFillsReply([user, { ...blank, paused: { reason: 'declined', applied: [], declined: ['x'] } }], [user, written]), false, 'declined here');
+  assert.equal(tm.bareBlankReply(blank), true);
+  assert.equal(tm.bareBlankReply(undefined), false);
+  assert.equal(tm.bareBlankReply(user), false);
   assert.equal(tm.savedCopyFillsReply([user, { ...written }], [user, { role: 'assistant', content: 'Other text' }]), false, 'not blank');
   assert.equal(tm.savedCopyFillsReply([{ role: 'user', content: 'QA: other' }, blank], [user, written]), false, 'diverged');
   assert.equal(tm.savedCopyFillsReply([user, blank], [user]), false);

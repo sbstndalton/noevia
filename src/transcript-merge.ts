@@ -139,8 +139,12 @@ export function savedCopyExtends(shown: HistoryEntry[], saved: HistoryEntry[]): 
 export function savedCopyFillsReply(shown: HistoryEntry[], saved: HistoryEntry[]): boolean {
   const n = shown.length;
   if (n === 0 || saved.length < n) return false;
-  const blank = shown[n - 1], written = saved[n - 1];
-  const bare = blank.role === 'assistant' && !blank.content.trim() && !blank.stopped && !blank.paused && !blank.failure && !(blank as { error?: unknown }).error;
-  const done = written.role === 'assistant' && (!!written.content.trim() || !!written.paused || written.stopped === true);
-  return bare && done && shown.slice(0, -1).every((entry, i) => same(entry, saved[i]));
+  const written = saved[n - 1];
+  const done = written.role === 'assistant' && (!!written.content.trim() || !!written.paused || written.stopped === true || !!written.failure);
+  return bareBlankReply(shown[n - 1]) && done && shown.slice(0, -1).every((entry, i) => same(entry, saved[i]));
+}
+
+/** #2580: a reply with nothing in it yet: no text, and not stopped, paused or failed (those are finished blanks). */
+export function bareBlankReply(entry: HistoryEntry | undefined): boolean {
+  return !!entry && entry.role === 'assistant' && !entry.content.trim() && !entry.stopped && !entry.paused && !entry.failure;
 }

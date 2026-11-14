@@ -89,7 +89,7 @@ import { finishedToolCall, pendingToolCall, resultSlot, settleReply } from './to
 import { clearTransientStatus, statusStep } from './reply-status';
 import { chatHome } from './chat-home';
 import { declinedNames, editBase, modelHistory, rerunBase } from './applied-writes';
-import { foldDeferredMerge, mergeTranscripts, savedCopyExtends, savedCopyFillsReply, type DeferredMerge } from './transcript-merge';
+import { bareBlankReply, foldDeferredMerge, mergeTranscripts, savedCopyExtends, savedCopyFillsReply, type DeferredMerge } from './transcript-merge';
 import { fetchOpenApprovals, nextElsewhere, OPEN_APPROVALS_POLL_MS } from './open-approvals';
 import { entriesFor, messageFromEntry, withStoredAnswers } from './transcript-variants';
 import { answersBeforeRegenerate, branchesBeforeEdit, selectAnswer, selectBranch, type VariantSource } from './transcript-variants';
@@ -631,9 +631,11 @@ export default function App(): JSX.Element {
         if (fills) {
           // The blank reply is replaced, never merged beside the written one (two replies in a row).
           delete fillReplyUntil.current[chatId];
+          // Only the last message is swapped when the screen is exactly the saved entries; otherwise the saved copy is taken whole.
           setMessagesByChat((prev) => {
             const shown = prev[chatId] ?? [];
-            return { ...prev, [chatId]: shown.length === loaded.length ? [...shown.slice(0, -1), loaded[loaded.length - 1]] : loaded };
+            const exact = shown.length === loaded.length && entriesFor(shown).length === shown.length;
+            return { ...prev, [chatId]: exact ? [...shown.slice(0, -1), loaded[loaded.length - 1]] : loaded };
           });
           return;
         }
@@ -654,7 +656,8 @@ export default function App(): JSX.Element {
   // #2580: the chat open here while its reply, shown blank, waits for an approval in another tab or window. Only
   // the tab that started the turn has the card, so this one asks the server whether the account has a question
   // open in the chat (only while the last reply shows blank, or one was open) and says it waits there. Once
-  // nothing is open, the saved copy is read at once, and the written reply replaces the blank one.
+  // nothing is open, the saved copy is read at once and then at each ask while the reply there is still being
+  // written, and the written reply replaces the blank one.
   const [approvalElsewhere, setApprovalElsewhere] = useState<string | null>(null);
   useEffect(() => {
     if (!chatViewId) return;
@@ -662,14 +665,15 @@ export default function App(): JSX.Element {
     let alive = true, waiting = false, asking = false;
     const blankReply = () => {
       const shown = entriesFor(messagesRef.current[chatId] ?? []);
-      const last = shown[shown.length - 1];
-      return !!last && last.role === 'assistant' && !last.content.trim();
+      return bareBlankReply(shown[shown.length - 1]);
     };
     const stop = () => { if (waiting) { waiting = false; setApprovalElsewhere(null); } };
     const ask = () => {
       if (!alive || asking || document.visibilityState === 'hidden') return;
       if (sendingChats.current.has(chatId)) { stop(); return; }
       if (!waiting && !blankReply()) return;
+      // Answered there, its reply still being written: the saved copy is read again until it fills the blank.
+      if (!waiting && (fillReplyUntil.current[chatId] ?? 0) > Date.now()) chatSyncNow.current?.();
       asking = true;
       void fetchOpenApprovals(chatId).then((open) => {
         asking = false;
