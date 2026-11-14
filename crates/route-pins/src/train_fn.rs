@@ -394,6 +394,7 @@ fn plan_one(tree: &Tree, file: &str, function: &str, stage: Stage) -> FnPlan {
             ));
             // The export, and every other use inside the stub.
             let mut exports = Vec::new();
+            let mut seen_export = false;
             for &r in &stub.stmts {
                 if r == def || !code_hits(stub.text, &stub.lx, r, function, true) {
                     continue;
@@ -405,6 +406,7 @@ fn plan_one(tree: &Tree, file: &str, function: &str, stage: Stage) -> FnPlan {
                         .push(edit(file, &stub.lines, r.0, r.1, Vec::new(), "export"));
                     exports.push(r);
                 } else if first.starts_with("module.exports = {") {
+                    seen_export = true;
                     match drop_entries(&st, 0, &|n| n == function) {
                         Some(new) if new != st => {
                             let after = new.split('\n').map(str::to_string).collect();
@@ -423,7 +425,7 @@ fn plan_one(tree: &Tree, file: &str, function: &str, stage: Stage) -> FnPlan {
                     ));
                 }
             }
-            if exports.is_empty() {
+            if exports.is_empty() && !seen_export {
                 plan.manual
                     .push(format!("{file}: no export of {function} found"));
             }

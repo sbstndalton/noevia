@@ -1,0 +1,56 @@
+'use strict';
+// Chat port S4: POST /api/chat-framing/suggest is the Rust front's. Node refuses the public POST before
+// authentication (other methods keep the gate and the signed-in 405) and answers only the front's loopback
+// call, as the user it names. The decision service is faked throughout: no model runs. Synthetic data only.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { Readable } = require('node:stream');
+const http = require('./http.cjs');
+const { OWNED_ROUTES, ROUTE_REFUSAL, BRIDGE_PATH, MESSAGE_CAP, USER_CAP, PUBLIC_BODY_LIMIT, BRIDGE_BODY_LIMIT, owned, refuseOwned, createSuggestBridge } = require('./rust-chat-framing-suggest.cjs');
+
+test('the public POST is refused before authentication; other methods and spellings are not', () => {
+  assert.deepEqual([...OWNED_ROUTES], ['POST /api/chat-framing/suggest']);
+  const sent = [];
+  const json = (_res, status, body) => sent.push({ status, body });
+  const url = (pathname) => () => ({ pathname });
+  assert.equal(refuseOwned({ method: 'POST', headers: {} }, {}, { json, parseRequestUrl: url('/api/chat-framing/suggest') }), true);
+  assert.deepEqual(sent.pop(), { status: 503, body: ROUTE_REFUSAL });
+  for (const method of ['GET', 'HEAD', 'PUT', 'DELETE', 'OPTIONS', 'PATCH']) {
+    assert.equal(refuseOwned({ method, headers: {} }, {}, { json, parseRequestUrl: url('/api/chat-framing/suggest') }), false, method);
+  }
+  for (const pathname of ['/api/chat-framing/suggest/', '/api/chat-framing/suggestx', '/api/chat-framing/preferences']) {
+    assert.equal(owned('POST', pathname), false, pathname);
+  }
+  assert.equal(refuseOwned({ method: 'POST', headers: {} }, {}, { json, parseRequestUrl: () => null }), false);
+  assert.equal(sent.length, 0);
+  // In index.cjs: before authentication and the workspace load, beside the other framing refusal.
+  const source = fs.readFileSync(path.join(__dirname, 'index.cjs'), 'utf8');
+  const start = source.indexOf('async function handleRequestInner');
+  const refusal = source.indexOf("require('./rust-chat-framing-suggest.cjs').refuseOwned(", start);
+  const bridge = source.indexOf('await chatFramingSuggestBridge(req, res)', start);
+  assert.ok(refusal > start && bridge > refusal);
+  assert.ok(bridge < source.indexOf('const preAuth = requestAuth.authenticate(req)', start));
+  assert.ok(bridge < source.indexOf('workspaceStore.get(', start));
+});
+
+
+test('the bridge refuses a body the front never sends', async () => {
+  const { bridge, calls } = harness();
+  const cases = [
+    ['{', 400, '{"error":"invalid JSON"}'],
+    ['null', 400], ['[]', 400], [JSON.stringify({ message: 'hi', chatId: null }), 400],
+    [JSON.stringify({ user: USER, chatId: null }), 400],
+    [JSON.stringify({ user: USER, message: 'x'.repeat(MESSAGE_CAP + 1), chatId: null }), 400],
+    [JSON.stringify({ user: USER, message: 'hi', chatId: 7 }), 400],
+    [JSON.stringify({ user: USER, message: 'hi' }), 400],
+  ];
+  for (const [body, status, text] of cases) {
+    const res = response();
+    await bridge(request({ body }), res);
+    assert.equal(res.statusCode, status, body);
+    if (text) assert.equal(res.text(), text);
+  }
+  assert.equal(calls.length, 0);
+});
