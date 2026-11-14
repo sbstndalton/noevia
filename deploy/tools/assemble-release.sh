@@ -2106,6 +2106,22 @@ if [ -f "$ex_rs_src/model_manager_routes.rs" ]; then
 elif ex_front_named NOEVIA_RUST_MODEL_MANAGER; then
   die "model manager proxy pairing: the Rust front names NOEVIA_RUST_MODEL_MANAGER but has no bins/noevia-server/src/model_manager_routes.rs (the proxy moved: update this guard)"
 fi
+# Council p19-3: the model folder sync (NOEVIA_RUST_FOLDER_SYNC). The front's side is folder_sync.rs (with the switch set
+# to rust it scans the models folder, registers new files with safe defaults and keeps model-folder-sync.json); Core's is
+# index.cjs building no folder sync under the same switch value. Two syncs would register the same files and race on the
+# never-retry file: a front with folder_sync.rs beside a Core that does not skip its own under the switch is refused.
+# old/old and a Core ahead assemble.
+if [ -f "$ex_rs_src/folder_sync.rs" ]; then
+  fs_front="$(code_body "$ex_rs_src/folder_sync.rs")"
+  { grep -qF 'pub const SWITCH: &str = "NOEVIA_RUST_FOLDER_SYNC";' <<<"$fs_front" \
+    && grep -qF 'get(SWITCH).as_deref() == Some("rust")' <<<"$fs_front"; } \
+    || die "folder sync pairing: the Rust front has folder_sync.rs but does not read NOEVIA_RUST_FOLDER_SYNC=rust as this guard expects (update this guard)"
+  { code_has "$ex_core/index.cjs" "^const FOLDER_SYNC_SWITCH = 'NOEVIA_RUST_FOLDER_SYNC';" \
+    && code_has "$ex_core/index.cjs" "process\\.env\\[FOLDER_SYNC_SWITCH\\][[:space:]]*!==[[:space:]]*'rust'[[:space:]]*\\?[[:space:]]*require\\('\\./model-folder-sync\\.cjs'\\)"; } \
+    || die "folder sync pairing: the Rust front can scan the models folder (folder_sync.rs, NOEVIA_RUST_FOLDER_SYNC=rust) but Core does not skip its own folder sync under the same switch (both would register the same files)"
+elif ex_front_named NOEVIA_RUST_FOLDER_SYNC; then
+  die "folder sync pairing: the Rust front names NOEVIA_RUST_FOLDER_SYNC but has no bins/noevia-server/src/folder_sync.rs (the sync moved: update this guard)"
+fi
 # Rust port R11 step 10: /api/embedding (NOEVIA_RUST_EMBEDDING_ADMIN). The front's side is embedding_admin_routes.rs (it
 # answers the path, every method, and writes embedding-config.json); Core's is rust-embedding-admin.cjs (its refusal of the
 # path under the same switch) and embedding-config.cjs's `reread` (it reads the file again when the front changes it, so
