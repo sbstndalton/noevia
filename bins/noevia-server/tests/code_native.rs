@@ -156,7 +156,7 @@ struct CoreState {
     released: Vec<String>,
     /// The leases asked for a gate (`{"gate": …}`: the chat gate's), by id.
     gates: Vec<String>,
-    /// Leases core said had ended (a renewal answered 404): lost, never given back.
+    /// Leases core said had ended (a renewal answered 404): lost (the front still sends its DELETE).
     ended: Vec<String>,
     /// The TTL core grants a gate's lease (default 30 s): short, it is renewed often.
     gate_ttl_ms: Option<u64>,
@@ -1635,10 +1635,11 @@ async fn a_cowork_start_whose_chat_gate_is_lost_midway_still_answers_with_its_ta
         *r.agent.lock().unwrap() = Agent::Ask;
         {
             let mut c = r.core.lock().unwrap();
-            // Renewed every 100 ms; ended from the start's engine-facts call on, which takes 1.5 s.
-            c.gate_ttl_ms = Some(300);
+            // Renewed every 300 ms (a margin against a loaded runner before the start); ended from
+            // the start's engine-facts call on, which takes 2.5 s.
+            c.gate_ttl_ms = Some(900);
             c.end_gates_at_engine = true;
-            c.engine_delay = Duration::from_millis(1500);
+            c.engine_delay = Duration::from_millis(2500);
         }
         let (status, answer) = r.chat(cowork(PROJECT, json!("qa-repo"), json!(RUN))).await;
         assert_eq!(status, 202, "{answer}");
