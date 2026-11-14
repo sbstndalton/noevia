@@ -692,5 +692,5 @@ async fn the_message_is_cut_to_2000_units() {
     let message = format!("{}calendar", "z".repeat(1995));
     r.select(&ids(&["files", "calendar"]), &message).await;
     let calls = r.ports().calls.lock().unwrap().clone();
-    assert_eq!(calls[1].0, vec![format!("{}cale", "z".repeat(1995))]);
+    assert_eq!(calls[1].0, vec![format!("{}calen", "z".repeat(1995))]);
 }

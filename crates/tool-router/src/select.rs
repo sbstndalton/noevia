@@ -42,6 +42,12 @@
 //!   first wait); a reply that arrives after the deadline is dropped, as in Node.
 //! - a tool with no name is ranked under a reserved name that no real tool takes, so two nameless
 //!   tools still count as the same name (JS: `undefined === undefined` in the `Set`).
+//! - the boxes are typed ([`BoxRow`]): a non-string label, description or tool name reads as
+//!   missing (JS would print a truthy number), and a `tools` that is not an array or holds `null`
+//!   reads as no tools / an empty tool where Node throws inside `boxText` and answers
+//!   `embeddings unavailable: <TypeError>`; manifest rows never take those shapes.
+//! - `embedModel()` is read once per call (Node: once per box row; only differs if the identity
+//!   changes in the middle of one call).
 use crate::{route, Input, ToolBox};
 use js_json::{number_to_string, JValue};
 use sha2::{Digest, Sha256};

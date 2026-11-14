@@ -29,7 +29,8 @@
 //!
 //! Named differences: the U+FFFD rule for a cut surrogate pair and the error text, as in
 //! [`crate::select`]; a NaN score sorts as equal to everything (V8's order for an inconsistent
-//! comparator is not specified; vectors with NaN do not come from an embedder).
+//! comparator is not specified; vectors with NaN do not come from an embedder); skills are typed
+//! ([`SkillRow`]: a non-string field reads as missing); `embedIdentity()` is read once per call.
 use crate::cosine;
 use crate::select::{cache_key, js_cut, within, Cache, EmbedKind, EMBED_TIMEOUT_MS};
 use js_json::JValue;
