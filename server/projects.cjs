@@ -1,4 +1,5 @@
 'use strict';
+const projectOperations = require('./project-operations.cjs');
 // ── Projects: the per-user store and everything that changes it ───────────
 // A project is instructions, files, memories and a model; its chats are
 // history keys. This module owns the accessors (getProject, the chat metas,
@@ -249,24 +250,39 @@ function createProjectStore({
     const workspace = currentWorkspace();
     return JSON.stringify([String(workspace?.userId ?? workspace?.dir ?? ''), String(project?.id ?? '')]);
   }
-  async function withSourceLock(project, operation) {
+  //
+  // noevia#2798: an operation holds its marker (project-operations.cjs) from its start until its saves
+  // settled, so the front's cleanups leave what it wrote and has not recorded yet. `{ front: true }`
+  // is an operation the front does entirely (NOEVIA_RUST_PROJECT_WRITE): core writes no file then, so
+  // it holds no marker and runs no cleanup of its own; the front cleans up at its end, under its lock.
+  async function withSourceLock(project, operation, { front = false } = {}) {
     if (!project || typeof project.id !== 'string' || !project.id) throw new Error('withSourceLock needs a project with an id');
     const key = sourceLockKey(project);
     const held = heldSourceLocks.getStore();
     if (held && held.has(key)) { currentWorkspace().assertActive?.(); return operation(); }
     const previous = sourceOperations.get(key) || Promise.resolve();
-    const next = previous.catch(() => {}).then(() => heldSourceLocks.run(new Set([...(held || []), key]), () => {
-      currentWorkspace().assertActive?.();
-      return operation();
+    const next = previous.catch(() => {}).then(() => heldSourceLocks.run(new Set([...(held || []), key]), async () => {
+      const workspace = currentWorkspace();
+      workspace.assertActive?.();
+      const release = front || typeof workspace.dir !== 'string' ? null : projectOperations.hold(workspace.dir, project.id);
+      try { return await operation(); }
+      finally { if (release) releaseWhenSaved(release); }
     }));
     sourceOperations.set(key, next);
     try { return await next; }
     finally {
       if (sourceOperations.get(key) === next) {
         sourceOperations.delete(key);
-        pruneDocuments(project);
+        if (!front) pruneDocuments(project);
       }
     }
+  }
+  /** The marker goes once the list changes of the operation are on disk (or failed to be). */
+  function releaseWhenSaved(release) {
+    let settled;
+    try { settled = whenSaved(() => {}); } catch { settled = null; }
+    if (settled && typeof settled.then === 'function') settled.then(release, release);
+    else release();
   }
   // #1914: removes files only once the list they are pruned against is on disk (whenSaved).
   function pruneDocuments(project) {
@@ -278,12 +294,30 @@ function createProjectStore({
     // this cleanup would delete it as unlisted. The next source operation's cleanup runs as usual.
     if (unconfirmedTextWrites.delete(sourceLockKey(project))) return;
     const workspace = currentWorkspace();
+    // noevia#2798 (project-operations.cjs): list what may go, skip while another operation (the
+    // front's) holds a marker, then take in the list as it is on disk. A save still queued here means
+    // this view cannot be brought up to date now: the next operation's cleanup runs instead.
+    let present = null;
+    if (typeof workspace.dir === 'string') {
+      const listed = (at) => projectOperations.present(at);
+      try {
+        present = {
+          documents: typeof documentSources.directory === 'function' ? listed(documentSources.directory(workspace, project.id)) : null,
+          uploads: listed(require('./uploads.cjs').directory(workspace, project.id)),
+          assets: typeof workspace.assetDir === 'function' ? listed(workspace.assetDir(project.id)) : null,
+        };
+      } catch (err) { console.warn('[documents] cleanup failed:', err.message); return; }
+      if (projectOperations.busy(workspace.dir, project.id)) return;
+    }
+    if (typeof workspace.pendingStoreWrites === 'function' && workspace.pendingStoreWrites()) return;
+    try { if (workspace.projectsFile && Array.isArray(workspace.projects)) workspace.projectsFile.refresh(workspace.projects); }
+    catch (err) { console.warn('[documents] cleanup skipped: the project list could not be read:', err.message); return; }
     // The live record for this id, not the (possibly superseded) object the caller held: a
     // rebuilt project list must not make a stale reference look deleted and prune everything.
     const live = (workspace.projects || []).find((p) => p && p.id === project.id) || { id: project.id, files: [] };
-    try { documentSources.prune(workspace, live); }
+    try { documentSources.prune(workspace, live, present && present.documents); }
     catch (err) { console.warn('[documents] cleanup failed:', err.message); }
-    try { require('./uploads.cjs').prune(workspace, live); }
+    try { require('./uploads.cjs').prune(workspace, live, present); }
     catch (err) { console.warn('[uploads] cleanup failed:', err.message); }
   }
   const changedInStorage = (stored) => `"${stored}" changed in storage since noevia last read it (it was edited, moved or deleted there, or storage is now a different account). Nothing was saved. Sync this project's Sources first, then try again.`;
@@ -384,7 +418,7 @@ function createProjectStore({
         }
         await settle();
         return file;
-      });
+      }, { front: true });
     }
     return withSourceLock(project, async () => {
       if (getProject(project.id) !== project) throw new Error('the project changed while writing; nothing was saved');
