@@ -91,7 +91,7 @@ pub const GUARDS: &[Guard] = &[
     Guard {
         id: "start-id-both",
         rule: Rule::Lines("NOEVIA_START_ID=\"$start_id\"", 2),
-        refusal: "this release's build/web-supervisor.sh does not hand NOEVIA_START_ID to both processes",
+        refusal: "needs NOEVIA_START_ID, but this release's build/web-supervisor.sh does not hand it to both processes (sbstndalton/noevia#1071)",
     },
     Guard {
         id: "dav-listener-v1",
@@ -200,6 +200,66 @@ pub fn parse_manifest(text: &str) -> Option<Vec<&'static Guard>> {
     Some(out)
 }
 
+/// The web-address routes a release moves (the assembler's `web_rs`, already paired with Core's):
+/// none, the three GETs, or the GETs with both POST writers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WebAddress {
+    #[default]
+    None,
+    Reads,
+    ReadsAndWrites,
+}
+
+/// What the assembler has established about a release before it asks the supervisor, each from
+/// its own pairing check (which has already refused a mixed Core and front).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReleaseFacts {
+    /// `db_rs_owner = rust`: the front lists rust-diary-backup-worker.
+    pub diary_backup_worker: bool,
+    /// `bw_rs_owner` set: the front lists a budget watch generation (any of the three).
+    pub budget_watch: bool,
+    /// `cw_rs_gen` set: the front lists the calibration worker (generation 1 is refused before
+    /// the supervisor is asked, so this is generation 2).
+    pub calibration_worker: bool,
+    pub web_address: WebAddress,
+    /// `rs_reads_start_id`: the front reads NOEVIA_START_ID (a source naming it, or `start-id` in
+    /// its --features).
+    pub front_reads_start_id: bool,
+    /// `dav_listener_core_owner = v1`: Core hands the DAV listener to the front.
+    pub dav_listener_v1: bool,
+}
+
+/// The supervisor guards a release with these facts needs, in [`GUARDS`] order.
+pub fn required(facts: &ReleaseFacts) -> Vec<&'static Guard> {
+    GUARDS
+        .iter()
+        .filter(|g| match g.id {
+            "diary-backup-worker" => facts.diary_backup_worker,
+            "budget-watch" => facts.budget_watch,
+            "calibration-worker-v2" => facts.calibration_worker,
+            "web-address-write" => facts.web_address == WebAddress::ReadsAndWrites,
+            "web-address-read" => facts.web_address != WebAddress::None,
+            "start-id-both" => facts.front_reads_start_id,
+            "dav-listener-v1" => facts.dav_listener_v1,
+            _ => false,
+        })
+        .collect()
+}
+
+/// The assembler's supervisor verdict: Ok when the supervisor (by its manifest's ids) has every
+/// guard the release needs, else the first missing guard in the assembler's order, whose
+/// [`Guard::refusal`] is the assembler's message. Only the supervisor checks: the assembler's
+/// other refusals between them (Core still starts the worker, routes disagree, ...) are its own.
+pub fn verdict(facts: &ReleaseFacts, supervisor: &[&str]) -> Result<(), &'static Guard> {
+    match required(facts)
+        .into_iter()
+        .find(|g| !supervisor.contains(&g.id))
+    {
+        Some(missing) => Err(missing),
+        None => Ok(()),
+    }
+}
+
 /// The declaration line [`enforced_from_source`] looks for.
 pub const ENFORCED_DECL: &str = "pub const ENFORCED: &[&str] = &[";
 
@@ -301,6 +361,80 @@ mod tests {
                 .len(),
             0
         );
+    }
+
+    #[test]
+    fn a_release_needs_only_the_guards_its_facts_name() {
+        let ids = |f: &ReleaseFacts| required(f).iter().map(|g| g.id).collect::<Vec<_>>();
+        assert!(ids(&ReleaseFacts::default()).is_empty());
+        let reads = ReleaseFacts {
+            web_address: WebAddress::Reads,
+            ..ReleaseFacts::default()
+        };
+        assert_eq!(ids(&reads), vec!["web-address-read"]);
+        let writes = ReleaseFacts {
+            web_address: WebAddress::ReadsAndWrites,
+            ..ReleaseFacts::default()
+        };
+        assert_eq!(ids(&writes), vec!["web-address-write", "web-address-read"]);
+        let all = ReleaseFacts {
+            diary_backup_worker: true,
+            budget_watch: true,
+            calibration_worker: true,
+            web_address: WebAddress::ReadsAndWrites,
+            front_reads_start_id: true,
+            dav_listener_v1: true,
+        };
+        assert_eq!(ids(&all), ENFORCED);
+        // Every guard is reachable from exactly one fact (none is listed but never required).
+        for g in GUARDS {
+            assert!(ids(&all).contains(&g.id), "{}", g.id);
+        }
+    }
+
+    #[test]
+    fn the_verdict_names_the_first_missing_guard_in_the_assemblers_order() {
+        let all = ReleaseFacts {
+            diary_backup_worker: true,
+            budget_watch: true,
+            calibration_worker: true,
+            web_address: WebAddress::ReadsAndWrites,
+            front_reads_start_id: true,
+            dav_listener_v1: true,
+        };
+        assert_eq!(verdict(&all, ENFORCED), Ok(()));
+        assert_eq!(verdict(&ReleaseFacts::default(), &[]), Ok(()));
+        let first = |supervisor: &[&str]| verdict(&all, supervisor).err().map(|g| g.id);
+        assert_eq!(first(&[]), Some("diary-backup-worker"));
+        let no_write: Vec<&str> = ENFORCED
+            .iter()
+            .copied()
+            .filter(|id| *id != "web-address-write")
+            .collect();
+        // The POST writers are checked before the GETs, as in the assembler's web-address block.
+        assert_eq!(first(&no_write), Some("web-address-write"));
+        let reads_only = ReleaseFacts {
+            web_address: WebAddress::Reads,
+            ..all
+        };
+        assert_eq!(verdict(&reads_only, &no_write), Ok(()));
+        let no_dav = &ENFORCED[..ENFORCED.len() - 1];
+        assert_eq!(first(no_dav), Some("dav-listener-v1"));
+        assert!(verdict(&all, no_dav).err().is_some_and(
+            |g| g.refusal == "DAV listener ownership pairing: supervisor comparison absent"
+        ));
+        // An old script without the calibration comparison still serves a release that moves none.
+        let old = ReleaseFacts {
+            calibration_worker: false,
+            ..all
+        };
+        let no_cal: Vec<&str> = ENFORCED
+            .iter()
+            .copied()
+            .filter(|id| *id != "calibration-worker-v2")
+            .collect();
+        assert_eq!(verdict(&old, &no_cal), Ok(()));
+        assert_eq!(first(&no_cal), Some("calibration-worker-v2"));
     }
 
     #[test]

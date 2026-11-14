@@ -149,3 +149,29 @@ fn the_cli_prints_both_manifests_and_starts_nothing() {
         assert!(out.stdout.is_empty(), "{bad:?}");
     }
 }
+
+#[test]
+fn the_replaced_script_passes_a_release_that_moves_everything_and_a_cut_one_does_not() {
+    use guards::{verdict, ReleaseFacts, WebAddress};
+    let all = ReleaseFacts {
+        diary_backup_worker: true,
+        budget_watch: true,
+        calibration_worker: true,
+        web_address: WebAddress::ReadsAndWrites,
+        front_reads_start_id: true,
+        dav_listener_v1: true,
+    };
+    let text = String::from_utf8(script()).unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(verdict(&all, &earned(&text)), Ok(()));
+    let cut: String = text
+        .split_inclusive('\n')
+        .filter(|l| !l.contains("rust-calibration-worker"))
+        .collect();
+    let refused = verdict(&all, &earned(&cut)).err().map(|g| g.refusal);
+    assert_eq!(
+        refused,
+        Some("calibration worker pairing: web supervisor lacks a prelaunch capability comparison")
+    );
+    // The Rust supervisor's own list passes the same release.
+    assert_eq!(verdict(&all, ENFORCED), Ok(()));
+}
