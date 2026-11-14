@@ -489,8 +489,16 @@ function createProjectStore({
       if (edit && file.name !== stored) throw new Error(`the edit was stored as "${file.name}", not "${stored}"; the project list was not changed`);
       if (getProject(project.id) !== project) throw new Error('the project was removed while writing; the project list was not changed');
       if (remote) project.sourceFolders = [...new Set([...(project.sourceFolders || []), project.projectFolder])];
-      // A moved file (#687) leaves its plain-named copy behind in neither the list nor the index.
-      project.files = [...(project.files || []).filter((f) => f && f.name !== file.name && !(adopt && f === current)), file];
+      // A moved file (#687) leaves its plain-named copy behind in neither the list nor the index. The
+      // copy is the first entry of that name with no source, found by name: a folder save above hands
+      // back new file objects (the project store's merge), so `current` may no longer be in the list
+      // (noevia#2624; the Rust front's write drops it the same way).
+      let copyLeft = adopt;
+      project.files = [...(project.files || []).filter((f) => {
+        if (!f || f.name === file.name) return false;
+        if (copyLeft && !f.source && f.name === expectName) { copyLeft = false; return false; }
+        return true;
+      }), file];
       project.updatedAt = Date.now();
       indexSource(project, file);
       saveProjects(PROJECTS);
