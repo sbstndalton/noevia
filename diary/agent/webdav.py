@@ -142,10 +142,12 @@ class WebDAVCorpusBackend:
         else:
             headers["If-None-Match"] = if_none_match
             self._ensure_parent_dirs(remote_path)
-            if if_none_match == "*" and self.checks_first and self.exists(remote_path):
-                return False, None, 412
+        check = if_match is None and if_none_match == "*" and self.checks_first
 
         for attempt in range(max_retries):
+            # Before every attempt, retries included: the server would not refuse an overwrite.
+            if check and self._occupied(remote_path):
+                return False, None, 412
             resp = self._client.put(url, content=data, headers=headers)
             self._ensure_not_redirect(resp)
             if resp.status_code in (200, 201, 204):
@@ -159,6 +161,18 @@ class WebDAVCorpusBackend:
             resp.raise_for_status()  # unexpected error — surface it
 
         return False, None, resp.status_code
+
+    def _occupied(self, remote_path: str) -> bool:
+        """Whether anything is at the path, for a create-only write on a space address (HEAD). A
+        425 (a file the server is still processing after an upload) is something there."""
+        resp = self._client.head(self._url(remote_path))
+        self._ensure_not_redirect(resp)
+        if resp.status_code in (200, 425):
+            return True
+        if resp.status_code == 404:
+            return False
+        resp.raise_for_status()
+        return True
 
     def exists(self, remote_path: str) -> bool:
         url = self._url(remote_path)

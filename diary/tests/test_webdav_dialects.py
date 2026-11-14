@@ -26,6 +26,9 @@ class Dav:
         self.dirs: set[str] = {""}
         self.next = 0
         self.seen: list[tuple[str, str]] = []
+        self.processing: set[str] = set()
+        self.put_answers: list[int] = []
+        self.on_put_answer = None
 
     def etag(self, n: int) -> str:
         return f'"qa{n:04d}"'
@@ -65,6 +68,8 @@ class Dav:
                 return httpx.Response(409)
             self.dirs.add(key)
             return httpx.Response(201)
+        if request.method == "HEAD" and key in self.processing:
+            return httpx.Response(425)
         if request.method in ("GET", "HEAD"):
             if key in self.files:
                 body, n = self.files[key]
@@ -73,6 +78,11 @@ class Dav:
                 return httpx.Response(200)
             return httpx.Response(404)
         if request.method == "PUT":
+            if self.put_answers:
+                status = self.put_answers.pop(0)
+                if self.on_put_answer:
+                    self.on_put_answer()
+                return httpx.Response(status)
             if parent not in self.dirs:
                 return httpx.Response(409)
             existing = self.files.get(key)
@@ -170,3 +180,27 @@ def test_space_hrefs_with_raw_dollar_and_escaped_ampersand_stay_under_the_root()
     names = sorted((e["name"], e["is_dir"]) for e in b.list_dir("qa"))
     assert names == [("sub", True), ("x&y.md", False)]
     assert urlparse(b.base_url).path == SPACE_HOME
+
+
+def test_a_file_still_processing_counts_as_there():
+    dav = Dav(SPACE_HOME, spaces=True)
+    b = backend(dav, SPACE_HOME)
+    dav.processing.add("qa.md")
+    assert b.put("qa.md", b"QA", max_retries=1)[0::2] == (False, 412)
+    assert [m for m, _ in dav.seen] == ["HEAD"]
+
+
+def test_a_retry_on_a_space_address_checks_again():
+    dav = Dav(SPACE_HOME, spaces=True)
+    b = backend(dav, SPACE_HOME)
+    # The first PUT answers 409 (a lock, say); meanwhile another writer creates the file.
+    dav.put_answers.append(409)
+
+    def created_meanwhile():
+        dav.next += 1
+        dav.files["qa.md"] = (b"QA other writer", dav.next)
+
+    dav.on_put_answer = created_meanwhile
+    assert b.put("qa.md", b"QA mine", max_retries=3)[0::2] == (False, 412)
+    assert [m for m, _ in dav.seen] == ["HEAD", "PUT", "HEAD"]
+    assert dav.files["qa.md"][0] == b"QA other writer"
