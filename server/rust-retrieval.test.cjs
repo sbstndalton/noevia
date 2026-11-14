@@ -245,3 +245,133 @@ dbTest('image search: on answers from the front, a deferral searches here, shado
     assert.equal(asked.length, 0);
   } finally { rag.setLifecycleGuard(null); rag.configureNativeSearch(null); }
 });
+
+// Council p19: rag.cjs filesContext through the front's native filesContext (POST /v1/retrieval/files-context).
+const small = (name, content) => ({ name, content });
+
+test('files context answers: only a well-formed {text, placed, injected} counts; a placed entry is its injected object', () => {
+  const file = { file: 'qa-a.md', body: 'zebra', kind: 'file' };
+  const excerpt = { file: 'qa-b.md', body: 'walrus', score: 0.5, kind: 'excerpt' };
+  const got = retrieval.filesContextOf({ text: 'T', placed: [excerpt], injected: [excerpt, file] });
+  assert.deepEqual(got, { text: 'T', placed: [excerpt], injected: [excerpt, file] });
+  assert.equal(got.placed[0], got.injected[0], 'one object in both lists, as rag.cjs pushes it');
+  for (const bad of [null, { defer: 'off' }, { threw: true }, { text: null }, { text: 'T' }, { text: 'T', placed: [], injected: {} },
+    { text: 'T', placed: [], injected: [{ file: 'a', body: 'b', kind: 'excerpt' }] },
+    { text: 'T', placed: [], injected: [{ file: 'a', body: 'b', score: 1, kind: 'file' }] },
+    { text: 'T', placed: [file], injected: [] }]) {
+    assert.equal(retrieval.filesContextOf(bad), null, JSON.stringify(bad));
+  }
+});
+
+test('the files context request: plain records with their content read, the accessor flag, hits trimmed, null past the cap', () => {
+  const ref = 'a'.repeat(64);
+  const external = { name: 'qa-ext.md', textRef: ref, chars: 5 };
+  Object.defineProperty(external, 'content', { enumerable: true, configurable: true, get: () => 'qa ex' });
+  Object.defineProperty(external, 'toJSON', { enumerable: false, value: () => ({ name: 'qa-ext.md', textRef: ref, chars: 5 }) });
+  const text = retrieval.filesContextRequest({ projectId: 'qa-proj', files: [small('qa-a.md', 'zebra'), external], query: 'q', userId: USER, attached: true, versions: { 'qa-a.md': null } });
+  assert.deepEqual(JSON.parse(text), {
+    user: USER, projectId: 'qa-proj', query: 'q',
+    files: [{ name: 'qa-a.md', content: 'zebra' }, { name: 'qa-ext.md', textRef: ref, chars: 5, content: 'qa ex' }],
+    external: [false, true], attached: true, images: false, versions: { 'qa-a.md': null },
+  });
+  const withHits = JSON.parse(retrieval.filesContextRequest({ projectId: 'p', files: [small('a', 'b')], query: 'q', userId: null, hits: [{ file: 'a', body: 'b', score: 1, kind: 'excerpt' }] }));
+  assert.equal(withHits.user, null);
+  assert.deepEqual(withHits.hits, [{ file: 'a', body: 'b', score: 1 }]);
+  const throwing = { name: 'qa-gone.md' };
+  Object.defineProperty(throwing, 'content', { enumerable: true, get: () => { throw new Error('gone'); } });
+  for (const args of [{ projectId: 1, files: [small('a', 'b')], query: 'q' }, { projectId: 'p', files: [small('a', 'b')], query: null },
+    { projectId: 'p', files: [], query: 'q' }, { projectId: 'p', files: [null], query: 'q' }, { projectId: 'p', files: [['a']], query: 'q' },
+    { projectId: 'p', files: [throwing], query: 'q' },
+    { projectId: 'p', files: [small('big', 'x'.repeat(retrieval.FILES_CONTEXT_MAX_BYTES))], query: 'q' }]) {
+    assert.equal(retrieval.filesContextRequest(args), null, JSON.stringify(args).slice(0, 80));
+  }
+});
+
+test('the files context shadow line names what differs, with counts and no text', () => {
+  const e = { file: 'qa-a.md', body: 'x', kind: 'file' };
+  assert.equal(retrieval.compareFilesContext({ text: 'T', placed: [], injected: [e] }, { text: 'T', placed: [], injected: [e] }), 'match (1 injected, 0 placed)');
+  assert.equal(retrieval.compareFilesContext({ text: 'T', placed: [e], injected: [e] }, { text: 'TT', placed: [], injected: [e] }),
+    'differs: text (node 1 chars, native 2 chars), placed (1/0)');
+});
+
+test('askFilesContext posts the request text to the files-context route; refusals are logged once per route and status', async () => {
+  const seen = [];
+  const lines = [];
+  let answer = { status: 200, body: { text: 'T', placed: [], injected: [] } };
+  const fetchImpl = async (url, init) => { seen.push({ url, init }); return new Response(JSON.stringify(answer.body), { status: answer.status }); };
+  const client = retrieval.createClient({ env: { NOEVIA_RUST_RETRIEVAL: 'on' }, port: 4567, token: TOKEN, fetchImpl, log: (l) => lines.push(l) });
+  const request = retrieval.filesContextRequest({ projectId: 'qa-proj', files: [small('qa-a.md', 'zebra')], query: 'q', userId: USER });
+  assert.deepEqual(await client.askFilesContext(request), { text: 'T', placed: [], injected: [] });
+  assert.equal(seen[0].url, 'http://127.0.0.1:4567/v1/retrieval/files-context');
+  assert.equal(seen[0].init.body, request);
+  assert.equal(seen[0].init.headers['x-noevia-store-token'], TOKEN);
+  assert.equal(await client.askFilesContext(null), null);
+  assert.equal(seen.length, 1, 'no request is sent for a request the builder refused');
+  answer = { status: 404, body: {} };
+  for (let i = 0; i < 2; i++) assert.equal(await client.askFilesContext(request), null);
+  assert.equal(await client.ask('qa-proj', 'q', USER, {}), null);
+  assert.deepEqual(lines, [
+    '[rag] the front refused the native files context (HTTP 404); this process composes it.',
+    '[rag] the front refused the native search (HTTP 404); this process searches.',
+  ]);
+});
+
+dbTest('filesContext: on, the front composes and onSources gets its lists; a deferral, images or no account stay here; off unchanged', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-p19-files-'));
+  const rag = freshRag(dir);
+  const files = [small('qa-a.md', 'zebra note'), small('qa-b.md', 'walrus note')];
+  let placedLocal = null;
+  const local = await rag.filesContext('qa-proj', files, 'what is in qa-a.md?', USER, (p, i) => { placedLocal = { p, i }; });
+  assert.equal(typeof local, 'string');
+  assert.equal(placedLocal.i.length, 2);
+  assert.equal(placedLocal.p.length, 1);
+  const entry = { file: 'qa-front.md', body: 'qa', kind: 'file' };
+  const asked = [];
+  const front = { text: 'QA FRONT', placed: [entry], injected: [entry] };
+  rag.configureNativeSearch({ mode: 'on', ask: async () => null, askFilesContext: async (r) => { asked.push(JSON.parse(r)); return front; } });
+  try {
+    let got = null;
+    assert.equal(await rag.filesContext('qa-proj', files, 'what is in qa-a.md?', USER, (p, i) => { got = { p, i }; }, { attached: true }), 'QA FRONT');
+    assert.deepEqual(got, { p: [entry], i: [entry] });
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0].user, USER);
+    assert.equal(asked[0].attached, true);
+    assert.deepEqual(asked[0].versions, {});
+    assert.equal('hits' in asked[0], false, 'on: the front searches itself');
+    // No account (the shared index), images, no files: never asked.
+    assert.equal(await rag.filesContext('qa-proj', files, 'q', null, null), await (async () => { rag.configureNativeSearch(null); return rag.filesContext('qa-proj', files, 'q', null, null); })());
+    rag.configureNativeSearch({ mode: 'on', ask: async () => null, askFilesContext: async (r) => { asked.push(JSON.parse(r)); return front; } });
+    assert.notEqual(await rag.filesContext('qa-proj', files, 'q', USER, null, { images: true, onImages: () => {} }), 'QA FRONT');
+    assert.equal(await rag.filesContext('qa-proj', [], 'q', USER, null), null);
+    assert.equal(asked.length, 1);
+    // A deferral (null) is this process's own answer, byte for byte.
+    rag.configureNativeSearch({ mode: 'on', ask: async () => null, askFilesContext: async () => null });
+    assert.equal(await rag.filesContext('qa-proj', files, 'what is in qa-a.md?', USER, null), local);
+  } finally { rag.configureNativeSearch(null); }
+});
+
+dbTest('filesContext shadow: this process answers; the front composes over the excerpts placed here; one line, no text', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-p19-files-shadow-'));
+  const rag = freshRag(dir);
+  const files = [small('qa-a.md', 'zebra note')];
+  const local = await rag.filesContext('qa-proj', files, 'q', USER, null);
+  const lines = [];
+  const warn = console.warn;
+  console.warn = (l) => lines.push(String(l));
+  const asked = [];
+  try {
+    const entry = { file: 'qa-a.md', body: 'zebra note', kind: 'file' };
+    rag.configureNativeSearch({ mode: 'shadow', ask: async () => null, askFilesContext: async (r) => { asked.push(JSON.parse(r)); return { text: local, placed: [], injected: [entry] }; } });
+    let reported = null;
+    assert.equal(await rag.filesContext('qa-proj', files, 'q', USER, (p, i) => { reported = { p, i }; }), local);
+    assert.deepEqual(reported, { p: [], i: [entry] });
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(asked[0].hits, [], 'compose only, over this process\'s (no) excerpts');
+    assert.deepEqual(lines.filter((l) => l.includes('files context')), ['[rag] native files context shadow: match (1 injected, 0 placed)']);
+    lines.length = 0;
+    rag.configureNativeSearch({ mode: 'shadow', ask: async () => null, askFilesContext: async () => null });
+    assert.equal(await rag.filesContext('qa-proj', files, 'q', USER, null), local);
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(lines.filter((l) => l.includes('files context')), ['[rag] native files context shadow: native deferred']);
+  } finally { console.warn = warn; rag.configureNativeSearch(null); }
+});
