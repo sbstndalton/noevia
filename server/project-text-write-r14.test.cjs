@@ -76,11 +76,11 @@ function storeWith(nativeTextWrite) {
   const workspace = { userId: 'qa-user', projects: [project], freeChats: [], revoked: false, assertActive() {}, pending: null,
     pendingStoreWrites() { return this.pending; }, refreshChatLists() { refreshed.push(this.pending === null ? 'settled' : 'early'); if (this.onRefresh) this.onRefresh(); if (this.failRefresh) throw new Error('refresh failed'); } };
   const store = createProjectStore({
-    fs, path, reasoningEffort: { validEffort: () => true }, projectAppearance: () => ({}), rag: guard('rag'),
+    fs, path, rag: guard('rag'),
     storageClient: guard('storageClient'), documentSources: { prune(_w, live) { prunes.push((live.files || []).map((f) => f.name)); } }, authService: guard('authService'),
     currentWorkspace: () => workspace, PROJECTS: workspace.projects, FREE_CHATS: workspace.freeChats,
-    sanitizeToolboxes: (b) => b, defaultToolboxes: () => ['core'], PROJECT_ROOT_FOLDER: 'root',
-    createProjectFolder: async () => null, projectSweep: { afterDelete: async () => {} },
+    PROJECT_ROOT_FOLDER: 'root',
+    createProjectFolder: async () => null,
     ...(nativeTextWrite === undefined ? {} : { nativeTextWrite }),
   });
   return { store, project, touched, refreshed, workspace, prunes };

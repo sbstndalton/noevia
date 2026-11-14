@@ -30,7 +30,7 @@ const { readCappedText } = require('./http.cjs');
 
 // The PROPFIND listing parser and the XML text helpers it shares with the S3 listing live in
 // dav-listing.cjs (#967: always the Rust/WebAssembly parser since #1071).
-const { decodeXmlEntities, elementTexts, firstElementText, listingEntries } = require('./dav-listing.cjs');
+const { elementTexts, firstElementText, listingEntries } = require('./dav-listing.cjs');
 // The path rules (#978) live in storage-path.cjs; the S3 page scan (#976) in s3-listing.cjs.
 const { safeRelativePath, cleanRoot, joinRoot } = require('./storage-path.cjs');
 const { s3Page } = require('./s3-listing.cjs');
@@ -545,56 +545,6 @@ async function deleteFile(conn, rawPath) {
   return { path, missing: false };
 }
 
-/** Remove one WebDAV collection only if it is empty right now. PROPFIND Depth 1 must list no
- *  children; DELETE then carries If-Match with the collection's ETag, so a child added in
- *  between changes the ETag and the server refuses (412) instead of deleting it. A server that
- *  reports no ETag gets no DELETE: without the precondition the check would be a race. */
-async function removeEmptyFolder(conn, rawPath) {
-  const path = safeRelativePath(rawPath);
-  if (!path) throw Object.assign(new Error('invalid folder path'), { status: 400 });
-  if (!['webdav', 'nextcloud'].includes(connectionKind(conn))) return { removed: false, reason: 'unsupported' };
-  const target = davUrl(conn, path, true);
-  const response = await withRetry(() => fetch(target, {
-    method: 'PROPFIND',
-    headers: davHeaders(conn, { Depth: '1', 'Content-Type': 'application/xml' }),
-    body: '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getetag/></d:prop></d:propfind>',
-    signal: AbortSignal.timeout(15000),
-    redirect: 'error',
-  }));
-  if (response.status === 404) return { removed: false, reason: 'missing' };
-  if (response.status !== 207) return { removed: false, reason: 'error' };
-  // Capped like the listings (#902): an endless 207 must not be buffered. A cut-off listing
-  // could hide children, so it never leads to a DELETE.
-  const { text: body, capped } = await readCappedText(response, LIST_BODY_CAP);
-  if (capped) return { removed: false, reason: 'too-large' };
-  const requestDir = decodeURIComponent(new URL(target).pathname).replace(/\/+$/, '');
-  let etag = '', isCollection = false, children = 0;
-  for (const block of elementTexts(body, 'response')) {
-    const hrefText = firstElementText(block, 'href');
-    if (hrefText === undefined) continue;
-    let href;
-    try { href = decodeURIComponent(new URL(decodeXmlEntities(hrefText).trim(), target).pathname).replace(/\/+$/, ''); } catch { children++; continue; }
-    if (href === requestDir) {
-      isCollection = /<(?:[a-zA-Z0-9]+:)?collection\s*\/?>/.test(block);
-      etag = (firstElementText(block, 'getetag') || '').trim()
-        .replace(/&quot;/g, '"').replace(/&amp;/g, '&');
-    } else children++;
-  }
-  if (!isCollection) return { removed: false, reason: 'not-directory' };
-  if (children) return { removed: false, reason: 'not-empty' };
-  if (!etag || /[\r\n]/.test(etag)) return { removed: false, reason: 'no-etag' };
-  const del = await fetch(target, {
-    method: 'DELETE',
-    headers: davHeaders(conn, { 'If-Match': quoteEtag(etag) }),
-    signal: AbortSignal.timeout(15000),
-    redirect: 'error',
-  });
-  if (del.status === 404) return { removed: false, reason: 'missing' };
-  if (del.status === 412) return { removed: false, reason: 'changed' };
-  if (!del.ok) return { removed: false, reason: 'error' };
-  return { removed: true };
-}
-
 const quoteEtag = (etag) => (etag.startsWith('"') || etag.startsWith('W/') ? etag : `"${etag}"`);
 
 /** The current state of one WebDAV file, for a write that must not overwrite a change made in
@@ -630,4 +580,4 @@ async function fileVersion(conn, rawPath) {
   return { exists: true, etag: /[\r\n]/.test(etag) ? '' : etag };
 }
 
-module.exports = { checkLogin, refusedLogin, storageFailure, removeEmptyFolder, listFiles, readTextFile, readBinaryFile, writeFile, discardWritten, fileVersion, deleteFile, createFolder, isBrowsable, safeRelativePath, elementTexts, TEXT_EXTENSIONS, READ_CAP };
+module.exports = { checkLogin, refusedLogin, storageFailure, listFiles, readTextFile, readBinaryFile, writeFile, discardWritten, fileVersion, deleteFile, createFolder, isBrowsable, safeRelativePath, elementTexts, TEXT_EXTENSIONS, READ_CAP };
