@@ -6,7 +6,7 @@
 
 use crate::http::{raise_for_status, refuse_redirect, HttpRequest, HttpResponse, Transport};
 use crate::py::{strip, unquote};
-use crate::{CorpusBackend, Entry, Error, Put, PutOutcome};
+use crate::{CorpusBackend, Entry, Error, FileRead, Put, PutOutcome};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use s3_sign::uri_encode;
@@ -278,7 +278,7 @@ impl<T: Transport> WebDavBackend<T> {
         self.transport.send(&request, read_limit)
     }
 
-    fn read(&self, remote: &str, limit: usize) -> Result<Option<(Vec<u8>, Option<String>)>, Error> {
+    fn read(&self, remote: &str, limit: usize) -> Result<FileRead, Error> {
         let response = self.request("GET", remote, &[("Accept", "*/*")], b"", Some(limit))?;
         if response.status == 404 {
             return Ok(None);
