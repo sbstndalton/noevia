@@ -148,7 +148,12 @@ its next sync, and a re-extraction against the old image would cache the old
 real document:
 
     docker compose -f compose.yaml -f compose.docling.yaml run --rm --entrypoint sh \
-      docling -c 'cd /tmp && python /app/synthetic_pdfs.py && python /app/selftest.py synthetic-picture-text.pdf'
+      docling -c 'noevia-docling synthetic-pdfs /tmp && python /app/selftest.py /tmp/synthetic-picture-text.pdf'
+
+(`noevia-docling synthetic-pdfs DIR` writes the same three files, byte for byte, that
+`python synthetic_pdfs.py` writes; `noevia-docling synthetic-pdf OUT SPEC...` builds one document,
+a page per `KIND`, `KIND:START[:COUNT]` or `KIND=TEXT`. The image's `HEALTHCHECK` is
+`noevia-docling healthcheck`: urllib's `urlopen` rules for `GET /health` on `DOCLING_PORT`, no Python.)
 
 A page reported `degraded` or `native` with the widget-audit text is a pass;
 `blank` is the #700 bug.

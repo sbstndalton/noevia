@@ -22,6 +22,13 @@ FROM python:3.12-slim-bookworm AS native-contract
 WORKDIR /app
 COPY --from=native-docling /out/noevia-docling /usr/local/bin/noevia-docling
 COPY --from=native-docling /out/native-image-probe /usr/local/bin/native-image-probe
+# The health probe and the #700 fixtures are noevia-docling's own commands (no Python urllib): a
+# binary older than them would start the server instead, so the build refuses it (fail closed).
+RUN set -eu; mkdir /tmp/native-capability; \
+    timeout 10 noevia-docling synthetic-pdfs /tmp/native-capability; \
+    test -s /tmp/native-capability/synthetic-picture-text.pdf; \
+    rc=0; timeout 10 noevia-docling healthcheck http://127.0.0.1:9/health 2>/dev/null || rc=$?; \
+    test "$rc" -eq 1; rm -rf /tmp/native-capability
 COPY isolated_worker.py fake_converter.py ./
 COPY tests/fixtures/native_extract.py ./extract.py
 # noevia#1071: the native server is the only owner; the Python HTTP server is retired and gone.
@@ -31,7 +38,7 @@ COPY tests/fixtures/native_extract.py ./extract.py
 ENV NOEVIA_DOCLING_IMPL=rust PYTHONDONTWRITEBYTECODE=1
 USER 65534:65534
 HEALTHCHECK --interval=1s --timeout=6s --start-period=1s --retries=3 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8031/health',timeout=5)"
+  CMD ["noevia-docling", "healthcheck"]
 CMD ["noevia-docling"]
 
 FROM native-contract AS omission-contract
@@ -93,6 +100,13 @@ RUN HF_HUB_OFFLINE=0 python /build/download_models.py /opt/docling-models \
     && chmod -R a+rX /opt/docling-models && rm -rf /build
 
 COPY --from=native-docling /out/noevia-docling /usr/local/bin/noevia-docling
+# The health probe and the #700 fixtures are noevia-docling's own commands (no Python urllib): a
+# binary older than them would start the server instead, so the build refuses it (fail closed).
+RUN set -eu; mkdir /tmp/native-capability; \
+    timeout 10 noevia-docling synthetic-pdfs /tmp/native-capability; \
+    test -s /tmp/native-capability/synthetic-picture-text.pdf; \
+    rc=0; timeout 10 noevia-docling healthcheck http://127.0.0.1:9/health 2>/dev/null || rc=$?; \
+    test "$rc" -eq 1; rm -rf /tmp/native-capability
 # noevia#1071: the native server is the only owner; the Python HTTP server is retired and gone.
 # The pinned noevia-docling still reads the retired selector (unset meant Python), so the image fixes
 # it to the native value. A binary built after the retirement ignores it and only warns about any
@@ -102,10 +116,11 @@ WORKDIR /app
 # isolated_worker.py runs each conversion in a child process the native server (noevia-docling)
 # kills on a deadline or client disconnect (#854, #1322); conversions cannot start without it.
 # synthetic_pdfs.py builds the #700 fixtures so selftest.py can be pointed at a
-# known text-over-picture page on the host without any real document.
+# known text-over-picture page on the host without any real document (`noevia-docling
+# synthetic-pdfs DIR` writes the same bytes; the Python file goes once the overlay docs drop it).
 COPY extract.py isolated_worker.py selftest.py synthetic_pdfs.py ./
 USER 65534:65534
 EXPOSE 8031
 HEALTHCHECK --interval=30s --timeout=6s --start-period=120s --retries=3 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8031/health',timeout=5)"
+  CMD ["noevia-docling", "healthcheck"]
 CMD ["noevia-docling"]

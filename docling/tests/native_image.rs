@@ -480,6 +480,26 @@ mod tests {
         assert!(here.join("../isolated_worker.py").exists());
     }
     #[test]
+    fn health_probe_and_fixtures_are_native_and_guarded() {
+        // Both HEALTHCHECKs run the binary's own probe; no Python urllib one-liner is left.
+        assert!(!DOCKER.contains("urllib"));
+        assert_eq!(DOCKER.matches("  CMD [\"noevia-docling\", \"healthcheck\"]\n").count(), 2);
+        assert_eq!(DOCKER.matches("HEALTHCHECK ").count(), 2);
+        // A pinned binary without the commands would start the server instead: each runtime stage
+        // proves both commands at build time, right after its binary arrives.
+        let guard = "timeout 10 noevia-docling synthetic-pdfs /tmp/native-capability; \\\n";
+        assert_eq!(DOCKER.matches(guard).count(), 2);
+        assert_eq!(DOCKER.matches("test \"$rc\" -eq 1; rm -rf /tmp/native-capability\n").count(), 2);
+        for stage in [
+            "/usr/local/bin/native-image-probe\n# The health probe and the #700 fixtures",
+            "/usr/local/bin/noevia-docling\n# The health probe and the #700 fixtures",
+        ] {
+            assert!(DOCKER.contains(stage), "{stage}");
+        }
+        let production = DOCKER.split_once("AS production\n").map(|(_, s)| s).expect("production");
+        assert!(production.contains("/usr/local/bin/noevia-docling\n# The health probe"));
+    }
+    #[test]
     fn truncated_response_is_refused() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback");
         let address = listener.local_addr().expect("address");
