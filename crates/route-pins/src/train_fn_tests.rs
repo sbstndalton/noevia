@@ -629,3 +629,44 @@ fn real_shape_core_55e007d() {
     // Splitting the refusal test by hand is the train's step; apply refuses until then.
     assert!(apply_functions(&t, &plans, &[Stage::EditTests]).is_err());
 }
+
+/// Core has `server/chat-framing.cjs` and `server/routes/chat-framing.cjs`: a test of the other file with the same
+/// name, even one naming a function of the same name, is not the stub's test.
+#[test]
+fn a_file_with_the_same_name_elsewhere_is_not_the_stub() {
+    let stub = "server/routes/files-y.cjs";
+    let other_test = concat!(
+        "'use strict';\n",
+        "const { refuseOwned, other } = require('./files-y.cjs');\n",
+        "test('the other module', () => {\n",
+        "  refuseOwned();\n",
+        "});\n",
+        "test('more', () => { other(); });\n",
+    );
+    let index = "'use strict';\nconst c = require('./connectors.cjs');\nfunction h(req, res) {\n  if (require('./routes/files-y.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;\n}\n";
+    let t = tree(&[
+        (stub, STUB_TEXT),
+        (
+            "server/files-y.cjs",
+            "module.exports = { refuseOwned() {}, other() {} };\n",
+        ),
+        ("server/files-y.test.cjs", other_test),
+        (INDEX, index),
+        (
+            "server/connectors.cjs",
+            "const { TABLE } = require('./routes/files-y.cjs');\n",
+        ),
+    ]);
+    let plans = plan_functions(&t, &[verdict(stub, "refuseOwned")]);
+    let p = &plans[0];
+    assert_eq!(p.manual, Vec::<String>::new());
+    assert!(
+        p.edits.iter().all(|e| e.path != "server/files-y.test.cjs"),
+        "{:?}",
+        p.edits
+    );
+    assert_eq!(p.stage, Stage::Plain);
+    let after = apply_functions(&t, &plans, &[Stage::Plain]).unwrap();
+    assert_eq!(after["server/files-y.test.cjs"], other_test);
+    assert_eq!(check_functions(&t, &after, &plans), Vec::new());
+}

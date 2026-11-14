@@ -501,7 +501,6 @@ fn production_uses(tree: &Tree, file: &str, function: &str, plan: &mut FnPlan) {
 
 /// The tests' edits (see the module doc), or manual lines.
 fn test_edits(tree: &Tree, file: &str, function: &str, plan: &mut FnPlan) {
-    let name = basename(file);
     let stub_text = tree.get(file).map(String::as_str).unwrap_or("");
     let stub = Stub::new(stub_text);
     // The stub's exports that stay alive: a test statement using one covers something that stays.
@@ -530,8 +529,10 @@ fn test_edits(tree: &Tree, file: &str, function: &str, plan: &mut FnPlan) {
         if !reach::is_test(path) || path == file {
             continue;
         }
-        let names_stub = text.lines().any(|l| quoted_ref(l, name));
-        if !names_stub && !own_test(file, path) {
+        // A test of the stub: it requires the stub (resolved, not by file name: core has two `chat-framing.cjs`),
+        // names it in a string (the source-order tests), or is its own test in the same directory.
+        let names_stub = requires_file(tree, path, text, file) || names_index_spec(text, file);
+        if !names_stub && !(own_test(file, path) && dir_of(file) == dir_of(path)) {
             continue;
         }
         let lines = split_lines(text);
@@ -547,7 +548,9 @@ fn test_edits(tree: &Tree, file: &str, function: &str, plan: &mut FnPlan) {
         let mut take: BTreeSet<(usize, usize)> = stmts
             .iter()
             .copied()
-            .filter(|&r| any_hits(text, &lx, r, function) && !is_stub_import(&lines, r, name))
+            .filter(|&r| {
+                any_hits(text, &lx, r, function) && !is_stub_import(tree, path, &lines, r, file)
+            })
             .collect();
         loop {
             let helpers: Vec<String> = take
@@ -559,7 +562,7 @@ fn test_edits(tree: &Tree, file: &str, function: &str, plan: &mut FnPlan) {
             let more: Vec<(usize, usize)> = stmts
                 .iter()
                 .copied()
-                .filter(|r| !take.contains(r) && !is_stub_import(&lines, *r, name))
+                .filter(|r| !take.contains(r) && !is_stub_import(tree, path, &lines, *r, file))
                 .filter(|&r| helpers.iter().any(|h| code_hits(text, &lx, r, h, false)))
                 .collect();
             if more.is_empty() {
@@ -569,7 +572,8 @@ fn test_edits(tree: &Tree, file: &str, function: &str, plan: &mut FnPlan) {
         }
         if take.is_empty()
             && !stmts.iter().any(|&r| {
-                is_stub_import(&lines, r, name) && code_hits(text, &lx, r, function, false)
+                is_stub_import(tree, path, &lines, r, file)
+                    && code_hits(text, &lx, r, function, false)
             })
         {
             continue;
@@ -668,7 +672,10 @@ fn test_edits(tree: &Tree, file: &str, function: &str, plan: &mut FnPlan) {
             .join("\n");
         let kept_lx = lex(&kept_text);
         let mut import_edits = Vec::new();
-        for &r in stmts.iter().filter(|&&r| is_stub_import(&lines, r, name)) {
+        for &r in stmts
+            .iter()
+            .filter(|&&r| is_stub_import(tree, path, &lines, r, file))
+        {
             let st = stmt_text(&lines, r);
             let first = line_text(&lines, r.0);
             let used = |n: &str| {
@@ -717,13 +724,40 @@ fn test_edits(tree: &Tree, file: &str, function: &str, plan: &mut FnPlan) {
 }
 
 /// Whether the statement is a `require` of the stub (a binding or a destructuring), nothing else.
-fn is_stub_import(lines: &[&str], (from, to): (usize, usize), name: &str) -> bool {
+fn is_stub_import(
+    tree: &Tree,
+    path: &str,
+    lines: &[&str],
+    (from, to): (usize, usize),
+    file: &str,
+) -> bool {
     let st = stmt_text(lines, (from, to));
     let t = st.trim_start();
     (t.starts_with("const ") || t.starts_with("let ") || t.starts_with("var "))
         && st.matches("require(").count() == 1
-        && quoted_ref(&st, name)
+        && requires_file(tree, path, &st, file)
         && st.trim_end().ends_with(");")
+}
+
+/// Whether a static `require` in `text` (of the file at `path`) resolves to `file` ([`reach::resolve`]).
+fn requires_file(tree: &Tree, path: &str, text: &str, file: &str) -> bool {
+    let none = BTreeSet::new();
+    reach::requires(text)
+        .into_iter()
+        .any(|spec| reach::resolve(tree, &none, path, spec).as_deref() == Some(file))
+}
+
+/// Whether `text` names the stub as index.cjs requires it (`'./routes/x.cjs'`, any quote): the source-order tests
+/// search index.cjs's text for the guard.
+fn names_index_spec(text: &str, file: &str) -> bool {
+    let rel = file.strip_prefix("server/").unwrap_or(file);
+    ['\'', '"', '`']
+        .iter()
+        .any(|q| text.contains(&format!("{q}./{rel}{q}")))
+}
+
+fn dir_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(d, _)| d)
 }
 
 /// The train's function plans for the [`Verdict::DeleteFunction`] verdicts in `list`, in list order.
@@ -857,9 +891,13 @@ pub fn check_functions(before: &Tree, after: &Tree, plans: &[FnPlan]) -> Vec<FnP
             }
             let mut hit = false;
             for (i, l) in text.lines().enumerate() {
-                if quoted_ref(l, name)
-                    && !word_positions(l, 0, l.len(), &p.function, true).is_empty()
-                {
+                // Production: any quoted path with the file name (a superset); tests: as the planner finds them.
+                let names = if test {
+                    requires_file(after, path, l, &p.file) || names_index_spec(l, &p.file)
+                } else {
+                    quoted_ref(l, name)
+                };
+                if names && !word_positions(l, 0, l.len(), &p.function, true).is_empty() {
                     hit = true;
                     if !test {
                         out.push(FnProblem::StillCalled {
@@ -871,7 +909,10 @@ pub fn check_functions(before: &Tree, after: &Tree, plans: &[FnPlan]) -> Vec<FnP
                 }
             }
             if test
-                && (hit || (own_test(&p.file, path) && text.contains(&format!("{}(", p.function))))
+                && (hit
+                    || (own_test(&p.file, path)
+                        && dir_of(&p.file) == dir_of(path)
+                        && text.contains(&format!("{}(", p.function))))
             {
                 out.push(FnProblem::TestStillNames {
                     file: p.file.clone(),
