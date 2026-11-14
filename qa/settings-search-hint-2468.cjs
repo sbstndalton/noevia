@@ -24,6 +24,7 @@ run('settings-search-hint-2468', Number(process.env.QA_PORT || 32469), async (ch
         await search.fill('passkey');
         await row.locator('.settings-nav-match').waitFor({ timeout: 5000 });
         assert.equal((await row.locator('.settings-nav-match').textContent()).trim(), 'passkeys');
+        await page.waitForTimeout(700); // the Settings window has finished springing in
         await shot(page, `settings-search-hint-2468-keyword-${view[0]}-${view[2]}`);
         await search.fill('security');
         await row.waitFor();
