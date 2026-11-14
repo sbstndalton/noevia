@@ -88,10 +88,11 @@ fn is_object_like(v: &JValue) -> bool {
 /// - top level `null`: `false` (`null.providers` throws);
 /// - top level array or primitive, or a falsy `providers`: `false` (no rows);
 /// - `providers` that is not an array (an object, a non-empty string, `true`, a number): `false`
-///   (the iteration or the first row's assignment throws);
-/// - any row that is `null` or a primitive: `false` (the load throws there and every private row
-///   is dropped: sbstndalton/noevia#2814 item 1, to be fixed here and in core together);
-/// - else: whether any row's `apiKey` is a plaintext key.
+///   (core reads no rows);
+/// - else: whether any row that is an object (or array) has a plaintext `apiKey`. A row that is
+///   `null` or a primitive is skipped, as the front's reads and the migration skip it
+///   (sbstndalton/noevia#2814 item 1, fixed with core's load on council/p17-3-provider-key-seal-client:
+///   before it, one such row made core's load throw and drop every private row).
 pub fn needs_key_seal(text: Option<&str>) -> bool {
     let Some(text) = text else {
         return false;
@@ -105,10 +106,8 @@ pub fn needs_key_seal(text: Option<&str>) -> bool {
     let JValue::Arr(rows) = doc.get("providers") else {
         return false;
     };
-    if !rows.iter().all(is_object_like) {
-        return false;
-    }
-    rows.iter().any(|row| is_plaintext_key(row.get("apiKey")))
+    rows.iter()
+        .any(|row| is_object_like(row) && is_plaintext_key(row.get("apiKey")))
 }
 
 /// Why a file's text did not parse.

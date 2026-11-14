@@ -52,16 +52,20 @@ fn the_load_reports_plaintext_only_where_cores_load_does_not_throw() {
     no(r#"{"providers":null}"#);
     no(r#"{"providers":0}"#);
     no(r#"{"providers":""}"#);
-    // Not iterable, or a row core's openProviderKey cannot assign on: the load throws, fail closed.
+    // `providers` that is not a list: no rows.
     no(r#"{"providers":{"0":{"apiKey":"k"}}}"#);
     no(r#"{"providers":"k"}"#);
     no(r#"{"providers":true}"#);
     no(r#"{"providers":7}"#);
-    no(r#"{"providers":[null,{"apiKey":"k"}]}"#);
-    no(r#"{"providers":[{"apiKey":"k"},null]}"#);
-    no(r#"{"providers":[{"apiKey":"k"},5]}"#);
-    no(r#"{"providers":[{"apiKey":"k"},"row"]}"#);
-    no(r#"{"providers":[{"apiKey":"k"},false]}"#);
+    // sbstndalton/noevia#2814 item 1: a damaged row is skipped, the others still count.
+    yes(r#"{"providers":[null,{"apiKey":"k"}]}"#);
+    yes(r#"{"providers":[{"apiKey":"k"},null]}"#);
+    yes(r#"{"providers":[{"apiKey":"k"},5]}"#);
+    yes(r#"{"providers":[{"apiKey":"k"},"row"]}"#);
+    yes(r#"{"providers":[{"apiKey":"k"},false]}"#);
+    yes(r#"{"providers":[5,"row",false,[],{"id":"p","apiKey":"synthetic-plain-key"}]}"#);
+    no(r#"{"providers":[null,5,"k",false,{"apiKey":"enc:v1:x"}]}"#);
+    no(r#"{"providers":[null]}"#);
     no("null");
     no("[]");
     no(r#"[{"apiKey":"k"}]"#);
