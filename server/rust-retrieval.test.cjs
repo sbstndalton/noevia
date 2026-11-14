@@ -258,9 +258,16 @@ test('files context answers: only a well-formed {text, placed, injected} counts;
   for (const bad of [null, { defer: 'off' }, { threw: true }, { text: null }, { text: 'T' }, { text: 'T', placed: [], injected: {} },
     { text: 'T', placed: [], injected: [{ file: 'a', body: 'b', kind: 'excerpt' }] },
     { text: 'T', placed: [], injected: [{ file: 'a', body: 'b', score: 1, kind: 'file' }] },
-    { text: 'T', placed: [file], injected: [] }]) {
+    { text: 'T', placed: [file], injected: [] },
+    { text: 'T', placed: [], injected: [], images: null },
+    { text: 'T', placed: [], injected: [], images: { hits: [{ file: 'a', kind: 'image', meta: {}, label: null, hash: 'h', score: 1 }], indexed: [] } },
+    { text: 'T', placed: [], injected: [], images: { hits: [], indexed: [{ file: 'a', kind: 'text', meta: {} }] } }]) {
     assert.equal(retrieval.filesContextOf(bad), null, JSON.stringify(bad));
   }
+  const image = { file: 'qa-a.png', kind: 'image', meta: { source: 'qa-a.png' }, label: 'qa', hash: 'h1', score: 0.5, extra: 1 };
+  assert.deepEqual(retrieval.filesContextOf({ text: 'T', placed: [], injected: [], images: { hits: [image], indexed: [{ file: 'qa-a.png', kind: 'image', meta: [] }] } }).images,
+    { hits: [{ file: 'qa-a.png', kind: 'image', meta: { source: 'qa-a.png' }, label: 'qa', hash: 'h1', score: 0.5 }], indexed: [{ file: 'qa-a.png', kind: 'image', meta: [] }] });
+  assert.equal('images' in retrieval.filesContextOf({ text: 'T', placed: [], injected: [] }), false);
 });
 
 test('the files context request: plain records with their content read, the accessor flag, hits trimmed, null past the cap', () => {
@@ -274,8 +281,10 @@ test('the files context request: plain records with their content read, the acce
     files: [{ name: 'qa-a.md', content: 'zebra' }, { name: 'qa-ext.md', textRef: ref, chars: 5, content: 'qa ex' }],
     external: [false, true], attached: true, images: false, versions: { 'qa-a.md': null },
   });
-  const withHits = JSON.parse(retrieval.filesContextRequest({ projectId: 'p', files: [small('a', 'b')], query: 'q', userId: null, hits: [{ file: 'a', body: 'b', score: 1, kind: 'excerpt' }] }));
+  const withHits = JSON.parse(retrieval.filesContextRequest({ projectId: 'p', files: [small('a', 'b')], query: 'q', userId: null, images: true, hits: [{ file: 'a', body: 'b', score: 1, kind: 'excerpt' }] }));
   assert.equal(withHits.user, null);
+  assert.equal(withHits.images, false, 'compose only never asks the image half');
+  assert.equal(JSON.parse(retrieval.filesContextRequest({ projectId: 'p', files: [small('a', 'b')], query: 'q', images: true })).images, true);
   assert.deepEqual(withHits.hits, [{ file: 'a', body: 'b', score: 1 }]);
   const throwing = { name: 'qa-gone.md' };
   Object.defineProperty(throwing, 'content', { enumerable: true, get: () => { throw new Error('gone'); } });
@@ -316,7 +325,7 @@ test('askFilesContext posts the request text to the files-context route; refusal
   ]);
 });
 
-dbTest('filesContext: on, the front composes and onSources gets its lists; a deferral, images or no account stay here; off unchanged', async () => {
+dbTest('filesContext: on, the front composes, onImages then onSources get its halves; a deferral or no account stay here', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-p19-files-'));
   const rag = freshRag(dir);
   const files = [small('qa-a.md', 'zebra note'), small('qa-b.md', 'walrus note')];
@@ -338,12 +347,23 @@ dbTest('filesContext: on, the front composes and onSources gets its lists; a def
     assert.equal(asked[0].attached, true);
     assert.deepEqual(asked[0].versions, {});
     assert.equal('hits' in asked[0], false, 'on: the front searches itself');
-    // No account (the shared index), images, no files: never asked.
+    // No account (the shared index), no files: never asked.
     assert.equal(await rag.filesContext('qa-proj', files, 'q', null, null), await (async () => { rag.configureNativeSearch(null); return rag.filesContext('qa-proj', files, 'q', null, null); })());
-    rag.configureNativeSearch({ mode: 'on', ask: async () => null, askFilesContext: async (r) => { asked.push(JSON.parse(r)); return front; } });
-    assert.notEqual(await rag.filesContext('qa-proj', files, 'q', USER, null, { images: true, onImages: () => {} }), 'QA FRONT');
+    const image = { file: 'qa-a.md', kind: 'image', meta: { figure: 1 }, label: 'qa label', hash: 'qa-hash', score: 0.25 };
+    const frontImages = { ...front, images: { hits: [image], indexed: [{ file: 'qa-a.md', kind: 'image', meta: { figure: 1 } }] } };
+    rag.configureNativeSearch({ mode: 'on', ask: async () => null, askFilesContext: async (r) => { asked.push(JSON.parse(r)); return frontImages; } });
     assert.equal(await rag.filesContext('qa-proj', [], 'q', USER, null), null);
     assert.equal(asked.length, 1);
+    // A multimodal turn: images asked, onImages before onSources, with the front's image half.
+    const calls = [];
+    assert.equal(await rag.filesContext('qa-proj', files, 'q', USER, () => calls.push('sources'), { images: true, onImages: (found) => calls.push(found) }), 'QA FRONT');
+    assert.equal(asked[1].images, true);
+    assert.deepEqual(calls, [frontImages.images, 'sources']);
+    // The front answered no image half (no index can run there): onImages is not called, as rag.cjs does not.
+    calls.length = 0;
+    rag.configureNativeSearch({ mode: 'on', ask: async () => null, askFilesContext: async () => front });
+    assert.equal(await rag.filesContext('qa-proj', files, 'q', USER, () => calls.push('sources'), { images: true, onImages: (found) => calls.push(found) }), 'QA FRONT');
+    assert.deepEqual(calls, ['sources']);
     // A deferral (null) is this process's own answer, byte for byte.
     rag.configureNativeSearch({ mode: 'on', ask: async () => null, askFilesContext: async () => null });
     assert.equal(await rag.filesContext('qa-proj', files, 'what is in qa-a.md?', USER, null), local);

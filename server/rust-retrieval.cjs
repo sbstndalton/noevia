@@ -10,7 +10,8 @@
 // Council p19: rag.cjs filesContext asks the same front's native filesContext (`POST /v1/retrieval/files-context`,
 // token rust-files-context-v1) under the same switch: on, the front composes the files context (and searches natively
 // when a file is large); shadow, this process answers and the front composes over this process's own excerpts beside
-// it (no second embed), with one log line saying whether the two agree (no text). Images (#1726), the shared index (no
+// it (no second embed), with one log line saying whether the two agree (no text). With images (#1726, a multimodal turn)
+// the front runs searchProjectWithImages too and answers `images: { hits, indexed }` for onImages. The shared index (no
 // account), a file that is not a plain record and a request past FILES_CONTEXT_MAX_BYTES stay this process's.
 // The request carries this process's wanted versions for the project's files (rag.cjs fileVersions), so a file
 // it is re-indexing is filtered there as here. Only the front's own loopback listener with the per-start secret; a
@@ -61,12 +62,20 @@ const isEntry = (e) => !!e && typeof e.file === 'string' && typeof e.body === 's
 const entryKey = (e) => JSON.stringify([e.file, e.body, e.score ?? null, e.kind]);
 
 /**
- * `{ text, placed, injected }` of a well-formed files-context answer, or null (a deferral, `threw`, anything else).
- * As in rag.cjs, an entry that is both placed and injected is one object in both lists.
+ * `{ text, placed, injected, images? }` of a well-formed files-context answer, or null (a deferral, `threw`, anything
+ * else). As in rag.cjs, an entry that is both placed and injected is one object in both lists. `images` (`{ hits,
+ * indexed }`, rows as withImagesOf takes them) is there only when the front ran the image search; without it a
+ * multimodal turn's onImages is not called, as rag.cjs does not call it when no index can run.
  */
 function filesContextOf(value) {
   if (!value || typeof value.text !== 'string' || !Array.isArray(value.placed) || !Array.isArray(value.injected)) return null;
   if (!value.placed.every(isEntry) || !value.injected.every(isEntry)) return null;
+  let images;
+  if (value.images !== undefined) {
+    const found = withImagesOf({ text: [], images: value.images?.hits, indexed: value.images?.indexed });
+    if (!found) return null;
+    images = { hits: found.images, indexed: found.indexed };
+  }
   const copy = (e) => (e.kind === 'excerpt' ? { file: e.file, body: e.body, score: e.score, kind: 'excerpt' } : { file: e.file, body: e.body, kind: 'file' });
   const injected = value.injected.map(copy);
   const used = new Set();
@@ -77,7 +86,7 @@ function filesContextOf(value) {
     used.add(at);
     placed.push(injected[at]);
   }
-  return { text: value.text, placed, injected };
+  return images ? { text: value.text, placed, injected, images } : { text: value.text, placed, injected };
 }
 
 /**
@@ -86,7 +95,7 @@ function filesContextOf(value) {
  * that throws, or a request past FILES_CONTEXT_MAX_BYTES. `external`: lengthOf's accessor test (source-text.cjs keeps
  * an external source's text behind a `content` getter, which the spread reads). `hits`: compose only.
  */
-function filesContextRequest({ projectId, files, query, userId, attached = false, versions = {}, hits = null }) {
+function filesContextRequest({ projectId, files, query, userId, attached = false, images = false, versions = {}, hits = null }) {
   if (typeof projectId !== 'string' || typeof query !== 'string' || !Array.isArray(files) || files.length === 0) return null;
   try {
     const out = [];
@@ -97,7 +106,8 @@ function filesContextRequest({ projectId, files, query, userId, attached = false
       external.push(!!d && typeof d.get === 'function');
       out.push({ ...f });
     }
-    const body = { user: userId || null, projectId, query, files: out, external, attached: attached === true, images: false, versions };
+    // Compose only never asks the image half (this process's own image search ran and was compared already).
+    const body = { user: userId || null, projectId, query, files: out, external, attached: attached === true, images: images === true && !hits, versions };
     if (hits) body.hits = hits.map((h) => ({ file: h.file, body: h.body, score: h.score }));
     const text = JSON.stringify(body);
     return Buffer.byteLength(text) <= FILES_CONTEXT_MAX_BYTES ? text : null;
