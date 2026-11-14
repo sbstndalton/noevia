@@ -38,14 +38,14 @@ class Dav:
         h = quote(self.home + key, safe=safe) + ("/" if is_dir and key else "")
         return h.replace("&", "&amp;")
 
-    def block(self, key: str, is_dir: bool) -> str:
+    def block(self, key: str, is_dir: bool, status: str = "200 OK") -> str:
         etag = self.etag(self.files[key][1]) if not is_dir else '"qa-dir"'
         value = etag if self.spaces else etag.replace('"', "&quot;")
         rt = "<d:collection/>" if is_dir else ""
         return (f"<d:response><d:href>{self.href(key, is_dir)}</d:href><d:propstat><d:prop>"
                 f"<d:getetag>{value}</d:getetag><d:resourcetype>{rt}</d:resourcetype>"
                 "<d:getlastmodified>Sat, 14 Nov 2026 12:00:00 GMT</d:getlastmodified>"
-                "</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>")
+                f"</d:prop><d:status>HTTP/1.1 {status}</d:status></d:propstat></d:response>")
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.raw_path.decode().split("?", 1)[0]
@@ -103,7 +103,7 @@ class Dav:
                     blocks.append(self.block(d, True))
             for f in sorted(self.files):
                 if (f.rsplit("/", 1)[0] if "/" in f else "") == key:
-                    blocks.append(self.block(f, False))
+                    blocks.append(self.block(f, False, "425 TOO EARLY" if f in self.processing else "200 OK"))
             xml = '<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">' + "".join(blocks) + "</d:multistatus>"
             return httpx.Response(207, content=xml.encode())
         return httpx.Response(405)
@@ -204,3 +204,13 @@ def test_a_retry_on_a_space_address_checks_again():
     assert b.put("qa.md", b"QA mine", max_retries=3)[0::2] == (False, 412)
     assert [m for m, _ in dav.seen] == ["HEAD", "PUT", "HEAD"]
     assert dav.files["qa.md"][0] == b"QA other writer"
+
+
+def test_a_listing_with_a_file_still_processing_lists_it():
+    dav = Dav(SPACE_HOME, spaces=True)
+    b = backend(dav, SPACE_HOME)
+    b.put("qa/a.md", b"QA a")
+    b.put("qa/b.md", b"QA b")
+    dav.processing.add("qa/b.md")
+    listing = sorted((e["name"], e["etag"]) for e in b.list_dir("qa"))
+    assert listing == [("a.md", '"qa0001"'), ("b.md", '"qa0002"')]

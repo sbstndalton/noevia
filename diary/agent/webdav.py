@@ -220,9 +220,14 @@ class WebDAVCorpusBackend:
             if parent != remote_dir.strip('/'):
                 raise StorageReply("WebDAV directory response contained an unrelated path")
             props = None
-            for propstat in response.findall('{DAV:}propstat'):
-                if ' 200 ' in (propstat.findtext('{DAV:}status') or ''):
-                    props = propstat.find('{DAV:}prop')
+            # A file the server is still processing after an upload (a space server answers its
+            # properties in a 425 propstat) is listed with them; a 200 propstat wins when present.
+            for wanted in (' 200 ', ' 425 '):
+                for propstat in response.findall('{DAV:}propstat'):
+                    if wanted in (propstat.findtext('{DAV:}status') or ''):
+                        props = propstat.find('{DAV:}prop')
+                        break
+                if props is not None:
                     break
             if props is None:
                 raise StorageReply("WebDAV directory properties could not be read")
