@@ -73,6 +73,12 @@ pub fn endpoint(endpoint_url: &str) -> Result<Endpoint, Error> {
     } else {
         format!("https://{endpoint_url}")
     };
+    // urlsplit: leading C0 controls and spaces are stripped, tab / CR / LF removed anywhere.
+    let full: String = full
+        .trim_start_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\r' | '\n'))
+        .collect();
     let (scheme, rest) = full.split_once("://").unwrap_or(("", full.as_str()));
     let scheme_ok = scheme
         .chars()
@@ -451,7 +457,12 @@ fn children(doc: &roxmltree::Document<'_>) -> (String, Vec<Child>) {
 }
 
 fn parse(body: &str) -> Result<roxmltree::Document<'_>, Error> {
-    roxmltree::Document::parse(body).map_err(|e| Error::Xml(e.to_string()))
+    // ElementTree reads a DOCTYPE (internal entities included); roxmltree only with allow_dtd.
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..roxmltree::ParsingOptions::default()
+    };
+    roxmltree::Document::parse_with_options(body, options).map_err(|e| Error::Xml(e.to_string()))
 }
 
 impl<T: Transport> CorpusBackend for S3Backend<T> {
@@ -469,7 +480,12 @@ impl<T: Transport> CorpusBackend for S3Backend<T> {
         limit: i64,
     ) -> Result<Option<(Vec<u8>, Option<String>)>, Error> {
         // A negative budget behaves as zero: any byte of body is over it, an empty body is not.
-        self.read(path, usize::try_from(limit).unwrap_or(0))
+        let limit = if limit < 0 {
+            0
+        } else {
+            usize::try_from(limit).unwrap_or(usize::MAX)
+        };
+        self.read(path, limit)
     }
 
     fn put(&self, path: &str, data: &[u8], put: &Put) -> Result<PutOutcome, Error> {

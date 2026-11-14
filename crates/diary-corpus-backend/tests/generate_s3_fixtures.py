@@ -189,6 +189,15 @@ def cases():
             {"op": "get_bounded", "path": "2026/11-November.md", "limit": 4},
             {"op": "get_bounded", "path": "2026/11-November.md", "limit": 17},
         ]),
+        ("signed-without-token", {k: v for k, v in SIGNED.items() if k != "session_token"},
+         {"objects": {"qa/diary/full.md": "full", "qa/diary/empty.md": ""}}, [
+            {"op": "get_bounded", "path": "full.md", "limit": 0}, {"op": "get_bounded", "path": "full.md", "limit": -1},
+            {"op": "get_bounded", "path": "empty.md", "limit": 0}, {"op": "get_bounded", "path": "empty.md", "limit": -1},
+            {"op": "get_bounded", "path": "full.md", "limit": 4}, put("new.md", "n")]),
+        ("listing-doctype", SIGNED, {"script": [raw_listing(
+            '<?xml version="1.0"?><!DOCTYPE ListBucketResult [<!ENTITY k "qa/diary/x.md">]>'
+            f'<ListBucketResult xmlns="{NS}"><IsTruncated>false</IsTruncated><Contents><Key>&k;</Key></Contents></ListBucketResult>')]},
+         [{"op": "list_dir", "path": ""}]),
         ("stale-if-match-retries", SIGNED, {"objects": {"qa/diary/a.md": "a"}}, [
             put("a.md", "b", if_match='"stale"'),
             put("b.md", "b", if_none_match=""),
@@ -278,6 +287,8 @@ ENDPOINTS = [
     {"endpoint_url": "https://[::1]:9000", "bucket": "b"},
     {"endpoint_url": "https://10.0.0.5:8443", "bucket": "b", "prefix": "/x/y/", "region": "us-west-2"},
     {"endpoint_url": "https://h.example.invalid.", "bucket": "b"},
+    {"endpoint_url": " https://h.example.invalid", "bucket": "b"},
+    {"endpoint_url": "\thttps://h.ex\nample.invalid:9000", "bucket": "b"},
 ]
 
 

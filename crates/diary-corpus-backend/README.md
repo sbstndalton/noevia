@@ -54,5 +54,6 @@ is decided on those results.
 - **D8** S3 endpoints: only http and https are accepted (httpx fails other schemes at the first
   request); hosts are normalised by the WHATWG URL parser (IDNA via UTS 46, Python uses IDNA 2008);
   a listing must be UTF-8 (Python's parser honours a declared encoding); ElementTree's
-  `ParseError` message is not reproduced.
+  `ParseError` message is not reproduced. A listing's DOCTYPE and internal entities are read
+  (as ElementTree does), within roxmltree's entity limits.
 - `repr()` in messages treats unassigned code points as printable (Python escapes them).

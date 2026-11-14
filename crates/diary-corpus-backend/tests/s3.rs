@@ -311,3 +311,27 @@ fn debug_output_redacts_credentials() {
     let text = format!("{backend:?}");
     assert!(!text.contains("qa-secret-value"), "{text}");
 }
+
+#[test]
+fn request_debug_redacts_credentials() {
+    let request = HttpRequest {
+        method: "GET".into(),
+        path: "/qa/".into(),
+        query: Vec::new(),
+        headers: vec![
+            (
+                "authorization".into(),
+                "AWS4-HMAC-SHA256 Credential=QAKEY/x, Signature=abc".into(),
+            ),
+            ("x-amz-security-token".into(), "qa-session-token".into()),
+            ("host".into(), "s3.qa.example.invalid".into()),
+        ],
+        body: Vec::new(),
+    };
+    let text = format!("{request:?}");
+    assert!(
+        !text.contains("QAKEY") && !text.contains("qa-session-token"),
+        "{text}"
+    );
+    assert!(text.contains("s3.qa.example.invalid"), "{text}");
+}
