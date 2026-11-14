@@ -21,7 +21,17 @@ fn new_files_are_registered_once_and_the_engine_is_reloaded_once() {
     );
     assert_eq!(
         out.calls,
-        ["busy", "list", "register:new-a", "register:new-b", "reload", "busy", "list"]
+        [
+            "busy",
+            "list",
+            "busy",
+            "register:new-a",
+            "busy",
+            "register:new-b",
+            "reload",
+            "busy",
+            "list"
+        ]
     );
     assert_eq!(
         out.logs,
@@ -275,7 +285,7 @@ fn a_scan_during_a_scan_returns_at_once() {
         &dir,
     );
     assert_eq!(out.reentry.as_deref(), Some(r#"{"added":[],"skipped":[]}"#));
-    assert_eq!(out.calls, ["busy", "list", "register:a", "reload"]);
+    assert_eq!(out.calls, ["busy", "list", "busy", "register:a", "reload"]);
     let _ = std::fs::remove_dir_all(dir);
 }
 

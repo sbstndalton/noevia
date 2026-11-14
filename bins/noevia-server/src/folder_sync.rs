@@ -18,7 +18,8 @@
 //!   fails the scan, as Node's rethrown `coverageLost`;
 //! - `reloadPresets` (an engine without a preset file): `Maint::reload_presets(false)`;
 //! - `busy` (Core's `tuningActive()`): this process's own maintenance job, a front-run auto-tune that is
-//!   starting or running, or the inference gate's maintenance hold.
+//!   starting or running, or the inference gate's maintenance hold (a gate that does not answer counts as
+//!   held, so a gate outage defers the scan).
 //!
 //! Each scan runs on a blocking thread and drives one async step at a time (`Handle::block_on`), the
 //! model-writes idle-unload pattern, so no step is entered from inside another.
@@ -163,7 +164,8 @@ impl Host for FrontHost {
             }
         }
         match maint.gate.as_ref() {
-            Some(gate) => self.rt.block_on(gate.held()) == Some(true),
+            // A gate that does not answer cannot say it is free: busy (Node's isBusy catch).
+            Some(gate) => self.rt.block_on(gate.held()) != Some(false),
             None => false,
         }
     }
