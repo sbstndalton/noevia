@@ -521,6 +521,56 @@ mod tests {
         );
     }
 
+    /// The op and the crate's `plan` (replayed against core's own migration in
+    /// crates/provider-key-seal/tests/replay.rs) seal exactly the same keys: every plaintext key of
+    /// an object row is sealed under the current key and opens to its old value, and every other
+    /// row and key is left as it was.
+    #[test]
+    fn the_op_seals_exactly_the_keys_the_crates_plan_seals() {
+        use provider_key_seal::{is_plaintext_key, plan};
+        let (root, dir, keys) = setup();
+        let switch = server_store::RustProjects::owned();
+        for text in [
+            r#"{"providers":[{"id":"a","apiKey":"synthetic-a"},{"id":"b","apiKey":"enc:v1:x"},{"id":"c","apiKey":""},{"id":"d","apiKey":5},{"id":"e"}]}"#,
+            r#"{"providers":[null,"x",7,[],{"apiKey":"enc:v12:y"},{"apiKey":"enc:v:z"},{"apiKey":"enc:vx:z"}]}"#,
+            r#"{"providers":[]}"#,
+            r#"{"providers":[{"apiKey":"enc:V1:upper"},{"apiKey":"synthetic-é-😀"},{"apiKey":true}]}"#,
+        ] {
+            std::fs::write(dir.join("providers.json"), text).unwrap();
+            let want = match plan(Some(text), Some(&FrontSealer(&keys))) {
+                Ok(Plan::Write { sealed, .. }) => sealed,
+                Ok(_) => 0,
+                Err(f) => panic!("{text}: {f:?}"),
+            };
+            assert_eq!(
+                seal_op(root.path(), USER, Some(&keys), switch),
+                OpReply::Sealed(want),
+                "{text}"
+            );
+            let before = match js_json::wtf16::parse(text).unwrap().get("providers") {
+                JValue::Arr(rows) => rows.clone(),
+                other => panic!("{other:?}"),
+            };
+            let after = rows(&dir);
+            assert_eq!(after.len(), before.len(), "{text}");
+            let mut seen = 0;
+            for (b, a) in before.iter().zip(&after) {
+                if matches!(b, JValue::Obj(_)) && is_plaintext_key(b.get("apiKey")) {
+                    let key = a.get("apiKey").as_str().unwrap();
+                    assert!(key.starts_with("enc:v1:"), "{text}");
+                    assert_eq!(
+                        &*keys.open(key, None).unwrap().0,
+                        b.get("apiKey").as_str().unwrap()
+                    );
+                    seen += 1;
+                } else {
+                    assert_eq!(a, b, "{text}");
+                }
+            }
+            assert_eq!(seen, want, "{text}");
+        }
+    }
+
     #[test]
     fn only_nodes_providers_write_is_refused_and_only_with_the_switch() {
         assert!(refuses_node_write(true, true));
