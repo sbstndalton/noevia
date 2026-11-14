@@ -391,7 +391,10 @@ mod tests {
             .unwrap()
             .modified()
             .unwrap();
-        assert_eq!(seal_op(root.path(), USER, Some(&keys), switch), OpReply::Sealed(0));
+        assert_eq!(
+            seal_op(root.path(), USER, Some(&keys), switch),
+            OpReply::Sealed(0)
+        );
         assert_eq!(
             std::fs::read_to_string(dir.join("providers.json")).unwrap(),
             text
@@ -420,7 +423,12 @@ mod tests {
                 serde_json::json!({ "error": "credential store unavailable" })
             )
         );
-        for user in ["", "not-a-user", "../../etc", "CCCCCCCC-3333-4333-8333-33333333333"] {
+        for user in [
+            "",
+            "not-a-user",
+            "../../etc",
+            "CCCCCCCC-3333-4333-8333-33333333333",
+        ] {
             let reply = seal_op(root.path(), user, Some(&keys), switch);
             assert_eq!(reply, OpReply::InvalidUser, "{user:?}");
             assert_eq!(reply.status_body().0, 400);
@@ -436,7 +444,10 @@ mod tests {
         let (root, dir, keys) = setup();
         let switch = server_store::RustProjects::owned();
         // No file: nothing to seal, and no file is made.
-        assert_eq!(seal_op(root.path(), USER, Some(&keys), switch), OpReply::Sealed(0));
+        assert_eq!(
+            seal_op(root.path(), USER, Some(&keys), switch),
+            OpReply::Sealed(0)
+        );
         assert!(!dir.join("providers.json").exists());
         // Not rows: left exactly as it is.
         for bad in [
@@ -470,7 +481,14 @@ mod tests {
     #[test]
     fn the_op_body_names_a_user_and_failures_are_fixed_codes() {
         assert_eq!(parse_op(br#"{"user":"u"}"#), Ok("u".to_owned()));
-        let raws: [&[u8]; 6] = [b"{", b"[]", b"{}", br#"{"user":7}"#, br#"{"user":null}"#, b""];
+        let raws: [&[u8]; 6] = [
+            b"{",
+            b"[]",
+            b"{}",
+            br#"{"user":7}"#,
+            br#"{"user":null}"#,
+            b"",
+        ];
         for raw in raws {
             let err = parse_op(raw).unwrap_err();
             assert_eq!(err.status_body().0, 400);

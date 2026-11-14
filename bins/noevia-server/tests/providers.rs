@@ -1934,14 +1934,21 @@ async fn the_front_seals_one_accounts_plaintext_provider_keys_for_core() {
     let (status, answer) = store(f.store, "providers/seal-legacy", &body).await;
     assert_eq!(status, 200, "{answer}");
     assert_eq!(answer, j(r#"{"ok":true,"sealed":1}"#));
-    assert!(!answer.to_string().contains("enc:"), "never a key in the answer");
+    assert!(
+        !answer.to_string().contains("enc:"),
+        "never a key in the answer"
+    );
     let rows = read_rows(&private_path(&f, A));
     let key = rows[0]["apiKey"].as_str().unwrap();
     assert!(key.starts_with("enc:v1:"), "unbound, as secrets.encrypt");
     assert_eq!(open_v1(key), "synthetic-plain-a");
     assert_eq!(rows[1]["apiKey"].as_str(), Some(sealed.as_str()));
     assert_eq!(rows[2]["apiKey"].as_str(), Some(""));
-    assert_eq!(rows[0]["label"].as_str(), Some("P"), "the rest of the row is kept");
+    assert_eq!(
+        rows[0]["label"].as_str(),
+        Some("P"),
+        "the rest of the row is kept"
+    );
     assert_eq!(
         std::fs::read_to_string(private_path(&f, B)).unwrap(),
         b_before,
@@ -1954,7 +1961,10 @@ async fn the_front_seals_one_accounts_plaintext_provider_keys_for_core() {
     assert_eq!(std::fs::read_to_string(private_path(&f, A)).unwrap(), after);
     // Refusals: a bad body, a bad id, a removed account (never recreated).
     let (status, bad) = store(f.store, "providers/seal-legacy", r#"{"user":7}"#).await;
-    assert_eq!((status, bad), (400, j(r#"{"error":"user must be a string"}"#)));
+    assert_eq!(
+        (status, bad),
+        (400, j(r#"{"error":"user must be a string"}"#))
+    );
     let (status, bad) = store(f.store, "providers/seal-legacy", r#"{"user":"../x"}"#).await;
     assert_eq!((status, bad), (400, j(r#"{"error":"invalid user"}"#)));
     let gone = "dddddddd-dddd-dddd-dddd-dddddddddddd";
@@ -1989,6 +1999,9 @@ async fn the_shipped_front_has_no_provider_key_seal_op() {
     )
     .await;
     assert_eq!(status, 404);
-    assert_eq!(std::fs::read_to_string(private_path(&f, A)).unwrap(), before);
+    assert_eq!(
+        std::fs::read_to_string(private_path(&f, A)).unwrap(),
+        before
+    );
     assert!(!noevia_server::FEATURES.contains(&"rust-provider-key-seal"));
 }
