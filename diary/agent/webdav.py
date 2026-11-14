@@ -42,6 +42,11 @@ class WebDAVCorpusBackend:
     def __init__(self, base_url: str, username: str, password: str, timeout_s: float = 60.0, transport=None):
         self.base_url = base_url.rstrip("/") + "/"
         self.base_path = unquote(urlparse(self.base_url).path).rstrip("/") + "/"
+        # A space address (.../dav/spaces/<id>/) is served by a WebDAV layer that honours If-Match on
+        # PUT but ignores If-None-Match: * (a create-only PUT overwrites). There a create-only write
+        # checks first and answers 412 itself when something is at the path: a check, then the PUT,
+        # so not atomic (the window is one round trip). Every other address sends today's PUT only.
+        self.checks_first = "/dav/spaces/" in self.base_path
         self.auth = (username, password) if username else None
         self.timeout_s = timeout_s
         # follow_redirects=False (see util.make_client): a user-configured server
@@ -137,8 +142,12 @@ class WebDAVCorpusBackend:
         else:
             headers["If-None-Match"] = if_none_match
             self._ensure_parent_dirs(remote_path)
+        check = if_match is None and if_none_match == "*" and self.checks_first
 
         for attempt in range(max_retries):
+            # Before every attempt, retries included: the server would not refuse an overwrite.
+            if check and self._occupied(remote_path):
+                return False, None, 412
             resp = self._client.put(url, content=data, headers=headers)
             self._ensure_not_redirect(resp)
             if resp.status_code in (200, 201, 204):
@@ -152,6 +161,18 @@ class WebDAVCorpusBackend:
             resp.raise_for_status()  # unexpected error — surface it
 
         return False, None, resp.status_code
+
+    def _occupied(self, remote_path: str) -> bool:
+        """Whether anything is at the path, for a create-only write on a space address (HEAD). A
+        425 (a file the server is still processing after an upload) is something there."""
+        resp = self._client.head(self._url(remote_path))
+        self._ensure_not_redirect(resp)
+        if resp.status_code in (200, 425):
+            return True
+        if resp.status_code == 404:
+            return False
+        resp.raise_for_status()
+        return True
 
     def exists(self, remote_path: str) -> bool:
         url = self._url(remote_path)
@@ -199,9 +220,14 @@ class WebDAVCorpusBackend:
             if parent != remote_dir.strip('/'):
                 raise StorageReply("WebDAV directory response contained an unrelated path")
             props = None
-            for propstat in response.findall('{DAV:}propstat'):
-                if ' 200 ' in (propstat.findtext('{DAV:}status') or ''):
-                    props = propstat.find('{DAV:}prop')
+            # A file the server is still processing after an upload (a space server answers its
+            # properties in a 425 propstat) is listed with them; a 200 propstat wins when present.
+            for wanted in (' 200 ', ' 425 '):
+                for propstat in response.findall('{DAV:}propstat'):
+                    if wanted in (propstat.findtext('{DAV:}status') or ''):
+                        props = propstat.find('{DAV:}prop')
+                        break
+                if props is not None:
                     break
             if props is None:
                 raise StorageReply("WebDAV directory properties could not be read")
