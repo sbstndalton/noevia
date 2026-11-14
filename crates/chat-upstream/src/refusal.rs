@@ -83,15 +83,45 @@ pub fn routed_local(f: &Facts, caps: &[&str]) -> bool {
     f.route_local && caps.contains(&ROUTED_LOCAL_CAP)
 }
 
-/// The caps header's tokens as core reads them (`a,b,c`, trimmed, empty ones dropped); a header
-/// over 1000 UTF-16 units names no caps at all.
+/// The caps header's tokens as core reads them (`a,b,c`, trimmed by JavaScript's `trim`, empty ones
+/// dropped); a header over 1000 UTF-16 units names no caps at all.
 pub fn caps(header: &str) -> Vec<&str> {
     if js_json::js_len(header) > 1000 {
         return Vec::new();
     }
     header
         .split(',')
-        .map(str::trim)
+        .map(js_trim)
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+/// `String.prototype.trim`: WhiteSpace and LineTerminator. Not Rust's `str::trim`, which also trims
+/// U+0085 (NEL, not JavaScript white space) and keeps U+FEFF (which JavaScript trims).
+fn js_trim(s: &str) -> &str {
+    s.trim_matches(|c| {
+        matches!(c,
+            '\u{9}'..='\u{d}'
+            | '\u{20}'
+            | '\u{a0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200a}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202f}'
+            | '\u{205f}'
+            | '\u{3000}'
+            | '\u{feff}')
+    })
+}
+
+/// [`Facts::route_target`] and [`Facts::route_local`] of chat.cjs's `routeTarget` (a JSON value; `undefined`
+/// when the turn has none): `!!routeTarget`, and `routeTarget.route === 'local' && !routeTarget.row`.
+pub fn route_facts(route_target: &js_json::JValue) -> (bool, bool) {
+    if !route_target.truthy() {
+        return (false, false);
+    }
+    let local =
+        route_target.get("route").as_str() == Some("local") && !route_target.get("row").truthy();
+    (true, local)
 }

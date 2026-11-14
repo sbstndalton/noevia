@@ -1759,7 +1759,8 @@ mod tests {
             (RoutedLocal::Off, chat_turn::handoff::HANDOFF_CAPS),
             (RoutedLocal::On, HANDOFF_CAPS_ROUTED_LOCAL),
         ] {
-            let [(secret_name, secret), (caps_name, value)] = handoff_headers(token.clone(), switch);
+            let [(secret_name, secret), (caps_name, value)] =
+                handoff_headers(token.clone(), switch);
             assert_eq!(secret_name, HANDOFF_HEADER);
             assert_eq!(secret, token);
             assert_eq!(caps_name, chat_turn::handoff::HANDOFF_CAPS_HEADER);

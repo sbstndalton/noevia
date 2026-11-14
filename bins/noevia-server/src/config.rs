@@ -784,7 +784,11 @@ mod front_routes_tests {
         use crate::chat_native::RoutedLocal;
         let off = lookup(&[UP, DATA]).unwrap();
         assert_eq!(off.chat_routed_local, RoutedLocal::Off);
-        for (v, want) in [("", RoutedLocal::Off), ("0", RoutedLocal::Off), ("1", RoutedLocal::On)] {
+        for (v, want) in [
+            ("", RoutedLocal::Off),
+            ("0", RoutedLocal::Off),
+            ("1", RoutedLocal::On),
+        ] {
             let c = lookup(&[UP, DATA, ("NOEVIA_RUST_CHAT_ROUTED_LOCAL", v)]).unwrap();
             assert_eq!(c.chat_routed_local, want, "{v:?}");
             assert_eq!(c.chat_executor, off.chat_executor, "{v:?}");
@@ -792,7 +796,10 @@ mod front_routes_tests {
         }
         for v in ["true", "on", "native"] {
             let err = lookup(&[UP, DATA, ("NOEVIA_RUST_CHAT_ROUTED_LOCAL", v)]).unwrap_err();
-            assert!(err.contains("NOEVIA_RUST_CHAT_ROUTED_LOCAL"), "{v:?}: {err}");
+            assert!(
+                err.contains("NOEVIA_RUST_CHAT_ROUTED_LOCAL"),
+                "{v:?}: {err}"
+            );
         }
     }
 
