@@ -707,7 +707,7 @@ def guard_cases(mods):
 
 
 # Names the extracted app.py statements may use; anything else means the shipped code changed shape.
-TENANT_NAMES = {"user_id", "storage", "storage_header", "json", "base64", "volume", "_set_cfg", "cfg", "legacy_owner", "re",
+TENANT_NAMES = {"len", "user_id", "storage", "storage_header", "json", "base64", "volume", "_set_cfg", "cfg", "legacy_owner", "re",
                 "region", "tenant_root", "fresh", "tenant_db", "local_root", "Path", "str", "any", "Exception"}
 
 
@@ -775,6 +775,18 @@ def tenant_cases(mods, agent):
         ("legacy-owner-nextcloud", local_base, nextcloud, None, True, []),
         ("legacy-owner-local-descriptor", dav_base, {"kind": "local"}, None, True, []),
         ("dav-base-tenant", dav_base, None, None, False, []),
+        ("descriptor-string", local_base, "x", None, False, []),
+        ("descriptor-list", local_base, [1], None, False, []),
+        ("descriptor-int", local_base, 5, None, False, []),
+        ("descriptor-empty-list", local_base, [], None, False, []),
+        ("descriptor-zero", local_base, 0, None, False, []),
+        ("descriptor-string-with-volume", local_base, "x", volume, False, []),
+        ("base-root-int", {"corpus": {"backend": "local", "local": {"root": 5}}}, nextcloud, None, False, []),
+        ("base-root-int-legacy", {"corpus": {"backend": "local", "local": {"root": 5}}}, None, None, True, []),
+        ("base-s3-null", {"corpus": {"s3": None}}, s3, None, False, []),
+        ("base-corpus-string", {"corpus": "x"}, None, None, False, []),
+        ("base-corpus-list", {"corpus": []}, None, None, False, []),
+        ("base-local-string", {"corpus": {"local": "x"}}, None, volume, False, []),
     ]
     for region in ["EU-West-3", " eu-west-3 ", "", None, "bad region!", "x" * 33, "x" * 32, 5, 1.5, True, "\u212a", {"a": 1}, "us_east"]:
         cases.append((f"s3-region-{json.dumps(region)}", local_base, {**s3, "region": region}, None, False, []))

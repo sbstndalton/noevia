@@ -26,18 +26,31 @@ fn set(cfg: &mut Value, dotted: &str, value: Value) -> Result<(), Error> {
         .ok_or_else(|| Error::Type("empty key".into()))?;
     let mut node = cfg;
     for part in path {
-        let Value::Object(map) = node else {
-            return Err(Error::Type("configuration node is not an object".into()));
+        node = match node {
+            Value::Object(map) => map
+                .entry((*part).to_owned())
+                .or_insert_with(|| Value::Object(Map::new())),
+            other => {
+                return Err(Error::Attribute(format!(
+                    "'{}' object has no attribute 'setdefault'",
+                    type_name(other)
+                )))
+            }
         };
-        node = map
-            .entry((*part).to_owned())
-            .or_insert_with(|| Value::Object(Map::new()));
     }
-    let Value::Object(map) = node else {
-        return Err(Error::Type("configuration node is not an object".into()));
-    };
-    map.insert((*last).to_owned(), value);
-    Ok(())
+    match node {
+        Value::Object(map) => {
+            map.insert((*last).to_owned(), value);
+            Ok(())
+        }
+        Value::Array(_) => Err(Error::Type(
+            "list indices must be integers or slices, not str".into(),
+        )),
+        other => Err(Error::Type(format!(
+            "'{}' object does not support item assignment",
+            type_name(other)
+        ))),
+    }
 }
 
 fn get_or<'a>(map: &'a Map<String, Value>, key: &str, default: &'a Value) -> &'a Value {
@@ -92,7 +105,7 @@ fn exists(path: &Path) -> Result<bool, Error> {
 pub fn tenant_corpus(
     base: &Value,
     user_id: &str,
-    descriptor: Option<&Map<String, Value>>,
+    descriptor: Option<&Value>,
     volume: Option<&Map<String, Value>>,
     legacy_owner: bool,
     tenant_root: &Path,
@@ -100,9 +113,21 @@ pub fn tenant_corpus(
     let mut cfg = base.clone();
     let empty = json!("");
     let null = Value::Null;
-    let storage = descriptor.filter(|d| !d.is_empty());
-    let kind = storage.and_then(|s| s.get("kind"));
     let volume = volume.filter(|v| !v.is_empty());
+    // A falsy descriptor counts as none; a truthy one that is not an object fails the build as
+    // Python's `storage.get` does (unless a dedicated volume decides first).
+    let storage = match descriptor.filter(|d| truthy(d)) {
+        None => None,
+        Some(Value::Object(map)) => Some(map),
+        Some(other) if volume.is_none() => {
+            return Err(Error::Attribute(format!(
+                "'{}' object has no attribute 'get'",
+                type_name(other)
+            )))
+        }
+        Some(_) => None,
+    };
+    let kind = storage.and_then(|s| s.get("kind"));
     if let Some(volume) = volume {
         set(&mut cfg, "corpus.backend", json!("local"))?;
         set(
@@ -202,7 +227,7 @@ pub fn tenant_corpus(
             Some(Value::String(s)) => Path::new(s).to_path_buf(),
             Some(other) => {
                 return Err(Error::Type(format!(
-                    "expected str, bytes or os.PathLike object, not {}",
+                    "argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'",
                     type_name(other)
                 )))
             }

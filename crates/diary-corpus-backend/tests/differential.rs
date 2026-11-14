@@ -767,7 +767,7 @@ fn tenant_corpus_choice() {
         let got = diary_corpus_backend::tenant::tenant_corpus(
             &base,
             "0f8e2d1c-3b4a-4c5d-9e6f-a1b2c3d4e5f6",
-            case["descriptor"].as_object(),
+            Some(&case["descriptor"]).filter(|d| !d.is_null()),
             volume.as_object(),
             case["legacy_owner"].as_bool().unwrap(),
             &tenant_root,
