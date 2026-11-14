@@ -77,7 +77,7 @@ export function ServiceAssignments({ models }: { models: InstalledModel[] }): JS
         setProbePending(true);
         fetchMachines({ health: true }).then((m) => { if (live.current && id === request.current) { setHealth(m.health?.services ?? null); setProbeFailed(false); setProbePending(false); } }).catch(() => { if (live.current && id === request.current) { setHealth(null); setProbeFailed(true); setProbePending(false); } });
       }
-    }).catch(() => { if (live.current && id === request.current) setError(t('mm.assign.loadError')); });
+    }).catch(() => { if (live.current && id === request.current) { setError(t('mm.assign.loadError')); setProbePending(false); } });
     fetchAutoRoles().then((v) => { if (live.current) setRoles(v.roles); }).catch(() => undefined);
   }, [t]);
   useEffect(() => { load(); }, [load]);
