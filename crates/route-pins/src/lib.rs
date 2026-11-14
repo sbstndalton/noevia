@@ -42,6 +42,7 @@ pub mod methods_near;
 pub mod reach;
 pub mod recheck;
 pub mod train;
+pub mod train_fn;
 
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
