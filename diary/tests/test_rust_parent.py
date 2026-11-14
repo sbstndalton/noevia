@@ -780,13 +780,19 @@ def _embedding_sequence(d: Deployment, stub: StubEmbeddings):
 @needs_server
 @needs_binary
 def test_the_parent_owning_embeddings_answers_as_the_python_main_process(tmp_path):
-    results = {}
-    for name, main, writers in (('python', False, False), ('rust-owner', True, False), ('rust-owner-writers', True, True)):
+    results, logs = {}, {}
+    for name, main, writers in (('python', False, False), ('rust-owner', True, False), ('rust-owner-writers', True, True),
+                                ('rust-owner-recovery', True, True)):
         stub = StubEmbeddings()
         extra = {'LLM_EMBED_BASE_URL': stub.url, 'LLM_EMBED_MODEL': 'qa-embed-a', 'LLM_EMBED_PROFILE': 'nomic-v1'}
         if main:
             extra['DIARY_RUST_EMBEDDING'] = 'on'
             extra['DIARY_RUST_ROUTES'] = '/api/health,/api/months,/api/day,/api/files,/api/storage-status,/api/file'
+        if name == 'rust-owner-recovery':
+            # Shift 4: the parent recovers its writer tenant for reads (no stamp needed) and resolves
+            # the start-up config itself beside the child's.
+            extra['DIARY_RUST_RECOVERY'] = 'on'
+            extra['DIARY_RUST_CONFIG'] = 'shadow'
         d = Deployment(tmp_path / name, main, writers=writers, extra=extra)
         try:
             results[name] = _embedding_sequence(d, stub)
@@ -794,7 +800,7 @@ def test_the_parent_owning_embeddings_answers_as_the_python_main_process(tmp_pat
             d.close()
             stub.close()
         if main:
-            log = d.logfile.read_text()
+            log = logs[name] = d.logfile.read_text()
             assert 'embedding set-next: active nomic-v1/qa-embed-a' in log, log[-3000:]
             # A writer tenant's saves are the parent's (S6b re-indexes them there), not the child's.
             assert ('"PUT /api/file' in log) is not writers, log[-3000:]
@@ -805,7 +811,14 @@ def test_the_parent_owning_embeddings_answers_as_the_python_main_process(tmp_pat
             assert json.loads(effective.read_text())['active']['model'] == 'qa-embed-b'
         saved = json.loads((tmp_path / name / 'state' / 'embedding-config.json').read_text())
         assert saved['active']['model'] == 'qa-embed-b' and saved['previous'] is None
-    for name in ('rust-owner', 'rust-owner-writers'):
+    # Shift 4: the parent's own start-up config is the child's, and its own recovery serves the writer
+    # tenant's reads that otherwise wait for the child's stamp.
+    assert 'start-up config shadow: same as the child' in logs['rust-owner-recovery'], logs['rust-owner-recovery'][-3000:]
+    assert 'start-up config shadow' not in logs['rust-owner-writers']
+    # (A tenant the child has not activated yet is the child's either way: never more reads there.)
+    assert 'a writer tenant was recovered here for its reads' in logs['rust-owner-recovery'], logs['rust-owner-recovery'][-3000:]
+    assert logs['rust-owner-recovery'].count('"GET /api/months') <= logs['rust-owner-writers'].count('"GET /api/months')
+    for name in ('rust-owner', 'rust-owner-writers', 'rust-owner-recovery'):
         assert [r[0] for r in results['python']] == [r[0] for r in results[name]]
         for py, rs in zip(results['python'], results[name]):
             assert py == rs, (name, py, rs)
