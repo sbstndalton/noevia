@@ -164,6 +164,8 @@ fn plain_shape_plans_every_edit_and_applies_byte_exact() {
     assert_eq!(p.stage, Stage::EditTests);
     assert!(p.mechanical());
     assert_eq!(p.dead_with_function, vec!["ROUTE_REFUSAL", "owned"]);
+    // Only the guard named the stub in index.cjs: the pairing probe would read Node as the owner.
+    assert!(!p.index_marker_kept);
     let shape: Vec<(&str, &str, usize, usize, usize)> = p
         .edits
         .iter()
@@ -569,7 +571,7 @@ fn report_rows_and_details() {
     let t = base();
     let p = one(&t);
     let r = report(&[p]);
-    assert!(r.contains("| `server/rust-files-x.cjs` | `refuseOwned` | 2 (edit tests) | yes | 5 | 0 | ROUTE_REFUSAL, owned |"), "{r}");
+    assert!(r.contains("| `server/rust-files-x.cjs` | `refuseOwned` | 2 (edit tests) | yes | 5 | 0 | ROUTE_REFUSAL, owned | gone: retired line needed |"), "{r}");
     assert!(
         r.contains("- definition `server/rust-files-x.cjs`:14-20 (7 -> 0 lines)"),
         "{r}"
@@ -625,6 +627,8 @@ fn real_shape_core_55e007d() {
     );
     let g = p.edits.iter().find(|e| e.what == "guard").unwrap();
     assert_eq!(g.start, 8);
+    // The bridge's require (line 2) keeps the assembler's index.cjs probe true after the guard goes.
+    assert!(p.index_marker_kept);
     assert_eq!(p.dead_with_function, vec!["ROUTE_REFUSAL", "owned"]);
     // Splitting the refusal test by hand is the train's step; apply refuses until then.
     assert!(apply_functions(&t, &plans, &[Stage::EditTests]).is_err());

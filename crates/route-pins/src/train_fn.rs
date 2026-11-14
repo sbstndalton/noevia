@@ -62,6 +62,10 @@ pub struct FnPlan {
     pub manual: Vec<String>,
     /// Names of the stub that only the function used (left in place: still exported; a later edit may drop them).
     pub dead_with_function: Vec<String>,
+    /// Whether index.cjs still names `require('./X')` once the guard is gone. noevia's supervisor and assembler read
+    /// the stub's owner from that probe: `false` means the same release pair needs the retired-stubs line (or the
+    /// probe changed), or the pairing reads Node as the owner and refuses the front.
+    pub index_marker_kept: bool,
 }
 
 impl FnPlan {
@@ -371,6 +375,7 @@ fn plan_one(tree: &Tree, file: &str, function: &str, stage: Stage) -> FnPlan {
         edits: Vec::new(),
         manual: Vec::new(),
         dead_with_function: Vec::new(),
+        index_marker_kept: false,
     };
     let Some(text) = tree.get(file) else {
         plan.manual.push(format!("{file}: not in the tree"));
@@ -434,10 +439,28 @@ fn plan_one(tree: &Tree, file: &str, function: &str, stage: Stage) -> FnPlan {
     }
     production_uses(tree, file, function, &mut plan);
     test_edits(tree, file, function, &mut plan);
+    plan.index_marker_kept = index_marker_kept(tree, file, &plan.edits);
     if matches!(plan.stage, Stage::Plain) && plan.edits.iter().any(|e| reach::is_test(&e.path)) {
         plan.stage = Stage::EditTests;
     }
     plan
+}
+
+/// Whether index.cjs, without the plan's guard lines, still contains the stub's `require('./X')` marker.
+fn index_marker_kept(tree: &Tree, file: &str, edits: &[Edit]) -> bool {
+    let Some(index) = tree.get(INDEX) else {
+        return false;
+    };
+    let marker = format!(
+        "require('./{}')",
+        file.strip_prefix("server/").unwrap_or(file)
+    );
+    split_lines(index).iter().enumerate().any(|(i, l)| {
+        l.contains(&marker)
+            && !edits
+                .iter()
+                .any(|e| e.path == INDEX && e.what == "guard" && e.start == i + 1)
+    })
 }
 
 /// index.cjs guards, and every other production use of the function with the stub (manual).
@@ -935,10 +958,10 @@ pub fn check_functions(before: &Tree, after: &Tree, plans: &[FnPlan]) -> Vec<FnP
 
 /// Markdown: one row per plan, then each plan's edits and manual lines.
 pub fn report(plans: &[FnPlan]) -> String {
-    let mut s = String::from("| Stub | Function | Stage | Mechanical | Edits | Manual | Dead with it |\n|---|---|---|---|---|---|---|\n");
+    let mut s = String::from("| Stub | Function | Stage | Mechanical | Edits | Manual | Dead with it | index.cjs marker after |\n|---|---|---|---|---|---|---|---|\n");
     for p in plans {
         s.push_str(&format!(
-            "| `{}` | `{}` | {} | {} | {} | {} | {} |\n",
+            "| `{}` | `{}` | {} | {} | {} | {} | {} | {} |\n",
             p.file,
             p.function,
             p.stage.label(),
@@ -949,6 +972,11 @@ pub fn report(plans: &[FnPlan]) -> String {
                 "-".to_string()
             } else {
                 p.dead_with_function.join(", ")
+            },
+            if p.index_marker_kept {
+                "kept"
+            } else {
+                "gone: retired line needed"
             }
         ));
     }
