@@ -94,6 +94,12 @@ fn changed_in_storage(stored: &str) -> String {
     format!("\"{stored}\" changed in storage since noevia last read it (it was edited, moved or deleted there, or storage is now a different account). Nothing was saved. Sync this project's Sources first, then try again.")
 }
 
+/// noevia#2799: a create found a file of its name in storage (`If-None-Match: *` answered 412).
+/// core writeProjectTextFile's own words.
+fn exists_in_storage(stored: &str) -> String {
+    format!("\"{stored}\" already exists in this project's storage and noevia has not read it, so it was not overwritten. Nothing was saved. Sync this project's Sources, then try again.")
+}
+
 /// core `editRefusal(stored, err)` (#655).
 fn edit_refusal(stored: &str, e: &StorageError) -> String {
     match e.code.as_deref() {
@@ -478,6 +484,11 @@ fn locked(env: &Env<'_>, id: &str, name: &str, text: &str, edit: &Edit) -> Resul
         record_folder(env, &dir, id, &folder, false)?;
         store::set(&mut project, "projectFolder", JValue::Str(folder));
     }
+    // noevia#2799: a create is create-only. A file of that name already in storage that no sync has
+    // listed yet is refused ([`exists_in_storage`]), never overwritten.
+    if !is_edit && remote.is_some() {
+        condition = Condition::IfNoneMatch;
+    }
     let project_folder = folder_of(&project).unwrap_or_default();
     let ingest_env = IngestEnv {
         dir: &dir,
@@ -505,8 +516,16 @@ fn locked(env: &Env<'_>, id: &str, name: &str, text: &str, edit: &Edit) -> Resul
             return Err(if adopt {
                 let to = edit.adopt_to.as_str().unwrap_or_default();
                 format!("\"{to}\" appeared in storage while this edit was being saved, so it was not overwritten. Nothing was saved. Sync this project's Sources, then edit that file.")
-            } else {
+            } else if is_edit {
                 changed_in_storage(&expect_name)
+            } else {
+                exists_in_storage(&uploads::destination_for(
+                    &project_folder,
+                    name,
+                    true,
+                    None,
+                    "",
+                ))
             });
         }
         Err(Fail::Storage(e)) if is_edit && e.code.as_deref() == Some("unknown") => {
@@ -922,6 +941,20 @@ mod tests {
         }
     }
 
+    /// noevia#2799: a create's write is create-only here (`If-None-Match: *`). The recordings were
+    /// made at a core that wrote it plain; once core's fix is recorded this changes nothing.
+    fn create_only(calls: Vec<Vec<String>>, create: bool) -> Vec<Vec<String>> {
+        calls
+            .into_iter()
+            .map(|mut c| {
+                if create && c.len() == 3 && c[0] == "write" && c[2].is_empty() {
+                    c[2] = "if-none-match".to_owned();
+                }
+                c
+            })
+            .collect()
+    }
+
     fn calls_of(v: &JValue) -> Vec<Vec<String>> {
         arr(v)
             .iter()
@@ -1068,7 +1101,10 @@ mod tests {
             }
             assert_eq!(
                 *script.calls.borrow(),
-                calls_of(node.get("calls")),
+                create_only(
+                    calls_of(node.get("calls")),
+                    matches!(options.get("expectName"), JValue::Undefined)
+                ),
                 "{name}: storage calls"
             );
             let after = std::fs::read_to_string(dir.join("projects.json")).unwrap();
@@ -1152,6 +1188,102 @@ mod tests {
             checked += 1;
         }
         assert!(checked >= 30, "{checked}");
+    }
+
+    /// noevia#2799: a create over a file of its name already in storage that no sync has listed yet is
+    /// refused, and leaves that file, the list and the index work as they were.
+    #[test]
+    fn a_create_never_overwrites_a_file_already_in_storage() {
+        let doc = fixture();
+        let user = doc.get("user").as_str().unwrap();
+        let c = arr(doc.get("cases"))
+            .iter()
+            .find(|c| c.get("name").as_str() == Some("create-remote"))
+            .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("users").join(user);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("projects.json"),
+            c.get("projects").as_str().unwrap(),
+        )
+        .unwrap();
+        for (id, texts) in obj(doc.get("texts")) {
+            let folder = dir.join("project-sources").join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            for t in arr(texts) {
+                let t = utf8_text(t.as_str().unwrap());
+                std::fs::write(
+                    folder.join(format!("{:x}.txt", Sha256::digest(t.as_bytes()))),
+                    t,
+                )
+                .unwrap();
+            }
+        }
+        let before = std::fs::read_to_string(dir.join("projects.json")).unwrap();
+        let call = c.get("call");
+        let project = call.get("project").as_str().unwrap();
+        let name = call.get("name").as_str().unwrap();
+        let saved = wtf16::parse(&before).unwrap();
+        let folder = arr(saved.get("projects"))
+            .iter()
+            .find(|p| p.get("id").as_str() == Some(project))
+            .unwrap()
+            .get("projectFolder")
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let at = format!("{folder}/Text/{name}");
+        let account = obj(c.get("accounts"))
+            .first()
+            .and_then(|(_, a)| a.as_str())
+            .unwrap_or_default();
+        let script = Script::new(c.get("storage"), account);
+        let theirs = b"QA the user's own file".to_vec();
+        script
+            .files
+            .borrow_mut()
+            .insert(at.clone(), (theirs.clone(), "\"qa-their-etag\"".to_owned()));
+        let storage = Storage::Remote(&script);
+        let env = Env {
+            ctx: Ctx {
+                data_dir: root.path(),
+                user_id: user,
+                switch: server_store::RustProjects::owned(),
+                now_ms: doc.get("now").as_num().unwrap() as i64,
+            },
+            storage: &storage,
+            engine: &NoEngine,
+            limits: &Limits::from_env(),
+            project_root: doc.get("root").as_str().unwrap(),
+            lock_wait: Duration::from_secs(5),
+        };
+        let create = Edit {
+            expect_name: JValue::Undefined,
+            expect_content: JValue::Undefined,
+            expect_attachment: JValue::Undefined,
+            adopt_to: JValue::Undefined,
+            adopt_account: JValue::Undefined,
+        };
+        let got = write_text(
+            &env,
+            project,
+            name,
+            call.get("text").as_str().unwrap(),
+            &create,
+        );
+        assert_eq!(got.unwrap_err(), exists_in_storage(&at));
+        assert!(script
+            .calls
+            .borrow()
+            .iter()
+            .any(|c| *c == ["write", at.as_str(), "if-none-match"]));
+        assert_eq!(script.files.borrow().get(&at).unwrap().0, theirs);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("projects.json")).unwrap(),
+            before
+        );
+        assert!(outbox::jobs(&dir).unwrap().is_empty());
     }
 
     struct DoclingDown;
