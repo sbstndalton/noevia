@@ -272,6 +272,27 @@ function plainProviderRow(t) {
     && !t.machine && !t.external && !t.chatgpt && !t.routeTarget;
 }
 
+/** The capability a front names when it runs the sign-in provider's row itself (noevia-rs chat_provider.rs). */
+const SIGNIN_CAP = 'signin-transport-v1';
+/** This server's switch for handing the sign-in provider's row off: `1` hands it off; unset or anything else does not. */
+const SIGNIN_SWITCH = 'NOEVIA_RUST_SIGNIN_TRANSPORT';
+
+/**
+ * Council p10-1: whether this turn is the sign-in provider's row for a front naming both `providers` and
+ * SIGNIN_CAP, with SIGNIN_SWITCH on here (off everywhere). The front then calls the row over its own sign-in
+ * broker (noevia-rs signin_drive.rs) and checks the cut again (the owner, the address, the model, the account before
+ * every request). The sign-in row is an external row (provider-egress.cjs), so this lifts that hold for its kind
+ * only; never an Inference machine or a route target. The facts are chat.cjs's: `signin` (the front named
+ * SIGNIN_CAP) and `signinSwitch` (SIGNIN_SWITCH read for this turn), both `true` only.
+ */
+function signinRow(t) {
+  return !!t && t.providers === true && t.signin === true && t.signinSwitch === true && t.chatgpt === true
+    && t.providerId !== t.defaultProviderId && !t.machine && !t.routeTarget;
+}
+
+/** Whether the turn's row is the front's (a plain provider row or the sign-in row): the frame then carries its facts. */
+const frontRow = (t) => plainProviderRow(t) || signinRow(t);
+
 const REFUSALS = [
   // A chat id that is not text (a hand-made request): chat.cjs's permission checks throw on it, which the
   // native gate does not reproduce, so the turn stays here.
@@ -280,8 +301,9 @@ const REFUSALS = [
   (t) => (t.diary ? 'diary' : null),
   // A plain provider row (plainProviderRow) is the executor's for a front naming `providers`: it calls the row
   // itself, with the row's key unsealed there, so neither the row nor its key keeps the turn here.
-  (t) => ((t.providerId !== t.defaultProviderId || t.machine || t.external || t.chatgpt || t.routeTarget) && !plainProviderRow(t) ? 'provider' : null),
-  (t) => (t.authorized && !plainProviderRow(t) ? 'provider-key' : null),
+  // Council p10-1: so is the sign-in row (signinRow) for a front naming SIGNIN_CAP too, with SIGNIN_SWITCH on.
+  (t) => ((t.providerId !== t.defaultProviderId || t.machine || t.external || t.chatgpt || t.routeTarget) && !frontRow(t) ? 'provider' : null),
+  (t) => (t.authorized && !frontRow(t) ? 'provider-key' : null),
   // #1726's retrieved images (multimodal RAG: their notes, captions and parts) are not the executor's yet. A project's
   // attached images are: they ride on the last user message as image parts (chat.cjs's vision step), which the
   // executor carries, measures (context-fit counts each image_url) and sends as they are.
@@ -877,4 +899,4 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
   };
 }
 
-module.exports = { HANDOFF_HEADER, CAPS_HEADER, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, plainProviderRow, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };
+module.exports = { HANDOFF_HEADER, CAPS_HEADER, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, plainProviderRow, signinRow, frontRow, SIGNIN_CAP, SIGNIN_SWITCH, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };

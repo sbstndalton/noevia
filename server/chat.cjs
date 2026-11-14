@@ -1716,6 +1716,8 @@ function createChatHandler({
           authorized: !!upstreamHeaders?.Authorization,
           // Council p8-3: a front naming `providers` runs a plain provider row's turn itself (plainProviderRow).
           providers: handoffCaps.has('providers'),
+          // Council p10-1: and the sign-in row too for a front naming its token, with this server's switch on (signinRow).
+          signin: handoffCaps.has(native.SIGNIN_CAP), signinSwitch: process.env[native.SIGNIN_SWITCH] === '1',
           // #1726: the retrieved images are settled above (notes, captions, parts on the last user message, the
           // warning); a front naming `retrieved-images` carries them as it carries attached images (R15).
           retrievedImages: retrievedImages.length > 0 && !handoffCaps.has('retrieved-images'), messages: wire,
@@ -1750,7 +1752,7 @@ function createChatHandler({
       let frame = null;
       if (!why) {
         const names = activeTools.map((t) => t.function?.name).filter((n) => typeof n === 'string');
-        const providerRow = native.plainProviderRow(refusalInput);
+        const providerRow = native.frontRow(refusalInput);
         frame = native.preparedTurn({
           providerRow, runtimeLimit: providerRow ? require('./chat-context.cjs').hostedLimit(provider) : null,
           startedAt: exchangeStartedAt, model, role: routedRole, auto: wantsAuto, effort, thinkingOff: fastThinkingOff, sampling: sampling.params,
