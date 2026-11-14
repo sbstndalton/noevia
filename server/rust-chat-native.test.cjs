@@ -340,7 +340,7 @@ test('refusal names the first part of the turn the native executor does not do y
     ['skills', { skills: true }],
     ['provenance', { provenance: true }], ['framing-reasoner', { framingReasoner: true }], ['narrowed-tools', { narrowed: true }], ['tool-gate', { gate: true }],
     ['step-supervision', { supervision: true }], ['injected-sources', { injected: true }], ['page-save', { pageSave: true }],
-    ['deleted', { deleted: true }], ['stream-guard', { streamGuard: true }], ['chat-id', { chatIdNotText: true }]];
+    ['deleted', { deleted: true }], ['stream-guard', { streamGuard: true }], ['chat-id', { chatIdNotText: true }], ['diary-recovery', { diaryRecovery: true }]];
   for (const [why, change] of cases) assert.equal(native.refusal({ ...base, ...change }), why, JSON.stringify(change));
   // Attached images the answering model is handed (text and image parts on the last user message) are the executor's.
   const parts = [{ type: 'text', text: 'QA hello\n\n(Attached images: "qa-image.png")' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,QQ==' } }];
@@ -373,6 +373,10 @@ test('a Diary extras turn hands off only to a front naming diary, unsupervised a
   const kept = await turn({ caps: all });
   assert.notEqual(kept.events.at(-1).type, 'prepared');
   assert.ok(kept.logged.includes('[chat] native executor not used for this turn: diary'));
+  // Exactly as without the request.
+  const unasked = await runTurn(t, { frames: answer, ...diary });
+  assert.deepEqual(stable(kept.events), stable(unasked.events));
+  assert.equal(kept.requests.length, 1);
   // With `diary` (and step supervision on): handed off, with Node's Diary differences in the frame.
   const handed = await turn({ caps: [...all, 'diary'], supervising: true });
   const frame = handed.events.at(-1);
@@ -387,10 +391,50 @@ test('a Diary extras turn hands off only to a front naming diary, unsupervised a
   const plain = await runTurn(t, { requested: true, caps: all, supervising: true, frames: answer, deps: { chatTitles: { save() {} } } });
   assert.equal(plain.events.at(-1).chat.title.enabled, true);
   assert.equal(plain.events.at(-1).supervise, true);
+  // The Diary extras project outside a Diary space: handed off with its record and supervision, without a title.
+  const project = await turn({ caps: [...all, 'diary'], supervising: true, body: {} });
+  const projectFrame = project.events.at(-1);
+  assert.equal(projectFrame.type, 'prepared');
+  assert.equal(projectFrame.supervise, true);
+  assert.equal(projectFrame.chat.title.enabled, false);
+  assert.equal(projectFrame.turn.record, true);
+  assert.equal(projectFrame.turn.declineEndsReply, true);
   // A preparation the client can recover (recoveryId) journals every event (diary-jobs.cjs): it stays here.
   const journaled = await turn({ caps: [...all, 'diary'], body: { ...diary.body, recoveryId: 'qa-preparation-0001', entryDay: '2026-11-14' } });
   assert.notEqual(journaled.events.at(-1).type, 'prepared');
   assert.ok(journaled.logged.includes('[chat] native executor not used for this turn: diary-recovery'), journaled.logged.join('|'));
+});
+
+test('a recoverable Diary extras preparation hands off to a front naming diary-journal, whose op feeds and finishes its journal (R16)', async (t) => {
+  const caps = ['skills', 'once', 'provenance', 'more-tools', 'retrieved-images', 'supervise', 'tool-gate', 'reasoner', 'diary', 'diary-journal'];
+  let dir = null;
+  const handed = await runTurn(t, { requested: true, caps, frames: answer, before: (d) => { dir = d; },
+    project: { id: require('./diary-extras.cjs').PROJECT_ID, name: 'QA Diary extras' },
+    body: { spaceId: 'diary-extras', extrasEnabled: true, sessionId: 'qa-session-2', recoveryId: 'qa-preparation-0002', entryDay: '2026-11-14' },
+    deps: { authService: { audit() {}, diaryEnabled: () => true } } });
+  const frame = handed.events.at(-1);
+  assert.equal(frame.type, 'prepared');
+  assert.equal(handed.requests.length, 0);
+  const handle = frame.turn.diaryJournal;
+  assert.match(handle, /^[0-9a-f]{32}$/);
+  const record = () => JSON.parse(fs.readFileSync(path.join(dir, 'diary-conversations', '2026-11-14', 'qa-preparation-0002.json'), 'utf8'));
+  const active = () => JSON.parse(fs.readFileSync(path.join(dir, 'diary-conversations', 'active.json'), 'utf8')).files;
+  // handleChatTurn did not finish it at the cut: the record still runs, and this process says so.
+  assert.equal(record().state, 'running');
+  assert.deepEqual(active(), ['2026-11-14/qa-preparation-0002.json']);
+  const { call } = bridge();
+  const op = `${native.NATIVE_PREFIX}diary-journal`;
+  assert.equal((await call(op, { user: 'qa-other', handle, events: [], finish: false })).status, 404, 'another account');
+  for (const bad of [{ user: 'qa-user', handle, events: [] }, { user: 'qa-user', handle, events: {}, finish: false },
+    { user: 'qa-user', handle, events: ['x'], finish: false }, { user: 'qa-user', events: [], finish: false }, { handle, events: [], finish: false }]) {
+    assert.equal((await call(op, bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal((await call(op, { user: 'qa-user', handle, events: [{ type: 'delta', text: 'QA prepared ' }], finish: false })).status, 204);
+  assert.equal(record().state, 'running');
+  assert.equal((await call(op, { user: 'qa-user', handle, events: [{ type: 'delta', text: 'answer.' }, { type: 'done' }], finish: true })).status, 204);
+  assert.deepEqual([record().state, record().content], ['complete', 'QA prepared answer.']);
+  assert.deepEqual(active(), []);
+  assert.equal((await call(op, { user: 'qa-user', handle, events: [], finish: true })).status, 404, 'finished once');
 });
 
 test('a turn of a chat deleted while it was prepared hands off only to a front naming deleted (R16)', async (t) => {

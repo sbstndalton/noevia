@@ -350,7 +350,8 @@ function createChatHandler({
     }
     try{return await handleChatInner(req,res,body,authn,preparation,execution);}
     finally{
-      preparation?.finish();
+      // Track R16: a journal the front's native executor feeds (rust-chat-journal.cjs) is finished by its op.
+      if (!execution.journalHeld) preparation?.finish();
       // #679: the client went away mid-reply (reload, closed tab). Keep the reply as stopped, with
       // any write that ran, after the user message the client saved as the turn started.
       let keep;
@@ -1685,7 +1686,8 @@ function createChatHandler({
     if (handoff) {
       const native = require('./rust-chat-native.cjs');
       // Reading what the refusal looks at must never fail the turn: an input that throws keeps the turn here.
-      let why, refusalInput = null, provenanceOn = false, widen = null, supervisingNow = false;
+      let why, refusalInput = null, provenanceOn = false, widen = null, supervisingNow = false, diaryJournal = null;
+      const journals = require('./rust-chat-journal.cjs').journals;
       // #740: a framed chat whose gate decided to prefetch: prefetchTool hands the read to the framing reasoner.
       const reasonerOnPrefetch = !!(framingReasoner && chatFrame && gate && gate.decision !== 'none' && gate.decision.mode === 'prefetch');
       try {
@@ -1742,9 +1744,10 @@ function createChatHandler({
           // Step supervision: the front's executor asks the supervisor through the bridge when it names `supervise` (R15).
           supervision: supervisingNow && !handoffCaps.has('supervise'),
           injected: injectedEntries.some((e) => e && e.kind === 'file' && typeof e.file !== 'string'),
-          // A Diary extras preparation journals every event it sends (diary-jobs.cjs, handleChatTurn's `preparation`),
-          // and its finish is handleChatTurn's: the executor does not journal yet (track R16).
-          diaryRecovery: !!preparation,
+          // A Diary extras preparation journals every event it sends (diary-jobs.cjs, handleChatTurn's `preparation`):
+          // a front naming `diary-journal` feeds it the events after the cut through its op, the journal held here
+          // (rust-chat-journal.cjs) while there is room (track R16).
+          diaryRecovery: !!preparation && !(handoffCaps.has('diary-journal') && journals.room()),
           pageSave: mayOffer.some((t) => specialistPageSave.neverStanding(t.function?.name)) && !handoffCaps.has('once'),
           // #516: the stream guard's schema check runs before every call (egressToolRefusal) once it is on; the executor
           // does not run it yet. It answers for a call that cannot parse only when it is on and the tool has a schema.
@@ -1758,6 +1761,10 @@ function createChatHandler({
       // The frame is built before anything below waits or lets go of the pre-load, so a turn whose text the
       // executor cannot read (reservedText) still goes on here.
       let frame = null;
+      if (!why && preparation) {
+        diaryJournal = journals.hold(preparation, authn?.user?.id);
+        if (!diaryJournal) why = 'diary-recovery';
+      }
       if (!why) {
         const names = activeTools.map((t) => t.function?.name).filter((n) => typeof n === 'string');
         frame = native.preparedTurn({
@@ -1780,7 +1787,7 @@ function createChatHandler({
             enabled: !!chatTitles && !(typeof spaceId === 'string' && spaceId.startsWith('diary')) && project?.id !== diaryExtras?.PROJECT_ID },
           message, spaceId, projectId: project?.id, declineEndsReply: !spaceId?.startsWith('diary'), record: !!record, streamIdleMs, compactOnly: body.compactOnly === true,
           sources: native.injectedSources({ injected: injectedEntries, placed: placedEntries, readable: readableFiles, reply: replySources }),
-          provenance: provenanceOn, widen, supervise: supervisingNow,
+          diaryJournal, provenance: provenanceOn, widen, supervise: supervisingNow,
           // The tool chat.cjs would force below (forcedTool: an offered read the gate decided on), and the arguments
           // it would prefetch it with (a prefetch decision with arguments).
           gateTool: gate && gate.decision !== 'none' && allowedToolNames.has(gate.decision.tool) && !isWriteTool(gate.decision.tool) ? gate.decision.tool : null,
@@ -1797,6 +1804,8 @@ function createChatHandler({
         if (native.reservedText(text)) { why = text === null ? 'refusal-input' : 'reserved-text'; frame = null; }
         else if (native.frameTooLarge(text)) { why = 'frame-size'; frame = null; }
       }
+      // The turn stays here after all: its journal is fed and finished here, as without the hand-off.
+      if (!frame && diaryJournal) { journals.release(diaryJournal); diaryJournal = null; }
       if (frame) {
         // The start of the rounds' preparation that only waits (as below): the route pre-load is used or let go here,
         // so nothing in this process is left holding it.
@@ -1807,8 +1816,10 @@ function createChatHandler({
           const seconds = ctx.expectedLoadSeconds(model);
           send({ type: 'status', text: ctx.loadingStatus(model, routedRole || null, seconds), id: 'loadingModel', detail: { model, ...(routedRole ? { role: routedRole } : {}), ...(seconds ? { expectedSeconds: seconds } : {}) } });
           await routePreload.settled;
-          if (chatSignal.signal.aborted) return;
+          if (chatSignal.signal.aborted) { if (diaryJournal) journals.release(diaryJournal); handoffCounts.note('aborted'); return; }
         }
+        // The prepared frame is the journal's last event from here; the front's op feeds and finishes it from now on.
+        if (diaryJournal) execution.journalHeld = true;
         send(frame);
         res.end();
         handoffCounts.note('native');

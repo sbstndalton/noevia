@@ -36,12 +36,18 @@
 // supervise op below; the frame says `supervise: true`); `tool-gate` (R15) the tool gate's decision (the frame names the
 // tool in `gate`, with `prefetch` arguments for a prefetch; its log through the gate-record op); `reasoner` (#740, R15)
 // the framing reasoner's packet for the gate's prefetched read on a framed chat (the condense op below; the frame
-// says `reasoner: {kind}`; the opt-in trace through the reasoner-trace op).
+// says `reasoner: {kind}`; the opt-in trace through the reasoner-trace op); `deleted` (R16) a chat deleted while its
+// turn was prepared (the front's turn end removes the tombstoned chat's state again, as handleChatTurn's finally does);
+// `diary` (R16) a Diary turn, the Diary extras project's or a 'diary…' space's (its Diary tools through the execute
+// bridge; the frame says what differs: no record and no supervision for a Diary space, no title, a declined write does
+// not end the reply); `diary-journal` (R16) a Diary extras preparation's recovery journal (diary-jobs.cjs), fed every
+// event the executor sends and finished through the diary-journal op (the frame's `turn.diaryJournal` handle).
 // Without it a turn whose project has instruction skills stays here ('skills'), a coworker turn offering the page
 // save too ('page-save'), every turn while the provenance policy is on ('provenance'), a turn whose tools were
 // narrowed by routing ('narrowed-tools'), one with retrieved images ('retrieved-images'), every turn while step
-// supervision is on ('step-supervision'), one whose tool gate decided ('tool-gate'), and a framed chat's prefetch the
-// framing reasoner would condense ('framing-reasoner'). The header is removed either way.
+// supervision is on ('step-supervision'), one whose tool gate decided ('tool-gate'), a framed chat's prefetch the
+// framing reasoner would condense ('framing-reasoner'), a chat deleted meanwhile ('deleted'), a Diary turn ('diary')
+// and a recoverable Diary extras preparation ('diary-recovery'). The header is removed either way.
 //
 //   POST /internal/chat/tools/execute  {user, projectId, name, args, allowed, routes, chatKey, exchangeKey, editTarget?, grant?}
 //        -> 200 {text, failed} | {text, failed, notRun: true} | {redeem: 'refused' | 'unavailable' | 'aborted'}
@@ -189,7 +195,9 @@ const SCOPE_CAP = 200;
 const USAGE_PATH = '/internal/chat/usage';
 const PREFILL_PATH = '/internal/chat/prefill';
 const NATIVE_PREFIX = '/internal/chat/native/';
-const NATIVE_OPS = new Set(['health', 'load', 'tools-allowed', 'tools-unsupported', 'busy', 'title-auto-named', 'title-save', 'tool-used', 'supervise', 'gate-record', 'condense', 'reasoner-trace', 'runtime']);
+const NATIVE_OPS = new Set(['health', 'load', 'tools-allowed', 'tools-unsupported', 'busy', 'title-auto-named', 'title-save', 'tool-used', 'supervise', 'gate-record', 'condense', 'reasoner-trace', 'runtime', 'diary-journal']);
+// The most events one diary-journal call carries (the front sends what accumulated while its last call ran).
+const JOURNAL_EVENTS_CAP = 10000;
 const SKILLS_PREFIX = '/internal/chat/skills/';
 const SKILL_OPS = new Set(['revoked', 'read', 'scrub']);
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -385,6 +393,10 @@ function preparedTurn(t) {
       // The Compact action: the context fit is forced, then the turn ends with `done` (no round, no title).
       compactOnly: t.compactOnly === true,
       sources: t.sources || { reply: [], injected: [] },
+      // Track R16: the held recovery journal of a Diary extras preparation (rust-chat-journal.cjs), which the
+      // executor feeds every event it sends through the diary-journal op and finishes at the turn's end. Only
+      // present then, and only for a front naming `diary-journal`.
+      ...(typeof t.diaryJournal === 'string' && t.diaryJournal ? { diaryJournal: t.diaryJournal } : {}),
     },
     // A project turn's instruction skills (#272/#546), null without a project: `loaded` the skills the prompt carries
     // (pinned or picked automatically), `enabled` the snapshot's enabled skills a tool call may still load, in list
@@ -588,6 +600,15 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
       const signal = callerGone(req, res);
       const r = await require('./step-supervision.cjs').superviseNextStep(stepSupervision, { round, messages: outputs, signal, goal, wrote: body.wrote });
       return json(res, 200, { action: r.pause ? 'escalate' : r.decision?.action === 'verify' ? 'verify' : 'continue' });
+    }
+    if (op === 'diary-journal') {
+      // Track R16 (rust-chat-journal.cjs): a handed-off Diary extras preparation's recovery journal, fed the native
+      // turn's events in the order it sent them (chat.cjs `send`), then finished once with `finish`. 404 when no
+      // journal is held under the handle for this user (finished, idle too long, or never held).
+      const events = Array.isArray(body?.events) && body.events.length <= JOURNAL_EVENTS_CAP && body.events.every(plain) ? body.events : null;
+      if (typeof body?.handle !== 'string' || !events || typeof body?.finish !== 'boolean') return json(res, 400, { error: 'handle, events and finish are required.' });
+      if (!require('./rust-chat-journal.cjs').journals.feed(body.handle, who, events, body.finish)) return json(res, 404, { error: 'no such journal' });
+      return noContent(res);
     }
     if (op === 'busy') {
       let busy = false;
