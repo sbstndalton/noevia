@@ -383,20 +383,29 @@ async fn on_a_current_thread_runtime_the_account_read_runs_in_place() {
 }
 
 /// noevia#2754 item 5: on the front's multi-thread runtime the blocking account read gives its
-/// worker away, so the runtime's other tasks go on while it waits. With one worker and an in-place
-/// read the spawned task could never run and the wait below would time out.
+/// worker away, so the runtime's other tasks go on while it waits. The read runs in a spawned task
+/// that holds the runtime's only worker (the test body runs on the test thread, not a worker), and
+/// it waits for a second task spawned from inside it: with an in-place read that task could never
+/// run and the wait would time out (noevia#2763 item 3).
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn on_a_multi_thread_runtime_the_account_read_lets_other_tasks_run() {
-    let ran = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&ran);
-    let other = tokio::spawn(async move { flag.store(true, Ordering::SeqCst) });
-    let seen = off_the_reactor(|| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !ran.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        ran.load(Ordering::SeqCst)
+    let reader = tokio::spawn(async {
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&ran);
+        let other = tokio::spawn(async move { flag.store(true, Ordering::SeqCst) });
+        let seen = off_the_reactor(|| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !ran.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            ran.load(Ordering::SeqCst)
+        });
+        (seen, other)
     });
+    let (seen, other) = tokio::time::timeout(std::time::Duration::from_secs(10), reader)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(seen, "the other task ran while the read blocked");
     tokio::time::timeout(std::time::Duration::from_secs(5), other)
         .await
