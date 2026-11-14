@@ -57,11 +57,15 @@ function openProviderKey(row, secrets) {
 // `projectStore` (#1264, project-store-client.cjs createClient), required: both files are written
 // through the Rust store, and a store without it refuses to be made. Each workspace gets its
 // own save queue; `pendingStoreWrites()` is a promise for the saves still in flight, or null.
+// `frontKeySeal` (NOEVIA_RUST_PROVIDER_KEY_SEAL=1, default off): the seal-on-load migration asks the
+// front to seal the file under its own lock (projectStore.providersSealLegacy, capability
+// `rust-provider-key-seal`) instead of writing it through the store, so Node never writes
+// providers.json. A front without that op answers 404 and the migration seals as before.
 // `onStoreSave(promise)` is told of every such save, so the request that caused it can wait for it
 // and answer its failure (index.cjs). A failed save leaves memory ahead of the disk: the workspace
 // is then dropped from the cache (the next request reads the files again) and every save still
 // queued on it fails too, so nothing of the failed change reaches the disk later.
-function createWorkspaceStore(rootDir, defaultProvider, secrets, { projectStore = null, onStoreSave = () => {}, onProjectsChanged = () => {}, userExists = () => true, now = Date.now } = {}) {
+function createWorkspaceStore(rootDir, defaultProvider, secrets, { projectStore = null, onStoreSave = () => {}, onProjectsChanged = () => {}, userExists = () => true, now = Date.now, frontKeySeal = false } = {}) {
   // #1071: there is no local writer of projects.json or free-chats.json to fall back to.
   if (!projectStore) throw new Error('createWorkspaceStore needs the Rust project store (projectStore): Node never writes projects.json or free-chats.json itself');
   // Per-user workspaces are cached, but shared providers are NEVER baked
@@ -213,6 +217,10 @@ function createWorkspaceStore(rootDir, defaultProvider, secrets, { projectStore 
       // After a failure, not again for half a minute (every request would retry and log).
       if (sealing || Date.now() - sealFailedAt < 30000) return sealing || Promise.resolve();
       sealing = (async () => {
+        if (frontKeySeal && typeof projectStore.providersSealLegacy === 'function') {
+          try { await projectStore.providersSealLegacy(userId); return; }
+          catch (e) { if (!e || e.code !== 'SEAL_LEGACY_UNAVAILABLE') throw e; }
+        }
         for (let attempt = 0; attempt < 4; attempt++) {
           const { version, text } = await projectStore.read(userId, 'providers.json');
           if (text === null) return;
