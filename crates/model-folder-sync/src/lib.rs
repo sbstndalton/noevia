@@ -291,14 +291,7 @@ impl FolderSync {
     }
 
     fn scan_body<H: Host>(&self, host: &H) -> Result<Report, String> {
-        // `String(e?.message || e)`: an Error without a message prints as `Error`.
-        let stems = host.list_unregistered().map_err(|f| {
-            if f.message.is_empty() {
-                "Error".to_owned()
-            } else {
-                f.message
-            }
-        })?;
+        let stems = host.list_unregistered().map_err(|f| thrown(f.message))?;
         let fresh: Vec<String> = {
             let skip = self.skip_lock();
             stems.into_iter().filter(|s| !skip.has(s)).collect()
@@ -340,7 +333,7 @@ impl FolderSync {
                         at: host.now(),
                     })
                 }
-                Err(HoldFault::Failed(message)) => return Err(message),
+                Err(HoldFault::Failed(message)) => return Err(thrown(message)),
             }
         } else {
             let batch = register_fresh();
@@ -377,6 +370,15 @@ impl FolderSync {
             deferred: batch.deferred,
             at: host.now(),
         })
+    }
+}
+
+/// `String(e?.message || e)`: an Error without a message prints as `Error`.
+fn thrown(message: String) -> String {
+    if message.is_empty() {
+        "Error".to_owned()
+    } else {
+        message
     }
 }
 
