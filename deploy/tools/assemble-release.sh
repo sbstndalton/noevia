@@ -1896,21 +1896,33 @@ fi
 #            loopback calls and the switch is unset) assembles;
 #   new/new  a front with the executor beside a Core serving everything it calls assembles;
 #   mixed    a front with the executor beside a Core that lacks a bridge it calls is refused, naming both sides.
-# A Core ahead of the front (its bridges unused) is the old/new pair above and is not refused: every Core addition
-# is additive and inert until a front asks (the hand-off needs the front's secret header; the engine facts' role key
-# is read by a front that wants it), so there is no failure to guard there. The front side is recognised by its
-# executor module (chat_native.rs, code_routes.rs); a front that names the switch but has no such module is refused
-# (the markers moved), never read as old. The tool-call families (NOEVIA_RUST_MCP_CALLS, NOEVIA_RUST_DRIVE_TOOLS) and
-# retrieval (NOEVIA_RUST_RETRIEVAL) have no guard on purpose: Core's client treats a front without the route, or an
-# answer it cannot read, as a deferral and runs the call itself (mcp-wiring.cjs, gdrive-tools.cjs, rust-retrieval.cjs),
-# and the front's routes are a 404 or unused beside an older Core, so no pair can break.
+# A Core ahead of the front (its bridges unused) assembles: the chat hand-off needs the front's secret header and the
+# engine facts' role key is read only by a front that wants it, so those additions stay inert. For the Code executor
+# that holds only while its switch is unset: Core reads NOEVIA_CODE_EXECUTOR itself and with `rust` refuses its own Code
+# start, decide and cancel (frontOwnsCode), so a Core newer than its front with the switch still set leaves Code mode
+# dead (#2638). No assembly can see that (the switch lives in the server's .env): the release kit's web rollback
+# (deploy/release-kit/, sbstndalton/noevia#2672) refuses, or drops the switch, when the target's front cannot run it.
+# The front side is recognised by its executor module (chat_native.rs, code_routes.rs); a front whose source (any
+# bins/noevia-server/src or crates/*/src) names the switch but has no such module is refused (the markers moved), never
+# read as old.
+# The tool-call families (NOEVIA_RUST_MCP_CALLS, NOEVIA_RUST_DRIVE_TOOLS) and retrieval (NOEVIA_RUST_RETRIEVAL) have no
+# guard: beside an older Core the front's routes go unused, and Core runs a call itself when the front answers 404
+# (mcp-wiring.cjs, gdrive-tools.cjs; Core's tests "a front that runs no calls (404) leaves the call to this process" and
+# "a front that runs no Drive tools (404) leaves them to this process"). Only retrieval also falls back on any other
+# failure (rust-retrieval.cjs). An unreadable tool-call answer is not re-run: Core reports it as possibly run (its tests
+# "an answer is worded by what is known"), so nothing runs twice and the approval gate is unchanged, but a front whose
+# route exists with a changed answer format would fail every tool call while the switch is on (#2639). That pair is the
+# rs/core contract tests' to catch, not this guard's.
 # code_body <file>: the code lines the way code_has reads them (no comment lines or blocks), up to a Rust file's first
-# top-level #[cfg(test)] mod (a #[cfg(test)] on one helper does not end it), so a test's literals are never the contract.
+# top-level #[cfg(test)] mod (a #[cfg(test)] on one helper does not end it; attributes and blank lines between the
+# #[cfg(test)] and the mod are skipped, as in `#[cfg(test)] #[allow(clippy::unwrap_used)] mod tests`), so a test's
+# literals are never the contract.
 code_body() {
   [ -f "$1" ] || return 0
   awk '
     block { if (index($0, "*/")) block = 0; next }
     /^#\[cfg\(test\)\]/ { pend = 1; next }
+    pend && ($0 ~ /^#\[/ || $0 ~ /^[ \t]*$/) { next }
     pend { pend = 0; if ($0 ~ /^(pub(\([a-z]+\))? )?mod[ \t]/) exit }
     { line = $0; sub(/^[ \t]+/, "", line) }
     line ~ /^\/\// { next }
@@ -1920,8 +1932,23 @@ code_body() {
 }
 ex_rs_src="$tree/rs/bins/noevia-server/src"
 ex_core="$tree/core/server"
+# The front's source files: bins/noevia-server/src and every crates/*/src (other binaries are other services; never
+# tests/, benches/, a src/**/tests.rs or a src/**/tests/ module), sorted.
+ex_front_files() { { find "$tree"/rs/bins/noevia-server/src "$tree"/rs/crates/*/src -type f -name '*.rs' ! -name tests.rs ! -path "$tree/rs/*/src/*tests/*" 2>/dev/null || true; } | LC_ALL=C sort; }
 # A front that names a switch but whose executor module is not where the guard looks is refused: the markers moved.
-ex_front_named() { grep -rqsF --include='*.rs' -e "$1" "$ex_rs_src"; }
+ex_front_named() { local f; while IFS= read -r f; do grep -qsF -e "$1" "$f" && return 0; done < <(ex_front_files); return 1; }
+# ex_front_grep <ERE>: true when a code line of any front source file matches (comments and test modules skipped). The
+# text is captured before grep reads it: `code_body | grep -q` under pipefail loses an early match to SIGPIPE.
+ex_front_grep() { local f; while IFS= read -r f; do grep -qE -e "$1" <<<"$(code_body "$f")" && return 0; done < <(ex_front_files); return 1; }
+# ex_core_serves <path>: true when a Core server module (not a test, not a fixture) names the path as a quoted literal
+# in code (captured first, as above).
+ex_core_serves() { local f; for f in "$ex_core"/*.cjs "$ex_core"/*/*.cjs; do [ -f "$f" ] || continue; case "$f" in *.test.cjs | "$ex_core"/fixtures/*) continue ;; esac
+  grep -qF -e "'$1'" -e "\"$1\"" <<<"$(code_body "$f")" && return 0; done; return 1; }
+# ex_set_has <code> <NAME> <op>: true when `const NAME = new Set([...])` in the code lists 'op' (the list may wrap).
+ex_set_has() { awk -v n="$2" -v op="'$3'" '
+  !on && index($0, "const " n " = new Set([") == 1 { on = 1; buf = "" }
+  on { buf = buf $0; if (index($0, "]")) { if (index(buf, op)) found = 1; exit } }
+  END { exit !found }' <<<"$1"; }
 # Native chat executor (noevia-rs#495/#500/#503 with noevia-core#369/#372/#374/#377).
 if [ -f "$ex_rs_src/chat_native.rs" ]; then
   ce_front_header="$(code_body "$ex_rs_src/chat_native.rs" | sed -n 's/^pub const HANDOFF_HEADER: &str = "\([a-z0-9-][a-z0-9-]*\)";$/\1/p')"
@@ -1939,7 +1966,7 @@ if [ -f "$ex_rs_src/chat_native.rs" ]; then
     || die "native chat executor pairing: the Rust front reads prepared frames of version '${ce_front_v:-unreadable}' but Core's rust-chat-native.cjs writes version '${ce_core_v:-unreadable}'"
   # Every loopback bridge the front calls (a /internal/chat/... literal in chat_native.rs) is one Core serves: a whole
   # path constant, or an op in the prefix's op list (NATIVE_OPS, SKILL_OPS).
-  ce_paths="$(code_body "$ex_rs_src/chat_native.rs" | grep -oE '"/internal/chat/[^"]*"' | tr -d '"' | sort -u)"
+  ce_paths="$(code_body "$ex_rs_src/chat_native.rs" | { grep -oE '"/internal/chat/[^"]*"' || true; } | tr -d '"' | sort -u)"
   [ -n "$ce_paths" ] || die "native chat executor pairing: the Rust front's chat_native.rs names no /internal/chat bridge path"
   ce_core_code="$(code_body "$ex_core/rust-chat-native.cjs")"
   while IFS= read -r ce_path; do
@@ -1953,10 +1980,20 @@ if [ -f "$ex_rs_src/chat_native.rs" ]; then
         /internal/chat/skills/) ce_ops=SKILL_OPS ;;
         *) ce_ops="" ;;
       esac
-      { [ -n "$ce_ops" ] && grep -qF "'$ce_prefix'" <<<"$ce_core_code" && grep -qE "^const $ce_ops = new Set\\(\\[[^]]*'$ce_op'" <<<"$ce_core_code"; } \
+      { [ -n "$ce_ops" ] && grep -qF "'$ce_prefix'" <<<"$ce_core_code" && ex_set_has "$ce_core_code" "$ce_ops" "$ce_op"; } \
         || die "native chat executor pairing: the Rust front's executor calls $ce_path but Core's rust-chat-native.cjs does not serve it (a Core from before the bridge: the call would answer 404)"
     fi
   done <<<"$ce_paths"
+  # A bridge call in a sibling module (#2609): every other /internal/chat/... literal in the front's source is one some
+  # Core server module serves (the turn relay, the Cowork start, ...).
+  while IFS= read -r ce_f; do
+    [ "$ce_f" != "$ex_rs_src/chat_native.rs" ] || continue
+    while IFS= read -r ce_path; do
+      [ -n "$ce_path" ] || continue
+      ex_core_serves "$ce_path" \
+        || die "native chat executor pairing: the Rust front calls $ce_path (${ce_f#"$tree"/rs/}) but no Core server module serves it (a Core from before the bridge: the call would answer 404)"
+    done < <(code_body "$ce_f" | { grep -oE '"/internal/chat/[^"]*"' || true; } | tr -d '"' | sort -u)
+  done < <(ex_front_files)
 elif ex_front_named NOEVIA_CHAT_EXECUTOR; then
   die "native chat executor pairing: the Rust front names NOEVIA_CHAT_EXECUTOR but has no bins/noevia-server/src/chat_native.rs (the executor moved: update this guard)"
 fi
@@ -1974,12 +2011,21 @@ if [ -f "$ex_rs_src/code_routes.rs" ]; then
   code_has "$ex_core/index.cjs" 'codeEngineBridge[(]req, res[)]' \
     || die "Code executor pairing: Core's index.cjs does not mount the engine facts bridge the Rust front asks"
   # Both sides read one switch: the front's `rust` and Core's refusal of its own Code starts (code-service.cjs).
-  { grep -qF 'pub const SWITCH: &str = "NOEVIA_CODE_EXECUTOR";' <<<"$ec_front" && grep -qF 'Some("rust")' <<<"$ec_front"; } \
+  { grep -qF 'pub const SWITCH: &str = "NOEVIA_CODE_EXECUTOR";' <<<"$ec_front" && grep -qF 'get(SWITCH).as_deref() == Some("rust")' <<<"$ec_front"; } \
     && code_has "$ex_core/rust-code-executor.cjs" "NOEVIA_CODE_EXECUTOR[[:space:]]*===[[:space:]]*'rust'" \
     || die "Code executor pairing: the Rust front's NOEVIA_CODE_EXECUTOR=rust and Core's frontOwnsCode do not read the same switch value (Code tasks would run in both, or in neither)"
+  # Any other /internal/code/... bridge the front calls, in code_routes.rs or a sibling module (#2609), is served by Core.
+  while IFS= read -r ec_f; do
+    while IFS= read -r ec_p; do
+      [ -n "$ec_p" ] && [ "$ec_p" != "$ec_path" ] || continue
+      ex_core_serves "$ec_p" \
+        || die "Code executor pairing: the Rust front calls $ec_p (${ec_f#"$tree"/rs/}) but no Core server module serves it (a Core from before the bridge: the call would answer 404)"
+    done < <(code_body "$ec_f" | { grep -oE '"/internal/code/[^"]*"' || true; } | tr -d '"' | sort -u)
+  done < <(ex_front_files)
   # The Planner pipeline and review gate (noevia-rs#512): they need the role engine's endpoint, the engine facts' `role`
   # (noevia-core#378). Without it the front answers every Planner start with Node's 409 and has no reviewer.
-  if grep -rqsE --include='*.rs' -e '^[[:space:]]*(pub(\([a-z]+\))? )?fn role_endpoint\b' "$ex_rs_src"; then
+  # role_endpoint anywhere in the front's source (it may move into a crate, #2611).
+  if ex_front_grep '^[[:space:]]*(pub(\([a-z]+\))? )?fn role_endpoint\b'; then
     { code_has "$ex_core/rust-code-executor.cjs" '^function roleFacts[(]' && code_has "$ex_core/index.cjs" 'role:[[:space:]]*codeRoleEndpoint'; } \
       || die "Code executor pairing: the Rust front's Planner pipeline and review gate (role_endpoint) need the role engine's endpoint in Core's engine facts but Core has no roleFacts (a Core from before noevia-core#378: every Planner start is refused)"
   fi
@@ -1991,7 +2037,8 @@ fi
 # refusal of both PUTs under the same switch) with inference-budget.cjs reading the saved row on every use, so a
 # budget the front saves is enforced at once. old/old and new/new assemble; a front with the writer beside a Core
 # without that pair is refused (Core would go on answering its own PUTs, and would keep enforcing the budget it read
-# at its start); a Core ahead of its front assembles (its refusal waits for a switch only that front answers).
+# at its start); a Core ahead of a front WITHOUT the writer assembles (its refusal waits for a switch only that front
+# answers); beside a front with the writer, the later requests (preset, MTP check, pull) must match on both sides.
 if [ -f "$ex_rs_src/model_writes_routes.rs" ]; then
   mw_front="$(code_body "$ex_rs_src/model_writes_routes.rs")"
   mw_loaded="$(core_requires "$ex_core/index.cjs" ./rust-model-writes.cjs)"
@@ -2004,8 +2051,91 @@ if [ -f "$ex_rs_src/model_writes_routes.rs" ]; then
     || die "model writes pairing: the Rust front's NOEVIA_RUST_MODEL_WRITES=rust and Core's rust-model-writes.cjs do not read the same switch value (the PUTs would be answered by both, or by neither)"
   code_has "$ex_core/inference-budget.cjs" '^[[:space:]]*function savedGib[(]' \
     || die "model writes pairing: the Rust front saves the inference budget row but Core's inference-budget.cjs does not read it on every use (it would enforce the figure it read at its start until it restarts)"
+  # The preset editor's save (track R11 step 8): a front that answers it needs Core to refuse it under the switch too.
+  # Track R11 steps 8, 11 and 12: the preset save, the MTP artifact check and the pull. Each is refused by Core under the
+  # switch exactly when the front answers it: a front answering one Core does not refuse would leave two answering it;
+  # a Core refusing one the front does not answer would refuse what the front relays (a dead end once the switch is set).
+  # A list is read from its `const <name> = ` line to the line that closes it (`]);` or `];`), on one line or several,
+  # with every `//` comment cut first, so neither a comment nor the next list can name a path for it. A failed read (no
+  # body, or a list not closed before the next declaration or the end) is status 2, which both directions below refuse
+  # with their own message.
+  mw_core_has() { # <core list> <path>
+    local body list
+    body="$(code_body "$ex_core/rust-model-writes.cjs")" || return 2
+    list="$(awk -v start="const $1 = " '
+      on && /^(const|let|var|function|module[.]exports) / { exit 2 }
+      !on && index($0, start) == 1 { on = 1 }
+      on { sub(/\/\/.*/, ""); print; if ($0 ~ /[]][)]?;/) { done = 1; exit } }
+      END { if (on && !done) exit 2 }
+    ' <<<"$body")" || return 2
+    grep -qF "'$2'" <<<"$list"
+  }
+  mw_pair() { # <what> <front answers: yes|no> <core list> <path>
+    local rc=0
+    mw_core_has "$3" "$4" || rc=$?
+    [ "$rc" -le 1 ] || die "model writes pairing: Core's rust-model-writes.cjs could not be read for $1 (a list not closed before the next declaration)"
+    if [ "$2" = yes ]; then [ "$rc" -eq 0 ] || die "model writes pairing: the Rust front answers $1 but Core's rust-model-writes.cjs does not refuse it (both would answer it)"
+    else [ "$rc" -ne 0 ] || die "model writes pairing: Core's rust-model-writes.cjs refuses $1 but the Rust front does not answer it (every such request would be refused once the switch is set)"; fi
+  }
+  mw_preset=no; grep -qE '^pub const PRESET: &str = ' <<<"$mw_front" && mw_preset=yes
+  mw_mtp=no; [ -f "$ex_rs_src/model_pull_routes.rs" ] && mw_mtp=yes
+  mw_pull=no; grep -qsE '^pub const PULL: &str = ' <<<"$(code_body "$ex_rs_src/model_pull_routes.rs")" && mw_pull=yes
+  mw_pair "PUT /api/models/preset" "$mw_preset" OWNED_PATHS /api/models/preset
+  mw_pair "GET /api/models/mtp-artifact" "$mw_mtp" OWNED_GETS /api/models/mtp-artifact
+  mw_pair "POST /api/models/pull" "$mw_pull" OWNED_POSTS /api/models/pull
 elif ex_front_named NOEVIA_RUST_MODEL_WRITES; then
   die "model writes pairing: the Rust front names NOEVIA_RUST_MODEL_WRITES but has no bins/noevia-server/src/model_writes_routes.rs (the writer moved: update this guard)"
+fi
+# Rust port R11: the model manager proxy (NOEVIA_RUST_MODEL_MANAGER). The front's side is model_manager_routes.rs (a
+# dispatch override for /api/model-manager/*, POST benchmark/sweep relayed to Core); Core's is rust-model-manager-proxy.cjs
+# (its refusal of the rest under the same switch), and the front's host clears Core's folder scan cache through the
+# trusted bridge's `clear` op (noevia#2550). old/old, a Core ahead and new/new assemble; a front with the proxy beside a
+# Core without the refusal, with another switch value, or without the scan cache clear is refused.
+if [ -f "$ex_rs_src/model_manager_routes.rs" ]; then
+  mm_front="$(code_body "$ex_rs_src/model_manager_routes.rs")"
+  mm_loaded="$(core_requires "$ex_core/index.cjs" ./rust-model-manager-proxy.cjs)"
+  [ "$mm_loaded" != invalid ] || die "model manager proxy pairing: Core's index.cjs could not be read"
+  { [ "$mm_loaded" = yes ] && [ -f "$ex_core/rust-model-manager-proxy.cjs" ]; } \
+    || die "model manager proxy pairing: the Rust front answers /api/model-manager/* (model_manager_routes.rs, NOEVIA_RUST_MODEL_MANAGER=rust) but Core does not load server/rust-model-manager-proxy.cjs (Core would go on answering it)"
+  { grep -qF 'pub const SWITCH: &str = "NOEVIA_RUST_MODEL_MANAGER";' <<<"$mm_front" && grep -qF 'get(SWITCH).as_deref() == Some("rust")' <<<"$mm_front"; } \
+    && code_has "$ex_core/rust-model-manager-proxy.cjs" "^const SWITCH = 'NOEVIA_RUST_MODEL_MANAGER';" \
+    && code_has "$ex_core/rust-model-manager-proxy.cjs" "env\\[SWITCH\\][[:space:]]*===[[:space:]]*'rust'" \
+    || die "model manager proxy pairing: the Rust front's NOEVIA_RUST_MODEL_MANAGER=rust and Core's rust-model-manager-proxy.cjs do not read the same switch value (the proxy would be answered by both, or by neither)"
+  code_has "$ex_core/rust-model-manager-scan-cache.cjs" "'clear'" \
+    || die "model manager proxy pairing: the Rust front clears Core's folder scan cache but Core's rust-model-manager-scan-cache.cjs has no clear op (a Core from before noevia#2550)"
+elif ex_front_named NOEVIA_RUST_MODEL_MANAGER; then
+  die "model manager proxy pairing: the Rust front names NOEVIA_RUST_MODEL_MANAGER but has no bins/noevia-server/src/model_manager_routes.rs (the proxy moved: update this guard)"
+fi
+# Rust port R11 step 10: /api/embedding (NOEVIA_RUST_EMBEDDING_ADMIN). The front's side is embedding_admin_routes.rs (it
+# answers the path, every method, and writes embedding-config.json); Core's is rust-embedding-admin.cjs (its refusal of the
+# path under the same switch) and embedding-config.cjs's `reread` (it reads the file again when the front changes it, so
+# retrieval and the delete guard follow), switched on from index.cjs by the same module, and embedding-service.cjs's
+# reading of the front's announced service changes (the delete guard's protection). old/old, a Core ahead and new/new
+# assemble; a front answering it beside a Core without the refusal, the re-read, the announcement or the same switch
+# value is refused, and so is a front that does not announce its changes.
+if [ -f "$ex_rs_src/embedding_admin_routes.rs" ]; then
+  ea_front="$(code_body "$ex_rs_src/embedding_admin_routes.rs")"
+  ea_loaded="$(core_requires "$ex_core/index.cjs" ./rust-embedding-admin.cjs)"
+  [ "$ea_loaded" != invalid ] || die "embedding admin pairing: Core's index.cjs could not be read"
+  { [ "$ea_loaded" = yes ] && [ -f "$ex_core/rust-embedding-admin.cjs" ] \
+    && grep -qF "require('./rust-embedding-admin.cjs').refuseOwned(req, res" <<<"$(code_body "$ex_core/index.cjs")"; } \
+    || die "embedding admin pairing: the Rust front answers /api/embedding (embedding_admin_routes.rs, NOEVIA_RUST_EMBEDDING_ADMIN=rust) but Core does not refuse it through server/rust-embedding-admin.cjs (Core would go on answering it)"
+  { grep -qF 'pub const SWITCH: &str = "NOEVIA_RUST_EMBEDDING_ADMIN";' <<<"$ea_front" && grep -qF 'get(SWITCH).as_deref() == Some("rust")' <<<"$ea_front"; } \
+    && code_has "$ex_core/rust-embedding-admin.cjs" "^const SWITCH = 'NOEVIA_RUST_EMBEDDING_ADMIN';" \
+    && code_has "$ex_core/rust-embedding-admin.cjs" "env\\[SWITCH\\][[:space:]]*===[[:space:]]*'rust'" \
+    || die "embedding admin pairing: the Rust front's NOEVIA_RUST_EMBEDDING_ADMIN=rust and Core's rust-embedding-admin.cjs do not read the same switch value (the path would be answered by both, or by neither)"
+  { code_has "$ex_core/embedding-config.cjs" '^[[:space:]]*function refresh[(][)]' \
+    && grep -qF "reread: require('./rust-embedding-admin.cjs').frontOwns()" <<<"$(code_body "$ex_core/index.cjs")"; } \
+    || die "embedding admin pairing: the Rust front writes embedding-config.json but Core's embedding configuration does not read it again under the switch (embedding-config.cjs reread from index.cjs): Core would search and guard deletes with the model it read at its start"
+  # The front changes the embedding service itself; Core's delete guard protects what it asks for only through the
+  # announced change (embedding-service-intent.json, rust-embedding-service-intent-v1): both sides must speak it.
+  grep -qF '"rust-embedding-service-intent-v1"' <<<"$ea_front" \
+    || die "embedding admin pairing: the Rust front changes the embedding service without announcing it (rust-embedding-service-intent-v1): Core's delete guard would not protect the model being loaded"
+  { code_has "$ex_core/embedding-service.cjs" "^const INTENT_PROTOCOL = 'rust-embedding-service-intent-v1';" \
+    && grep -qF "intentFile: require('./rust-embedding-admin.cjs').frontOwns() ?" <<<"$(code_body "$ex_core/index.cjs")"; } \
+    || die "embedding admin pairing: the Rust front announces its embedding service changes but Core does not read them (embedding-service.cjs intent, from index.cjs): Core's delete guard would not protect the model being loaded"
+elif ex_front_named NOEVIA_RUST_EMBEDDING_ADMIN; then
+  die "embedding admin pairing: the Rust front names NOEVIA_RUST_EMBEDDING_ADMIN but has no bins/noevia-server/src/embedding_admin_routes.rs (the route moved: update this guard)"
 fi
 # #1863: only the idle timer GET moves. The setting writer and reload baseline stay in Core.
 iur_core_owner=""; iur_rs_owner=""
@@ -3298,8 +3428,8 @@ fi
 # front's rust-project-source-work capability go together. In that generation Core keeps no worker path
 # (no source-work.cjs, folder-import.cjs, pdf-reduce.cjs, no `x-noevia-source-work`), the front still runs
 # the source jobs (rust-source-jobs), Docling extraction and the host-wide large-document lock, both sides
-# name the same storage latch and file-operation files, and routes.toml gives Rust exactly POST of the
-# upload, the sync and the folder import's plan.
+# name the same file-operation file (and the same storage latch file while Core still carries a latch), and
+# routes.toml gives Rust exactly POST of the upload, the sync and the folder import's plan.
 source_work_core_owner=""
 source_work_rs_owner=""
 grep -qF "require('./rust-project-source-work.cjs')" "$tree/core/server/index.cjs" 2>/dev/null && source_work_core_owner=rust
@@ -3317,20 +3447,28 @@ if [ "$source_work_rs_owner" = rust ]; then
     && ! grep -qiF 'x-noevia-source-work' "$tree/core/server/routes/projects.cjs" 2>/dev/null \
     && ! grep -qiF 'x-noevia-source-work' "$tree/core/server/index.cjs" 2>/dev/null; } \
     || die "project source work ownership pairing: Core still carries the worker path"
-  [ -f "$tree/core/server/rust-source-ops.cjs" ] && [ -f "$tree/core/server/storage-latch.cjs" ] \
-    || die "project source work ownership pairing: Core lacks its readers of the front's file operations and storage latch"
-  core_latch="$(code_lines "$tree/core/server/index.cjs" | grep -o "storage-latch\.db" | head -1 || true)"
-  rs_latch="$(sed -n 's/^pub const FILE: &str = "\(storage-latch\.db\)";.*/\1/p' "$tree/rs/crates/server-projects/src/storage_latch.rs" 2>/dev/null | head -1)"
-  { [ -n "$core_latch" ] && [ "$core_latch" = "$rs_latch" ]; } \
-    || die "project source work ownership pairing: Core and Rust must name the same storage latch file (Core '$core_latch', Rust '$rs_latch')"
+  [ -f "$tree/core/server/rust-source-ops.cjs" ] \
+    || die "project source work ownership pairing: Core lacks its readers of the front's file operations"
   core_ops="$(sed -n "s/^const FILE = '\(source-file-ops\.json\)';.*/\1/p" "$tree/core/server/rust-source-ops.cjs" 2>/dev/null | head -1)"
   rs_ops="$(sed -n 's/^pub const FILE: &str = "\(source-file-ops\.json\)";.*/\1/p' "$tree/rs/crates/server-projects/src/source_ops.rs" 2>/dev/null | head -1)"
   { [ -n "$core_ops" ] && [ "$core_ops" = "$rs_ops" ]; } \
     || die "project source work ownership pairing: Core and Rust must name the same file-operation list (Core '$core_ops', Rust '$rs_ops')"
-  latch_core_code="$(code_lines "$tree/core/server/storage-latch.cjs")"
-  latch_rs_code="$(code_lines "$tree/rs/crates/server-projects/src/storage_latch.rs")"
-  { grep -qF "exec('BEGIN IMMEDIATE')" <<<"$latch_core_code" && grep -qF 'execute_batch("BEGIN IMMEDIATE")' <<<"$latch_rs_code"; } \
-    || die "project source work ownership pairing: Core and Rust must both change the storage latch with BEGIN IMMEDIATE"
+  # The storage latch. A Core that still carries its copy (storage-latch.cjs, opened from index.cjs) must name
+  # the front's file and change it the same way. A Core without one (noevia-core R10a) has nothing to pair: the
+  # latch's users are all the front's (the source sync, the Diary backup worker, the storage status). Half a
+  # copy (the module, or the file named in the index, without the other) is refused.
+  core_latch="$(code_lines "$tree/core/server/index.cjs" | grep -o "storage-latch\.db" | head -1 || true)"
+  if [ -f "$tree/core/server/storage-latch.cjs" ] || [ -n "$core_latch" ]; then
+    [ -f "$tree/core/server/storage-latch.cjs" ] \
+      || die "project source work ownership pairing: Core lacks its reader of the storage latch it names"
+    rs_latch="$(sed -n 's/^pub const FILE: &str = "\(storage-latch\.db\)";.*/\1/p' "$tree/rs/crates/server-projects/src/storage_latch.rs" 2>/dev/null | head -1)"
+    { [ -n "$core_latch" ] && [ "$core_latch" = "$rs_latch" ]; } \
+      || die "project source work ownership pairing: Core and Rust must name the same storage latch file (Core '$core_latch', Rust '$rs_latch')"
+    latch_core_code="$(code_lines "$tree/core/server/storage-latch.cjs")"
+    latch_rs_code="$(code_lines "$tree/rs/crates/server-projects/src/storage_latch.rs")"
+    { grep -qF "exec('BEGIN IMMEDIATE')" <<<"$latch_core_code" && grep -qF 'execute_batch("BEGIN IMMEDIATE")' <<<"$latch_rs_code"; } \
+      || die "project source work ownership pairing: Core and Rust must both change the storage latch with BEGIN IMMEDIATE"
+  fi
   [ -f "$tree/rs/contracts/http/routes.toml" ] || die "project source work ownership pairing: missing route contract"
   source_work_routes="$(routes_toml "$tree/rs/contracts/http/routes.toml" | awk -F'\t' '
     $1 == "/api/projects/{id}/upload" || $1 == "/api/projects/{id}/sources/sync" || $1 == "/api/projects/{id}/folder-import/plan" {

@@ -3108,6 +3108,25 @@ check "chat executor mix: a bridge path after a #[cfg(test)] helper (not a test 
 # the executor moved: a front that names the switch without the module is never read as old
 ex_chat_core; rm -f "$ex_rs/chat_native.rs"; printf '%s\n' 'pub const SWITCH: &str = "NOEVIA_CHAT_EXECUTOR";' > "$ex_rs/moved_executor.rs"; ex_try chat-moved
 check "chat executor: a front naming NOEVIA_CHAT_EXECUTOR without chat_native.rs is refused, not read as old" 'refused "names NOEVIA_CHAT_EXECUTOR but has no bins/noevia-server/src/chat_native.rs"'
+# #2611 item 1: attributes between #[cfg(test)] and `mod tests` (as chat_native.rs has them) still end the contract.
+ex_chat_core; { sed '/^#\[cfg(test)\]/,$d' "$work/ex-chat-front.saved"; printf '%s\n' '#[cfg(test)]' '#[allow(clippy::unwrap_used)]' '' 'mod tests { const T: &str = "/internal/chat/tools/made-up"; }'; } > "$ex_rs/chat_native.rs"; ex_try chat-stacked-test-attr
+check "chat executor new/new: a test module behind stacked attributes is not read as the contract (#2611)" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+# #2611 item 2: no bridge path at all is a named refusal, never a silent exit under pipefail.
+ex_chat_core; sed -n 1,2p "$work/ex-chat-front.saved" > "$ex_rs/chat_native.rs"; ex_try chat-no-paths
+check "chat executor: a chat_native.rs naming no bridge path is refused with its message (#2611)" 'refused "chat_native.rs names no /internal/chat bridge path"'
+# #2609: an op list a formatter wrapped over several lines is still read.
+ex_chat_core; sed "s/^const NATIVE_OPS = new Set(\['health', 'load', 'title-save'\]);/const NATIVE_OPS = new Set([\\n  'health',\\n  'load',\\n  'title-save',\\n]);/" "$work/ex-chat-core.saved" > "$ex_core/rust-chat-native.cjs"; ex_chat_front; ex_try chat-wrapped-ops
+check "chat executor new/new: a wrapped NATIVE_OPS list is read (#2609)" '[ "$(grep -c "^  .title-save.,$" "$ex_core/rust-chat-native.cjs")" = 1 ] && [ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+sed "s/^const NATIVE_OPS = new Set(\['health', 'load', 'title-save'\]);/const NATIVE_OPS = new Set([\\n  'health',\\n  'load',\\n]);\\nconst OTHER = new Set(['title-save']);/" "$work/ex-chat-core.saved" > "$ex_core/rust-chat-native.cjs"; ex_try chat-wrapped-ops-missing
+check "chat executor mix: an op missing from a wrapped list (but in a later list) is refused" 'refused "executor calls /internal/chat/native/title-save but Core.s rust-chat-native.cjs does not serve it"'
+# #2609: a bridge call in a sibling module of the front is checked too.
+ex_chat_core; ex_chat_front; printf '%s\n' 'const SIBLING: &str = "/internal/chat/tools/sibling";' > "$ex_rs/chat_sibling.rs"; ex_try chat-sibling-unserved
+check "chat executor mix: a sibling module's bridge call that no Core module serves is refused (#2609)" 'refused "the Rust front calls /internal/chat/tools/sibling (bins/noevia-server/src/chat_sibling.rs) but no Core server module serves it"'
+printf '%s\n' "const SIBLING_PATH = '/internal/chat/tools/sibling';" > "$ex_core/rust-chat-sibling.cjs"; ex_try chat-sibling-served
+check "chat executor new/new: a sibling module's bridge call served by another Core module assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+printf '%s\n' "// const SIBLING_PATH = '/internal/chat/tools/sibling';" > "$ex_core/rust-chat-sibling.cjs"; ex_try chat-sibling-comment
+check "chat executor mix: a Core module naming the sibling path only in a comment does not serve it" 'refused "calls /internal/chat/tools/sibling"'
+rm -f "$ex_rs/chat_sibling.rs" "$ex_core/rust-chat-sibling.cjs" "$ex_rs/chat_native.rs"
 rm -f "$ex_rs/moved_executor.rs" "$ex_core/rust-chat-native.cjs"
 # Code executor
 cat > "$work/ex-code-core1.saved" <<'JS'
@@ -3151,6 +3170,30 @@ ex_code 1 "" 1; sed "s/=== 'rust'/=== 'native'/" "$work/ex-code-core1.saved" > "
 check "Code executor mix: a Core whose switch value differs from the front's is refused" 'refused "do not read the same switch value"'
 ex_code 1 "" 1; rm -f "$ex_rs/code_routes.rs"; printf '%s\n' 'pub const SWITCH: &str = "NOEVIA_CODE_EXECUTOR";' > "$ex_rs/moved_executor.rs"; ex_try code-moved
 check "Code executor: a front naming NOEVIA_CODE_EXECUTOR without code_routes.rs is refused, not read as old" 'refused "names NOEVIA_CODE_EXECUTOR but has no bins/noevia-server/src/code_routes.rs"'
+# #2611 item 3: the executor or its switch moved into a crate is never read as an old front.
+rm -f "$ex_rs/moved_executor.rs"; mkdir -p "$rz/crates/code-exec/src"; printf '%s\n' 'pub const SWITCH: &str = "NOEVIA_CODE_EXECUTOR";' > "$rz/crates/code-exec/src/lib.rs"; ex_try code-moved-to-crate
+check "Code executor: a crate naming NOEVIA_CODE_EXECUTOR without code_routes.rs is refused (#2611)" 'refused "names NOEVIA_CODE_EXECUTOR but has no bins/noevia-server/src/code_routes.rs"'
+# #2611 item 3: role_endpoint moved into a crate still needs Core's role fact.
+ex_code 1 "" 1; printf '%s\n' 'pub fn role_endpoint(facts: &JValue) -> Option<Endpoint> { None }' > "$rz/crates/code-exec/src/lib.rs"; ex_try code-role-in-crate
+check "Code executor mix: role_endpoint in a crate beside a Core without roleFacts is refused (#2611)" 'refused "Planner pipeline and review gate (role_endpoint) need"'
+rm -rf "$rz/crates/code-exec"
+# The front's text is read whole before grep: a role_endpoint early in a code_routes.rs of more than a pipe buffer of
+# code is still found every time (piped into grep -q under pipefail it was lost to SIGPIPE at random).
+ex_code 1 "" 2; { cat "$work/ex-code-front2.saved"; for i in $(seq 1 400); do printf 'const PAD_%s: &str = "qa padding line for a large file";\n' "$i"; done; } > "$ex_rs/code_routes.rs"; ex_try code-role-large-file
+check "Code executor mix: role_endpoint at the top of a large code_routes.rs beside a Core without roleFacts is refused" '[ "$(wc -c < "$ex_rs/code_routes.rs")" -gt 16384 ] && refused "Planner pipeline and review gate (role_endpoint) need"'
+# A src tests.rs module and a tests/ directory under src are test code, not the contract.
+ex_code 1 "" 1; mkdir -p "$ex_rs/x/tests"; printf '%s\n' 'const T: &str = "/internal/code/test-only";' > "$ex_rs/x/tests.rs"; cp "$ex_rs/x/tests.rs" "$ex_rs/x/tests/a.rs"; ex_try code-src-tests
+check "Code executor new/new: /internal/code literals in src tests.rs or src/**/tests/ are not calls" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+rm -rf "$ex_rs/x"
+# #2639 item 1: the switch comparison is matched exactly, not any Some("rust") in the file.
+ex_code 1 "" 1; sed 's/as_deref() == Some("rust")/as_deref() == Some("native")/' "$work/ex-code-front1.saved" > "$ex_rs/code_routes.rs"; printf '%s\n' 'const LANG: Option<&str> = Some("rust");' >> "$ex_rs/code_routes.rs"; ex_try code-loose-switch
+check "Code executor mix: a changed switch comparison with another Some(\"rust\") left in the file is refused (#2639)" 'refused "do not read the same switch value"'
+# #2609: a second /internal/code bridge (in code_routes.rs or a sibling) must be served by Core.
+ex_code 1 "" 1; printf '%s\n' 'const TASKS: &str = "/internal/code/tasks";' > "$ex_rs/code_tasks.rs"; ex_try code-sibling-unserved
+check "Code executor mix: a sibling module's /internal/code bridge no Core module serves is refused (#2609)" 'refused "the Rust front calls /internal/code/tasks (bins/noevia-server/src/code_tasks.rs) but no Core server module serves it"'
+{ cat "$work/ex-code-core1.saved"; printf '%s\n' "const TASKS_PATH = '/internal/code/tasks';"; } > "$ex_core/rust-code-executor.cjs"; ex_try code-sibling-served
+check "Code executor new/new: a sibling /internal/code bridge Core serves assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+rm -f "$ex_rs/code_tasks.rs"; ex_code 1 "" 1; rm -f "$ex_rs/code_routes.rs"; printf '%s\n' 'pub const SWITCH: &str = "NOEVIA_CODE_EXECUTOR";' > "$ex_rs/moved_executor.rs"
 # Rust port R11: the model writes (NOEVIA_RUST_MODEL_WRITES): the front's writer needs Core's refusal module, the same
 # switch value, and a budget read on every use. The Code executor's "moved" case above leaves a front naming its switch
 # without code_routes.rs, which its own guard refuses first: cleared here.
@@ -3185,9 +3228,145 @@ mw_core; sed "s/=== 'rust'/=== 'native'/" "$work/mw-core.saved" > "$ex_core/rust
 check "model writes mix: a Core whose switch value differs from the front's is refused" 'refused "model writes pairing: .* do not read the same switch value"'
 mw_core old; mw_front; ex_try mw-budget-cached
 check "model writes mix: a Core that reads the budget only at its start is refused" 'refused "model writes pairing: the Rust front saves the inference budget row but Core.s inference-budget.cjs does not read it on every use"'
+{ cat "$work/mw-front.saved"; printf '%s\n' 'pub const PRESET: &str = crate::preset_read_routes::PATH;'; } > "$work/mw-front-preset.saved"
+mw_core_with() { # the core with these extra lines before `const SWITCH`
+  { printf '%s\n' "$@"; cat "$work/mw-core.saved"; } > "$ex_core/rust-model-writes.cjs"
+  { cat "$work/ex-index.saved"; printf '%s\n' "if (require('./rust-model-writes.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;"; } > "$w/server/index.cjs"
+  cp "$work/mw-budget-new.saved" "$ex_core/inference-budget.cjs"
+}
+MW_PRESET="const OWNED_PATHS = Object.freeze(['/api/models/inference-budget', '/api/models/idle-unload', '/api/models/preset']);"
+MW_MTP="const OWNED_GETS = Object.freeze(['/api/models/mtp-artifact']);"
+MW_PULL="const OWNED_POSTS = Object.freeze(['/api/models/pull']);"
+mw_core_with; cp "$work/mw-front-preset.saved" "$ex_rs/model_writes_routes.rs"; ex_try mw-preset-no-core-refusal
+check "model writes mix: a front answering the preset save beside a Core that does not refuse it is refused" 'refused "model writes pairing: the Rust front answers PUT /api/models/preset but Core.s rust-model-writes.cjs does not refuse it"'
+mw_core_with "$MW_PRESET"; mw_front; ex_try mw-preset-core-ahead
+check "model writes mix: a Core refusing the preset save beside a writer front that does not answer it is refused" 'refused "model writes pairing: Core.s rust-model-writes.cjs refuses PUT /api/models/preset but the Rust front does not answer it"'
+mw_core_with "$MW_PRESET"; cp "$work/mw-front-preset.saved" "$ex_rs/model_writes_routes.rs"; ex_try mw-preset-new-new
+check "model writes new/new: a front answering the preset save beside a Core refusing it assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+mw_core_with; mw_front; printf '%s\n' '//! the MTP artifact check' > "$ex_rs/model_pull_routes.rs"; ex_try mw-mtp-no-core-refusal
+check "model writes mix: a front answering the MTP artifact check beside a Core that does not refuse it is refused" 'refused "model writes pairing: the Rust front answers GET /api/models/mtp-artifact but Core.s rust-model-writes.cjs does not refuse it"'
+mw_core_with "$MW_MTP"; mw_front; rm -f "$ex_rs/model_pull_routes.rs"; ex_try mw-mtp-core-ahead
+check "model writes mix: a Core refusing the MTP artifact check beside a writer front that does not answer it is refused" 'refused "model writes pairing: Core.s rust-model-writes.cjs refuses GET /api/models/mtp-artifact but the Rust front does not answer it"'
+mw_core_with "$MW_MTP"; mw_front; printf '%s\n' '//! the MTP artifact check' > "$ex_rs/model_pull_routes.rs"; ex_try mw-mtp-new-new
+check "model writes new/new: a front answering the MTP artifact check beside a Core refusing it assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+mw_core_with "$MW_MTP" "$MW_PULL"; mw_front; ex_try mw-pull-core-ahead
+check "model writes mix: a Core refusing the pull beside a front that does not answer it is refused" 'refused "model writes pairing: Core.s rust-model-writes.cjs refuses POST /api/models/pull but the Rust front does not answer it"'
+mw_core_with "$MW_MTP" "$MW_PULL"; mw_front; printf '%s\n' '//! the MTP artifact check and the pull' 'pub const PULL: &str = "/api/models/pull";' > "$ex_rs/model_pull_routes.rs"; ex_try mw-pull-new-new
+check "model writes new/new: a front answering the pull beside a Core refusing it assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+mw_core_with "$MW_MTP"; mw_front; ex_try mw-pull-front-ahead
+check "model writes mix: a front answering the pull beside a Core that does not refuse it is refused" 'refused "model writes pairing: the Rust front answers POST /api/models/pull but Core.s rust-model-writes.cjs does not refuse it"'
+mw_core_with "$MW_MTP" 'const OWNED_POSTS = Object.freeze([' "  '/api/models/pull'," ']);'; mw_front; printf '%s\n' '//! the MTP artifact check' > "$ex_rs/model_pull_routes.rs"; ex_try mw-pull-multiline-core-ahead
+check "model writes mix: a Core refusing the pull in a list over several lines beside a front that does not answer it is refused" 'refused "model writes pairing: Core.s rust-model-writes.cjs refuses POST /api/models/pull but the Rust front does not answer it"'
+mw_core_with "$MW_MTP" 'const OWNED_POSTS = Object.freeze([' "  '/api/models/pull'," ']);'; mw_front; printf '%s\n' '//! the MTP artifact check and the pull' 'pub const PULL: &str = "/api/models/pull";' > "$ex_rs/model_pull_routes.rs"; ex_try mw-pull-multiline-new-new
+check "model writes new/new: a front answering the pull beside a Core refusing it in a list over several lines assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+mw_core_with "const OWNED_GETS = Object.freeze(['/api/models/mtp-artifact']); // not '/api/models/pull'" "const OWNED_POSTS = Object.freeze([]); // was '/api/models/pull'" "const OTHER = Object.freeze(['/api/models/pull']);"; mw_front; printf '%s\n' '//! the MTP artifact check' > "$ex_rs/model_pull_routes.rs"; ex_try mw-pull-only-in-comments
+check "model writes old pull: a pull named only in comments or another list is not a refusal (assembles beside a front without it)" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+mw_core_with "$MW_MTP" 'const OWNED_POSTS = Object.freeze([' "  '/api/models/pull'," "const LATER = Object.freeze(['/api/models/other']);"; mw_front; printf '%s\n' '//! the MTP artifact check and the pull' 'pub const PULL: &str = "/api/models/pull";' > "$ex_rs/model_pull_routes.rs"; ex_try mw-pull-unclosed-list
+check "model writes: a Core list not closed before the next declaration is a failed read, refused rather than read on into the next list" 'refused "model writes pairing: Core.s rust-model-writes.cjs could not be read for POST /api/models/pull"'
+mw_core_with "$MW_MTP" 'const OWNED_POSTS = Object.freeze([' "  '/api/models/pull'," "const LATER = Object.freeze(['/api/models/other']);"; mw_front; printf '%s\n' '//! the MTP artifact check' > "$ex_rs/model_pull_routes.rs"; ex_try mw-pull-unclosed-list-front-old
+check "model writes: an unclosed Core list is refused also when the front does not answer the route (a failed read is never a no)" 'refused "model writes pairing: Core.s rust-model-writes.cjs could not be read for POST /api/models/pull"'
+mw_core_with "$MW_MTP" "const OWNED_POSTS = ['/api/models/pull'];"; mw_front; printf '%s\n' '//! the MTP artifact check and the pull' 'pub const PULL: &str = "/api/models/pull";' > "$ex_rs/model_pull_routes.rs"; ex_try mw-pull-plain-array
+check "model writes new/new: a Core refusing the pull in a plain array (closed by ];) assembles beside a front answering it" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+rm -f "$ex_rs/model_pull_routes.rs"
 mw_core; rm -f "$ex_rs/model_writes_routes.rs"; printf '%s\n' 'pub const SWITCH: &str = "NOEVIA_RUST_MODEL_WRITES";' > "$ex_rs/moved_writer.rs"; ex_try mw-moved
 check "model writes: a front naming NOEVIA_RUST_MODEL_WRITES without model_writes_routes.rs is refused, not read as old" 'refused "names NOEVIA_RUST_MODEL_WRITES but has no bins/noevia-server/src/model_writes_routes.rs"'
 rm -f "$ex_rs/moved_writer.rs" "$ex_rs/model_writes_routes.rs" "$ex_core/rust-model-writes.cjs" "$ex_core/inference-budget.cjs"
+# Rust port R11: the model manager proxy (NOEVIA_RUST_MODEL_MANAGER).
+cat > "$work/mm-core.saved" <<'JS'
+const SWITCH = 'NOEVIA_RUST_MODEL_MANAGER';
+const frontOwns = (env = process.env) => env[SWITCH] === 'rust';
+function refuseOwned(req, res, deps) { return false; }
+module.exports = { SWITCH, frontOwns, refuseOwned };
+JS
+cat > "$work/mm-front.saved" <<'RS'
+/// The switch.
+pub const SWITCH: &str = "NOEVIA_RUST_MODEL_MANAGER";
+on: get(SWITCH).as_deref() == Some("rust"),
+RS
+printf '%s\n' "if(!path.startsWith(PREFIX)||!['snapshot','publish','refresh','clear'].includes(op))return false;" > "$work/mm-scan-new.saved"
+printf '%s\n' "if(!path.startsWith(PREFIX)||!['snapshot','publish','refresh'].includes(op))return false;" > "$work/mm-scan-old.saved"
+mm_core() { cp "$work/mm-core.saved" "$ex_core/rust-model-manager-proxy.cjs"; { cat "$work/ex-index.saved"; printf '%s\n' "if (require('./rust-model-manager-proxy.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;"; } > "$w/server/index.cjs"; cp "$work/mm-scan-${1:-new}.saved" "$ex_core/rust-model-manager-scan-cache.cjs"; }
+mm_old_core() { rm -f "$ex_core/rust-model-manager-proxy.cjs"; cp "$work/ex-index.saved" "$w/server/index.cjs"; cp "$work/mm-scan-old.saved" "$ex_core/rust-model-manager-scan-cache.cjs"; }
+mm_front() { cp "$work/mm-front.saved" "$ex_rs/model_manager_routes.rs"; }
+mm_old_core; rm -f "$ex_rs/model_manager_routes.rs"; ex_try mm-old-old
+check "model manager proxy old/old: no proxy on either side assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+mm_core; ex_try mm-old-front-new-core
+check "model manager proxy: an old front beside a Core with the refusal (a Core ahead) assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+mm_core; mm_front; ex_try mm-new-new
+check "model manager proxy new/new: the front's proxy beside Core's refusal and the scan cache clear assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+mm_old_core; cp "$work/mm-scan-new.saved" "$ex_core/rust-model-manager-scan-cache.cjs"; mm_front; ex_try mm-no-core-module
+check "model manager proxy mix: the front's proxy beside a Core without rust-model-manager-proxy.cjs is refused" 'refused "model manager proxy pairing: the Rust front answers /api/model-manager/.* but Core does not load server/rust-model-manager-proxy.cjs"'
+mm_core; sed "s/=== 'rust'/=== 'native'/" "$work/mm-core.saved" > "$ex_core/rust-model-manager-proxy.cjs"; mm_front; ex_try mm-switch
+check "model manager proxy mix: a Core whose switch value differs from the front's is refused" 'refused "model manager proxy pairing: .* do not read the same switch value"'
+mm_core old; mm_front; ex_try mm-no-clear
+check "model manager proxy mix: a Core whose scan cache bridge has no clear op is refused" 'refused "model manager proxy pairing: the Rust front clears Core.s folder scan cache but Core.s rust-model-manager-scan-cache.cjs has no clear op"'
+mm_core; rm -f "$ex_rs/model_manager_routes.rs"; printf '%s\n' 'pub const SWITCH: &str = "NOEVIA_RUST_MODEL_MANAGER";' > "$ex_rs/moved_proxy.rs"; ex_try mm-moved
+check "model manager proxy: a front naming NOEVIA_RUST_MODEL_MANAGER without model_manager_routes.rs is refused, not read as old" 'refused "names NOEVIA_RUST_MODEL_MANAGER but has no bins/noevia-server/src/model_manager_routes.rs"'
+# Rust port R11 step 10: /api/embedding (NOEVIA_RUST_EMBEDDING_ADMIN).
+rm -f "$ex_rs/moved_proxy.rs" "$ex_rs/model_manager_routes.rs"; mm_old_core
+cat > "$work/ea-core.saved" <<'JS'
+const SWITCH = 'NOEVIA_RUST_EMBEDDING_ADMIN';
+const OWNED_PATH = '/api/embedding';
+const frontOwns = (env = process.env) => env[SWITCH] === 'rust';
+JS
+cat > "$work/ea-front.saved" <<'RS'
+//! /api/embedding in the front.
+pub const SWITCH: &str = "NOEVIA_RUST_EMBEDDING_ADMIN";
+pub fn on(get: impl Fn(&str) -> Option<String>) -> bool { get(SWITCH).as_deref() == Some("rust") }
+const INTENT_PROTOCOL: &str = "rust-embedding-service-intent-v1";
+RS
+ea_service_had=no; [ -f "$ex_core/embedding-service.cjs" ] && { cp "$ex_core/embedding-service.cjs" "$work/ea-service-orig.saved"; ea_service_had=yes; }
+printf '%s\n' "const INTENT_PROTOCOL = 'rust-embedding-service-intent-v1';" > "$work/ea-service-new.saved"
+ea_config_had=no; [ -f "$ex_core/embedding-config.cjs" ] && { cp "$ex_core/embedding-config.cjs" "$work/ea-config-orig.saved"; ea_config_had=yes; }
+printf '%s\n' 'function createEmbeddingConfig({ reread = false } = {}) {' '  function refresh() {' '    if (!reread) return;' '  }' '}' > "$work/ea-config-new.saved"
+printf '%s\n' 'function createEmbeddingConfig() {' '  // function refresh() { would re-read }' '}' > "$work/ea-config-old.saved"
+ea_core() { # [refusal: yes|no] [reread: yes|no] [intent: yes|no]
+  cp "$work/ea-core.saved" "$ex_core/rust-embedding-admin.cjs"
+  if [ "${3:-yes}" = no ]; then rm -f "$ex_core/embedding-service.cjs"; else cp "$work/ea-service-new.saved" "$ex_core/embedding-service.cjs"; fi
+  { cat "$work/ex-index.saved"
+    [ "${3:-yes}" = no ] || printf '%s\n' "  intentFile: require('./rust-embedding-admin.cjs').frontOwns() ? path.join(DATA_DIR, 'embedding-service-intent.json') : null }));"
+    [ "${1:-yes}" = no ] || printf '%s\n' "  if (require('./rust-embedding-admin.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;"
+    if [ "${2:-yes}" = no ]; then printf '%s\n' "const embeddingAdmin = require('./rust-embedding-admin.cjs');"
+    else printf '%s\n' "  reread: require('./rust-embedding-admin.cjs').frontOwns() }));"; fi
+  } > "$w/server/index.cjs"
+  if [ "${2:-yes}" = no ]; then cp "$work/ea-config-old.saved" "$ex_core/embedding-config.cjs"; else cp "$work/ea-config-new.saved" "$ex_core/embedding-config.cjs"; fi
+}
+ea_old_core() { # the Core as it was before this block (embedding-config.cjs back, or gone when there was none)
+  rm -f "$ex_core/rust-embedding-admin.cjs"; cp "$work/ex-index.saved" "$w/server/index.cjs"
+  if [ "$ea_config_had" = yes ]; then cp "$work/ea-config-orig.saved" "$ex_core/embedding-config.cjs"; else rm -f "$ex_core/embedding-config.cjs"; fi
+  if [ "$ea_service_had" = yes ]; then cp "$work/ea-service-orig.saved" "$ex_core/embedding-service.cjs"; else rm -f "$ex_core/embedding-service.cjs"; fi
+}
+ea_front() { cp "$work/ea-front.saved" "$ex_rs/embedding_admin_routes.rs"; }
+ea_old_core; rm -f "$ex_rs/embedding_admin_routes.rs"; ex_try ea-old-old
+check "embedding admin old/old: no front route on either side assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+ea_core; ex_try ea-old-front-new-core
+check "embedding admin: an old front beside a Core with the refusal and the re-read (a Core ahead) assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+ea_core; ea_front; ex_try ea-new-new
+check "embedding admin new/new: the front's route beside Core's refusal and re-read assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+ea_old_core; ea_front; ex_try ea-no-core-module
+check "embedding admin mix: the front's route beside a Core without rust-embedding-admin.cjs is refused" 'refused "embedding admin pairing: the Rust front answers /api/embedding .* but Core does not refuse it"'
+ea_core no yes; ea_front; ex_try ea-not-mounted
+check "embedding admin mix: a Core that loads the module but does not mount the refusal is refused" 'refused "embedding admin pairing: the Rust front answers /api/embedding .* but Core does not refuse it"'
+ea_core; sed "s/=== 'rust'/=== 'native'/" "$work/ea-core.saved" > "$ex_core/rust-embedding-admin.cjs"; ea_front; ex_try ea-switch
+check "embedding admin mix: a Core whose switch value differs from the front's is refused" 'refused "embedding admin pairing: .* do not read the same switch value"'
+ea_core yes no; ea_front; ex_try ea-no-reread
+check "embedding admin mix: a Core that refuses the path but never reads the configuration again is refused" 'refused "embedding admin pairing: the Rust front writes embedding-config.json but Core.s embedding configuration does not read it again"'
+ea_core; cp "$work/ea-config-old.saved" "$ex_core/embedding-config.cjs"; ea_front; ex_try ea-no-refresh
+check "embedding admin mix: a Core whose index.cjs asks for the re-read but whose configuration cannot re-read is refused" 'refused "embedding admin pairing: the Rust front writes embedding-config.json but Core.s embedding configuration does not read it again"'
+ea_core yes no; cp "$work/ea-config-new.saved" "$ex_core/embedding-config.cjs"; ea_front; ex_try ea-no-reread-wiring
+check "embedding admin mix: a Core that can re-read but whose index.cjs never switches it on is refused" 'refused "embedding admin pairing: the Rust front writes embedding-config.json but Core.s embedding configuration does not read it again"'
+ea_core yes yes no; ea_front; ex_try ea-no-intent-core
+check "embedding admin mix: a Core that does not read the front's announced service changes is refused" 'refused "embedding admin pairing: the Rust front announces its embedding service changes but Core does not read them"'
+ea_core; printf '%s\n' '// no announcement here' > "$ex_core/embedding-service.cjs"; ea_front; ex_try ea-intent-wired-not-read
+check "embedding admin mix: a Core that hands the service the intent file but whose service does not read it is refused" 'refused "embedding admin pairing: the Rust front announces its embedding service changes but Core does not read them"'
+ea_core yes yes no; cp "$work/ea-service-new.saved" "$ex_core/embedding-service.cjs"; ea_front; ex_try ea-intent-read-not-wired
+check "embedding admin mix: a Core whose service could read the announcement but whose index.cjs never hands it the file is refused" 'refused "embedding admin pairing: the Rust front announces its embedding service changes but Core does not read them"'
+ea_core; grep -v INTENT_PROTOCOL "$work/ea-front.saved" > "$ex_rs/embedding_admin_routes.rs"; ex_try ea-no-intent-front
+check "embedding admin mix: a front that changes the service without announcing it is refused" 'refused "embedding admin pairing: the Rust front changes the embedding service without announcing it"'
+ea_core; rm -f "$ex_rs/embedding_admin_routes.rs"; printf '%s\n' 'pub const SWITCH: &str = "NOEVIA_RUST_EMBEDDING_ADMIN";' > "$ex_rs/moved_embedding.rs"; ex_try ea-moved
+check "embedding admin: a front naming NOEVIA_RUST_EMBEDDING_ADMIN without embedding_admin_routes.rs is refused, not read as old" 'refused "names NOEVIA_RUST_EMBEDDING_ADMIN but has no bins/noevia-server/src/embedding_admin_routes.rs"'
+rm -f "$ex_rs/moved_embedding.rs"; ea_old_core
+rm -f "$ex_rs/moved_proxy.rs" "$ex_rs/model_manager_routes.rs" "$ex_core/rust-model-manager-proxy.cjs" "$ex_core/rust-model-manager-scan-cache.cjs"
 rm -f "$ex_rs/moved_executor.rs" "$ex_rs/code_routes.rs" "$ex_core/rust-code-executor.cjs" "$rz/crates/chat-turn/src/prepared.rs"
 rmdir "$rz/crates/chat-turn/src" "$rz/crates/chat-turn" "$rz/crates" 2>/dev/null || :
 cp "$work/ex-index.saved" "$w/server/index.cjs"
@@ -4780,6 +4959,19 @@ check "a folder plan route that is not exactly POST is refused" 'refused "projec
 sw_plan='methods = ["POST"]'
 sw_try source-work-pair-again
 check "the matching source operations pair still assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+# noevia-core R10a: a Core that carries no storage latch at all (no storage-latch.cjs, its index names no
+# storage-latch.db) has nothing to pair with the front's latch and assembles; half a copy is still refused.
+cp "$w/server/index.cjs" "$work/sw-index-latched"
+grep -v "storage-latch" "$work/sw-index-latched" > "$w/server/index.cjs"
+rm -f "$w/server/storage-latch.cjs"
+sw_try source-work-no-latch
+check "a Core without any storage latch (R10a) pairs with a source-work front and assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+cp "$work/sw-index-latched" "$w/server/index.cjs"
+sw_try source-work-latch-named-no-module
+check "a Core that names the latch file but lacks storage-latch.cjs is refused" 'refused "project source work ownership pairing: Core lacks its reader of the storage latch it names"'
+cp "$work/sw-latch-core" "$w/server/storage-latch.cjs"
+sw_try source-work-pair-latch-back
+check "a Core with its latch copy back pairs again" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
 rm -f "$w/server/rust-project-source-work.cjs" "$w/server/rust-source-ops.cjs" "$w/server/storage-latch.cjs" "$w/server/large-document-lock.cjs" "$w/server/large-document-file-lock.cjs" "$rz/crates/server-projects/src/storage_latch.rs" "$rz/crates/server-projects/src/source_ops.rs" "$rz/crates/server-projects/src/extract.rs"
 cat > "$w/server/rust-source-jobs.cjs" <<'JS'
 const OWNED_ROUTES = Object.freeze(new Set([
