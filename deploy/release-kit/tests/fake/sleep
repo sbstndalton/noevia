@@ -1,4 +1,6 @@
 #!/bin/bash
-# Fake sleep: advances the fake clock ($FAKE/now) instead of waiting.
+# Fake sleep: advances the fake clock ($FAKE/now) instead of waiting. $FAKE/on_sleep, when present, runs once at the
+# first sleep (a test changes another container while the checks run) and is removed.
 [ -f "${FAKE:-}/now" ] && echo $(( $(cat "$FAKE/now") + ${1%%.*} )) >"$FAKE/now"
+if [ -f "${FAKE:-}/on_sleep" ]; then mv "$FAKE/on_sleep" "$FAKE/on_sleep.ran"; bash "$FAKE/on_sleep.ran"; fi
 exit 0

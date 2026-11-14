@@ -10,10 +10,14 @@
 #   leaf *_IMPL keys   forward -|python -> rust                     rollback rust -> -|python (back to what it was)
 # Mechanics: one .env line, plus one line `KEY: ${KEY:-}` in the override's diary environment when the key goes
 # absent<->set (a key the base Compose file maps itself edits .env only); Compose must resolve exactly the new value and
-# nothing else; Diary-only recreate through the release's up.sh call; verify; automatic restore on any failed check.
+# nothing else; Diary-only recreate through the release's up.sh call; verify; on a forward run, automatic restore when a
+# check of the Diary fails.
 # Forward runs are bound to the live Diary release (DIARY_VERSION/DIARY_IMAGE) and need a read DRY run (#2632).
 # #2636: with ROLLBACK=1 the image, DIARY_VERSION and Rust-process checks are skipped, so a switch line can always be
-# removed, after a Diary image rollback too; the image must stay the one that ran before. Prints no env value except
+# removed, after a Diary image rollback too; the image must stay the one that ran before. #2807: a rollback NEVER puts its
+# files back (they hold the value it takes away): a failed check after its edit prints `rollback=committed
+# checks_failed=<reason>` and exits 1. Another container of the project changing during the checks is a WARN on both
+# kinds of run, never a restore (compared with the list read before the edit). Prints no env value except
 # KEY's own (a tenant UUID is not a secret). Every time it prints comes from the clock.
 # No `set -E`: a failure inside a $(...) check must not run the restore in that subshell (it runs once, from the check).
 set -euo pipefail; umask 077; trap '' HUP PIPE
@@ -121,30 +125,42 @@ restore() { local why=$1; trap - ERR; set +e; echo "RESTORE reason=$why"; docker
   (cd "$C" && timeout 300 bash "$UP" "${UPC[@]}") >"$B/up-restore.out" 2>&1
   echo "restore_up_rc=$? image=$(insp "$DI" '{{.Image}}' | cut -c8-19) health=$(insp "$DI" '{{.State.Health.Status}}')"
   [ "$(env_get "$ENV" "$KEY")" = "$OLD" ] && [ "$(insp "$DI" '{{.State.Health.Status}}')" = healthy ] && echo automatic_restore=complete || echo "automatic_restore=FAILED manual_recovery_required=1"; exit 1; }
-trap 'restore err_line_$LINENO' ERR; trap 'restore signal_TERM' TERM; trap 'restore signal_INT' INT
+# A rollback's failed check (#2807): the files are never put back. Say what is on disk and in the Diary, and exit 1.
+kept() { local why=$1 ev oc; trap - ERR TERM INT; set +e; echo "CHECK_FAILED reason=$why"; docker logs --tail 300 "$DI" >"$B/diary-failed.log" 2>&1
+  ev=$(env_get "$ENV" "$KEY"); oc=$(grep -cxF -- "$CLINE" "$OVR"); echo "diary now: image=$(insp "$DI" '{{.Image}}' | cut -c8-19) status=$(insp "$DI" '{{.State.Status}}') health=$(insp "$DI" '{{.State.Health.Status}}')"
+  if [ "$ev" = "$NEW" ] && [ "$oc" = "$need" ]; then
+    [[ "$KEY" != *_IMPL ]] || rm -f "$DF/state/$KEY.before"
+    echo "rollback=committed checks_failed=$why ($KEY=[$NEW] in .env and the override; Diary health NOT confirmed; no automatic restore: it would put [$OLD] back. Read $B/diary-failed.log, then fix forward or roll the Diary image back) $(kit_now)"
+  else echo "rollback=incomplete checks_failed=$why (.env $KEY=[$ev], override lines=$oc; nothing was put back) $(kit_now)"; fi; exit 1; }
+fail() { if [ "$R" = 1 ]; then kept "$1"; else restore "$1"; fi; }
+WARN=; warn() { echo "WARN $1 (another container: reported only, the switch is kept)"; WARN="$WARN$1 "; }
+trap 'fail err_line_$LINENO' ERR; trap 'fail signal_TERM' TERM; trap 'fail signal_INT' INT
 mv -Tf "$T" "$ENV"; mv -Tf "$TO" "$OVR"
 echo "files committed (env 1 line, override $want line); compose resolved [$cv]; diary up $(kit_now)"
 t_up0=$(kit_epoch)
-(cd "$C" && timeout 300 bash "$UP" "${UPC[@]}") >"$B/up-diary.out" 2>&1 || restore diary_up_failed
-[ "$(insp "$DI" '{{.Image}}')" = "$IMG0" ] || restore image_changed
-[ "$(insp "$DI" '{{.State.Health.Status}}')" = healthy ] || restore not_healthy
-[ "$(cval "$KEY")" = "$NEW" ] || restore container_value
-docker exec "$WEB" node -e "fetch('$HEALTH',{headers:{Authorization:'Bearer '+process.env.DIARY_AUTH_TOKEN}}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))" || restore web_to_diary
-[ "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$URL/api/diary/source")" = 401 ] || restore signed_out_not_401
-sleep 15; [ "$(insp "$DI" '{{.RestartCount}}')" = 0 ] && [ "$(insp "$DI" '{{.State.Status}}')" = running ] || restore restarting
+(cd "$C" && timeout 300 bash "$UP" "${UPC[@]}") >"$B/up-diary.out" 2>&1 || fail diary_up_failed
+[ "$(insp "$DI" '{{.Image}}')" = "$IMG0" ] || fail image_changed
+[ "$(insp "$DI" '{{.State.Health.Status}}')" = healthy ] || fail not_healthy
+[ "$(cval "$KEY")" = "$NEW" ] || fail container_value
+# The two checks through web need a running web; web is another container, so without it they are a WARN.
+if [ "$(insp "$WEB" '{{.State.Status}}' 2>/dev/null || true)" = running ]; then
+  docker exec "$WEB" node -e "fetch('$HEALTH',{headers:{Authorization:'Bearer '+process.env.DIARY_AUTH_TOKEN}}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))" || fail web_to_diary
+  [ "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$URL/api/diary/source")" = 401 ] || fail signed_out_not_401
+else warn "web_not_running:$WEB(web_to_diary_and_signed_out_checks_skipped)"; fi
+sleep 15; [ "$(insp "$DI" '{{.RestartCount}}')" = 0 ] && [ "$(insp "$DI" '{{.State.Status}}')" = running ] || fail restarting
 if [ "$IMG0" = "$CAND_ID" ]; then
   wr=$(want_rust); n=0; ok=0; rp=x
   while [ $n -lt 20 ]; do rp=$(rust_procs)
     if [ "$wr" = 1 ] && [ "$rp" -ge 1 ]; then ok=1; break; fi
     if [ "$wr" = 0 ] && [ "$rp" = 0 ]; then ok=1; break; fi
     n=$((n+1)); sleep 3; done
-  [ $ok = 1 ] || restore "rust_process_expected_${wr}_found_${rp}"
+  [ $ok = 1 ] || fail "rust_process_expected_${wr}_found_${rp}"
 fi
 DL=$(docker logs --since "$(insp "$DI" '{{.State.StartedAt}}')" "$DI" 2>&1) || DL=
-[ "$(grep -cE 'DIARY_RUST_[A-Z]+: .* is not one of' <<<"$DL" || true)" = 0 ] || restore switch_value_refused_by_diary
-[ "$(grep -c 'Traceback' <<<"$DL" || true)" = 0 ] || restore traceback_in_diary_log
-ids >"$B/identity-after.txt"; ch=$(idcmp "$B/identity-before.txt" "$B/identity-after.txt" | tr '\n' ' '); [ -z "$ch" ] || restore "other_container_changed:$ch"
+[ "$(grep -cE 'DIARY_RUST_[A-Z]+: .* is not one of' <<<"$DL" || true)" = 0 ] || fail switch_value_refused_by_diary
+[ "$(grep -c 'Traceback' <<<"$DL" || true)" = 0 ] || fail traceback_in_diary_log
+ids >"$B/identity-after.txt"; ch=$(idcmp "$B/identity-before.txt" "$B/identity-after.txt" | paste -sd, -); [ -z "$ch" ] || warn "other_container_changed:$ch"
 trap - ERR TERM INT
 # A leaf's value before its flip, for diary-rollback-switch.sh (back to what it was).
 if [[ "$KEY" == *_IMPL ]]; then if [ "$R" = 1 ]; then rm -f "$DF/state/$KEY.before"; else printf '%s\n' "$OLD" >"$DF/state/$KEY.before"; fi; fi
-echo "switch=verified $KEY=[$NEW] diary=$(insp "$DI" '{{.Id}}' | cut -c1-12) image=${IMG0:7:12} restarts=0 healthy rust_process=$(rust_procs) recreate_s=$(( $(kit_epoch) - t_up0 )) backup=$B $(kit_now)"
+echo "switch=verified $KEY=[$NEW] diary=$(insp "$DI" '{{.Id}}' | cut -c1-12) image=${IMG0:7:12} restarts=0 healthy rust_process=$(rust_procs) recreate_s=$(( $(kit_epoch) - t_up0 )) warnings=[$WARN] backup=$B $(kit_now)"

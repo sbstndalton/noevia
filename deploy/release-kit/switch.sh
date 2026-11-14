@@ -10,11 +10,15 @@
 # this edits exactly ONE .env line (temp file, same owner/mode, mv) and, only when the key goes absent<->set, exactly ONE
 # line `KEY: ${KEY:-}` in the override's web environment (after the anchor line). Back to '-' leaves both files
 # byte-identical to before the flip. Recreates web only with the release's up.sh call (same image; --no-build --pull
-# never --no-deps), verifies, and on any failed check after the edit puts both files back and recreates web again.
+# never --no-deps), verifies, and on a failed check of web after the edit puts both files back and recreates web again.
 # Forward runs are bound to the live release (WEB_VERSION/WEB_IMAGE in kit.conf) and need a read DRY run (#2632).
 # A rollback only removes a switch (NEW must be '-'): it runs on whatever image and version are live (after a web image
-# rollback too, so a switch line can always be removed), needs no DRY and verifies that the image did not change. Never touches SQLite, other containers, the key directory or
-# models. Prints no env value except KEY's own. Every time it prints comes from the clock.
+# rollback too, so a switch line can always be removed), also while web is not running, needs no DRY and verifies that
+# the image did not change. #2807: a rollback NEVER puts its files back (they hold the switch it removes): a failed
+# check after its edit prints `rollback=committed checks_failed=<reason>` (switch removed, health not confirmed) and
+# exits 1. Facts about other containers (the egress, the rest of the Compose project) are read before the edit and
+# compared after it; a change there is a WARN on both kinds of run, never a restore. Never touches SQLite, other
+# containers, the key directory or models. Prints no env value except KEY's own. Every time it prints comes from the clock.
 # No `set -E`: a failure inside a $(...) check must not run the restore in that subshell (it runs once, from the check).
 set -euo pipefail; umask 077; trap '' HUP PIPE
 HERE=$(cd -- "$(dirname -- "$0")" && pwd); . "$HERE/lib.sh"; KIT_PREFIX=switch
@@ -56,7 +60,9 @@ if [ "$R" != 1 ]; then
 else
   [ "$IMG0" = "$NID" ] && [ "$EV" = "$V" ] || echo "rollback on the live image ${IMG0:7:12} (not this kit's release ${V:0:7}): allowed for a rollback"
 fi
-[ "$(insp "$WEB" '{{.State.Status}}')" = running ] || die web_not_running
+WS=$(insp "$WEB" '{{.State.Status}}')
+if [ "$R" != 1 ]; then [ "$WS" = running ] || die web_not_running
+else [ "$WS" = running ] || echo "rollback while web is $WS: allowed for a rollback (#2807)"; fi
 [ -z "$(tail -c1 "$ENV")" ] && [ -z "$(tail -c1 "$OVR")" ] || die file_without_final_newline
 [ "$(cenv)" = "$OLD" ] || die container_value_not_old
 [ "$(env_get "$ENV" "$KEY")" = "$OLD" ] || die env_value_not_old
@@ -67,8 +73,12 @@ if [ "$OLD" = - ]; then [ "$oc" = 0 ] || die override_line_present; else [ "$oc"
 [ "$(grep -c -- "$KEY" "$BASE" || true)" = 0 ] || die key_in_base_compose
 if [ "$R" != 1 ]; then GATE_SKIP_SWITCHES=1 timeout 90 bash "$GATE" || die idle_gate
 else GATE_SKIP_SWITCHES=1 timeout 90 bash "$GATE" || echo gate_not_idle_rollback_proceeds; fi
+# #2807: the egress is read BEFORE the edit; after it only a change from this is reported (its RestartCount adds up over
+# the container's life, so it is compared, never required to be 0). A forward flip needs a running egress.
+EG0=$(insp "$EG" '{{.Id}} {{.RestartCount}} {{.State.StartedAt}} {{.State.Status}}' 2>/dev/null) || EG0="absent - - absent"
+[ "$R" = 1 ] || [ "${EG0##* }" = running ] || die "egress_not_running_before:$EG"
 install -d -m 0700 "$B"; cp -p "$ENV" "$B/.env"; cp -p "$OVR" "$B/override.yml"; cp "$BASE" "$B/base.yml"; ids >"$B/identity-before.txt"
-khash >"$B/key-before.sha256"; insp "$WEB" '{{.Id}} restarts={{.RestartCount}} started={{.State.StartedAt}}' >"$B/web-before.txt"
+khash >"$B/key-before.sha256"; insp "$WEB" '{{.Id}} restarts={{.RestartCount}} started={{.State.StartedAt}}' >"$B/web-before.txt"; echo "$EG0" >"$B/egress-before.txt"
 (cd "$B" && sha256sum .env override.yml base.yml >SHA256SUMS); echo "backup=$B"
 # ---- edits (temp files beside the targets, then mv) ----
 T=$(mktemp "$A/config/.sw.XXXXXX"); env_put "$B/.env" "$KEY" "$NEW" >"$T"
@@ -101,23 +111,33 @@ restore() { local why=$1; trap - ERR; set +e; echo "RESTORE reason=$why"; docker
   timeout 300 bash "$UP" "${UPC[@]}" >"$B/up-restore.out" 2>&1
   echo "restore_up_rc=$? image=$(insp "$WEB" '{{.Image}}' | cut -c8-19) health=$(insp "$WEB" '{{.State.Health.Status}}') value=[$(cenv)]"
   [ "$(cenv)" = "$OLD" ] && [ "$(insp "$WEB" '{{.State.Health.Status}}')" = healthy ] && echo automatic_restore=complete || echo "automatic_restore=FAILED manual_recovery_required=1"; exit 1; }
-trap 'restore err_line_$LINENO' ERR; trap 'restore signal_TERM' TERM; trap 'restore signal_INT' INT
+# A rollback's failed check (#2807): the files are never put back. Say what is on disk and in web, and exit 1.
+kept() { local why=$1 ev oc; trap - ERR TERM INT; set +e; echo "CHECK_FAILED reason=$why"; docker logs --tail 300 "$WEB" >"$B/web-failed.log" 2>&1
+  ev=$(env_get "$ENV" "$KEY"); oc=$(grep -cxF -- "$CLINE" "$OVR"); echo "web now: image=$(insp "$WEB" '{{.Image}}' | cut -c8-19) status=$(insp "$WEB" '{{.State.Status}}') health=$(insp "$WEB" '{{.State.Health.Status}}') value=[$(cenv)]"
+  if [ "$ev" = - ] && [ "$oc" = 0 ]; then echo "rollback=committed checks_failed=$why ($KEY removed from .env and the override; web health NOT confirmed; no automatic restore: it would put the switch back on. Read $B/web-failed.log, then fix forward or roll the web image back) $(kit_now)"
+  else echo "rollback=incomplete checks_failed=$why (.env $KEY=[$ev], override lines=$oc; nothing was put back) $(kit_now)"; fi; exit 1; }
+fail() { if [ "$R" = 1 ]; then kept "$1"; else restore "$1"; fi; }
+WARN=; warn() { echo "WARN $1 (another container: reported only, the switch is kept)"; WARN="$WARN$1 "; }
+trap 'fail err_line_$LINENO' ERR; trap 'fail signal_TERM' TERM; trap 'fail signal_INT' INT
 mv -Tf "$T" "$ENV"; mv -Tf "$TO" "$OVR"
 echo "files committed (env 1 line, override $want line); compose resolved [$cv]; web up $(kit_now)"
-timeout 300 bash "$UP" "${UPC[@]}" >"$B/up-web.out" 2>&1 || restore web_up_failed
-[ "$(insp "$WEB" '{{.Image}}')" = "$IMG0" ] || restore image_changed
-[ "$(insp "$WEB" '{{.State.Health.Status}}')" = healthy ] || restore not_healthy
-[ "$(cenv)" = "$NEW" ] || restore container_value
-sleep 15; for n in "$WEB" "$EG"; do [ "$(insp "$n" '{{.RestartCount}}')" = 0 ] && [ "$(insp "$n" '{{.State.Status}}')" = running ] || restore "restarting_$n"; done
-ok=0; for _ in $(seq 1 45); do L=$(docker logs -t "$WEB" 2>&1) || L=; read -r ta tb < <(awk '/"event":"egress.issuer_started"/{a=$1;b=""} /"event":"egress.control_ready"/&&a!=""&&b==""{b=$1} END{print a" "b}' <<<"$L"); [ -n "${tb:-}" ] && { ok=1; break; }; sleep 2; done; [ $ok = 1 ] || restore no_control_ready
+timeout 300 bash "$UP" "${UPC[@]}" >"$B/up-web.out" 2>&1 || fail web_up_failed
+[ "$(insp "$WEB" '{{.Image}}')" = "$IMG0" ] || fail image_changed
+[ "$(insp "$WEB" '{{.State.Health.Status}}')" = healthy ] || fail not_healthy
+[ "$(cenv)" = "$NEW" ] || fail container_value
+sleep 15; [ "$(insp "$WEB" '{{.RestartCount}}')" = 0 ] && [ "$(insp "$WEB" '{{.State.Status}}')" = running ] || fail "restarting_$WEB"
+ok=0; for _ in $(seq 1 45); do L=$(docker logs -t "$WEB" 2>&1) || L=; read -r ta tb < <(awk '/"event":"egress.issuer_started"/{a=$1;b=""} /"event":"egress.control_ready"/&&a!=""&&b==""{b=$1} END{print a" "b}' <<<"$L"); [ -n "${tb:-}" ] && { ok=1; break; }; sleep 2; done; [ $ok = 1 ] || fail no_control_ready
 DL=$(docker logs "$WEB" 2>&1) || DL=
-[ "$(awk '/"event":"egress.issuer_started"/{n++; k=/"key":"kept"/} END{print n+0":"k+0}' <<<"$DL")" = 1:1 ] || restore issuer_not_kept_once
-[ "$(grep -cE '"event":"egress\.(control_rekeyed|issuer_unavailable|key_superseded|control_rekey_refused)"' <<<"$DL" || true)" = 0 ] || restore issuer_refusal_or_rekey
-[ "$(khash)" = "$(cat "$B/key-before.sha256")" ] || restore key_changed
+[ "$(awk '/"event":"egress.issuer_started"/{n++; k=/"key":"kept"/} END{print n+0":"k+0}' <<<"$DL")" = 1:1 ] || fail issuer_not_kept_once
+[ "$(grep -cE '"event":"egress\.(control_rekeyed|issuer_unavailable|key_superseded|control_rekey_refused)"' <<<"$DL" || true)" = 0 ] || fail issuer_refusal_or_rekey
+[ "$(khash)" = "$(cat "$B/key-before.sha256")" ] || fail key_changed
 [ "$R" = 1 ] && rv=$EV || rv=$V
-jq -e --arg v "$rv" '.ready==true and .version==$v' <<<"$(curl -sS --max-time 5 "$URL/api/ready")" >/dev/null || restore ready_version
-[ "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$URL/api/projects")" = 401 ] || restore auth_not_denied
-ref=$(grep -cE 'must be (off, shadow or on|node, native)|needs account ids|switch.*refus' <<<"$DL" || true); [ "$ref" = 0 ] || restore switch_refused
-ids >"$B/identity-after.txt"; ch=$(idcmp "$B/identity-before.txt" "$B/identity-after.txt" | tr '\n' ' '); [ -z "$ch" ] || restore "other_container_changed:$ch"
+jq -e --arg v "$rv" '.ready==true and .version==$v' <<<"$(curl -sS --max-time 5 "$URL/api/ready")" >/dev/null || fail ready_version
+[ "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$URL/api/projects")" = 401 ] || fail auth_not_denied
+ref=$(grep -cE 'must be (off, shadow or on|node, native)|needs account ids|switch.*refus' <<<"$DL" || true); [ "$ref" = 0 ] || fail switch_refused
+ids >"$B/identity-after.txt"; ch=$(idcmp "$B/identity-before.txt" "$B/identity-after.txt" | paste -sd, -); [ -z "$ch" ] || warn "other_container_changed:$ch"
+EG1=$(insp "$EG" '{{.Id}} {{.RestartCount}} {{.State.StartedAt}} {{.State.Status}}' 2>/dev/null) || EG1="absent - - absent"
+read -r _ r0 _ s0 <<<"$EG0"; read -r _ r1 _ s1 <<<"$EG1"
+[ "$EG1" = "$EG0" ] || warn "egress_changed_during_check:$EG(restarts=$r0->$r1,status=$s0->$s1)"
 trap - ERR TERM INT
-echo "switch=verified $KEY=[$NEW] web=$(insp "$WEB" '{{.Id}}' | cut -c1-12) image=${IMG0:7:12} restarts=0 healthy key=kept_no_rotation ready=$rv backup=$B $(kit_now)"
+echo "switch=verified $KEY=[$NEW] web=$(insp "$WEB" '{{.Id}}' | cut -c1-12) image=${IMG0:7:12} restarts=0 healthy key=kept_no_rotation ready=$rv warnings=[$WARN] backup=$B $(kit_now)"

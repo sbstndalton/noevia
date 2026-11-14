@@ -150,6 +150,42 @@ check "a kit.conf with a repeated or unknown key is refused" '[ $rc != 0 ] && gr
 printf 'GATE=$(id)\n' >"$K/kit2.conf"; run env KIT_CONF="$K/kit2.conf" bash "$K/switch.sh" NOEVIA_CODE_EXECUTOR rust -
 check "a kit.conf value can never carry a command" '[ $rc != 0 ] && grep -q conf_line_unreadable <<<"$out"'
 
+# #2807: a rollback never puts the switch back on; facts about other containers are compared with their values before
+# the edit and only warn, on both kinds of run.
+flipw() { run env DRY=1 bash "$K/switch.sh" "$@"; local d; d=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out"); tick 61; run env CONFIRM_DRY="$d" bash "$K/switch.sh" "$@"; }
+files() { h "$A/config/.env" "$C/docker-compose.override.yml"; }
+ups() { grep -c "^up " "$FAKE/events" 2>/dev/null || true; }
+# sandbox <hh>: a QA container of the project that is recreated (a new start time) while the checks run.
+sandbox() { mkdir -p "$FAKE/c/cowork-qa-sandbox-1"; echo cowork >"$FAKE/c/cowork-qa-sandbox-1/Project"; echo sha256:qa-sandbox >"$FAKE/c/cowork-qa-sandbox-1/Image"
+  printf 'echo 2026-01-01T%s:05:05Z >"%s/c/cowork-qa-sandbox-1/Started"\n' "$1" "$FAKE" >"$FAKE/on_sleep"; }
+setup s5; before=$(files); echo 1 >"$FAKE/c/cowork-egress-rs-1/RC"
+flipw NOEVIA_RUST_MCP_CALLS 1 -
+check "#2807: a flip with the egress RestartCount already 1 before it verifies (a delta, not a value)" '[ $rc = 0 ] && grep -q "^switch=verified NOEVIA_RUST_MCP_CALLS=\[1\].*warnings=\[\]" <<<"$out" && ! grep -q RESTORE <<<"$out" && [ "$(cat "$F"/bak/NOEVIA_RUST_MCP_CALLS-*/egress-before.txt | cut -d" " -f2)" = 1 ]'
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_MCP_CALLS
+check "#2807: its rollback with the egress count 1 removes the switch and verifies" '[ $rc = 0 ] && grep -q "^switch=verified NOEVIA_RUST_MCP_CALLS=\[-\].*warnings=\[\]" <<<"$out" && [ "$(files)" = "$before" ]'
+flipw NOEVIA_RUST_MCP_CALLS 1 -; sandbox 05; : >"$FAKE/events"
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_MCP_CALLS
+check "#2807: another project container recreated during a rollback's checks is a WARN; the removal stays, no restore" '[ $rc = 0 ] && grep -q "^WARN other_container_changed:changed:/cowork-qa-sandbox-1" <<<"$out" && grep -q "warnings=\[other_container_changed:changed:/cowork-qa-sandbox-1 \]" <<<"$out" && ! grep -q RESTORE <<<"$out" && [ "$(ups)" = 1 ] && [ "$(files)" = "$before" ] && [ "$(cenv NOEVIA_RUST_MCP_CALLS)" = - ]'
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -; d=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out"); tick 61; sandbox 07
+run env CONFIRM_DRY="$d" bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -
+check "#2807: the same during a forward flip warns and keeps the flip" '[ $rc = 0 ] && grep -q "^WARN other_container_changed:changed:/cowork-qa-sandbox-1" <<<"$out" && ! grep -q RESTORE <<<"$out" && [ "$(cenv NOEVIA_RUST_MCP_CALLS)" = 1 ]'
+printf 'echo 2 >"%s/c/cowork-egress-rs-1/RC"; echo 2026-01-01T06:06:06Z >"%s/c/cowork-egress-rs-1/Started"\n' "$FAKE" "$FAKE" >"$FAKE/on_sleep"
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_MCP_CALLS
+check "#2807: an egress restart during a rollback's checks is named as a delta and only warns" '[ $rc = 0 ] && grep -q "^WARN egress_changed_during_check:cowork-egress-rs-1(restarts=1->2,status=running->running)" <<<"$out" && [ "$(files)" = "$before" ]'
+flipw NOEVIA_RUST_MCP_CALLS 1 -; echo restarting >"$FAKE/c/cowork-web-1/Status"
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_DRIVE_TOOLS 1 -
+check "a forward flip still refuses while web is not running" '[ $rc != 0 ] && grep -q switch_error=web_not_running <<<"$out"'
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_MCP_CALLS
+check "#2807: a rollback runs while web is not running (a crash-restart loop) and verifies" '[ $rc = 0 ] && grep -q "rollback while web is restarting" <<<"$out" && grep -q "^switch=verified NOEVIA_RUST_MCP_CALLS=\[-\]" <<<"$out" && [ "$(files)" = "$before" ]'
+flipw NOEVIA_RUST_MCP_CALLS 1 -; echo 200 >"$FAKE/http_code"; : >"$FAKE/events"
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_MCP_CALLS; rm -f "$FAKE/http_code"
+check "#2807: a rollback whose check of web fails keeps the switch removed, says so and exits 1 (no restore, one recreate)" '[ $rc = 1 ] && grep -q "^CHECK_FAILED reason=auth_not_denied" <<<"$out" && grep -q "^rollback=committed checks_failed=auth_not_denied" <<<"$out" && ! grep -qE "RESTORE|automatic_restore" <<<"$out" && [ "$(ups)" = 1 ] && [ "$(files)" = "$before" ] && [ "$(cenv NOEVIA_RUST_MCP_CALLS)" = - ]'
+flipw NOEVIA_RUST_MCP_CALLS 1 -; touch "$FAKE/up_fail"
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_MCP_CALLS
+check "#2807: a rollback whose recreate fails keeps the files without the switch" '[ $rc = 1 ] && grep -q "^rollback=committed checks_failed=web_up_failed" <<<"$out" && ! grep -q RESTORE <<<"$out" && [ "$(files)" = "$before" ]'
+up web; echo exited >"$FAKE/c/cowork-egress-rs-1/Status"; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -
+check "a forward flip refuses when the egress is not running before the edit" '[ $rc != 0 ] && grep -q "switch_error=egress_not_running_before:cowork-egress-rs-1" <<<"$out"'
+
 run bash -c ". '$kit/lib.sh'; kit_conf '$kit/kit.conf.example' && echo \$CONF_ROLLBACK_VERSION"
 check "kit.conf.example parses" '[ $rc = 0 ] && [ "$out" = fedcba9876543210fedcba9876543210fedcba98 ]'
 
