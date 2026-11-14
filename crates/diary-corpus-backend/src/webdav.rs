@@ -49,8 +49,16 @@ pub fn clean_etag(etag: Option<&str>) -> Option<String> {
     }
 }
 
-/// `urlparse(url).path`: the path of an absolute or relative reference, still encoded.
-fn url_path(url: &str) -> &str {
+/// urlsplit's input cleaning: leading C0 controls and spaces stripped, tab / CR / LF removed.
+fn clean(url: &str) -> String {
+    url.trim_start_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\r' | '\n'))
+        .collect()
+}
+
+/// The split of a cleaned reference: (authority or None, path, rest from `?`/`#`).
+fn split_reference(url: &str) -> (Option<&str>, &str) {
     let rest = match url.find(':') {
         Some(i)
             if url.get(..i).is_some_and(|s| {
@@ -63,14 +71,74 @@ fn url_path(url: &str) -> &str {
         }
         _ => url,
     };
-    let rest = match rest.strip_prefix("//") {
-        Some(after) => after
-            .find(['/', '?', '#'])
-            .map_or("", |i| after.get(i..).unwrap_or_default()),
-        None => rest,
+    let (authority, rest) = match rest.strip_prefix("//") {
+        Some(after) => {
+            let end = after.find(['/', '?', '#']).unwrap_or(after.len());
+            (after.get(..end), after.get(end..).unwrap_or_default())
+        }
+        None => (None, rest),
     };
     let end = rest.find(['?', '#']).unwrap_or(rest.len());
-    rest.get(..end).unwrap_or_default()
+    (authority, rest.get(..end).unwrap_or_default())
+}
+
+/// `urlparse(url).path`, still encoded. Named difference (README D10): urlparse also cuts
+/// `;params` off the last segment (a file named `a;b.md` would be listed as `a`); this port keeps
+/// the whole segment.
+fn url_path(url: &str) -> String {
+    split_reference(&clean(url)).1.to_owned()
+}
+
+/// httpx's `normalize_path`: dot segments removed (RFC 3986 5.2.4) when there are any.
+fn normalize_path(path: &str) -> String {
+    let components: Vec<&str> = path.split('/').collect();
+    if !path.contains('.') || !components.iter().any(|c| *c == "." || *c == "..") {
+        return path.to_owned();
+    }
+    let mut out: Vec<&str> = Vec::new();
+    for component in components {
+        match component {
+            "." => {}
+            ".." => {
+                if !(out.is_empty() || out == [""]) {
+                    out.pop();
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out.join("/")
+}
+
+/// httpx's `quote(path, safe=SUB_DELIMS + ":/[]@")`: valid `%XX` kept, every other character
+/// outside the unreserved and safe sets percent-encoded as UTF-8.
+fn quote_path(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut out = String::with_capacity(path.len());
+    let mut i = 0;
+    for (at, c) in path.char_indices() {
+        if at < i {
+            continue;
+        }
+        let escape = c == '%'
+            && bytes.get(at + 1).is_some_and(u8::is_ascii_hexdigit)
+            && bytes.get(at + 2).is_some_and(u8::is_ascii_hexdigit);
+        if escape {
+            out.push_str(path.get(at..at + 3).unwrap_or_default());
+            i = at + 3;
+            continue;
+        }
+        if c.is_ascii_alphanumeric() || "-._~!$&'()*+,;=:/[]@".contains(c) {
+            out.push(c);
+        } else {
+            let mut buf = [0u8; 4];
+            for b in c.encode_utf8(&mut buf).bytes() {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        i = at + c.len_utf8();
+    }
+    out
 }
 
 /// The space-address rule of S1 (noevia-services#239 `checks_first`): the decoded base path
@@ -108,7 +176,13 @@ impl<T: Transport> WebDavBackend<T> {
         sleep: Box<dyn Fn(f64) + Send + Sync>,
     ) -> Result<Self, Error> {
         let base_url = format!("{}/", config.base_url.trim_end_matches('/'));
-        let base_path = format!("{}/", unquote(url_path(&base_url)).trim_end_matches('/'));
+        let base_path = format!("{}/", unquote(&url_path(&base_url)).trim_end_matches('/'));
+        // httpx refuses a URL holding an ASCII control character (InvalidURL at the request).
+        if base_url.chars().any(|c| c.is_ascii_control()) {
+            return Err(Error::Value(
+                "WebDAV base_url holds a control character".into(),
+            ));
+        }
         let parsed = url::Url::parse(&base_url)
             .map_err(|_| Error::Value("WebDAV base_url is not a valid URL".into()))?;
         if !matches!(parsed.scheme(), "http" | "https") {
@@ -124,15 +198,20 @@ impl<T: Transport> WebDavBackend<T> {
             Some(port) => format!("{host}:{port}"),
             None => host.to_owned(),
         };
-        let authorization = (!config.username.is_empty()).then(|| {
-            format!(
-                "Basic {}",
-                STANDARD.encode(format!("{}:{}", config.username, config.password))
+        // httpx: the client's auth when a user name is configured, otherwise the URL's userinfo.
+        let (user, password) = if config.username.is_empty() {
+            (
+                unquote(parsed.username()),
+                parsed.password().map(unquote).unwrap_or_default(),
             )
-        });
+        } else {
+            (config.username.clone(), config.password.clone())
+        };
+        let authorization = (!user.is_empty() || !password.is_empty())
+            .then(|| format!("Basic {}", STANDARD.encode(format!("{user}:{password}"))));
         Ok(Self {
             checks_first: space_address(&base_path),
-            raw_base_path: url_path(&base_url).to_owned(),
+            raw_base_path: split_reference(&base_url).1.to_owned(),
             base_path,
             base_url,
             origin_host,
@@ -186,7 +265,12 @@ impl<T: Transport> WebDavBackend<T> {
         );
         let request = HttpRequest {
             method: method.into(),
-            path: format!("{}{}", self.raw_base_path, Self::rel(remote)),
+            // httpx normalises dot segments and quotes the path of the URL it is given.
+            path: quote_path(&normalize_path(&format!(
+                "{}{}",
+                self.raw_base_path,
+                Self::rel(remote)
+            ))),
             query: Vec::new(),
             headers,
             body: body.to_vec(),
@@ -263,6 +347,36 @@ fn text(node: roxmltree::Node<'_, '_>) -> String {
 /// `findtext(tag)`: `None` when no such child, its text (maybe empty) otherwise.
 fn find_text(node: roxmltree::Node<'_, '_>, local: &str) -> Option<String> {
     dav_child(node, local).map(text)
+}
+
+/// httpx's `.text`: the declared charset (UTF-8 when none), errors replaced. Named difference
+/// (README D9): charsets other than UTF-8, Latin-1 and ASCII are read as UTF-8.
+fn text_of(response: &HttpResponse) -> String {
+    let charset = response.header("content-type").and_then(|ct| {
+        ct.split(';').skip(1).find_map(|param| {
+            let (key, value) = param.split_once('=')?;
+            key.trim()
+                .eq_ignore_ascii_case("charset")
+                .then(|| value.trim().trim_matches('"').to_ascii_lowercase())
+        })
+    });
+    match charset.as_deref() {
+        Some("iso-8859-1" | "latin-1" | "latin1" | "l1" | "iso8859-1" | "iso_8859_1" | "cp819") => {
+            response.body.iter().map(|&b| char::from(b)).collect()
+        }
+        Some("ascii" | "us-ascii") => response
+            .body
+            .iter()
+            .map(|&b| {
+                if b.is_ascii() {
+                    char::from(b)
+                } else {
+                    '\u{fffd}'
+                }
+            })
+            .collect(),
+        _ => String::from_utf8_lossy(&response.body).into_owned(),
+    }
 }
 
 fn reply(message: &str) -> Error {
@@ -344,21 +458,18 @@ impl<T: Transport> CorpusBackend for WebDavBackend<T> {
     fn list_dir(&self, path: &str) -> Result<Vec<Entry>, Error> {
         let target = format!("{}/", path.trim_end_matches('/'));
         let headers = [("Depth", "1"), ("Content-Type", "application/xml")];
-        let response = self.request(
-            "PROPFIND",
-            &target,
-            &headers,
-            PROPFIND.as_bytes(),
-            Some(DEFAULT_READ_LIMIT),
-        )?;
+        let response = self.request("PROPFIND", &target, &headers, PROPFIND.as_bytes(), None)?;
         if response.status == 404 {
             return Ok(Vec::new());
         }
         refuse_redirect(&response)?;
         raise_for_status(&response)?;
-        // httpx's `.text`: the declared charset is not consulted here (UTF-8 with replacement).
-        let body = String::from_utf8_lossy(&response.body);
-        let doc = roxmltree::Document::parse(&body)
+        let body = text_of(&response);
+        let options = roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..roxmltree::ParsingOptions::default()
+        };
+        let doc = roxmltree::Document::parse_with_options(&body, options)
             .map_err(|_| reply("Invalid WebDAV directory response"))?;
         let root = doc.root_element();
         if root.tag_name().namespace() != Some(DAV) || root.tag_name().name() != "multistatus" {
@@ -375,7 +486,7 @@ impl<T: Transport> CorpusBackend for WebDavBackend<T> {
             if href.is_empty() {
                 return Err(reply("WebDAV directory response omitted a path"));
             }
-            let href_path = unquote(url_path(&href));
+            let href_path = unquote(&url_path(&href));
             let Some(rest) = href_path.strip_prefix(self.base_path.as_str()) else {
                 return Err(reply("WebDAV directory response escaped its root"));
             };

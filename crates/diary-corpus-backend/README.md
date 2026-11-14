@@ -12,7 +12,9 @@ noevia-services `diary/agent/` (pinned in `tests/oracle-services.ref`):
 | `managed_storage.py` `safe_key` | `snapshot::safe_key` |
 | `s3_storage.py` `S3CorpusBackend` (with `util.ensure_not_redirect`) | `s3::S3Backend` over an injected `http::Transport` |
 
-The WebDAV corpus backend is not ported yet (track R17 step d). The S3 backend has no network
+`webdav.py` `WebDAVCorpusBackend` (as changed by track S1, noevia-services#239) is
+`webdav::WebDavBackend`, built the same way and recorded against a two-dialect WebDAV stub
+(`tests/generate_webdav_fixtures.py`, `tests/webdav.rs`). The S3 backend has no network
 code: the caller supplies the transport (its HTTP client behind the storage gate, no redirects,
 no proxy) and the clock, probe id and retry sleep; `tests/generate_s3_fixtures.py` records the
 Python against an in-memory S3 stub (every request: method, raw path, query, signed headers,
@@ -56,4 +58,10 @@ is decided on those results.
   a listing must be UTF-8 (Python's parser honours a declared encoding); ElementTree's
   `ParseError` message is not reproduced. A listing's DOCTYPE and internal entities are read
   (as ElementTree does), within roxmltree's entity limits.
+- **D9** WebDAV: the base URL must be an absolute http(s) URL without control characters
+  (httpx fails at the first request otherwise); `max_retries=0` answers `(False, None, 0)` where
+  Python raises `UnboundLocalError`; a listing in a charset other than UTF-8, Latin-1 or ASCII is
+  read as UTF-8 (httpx honours any codec).
+- **D10** (finding noevia#2839) WebDAV listings keep a `;` in a file name: Python's `urlparse` cuts `;…` off the last
+  segment as "params", so a file `a;b.md` is listed as `a` (and then cannot be read).
 - `repr()` in messages treats unassigned code points as printable (Python escapes them).

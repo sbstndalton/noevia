@@ -247,7 +247,18 @@ fn recorded_exchanges() {
                     .map(|e| serde_json::to_value(e).unwrap()),
                 other => panic!("{label}: {other}"),
             };
-            check(&label, &step["expected"], got);
+            if name == "listing-semicolon" {
+                // Named difference D10: Python's urlparse cuts `;b.md` off as params and lists `a`.
+                assert_eq!(
+                    step["expected"]["value"][0]["name"], "a",
+                    "{label}: the recorded Python listing"
+                );
+                let got = got.unwrap();
+                assert_eq!(got[0]["name"], "a;b.md", "{label}");
+                assert_eq!(got[0]["path"], "d/a;b.md", "{label}");
+            } else {
+                check(&label, &step["expected"], got);
+            }
             assert_eq!(replay.left(), 0, "{label}: recorded requests not sent");
             let slept: Vec<Value> = sleeps.lock().unwrap().iter().map(|s| json!(s)).collect();
             assert_eq!(Value::Array(slept), step["sleeps"], "{label}: sleeps");

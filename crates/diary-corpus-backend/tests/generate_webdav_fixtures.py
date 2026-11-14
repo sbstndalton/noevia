@@ -72,7 +72,8 @@ class Stub:
     def handle(self, request: httpx.Request) -> httpx.Response:
         raw = request.url.raw_path.decode("ascii")
         body = request.content
-        entry = {"method": request.method, "path": raw,
+        entry = {"method": request.method, "path": raw.split("?", 1)[0],
+                 "query": [list(item) for item in request.url.params.multi_items()],
                  "headers": {k: request.headers[k] for k in HEADERS if k in request.headers},
                  "body_sha256": hashlib.sha256(body).hexdigest(), "body_len": len(body)}
         response = self.reply(request, raw, body)
@@ -86,7 +87,8 @@ class Stub:
         for i, rule in enumerate(self.script):
             if rule["method"] == request.method and rule.get("contains", "") in unquote(raw):
                 self.script.pop(i)
-                return httpx.Response(rule["status"], headers=rule.get("headers", {}), content=rule.get("body", "").encode())
+                body = rule.get("body", "").encode("latin-1" if rule.get("latin1") else "utf-8")
+                return httpx.Response(rule["status"], headers=rule.get("headers", {}), content=body)
         path = unquote(raw.split("?", 1)[0])
         assert path.startswith(self.base), (path, self.base)
         rel = path[len(self.base):]
@@ -155,6 +157,8 @@ class Stub:
 CLASSIC = {"base_url": "https://dav.qa.example.invalid/remote.php/dav/files/qa/Cowork/Diary/", "username": "qa-user", "password": "qa-app-token"}
 SPACE = {"base_url": "https://cloud.qa.example.invalid/dav/spaces/s1$p1/Diary", "username": "qa-user", "password": "qa-app-token"}
 ANON = {"base_url": "http://dav.qa.example.invalid:8080/dav/", "username": "", "password": "ignored"}
+SPACED = {"base_url": "https://dav.qa.example.invalid/remote.php/dav/files/qa user/Di\u00e4ry/./x/../", "username": "qa user", "password": "qa-\u00e9"}
+USERINFO = {"base_url": "https://qa-user:qa%20pass@dav.qa.example.invalid/dav/", "username": "", "password": ""}
 
 
 def ms(body):
@@ -229,7 +233,21 @@ def cases():
                f'<d:response><d:href>{cb}f/y.md</d:href><d:propstat><d:prop><d:getetag> "y-br" </d:getetag><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>'
                f'<d:response><d:href>{cb}f/z.md</d:href><d:propstat><d:prop><d:getetag>a<!--c-->b</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>'
                '</d:multistatus>'),
-        ]}, [{"op": "list_dir", "path": p} for p in ("a", "b", "c", "d", "e", "e2", "g", "e3", "f")]),
+            ms(f'<d:multistatus xmlns:d="DAV:"><d:response><d:href>{cb}h/x.md</d:href><d:propstat><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>'),
+            ms(f'<!DOCTYPE d:multistatus [<!ENTITY base "{cb}">]><d:multistatus xmlns:d="DAV:"><d:response><d:href>&base;i/x.md</d:href>'
+               '<d:propstat><d:prop><d:getetag>"i"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>'),
+            ms(f'<d:multistatus xmlns:d="DAV:"><d:response><d:href>\n    https://dav.qa.example.invalid{cb}j/x.md\n  </d:href>'
+               '<d:propstat><d:prop><d:getetag>"j"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>'),
+            {**ms(f'<d:multistatus xmlns:d="DAV:"><d:response><d:href>{cb}k/x.md</d:href><d:propstat><d:prop><d:getetag>"k"</d:getetag>'
+                  '<d:getlastmodified>Sam, 14 Nov 2026 12:00:00 GMT \u00e9t\u00e9</d:getlastmodified></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>'),
+             "headers": {"Content-Type": "application/xml; Charset=\"ISO-8859-1\""}, "latin1": True},
+        ]}, [{"op": "list_dir", "path": p} for p in ("a", "b", "c", "d", "e", "e2", "g", "e", "f", "h", "i", "j", "k")]),
+        ("listing-semicolon", CLASSIC, {"base_path": cb, "script": [ms(
+            f'<d:multistatus xmlns:d="DAV:"><d:response><d:href>{cb}d/a;b.md</d:href><d:propstat><d:prop><d:getetag>"s"</d:getetag></d:prop>'
+            '<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>')]}, [{"op": "list_dir", "path": "d"}]),
+        ("spaced-base", SPACED, {"base_path": "/remote.php/dav/files/qa user/Di\u00e4ry/", "files": {"n.md": "n"}}, [
+            {"op": "get", "path": "n.md"}, {"op": "get", "path": "sub/../n.md"}, {"op": "list_dir", "path": ""}, put("m/./o.md", "o")]),
+        ("userinfo-auth", USERINFO, {"base_path": "/dav/", "files": {"u.md": "u"}}, [{"op": "get", "path": "u.md"}]),
     ]
 
 
