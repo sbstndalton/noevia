@@ -3151,6 +3151,71 @@ ex_code 1 "" 1; sed "s/=== 'rust'/=== 'native'/" "$work/ex-code-core1.saved" > "
 check "Code executor mix: a Core whose switch value differs from the front's is refused" 'refused "do not read the same switch value"'
 ex_code 1 "" 1; rm -f "$ex_rs/code_routes.rs"; printf '%s\n' 'pub const SWITCH: &str = "NOEVIA_CODE_EXECUTOR";' > "$ex_rs/moved_executor.rs"; ex_try code-moved
 check "Code executor: a front naming NOEVIA_CODE_EXECUTOR without code_routes.rs is refused, not read as old" 'refused "names NOEVIA_CODE_EXECUTOR but has no bins/noevia-server/src/code_routes.rs"'
+# Code engine relay (council p9, noevia#2733 item 5): the front binds CODE_ENGINE_RELAY_PORT only where Core yields it
+# (Core's frontOwnsRelay = Code tasks are the front's and NOEVIA_RUST_CODE_RELAY is exactly 1; index.cjs starts its own
+# relay with listen: !frontOwnsRelay(process.env); code-machine.cjs honours `listen`).
+rm -f "$ex_rs/moved_executor.rs"
+[ ! -f "$ex_core/code-machine.cjs" ] || cp "$ex_core/code-machine.cjs" "$work/ex-cm-orig.saved"
+cat > "$work/ex-relay-front.saved" <<'RS'
+/// The switch.
+pub const SWITCH: &str = "NOEVIA_RUST_CODE_RELAY";
+pub fn enabled(get: &impl Fn(&str) -> Option<String>) -> bool {
+    get(crate::code_routes::SWITCH).as_deref() == Some("rust")
+        && get(SWITCH).as_deref() == Some("1")
+}
+RS
+cat > "$work/ex-relay-core.saved" <<'JS'
+function frontOwnsRelay(env = process.env) { return frontOwnsCode(env) && env.NOEVIA_RUST_CODE_RELAY === '1'; }
+JS
+cat > "$work/ex-relay-machine.saved" <<'JS'
+function startEngineRelayFromEnv(env, { chatMachines, target, log = () => {}, listen = true } = {}) {
+  if (!on || !listen) return { relay, url, server: null };
+}
+JS
+# ex_relay <core: 0 without frontOwnsRelay, 1 with> <index: 0 binds always, 1 listen: !frontOwnsRelay> <front: 0 none, 1 owns by both switches, 2 reads the relay switch alone>
+ex_relay() {
+  ex_code 2 role 2
+  [ "$1" = 0 ] || cat "$work/ex-relay-core.saved" >> "$ex_core/rust-code-executor.cjs"
+  cp "$work/ex-relay-machine.saved" "$ex_core/code-machine.cjs"
+  if [ "$2" = 1 ]; then
+    printf '%s\n' "const codeEngineRelay = require('./code-machine.cjs').startEngineRelayFromEnv(process.env, { chatMachines, target: codeMachineTarget," "  listen: !require('./rust-code-executor.cjs').frontOwnsRelay(process.env)," "  log: (entry) => console.log('[code-relay]', JSON.stringify(entry)) });" >> "$w/server/index.cjs"
+  else
+    printf '%s\n' "const codeEngineRelay = require('./code-machine.cjs').startEngineRelayFromEnv(process.env, { chatMachines, target: codeMachineTarget });" >> "$w/server/index.cjs"
+  fi
+  case "$3" in
+    0) rm -f "$ex_rs/code_machine.rs" ;;
+    1) cp "$work/ex-relay-front.saved" "$ex_rs/code_machine.rs" ;;
+    2) sed '/code_routes::SWITCH/d; s/^        && get(SWITCH)/    get(SWITCH)/' "$work/ex-relay-front.saved" > "$ex_rs/code_machine.rs" ;;
+  esac
+}
+ex_relay 0 0 0; ex_try relay-old-old
+check "Code relay old/old: no relay on the front beside a Core that binds its own (the live pair) assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+ex_relay 1 1 0; ex_try relay-core-ahead
+check "Code relay: a Core that yields the port beside a front without the relay (a Core ahead of its front) assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+ex_relay 1 1 1; ex_try relay-new-new
+check "Code relay new/new: the front owns the relay where Core yields the port assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+ex_relay 0 0 1; ex_try relay-front-old-core
+check "Code relay mix: a front owning the relay beside a Core without frontOwnsRelay is refused" 'refused "Code relay pairing: the Rust front owns the Code engine relay .* but Core does not yield CODE_ENGINE_RELAY_PORT"'
+ex_relay 1 0 1; ex_try relay-core-still-binds
+check "Code relay mix: a Core with frontOwnsRelay whose index.cjs still binds the port is refused" 'refused "but Core does not yield CODE_ENGINE_RELAY_PORT"'
+ex_relay 1 0 1; printf '%s\n' "// listen: !require('./rust-code-executor.cjs').frontOwnsRelay(process.env)," >> "$w/server/index.cjs"; ex_try relay-listen-in-comment
+check "Code relay mix: an index.cjs that passes listen only in a comment is refused" 'refused "but Core does not yield CODE_ENGINE_RELAY_PORT"'
+ex_relay 1 1 1; sed "s/=== '1'/=== 'true'/" "$ex_core/rust-code-executor.cjs" > "$work/ex-relay-value.saved"; cp "$work/ex-relay-value.saved" "$ex_core/rust-code-executor.cjs"; ex_try relay-core-other-value
+check "Code relay mix: a Core reading another relay switch value than the front's 1 is refused" 'refused "but Core does not yield CODE_ENGINE_RELAY_PORT"'
+ex_relay 1 1 1; sed "s/frontOwnsCode(env) && //" "$ex_core/rust-code-executor.cjs" > "$work/ex-relay-alone.saved"; cp "$work/ex-relay-alone.saved" "$ex_core/rust-code-executor.cjs"; ex_try relay-core-switch-alone
+check "Code relay mix: a Core yielding the port on the relay switch alone (not the front's rule) is refused" 'refused "but Core does not yield CODE_ENGINE_RELAY_PORT"'
+ex_relay 1 1 1; printf '%s\n' "function startEngineRelayFromEnv(env, { chatMachines, target } = {}) {}" > "$ex_core/code-machine.cjs"; ex_try relay-machine-ignores-listen
+check "Code relay mix: a Core whose code-machine.cjs ignores listen is refused" 'refused "but Core does not yield CODE_ENGINE_RELAY_PORT"'
+ex_relay 1 1 2; ex_try relay-front-switch-alone
+check "Code relay: a front that owns the relay on NOEVIA_RUST_CODE_RELAY=1 alone (it would race Node for the port) is refused" 'refused "Code relay pairing: the Rust front.s code_machine.rs does not own the relay by NOEVIA_CODE_EXECUTOR=rust together with NOEVIA_RUST_CODE_RELAY=1"'
+ex_relay 1 1 2; printf '%s\n' '#[cfg(test)]' 'mod tests {' '    const RULE: bool = get(crate::code_routes::SWITCH).as_deref() == Some("rust");' '}' >> "$ex_rs/code_machine.rs"; ex_try relay-front-rule-in-tests
+check "Code relay: the executor rule spelled only inside a test module is not the front's rule (refused)" 'refused "does not own the relay by NOEVIA_CODE_EXECUTOR=rust together with"'
+ex_relay 1 1 0; printf '%s\n' 'pub const SWITCH: &str = "NOEVIA_RUST_CODE_RELAY";' > "$ex_rs/moved_relay.rs"; ex_try relay-moved
+check "Code relay: a front naming NOEVIA_RUST_CODE_RELAY without code_machine.rs is refused, not read as old" 'refused "names NOEVIA_RUST_CODE_RELAY but has no bins/noevia-server/src/code_machine.rs"'
+# Back to the state the next block expects (the Code executor's "moved" case: core 1, no code_routes.rs).
+rm -f "$ex_rs/moved_relay.rs" "$ex_rs/code_machine.rs"
+if [ -f "$work/ex-cm-orig.saved" ]; then cp "$work/ex-cm-orig.saved" "$ex_core/code-machine.cjs"; else rm -f "$ex_core/code-machine.cjs"; fi
+ex_code 1 "" 1; rm -f "$ex_rs/code_routes.rs"
 # Rust port R11: the model writes (NOEVIA_RUST_MODEL_WRITES): the front's writer needs Core's refusal module, the same
 # switch value, and a budget read on every use. The Code executor's "moved" case above leaves a front naming its switch
 # without code_routes.rs, which its own guard refuses first: cleared here.

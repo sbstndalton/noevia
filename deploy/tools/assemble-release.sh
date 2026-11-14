@@ -1983,6 +1983,27 @@ if [ -f "$ex_rs_src/code_routes.rs" ]; then
     { code_has "$ex_core/rust-code-executor.cjs" '^function roleFacts[(]' && code_has "$ex_core/index.cjs" 'role:[[:space:]]*codeRoleEndpoint'; } \
       || die "Code executor pairing: the Rust front's Planner pipeline and review gate (role_endpoint) need the role engine's endpoint in Core's engine facts but Core has no roleFacts (a Core from before noevia-core#378: every Planner start is refused)"
   fi
+  # The Code engine relay for a Code role on an inference machine (council p4/p6/p9, noevia#2720 item 3, noevia#2733
+  # item 5; front code_machine.rs behind NOEVIA_RUST_CODE_RELAY=1, Core rust-code-executor.cjs frontOwnsRelay). One
+  # port, one owner: the front binds CODE_ENGINE_RELAY_PORT only where Core yields it. Core's rule is "Code tasks are
+  # the front's and the relay switch is exactly 1", and its index.cjs starts its own relay with
+  # listen: !frontOwnsRelay(process.env). A Core from before that binds the port too (whichever process starts first
+  # owns it; the other's machine tasks fail with machineRelayOff), and a front that reads the relay switch alone binds
+  # it while Code tasks are still Node's. old/old (no code_machine.rs) and a Core ahead of its front assemble.
+  if [ -f "$ex_rs_src/code_machine.rs" ]; then
+    em_front="$(code_body "$ex_rs_src/code_machine.rs")"
+    { grep -qF 'pub const SWITCH: &str = "NOEVIA_RUST_CODE_RELAY";' <<<"$em_front" \
+        && grep -qF 'get(crate::code_routes::SWITCH).as_deref() == Some("rust")' <<<"$em_front" \
+        && grep -qF 'get(SWITCH).as_deref() == Some("1")' <<<"$em_front"; } \
+      || die "Code relay pairing: the Rust front's code_machine.rs does not own the relay by NOEVIA_CODE_EXECUTOR=rust together with NOEVIA_RUST_CODE_RELAY=1 (Core's frontOwnsRelay rule): it would bind CODE_ENGINE_RELAY_PORT while Code tasks are Node's"
+    { code_has "$ex_core/rust-code-executor.cjs" '^function frontOwnsRelay[(]' \
+        && code_has "$ex_core/rust-code-executor.cjs" "frontOwnsCode[(]env[)][[:space:]]*&&[[:space:]]*env\.NOEVIA_RUST_CODE_RELAY[[:space:]]*===[[:space:]]*'1'" \
+        && code_has "$ex_core/index.cjs" 'listen:[[:space:]]*!.*frontOwnsRelay[(]process\.env[)]' \
+        && code_has "$ex_core/code-machine.cjs" 'if [(]!on [|][|] !listen[)]'; } \
+      || die "Code relay pairing: the Rust front owns the Code engine relay (code_machine.rs, NOEVIA_RUST_CODE_RELAY=1) but Core does not yield CODE_ENGINE_RELAY_PORT (no frontOwnsRelay reading NOEVIA_CODE_EXECUTOR=rust and NOEVIA_RUST_CODE_RELAY=1, or index.cjs does not start its relay with listen: !frontOwnsRelay(process.env)): both would bind the port"
+  elif ex_front_named NOEVIA_RUST_CODE_RELAY; then
+    die "Code relay pairing: the Rust front names NOEVIA_RUST_CODE_RELAY but has no bins/noevia-server/src/code_machine.rs (the relay moved: update this guard)"
+  fi
 elif ex_front_named NOEVIA_CODE_EXECUTOR; then
   die "Code executor pairing: the Rust front names NOEVIA_CODE_EXECUTOR but has no bins/noevia-server/src/code_routes.rs (the executor moved: update this guard)"
 fi
