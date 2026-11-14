@@ -9,7 +9,7 @@ NOEVIA_OCR_FIXTURE_SOURCE=/absolute/services/ocr \
 node tools/ocr-front/run.cjs
 ```
 
-Build the Rust inputs with `cargo build --locked -p noevia-server -p noevia-ocr --features native-ocr`. Install Node server dependencies and Tesseract (eng/deu), Poppler and Ghostscript. Missing inputs or engines fail; there is no skip path.
+Build the Rust inputs with `cargo build --locked -p noevia-server -p noevia-ocr --features native-ocr`. Optionally set `NOEVIA_OCR_FIXTURES_BIN` to noevia-rs's `synthetic-pdfs` binary (`cargo build --locked -p synthetic-pdfs`): it writes the same `scan.pdf`, `large.pdf` and `body.docx` as `fixtures.py` (noevia-rs `crates/synthetic-pdfs/tests/ocr_front.rs` compares the two), and `NOEVIA_OCR_FIXTURE_SOURCE` is then not needed. Install Node server dependencies and Tesseract (eng/deu), Poppler and Ghostscript. Missing inputs or engines fail; there is no skip path.
 
 The dedicated CI job is unconditional for every PR. It uses the exact S3 draft dependency heads recorded in the workflow as acceptance test inputs; it does not change release pins or bypass the integration ancestry guard. Repository branch protection must require **Required native OCR front contracts** before merging this slice.
 
