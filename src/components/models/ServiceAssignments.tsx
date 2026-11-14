@@ -27,6 +27,8 @@ const STATE: Record<string, [MessageKey, Tone]> = {
   active: ['mm.assign.state.active', 'good'], configured: ['mm.assign.state.configured', 'muted'], switching: ['mm.assign.state.switching', 'warn'], missing: ['mm.assign.state.missing', 'bad'], notInstalled: ['mm.assign.state.notInstalled', 'bad'], off: ['mm.assign.state.off', 'muted'],
   // #2238: what the inference-machines probe found at a service that is set up (administrators only).
   down: ['mm.assign.state.down', 'warn'], unreachable: ['mm.assign.state.unreachable', 'bad'],
+  // #2448: a reranker that is switched on with no model, until the first probe says whether anything answers.
+  checking: ['mm.assign.state.checking', 'muted'],
   loaded: ['mm.loaded', 'good'], sleeping: ['mm.card.sleeping', 'muted'], unloaded: ['mm.card.unloaded', 'muted'], unset: ['mm.assign.state.unset', 'muted'],
 };
 
@@ -65,12 +67,16 @@ export function ServiceAssignments({ models }: { models: InstalledModel[] }): JS
   // and for a member (who cannot read it), a set-up service reads "Configured", never "Running".
   const [health, setHealth] = useState<MachinesHealth['services'] | null>(null);
   const [probeFailed, setProbeFailed] = useState(false);
+  const [probePending, setProbePending] = useState(false);
   const load = useCallback(() => {
     const id = ++request.current;   // only the newest load may update the rows
     fetchAssignments().then((v) => {
       if (!live.current || id !== request.current) return;
       setInfo(v); setError('');
-      if (v.admin) fetchMachines({ health: true }).then((m) => { if (live.current && id === request.current) { setHealth(m.health?.services ?? null); setProbeFailed(false); } }).catch(() => { if (live.current && id === request.current) { setHealth(null); setProbeFailed(true); } });
+      if (v.admin) {
+        setProbePending(true);
+        fetchMachines({ health: true }).then((m) => { if (live.current && id === request.current) { setHealth(m.health?.services ?? null); setProbeFailed(false); setProbePending(false); } }).catch(() => { if (live.current && id === request.current) { setHealth(null); setProbeFailed(true); setProbePending(false); } });
+      }
     }).catch(() => { if (live.current && id === request.current) setError(t('mm.assign.loadError')); });
     fetchAutoRoles().then((v) => { if (live.current) setRoles(v.roles); }).catch(() => undefined);
   }, [t]);
@@ -78,6 +84,9 @@ export function ServiceAssignments({ models }: { models: InstalledModel[] }): JS
   useModelsChanged(load);
 
   const admin = info?.admin === true;
+  // #2448: the one row whose answer the first probe can still turn round: a reranker switched on with no model chosen reads "Configured" with the
+  // switch on until the probe says nothing answers, then flips to Off. Until the probe has answered it reads "Checking…" with the switch off.
+  const rerankerUnsettled = (svc: ServiceAssignment) => svc.id === 'reranker' && admin && probePending && health === null && svc.enabled === true && svc.state === 'off' && rerankerCurrent(svc) === '';
   const chat = models.filter((m) => !m.missingFile && isChatGenerationModel(m.name, m.labels));
   const byName = new Map(models.map((m) => [m.name, m]));
   const modelState = (name: string | null | undefined) => !name ? 'unset' : !byName.has(name) || byName.get(name)!.missingFile ? 'missing' : isSleeping(byName.get(name)) ? 'sleeping' : byName.get(name)!.loaded ? 'loaded' : 'unloaded';
@@ -123,7 +132,7 @@ export function ServiceAssignments({ models }: { models: InstalledModel[] }): JS
     // no address): the pill reads Off then, so the switch reads off too, and stays disabled until a reranker is chosen. With a reranker chosen
     // the switch keeps showing the stored flag, so an enabled reranker can always be switched off.
     const unavailable = current === '' && pillState(svc, health) === 'off';
-    const effectiveOn = svc.enabled === true && !unavailable;
+    const effectiveOn = svc.enabled === true && !unavailable && !rerankerUnsettled(svc);
     // The reranker service (TEI) is named by its model alone; a llama.cpp preset says where it runs.
     const label = (c: { backend: string; model: string }) => (c.backend === 'tei' ? c.model : t('mm.assign.rerankerLlamacpp', { model: c.model }));
     // #2114: a long name is cut inside the picker; its full text stays available as the title.
@@ -166,7 +175,7 @@ export function ServiceAssignments({ models }: { models: InstalledModel[] }): JS
       <span className="mm-assign-label">{t(SERVICE[svc.id])}</span>
       <span className="mm-assign-model" title={svc.model || undefined}>{name}{svc.next ? <small> → {svc.next}</small> : null}</span>
       {/* #1796 review: for Decision and Sensitivity core's 'active' only means an address is set up; nothing checks it answers. */}
-      <StatePill state={pillState(svc, health)}/>
+      <StatePill state={rerankerUnsettled(svc) ? 'checking' : pillState(svc, health)}/>
       <span className="mm-assign-control">
         {svc.id === 'embedding' && admin && svc.canChange && (svc.next
           ? <button className="popup-tab" disabled={busy !== ''} onClick={() => void runEmbedding(svc, true)}>{busy === 'embedding' ? t('mm.assign.switching') : t('mm.assign.finish')}</button>

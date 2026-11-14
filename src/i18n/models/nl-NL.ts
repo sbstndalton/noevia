@@ -44,6 +44,7 @@ export const NL_NL_MODELS: ModelsCatalogue = {
   'mm.assign.healthFailed': "Kon niet controleren of deze diensten antwoorden. Ze draaien mogelijk nog.",
   'mm.assign.downSummary': "Antwoorden niet: {services}.",
   'mm.assign.state.unset': "Niet ingesteld",
+  'mm.assign.state.checking': "Controleren…",
   'mm.assign.none': "Geen",
   'mm.assign.builtIn': "Ingebouwd",
   'mm.assign.switchEmbedding': "Embedding overzetten naar",

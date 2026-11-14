@@ -44,6 +44,7 @@ export const SV_SE_MODELS: ModelsCatalogue = {
   'mm.assign.healthFailed': "Det gick inte att kontrollera om tjänsterna svarar. De kan fortfarande köra.",
   'mm.assign.downSummary': "Svarar inte: {services}.",
   'mm.assign.state.unset': "Inte vald",
+  'mm.assign.state.checking': "Kontrollerar …",
   'mm.assign.none': "Ingen",
   'mm.assign.builtIn': "Inbyggd",
   'mm.assign.switchEmbedding': "Byt embedding till",
