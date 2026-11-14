@@ -363,3 +363,29 @@ fn skill_rows_read_from_json() {
     assert!(rows[2].is_none());
     assert!(rows[3].as_ref().unwrap().invalid);
 }
+
+#[tokio::test]
+async fn a_nan_score_among_many_rows_does_not_panic_the_sort() {
+    // 1e200 overflows dot and both norms: inf / sqrt(inf * inf) is NaN. Over 20 rows std's sort
+    // would be allowed to panic on an inconsistent comparator; the NaN row sorts last instead.
+    let r = router(
+        Box::new(|_: usize, texts: &[String], _: EmbedKind| {
+            Some(Ok(texts
+                .iter()
+                .map(|t| {
+                    if t.contains("huge") {
+                        vec![1e200, 0.0]
+                    } else {
+                        vec![0.0, 1.0]
+                    }
+                })
+                .collect()))
+        }),
+        SkillOptions::default(),
+    );
+    let mut skills: Vec<SkillRow> = (0..24).map(|i| skill(&format!("s{i}"), "plain")).collect();
+    skills.insert(3, skill("big", "huge"));
+    let pick = r.select(&skills, "huge").await;
+    // The message is [1e200, 0]: every plain row scores 0, the big one NaN (last), so the best is 0.
+    assert_eq!(pick.reason, "no skill matched");
+}

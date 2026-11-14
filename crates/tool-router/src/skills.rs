@@ -28,13 +28,12 @@
 //!   of this call are read from what was fetched or hit, not from the cache after eviction.
 //!
 //! Named differences: the U+FFFD rule for a cut surrogate pair and the error text, as in
-//! [`crate::select`]; a NaN score sorts as equal to everything (V8's order for an inconsistent
-//! comparator is not specified; vectors with NaN do not come from an embedder); skills are typed
+//! [`crate::select`]; a NaN score sorts last (V8's order for an inconsistent comparator is not
+//! specified; vectors with NaN do not come from an embedder); skills are typed
 //! ([`SkillRow`]: a non-string field reads as missing); `embedIdentity()` is read once per call.
 use crate::cosine;
 use crate::select::{cache_key, js_cut, within, Cache, EmbedKind, EMBED_TIMEOUT_MS};
 use js_json::JValue;
-use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Mutex, PoisonError};
@@ -192,7 +191,7 @@ impl SkillPick {
         let mut pairs = vec![
             (
                 "loaded".to_owned(),
-                JValue::Arr(self.loaded.iter().map(&skill_json).collect()),
+                JValue::Arr(self.loaded.iter().map(skill_json).collect()),
             ),
             ("reason".to_owned(), JValue::from(self.reason.as_str())),
         ];
@@ -314,8 +313,19 @@ impl<P: SkillPorts> ChatSkillRouter<P> {
                 (*s, score)
             })
             .collect();
-        // Stable, descending; `b.score - a.score` of NaN reads as equal.
-        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+        // Stable, descending. A NaN score sorts last (a total order: std's sort may panic on an
+        // inconsistent comparator); its value is kept for the threshold rules below. -0 and 0 are
+        // equal, as `b.score - a.score` reads them.
+        let order = |x: f64| {
+            if x.is_nan() {
+                f64::NEG_INFINITY
+            } else if x == 0.0 {
+                0.0
+            } else {
+                x
+            }
+        };
+        ranked.sort_by(|a, b| order(b.1).total_cmp(&order(a.1)));
         let threshold = self.options.threshold;
         let Some(&(_, best)) = ranked.first() else {
             return SkillPick::none("no skill matched");
