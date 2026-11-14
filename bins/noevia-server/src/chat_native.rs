@@ -395,15 +395,63 @@ pub(crate) fn strip_client_header(headers: &mut axum::http::HeaderMap) {
 
 /// Adds the hand-off header to what chat_turn.rs sends core.
 /// The headers that ask core for the hand-off: the secret, and what this executor runs (core keeps a turn
-/// needing anything it does not name, such as instruction skills, in Node).
-pub(crate) fn handoff_headers(token: HeaderValue) -> [(&'static str, HeaderValue); 2] {
+/// needing anything it does not name, such as instruction skills, in Node). With [`RoutedLocal::On`] the caps
+/// also name [`ROUTED_LOCAL_CAP`].
+pub(crate) fn handoff_headers(
+    token: HeaderValue,
+    routed_local: RoutedLocal,
+) -> [(&'static str, HeaderValue); 2] {
     [
         (HANDOFF_HEADER, token),
         (
             chat_turn::handoff::HANDOFF_CAPS_HEADER,
-            HeaderValue::from_static(chat_turn::handoff::HANDOFF_CAPS),
+            HeaderValue::from_static(routed_local.caps()),
         ),
     ]
+}
+
+/// The caps token for a turn routing modes kept local (core rust-chat-native.cjs `ROUTED_LOCAL_CAP`;
+/// chat-upstream `refusal::ROUTED_LOCAL_CAP` predicts core's answer with it).
+pub const ROUTED_LOCAL_CAP: &str = "routed-local";
+
+/// [`chat_turn::handoff::HANDOFF_CAPS`] and [`ROUTED_LOCAL_CAP`] (a test pins that it is exactly that).
+const HANDOFF_CAPS_ROUTED_LOCAL: &str =
+    "skills,once,provenance,more-tools,retrieved-images,supervise,tool-gate,reasoner,routed-local";
+
+/// Whether the hand-off names [`ROUTED_LOCAL_CAP`] (`NOEVIA_RUST_CHAT_ROUTED_LOCAL`, config.rs; council p21-1).
+///
+/// A routing-modes (#778) Automatic turn whose router kept it local runs on the default provider row; core
+/// keeps every turn with a route target ('provider'), so today such a turn always runs in Node. Named, core
+/// hands off a local route with no cloud row (`routeTargetKept`), which this executor runs as any default-row
+/// turn: after core's cut chat.cjs reads the route only to ask whether it is a cloud route (the cloud hold, the
+/// title rule, the off-box checks), and the `routing` meta line is core's, sent before the cut. A cloud route
+/// stays in Node whatever is named. An older core does not know the token and keeps the turn, as before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RoutedLocal {
+    /// Not named (the default): a routed turn stays in Node.
+    #[default]
+    Off,
+    /// Named.
+    On,
+}
+
+impl RoutedLocal {
+    /// `NOEVIA_RUST_CHAT_ROUTED_LOCAL`: unset, empty or `0` is off; `1` is on; anything else refuses startup.
+    pub fn parse(value: Option<&str>) -> Result<RoutedLocal, String> {
+        match value.map(str::trim).unwrap_or("") {
+            "" | "0" => Ok(RoutedLocal::Off),
+            "1" => Ok(RoutedLocal::On),
+            _ => Err("NOEVIA_RUST_CHAT_ROUTED_LOCAL must be unset, 0 or 1".into()),
+        }
+    }
+
+    /// The caps header's value.
+    pub fn caps(self) -> &'static str {
+        match self {
+            RoutedLocal::Off => chat_turn::handoff::HANDOFF_CAPS,
+            RoutedLocal::On => HANDOFF_CAPS_ROUTED_LOCAL,
+        }
+    }
 }
 
 async fn drive(
@@ -1679,6 +1727,45 @@ fn uuid_v4() -> String {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routed_local_reads_unset_0_and_1_and_names_the_token_only_when_on() {
+        assert_eq!(RoutedLocal::parse(None), Ok(RoutedLocal::Off));
+        assert_eq!(RoutedLocal::parse(Some("")), Ok(RoutedLocal::Off));
+        assert_eq!(RoutedLocal::parse(Some(" 0 ")), Ok(RoutedLocal::Off));
+        assert_eq!(RoutedLocal::parse(Some("1")), Ok(RoutedLocal::On));
+        for bad in ["true", "on", "yes", "2", "rust", "1,1", "routed-local"] {
+            assert!(RoutedLocal::parse(Some(bad)).is_err(), "{bad}");
+        }
+        assert_eq!(RoutedLocal::default(), RoutedLocal::Off);
+        // Off is today's header, byte for byte.
+        assert_eq!(RoutedLocal::Off.caps(), chat_turn::handoff::HANDOFF_CAPS);
+        // On is today's tokens and one more, last.
+        assert_eq!(
+            RoutedLocal::On.caps(),
+            format!("{},{ROUTED_LOCAL_CAP}", chat_turn::handoff::HANDOFF_CAPS)
+        );
+        let tokens: Vec<&str> = RoutedLocal::On.caps().split(',').collect();
+        assert_eq!(
+            tokens.iter().filter(|t| **t == ROUTED_LOCAL_CAP).count(),
+            1,
+            "named once"
+        );
+        assert!(!chat_turn::handoff::HANDOFF_CAPS
+            .split(',')
+            .any(|t| t == ROUTED_LOCAL_CAP));
+        let token = HeaderValue::from_static("qa-secret");
+        for (switch, caps) in [
+            (RoutedLocal::Off, chat_turn::handoff::HANDOFF_CAPS),
+            (RoutedLocal::On, HANDOFF_CAPS_ROUTED_LOCAL),
+        ] {
+            let [(secret_name, secret), (caps_name, value)] = handoff_headers(token.clone(), switch);
+            assert_eq!(secret_name, HANDOFF_HEADER);
+            assert_eq!(secret, token);
+            assert_eq!(caps_name, chat_turn::handoff::HANDOFF_CAPS_HEADER);
+            assert_eq!(value.to_str().unwrap(), caps);
+        }
+    }
 
     #[test]
     fn the_switch_reads_node_native_and_accounts() {
