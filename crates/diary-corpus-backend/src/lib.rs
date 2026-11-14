@@ -27,6 +27,9 @@ pub use local::LocalBackend;
 use serde::Serialize;
 use serde_json::Value;
 
+/// A file read: `None` when the file does not exist, else its bytes and version.
+pub type FileRead = Option<(Vec<u8>, Option<String>)>;
+
 /// One `list_dir` row, in the Python dictionary's key order.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Entry {
@@ -67,7 +70,7 @@ pub struct PutOutcome {
 /// The versioned file-store contract `CorpusStore` uses (`storage.CorpusBackend`).
 pub trait CorpusBackend {
     /// The bytes and version of a file, `None` when it does not exist.
-    fn get(&self, path: &str) -> Result<Option<(Vec<u8>, Option<String>)>, Error>;
+    fn get(&self, path: &str) -> Result<FileRead, Error>;
 
     /// `get_text`: the file decoded as UTF-8 with replacement characters.
     fn get_text(&self, path: &str) -> Result<Option<(String, Option<String>)>, Error> {
@@ -82,11 +85,7 @@ pub trait CorpusBackend {
     }
 
     /// `get_bounded(path, limit)`: refuses a file longer than `limit` bytes.
-    fn get_bounded(
-        &self,
-        path: &str,
-        _limit: i64,
-    ) -> Result<Option<(Vec<u8>, Option<String>)>, Error> {
+    fn get_bounded(&self, path: &str, _limit: i64) -> Result<FileRead, Error> {
         self.get(path)
     }
 

@@ -260,7 +260,7 @@ mod tests {
         let v = json!({"files": [{"sha256": "ab", "path": "Ü 😀\u{7f}\"\\\n", "bytes": 3}], "directories": []});
         assert_eq!(
             dumps_sorted(&v),
-            r#"{"directories": [], "files": [{"bytes": 3, "path": "Ü 😀\u007f\"\\\n", "sha256": "ab"}]}"#
+            r#"{"directories": [], "files": [{"bytes": 3, "path": "\u00dc \ud83d\ude00\u007f\"\\\n", "sha256": "ab"}]}"#
         );
     }
 

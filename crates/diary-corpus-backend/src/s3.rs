@@ -5,7 +5,7 @@
 
 use crate::http::{raise_for_status, refuse_redirect, HttpRequest, HttpResponse, Transport};
 use crate::py::strip;
-use crate::{CorpusBackend, Entry, Error, Put, PutOutcome};
+use crate::{CorpusBackend, Entry, Error, FileRead, Put, PutOutcome};
 use hmac::{Hmac, Mac};
 use s3_sign::{cmp_utf16, js_trim, sha256_hex, uri_encode, ALGORITHM, DEFAULT_REGION};
 use serde_json::Value;
@@ -343,7 +343,7 @@ impl<T: Transport> S3Backend<T> {
         Ok(response)
     }
 
-    fn read(&self, remote: &str, limit: usize) -> Result<Option<(Vec<u8>, Option<String>)>, Error> {
+    fn read(&self, remote: &str, limit: usize) -> Result<FileRead, Error> {
         let response = self.request("GET", &self.key(remote), &[], &[], b"", Some(limit))?;
         if response.status == 404 {
             return Ok(None);

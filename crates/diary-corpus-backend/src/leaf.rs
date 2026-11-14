@@ -16,6 +16,7 @@
 //!   (a `put` after `close` must be refused before any call);
 //! - stay within the transport's caps: 96 MiB each way (a 64 MiB file in base64); past them
 //!   the call is unavailable.
+//!
 //! `if_none_match: null` means no precondition (as any value other than `"*"`).
 
 use crate::volume::{check_volume, tenant_volume};
