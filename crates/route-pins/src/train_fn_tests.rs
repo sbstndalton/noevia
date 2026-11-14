@@ -631,7 +631,7 @@ fn real_shape_core_55e007d() {
     assert!(p.index_marker_kept);
     assert_eq!(p.dead_with_function, vec!["ROUTE_REFUSAL", "owned"]);
     // Splitting the refusal test by hand is the train's step; apply refuses until then.
-    assert!(apply_functions(&t, &plans, &[Stage::EditTests]).is_err());
+    assert!(apply_functions(&t, &plans, &[Stage::Plain]).is_err());
 }
 
 /// Core has `server/chat-framing.cjs` and `server/routes/chat-framing.cjs`: a test of the other file with the same
@@ -673,4 +673,56 @@ fn a_file_with_the_same_name_elsewhere_is_not_the_stub() {
     let after = apply_functions(&t, &plans, &[Stage::Plain]).unwrap();
     assert_eq!(after["server/files-y.test.cjs"], other_test);
     assert_eq!(check_functions(&t, &after, &plans), Vec::new());
+}
+
+#[test]
+fn statements_split_by_depth_alone_and_non_plain_imports_are_manual() {
+    // A declaration whose body is on the next line: editing only line 1 would leave broken JavaScript.
+    let mut t = base();
+    t.insert(
+        STUB.into(),
+        STUB_TEXT
+            .replace(
+                "function refuseOwned(req, res, { parseRequestUrl, json }) {\n",
+                "const refuseOwned = (req, res, { parseRequestUrl, json }) =>\n  (() => {\n",
+            )
+            .replace(
+                "  return true;\n}\n\nmodule",
+                "  return true;\n  })();\n\nmodule",
+            ),
+    );
+    let m = manual_of(&t);
+    assert_eq!(
+        m[0],
+        format!("{STUB}: line 14: the declaration of refuseOwned does not end on its last line")
+    );
+    // A renamed entry in the test's import of the stub: never the whole import.
+    let mut t = base();
+    t.insert(
+        TEST.into(),
+        TEST_TEXT.replace(
+            "const { ROUTES, ROUTE_REFUSAL, TABLE, owned, refuseOwned } = require",
+            "const { TABLE: table, refuseOwned: refuse } = require",
+        ),
+    );
+    assert_eq!(
+        manual_of(&t),
+        vec![format!(
+            "{TEST}:4: the import of refuseOwned is not a plain entry"
+        )]
+    );
+}
+
+#[test]
+fn check_names_an_edit_that_breaks_the_file() {
+    let t = base();
+    let mut after = t.clone();
+    after.insert(
+        STUB.into(),
+        STUB_AFTER.replace("module.exports = {", "module.exports = {{"),
+    );
+    let p = one(&t);
+    assert!(check_functions(&t, &after, &[p])
+        .iter()
+        .any(|x| matches!(x, FnProblem::Broken { path, .. } if path == STUB)));
 }

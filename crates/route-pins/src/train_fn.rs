@@ -301,6 +301,15 @@ impl<'a> Stub<'a> {
     }
 }
 
+/// Whether a top-level statement's last line ends it (`;` or `}`): a statement whose brackets close before its
+/// end (`const f = (a) =>` then the body on the next line, a `.chain()` on the next line) is split by depth alone,
+/// and editing only its first line would leave broken JavaScript.
+fn whole_statement(lines: &[&str], (_, to): (usize, usize)) -> bool {
+    let last = line_text(lines, to).trim_end();
+    let last = last.split("//").next().unwrap_or(last).trim_end();
+    last.ends_with(';') || last.ends_with('}')
+}
+
 /// The definition's line range (comment block above included, one surrounding blank line included) or why not.
 fn definition(stub: &Stub, function: &str) -> Result<((usize, usize), (usize, usize)), String> {
     let found: Vec<(usize, usize)> = stub
@@ -318,11 +327,24 @@ fn definition(stub: &Stub, function: &str) -> Result<((usize, usize), (usize, us
         ));
     };
     let (from, to) = *stmt;
+    if !whole_statement(&stub.lines, *stmt) {
+        return Err(format!(
+            "line {}: the declaration of {function} does not end on its last line",
+            from + 1
+        ));
+    }
     let mut top = from;
     while top > 0 {
-        let above = line_text(&stub.lines, top - 1).trim();
+        let raw = line_text(&stub.lines, top - 1);
+        let above = raw.trim();
         let comment = above.starts_with("//") || above.starts_with("/*") || above.starts_with('*');
-        if !comment || stub.lx.line_depth.get(top - 1).copied().unwrap_or(0) != 0 {
+        // Only comment text: a `* 1024;` continuation of code above is code.
+        let first = stub.lx.line_start.get(top - 1).copied().unwrap_or(0)
+            + (raw.len() - raw.trim_start().len());
+        if !comment
+            || stub.lx.is_code(first)
+            || stub.lx.line_depth.get(top - 1).copied().unwrap_or(0) != 0
+        {
             break;
         }
         top -= 1;
@@ -434,7 +456,18 @@ fn plan_one(tree: &Tree, file: &str, function: &str, stage: Stage) -> FnPlan {
                 plan.manual
                     .push(format!("{file}: no export of {function} found"));
             }
-            plan.dead_with_function = dead_with(&stub, function, def, &exports);
+            // Every module.exports statement (with or without the function) is an export, not a use.
+            let export_stmts: Vec<(usize, usize)> = stub
+                .stmts
+                .iter()
+                .copied()
+                .filter(|(f, _)| {
+                    line_text(&stub.lines, *f)
+                        .trim_start()
+                        .starts_with("module.exports")
+                })
+                .collect();
+            plan.dead_with_function = dead_with(&stub, function, def, &export_stmts);
         }
     }
     production_uses(tree, file, function, &mut plan);
@@ -609,6 +642,13 @@ fn test_edits(tree: &Tree, file: &str, function: &str, plan: &mut FnPlan) {
                 .iter()
                 .any(|p| first.starts_with(p));
             let is_helper = declared_name(first).is_some();
+            if !whole_statement(&lines, r) {
+                bad.push(format!(
+                    "{path}:{}: a statement naming {function} that does not end on its last line",
+                    r.0 + 1
+                ));
+                continue;
+            }
             if !is_case && !is_helper {
                 bad.push(format!(
                     "{path}:{}: a statement naming {function} that is not a test or helper",
@@ -641,7 +681,7 @@ fn test_edits(tree: &Tree, file: &str, function: &str, plan: &mut FnPlan) {
         }
         let remaining_cases = stmts
             .iter()
-            .filter(|r| !take.contains(r))
+            .filter(|r| !take.contains(*r))
             .filter(|&&(f, _)| {
                 let t = line_text(&lines, f).trim_start();
                 t.starts_with("test(") || t.starts_with("it(") || t.starts_with("describe(")
@@ -695,6 +735,7 @@ fn test_edits(tree: &Tree, file: &str, function: &str, plan: &mut FnPlan) {
             .join("\n");
         let kept_lx = lex(&kept_text);
         let mut import_edits = Vec::new();
+        let mut import_bad = Vec::new();
         for &r in stmts
             .iter()
             .filter(|&&r| is_stub_import(tree, path, &lines, r, file))
@@ -734,8 +775,31 @@ fn test_edits(tree: &Tree, file: &str, function: &str, plan: &mut FnPlan) {
                     ));
                 }
                 Some(_) => {}
-                None => runs.push((r.0, r.1)),
+                None => {
+                    // The whole import goes only when every entry is a plain name that goes; a renamed, defaulted
+                    // or rest entry (`refuseOwned: r`, `B = 5`, `...rest`) is the train's to edit by hand.
+                    let all_go = braced_entries(lhs, 0).is_some_and(|(_, _, es)| {
+                        es.iter().all(|(a, b)| {
+                            let t = lhs.get(*a..*b).unwrap_or("");
+                            let n = entry_name(t);
+                            let plain = t == n || t.replace(' ', "") == format!("{n}:{n}");
+                            plain && (n == function || !used(n))
+                        })
+                    });
+                    if all_go {
+                        runs.push((r.0, r.1));
+                    } else {
+                        import_bad.push(format!(
+                            "{path}:{}: the import of {function} is not a plain entry",
+                            r.0 + 1
+                        ));
+                    }
+                }
             }
+        }
+        if !import_bad.is_empty() {
+            plan.manual.extend(import_bad);
+            continue;
         }
         runs.sort();
         for (a, b) in runs {
@@ -887,6 +951,8 @@ pub enum FnProblem {
     },
     /// A server source the request graph reached before is unreached now.
     Stranded { file: String },
+    /// An edited file that lexed cleanly before does not now ([`crate::jsspan`]).
+    Broken { path: String, why: String },
 }
 
 /// The post-condition of a function step (see the module doc), for every plan in `plans`.
@@ -945,6 +1011,20 @@ pub fn check_functions(before: &Tree, after: &Tree, plans: &[FnPlan]) -> Vec<FnP
                     test: path.clone(),
                 });
             }
+        }
+    }
+    for (path, text) in after {
+        let Some(old) = before.get(path) else {
+            continue;
+        };
+        if old == text || lex(old).broken.is_some() {
+            continue;
+        }
+        if let Some(why) = lex(text).broken {
+            out.push(FnProblem::Broken {
+                path: path.clone(),
+                why,
+            });
         }
     }
     let none = BTreeSet::new();
