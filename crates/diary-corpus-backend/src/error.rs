@@ -27,6 +27,11 @@ pub enum Error {
     StoreClosed,
     /// `TypeError(message)` (configuration values of the wrong type).
     Type(String),
+    /// httpx's `HTTPStatusError` from `raise_for_status()`: a reply that is not 2xx.
+    Http { status: u16 },
+    /// `xml.etree.ElementTree.ParseError`: a listing that is not well-formed XML (the message
+    /// is the parser's own and is not Python's).
+    Xml(String),
     /// A file name that is not UTF-8. Python would carry it as surrogate escapes; this port
     /// refuses it (named difference D4 in the README).
     Unencodable,
@@ -76,6 +81,8 @@ impl Error {
             Self::StoreClosed => "StoreClosed",
             Self::Type(_) => "TypeError",
             Self::Unencodable => "UnicodeEncodeError",
+            Self::Http { .. } => "HTTPStatusError",
+            Self::Xml(_) => "ParseError",
         }
     }
 
@@ -89,7 +96,8 @@ impl Error {
             | Self::NotADirectory(m)
             | Self::Type(m) => Some(m),
             Self::StoreClosed => Some("storage is closed"),
-            Self::Os { .. } | Self::Unencodable => None,
+            Self::Xml(m) => Some(m),
+            Self::Os { .. } | Self::Unencodable | Self::Http { .. } => None,
         }
     }
 
@@ -132,6 +140,7 @@ impl std::fmt::Display for Error {
                 Ok(())
             }
             Self::Unencodable => f.write_str("file name is not UTF-8"),
+            Self::Http { status } => write!(f, "storage replied HTTP {status}"),
             other => f.write_str(other.message().unwrap_or_default()),
         }
     }

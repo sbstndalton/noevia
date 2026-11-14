@@ -10,8 +10,15 @@ noevia-services `diary/agent/` (pinned in `tests/oracle-services.ref`):
 | `local_storage.py` `LocalCorpusBackend` | `LocalBackend` |
 | `diary_migration.py` `snapshot`, `corpus_settings`, `LegacyWriteGuard` | `snapshot`, `guard` |
 | `managed_storage.py` `safe_key` | `snapshot::safe_key` |
+| `s3_storage.py` `S3CorpusBackend` (with `util.ensure_not_redirect`) | `s3::S3Backend` over an injected `http::Transport` |
 
-The WebDAV and S3 corpus backends are not ported yet (track R17 steps c and d).
+The WebDAV corpus backend is not ported yet (track R17 step d). The S3 backend has no network
+code: the caller supplies the transport (its HTTP client behind the storage gate, no redirects,
+no proxy) and the clock, probe id and retry sleep; `tests/generate_s3_fixtures.py` records the
+Python against an in-memory S3 stub (every request: method, raw path, query, signed headers,
+body digest) and `tests/s3.rs` replays the stub's replies and requires the same requests. SigV4
+signs the extra headers too (Content-Type, If-Match, If-None-Match), as the Python does; the
+signing primitives come from `crates/s3-sign`.
 
 **Inert.** Nothing selects this crate. The binary `diary-corpus-backend json-v1` is the leaf the
 Python Diary calls only with `DIARY_CORPUS_BACKEND_IMPL=rust` (default `python`); the Rust Diary
@@ -39,4 +46,8 @@ is decided on those results.
   and a reader uid that is not a non-negative 32-bit integer (Python passes them on).
 - **D7** `float()` of a configuration string accepts ASCII digits only (Python also reads other
   Unicode decimal digits); `~user` roots are refused (`~` and `~/` use `HOME`).
+- **D8** S3 endpoints: only http and https are accepted (httpx fails other schemes at the first
+  request); hosts are normalised by the WHATWG URL parser (IDNA via UTS 46, Python uses IDNA 2008);
+  a listing must be UTF-8 (Python's parser honours a declared encoding); ElementTree's
+  `ParseError` message is not reproduced.
 - `repr()` in messages treats unassigned code points as printable (Python escapes them).

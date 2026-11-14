@@ -36,14 +36,29 @@ jobs:
       - name: Record the frozen Python backends
         # Synthetic tenants, volumes and listings in fresh temporary directories; no network, no storage server.
         run: python3 -I crates/diary-corpus-backend/tests/generate_fixtures.py --source oracle-services/diary/agent --out "$RUNNER_TEMP/corpus-backend.json"
-      - name: The port replays the fresh recording
-        run: umask 022 && DIARY_CORPUS_BACKEND_FIXTURES="$RUNNER_TEMP/corpus-backend.json" cargo test --locked -p diary-corpus-backend
-      - name: The committed recording is the fresh one
-        run: cmp crates/diary-corpus-backend/tests/fixtures/corpus-backend.json "$RUNNER_TEMP/corpus-backend.json"
+      - name: Install httpx at the services pin's constraints (the S3 backend's client)
+        if: ${{ !cancelled() }}
+        run: python3 -m pip install -c oracle-services/diary/constraints.txt httpx
+      - name: Record the frozen Python S3 backend against its stub
+        if: ${{ !cancelled() }}
+        # An in-memory S3 stub behind httpx.MockTransport; fixed clock, probe ids and sleeps; synthetic QA keys.
+        run: python3 -I crates/diary-corpus-backend/tests/generate_s3_fixtures.py --source oracle-services/diary/agent --out "$RUNNER_TEMP/s3.json"
+      - name: The port replays the fresh recordings
+        run: |
+          umask 022
+          DIARY_CORPUS_BACKEND_FIXTURES="$RUNNER_TEMP/corpus-backend.json" \
+          DIARY_CORPUS_BACKEND_S3_FIXTURES="$RUNNER_TEMP/s3.json" \
+            cargo test --locked -p diary-corpus-backend
+      - name: The committed recordings are the fresh ones
+        run: |
+          cmp crates/diary-corpus-backend/tests/fixtures/corpus-backend.json "$RUNNER_TEMP/corpus-backend.json"
+          cmp crates/diary-corpus-backend/tests/fixtures/s3.json "$RUNNER_TEMP/s3.json"
       - name: Keep the fresh recording
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: diary-corpus-backend-recording
-          path: ${{ runner.temp }}/corpus-backend.json
+          path: |
+            ${{ runner.temp }}/corpus-backend.json
+            ${{ runner.temp }}/s3.json
           if-no-files-found: ignore

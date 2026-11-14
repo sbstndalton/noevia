@@ -12,10 +12,12 @@
 pub mod error;
 pub mod factory;
 pub mod guard;
+pub mod http;
 pub mod leaf;
 pub mod local;
 pub mod py;
 pub mod realpath;
+pub mod s3;
 pub mod snapshot;
 pub mod volume;
 
