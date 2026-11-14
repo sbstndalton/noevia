@@ -57,6 +57,7 @@ def test_requests_and_replies(tmp_path, monkeypatch):
         {"value": None},
     ])
     monkeypatch.setattr(native, "call", leaf)
+    monkeypatch.setenv("HOME", "/qa-home")
     backend = LocalCorpusBackend("~/ignored", volume_identity=None, reader_uid=7)
     assert backend.root == Path(root)
     assert backend.get("d/a.md") == (None, None)
@@ -68,7 +69,7 @@ def test_requests_and_replies(tmp_path, monkeypatch):
     assert backend.create_directory("e") is None
     common = {"root": root, "volume_identity": None, "reader_uid": 7}
     assert leaf.requests == [
-        {"op": "open", "root": "~/ignored", "volume_identity": None, "reader_uid": 7},
+        {"op": "open", "root": "/qa-home/ignored", "volume_identity": None, "reader_uid": 7},
         {"op": "get", "path": "d/a.md", **common},
         {"op": "put", "path": "d/a.md", "b64": "eA==", "if_match": None, "if_none_match": "*", **common},
         {"op": "get", "path": "d/a.md", **common},

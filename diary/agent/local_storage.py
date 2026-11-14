@@ -22,7 +22,9 @@ class LocalCorpusBackend:
         self._locks: Dict[Path, threading.Lock] = {}
         self._locks_guard = threading.Lock()
         if self._native:
-            opened = native.invoke(op="open", root=str(root), volume_identity=volume_identity, reader_uid=reader_uid)
+            # The leaf runs with only PATH in its environment, so "~" is expanded here, as Python would.
+            opened = native.invoke(op="open", root=str(Path(root).expanduser()), volume_identity=volume_identity,
+                                   reader_uid=reader_uid)
             self.root = Path(native.field(opened, "root", str))
             # The leaf resolves every path itself, so writes share one lock (never weaker than one per path).
             self._native_lock = threading.Lock()
