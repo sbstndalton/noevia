@@ -1,0 +1,841 @@
+//! noevia's content probes of core files (council p20, pool item 8), so a deletion train sees every assembler or
+//! supervisor check whose answer its core edits change, before anything is written.
+//!
+//! The pairing blocks of `deploy/tools/assemble-release.sh` and `build/web-supervisor.sh` read core three ways: the
+//! file's existence and `require('./X')` markers in index.cjs (counted by [`crate::train::pairing_sites`]), and the
+//! file's CONTENT: `code_has "$tree/core/F" '<ERE>'` (lines that are not `//` or `/* */` comment lines),
+//! `grep -q[FEx] '<pat>' <<<"$(code_lines "$tree/core/F")"` (lines not starting with `//`, `/*`, `*` or `#`), a plain
+//! `grep -q… '<pat>' "$tree/core/F"`, and `core_requires "$tree/core/F" ./m` (a tokenized `require('./m')` call). A
+//! function deletion that drops `refuseOwned` or an `OWNED_ROUTES` line can flip such a probe without touching any
+//! marker, and the release then refuses (or worse, a negated probe starts passing). This module:
+//!
+//! * [`scan`]: every probe of a core file in a script, by line, with its file, line filter and test; a probe with a
+//!   part computed at run time (a loop variable in the pattern, a file from a function argument) is
+//!   [`ProbeKind::Dynamic`] and listed, never evaluated;
+//! * [`answer`]: the probe's answer on a tree, with the scripts' exact filters ([`Filter`]) and GNU grep's rules
+//!   (via [`crate::ere`]); an unsupported pattern is [`Answer::Unchecked`], never a guess;
+//! * [`flips`]: the probes whose answer differs between the tree before and after the train's edits, plus the ones
+//!   that could not be decided on a changed file. `route-pins-train --noevia DIR` refuses `--apply` on either.
+//!
+//! Shell is read word by word (quotes, `$var`, `${var}`, `$(…)`, `<<<`, pipes, redirections), and simple
+//! assignments `name="…"` in the same script resolve variables such as `ex_core="$tree/core/server"` and
+//! `fs_index="$(code_lines "$tree/core/server/index.cjs")"`. A name assigned two different values is not resolved.
+//! No I/O, no production caller (inert).
+
+use crate::ere::{self, Regex};
+use crate::jsspan;
+use crate::recheck::Tree;
+use std::collections::BTreeMap;
+
+/// Which lines of the file a probe reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filter {
+    /// Every line (`grep … FILE`, `<<<"$(cat FILE)"`).
+    Raw,
+    /// The assembler's `code_has`: drops `//` lines and `/* … */` comment blocks (a line whose trimmed text starts
+    /// with `/*` and every line up to the one holding `*/`), as its awk program does.
+    CodeHas,
+    /// The assembler's `code_lines`: `grep -vE '^[[:space:]]*(//|/\*|\*|#)'`.
+    CodeLines,
+}
+
+/// grep's pattern syntax.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Syntax {
+    Fixed,
+    Extended,
+    Basic,
+}
+
+/// What a probe asks of the lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Test {
+    /// grep's question: a line matching `pattern` (`-v`: a line not matching it).
+    Grep { syntax: Syntax, pattern: String, whole_line: bool, invert: bool },
+    /// `core_requires FILE MODULE`: a tokenized `require(<literal MODULE>)` call (yes/no/invalid).
+    Requires { module: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeKind {
+    /// Fully known: evaluated on both trees.
+    Known { file: String, filter: Filter, test: Test },
+    /// A part is computed at run time (`why`); `file` when at least the core file is known.
+    Dynamic { file: Option<String>, why: String },
+}
+
+/// One probe of a core file in a noevia script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe {
+    /// The script, as given to [`scan`].
+    pub script: String,
+    /// 1-based line.
+    pub line: usize,
+    /// The line, trimmed.
+    pub text: String,
+    pub kind: ProbeKind,
+}
+
+impl Probe {
+    /// The core file it reads, if known.
+    pub fn file(&self) -> Option<&str> {
+        match &self.kind {
+            ProbeKind::Known { file, .. } => Some(file),
+            ProbeKind::Dynamic { file, .. } => file.as_deref(),
+        }
+    }
+}
+
+/// A probe's answer on one tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// No such file (grep fails, `code_has` returns 1, `core_requires` says no).
+    Missing,
+    /// grep's answer (after `-v`).
+    Match(bool),
+    /// `core_requires`' answer: "yes", "no" or "invalid".
+    Requires(&'static str),
+    /// Not decidable here (an unsupported pattern construct, an escaped module literal): never compared.
+    Unchecked(String),
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Shell words
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Part {
+    Lit(String),
+    Var(String),
+    Subst(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Tok {
+    Word(Vec<Part>),
+    Op(String),
+}
+
+fn push_lit(parts: &mut Vec<Part>, c: char) {
+    if let Some(Part::Lit(s)) = parts.last_mut() {
+        s.push(c);
+    } else {
+        parts.push(Part::Lit(c.to_string()));
+    }
+}
+
+/// Reads `$…` at `chars[i]` (the `$`); returns the part and the index after it.
+fn dollar(chars: &[char], i: usize) -> (Part, usize) {
+    match chars.get(i + 1) {
+        Some('(') => {
+            let mut depth = 0usize;
+            let mut j = i + 1;
+            let mut quote: Option<char> = None;
+            while let Some(&c) = chars.get(j) {
+                match (quote, c) {
+                    (Some('\''), '\'') => quote = None,
+                    (Some('"'), '"') => quote = None,
+                    (Some('"'), '\\') => j += 1,
+                    (Some(_), _) => {}
+                    (None, '\'' | '"') => quote = Some(c),
+                    (None, '\\') => j += 1,
+                    (None, '(') => depth += 1,
+                    (None, ')') => {
+                        depth -= 1;
+                        if depth == 0 {
+                            let inner: String = chars.get(i + 2..j).unwrap_or_default().iter().collect();
+                            return (Part::Subst(inner), j + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                j += 1;
+            }
+            let rest: String = chars.get(i + 2..).unwrap_or_default().iter().collect();
+            (Part::Subst(rest), chars.len())
+        }
+        Some('{') => {
+            let mut j = i + 2;
+            while chars.get(j).is_some_and(|c| *c != '}') {
+                j += 1;
+            }
+            let name: String = chars.get(i + 2..j).unwrap_or_default().iter().collect();
+            (Part::Var(name), j + 1)
+        }
+        Some(c) if c.is_ascii_alphabetic() || *c == '_' => {
+            let mut j = i + 1;
+            while chars.get(j).is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_') {
+                j += 1;
+            }
+            let name: String = chars.get(i + 1..j).unwrap_or_default().iter().collect();
+            (Part::Var(name), j)
+        }
+        Some(c) if c.is_ascii_digit() || "?#@*!$-".contains(*c) => (Part::Var(c.to_string()), i + 2),
+        _ => (Part::Lit("$".into()), i + 1),
+    }
+}
+
+/// The words and operators of one line of shell (a `#` at a word start ends it).
+fn tokens(line: &str) -> Vec<Tok> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out: Vec<Tok> = Vec::new();
+    let mut parts: Vec<Part> = Vec::new();
+    let mut in_word = false;
+    let mut i = 0usize;
+    let flush = |out: &mut Vec<Tok>, parts: &mut Vec<Part>, in_word: &mut bool| {
+        if *in_word {
+            out.push(Tok::Word(std::mem::take(parts)));
+            *in_word = false;
+        }
+    };
+    while let Some(&c) = chars.get(i) {
+        match c {
+            ' ' | '\t' | '\r' => {
+                flush(&mut out, &mut parts, &mut in_word);
+                i += 1;
+            }
+            '#' if !in_word => break,
+            '\'' => {
+                in_word = true;
+                let mut j = i + 1;
+                let mut s = String::new();
+                while let Some(&d) = chars.get(j) {
+                    if d == '\'' {
+                        break;
+                    }
+                    s.push(d);
+                    j += 1;
+                }
+                if let Some(Part::Lit(l)) = parts.last_mut() {
+                    l.push_str(&s);
+                } else {
+                    parts.push(Part::Lit(s));
+                }
+                i = j + 1;
+            }
+            '"' => {
+                in_word = true;
+                if !matches!(parts.last(), Some(Part::Lit(_))) {
+                    parts.push(Part::Lit(String::new()));
+                }
+                let mut j = i + 1;
+                while let Some(&d) = chars.get(j) {
+                    match d {
+                        '"' => break,
+                        '\\' => {
+                            match chars.get(j + 1) {
+                                Some(&e) if "$`\"\\".contains(e) => push_lit(&mut parts, e),
+                                Some(&e) => {
+                                    push_lit(&mut parts, '\\');
+                                    push_lit(&mut parts, e);
+                                }
+                                None => {}
+                            }
+                            j += 2;
+                        }
+                        '$' => {
+                            let (p, next) = dollar(&chars, j);
+                            parts.push(p);
+                            j = next;
+                        }
+                        _ => {
+                            push_lit(&mut parts, d);
+                            j += 1;
+                        }
+                    }
+                }
+                i = j + 1;
+            }
+            '\\' => {
+                in_word = true;
+                if let Some(&e) = chars.get(i + 1) {
+                    push_lit(&mut parts, e);
+                }
+                i += 2;
+            }
+            '$' => {
+                in_word = true;
+                let (p, next) = dollar(&chars, i);
+                parts.push(p);
+                i = next;
+            }
+            '|' | '&' | ';' | '<' | '>' | '(' | ')' => {
+                // `2>` / `2>&1`: the digits are part of the redirection, not a word.
+                if c == '>' && in_word && matches!(parts.as_slice(), [Part::Lit(d)] if d.chars().all(|x| x.is_ascii_digit())) {
+                    parts.clear();
+                    in_word = false;
+                }
+                flush(&mut out, &mut parts, &mut in_word);
+                let mut op = c.to_string();
+                let mut j = i + 1;
+                while let Some(&d) = chars.get(j) {
+                    let longer = format!("{op}{d}");
+                    if ["||", "&&", "<<", "<<<", ">>", ">&", ";;"].contains(&longer.as_str()) {
+                        op = longer;
+                        j += 1;
+                    } else {
+                        break;
+                    }
+                }
+                out.push(Tok::Op(op));
+                i = j;
+            }
+            _ => {
+                in_word = true;
+                push_lit(&mut parts, c);
+                i += 1;
+            }
+        }
+    }
+    flush(&mut out, &mut parts, &mut in_word);
+    out
+}
+
+fn lit(tok: Option<&Tok>) -> Option<&str> {
+    match tok {
+        Some(Tok::Word(parts)) => match parts.as_slice() {
+            [Part::Lit(s)] => Some(s),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Every `name=value` assignment in the script (a name with two different values maps to None).
+fn assignments(script: &str) -> BTreeMap<String, Option<Vec<Part>>> {
+    let mut vars: BTreeMap<String, Option<Vec<Part>>> = BTreeMap::new();
+    for line in script.lines() {
+        let toks = tokens(line);
+        for (k, t) in toks.iter().enumerate() {
+            let Tok::Word(parts) = t else { continue };
+            let at_command = k == 0
+                || matches!(toks.get(k - 1), Some(Tok::Op(_)))
+                || matches!(lit(toks.get(k - 1)), Some("local" | "then" | "do" | "else" | "{"));
+            let Some(Part::Lit(first)) = parts.first() else { continue };
+            let Some(eq) = first.find('=') else { continue };
+            let name = first.get(..eq).unwrap_or_default();
+            if !at_command
+                || name.is_empty()
+                || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                || name.starts_with(|c: char| c.is_ascii_digit())
+            {
+                continue;
+            }
+            let mut value: Vec<Part> = Vec::new();
+            let rest = first.get(eq + 1..).unwrap_or_default();
+            if !rest.is_empty() {
+                value.push(Part::Lit(rest.to_string()));
+            }
+            value.extend(parts.iter().skip(1).cloned());
+            match vars.get(name) {
+                None => {
+                    vars.insert(name.to_string(), Some(value));
+                }
+                Some(Some(old)) if *old == value => {}
+                Some(_) => {
+                    vars.insert(name.to_string(), None);
+                }
+            }
+        }
+    }
+    vars
+}
+
+struct Ctx<'a> {
+    vars: &'a BTreeMap<String, Option<Vec<Part>>>,
+}
+
+impl Ctx<'_> {
+    /// The word as text with `$tree` / `$PWD` kept as written; None when a part is computed at run time.
+    fn text(&self, parts: &[Part], depth: usize) -> Option<String> {
+        let mut out = String::new();
+        for p in parts {
+            match p {
+                Part::Lit(s) => out.push_str(s),
+                Part::Var(v) if v == "tree" || v == "PWD" => {
+                    out.push('$');
+                    out.push_str(v);
+                }
+                Part::Var(v) if depth < 6 => {
+                    let value = self.vars.get(v)?.as_ref()?;
+                    out.push_str(&self.text(value, depth + 1)?);
+                }
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+
+    /// The core path a file word names: `Some(Some(path))` for core, `Some(None)` for a known non-core path,
+    /// `None` when it is computed at run time.
+    fn core_path(&self, parts: &[Part]) -> Option<Option<String>> {
+        let t = self.text(parts, 0)?;
+        if let Some(rest) = t.strip_prefix("$tree/core/") {
+            return Some(Some(rest.to_string()));
+        }
+        if let Some(rest) = t.strip_prefix("$PWD/") {
+            return Some(Some(rest.to_string()));
+        }
+        Some(None)
+    }
+
+    /// The input a here-string or substitution reads: `$(code_lines F)` / `$(cat F)` (also via one variable).
+    fn input(&self, parts: &[Part], depth: usize) -> Option<(Option<String>, Filter)> {
+        // `"$(…)"` reads as an empty literal then the substitution.
+        let parts: Vec<Part> = parts.iter().filter(|p| !matches!(p, Part::Lit(s) if s.is_empty())).cloned().collect();
+        match parts.as_slice() {
+            [Part::Subst(inner)] => {
+                let toks = tokens(inner);
+                let filter = match lit(toks.first()) {
+                    Some("code_lines") => Filter::CodeLines,
+                    Some("cat") => Filter::Raw,
+                    _ => return None,
+                };
+                let [_, Tok::Word(file)] = toks.as_slice() else { return None };
+                Some((self.core_path(file)?, filter))
+            }
+            [Part::Var(v)] if depth < 6 => {
+                let value = self.vars.get(v)?.as_ref()?;
+                self.input(value, depth + 1)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn is_end(tok: &Tok) -> bool {
+    matches!(tok, Tok::Op(o) if ["|", "||", "&&", ";", ";;", "&", ")", "("].contains(&o.as_str()))
+        || matches!(lit(Some(tok)), Some("}" | "then" | "do"))
+}
+
+enum Found {
+    Probe(ProbeKind),
+    /// Reads a path that is not core: not a probe of core.
+    Elsewhere,
+}
+
+fn dynamic(file: Option<String>, why: &str) -> Found {
+    Found::Probe(ProbeKind::Dynamic { file, why: why.to_string() })
+}
+
+/// The grep command whose name is at `toks[k]`.
+fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
+    let mut syntax = Syntax::Basic;
+    let mut whole_line = false;
+    let mut invert = false;
+    let mut pattern: Option<&[Part]> = None;
+    let mut files: Vec<&[Part]> = Vec::new();
+    let mut here: Option<&[Part]> = None;
+    let mut unsupported: Option<String> = None;
+    let mut options = true;
+    let mut j = k + 1;
+    while let Some(t) = toks.get(j) {
+        if is_end(t) {
+            break;
+        }
+        match t {
+            Tok::Op(o) if o == "<<<" => {
+                if let Some(Tok::Word(w)) = toks.get(j + 1) {
+                    here = Some(w.as_slice());
+                }
+                j += 2;
+                continue;
+            }
+            Tok::Op(_) => {
+                // A redirection and its target.
+                j += 2;
+                continue;
+            }
+            Tok::Word(w) => {
+                let flag = lit(Some(t)).filter(|s| options && s.starts_with('-') && s.len() > 1);
+                if let Some(f) = flag {
+                    if f == "--" {
+                        options = false;
+                    } else if f.starts_with("--") {
+                        unsupported = Some(format!("grep option {f}"));
+                    } else {
+                        let letters: Vec<char> = f.chars().skip(1).collect();
+                        for (n, ch) in letters.iter().enumerate() {
+                            match ch {
+                                'q' | 's' | 'n' | 'c' | 'l' | 'h' | 'H' | 'o' => {}
+                                'x' => whole_line = true,
+                                'v' => invert = true,
+                                'F' => syntax = Syntax::Fixed,
+                                'E' => syntax = Syntax::Extended,
+                                'G' => syntax = Syntax::Basic,
+                                'e' => {
+                                    if n + 1 < letters.len() {
+                                        unsupported = Some("grep -e with an attached pattern".into());
+                                    } else if let Some(Tok::Word(p)) = toks.get(j + 1) {
+                                        pattern = Some(p.as_slice());
+                                        j += 1;
+                                    }
+                                    break;
+                                }
+                                other => unsupported = Some(format!("grep option -{other}")),
+                            }
+                        }
+                    }
+                } else if pattern.is_none() {
+                    pattern = Some(w.as_slice());
+                } else {
+                    files.push(w.as_slice());
+                }
+            }
+        }
+        j += 1;
+    }
+    // The input: one file, a here-string, or the pipe from `code_lines F |` / `cat F |`.
+    let (file, filter) = if let [f] = files.as_slice() {
+        match ctx.core_path(f) {
+            Some(Some(p)) => (p, Filter::Raw),
+            Some(None) => return Found::Elsewhere,
+            None => return dynamic(None, "the file is computed at run time"),
+        }
+    } else if files.len() > 1 {
+        return dynamic(None, "grep over several files");
+    } else if let Some(h) = here {
+        match ctx.input(h, 0) {
+            Some((Some(p), filter)) => (p, filter),
+            Some((None, _)) => return Found::Elsewhere,
+            None => return dynamic(None, "the here-string is computed at run time"),
+        }
+    } else if matches!(k.checked_sub(1).and_then(|i| toks.get(i)), Some(Tok::Op(o)) if o == "|") {
+        let cmd = k.checked_sub(3).and_then(|i| toks.get(i));
+        let file = k.checked_sub(2).and_then(|i| toks.get(i));
+        let filter = match lit(cmd) {
+            Some("code_lines") => Filter::CodeLines,
+            Some("cat") => Filter::Raw,
+            _ => return dynamic(None, "grep reads a pipe"),
+        };
+        let Some(Tok::Word(f)) = file else { return dynamic(None, "grep reads a pipe") };
+        match ctx.core_path(f) {
+            Some(Some(p)) => (p, filter),
+            Some(None) => return Found::Elsewhere,
+            None => return dynamic(None, "the piped file is computed at run time"),
+        }
+    } else {
+        return dynamic(None, "grep without an input");
+    };
+    if let Some(why) = unsupported {
+        return dynamic(Some(file), &why);
+    }
+    let Some(pattern) = pattern.and_then(|p| ctx.text(p, 0)) else {
+        return dynamic(Some(file), "the pattern is computed at run time");
+    };
+    Found::Probe(ProbeKind::Known { file, filter, test: Test::Grep { syntax, pattern, whole_line, invert } })
+}
+
+/// `code_has F P` / `core_requires F M` at `toks[k]`.
+fn function_at(ctx: &Ctx, toks: &[Tok], k: usize, requires: bool) -> Found {
+    let (Some(Tok::Word(f)), Some(Tok::Word(p))) = (toks.get(k + 1), toks.get(k + 2)) else {
+        return dynamic(None, "missing arguments");
+    };
+    let file = match ctx.core_path(f) {
+        Some(Some(p)) => p,
+        Some(None) => return Found::Elsewhere,
+        None => return dynamic(None, "the file is computed at run time"),
+    };
+    let Some(arg) = ctx.text(p, 0) else {
+        return dynamic(Some(file), "the pattern is computed at run time");
+    };
+    let test = if requires {
+        Test::Requires { module: arg }
+    } else {
+        Test::Grep { syntax: Syntax::Extended, pattern: arg, whole_line: false, invert: false }
+    };
+    let filter = if requires { Filter::Raw } else { Filter::CodeHas };
+    Found::Probe(ProbeKind::Known { file, filter, test })
+}
+
+/// Every probe of a core file in `script` (named `name` in the result). Function definitions of the probe helpers
+/// themselves (`code_has() {` … with `"$1"`) are computed, so they come out as dynamic only if they name core.
+pub fn scan(name: &str, script: &str) -> Vec<Probe> {
+    let vars = assignments(script);
+    let ctx = Ctx { vars: &vars };
+    let mut out = Vec::new();
+    for (n, line) in script.lines().enumerate() {
+        let toks = tokens(line);
+        for (k, t) in toks.iter().enumerate() {
+            // `code_has() {`: the helper's own definition, not a probe.
+            if matches!(toks.get(k + 1), Some(Tok::Op(o)) if o == "(") {
+                continue;
+            }
+            let found = match lit(Some(t)) {
+                Some("grep") => grep_at(&ctx, &toks, k),
+                Some("code_has") => function_at(&ctx, &toks, k, false),
+                Some("core_requires") => function_at(&ctx, &toks, k, true),
+                _ => continue,
+            };
+            let Found::Probe(kind) = found else { continue };
+            // A computed probe that names no core path at all is not one of core's (e.g. a helper's own body).
+            if let ProbeKind::Dynamic { file: None, .. } = kind {
+                if !(line.contains("$tree/core") || line.contains("$PWD/server") || line.contains("core")) {
+                    continue;
+                }
+            }
+            out.push(Probe { script: name.to_string(), line: n + 1, text: line.trim().to_string(), kind });
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Answers
+
+/// grep's lines: split on `\n` only (a `\r` stays in the line), no empty line after a final newline.
+fn grep_lines(text: &str) -> Vec<&str> {
+    let mut v: Vec<&str> = text.split('\n').collect();
+    if v.last() == Some(&"") {
+        v.pop();
+    }
+    v
+}
+
+/// The lines a filter keeps.
+pub fn filtered<'a>(text: &'a str, filter: Filter) -> Vec<&'a str> {
+    let lines = grep_lines(text);
+    match filter {
+        Filter::Raw => lines,
+        Filter::CodeLines => lines
+            .into_iter()
+            .filter(|l| {
+                let t = l.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '\u{b}');
+                !(t.starts_with("//") || t.starts_with("/*") || t.starts_with('*') || t.starts_with('#'))
+            })
+            .collect(),
+        Filter::CodeHas => {
+            let mut block = false;
+            let mut out = Vec::new();
+            for l in lines {
+                if block {
+                    if l.contains("*/") {
+                        block = false;
+                    }
+                    continue;
+                }
+                let t = l.trim_start_matches([' ', '\t']);
+                if t.starts_with("//") {
+                    continue;
+                }
+                if t.starts_with("/*") {
+                    if !t.contains("*/") {
+                        block = true;
+                    }
+                    continue;
+                }
+                out.push(l);
+            }
+            out
+        }
+    }
+}
+
+fn grep_answer(lines: &[&str], syntax: Syntax, pattern: &str, whole_line: bool, invert: bool) -> Answer {
+    let hit: Box<dyn Fn(&str) -> bool> = match syntax {
+        Syntax::Fixed => {
+            let pats: Vec<String> = pattern.split('\n').map(str::to_string).collect();
+            Box::new(move |l: &str| {
+                pats.iter().any(|p| if whole_line { l == p.as_str() } else { l.contains(p.as_str()) })
+            })
+        }
+        Syntax::Extended | Syntax::Basic => {
+            let mut res = Vec::new();
+            for p in pattern.split('\n') {
+                let r = if syntax == Syntax::Extended { Regex::ere(p) } else { Regex::bre(p) };
+                match r {
+                    Ok(r) => res.push(r),
+                    Err(ere::Error::Unsupported(why)) => return Answer::Unchecked(why),
+                    Err(ere::Error::Invalid(why)) => return Answer::Unchecked(format!("grep would fail: {why}")),
+                }
+            }
+            Box::new(move |l: &str| res.iter().any(|r| r.is_match(l, whole_line)))
+        }
+    };
+    Answer::Match(lines.iter().any(|l| hit(l) != invert))
+}
+
+/// `core_requires`: a `require` that is code and not a property, then `(`, one quoted literal equal to `module`
+/// (or a template without `${`), then `)`; whitespace between. A text that does not lex is "invalid"; a literal with
+/// a backslash escape is unchecked (Node decodes it; this reader does not).
+fn requires_answer(text: &str, module: &str) -> Answer {
+    let lexed = jsspan::lex(text);
+    if lexed.broken.is_some() {
+        return Answer::Requires("invalid");
+    }
+    let bytes = text.as_bytes();
+    let skip_ws = |mut i: usize| {
+        while bytes.get(i).is_some_and(|b| b.is_ascii_whitespace()) {
+            i += 1;
+        }
+        i
+    };
+    for at in jsspan::word_positions(text, 0, text.len(), "require", false) {
+        if !lexed.is_code(at) {
+            continue;
+        }
+        let mut i = skip_ws(at + "require".len());
+        if bytes.get(i) != Some(&b'(') {
+            continue;
+        }
+        i = skip_ws(i + 1);
+        let Some(&q) = bytes.get(i) else { continue };
+        if !matches!(q, b'\'' | b'"' | b'`') {
+            continue;
+        }
+        let start = i + 1;
+        let mut j = start;
+        while bytes.get(j).is_some_and(|b| *b != q && *b != b'\n') {
+            j += 1;
+        }
+        if bytes.get(j) != Some(&q) {
+            continue;
+        }
+        let value = text.get(start..j).unwrap_or_default();
+        if q == b'`' && value.contains("${") {
+            continue;
+        }
+        if value.contains('\\') {
+            return Answer::Unchecked("a require literal with an escape".into());
+        }
+        if bytes.get(skip_ws(j + 1)) == Some(&b')') && value == module {
+            return Answer::Requires("yes");
+        }
+    }
+    Answer::Requires("no")
+}
+
+/// The probe's answer on `tree`; None for a dynamic probe.
+pub fn answer(probe: &Probe, tree: &Tree) -> Option<Answer> {
+    let ProbeKind::Known { file, filter, test } = &probe.kind else { return None };
+    let Some(text) = tree.get(file) else {
+        return Some(match test {
+            Test::Requires { .. } => Answer::Requires("no"),
+            Test::Grep { .. } => Answer::Missing,
+        });
+    };
+    Some(match test {
+        Test::Grep { syntax, pattern, whole_line, invert } => {
+            grep_answer(&filtered(text, *filter), *syntax, pattern, *whole_line, *invert)
+        }
+        Test::Requires { module } => requires_answer(text, module),
+    })
+}
+
+/// A probe whose answer the edits change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Flip {
+    pub probe: Probe,
+    pub before: Answer,
+    pub after: Answer,
+}
+
+/// What the edits do to noevia's probes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Effect {
+    /// Answers that change (the pairing block reads core differently after the train).
+    pub flips: Vec<Flip>,
+    /// Known probes of a changed file that could not be decided (an unsupported pattern): read them by hand.
+    pub unchecked: Vec<(Probe, String)>,
+    /// Dynamic probes of a changed file (or of no known file): the pairing loops the train edits by hand.
+    pub dynamic: Vec<Probe>,
+}
+
+impl Effect {
+    /// Whether nothing blocks an apply (flips and undecided known probes do; dynamic ones are listed).
+    pub fn clean(&self) -> bool {
+        self.flips.is_empty() && self.unchecked.is_empty()
+    }
+}
+
+/// The probes whose answer differs between `before` and `after` (only files whose text changed are read).
+pub fn flips(probes: &[Probe], before: &Tree, after: &Tree) -> Effect {
+    let mut effect = Effect::default();
+    for p in probes {
+        let changed = |f: &str| before.get(f) != after.get(f);
+        match &p.kind {
+            ProbeKind::Dynamic { file: Some(f), .. } => {
+                if changed(f) {
+                    effect.dynamic.push(p.clone());
+                }
+            }
+            ProbeKind::Dynamic { file: None, .. } => {}
+            ProbeKind::Known { file, .. } => {
+                if !changed(file) {
+                    continue;
+                }
+                let (Some(b), Some(a)) = (answer(p, before), answer(p, after)) else { continue };
+                match (&b, &a) {
+                    (Answer::Unchecked(why), _) | (_, Answer::Unchecked(why)) => {
+                        effect.unchecked.push((p.clone(), why.clone()));
+                    }
+                    _ if b != a => effect.flips.push(Flip { probe: p.clone(), before: b, after: a }),
+                    _ => {}
+                }
+            }
+        }
+    }
+    effect
+}
+
+fn answer_label(a: &Answer) -> String {
+    match a {
+        Answer::Missing => "no file".into(),
+        Answer::Match(true) => "match".into(),
+        Answer::Match(false) => "no match".into(),
+        Answer::Requires(s) => format!("requires: {s}"),
+        Answer::Unchecked(why) => format!("unchecked ({why})"),
+    }
+}
+
+/// Markdown for the train's dry run.
+pub fn report(effect: &Effect) -> String {
+    let mut out = String::from("## noevia content probes\n\n");
+    if effect.clean() && effect.dynamic.is_empty() {
+        out.push_str("No probe of a changed core file changes its answer.\n");
+        return out;
+    }
+    if !effect.flips.is_empty() {
+        out.push_str("| Probe | File | Before | After | Line |\n|---|---|---|---|---|\n");
+        for f in &effect.flips {
+            out.push_str(&format!(
+                "| {}:{} | `{}` | {} | {} | `{}` |\n",
+                f.probe.script,
+                f.probe.line,
+                f.probe.file().unwrap_or("?"),
+                answer_label(&f.before),
+                answer_label(&f.after),
+                f.probe.text.replace('|', "\\|")
+            ));
+        }
+        out.push('\n');
+    }
+    for (p, why) in &effect.unchecked {
+        out.push_str(&format!("- UNCHECKED {}:{} ({why}): `{}`\n", p.script, p.line, p.text));
+    }
+    for p in &effect.dynamic {
+        let why = match &p.kind {
+            ProbeKind::Dynamic { why, .. } => why.as_str(),
+            ProbeKind::Known { .. } => "",
+        };
+        out.push_str(&format!("- computed (edit by hand with the pairing block) {}:{} ({why}): `{}`\n", p.script, p.line, p.text));
+    }
+    out
+}
+
+/// The scripts of a noevia tree that probe core.
+pub const SCRIPTS: &[&str] = &["deploy/tools/assemble-release.sh", "build/web-supervisor.sh"];
+
+/// [`scan`] over [`SCRIPTS`] of a noevia tree (a missing script is skipped).
+pub fn scan_noevia(noevia: &Tree) -> Vec<Probe> {
+    let mut out = Vec::new();
+    for s in SCRIPTS {
+        if let Some(text) = noevia.get(*s) {
+            out.extend(scan(s, text));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "probes_tests.rs"]
+mod tests;

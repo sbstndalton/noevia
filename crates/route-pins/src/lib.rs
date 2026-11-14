@@ -40,6 +40,7 @@ pub mod bridges;
 pub mod ere;
 pub mod jsspan;
 pub mod methods_near;
+pub mod probes;
 pub mod reach;
 pub mod recheck;
 pub mod train;
