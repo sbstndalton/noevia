@@ -680,62 +680,16 @@ pub fn scan(name: &str, script: &str) -> Vec<Probe> {
     let ctx = Ctx { vars: &vars };
     let mut out = Vec::new();
     for (n, line) in script.lines().enumerate() {
-        // The line's command and every command inside a `$(…)` of it (`x="$(core_requires F m)"`).
-        let mut commands = vec![tokens(line)];
-        let mut next = 0usize;
-        while let Some(toks) = commands.get(next) {
-            let inner: Vec<Vec<Tok>> = toks
-                .iter()
-                .filter_map(|t| match t {
-                    Tok::Word(parts) => Some(parts),
-                    Tok::Op(_) => None,
-                })
-                .flatten()
-                .filter_map(|p| match p {
-                    Part::Subst(cmd) => Some(tokens(cmd)),
-                    _ => None,
-                })
-                .collect();
-            next += 1;
-            if commands.len() < 64 {
-                commands.extend(inner);
-            }
-        }
-        for toks in &commands {
-            for (k, t) in toks.iter().enumerate() {
-                // `code_has() {`: the helper's own definition, not a probe.
-                if matches!(toks.get(k + 1), Some(Tok::Op(o)) if o == "(") {
-                    continue;
-                }
-                let found = match lit(Some(t)) {
-                    Some("grep") => grep_at(&ctx, toks, k),
-                    Some("code_has") => function_at(&ctx, toks, k, false),
-                    Some("core_requires") => function_at(&ctx, toks, k, true),
-                    Some("sed") => sed_at(&ctx, toks, k),
-                    Some("ex_set_has") => set_has_at(&ctx, toks, k),
-                    Some("ex_core_serves") => serves_at(&ctx, toks, k),
-                    Some(h) if is_evaluator(h) => evaluator_at(&ctx, toks, k, h),
-                    _ => continue,
-                };
-                let Found::Probe(kind) = found else { continue };
-                // A computed probe that names no core path at all is not one of core's (e.g. a helper's own body).
-                if let ProbeKind::Dynamic { file: None, .. } = kind {
-                    if !(line.contains("$tree/core")
-                        || line.contains("$PWD/server")
-                        || line.contains("core"))
-                    {
-                        continue;
-                    }
-                }
-                out.push(Probe {
-                    script: name.to_string(),
-                    line: n + 1,
-                    text: line.trim().to_string(),
-                    kind,
-                });
-            }
+        for kind in line_probes(&ctx, line) {
+            out.push(Probe {
+                script: name.to_string(),
+                line: n + 1,
+                text: line.trim().to_string(),
+                kind,
+            });
         }
     }
+    table_loops(name, script, &ctx, &mut out);
     node_evals(name, script, &ctx, &mut out);
     helper_reads(name, script, &ctx, &mut out);
     out
@@ -992,6 +946,152 @@ fn helper_reads(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) {
                 });
             }
         }
+    }
+}
+
+/// The probes of one line: its own command and every command inside a `$(…)` of it (`x="$(core_requires F m)"`).
+fn line_probes(ctx: &Ctx, line: &str) -> Vec<ProbeKind> {
+    let mut out = Vec::new();
+    for toks in &commands(line) {
+        for (k, t) in toks.iter().enumerate() {
+            // `code_has() {`: the helper's own definition, not a probe.
+            if matches!(toks.get(k + 1), Some(Tok::Op(o)) if o == "(") {
+                continue;
+            }
+            let found = match lit(Some(t)) {
+                Some("grep") => grep_at(ctx, toks, k),
+                Some("code_has") => function_at(ctx, toks, k, false),
+                Some("core_requires") => function_at(ctx, toks, k, true),
+                Some("sed") => sed_at(ctx, toks, k),
+                Some("ex_set_has") => set_has_at(ctx, toks, k),
+                Some("ex_core_serves") => serves_at(ctx, toks, k),
+                Some(h) if is_evaluator(h) => evaluator_at(ctx, toks, k, h),
+                _ => continue,
+            };
+            let Found::Probe(kind) = found else { continue };
+            // A computed probe that names no core path at all is not one of core's (e.g. a helper's own body).
+            if let ProbeKind::Dynamic { file: None, .. } = kind {
+                if !(line.contains("$tree/core")
+                    || line.contains("$PWD/server")
+                    || line.contains("core"))
+                {
+                    continue;
+                }
+            }
+            out.push(kind);
+        }
+    }
+    out
+}
+
+/// `read -r A B C` of one line with the default IFS: leading and trailing blanks dropped, one field per variable
+/// split at blanks, the last variable taking the rest.
+fn read_fields(row: &str, n: usize) -> Vec<String> {
+    let mut rest = row.trim_matches([' ', '\t']);
+    let mut out = Vec::new();
+    for i in 0..n {
+        if i + 1 == n {
+            out.push(rest.to_string());
+            break;
+        }
+        let end = rest.find([' ', '\t']).unwrap_or(rest.len());
+        out.push(rest.get(..end).unwrap_or_default().to_string());
+        rest = rest.get(end..).unwrap_or_default().trim_start_matches([' ', '\t']);
+    }
+    out
+}
+
+/// A table loop, `while read -r A B …; do BODY done <<'TAG'` + rows + `TAG` (the supervisor's ownership pairs): the
+/// body's probes are read once per row with the variables bound to the row's fields, in place of the computed probes
+/// [`line_probes`] gave the body. A body that assigns one of the variables, an unquoted tag whose rows hold `$`, `` ` ``
+/// or `\`, or a loop with no closing tag is left as it was.
+fn table_loops(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) {
+    let lines: Vec<&str> = script.lines().collect();
+    for (s, line) in lines.iter().enumerate() {
+        let t = line.trim_start();
+        let indent = line.len() - t.len();
+        let Some(names) = t
+            .strip_prefix("while read -r ")
+            .and_then(|r| r.trim_end().strip_suffix("; do"))
+        else {
+            continue;
+        };
+        let names: Vec<&str> = names.split_whitespace().collect();
+        let ident = |w: &str| {
+            !w.is_empty()
+                && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !w.starts_with(|c: char| c.is_ascii_digit())
+        };
+        if names.is_empty() || !names.iter().all(|w| ident(w)) {
+            continue;
+        }
+        let Some((m, close)) = lines.iter().enumerate().skip(s + 1).find(|(_, l)| {
+            l.len() - l.trim_start().len() == indent && l.trim_start().starts_with("done <<")
+        }) else {
+            continue;
+        };
+        let spec = close
+            .trim_start()
+            .strip_prefix("done <<")
+            .unwrap_or_default()
+            .trim();
+        if spec.starts_with('<') {
+            // `done <<<"$x"`: a here-string, not a table.
+            continue;
+        }
+        let (strip_tabs, spec) = match spec.strip_prefix('-') {
+            Some(r) => (true, r),
+            None => (false, spec),
+        };
+        let quoted = spec.starts_with(['\'', '"']);
+        let tag = spec.trim_matches(['\'', '"']);
+        if tag.is_empty() || !ident(tag) {
+            continue;
+        }
+        let mut rows: Vec<&str> = Vec::new();
+        let mut closed = false;
+        for l in lines.iter().skip(m + 1) {
+            let l = if strip_tabs { l.trim_start_matches('\t') } else { *l };
+            if l == tag {
+                closed = true;
+                break;
+            }
+            rows.push(l);
+        }
+        if !closed || (!quoted && rows.iter().any(|r| r.contains(['$', '`', '\\']))) {
+            continue;
+        }
+        let body: Vec<(usize, &str)> = (s + 1..m)
+            .filter_map(|i| lines.get(i).map(|l| (i, *l)))
+            .collect();
+        let assigns = body.iter().any(|(_, l)| {
+            names
+                .iter()
+                .any(|v| l.trim_start().starts_with(&format!("{v}=")))
+        });
+        if assigns {
+            continue;
+        }
+        let mut expanded = Vec::new();
+        for row in &rows {
+            let mut vars = ctx.vars.clone();
+            for (v, value) in names.iter().zip(read_fields(row, names.len())) {
+                vars.insert((*v).to_string(), Some(vec![Part::Lit(value)]));
+            }
+            let row_ctx = Ctx { vars: &vars };
+            for (i, l) in &body {
+                for kind in line_probes(&row_ctx, l) {
+                    expanded.push(Probe {
+                        script: name.to_string(),
+                        line: i + 1,
+                        text: format!("{} [row: {row}]", l.trim()),
+                        kind,
+                    });
+                }
+            }
+        }
+        out.retain(|p| !(s + 2..=m).contains(&p.line));
+        out.extend(expanded);
     }
 }
 

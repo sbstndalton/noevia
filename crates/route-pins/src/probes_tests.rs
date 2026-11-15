@@ -1029,3 +1029,132 @@ fn set_lists_and_served_paths() {
     );
     assert_eq!(flips(&p[1..], &core, &after), Effect::default());
 }
+
+/// noevia df816a8a build/web-supervisor.sh lines 257-313, verbatim: the ownership-pairs table loop (46 rows).
+const SUPERVISOR_PAIRS: &str = r###"while read -r pair_marker pair_capability pair_label; do
+  pair_core_owner=""
+  pair_front_owner=""
+  grep -qF "require('./$pair_marker')" "$PWD/server/index.cjs" 2>/dev/null && pair_core_owner=rust
+  grep -qx "$pair_capability" <<<"$rust_features" && pair_front_owner=rust
+  if [ "$pair_core_owner" != "$pair_front_owner" ]; then
+    echo "web-supervisor: $pair_label route ownership mismatch between noevia-server and noevia-core; update the paired image" >&2
+    exit 2
+  fi
+done <<'PAIRS'
+rust-public-pages.cjs rust-public-pages public page
+rust-plugin-directory.cjs rust-plugin-directory plugin directory
+rust-decision-settings.cjs rust-decision-settings decision settings
+rust-storage-integrations.cjs rust-storage-integrations storage integration
+rust-vault-mirror-preferences.cjs rust-vault-mirror-preferences vault mirror preference
+rust-storage-connection.cjs rust-storage-connection storage connection
+rust-provider-test.cjs rust-provider-test provider test
+rust-chatgpt-oauth.cjs rust-chatgpt-oauth ChatGPT sign-in
+rust-provider-models.cjs rust-provider-models provider model list
+rust-providers.cjs rust-providers provider registry
+rust-providers-reseal.cjs rust-providers-reseal provider key reseal
+rust-google-drive.cjs rust-google-drive Google Drive
+rust-offsite-backup.cjs rust-offsite-backup off-site backup
+rust-mcp-credentials.cjs rust-mcp-credentials MCP credential
+rust-health.cjs rust-health health check
+rust-auto-roles.cjs rust-auto-roles auto-roles read
+rust-workspace.cjs rust-workspace workspace list
+rust-chat-search.cjs rust-chat-search chat search
+rust-chat-export.cjs rust-chat-export chat download
+rust-diary-routes.cjs rust-diary-routes Diary connector and recovery
+rust-diary-local-exchange.cjs rust-diary-local-exchange Diary local exchange
+rust-mcp-directory.cjs rust-mcp-directory MCP directory
+rust-toolbox-picker.cjs rust-toolbox-picker toolbox picker
+rust-toolboxes-permitted.cjs rust-toolboxes-permitted permitted tools
+rust-connectors.cjs rust-connectors connectors
+rust-project-config.cjs rust-project-config project configuration
+rust-admin-users.cjs rust-admin-users account deletion
+rust-research.cjs rust-research deep research
+rust-task-reads.cjs rust-task-reads task read
+rust-autotune-read.cjs rust-autotune-read auto-tune status GET
+rust-idle-unload-read.cjs rust-idle-unload-read idle unload read
+rust-model-assignments.cjs rust-model-assignments model assignments read
+rust-model-downloads-read.cjs rust-model-downloads-read model download GET
+rust-preset-read.cjs rust-preset-read preset GET
+rust-autotune-resume.cjs rust-autotune-resume auto-tune resume
+rust-autotune-cancel.cjs rust-autotune-cancel auto-tune cancellation
+rust-autotune-clear.cjs rust-autotune-clear autotune dismissal
+rust-model-manager-scan.cjs rust-model-manager-scan model folder scan read
+rust-calibration-cancel.cjs rust-calibration-cancel calibration cancellation
+rust-autotune-untuned.cjs rust-autotune-untuned untuned discovery
+rust-calibration-routes.cjs rust-calibration-routes calibration start/read
+rust-autotune-settings.cjs rust-autotune-settings auto-tune settings
+rust-tool-approvals.cjs rust-tool-approvals tool approval decision
+rust-model-evidence-recheck.cjs rust-model-evidence-recheck model evidence recheck
+rust-model-state-reads.cjs rust-model-state-reads model state read
+rust-chat-framing-suggest.cjs rust-chat-framing-suggest framing suggestion
+PAIRS
+"###;
+
+/// `read -r` as bash 5.3.9 did it on MS02: `read -r a b <<<"  a  b  c d  "` gave [a][b  c d], `read -r x y z
+/// <<<"a"` gave [a][][], a tab separates like a blank.
+#[test]
+fn read_fields_follow_bash() {
+    assert_eq!(read_fields("  a  b  c d  ", 2), vec!["a", "b  c d"]);
+    assert_eq!(read_fields("a", 3), vec!["a", "", ""]);
+    assert_eq!(read_fields("a\tb  c", 2), vec!["a", "b  c"]);
+    assert!(read_fields("a b", 0).is_empty());
+}
+
+#[test]
+fn the_supervisor_pairs_table_is_read_row_by_row() {
+    let p = scan("build/web-supervisor.sh", SUPERVISOR_PAIRS);
+    let rows: Vec<&str> = SUPERVISOR_PAIRS
+        .lines()
+        .skip(10)
+        .take_while(|l| *l != "PAIRS")
+        .collect();
+    assert_eq!(rows.len(), 46);
+    // Only the marker grep of index.cjs is core's (the capability grep reads the front's feature list).
+    assert_eq!(p.len(), 46, "{p:#?}");
+    for (probe, row) in p.iter().zip(&rows) {
+        let marker = row.split_whitespace().next().unwrap();
+        assert_eq!(probe.line, 4);
+        assert_eq!(
+            known(probe),
+            (
+                "server/index.cjs",
+                Filter::Raw,
+                &grep(Syntax::Fixed, &format!("require('./{marker}')"))
+            )
+        );
+        assert!(probe.text.ends_with(&format!("[row: {row}]")), "{}", probe.text);
+    }
+    assert!(p[0].text.contains("rust-public-pages.cjs rust-public-pages public page"));
+    // The train drops one marker from index.cjs: exactly that row flips.
+    let before = tree(&[(
+        "server/index.cjs",
+        "require('./rust-public-pages.cjs').refuseOwned(req, res);\nrequire('./rust-provider-test.cjs');\n",
+    )]);
+    let after = tree(&[("server/index.cjs", "require('./rust-provider-test.cjs');\n")]);
+    let e = flips(&p, &before, &after);
+    assert_eq!(e.flips.len(), 1);
+    assert_eq!(
+        (e.flips[0].before.clone(), e.flips[0].after.clone()),
+        (Answer::Match(true), Answer::Match(false))
+    );
+    assert!(e.flips[0].probe.text.contains("[row: rust-public-pages.cjs "));
+    assert!(e.dynamic.is_empty() && e.unchecked.is_empty());
+    // A loop whose body assigns a read variable, an unquoted table with `$`, or no closing tag: left computed.
+    for script in [
+        "while read -r m; do\n  m=x\n  grep -qF \"$m\" \"$PWD/server/index.cjs\"\ndone <<'T'\na\nT\n",
+        "while read -r m; do\n  grep -qF \"$m\" \"$PWD/server/index.cjs\"\ndone <<T\n$a\nT\n",
+        "while read -r m; do\n  grep -qF \"$m\" \"$PWD/server/index.cjs\"\ndone <<'T'\na\n",
+    ] {
+        let p = scan("s", script);
+        assert!(
+            p.iter().all(|p| matches!(p.kind, ProbeKind::Dynamic { .. })) && !p.is_empty(),
+            "{script}: {p:#?}"
+        );
+    }
+    // `<<-` strips leading tabs from the rows and the tag.
+    let p = scan(
+        "s",
+        "while read -r m; do\n  grep -qF \"$m\" \"$PWD/server/index.cjs\"\ndone <<-'T'\n\ta\n\tT\n",
+    );
+    assert_eq!(known(&p[0]).2, &grep(Syntax::Fixed, "a"));
+}
