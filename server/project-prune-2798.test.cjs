@@ -215,14 +215,42 @@ test('the stamp is taken before the list is read: a record saved while it is rea
   const orphan = path.join(documentSources.directory(w.workspace, w.project.id), `${sha('QA orphan')}.pdf`);
   write(orphan, 'QA orphan');
   write(path.join(w.dir, 'projects.json'), '{"projects":[]}');
-  // Taking in the list from disk races a front save of a record naming the orphan.
+  // The first take-in of the list from disk races a front save of a record naming the orphan; later
+  // ones (uploads.prune takes it in again) find the file as it is.
+  let calls = 0;
   w.workspace.projectsFile = { refresh() {
-    const tmp = path.join(w.dir, 'projects.json.qa-tmp');
-    fs.writeFileSync(tmp, '{"projects":[{"id":"qa-prune-project"}]}');
-    fs.renameSync(tmp, path.join(w.dir, 'projects.json'));
+    if (calls++ === 0) {
+      const tmp = path.join(w.dir, 'projects.json.qa-tmp');
+      fs.writeFileSync(tmp, '{"projects":[{"id":"qa-prune-project"}]}');
+      fs.renameSync(tmp, path.join(w.dir, 'projects.json'));
+    }
     return false;
   } };
   await w.store.withSourceLock(w.project, async () => {});
   await tick();
+  assert.ok(calls >= 1, 'the cleanup ran');
   assert.equal(fs.readFileSync(orphan, 'utf8'), 'QA orphan', 'put back');
+  // Control: nothing saved while it reads, so the orphan goes.
+  await w.store.withSourceLock(w.project, async () => {});
+  await tick();
+  assert.equal(fs.existsSync(orphan), false, 'removed when the list stayed');
+});
+
+test('recover() never follows a link and leaves what it cannot place', (t) => {
+  const w = world(t);
+  const at = operations.folder(w.dir, w.project.id);
+  const outside = path.join(w.dir, 'outside');
+  write(path.join(outside, `0.d.${sha('QA keep')}.pdf`), 'QA keep');
+  fs.mkdirSync(at, { recursive: true });
+  fs.symlinkSync(outside, path.join(at, '.pruning-core-0000000000000000-2'));
+  const left = path.join(at, '.pruning-core-0000000000000000-3');
+  write(path.join(left, '1.zz.c.pdf'), 'QA c');
+  write(path.join(left, '2.constructor.d.pdf'), 'QA d');
+  const victim = path.join(documentSources.directory(w.workspace, w.project.id), `${sha('QA v')}.pdf`);
+  write(victim, 'QA v');
+  operations.removeUnlessBusy(w.dir, w.project.id, [victim]);
+  assert.ok(fs.existsSync(path.join(outside, `0.d.${sha('QA keep')}.pdf`)), 'nothing taken through the link');
+  assert.equal(fs.existsSync(path.join(documentSources.directory(w.workspace, w.project.id), `${sha('QA keep')}.pdf`)), false);
+  assert.ok(fs.existsSync(path.join(left, '1.zz.c.pdf')) && fs.existsSync(path.join(left, '2.constructor.d.pdf')), 'unplaceable entries stay');
+  assert.equal(fs.existsSync(victim), false, 'the cleanup itself ran');
 });

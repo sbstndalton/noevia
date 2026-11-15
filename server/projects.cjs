@@ -327,7 +327,10 @@ function createProjectStore({
     catch (err) { console.warn('[documents] cleanup failed:', err.message); }
     try { require('./uploads.cjs').prune(workspace, live, present ? { uploads: present.uploads, assets: present.assets, victims } : undefined); }
     catch (err) { console.warn('[uploads] cleanup failed:', err.message); }
-    if (present) projectOperations.removeUnlessBusy(workspace.dir, project.id, victims, readAt, origins);
+    if (present) {
+      try { projectOperations.removeUnlessBusy(workspace.dir, project.id, victims, readAt, origins); }
+      catch (err) { console.warn('[documents] cleanup failed:', err.message); }
+    }
   }
   const changedInStorage = (stored) => `"${stored}" changed in storage since noevia last read it (it was edited, moved or deleted there, or storage is now a different account). Nothing was saved. Sync this project's Sources first, then try again.`;
   // #655: each way the pre-write check can fail says what actually happened. "Changed in storage,
