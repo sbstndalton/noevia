@@ -1201,7 +1201,7 @@ fn output_read(toks: &[Tok], k: usize, depth: usize) -> bool {
         if o == "|" {
             return true;
         }
-        if !["<", "<<", "<<<", ">", ">>", ">|", "&>", "&>>", ">&"].contains(&o.as_str()) {
+        if !REDIRECTIONS.contains(&o.as_str()) {
             break;
         }
         if writes_file(o, toks.get(j + 2)) {
@@ -1323,8 +1323,14 @@ pub fn scan(name: &str, script: &str) -> Vec<Probe> {
         all: &all,
     };
     let mut out = Vec::new();
-    for (n, line) in script.lines().enumerate() {
-        for kind in line_probes(&ctx, line) {
+    let lines: Vec<&str> = script.lines().collect();
+    let captured = captured_helper_lines(&lines);
+    for (n, line) in lines.iter().enumerate() {
+        let at = LineAt {
+            captured: captured.contains(&n),
+            piped_next: continues_into_pipe(&lines, n),
+        };
+        for kind in line_probes(&ctx, line, at) {
             out.push(Probe {
                 script: name.to_string(),
                 line: n + 1,
@@ -1743,9 +1749,135 @@ fn helper_reads(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) {
 }
 
 /// The probes of one line: its own command and every command inside a `$(…)` of it (`x="$(core_requires F m)"`).
-fn line_probes(ctx: &Ctx, line: &str) -> Vec<ProbeKind> {
+/// Where a line sits, for [`line_probes`] (the last two forms of #2878 item 1).
+#[derive(Debug, Clone, Copy, Default)]
+struct LineAt {
+    /// In the body of a helper whose output a caller reads ([`captured_helper_lines`]).
+    captured: bool,
+    /// The line goes on with `\` into a pipe on the next line ([`continues_into_pipe`]).
+    piped_next: bool,
+}
+
+/// The redirection operators [`tokens`] makes.
+const REDIRECTIONS: &[&str] = &["<", "<<", "<<<", ">", ">>", ">|", "&>", "&>>", ">&"];
+
+/// Whether line `n` ends with a continuing `\` and the next line, after redirections, starts with `|` (not `||`):
+/// `grep x F \` + `  | sort` pipes grep's lines on (#2878 item 1, "a pipe continued on the next line"; a line that
+/// ends in `|` already reads as piped).
+fn continues_into_pipe(lines: &[&str], n: usize) -> bool {
+    let Some(line) = lines.get(n) else {
+        return false;
+    };
+    let escapes = line.chars().rev().take_while(|c| *c == '\\').count();
+    if escapes % 2 == 0 {
+        return false;
+    }
+    let toks = tokens(lines.get(n + 1).copied().unwrap_or_default());
+    let mut j = 0usize;
+    while let Some(Tok::Op(o)) = toks.get(j) {
+        if o == "|" {
+            return true;
+        }
+        if !REDIRECTIONS.contains(&o.as_str()) {
+            return false;
+        }
+        j += 2;
+    }
+    false
+}
+
+/// Whether the call of a helper at `toks[k]` (command `c` of the line, c > 0 inside a `$(…)`) has its output read:
+/// captured, piped on (also on the next line, `piped_next`), written to a file, or inside a compound whose output is
+/// read ([`output_read`]).
+fn call_output_read(toks: &[Tok], k: usize, c: usize, piped_next: bool) -> bool {
+    if c > 0 || output_read(toks, k, 0) {
+        return true;
+    }
+    let mut j = k + 1;
+    while let Some(t) = toks.get(j) {
+        if is_end(t) {
+            return matches!(t, Tok::Op(o) if o == "|");
+        }
+        if let Tok::Op(o) = t {
+            if writes_file(o, toks.get(j + 1)) {
+                return true;
+            }
+            j += 2;
+            continue;
+        }
+        j += 1;
+    }
+    piped_next
+}
+
+/// The lines of every helper whose output a caller reads (#2878 item 1, "a helper whose caller captures":
+/// `v="$(h)"`, `h | sort`, `h > out`, `diff <(h) x`): a plain grep in such a body prints into that value, so it
+/// answers with its lines. A call in the body of a helper that is itself read counts too (fixed point); a call in
+/// another helper's body does not.
+fn captured_helper_lines(lines: &[&str]) -> BTreeSet<usize> {
+    let mut defs: Vec<(String, usize, usize)> = Vec::new();
+    for (n, line) in lines.iter().enumerate() {
+        let t = line.trim_start();
+        let fname: String = t
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if fname.is_empty() || !t.get(fname.len()..).is_some_and(|r| r.starts_with("() {")) {
+            continue;
+        }
+        defs.push((fname, n, function_end(lines, n).unwrap_or(n)));
+    }
+    let mut read: BTreeSet<String> = BTreeSet::new();
+    for _ in 0..16 {
+        let mut added = false;
+        for (fname, first, last) in &defs {
+            if read.contains(fname) {
+                continue;
+            }
+            let found = lines.iter().enumerate().any(|(n, line)| {
+                if (*first..=*last).contains(&n) {
+                    return false;
+                }
+                // A call inside another helper's body counts only when that helper's output is read.
+                let body_of = defs.iter().find(|(_, f, l)| (*f..=*l).contains(&n));
+                if body_of.is_some_and(|(d, _, _)| !read.contains(d)) {
+                    return false;
+                }
+                let piped_next = continues_into_pipe(lines, n);
+                commands(line).iter().enumerate().any(|(c, toks)| {
+                    toks.iter().enumerate().any(|(k, t)| {
+                        lit(Some(t)) == Some(fname.as_str())
+                            && !matches!(toks.get(k + 1), Some(Tok::Op(o)) if o == "(")
+                            && command_position(toks, k)
+                            && call_output_read(toks, k, c, c == 0 && piped_next)
+                    })
+                })
+            });
+            if found {
+                read.insert(fname.clone());
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    defs.iter()
+        .filter(|(d, _, _)| read.contains(d))
+        .flat_map(|(_, f, l)| *f..=*l)
+        .collect()
+}
+
+fn line_probes(ctx: &Ctx, line: &str, at: LineAt) -> Vec<ProbeKind> {
     let mut out = Vec::new();
-    for (c, toks) in commands(line).iter().enumerate() {
+    let mut cmds = commands(line);
+    if at.piped_next {
+        // The line's own command list goes on into the pipe on the next line.
+        if let Some(own) = cmds.first_mut() {
+            own.push(Tok::Op("|".into()));
+        }
+    }
+    for (c, toks) in cmds.iter().enumerate() {
         for (k, t) in toks.iter().enumerate() {
             // `code_has() {`: the helper's own definition, not a probe.
             if matches!(toks.get(k + 1), Some(Tok::Op(o)) if o == "(") {
@@ -1753,7 +1885,7 @@ fn line_probes(ctx: &Ctx, line: &str) -> Vec<ProbeKind> {
             }
             let found = match lit(Some(t)) {
                 // Commands after the line's own (c > 0) run inside a `$(…)`: their output is a value.
-                Some("grep") => grep_at(ctx, toks, k, c > 0),
+                Some("grep") => grep_at(ctx, toks, k, c > 0 || at.captured),
                 Some("code_has") => function_at(ctx, toks, k, false),
                 Some("core_requires") => function_at(ctx, toks, k, true),
                 Some("sed") => sed_at(ctx, toks, k),
@@ -1892,7 +2024,7 @@ fn table_loops(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) {
                 all: ctx.all,
             };
             for (i, l) in &body {
-                for kind in line_probes(&row_ctx, l) {
+                for kind in line_probes(&row_ctx, l, LineAt::default()) {
                     expanded.push(Probe {
                         script: name.to_string(),
                         line: i + 1,

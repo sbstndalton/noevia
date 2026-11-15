@@ -2194,3 +2194,64 @@ fn a_wrapper_passing_all_its_arguments_or_a_local_is_read_at_its_calls() {
     assert_eq!(passed_on(&words, 3, &none), BTreeSet::from([2]));
     assert!(passed_on(&words, 0, &none).is_empty());
 }
+
+#[test]
+fn a_pipe_on_the_next_line_and_a_captured_helper_read_a_grep_for_its_lines() {
+    // The last two forms of #2878 item 1. A pipe continued on the next line (also past redirections there):
+    let script = "grep 'x' \"$tree/core/server/b.cjs\" \\\n\
+                  \x20 | sort\n\
+                  grep 'x' \"$tree/core/server/b.cjs\" 2>/dev/null \\\n\
+                  \x20 2>&1 | sort\n\
+                  grep 'x' \"$tree/core/server/b.cjs\" \\\n\
+                  \x20 || true\n";
+    let p = scan("s", script);
+    let shape = |p: &[Probe], line: usize| -> Option<Output> {
+        match known(at_probe(p, line)).2 {
+            Test::GrepOut { out, .. } => Some(*out),
+            Test::Grep { .. } => None,
+            other => panic!("line {line}: {other:?}"),
+        }
+    };
+    assert_eq!(shape(&p, 1), Some(Output::Selected));
+    assert_eq!(shape(&p, 3), Some(Output::Selected));
+    assert_eq!(shape(&p, 5), None);
+    assert_eq!(p.len(), 3, "{p:#?}");
+    // A helper whose caller captures, pipes or reads its output (also through a helper that is read itself);
+    // not one whose only caller ignores it, nor one called only from such a helper.
+    let script = "h() {\n\
+                  \x20 grep 'x' \"$tree/core/server/a.cjs\"\n\
+                  }\n\
+                  v=\"$(h)\"\n\
+                  g() { grep 'y' \"$tree/core/server/b.cjs\"; }\n\
+                  g | sort\n\
+                  k() {\n\
+                  \x20 grep 'z' \"$tree/core/server/c.cjs\"\n\
+                  }\n\
+                  k && echo ok\n\
+                  outer() {\n\
+                  \x20 inner\n\
+                  }\n\
+                  inner() { grep 'w' \"$tree/core/server/d.cjs\"; }\n\
+                  n=\"$(outer)\"\n\
+                  quiet() { grep 'u' \"$tree/core/server/e.cjs\"; }\n\
+                  other() { quiet; }\n\
+                  other\n";
+    let p = scan("s", script);
+    for line in [2, 5, 14] {
+        assert_eq!(shape(&p, line), Some(Output::Selected), "line {line}");
+    }
+    for line in [8, 16] {
+        assert_eq!(shape(&p, line), None, "line {line}");
+    }
+    assert_eq!(p.len(), 5, "{p:#?}");
+    let lines: Vec<&str> = script.lines().collect();
+    assert_eq!(
+        captured_helper_lines(&lines)
+            .into_iter()
+            .collect::<Vec<_>>(),
+        vec![0, 1, 2, 4, 10, 11, 12, 13]
+    );
+    assert!(!continues_into_pipe(&["a \\\\", "| b"], 0));
+    assert!(continues_into_pipe(&["a \\", "  | b"], 0));
+    assert!(!continues_into_pipe(&["a \\", "  || b"], 0));
+}
