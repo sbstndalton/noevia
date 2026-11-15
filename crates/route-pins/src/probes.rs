@@ -397,9 +397,9 @@ fn assignments(script: &str) -> BTreeMap<String, Option<Vec<Part>>> {
     vars
 }
 
-/// The value [`all_assignments`] records for a name the script sets at run time (a `for`/`select` loop variable, a
-/// `read`/`mapfile` target, `name+=…`): a substitution, so a word over it is computed ([`Ctx::text`] gives None and
-/// [`Ctx::candidates`] a `partial` expansion).
+/// The value [`all_assignments`] records for a name the script sets at run time (a `read`/`mapfile` target,
+/// `name+=…`, a loop over `"$@"` or a glob, see [`loop_values`]): a substitution, so a word over it is computed
+/// ([`Ctx::text`] gives None and [`Ctx::candidates`] a `partial` expansion).
 fn run_time_value() -> Vec<Part> {
     vec![Part::Subst("a value set at run time".into())]
 }
@@ -411,8 +411,9 @@ fn is_ident(w: &str) -> bool {
 }
 
 /// Whether `toks[k]` starts a simple command: first on the line, after an operator or a keyword that takes a
-/// command (`then`, `do`, `while`, `!`, …), after `local`/`export`/`declare`/`readonly`/`typeset` and their flags, or
-/// after assignment words that prefix the command (`IFS= read -r x`).
+/// command (`then`, `do`, `while`, `!`, …), after `local`/`export`/`declare`/`readonly`/`typeset` and their flags,
+/// after `command`/`builtin`/`time` (and their flags: `time -p read x`, review F5 of #2878 item 2), or after
+/// assignment words that prefix the command (`IFS= read -r x`).
 fn command_position(toks: &[Tok], k: usize) -> bool {
     let mut i = k;
     loop {
@@ -426,7 +427,7 @@ fn command_position(toks: &[Tok], k: usize) -> bool {
         match lit(prev) {
             Some(
                 "local" | "export" | "declare" | "readonly" | "typeset" | "then" | "do" | "else"
-                | "elif" | "if" | "while" | "until" | "!" | "{",
+                | "elif" | "if" | "while" | "until" | "!" | "{" | "command" | "builtin" | "time",
             ) => return true,
             Some(f) if f.starts_with('-') && f.len() > 1 => {
                 // `declare -r x=…`: a flag of the builtin before the name.
@@ -500,9 +501,101 @@ fn read_targets(toks: &[Tok], k: usize) -> Vec<String> {
     }
 }
 
+/// Whether a literal holds a glob character (the tokens drop quoting, so a quoted `[` counts too: the loop word
+/// then reads as computed, which is the listed side).
+fn has_glob(parts: &[Part]) -> bool {
+    parts
+        .iter()
+        .any(|p| matches!(p, Part::Lit(s) if s.contains(['*', '?', '['])))
+}
+
+/// One word of a `for`/`select` list, before an unquoted `$v` is split ([`all_assignments`]).
+enum LoopWord {
+    /// The word is the value (a literal, `"$tree/core/$x"`, `"$@"`, which [`Ctx::candidates`] reads as computed).
+    Value(Vec<Part>),
+    /// `$v` unquoted: bash splits its value at blanks, so a literal value with blanks is several words.
+    Split(String),
+}
+
+/// The values a `for NAME in WORDS` / `select NAME in WORDS` at `toks[k]` gives NAME: each word of the list
+/// (review F5 of #2878 item 2: before, every loop variable was only [`run_time_value`], so
+/// `for f in routes/a.cjs routes/b.cjs; do grep … "$tree/core/server/$f"` was one listed probe of no file instead of
+/// one blocking probe per file). `for NAME; do` / `for NAME do` loops over `"$@"` and a word with a glob over files
+/// the script cannot list: both [`run_time_value`] (the listed side, as before). The list ends at `;`, `do` or the
+/// end of the logical line.
+fn loop_values(toks: &[Tok], k: usize) -> Vec<LoopWord> {
+    if lit(toks.get(k + 2)) != Some("in") {
+        return vec![LoopWord::Value(run_time_value())];
+    }
+    let mut out = Vec::new();
+    for t in toks.iter().skip(k + 3) {
+        if is_end(t) || matches!(t, Tok::Op(_)) {
+            break;
+        }
+        let Tok::Word(parts) = t else { break };
+        match parts.as_slice() {
+            _ if has_glob(parts) => out.push(LoopWord::Value(run_time_value())),
+            [Part::Var(v)] if v != "tree" && v != "PWD" && is_ident(v) => {
+                out.push(LoopWord::Split(v.clone()))
+            }
+            _ => out.push(LoopWord::Value(parts.clone())),
+        }
+    }
+    out
+}
+
+/// The words an unquoted `$v` gives in a `for` list when v holds `parts`: split at blanks inside the literal parts;
+/// a name or substitution stays inside the word it touches.
+fn split_words(parts: &[Part]) -> Vec<Vec<Part>> {
+    let mut words: Vec<Vec<Part>> = Vec::new();
+    let mut cur: Vec<Part> = Vec::new();
+    for p in parts {
+        match p {
+            Part::Lit(s) => {
+                for c in s.chars() {
+                    if c.is_whitespace() {
+                        if !cur.is_empty() {
+                            words.push(std::mem::take(&mut cur));
+                        }
+                    } else {
+                        push_lit(&mut cur, c);
+                    }
+                }
+            }
+            other => cur.push(other.clone()),
+        }
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
+/// The script's logical lines: a line ending in an unescaped `\` goes on with the next one ([`continued`]), so a
+/// `for` list or an assignment that wraps is read whole.
+fn logical_lines(script: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for line in script.lines() {
+        let escapes = line.chars().rev().take_while(|c| *c == '\\').count();
+        match line.strip_suffix('\\').filter(|_| escapes % 2 == 1) {
+            Some(head) => cur.push_str(head),
+            None => {
+                cur.push_str(line);
+                out.push(std::mem::take(&mut cur));
+            }
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
 /// Every distinct value each name is assigned in the script, in first-seen order. A name the script also sets at run
-/// time (a loop variable, a `read` target, `name+=…`) gets [`run_time_value`] among its values, so a word over it
-/// stays computed and listed instead of naming only the literal values (p24 review #2878 item 2).
+/// time (a `read` target, `name+=…`, a loop over `"$@"` or a glob) gets [`run_time_value`] among its values, so a word
+/// over it stays computed and listed instead of naming only the literal values (p24 review #2878 item 2); a `for`
+/// loop's literal words are its values ([`loop_values`]).
 fn all_assignments(script: &str) -> BTreeMap<String, Vec<Vec<Part>>> {
     let mut vars: BTreeMap<String, Vec<Vec<Part>>> = BTreeMap::new();
     let add = |vars: &mut BTreeMap<String, Vec<Vec<Part>>>, name: &str, value: Vec<Part>| {
@@ -511,8 +604,9 @@ fn all_assignments(script: &str) -> BTreeMap<String, Vec<Vec<Part>>> {
             values.push(value);
         }
     };
-    for line in script.lines() {
-        let toks = tokens(line);
+    let mut splits: Vec<(String, String)> = Vec::new();
+    for line in logical_lines(script) {
+        let toks = tokens(&line);
         for (k, t) in toks.iter().enumerate() {
             let Tok::Word(parts) = t else { continue };
             if !command_position(&toks, k) {
@@ -521,7 +615,12 @@ fn all_assignments(script: &str) -> BTreeMap<String, Vec<Vec<Part>>> {
             match lit(Some(t)) {
                 Some("for" | "select") => {
                     if let Some(name) = lit(toks.get(k + 1)).filter(|n| is_ident(n)) {
-                        add(&mut vars, name, run_time_value());
+                        for word in loop_values(&toks, k) {
+                            match word {
+                                LoopWord::Value(v) => add(&mut vars, name, v),
+                                LoopWord::Split(v) => splits.push((name.to_string(), v)),
+                            }
+                        }
                     }
                     continue;
                 }
@@ -552,6 +651,29 @@ fn all_assignments(script: &str) -> BTreeMap<String, Vec<Vec<Part>>> {
             }
             value.extend(parts.iter().skip(1).cloned());
             add(&mut vars, name, value);
+        }
+    }
+    // `for x in $v`: bash splits v's value at blanks ([`split_words`]). A name the script never sets is a run-time
+    // value; so is a word with a glob, and a word holding another name (its own value may split again) is also one.
+    for (name, v) in splits {
+        let values = vars.get(&v).cloned().unwrap_or_default();
+        if values.is_empty() {
+            add(&mut vars, &name, run_time_value());
+        }
+        for val in values {
+            for word in split_words(&val) {
+                let nested = word
+                    .iter()
+                    .any(|p| matches!(p, Part::Var(n) if n != "tree" && n != "PWD"));
+                if has_glob(&word) {
+                    add(&mut vars, &name, run_time_value());
+                    continue;
+                }
+                add(&mut vars, &name, word);
+                if nested {
+                    add(&mut vars, &name, run_time_value());
+                }
+            }
         }
     }
     vars

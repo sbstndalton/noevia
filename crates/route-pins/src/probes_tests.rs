@@ -571,7 +571,7 @@ fn review_fixes_continuations_patterns_helpers() {
     // A probe of no known file is listed when anything changed, without blocking.
     let p = scan(
         "s",
-        "for f in x; do code_has \"$f\" 'y' && echo core; done\n",
+        "for f in \"$@\"; do code_has \"$f\" 'y' && echo core; done\n",
     );
     assert_eq!(p.len(), 1);
     let (b, a) = (tree(&[("a", "1\n")]), tree(&[("a", "2\n")]));
@@ -1600,7 +1600,7 @@ fn run_time_assignments_keep_a_word_computed() {
     // #2878 item 2: a name the script also sets in a loop, by `read` or with `+=` names its literal values (each
     // blocks) and is listed as computed too; before, the literal value read as the only one (a Known probe).
     let script = "f=\"$tree/core/server/a.cjs\"\n\
-                  for f in x y; do :; done\n\
+                  for f in \"$@\"; do :; done\n\
                   grep -q 'x' \"$f\"\n\
                   g=\"$tree/core/server/b.cjs\"\n\
                   IFS= read -r g < list\n\
@@ -1683,9 +1683,8 @@ fn read_targets_and_command_positions() {
     assert!(command_position(&toks, 2));
     let toks = tokens("grep -q x=y f");
     assert!(!command_position(&toks, 2));
-    let all = all_assignments(
-        "export v=\"$tree/core/a\"\nv=\"$tree/core/b\"\nn+=1\nfor i in 1; do :; done\n",
-    );
+    let all =
+        all_assignments("export v=\"$tree/core/a\"\nv=\"$tree/core/b\"\nn+=1\nfor i; do :; done\n");
     assert_eq!(all.get("v").map(Vec::len), Some(2));
     assert_eq!(all.get("n"), Some(&vec![run_time_value()]));
     assert_eq!(all.get("i"), Some(&vec![run_time_value()]));
@@ -1878,12 +1877,12 @@ fn a_here_string_over_a_name_also_set_in_a_loop_keeps_its_file() {
     // Review F1 of the #2878 item 2 change: `code` has a core value and a loop value, so the here-string, sed's
     // here-string and ex_set_has each name a.cjs (blocking) plus one listed probe; before the fix they gave none.
     let script = "code=\"$(code_lines \"$tree/core/server/a.cjs\")\"\n\
-                  for code in x; do :; done\n\
+                  for code in \"$@\"; do :; done\n\
                   grep -q 'y' <<<\"$code\"\n\
                   v=\"$(sed -n 's/^v=\\(.*\\)$/\\1/p' <<<\"$code\")\"\n\
                   ex_set_has \"$code\" OPS op\n\
                   f=\"$tree/core/server/b.cjs\"\n\
-                  for f in x; do :; done\n\
+                  for f in *.cjs; do :; done\n\
                   sed -n 's/x/y/p' < \"$f\"\n";
     let p = scan("s", script);
     for (line, file) in [
@@ -1950,4 +1949,135 @@ fn a_grep_written_with_ampersand_or_clobber_redirections_answers_with_its_lines(
         ">&",
         Some(&Tok::Word(vec![Part::Var("out".into())]))
     ));
+}
+
+#[test]
+fn a_for_list_names_each_of_its_literal_words() {
+    // Review F5 of #2878 item 2: the assembler's task read pairing (noevia db22d327 assemble-release.sh 1294-1297,
+    // verbatim) loops over two core files; before, `tr_file` was only a run-time value, so the grep was one listed
+    // probe of no file and an edit of either file did not block.
+    let script = "    for tr_file in routes/code.cjs routes/browser.cjs; do\n\
+                  \x20     ! grep -qE 'service\\.(list|listActive|get)\\(' \"$tree/core/server/$tr_file\" 2>/dev/null \\\n\
+                  \x20       || die \"task read ownership pairing: Core still carries the task read handlers\"\n\
+                  \x20   done\n";
+    let p = scan("s", script);
+    let files: Vec<(usize, Option<&str>)> = p
+        .iter()
+        .map(|q| match &q.kind {
+            ProbeKind::Dynamic { file, .. } => (q.line, file.as_deref()),
+            other => panic!("not computed: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        files,
+        vec![
+            (2, Some("server/routes/browser.cjs")),
+            (2, Some("server/routes/code.cjs"))
+        ]
+    );
+    let base = tree(&[("server/routes/code.cjs", "a\n")]);
+    let after = tree(&[("server/routes/code.cjs", "service.list(\n")]);
+    let e = flips(&p, &base, &after);
+    assert_eq!((e.dynamic.len(), e.clean()), (1, false));
+
+    // One word: the name is that value, a Known probe.
+    let p = scan(
+        "s",
+        "for f in server/a.cjs; do grep -q 'x' \"$tree/core/$f\"; done\n",
+    );
+    assert_eq!(known(at_probe(&p, 1)).0, "server/a.cjs");
+    // `select` lists too, and a list wrapped with `\` is read whole.
+    let all = all_assignments(
+        "select s in a \\\n b; do :; done\nfor w in x \\\n  y \\\n  z\ndo :; done\n",
+    );
+    let lits = |n: &str| -> Vec<Vec<Part>> { all.get(n).cloned().unwrap_or_default() };
+    assert_eq!(
+        lits("s"),
+        vec![vec![Part::Lit("a".into())], vec![Part::Lit("b".into())]]
+    );
+    assert_eq!(lits("w").len(), 3);
+    // `"$@"`, no list and a glob stay run-time values (listed); a quoted word over a variable is that word.
+    let all = all_assignments(
+        "for a in \"$@\"; do :; done\nfor b; do :; done\nfor c do :; done\nfor d in \"$tree\"/core/*.cjs; do :; done\nfor e in \"$tree/core/$x\"; do :; done\n",
+    );
+    assert_eq!(
+        all.get("a"),
+        Some(&vec![vec![Part::Lit(String::new()), Part::Var("@".into())]])
+    );
+    for n in ["b", "c", "d"] {
+        assert_eq!(all.get(n), Some(&vec![run_time_value()]), "{n}");
+    }
+    assert_eq!(
+        all.get("e"),
+        Some(&vec![vec![
+            Part::Lit(String::new()),
+            Part::Var("tree".into()),
+            Part::Lit("/core/".into()),
+            Part::Var("x".into())
+        ]])
+    );
+}
+
+#[test]
+fn an_unquoted_variable_in_a_for_list_splits_at_blanks() {
+    // `for f in $files`: bash splits the literal value, so each word is a value and each core file blocks.
+    let script = "files=\"server/a.cjs server/b.cjs\"\n\
+                  for f in $files; do grep -q 'x' \"$tree/core/$f\"; done\n\
+                  one=\"$tree/core/server/c.cjs\"\n\
+                  for g in $one; do grep -q 'y' \"$g\"; done\n\
+                  mixed=\"$tree/core/server/d.cjs $(ls)\"\n\
+                  for h in $mixed; do grep -q 'z' \"$h\"; done\n\
+                  for i in $UNSET; do grep -q 'w' \"$tree/core/$i\"; done\n";
+    let p = scan("s", script);
+    let files = |line: usize| -> Vec<Option<&str>> {
+        at(&p, line)
+            .iter()
+            .map(|k| match k {
+                ProbeKind::Dynamic { file, .. } => file.as_deref(),
+                ProbeKind::Known { file, .. } => Some(file.as_str()),
+            })
+            .collect()
+    };
+    assert_eq!(files(2), vec![Some("server/a.cjs"), Some("server/b.cjs")]);
+    // A value with no blank is one word: one Known probe.
+    assert_eq!(known(at_probe(&p, 4)).0, "server/c.cjs");
+    // A literal word beside a substitution: its core file blocks, the substitution's words are listed.
+    assert_eq!(files(6), vec![Some("server/d.cjs"), None]);
+    // A name the script never sets: computed, listed.
+    assert_eq!(files(7), vec![None]);
+    let all = all_assignments("v='a b*'\nfor x in $v; do :; done\n");
+    assert_eq!(
+        all.get("x"),
+        Some(&vec![vec![Part::Lit("a".into())], run_time_value()])
+    );
+    assert_eq!(
+        split_words(&[
+            Part::Lit(" a ".into()),
+            Part::Var("tree".into()),
+            Part::Lit("/b c".into()),
+            Part::Subst("ls".into())
+        ]),
+        vec![
+            vec![Part::Lit("a".into())],
+            vec![Part::Var("tree".into()), Part::Lit("/b".into())],
+            vec![Part::Lit("c".into()), Part::Subst("ls".into())]
+        ]
+    );
+}
+
+#[test]
+fn command_builtin_and_time_put_read_at_a_command_position() {
+    // Review F5 of #2878 item 2: `command read`, `builtin read` and `time -p read` set their targets at run time.
+    let all = all_assignments(
+        "f=\"$tree/core/a\"\ncommand read -r f\ng=\"$tree/core/b\"\nbuiltin read g\nh=\"$tree/core/c\"\ntime -p read h\n",
+    );
+    for n in ["f", "g", "h"] {
+        assert_eq!(all.get(n).map(Vec::len), Some(2), "{n}");
+        assert!(
+            all.get(n).is_some_and(|v| v.contains(&run_time_value())),
+            "{n}"
+        );
+    }
+    let toks = tokens("time -p read h");
+    assert!(command_position(&toks, 2));
 }
