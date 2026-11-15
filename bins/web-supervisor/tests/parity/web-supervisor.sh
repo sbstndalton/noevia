@@ -20,7 +20,7 @@ set -uo pipefail
 # NOEVIA_NATIVE_SUPERVISOR (off). 1 hands the whole start to it before anything here runs (it makes
 # every check below itself, the prologue's scrub included); unset, empty and 0 keep this script, and
 # neither name reaches a process. Any other value stops here, so a typo never picks one silently.
-native_sup="${NOEVIA_WEB_SUPERVISOR_BIN:-/usr/local/bin/noevia-web-supervisor}"
+native_sup="${NOEVIA_WEB_SUPERVISOR_BIN:-/opt/noevia/supervisor/noevia-web-supervisor}"
 case "${NOEVIA_NATIVE_SUPERVISOR:-}" in
   ''|0) unset NOEVIA_NATIVE_SUPERVISOR NOEVIA_WEB_SUPERVISOR_BIN ;;
   1)

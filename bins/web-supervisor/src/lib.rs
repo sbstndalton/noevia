@@ -8,7 +8,7 @@
 //! first, bounded, then Core) and the container exits non-zero; SIGTERM/SIGINT exit 0.
 //!
 //! The script hands the start to this binary when `NOEVIA_NATIVE_SUPERVISOR=1` (off by default;
-//! entry.rs); the image installs it at /usr/local/bin/noevia-web-supervisor.
+//! entry.rs); the image installs it at /opt/noevia/supervisor/noevia-web-supervisor.
 //!
 //! With `NOEVIA_SUPERVISOR_FRONT_ONLY=1` (off by default) there is no Core: the front is prepared
 //! and started alone (front_only.rs) and produces its own feature facts (producer.rs).

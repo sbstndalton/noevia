@@ -19,8 +19,9 @@ use crate::pairing::Refusal;
 pub const SWITCH: &str = "NOEVIA_NATIVE_SUPERVISOR";
 /// The binary the script hands the start to (the image's path unless set: tests only).
 pub const BIN: &str = "NOEVIA_WEB_SUPERVISOR_BIN";
-/// Where the image installs this binary (build/web.Dockerfile).
-pub const DEFAULT_BIN: &str = "/usr/local/bin/noevia-web-supervisor";
+/// Where the image installs this binary (build/web.Dockerfile's supervisor stage; /usr/local/bin
+/// holds only the front, as the release's feature proof requires).
+pub const DEFAULT_BIN: &str = "/opt/noevia/supervisor/noevia-web-supervisor";
 
 /// The switch's value as the script's `case` reads it: unset, empty, `0` and `1` pass; anything
 /// else, a value that is not UTF-8 included (the script compares the bytes), is refused and
@@ -41,6 +42,16 @@ mod tests {
     use super::*;
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
+
+    #[test]
+    fn the_script_hands_the_start_to_this_path_under_these_names() {
+        let script = include_str!("../tests/parity/web-supervisor.sh");
+        assert!(script.contains(&format!("native_sup=\"${{{BIN}:-{DEFAULT_BIN}}}\"\n")));
+        assert!(script.contains(&format!("case \"${{{SWITCH}:-}}\" in\n")));
+        // The hand-over is the script's first step: before its prologue's scrub.
+        let hand = script.find("exec \"$native_sup\"").unwrap();
+        assert!(hand < script.find("unset NOEVIA_RUST_AUTH_CONFIRMED").unwrap());
+    }
 
     #[test]
     fn unset_empty_zero_and_one_pass() {
