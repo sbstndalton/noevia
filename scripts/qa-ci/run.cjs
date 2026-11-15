@@ -1,0 +1,155 @@
+#!/usr/bin/env node
+// Runs the browser QA scripts in qa/ for CI (.github/workflows/qa-browser.yml) and prints one line per script:
+//   pass <name> ...  |  FAIL <name> ...  |  skipped <name>: <reason>
+// Every qa/*.cjs is accounted for: it runs, or it is named in scripts/qa-ci/skip.txt with the reason (a script that needs
+// something CI cannot give). A skip entry whose script is gone, or without a reason, is an error, so the list cannot rot.
+//
+// A script passes only if ALL of these hold; anything else is a FAIL, so a failing script cannot pass unnoticed:
+//   - it exited 0 within its time limit (a killed or timed-out script fails),
+//   - it printed no line that starts with FAIL or "not ok" (the harness prints one per failed check),
+//   - it printed at least one line that starts with PASS (a script that checks nothing is not a pass).
+//
+// Environment (the workflow sets these; see the header of qa/ui-batch-harness.cjs for what the scripts read):
+//   QA_DIST            built client the scripts serve              QA_CORE_SERVER   noevia-core's server/ directory
+//   PLAYWRIGHT_MODULE  the pinned playwright package               QA_CHROME_PATH   the browser binary
+//   QA_APP_ROOT        the checkout under test (default: this one)
+//   QA_SCRIPTS         optional list (space/comma separated) to run instead of the default set; skip.txt is then ignored
+//   QA_SHOTS_ROOT      screenshots root (default qa-shots-ci); passing scripts' folders are removed, so only failures stay
+//   QA_JOBS            scripts at once (default 4)   QA_SCRIPT_TIMEOUT_S  per script (default 240)   QA_DEADLINE_S  whole run (default 780)
+'use strict';
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const ROOT = path.resolve(process.env.QA_APP_ROOT || path.join(__dirname, '../..')); // the tree under test (its qa/ is what runs)
+const QA = path.join(ROOT, 'qa');
+const SKIP_FILE = path.join(__dirname, 'skip.txt');
+const num = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
+const JOBS = num(process.env.QA_JOBS, 4);
+const SCRIPT_TIMEOUT_MS = num(process.env.QA_SCRIPT_TIMEOUT_S, 240) * 1000;
+const DEADLINE_MS = Date.now() + num(process.env.QA_DEADLINE_S, 780) * 1000;
+const SHOTS_ROOT = path.resolve(ROOT, process.env.QA_SHOTS_ROOT || 'qa-shots-ci');
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*\.cjs$/;
+
+function die(message) { console.error(`qa-ci: ${message}`); process.exit(2); }
+
+function readSkips() {
+  const skips = new Map();
+  fs.readFileSync(SKIP_FILE, 'utf8').split('\n').forEach((raw, i) => {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) return;
+    const m = /^(\S+)\s+(\S.*)$/.exec(line);
+    if (!m || !NAME.test(m[1])) die(`${path.relative(ROOT, SKIP_FILE)}:${i + 1}: expected "<script>.cjs <reason>"`);
+    if (skips.has(m[1])) die(`${path.relative(ROOT, SKIP_FILE)}:${i + 1}: ${m[1]} is listed twice`);
+    skips.set(m[1], m[2]);
+  });
+  return skips;
+}
+
+const all = fs.readdirSync(QA).filter((f) => f.endsWith('.cjs')).sort();
+const requested = (process.env.QA_SCRIPTS || '').split(/[\s,]+/).filter(Boolean)
+  .map((s) => s.replace(/^qa\//, '')).map((s) => (s.endsWith('.cjs') ? s : `${s}.cjs`));
+let toRun, skipped = [];
+if (requested.length) {
+  for (const n of requested) {
+    if (!NAME.test(n)) die(`"${n}" is not a script name (letters, digits, dot, dash, underscore; ends in .cjs)`);
+    if (!all.includes(n)) die(`qa/${n} does not exist in this checkout (take it from another ref with qa_ref)`);
+  }
+  toRun = [...new Set(requested)];
+} else {
+  const skips = readSkips();
+  for (const n of skips.keys()) if (!all.includes(n)) die(`skip.txt names ${n}, which is not in qa/ (remove the entry)`);
+  toRun = all.filter((n) => !skips.has(n));
+  skipped = all.filter((n) => skips.has(n)).map((n) => [n, skips.get(n)]);
+}
+if (!toRun.length) die('nothing to run');
+for (const v of ['QA_DIST', 'QA_CORE_SERVER', 'PLAYWRIGHT_MODULE', 'QA_CHROME_PATH']) if (!process.env[v]) die(`${v} is not set`);
+if (!fs.existsSync(path.join(process.env.QA_DIST, 'index.html'))) die(`QA_DIST has no index.html: ${process.env.QA_DIST}`);
+
+fs.rmSync(SHOTS_ROOT, { recursive: true, force: true });
+fs.mkdirSync(SHOTS_ROOT, { recursive: true });
+
+/** Runs one script; resolves { name, ok, reason, seconds, checks, output }. */
+function runScript(name, slot) {
+  return new Promise((resolve) => {
+    const shots = path.join(SHOTS_ROOT, name.replace(/\.cjs$/, ''));
+    fs.mkdirSync(shots, { recursive: true });
+    const port = 34000 + slot * 20;
+    const started = Date.now();
+    const child = spawn(process.execPath, [path.join('qa', name)], {
+      cwd: ROOT, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, QA_PORT: String(port), QA_SHOTS: shots, QA_SCREENSHOTS: shots, QA_SCREENSHOT: shots, QA_SHOT_ON_CLOSE: '1', CI: '1' },
+    });
+    let output = '', timedOut = false;
+    const keep = (d) => { output += d; if (output.length > 400000) output = `${output.slice(0, 100000)}\n[...cut...]\n${output.slice(-200000)}`; };
+    child.stdout.on('data', keep);
+    child.stderr.on('data', keep);
+    const timer = setTimeout(() => { timedOut = true; try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } }, SCRIPT_TIMEOUT_MS);
+    const finish = (code, signal) => {
+      clearTimeout(timer);
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { /* nothing left */ }
+      const lines = output.split('\n');
+      const failLine = lines.find((l) => /^\s*(FAIL\b|not ok\b)/.test(l));
+      const checks = lines.filter((l) => /^PASS\b/.test(l)).length;
+      let reason = '';
+      if (timedOut) reason = `timed out after ${SCRIPT_TIMEOUT_MS / 1000}s`;
+      else if (signal) reason = `killed by ${signal}`;
+      else if (code !== 0) reason = `exit code ${code}`;
+      else if (failLine) reason = 'exit 0 but printed a FAIL line';
+      else if (!checks) reason = 'exit 0 but printed no PASS line (it checked nothing, or uses another output format)';
+      if (failLine) reason += `${reason ? '; ' : ''}${failLine.trim().slice(0, 200)}`;
+      resolve({ name, ok: !reason, reason, seconds: Math.round((Date.now() - started) / 1000), checks, output });
+    };
+    child.on('error', (e) => { output += `\nspawn error: ${e.message}`; finish(1, null); });
+    child.on('close', finish);
+  });
+}
+
+async function runWithRetry(name, slot) {
+  let r = await runScript(name, slot);
+  // Two scripts that keep a fixed port of their own can meet; that is the only thing a second try is for.
+  if (!r.ok && /EADDRINUSE/.test(r.output) && Date.now() < DEADLINE_MS) r = { ...(await runScript(name, slot)), retried: true };
+  return r;
+}
+
+(async () => {
+  const results = new Map();
+  const queue = [...toRun];
+  const workers = Array.from({ length: Math.min(JOBS, queue.length, Math.max(1, os.cpus().length * 2)) }, async (_, slot) => {
+    while (queue.length) {
+      const name = queue.shift();
+      if (Date.now() >= DEADLINE_MS) { results.set(name, { name, ok: false, reason: 'not run: the run deadline passed', seconds: 0, checks: 0, output: '' }); continue; }
+      const r = await runWithRetry(name, slot);
+      results.set(name, r);
+      if (r.ok) fs.rmSync(path.join(SHOTS_ROOT, name.replace(/\.cjs$/, '')), { recursive: true, force: true });
+      // Progress as it happens, so a hung run shows where it stopped.
+      console.log(`  done ${name}: ${r.ok ? 'pass' : 'FAIL'} (${r.seconds}s)`);
+    }
+  });
+  await Promise.all(workers);
+
+  console.log('\n===== browser QA results =====');
+  const rows = [...toRun.map((n) => results.get(n)), ...skipped.map(([name, reason]) => ({ name, skip: reason }))].sort((a, b) => a.name.localeCompare(b.name));
+  for (const r of rows) {
+    if (r.skip) console.log(`skipped ${r.name}: ${r.skip}`);
+    else if (r.ok) console.log(`pass    ${r.name} (${r.checks} checks, ${r.seconds}s${r.retried ? ', 2nd try after a port clash' : ''})`);
+    else console.log(`FAIL    ${r.name} (${r.seconds}s): ${r.reason}`);
+  }
+  const failed = rows.filter((r) => !r.skip && !r.ok);
+  const passed = rows.filter((r) => !r.skip && r.ok);
+  const total = `${passed.length} passed, ${failed.length} failed, ${skipped.length} skipped, ${rows.length} scripts`;
+  console.log(`\n${total}`);
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    const md = [`### Browser QA: ${total}`, '', '| script | result |', '|---|---|',
+      ...rows.map((r) => `| ${r.name} | ${r.skip ? `skipped: ${r.skip}` : r.ok ? `pass (${r.checks} checks)` : `**FAIL**: ${r.reason.replace(/\|/g, '\\|')}`} |`)].join('\n');
+    fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${md}\n`);
+  }
+
+  for (const r of failed) {
+    console.log(`\n::group::output of failed ${r.name}`);
+    console.log(r.output.split('\n').slice(-60).join('\n'));
+    console.log('::endgroup::');
+  }
+  process.exit(failed.length ? 1 : 0);
+})();
