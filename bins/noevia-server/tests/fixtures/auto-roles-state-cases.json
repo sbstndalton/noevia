@@ -1,0 +1,67 @@
+{
+  "about": "Synthetic inputs for core rust-auto-roles.cjs autoRolesState over chat-machines.cjs createChatMachines (tests/auto-roles-state-oracle.cjs) and the front's auto_roles_state::state (tests/auto_roles_state.rs). catalogue: what servedCatalogue() answers. targets: per chat role, {target: <chatTarget answer>} or {throw: <error code or null>}; a role not named answers null. Synthetic model and machine names only.",
+  "cases": [
+    { "name": "nothing anywhere", "catalogue": null, "targets": {} },
+    { "name": "empty catalogue", "catalogue": [], "targets": {} },
+    { "name": "catalogue rows kept in order", "catalogue": [{ "name": "alpha" }, { "name": "beta", "missingFile": false }, { "name": "ghost", "missingFile": true }], "targets": {} },
+    { "name": "missingFile truthiness", "catalogue": [{ "name": "a", "missingFile": 1 }, { "name": "b", "missingFile": 0 }, { "name": "c", "missingFile": "" }, { "name": "d", "missingFile": "yes" }, { "name": "e", "missingFile": null }, { "name": "f", "missingFile": [] }, { "name": "g", "missingFile": {} }], "targets": {} },
+    { "name": "rows without a string name are left out", "catalogue": [null, 0, "alpha", ["x"], { "name": 5 }, { "name": null }, {}, { "name": "" }, { "name": "kept", "extra": 1 }, true], "targets": {} },
+    { "name": "one smart role on a machine", "catalogue": [{ "name": "alpha" }], "targets": { "smart": { "target": { "role": "smart", "service": "chatSmart", "machine": { "id": "m1", "name": "Rock", "address": "http://rock.lan" }, "port": 8080, "model": "qa-remote-smart", "baseUrl": "http://rock.lan:8080" } } } },
+    { "name": "two roles share one machine and model", "catalogue": [{ "name": "alpha" }], "targets": {
+        "fast": { "target": { "machine": { "id": "m1", "name": "Rock", "address": "http://rock.lan" }, "port": 8080, "model": "qa-shared" } },
+        "smart": { "target": { "machine": { "id": "m1", "name": "Rock", "address": "http://rock.lan" }, "port": 8080, "model": "qa-shared" } } } },
+    { "name": "same model on two machines is two rows", "catalogue": [], "targets": {
+        "fast": { "target": { "machine": { "id": "m1", "name": "Rock" }, "port": 1, "model": "qa-same" } },
+        "code": { "target": { "machine": { "id": "m2", "name": "Pi" }, "port": 1, "model": "qa-same" } },
+        "vision": { "target": { "machine": { "id": "m1", "name": "Rock renamed" }, "port": 2, "model": "qa-same" } } } },
+    { "name": "every role remote, roles in CHAT_ROLES order", "catalogue": null, "targets": {
+        "vision": { "target": { "machine": { "id": "m3", "name": "V" }, "model": "qa-v" } },
+        "creative": { "target": { "machine": { "id": "m2", "name": "C" }, "model": "qa-c" } },
+        "code": { "target": { "machine": { "id": "m1", "name": "K" }, "model": "qa-k" } },
+        "smart": { "target": { "machine": { "id": "m1", "name": "K" }, "model": "qa-k" } },
+        "fast": { "target": { "machine": { "id": "m2", "name": "C" }, "model": "qa-f" } } } },
+    { "name": "a machine model the catalogue lists is left out", "catalogue": [{ "name": "qa-listed" }, { "name": "beta" }], "targets": {
+        "fast": { "target": { "machine": { "id": "m1", "name": "Rock" }, "model": "qa-listed" } },
+        "smart": { "target": { "machine": { "id": "m1", "name": "Rock" }, "model": "qa-not-listed" } } } },
+    { "name": "a missing-file row still hides the machine model (#1855 uses every row)", "catalogue": [{ "name": "qa-gone", "missingFile": true }], "targets": {
+        "smart": { "target": { "machine": { "id": "m1", "name": "Rock" }, "model": "qa-gone" } } } },
+    { "name": "a row with a non-string name does not hide anything but is not in the catalogue", "catalogue": [{ "name": 7 }, { "name": "beta" }], "targets": {
+        "smart": { "target": { "machine": { "id": "m1", "name": "Rock" }, "model": "7" } } } },
+    { "name": "unknown catalogue hides nothing", "catalogue": null, "targets": {
+        "fast": { "target": { "machine": { "id": "m1", "name": "Rock" }, "model": "alpha" } } } },
+    { "name": "falsy targets run here", "catalogue": [], "targets": {
+        "fast": { "target": null }, "smart": { "target": false }, "code": { "target": 0 }, "creative": { "target": "" },
+        "vision": { "target": { "machine": { "id": "m1", "name": "Rock" }, "model": "qa-v" } } } },
+    { "name": "registry unavailable fails the build", "catalogue": [{ "name": "alpha" }], "targets": { "fast": { "throw": "machinesUnavailable" } } },
+    { "name": "registry unavailable on a later role fails the build", "catalogue": [], "targets": {
+        "fast": { "target": { "machine": { "id": "m1", "name": "Rock" }, "model": "qa-f" } }, "vision": { "throw": "machinesUnavailable" } } },
+    { "name": "another refusal code: no machine roles, no machine models", "catalogue": [{ "name": "alpha" }], "targets": {
+        "fast": { "target": { "machine": { "id": "m1", "name": "Rock" }, "model": "qa-f" } }, "smart": { "throw": "invalidOperation" } } },
+    { "name": "an error without a code: no machine roles", "catalogue": [], "targets": { "code": { "throw": null } } },
+    { "name": "a target without a machine: roles kept, machine models empty", "catalogue": [], "targets": {
+        "fast": { "target": { "machine": { "id": "m1", "name": "Rock" }, "model": "qa-f" } }, "smart": { "target": { "model": "qa-s" } } } },
+    { "name": "a target whose machine is null", "catalogue": [], "targets": { "smart": { "target": { "machine": null, "model": "qa-s" } } } },
+    { "name": "truthy non-object targets", "catalogue": [], "targets": { "fast": { "target": true } } },
+    { "name": "string target", "catalogue": [], "targets": { "creative": { "target": "remote" } } },
+    { "name": "machine without id or name", "catalogue": [], "targets": {
+        "fast": { "target": { "machine": {}, "model": "qa-a" } }, "smart": { "target": { "machine": {}, "model": "qa-a" } }, "code": { "target": { "machine": { "id": null }, "model": "qa-a" } } } },
+    { "name": "targets without a model group on undefined", "catalogue": [], "targets": {
+        "fast": { "target": { "machine": { "id": "m1", "name": "Rock" } } }, "smart": { "target": { "machine": { "id": "m1", "name": "Rock" } } } } },
+    { "name": "a model-less target is hidden by a name-less catalogue row (Set has undefined)", "catalogue": [{ "missingFile": true }, { "name": "alpha" }], "targets": {
+        "fast": { "target": { "machine": { "id": "m1", "name": "Rock" } } } } },
+    { "name": "a model-less target with a catalogue of named rows only", "catalogue": [{ "name": "alpha" }], "targets": {
+        "fast": { "target": { "machine": { "id": "m1", "name": "Rock" } } } } },
+    { "name": "numeric models and ids compare strictly", "catalogue": [], "targets": {
+        "fast": { "target": { "machine": { "id": 1, "name": "One" }, "model": 5 } }, "smart": { "target": { "machine": { "id": "1", "name": "One" }, "model": 5 } },
+        "code": { "target": { "machine": { "id": 1, "name": "One" }, "model": 5 } }, "creative": { "target": { "machine": { "id": 1, "name": "One" }, "model": "5" } } } },
+    { "name": "object models never group", "catalogue": [], "targets": {
+        "fast": { "target": { "machine": { "id": "m1", "name": "Rock" }, "model": { "x": 1 } } }, "smart": { "target": { "machine": { "id": "m1", "name": "Rock" }, "model": { "x": 1 } } } } },
+    { "name": "machine name of the first role names the row", "catalogue": [], "targets": {
+        "fast": { "target": { "machine": { "id": "m1", "name": "First" }, "model": "qa-a" } }, "smart": { "target": { "machine": { "id": "m1", "name": "Second" }, "model": "qa-a" } } } },
+    { "name": "machine extra fields are dropped", "catalogue": [], "targets": {
+        "fast": { "target": { "machine": { "id": "m1", "name": "Rock", "address": "http://rock.lan", "unresolved": true }, "model": "qa-a", "needsConfirm": true } } } },
+    { "name": "unicode names round trip", "catalogue": [{ "name": "qa-été ☃" }], "targets": {
+        "fast": { "target": { "machine": { "id": "mé", "name": "Café ☃" }, "model": "qa-😀" } } } },
+    { "name": "unknown roles in the targets are never asked", "catalogue": [], "targets": { "embedding": { "target": { "machine": { "id": "m1", "name": "x" }, "model": "y" } }, "decision": { "throw": "machinesUnavailable" } } }
+  ]
+}
