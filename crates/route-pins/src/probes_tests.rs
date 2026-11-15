@@ -16,10 +16,7 @@ fn tree(files: &[(&str, &str)]) -> Tree {
 fn known(p: &Probe) -> (&str, Filter, &Test) {
     match &p.kind {
         ProbeKind::Known {
-            file,
-            filter,
-            test,
-            ..
+            file, filter, test, ..
         } => (file.as_str(), *filter, test),
         other => panic!("not known: {other:?} at {}", p.text),
     }
@@ -750,7 +747,10 @@ fn a_loaded_module_blocks_on_any_file_it_requires() {
     let e = flips(&p, &base, &after);
     assert_eq!(e.unchecked.len(), 1);
     assert_eq!(e.unchecked[0].0.line, 1);
-    assert_eq!(e.unchecked[0].1, "node -e loads the module and its requires");
+    assert_eq!(
+        e.unchecked[0].1,
+        "node -e loads the module and its requires"
+    );
     assert!(e.flips.is_empty() && !e.clean());
     // Deleting a loaded module: undecided before, "no file" after: still blocks, as unchecked.
     let mut after = base.clone();
@@ -833,7 +833,10 @@ if [ -f "$ex_rs_src/chat_native.rs" ]; then
 "###;
 
 fn at(p: &[Probe], line: usize) -> Vec<&ProbeKind> {
-    p.iter().filter(|p| p.line == line).map(|p| &p.kind).collect()
+    p.iter()
+        .filter(|p| p.line == line)
+        .map(|p| &p.kind)
+        .collect()
 }
 
 #[test]
@@ -907,7 +910,10 @@ fn assembler_value_readers() {
 
 #[test]
 fn sed_scripts_read_and_refused() {
-    assert_eq!(sed_substitution("s/^a\\(b\\)$/\\1/p").as_deref(), Some("^a\\(b\\)$"));
+    assert_eq!(
+        sed_substitution("s/^a\\(b\\)$/\\1/p").as_deref(),
+        Some("^a\\(b\\)$")
+    );
     assert_eq!(sed_substitution("s|a\\|b|x|gp").as_deref(), Some("a|b"));
     assert_eq!(sed_substitution("s/a/b/"), None);
     assert_eq!(sed_substitution("s/a/b/pw out"), None);
@@ -934,7 +940,13 @@ fn sed_scripts_read_and_refused() {
     let ProbeKind::Known { test, .. } = &p[0].kind else {
         panic!("not known");
     };
-    assert!(matches!(test, Test::SedPrint { syntax: Syntax::Extended, .. }));
+    assert!(matches!(
+        test,
+        Test::SedPrint {
+            syntax: Syntax::Extended,
+            ..
+        }
+    ));
     assert_eq!(
         answer(&p[0], &tree(&[("a", "v=12\nw=1\nv=x\n")])),
         Some(Answer::Lines(vec!["v=12".into()]))
@@ -952,8 +964,16 @@ fn set_lists_and_served_paths() {
     assert!(set_has(&lines, "NATIVE_OPS", "usage"));
     assert!(!set_has(&lines, "NATIVE_OPS", "nope"));
     assert!(set_has(&lines, "SKILL_OPS", "list"));
-    assert!(!set_has(&["  const NATIVE_OPS = new Set(['turn']);"], "NATIVE_OPS", "turn"));
-    assert!(!set_has(&["const NATIVE_OPS = new Set([", "  'turn',"], "NATIVE_OPS", "turn"));
+    assert!(!set_has(
+        &["  const NATIVE_OPS = new Set(['turn']);"],
+        "NATIVE_OPS",
+        "turn"
+    ));
+    assert!(!set_has(
+        &["const NATIVE_OPS = new Set([", "  'turn',"],
+        "NATIVE_OPS",
+        "turn"
+    ));
     let script = "ex_core=\"$tree/core/server\"\n\
                   ce_core_code=\"$(code_body \"$ex_core/n.cjs\")\"\n\
                   ex_set_has \"$ce_core_code\" NATIVE_OPS turn\n\
@@ -1021,7 +1041,11 @@ fn set_lists_and_served_paths() {
     ] {
         let s = format!("ex_core=\"$tree/core/server\"\nex_core_serves '{path}'\n");
         let probes = scan("s", &s);
-        assert_eq!(answer(&probes[0], &core), Some(Answer::Match(want)), "{path}");
+        assert_eq!(
+            answer(&probes[0], &core),
+            Some(Answer::Match(want)),
+            "{path}"
+        );
     }
     // A test file or a module two levels down changes nothing; the served module's removal flips the set.
     let mut after = core.clone();
@@ -1134,9 +1158,15 @@ fn the_supervisor_pairs_table_is_read_row_by_row() {
                 &grep(Syntax::Fixed, &format!("require('./{marker}')"))
             )
         );
-        assert!(probe.text.ends_with(&format!("[row: {row}]")), "{}", probe.text);
+        assert!(
+            probe.text.ends_with(&format!("[row: {row}]")),
+            "{}",
+            probe.text
+        );
     }
-    assert!(p[0].text.contains("rust-public-pages.cjs rust-public-pages public page"));
+    assert!(p[0]
+        .text
+        .contains("rust-public-pages.cjs rust-public-pages public page"));
     // The train drops one marker from index.cjs: exactly that row flips.
     let before = tree(&[(
         "server/index.cjs",
@@ -1149,7 +1179,10 @@ fn the_supervisor_pairs_table_is_read_row_by_row() {
         (e.flips[0].before.clone(), e.flips[0].after.clone()),
         (Answer::Match(true), Answer::Match(false))
     );
-    assert!(e.flips[0].probe.text.contains("[row: rust-public-pages.cjs "));
+    assert!(e.flips[0]
+        .probe
+        .text
+        .contains("[row: rust-public-pages.cjs "));
     assert!(e.dynamic.is_empty() && e.unchecked.is_empty());
     // A loop whose body assigns a read variable, an unquoted table with `$`, or no closing tag: left computed.
     for script in [
@@ -1280,9 +1313,13 @@ fn value_printing_greps_answer_with_their_lines() {
     assert_eq!(out(6), vec![Output::Count, Output::Count]);
     // -q and -l print no value: yes/no as before.
     assert!(out(7).is_empty());
-    assert!(at(&p, 7)
-        .iter()
-        .all(|k| matches!(k, ProbeKind::Known { test: Test::Grep { .. }, .. })));
+    assert!(at(&p, 7).iter().all(|k| matches!(
+        k,
+        ProbeKind::Known {
+            test: Test::Grep { .. },
+            ..
+        }
+    )));
     assert_eq!(at(&p, 7).len(), 2);
     // A filter between the core file and grep: a computed probe of the file (blocks on its edit).
     assert_eq!(
@@ -1339,7 +1376,14 @@ fn value_printing_greps_answer_with_their_lines() {
         lines(&[])
     );
     assert_eq!(
-        grep_output(&["a", "b", "a"], Syntax::Fixed, "a", false, true, Output::Numbered),
+        grep_output(
+            &["a", "b", "a"],
+            Syntax::Fixed,
+            "a",
+            false,
+            true,
+            Output::Numbered
+        ),
         lines(&["2:b"])
     );
 }
@@ -1376,7 +1420,10 @@ fn a_variable_with_several_values_names_each_file() {
     after.insert("server/b.cjs".into(), "2\n".into());
     let e = flips(&p, &base, &after);
     assert_eq!(
-        e.dynamic.iter().map(|q| (q.line, q.file())).collect::<Vec<_>>(),
+        e.dynamic
+            .iter()
+            .map(|q| (q.line, q.file()))
+            .collect::<Vec<_>>(),
         vec![(5, Some("server/b.cjs"))]
     );
     assert!(!e.clean());
@@ -1565,7 +1612,11 @@ fn run_time_assignments_keep_a_word_computed() {
                   grep -q 'w' \"$k\"\n\
                   while read -ra k2; do :; done\n";
     let p = scan("s", script);
-    for (line, file) in [(3, "server/a.cjs"), (6, "server/b.cjs"), (9, "server/c.cjs")] {
+    for (line, file) in [
+        (3, "server/a.cjs"),
+        (6, "server/b.cjs"),
+        (9, "server/c.cjs"),
+    ] {
         let kinds: Vec<Option<&str>> = at(&p, line)
             .iter()
             .map(|k| match k {
@@ -1582,7 +1633,10 @@ fn run_time_assignments_keep_a_word_computed() {
     after.insert("server/a.cjs".into(), "2\n".into());
     let e = flips(&p, &base, &after);
     assert_eq!(
-        e.dynamic.iter().map(|q| (q.line, q.file())).collect::<Vec<_>>(),
+        e.dynamic
+            .iter()
+            .map(|q| (q.line, q.file()))
+            .collect::<Vec<_>>(),
         vec![(3, Some("server/a.cjs"))]
     );
     assert_eq!(
@@ -1592,7 +1646,9 @@ fn run_time_assignments_keep_a_word_computed() {
 }
 
 fn at_probe(p: &[Probe], line: usize) -> &Probe {
-    p.iter().find(|p| p.line == line).expect("a probe at the line")
+    p.iter()
+        .find(|p| p.line == line)
+        .expect("a probe at the line")
 }
 
 #[test]
@@ -1612,8 +1668,14 @@ fn read_targets_and_command_positions() {
     assert_eq!(words("read -rd '' x"), (true, names(&["x"])));
     assert_eq!(words("read -p 'name: ' -a arr"), (true, names(&["arr"])));
     assert_eq!(words("read -rafields"), (true, names(&["fields"])));
-    assert_eq!(words("x | while IFS= read -r line; do"), (true, names(&["line"])));
-    assert_eq!(words("mapfile -t -d '' lines < <(ls)"), (true, names(&["lines"])));
+    assert_eq!(
+        words("x | while IFS= read -r line; do"),
+        (true, names(&["line"]))
+    );
+    assert_eq!(
+        words("mapfile -t -d '' lines < <(ls)"),
+        (true, names(&["lines"]))
+    );
     assert_eq!(words("readarray rows"), (true, names(&["rows"])));
     // An argument, not a command.
     assert!(!words("echo read x").0);
@@ -1621,7 +1683,9 @@ fn read_targets_and_command_positions() {
     assert!(command_position(&toks, 2));
     let toks = tokens("grep -q x=y f");
     assert!(!command_position(&toks, 2));
-    let all = all_assignments("export v=\"$tree/core/a\"\nv=\"$tree/core/b\"\nn+=1\nfor i in 1; do :; done\n");
+    let all = all_assignments(
+        "export v=\"$tree/core/a\"\nv=\"$tree/core/b\"\nn+=1\nfor i in 1; do :; done\n",
+    );
     assert_eq!(all.get("v").map(Vec::len), Some(2));
     assert_eq!(all.get("n"), Some(&vec![run_time_value()]));
     assert_eq!(all.get("i"), Some(&vec![run_time_value()]));
@@ -1802,7 +1866,10 @@ fn a_wrapper_passing_its_argument_on_is_read_at_its_calls() {
     assert!(at(&p, 5).is_empty(), "{p:#?}");
     let words = |s: &str| call_args(&tokens(s), 0).len();
     assert_eq!(words("f 2>/dev/null a <<<\"$x\" b | c"), 2);
-    assert_eq!(positional(&[Part::Lit(String::new()), Part::Var("2".into())]), Some(2));
+    assert_eq!(
+        positional(&[Part::Lit(String::new()), Part::Var("2".into())]),
+        Some(2)
+    );
     assert_eq!(positional(&[Part::Var("x".into())]), None);
 }
 
@@ -1819,7 +1886,12 @@ fn a_here_string_over_a_name_also_set_in_a_loop_keeps_its_file() {
                   for f in x; do :; done\n\
                   sed -n 's/x/y/p' < \"$f\"\n";
     let p = scan("s", script);
-    for (line, file) in [(3, "server/a.cjs"), (4, "server/a.cjs"), (5, "server/a.cjs"), (8, "server/b.cjs")] {
+    for (line, file) in [
+        (3, "server/a.cjs"),
+        (4, "server/a.cjs"),
+        (5, "server/a.cjs"),
+        (8, "server/b.cjs"),
+    ] {
         let files: Vec<Option<&str>> = at(&p, line)
             .iter()
             .map(|k| match k {
@@ -1829,4 +1901,53 @@ fn a_here_string_over_a_name_also_set_in_a_loop_keeps_its_file() {
             .collect();
         assert_eq!(files, vec![Some(file), None], "line {line}: {p:#?}");
     }
+}
+
+#[test]
+fn a_grep_written_with_ampersand_or_clobber_redirections_answers_with_its_lines() {
+    // Review F3 of #2878 item 1: `&>out` was `&` (the command's end, a background grep) then `>out`, so the grep read
+    // as yes/no; `&>`, `&>>`, `>|` and `>& FILE` now write the lines to a file. An fd (`>&2`, `2>&1`, `>&-`) or
+    // /dev/null is no file.
+    let script = "grep 'x' \"$tree/core/server/b.cjs\" &>\"$out\"\n\
+                  grep 'x' \"$tree/core/server/b.cjs\" &>>log\n\
+                  grep 'x' \"$tree/core/server/b.cjs\" >|log\n\
+                  grep 'x' \"$tree/core/server/b.cjs\" >& log\n\
+                  grep 'x' \"$tree/core/server/b.cjs\" &>/dev/null\n\
+                  grep 'x' \"$tree/core/server/b.cjs\" 2>&1\n\
+                  grep 'x' \"$tree/core/server/b.cjs\" >&-\n";
+    let p = scan("s", script);
+    let shape = |line: usize| -> Option<Output> {
+        match known(at_probe(&p, line)).2 {
+            Test::GrepOut { out, .. } => Some(*out),
+            Test::Grep { .. } => None,
+            other => panic!("line {line}: {other:?}"),
+        }
+    };
+    for line in 1..=4 {
+        assert_eq!(shape(line), Some(Output::Selected), "line {line}");
+    }
+    for line in 5..=7 {
+        assert_eq!(shape(line), None, "line {line}");
+    }
+    assert_eq!(p.len(), 7, "{p:#?}");
+    assert_eq!(
+        tokens("a &> b &>> c >| d"),
+        vec![
+            Tok::Word(vec![Part::Lit("a".into())]),
+            Tok::Op("&>".into()),
+            Tok::Word(vec![Part::Lit("b".into())]),
+            Tok::Op("&>>".into()),
+            Tok::Word(vec![Part::Lit("c".into())]),
+            Tok::Op(">|".into()),
+            Tok::Word(vec![Part::Lit("d".into())]),
+        ]
+    );
+    assert!(!writes_file(
+        ">&",
+        Some(&Tok::Word(vec![Part::Lit("2".into())]))
+    ));
+    assert!(writes_file(
+        ">&",
+        Some(&Tok::Word(vec![Part::Var("out".into())]))
+    ));
 }

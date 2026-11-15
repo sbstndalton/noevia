@@ -349,7 +349,11 @@ fn tokens(line: &str) -> Vec<Tok> {
                 let mut j = i + 1;
                 while let Some(&d) = chars.get(j) {
                     let longer = format!("{op}{d}");
-                    if ["||", "&&", "<<", "<<<", ">>", ">&", ";;"].contains(&longer.as_str()) {
+                    // `&>`/`&>>` (stdout and stderr to a file) and `>|` are one redirection, not `&` then `>`
+                    // (review F3 of #2878 item 1: `grep … &>out` read as a background grep).
+                    if ["||", "&&", "<<", "<<<", ">>", ">&", ";;", "&>", "&>>", ">|"]
+                        .contains(&longer.as_str())
+                    {
                         op = longer;
                         j += 1;
                     } else {
@@ -619,11 +623,20 @@ impl Ctx<'_> {
                     let mut o = Vec::new();
                     // A name with one value (also a table loop's row binding, which [`table_loops`] puts in `vars`
                     // only) is that value; a name assigned twice is each of its values.
-                    let one = self.vars.get(v).and_then(Option::as_ref).map(std::slice::from_ref);
-                    let values = one.or_else(|| self.all.get(v).map(Vec::as_slice)).unwrap_or_default();
+                    let one = self
+                        .vars
+                        .get(v)
+                        .and_then(Option::as_ref)
+                        .map(std::slice::from_ref);
+                    let values = one
+                        .or_else(|| self.all.get(v).map(Vec::as_slice))
+                        .unwrap_or_default();
                     for value in values {
                         match self.candidates(value, depth + 1) {
-                            Expansion::Texts { texts: sub, partial: more } => {
+                            Expansion::Texts {
+                                texts: sub,
+                                partial: more,
+                            } => {
                                 partial |= more;
                                 o.extend(sub);
                             }
@@ -852,7 +865,7 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize, captured: bool) -> Found {
             }
             Tok::Op(o) => {
                 // A redirection and its target.
-                if (o == ">" || o == ">>") && lit(toks.get(j + 1)) != Some("/dev/null") {
+                if writes_file(o, toks.get(j + 1)) {
                     written = true;
                 }
                 j += 2;
@@ -972,6 +985,22 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize, captured: bool) -> Found {
         here: here_input,
         test,
     })
+}
+
+/// Whether the redirection `op` with the target `target` writes stdout to a file a later command can read: `>`,
+/// `>>`, `>|`, `&>`, `&>>`, and `>&` to a word that is not an fd (`>&2`, `>&-`); `/dev/null` is no file. A target that is
+/// not a literal counts (stricter: it blocks, never passes).
+fn writes_file(op: &str, target: Option<&Tok>) -> bool {
+    let target = lit(target);
+    if target == Some("/dev/null") {
+        return false;
+    }
+    match op {
+        ">" | ">>" | ">|" | "&>" | "&>>" => true,
+        ">&" => !target
+            .is_some_and(|t| t == "-" || (!t.is_empty() && t.chars().all(|c| c.is_ascii_digit()))),
+        _ => false,
+    }
 }
 
 /// Whether the command at `toks[k]` opens a `{ …; }` group (`{` just before it) whose closing `}` is piped on
@@ -1122,7 +1151,11 @@ fn pipe_source(ctx: &Ctx, toks: &[Tok], k: usize) -> Option<Result<(String, Filt
     Some(match ctx.core_path(f) {
         Some(Some(p)) => Ok((p, filter)),
         Some(None) => Err(Found::Elsewhere),
-        None => Err(computed_file(ctx, f, "the piped file is computed at run time")),
+        None => Err(computed_file(
+            ctx,
+            f,
+            "the piped file is computed at run time",
+        )),
     })
 }
 
@@ -1323,7 +1356,10 @@ fn set_has_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
                 test: Test::SetHas { name, op },
             })
         }
-        _ => dynamic(Some(file), "ex_set_has with a list name or op computed at run time"),
+        _ => dynamic(
+            Some(file),
+            "ex_set_has with a list name or op computed at run time",
+        ),
     }
 }
 
@@ -1529,8 +1565,8 @@ fn line_probes(ctx: &Ctx, line: &str) -> Vec<ProbeKind> {
             if let ProbeKind::Dynamic { file: None, why } = &kind {
                 if !blocks_without_file(why)
                     && !(line.contains("$tree/core")
-                    || line.contains("$PWD/server")
-                    || line.contains("core"))
+                        || line.contains("$PWD/server")
+                        || line.contains("core"))
                 {
                     continue;
                 }
@@ -1553,7 +1589,10 @@ fn read_fields(row: &str, n: usize) -> Vec<String> {
         }
         let end = rest.find([' ', '\t']).unwrap_or(rest.len());
         out.push(rest.get(..end).unwrap_or_default().to_string());
-        rest = rest.get(end..).unwrap_or_default().trim_start_matches([' ', '\t']);
+        rest = rest
+            .get(end..)
+            .unwrap_or_default()
+            .trim_start_matches([' ', '\t']);
     }
     out
 }
@@ -1608,7 +1647,11 @@ fn table_loops(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) {
         let mut rows: Vec<&str> = Vec::new();
         let mut closed = false;
         for l in lines.iter().skip(m + 1) {
-            let l = if strip_tabs { l.trim_start_matches('\t') } else { *l };
+            let l = if strip_tabs {
+                l.trim_start_matches('\t')
+            } else {
+                *l
+            };
             if l == tag {
                 closed = true;
                 break;
@@ -1795,13 +1838,15 @@ fn node_evals(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) -> Vec<
 fn node_program_start(after: &str) -> Option<&str> {
     let mut rest = after.trim_start_matches([' ', '\t']);
     for _ in 0..16 {
-        let word_end = rest.find([' ', '\t', '\n', '\'', '"']).unwrap_or(rest.len());
+        let word_end = rest
+            .find([' ', '\t', '\n', '\'', '"'])
+            .unwrap_or(rest.len());
         let word = rest.get(..word_end)?;
         let next = rest.get(word_end..)?;
         let program_flag = NODE_PROGRAM_FLAGS.contains(&word)
-            || word
-                .strip_prefix('-')
-                .is_some_and(|c| !c.is_empty() && !c.starts_with('-') && c.chars().all(|x| x == 'e' || x == 'p'));
+            || word.strip_prefix('-').is_some_and(|c| {
+                !c.is_empty() && !c.starts_with('-') && c.chars().all(|x| x == 'e' || x == 'p')
+            });
         if program_flag {
             let at = next.trim_start_matches([' ', '\t']);
             return at.starts_with(['\'', '"']).then_some(at);
@@ -1932,7 +1977,9 @@ fn positional_node_helpers(
                         let words = call_args(&toks, k);
                         let passed: Vec<usize> = args
                             .iter()
-                            .filter_map(|a| words.get(a.checked_sub(1)?).copied().and_then(positional))
+                            .filter_map(|a| {
+                                words.get(a.checked_sub(1)?).copied().and_then(positional)
+                            })
                             .filter(|m| *m >= 1)
                             .collect();
                         for m in passed {
@@ -1984,7 +2031,9 @@ fn positional_node_helpers(
                             Some(None) => continue,
                             None if line.contains("core") => ProbeKind::Dynamic {
                                 file: None,
-                                why: format!("{fname} runs node on an argument computed at run time"),
+                                why: format!(
+                                    "{fname} runs node on an argument computed at run time"
+                                ),
                             },
                             None => continue,
                         };
