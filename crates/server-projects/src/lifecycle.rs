@@ -792,6 +792,8 @@ pub fn remove(ctx: Ctx<'_>, dir: &Path, id: &str, purge_chats: bool) -> Result<b
     clear_dir(&uploads_dir(dir, id));
     clear_dir(&documents_dir(dir, id));
     clear_dir(&store::asset_dir(dir, id));
+    // noevia#2798: the project's operation markers (an operation still running finds its own gone).
+    clear_dir(&operations_dir(dir, id));
     let folder = removed
         .get("projectFolder")
         .as_str()
