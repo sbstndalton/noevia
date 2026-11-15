@@ -13,7 +13,9 @@
 //! 3. only then takes the list it keeps against: under the projects.json lock it held since before
 //!    step 1 (`store::update`), or read after step 2 (`store::read`),
 //! 4. removes what that list does not name through [`remove_unless_busy`]: the files are moved aside
-//!    first, the markers are checked again, and only then are the files deleted (else put back).
+//!    first, the markers are checked again (and a list read without the lock must still be the one on
+//!    disk, [`ListStamp`]: an operation may have started and ended in between), and only then are the
+//!    files deleted (else put back).
 //!
 //! A file listed in step 1 was written after its operation's marker; at step 2 that marker is either
 //! still there (skip) or gone, which happens only after the record is on disk, and so in the list of
@@ -133,45 +135,139 @@ impl Drop for Hold {
     }
 }
 
+/// What projects.json is on disk now (device, inode, size, modification time): every save replaces
+/// the file, so a cleanup that read its list without the lock can tell that a record landed since.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListStamp(Option<(u64, u64, u64, i64, i64)>);
+
+/// The [`ListStamp`] of `dir/projects.json`; take it BEFORE reading the list.
+pub fn list_stamp(dir: &Path) -> ListStamp {
+    use std::os::unix::fs::MetadataExt;
+    ListStamp(
+        std::fs::symlink_metadata(dir.join(crate::store::PROJECTS_FILE))
+            .ok()
+            .map(|m| (m.dev(), m.ino(), m.size(), m.mtime(), m.mtime_nsec())),
+    )
+}
+
+/// Which of the project's three original folders a file is in, by the tag its set-aside name keeps.
+fn origin_folder(dir: &Path, project: &str, tag: &str) -> Option<PathBuf> {
+    match tag {
+        "d" => Some(crate::lifecycle::documents_dir(dir, project)),
+        "u" => Some(crate::lifecycle::uploads_dir(dir, project)),
+        "a" => Some(crate::store::asset_dir(dir, project)),
+        _ => None,
+    }
+}
+
+/// Back at `from` unless something was written there meanwhile (never overwritten); `false` when it
+/// could not be put back (it then stays where it is, to be put back after a restart).
+fn put_back(aside: &Path, from: &Path) -> bool {
+    match std::fs::hard_link(aside, from) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => true,
+        Err(e) => {
+            eprintln!(
+                "[documents] a file of a cleanup could not be put back: {}",
+                e.kind()
+            );
+            false
+        }
+    }
+}
+
+/// Puts back what a cleanup of an earlier start of the front left set aside (it stopped between its
+/// move and its end): `.pruning-front-<boot>-<n>/<i>.<tag>.<name>`.
+fn recover(dir: &Path, project: &str) {
+    let Ok(read) = std::fs::read_dir(folder(dir, project)) else {
+        return;
+    };
+    for entry in read.flatten() {
+        let name = entry.file_name();
+        let Some(rest) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(".pruning-front-"))
+        else {
+            continue;
+        };
+        if rest.split('-').next() == Some(boot()) {
+            continue; // a cleanup of this start, still running
+        }
+        let at = entry.path();
+        if let Ok(files) = std::fs::read_dir(&at) {
+            for f in files.flatten() {
+                let file = f.file_name();
+                let Some(file) = file.to_str() else {
+                    continue;
+                };
+                let mut parts = file.splitn(3, '.');
+                let (_, tag, original) = (parts.next(), parts.next(), parts.next());
+                let to = tag
+                    .and_then(|t| origin_folder(dir, project, t))
+                    .zip(original.filter(|o| !o.is_empty() && !o.contains('/')))
+                    .map(|(folder, o)| folder.join(o));
+                if let Some(to) = to {
+                    if !put_back(&f.path(), &to) {
+                        continue;
+                    }
+                }
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+        let _ = std::fs::remove_dir(&at);
+    }
+}
+
 /// Step 4 of the module rule: removes `victims` (files of `project`'s original folders a cleanup listed
 /// and found unnamed) unless an operation of the project began meanwhile. Each is moved into a folder of
-/// this cleanup's own below the marker folder, the markers are checked again, and the moved files are
-/// then deleted, or linked back where nothing took their place (a file written there meanwhile is never
-/// overwritten). A file that cannot be moved aside is left as it is.
-pub fn remove_unless_busy(dir: &Path, project: &str, victims: Vec<PathBuf>) {
-    if victims.is_empty() {
+/// this cleanup's own below the marker folder, the markers are checked again (and, for a cleanup that
+/// read its list without the projects.json lock, `read_at`: the list's [`ListStamp`] taken before it
+/// was read must still be the file's), and the moved files are then deleted, or linked back where
+/// nothing took their place (a file written there meanwhile is never overwritten). A file that cannot
+/// be moved aside is left as it is; one that cannot be put back is put back after a restart.
+pub fn remove_unless_busy(
+    dir: &Path,
+    project: &str,
+    victims: Vec<PathBuf>,
+    read_at: Option<&ListStamp>,
+) {
+    if victims.is_empty() || !dir.is_dir() {
         return;
     }
+    recover(dir, project);
     let aside = folder(dir, project).join(format!(
-        ".pruning-{}-{}",
+        ".pruning-front-{}-{}",
         boot(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
-    if !dir.is_dir() || crate::store::create_dirs_below(dir, &aside).is_err() {
+    if crate::store::create_dirs_below(dir, &aside).is_err() {
         return;
     }
+    let tags = [
+        ("d", crate::lifecycle::documents_dir(dir, project)),
+        ("u", crate::lifecycle::uploads_dir(dir, project)),
+        ("a", crate::store::asset_dir(dir, project)),
+    ];
     let mut moved = Vec::new();
     for (n, from) in victims.into_iter().enumerate() {
-        let to = aside.join(n.to_string());
+        let (Some(parent), Some(name)) = (from.parent(), from.file_name().and_then(|f| f.to_str()))
+        else {
+            continue;
+        };
+        let Some((tag, _)) = tags.iter().find(|(_, folder)| folder.as_path() == parent) else {
+            continue; // not in one of the project's original folders: never removed here
+        };
+        let to = aside.join(format!("{n}.{tag}.{name}"));
         match std::fs::rename(&from, &to) {
             Ok(()) => moved.push((from, to)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => eprintln!("[documents] cleanup failed: {}", e.kind()),
         }
     }
-    let keep = busy(dir, project);
+    let keep = busy(dir, project) || read_at.is_some_and(|at| *at != list_stamp(dir));
     for (from, to) in moved {
-        if keep {
-            // Back where it was, unless an operation wrote that name meanwhile.
-            if let Err(e) = std::fs::hard_link(&to, &from) {
-                if e.kind() != std::io::ErrorKind::AlreadyExists {
-                    eprintln!(
-                        "[documents] a file of a cleanup could not be put back: {}",
-                        e.kind()
-                    );
-                    continue;
-                }
-            }
+        if keep && !put_back(&to, &from) {
+            continue;
         }
         if let Err(e) = std::fs::remove_file(&to) {
             eprintln!("[documents] cleanup failed: {}", e.kind());
@@ -281,15 +377,15 @@ mod tests {
     }
 
     #[test]
-    fn a_cleanup_puts_its_files_back_when_an_operation_began_and_never_overwrites() {
+    fn a_cleanup_puts_its_files_back_when_an_operation_began() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
-        let docs = dir.join("project-documents").join("x");
+        let docs = crate::lifecycle::documents_dir(dir, "p");
         std::fs::create_dir_all(&docs).unwrap();
         let (a, b) = (docs.join("a.pdf"), docs.join("b.json"));
         std::fs::write(&a, "QA a").unwrap();
         std::fs::write(&b, "QA b").unwrap();
-        remove_unless_busy(dir, "p", vec![a.clone(), docs.join("gone.pdf")]);
+        remove_unless_busy(dir, "p", vec![a.clone(), docs.join("gone.pdf")], None);
         assert!(!a.exists(), "nothing in progress: removed");
         assert!(b.exists(), "only what was listed");
         std::fs::write(&a, "QA a").unwrap();
@@ -298,7 +394,7 @@ mod tests {
             let (dir, a) = (dir.to_path_buf(), a.clone());
             move || {
                 let _op = hold(&dir, "p");
-                std::thread::spawn(move || remove_unless_busy(&dir, "p", vec![a]))
+                std::thread::spawn(move || remove_unless_busy(&dir, "p", vec![a], None))
                     .join()
                     .unwrap();
             }
@@ -310,6 +406,44 @@ mod tests {
             0,
             "no cleanup folder or marker is left"
         );
+    }
+
+    #[test]
+    fn a_list_saved_since_it_was_read_puts_the_files_back() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        std::fs::write(dir.join("projects.json"), "{}").unwrap();
+        let read_at = list_stamp(dir);
+        let docs = crate::lifecycle::documents_dir(dir, "p");
+        std::fs::create_dir_all(&docs).unwrap();
+        let a = docs.join("a.pdf");
+        std::fs::write(&a, "QA a").unwrap();
+        remove_unless_busy(dir, "p", vec![a.clone()], Some(&read_at));
+        assert!(!a.exists(), "the list is still the one read: removed");
+        std::fs::write(&a, "QA a").unwrap();
+        // A record lands: the store replaces projects.json.
+        std::fs::write(dir.join("projects.json.qa-tmp"), r#"{"projects":[]}"#).unwrap();
+        std::fs::rename(dir.join("projects.json.qa-tmp"), dir.join("projects.json")).unwrap();
+        remove_unless_busy(dir, "p", vec![a.clone()], Some(&read_at));
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "QA a", "put back");
+    }
+
+    #[test]
+    fn what_an_earlier_start_left_set_aside_is_put_back() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let docs = crate::lifecycle::documents_dir(dir, "p");
+        let left = folder(dir, "p").join(".pruning-front-0-1");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(left.join("0.d.b.pdf"), "QA b").unwrap();
+        std::fs::write(left.join("1.zz.c.pdf"), "QA c").unwrap();
+        let other = docs.join("other.pdf");
+        std::fs::write(&other, "QA other").unwrap();
+        remove_unless_busy(dir, "p", vec![other.clone()], None);
+        assert_eq!(std::fs::read_to_string(docs.join("b.pdf")).unwrap(), "QA b");
+        assert!(!other.exists());
+        assert!(!left.exists(), "the left folder is gone");
     }
 
     #[test]

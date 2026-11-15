@@ -1629,42 +1629,51 @@ impl Broker {
                 .filter(|c| *c != 0.0)
                 .unwrap_or(now_ms() as f64),
         );
-        let (a, u, n, prev) = (
-            Arc::clone(app),
-            user.to_owned(),
-            next.clone(),
-            row.raw.clone(),
-        );
-        let swapped = tokio::task::spawn_blocking(move || {
-            let b = a
-                .chatgpt_oauth
-                .as_ref()
-                .ok_or_else(|| auth_error("transient"))?;
-            let sealed = b.seal(&u, &n)?;
-            let writer = a.writes.writer().map_err(|_| auth_error("transient"))?;
-            let kept = writer
-                .write(|tx| {
-                    tx.swap_chatgpt_tokens(RustChatgptOAuth::owned(), &u, &sealed, now_ms(), &prev)
-                })
-                .map_err(|_| auth_error("transient"))?;
-            if kept > 0 {
-                b.signal();
+        let mut prev = row.raw.clone();
+        for attempt in 0..2 {
+            let (a, u, n, was) = (Arc::clone(app), user.to_owned(), next.clone(), prev.clone());
+            let swapped = tokio::task::spawn_blocking(move || {
+                let b = a
+                    .chatgpt_oauth
+                    .as_ref()
+                    .ok_or_else(|| auth_error("transient"))?;
+                let sealed = b.seal(&u, &n)?;
+                let writer = a.writes.writer().map_err(|_| auth_error("transient"))?;
+                let kept = writer
+                    .write(|tx| {
+                        tx.swap_chatgpt_tokens(
+                            RustChatgptOAuth::owned(),
+                            &u,
+                            &sealed,
+                            now_ms(),
+                            &was,
+                        )
+                    })
+                    .map_err(|_| auth_error("transient"))?;
+                if kept > 0 {
+                    b.signal();
+                }
+                Ok::<Option<String>, Fail>((kept > 0).then_some(sealed))
+            })
+            .await
+            .unwrap_or_else(|_| Err(auth_error("transient")))?;
+            if let Some(raw) = swapped {
+                return Ok((next, raw));
             }
-            Ok::<Option<String>, Fail>((kept > 0).then_some(sealed))
-        })
-        .await
-        .unwrap_or_else(|_| Err(auth_error("transient")))?;
-        if let Some(raw) = swapped {
-            return Ok((next, raw));
-        }
-        // A disconnect or a newer sign-in landed while the refresh was in flight: it wins.
-        match self.row(app, user).await? {
-            Some(l) if l.state == "connected" && l.tokens.is_some() => {
-                Ok((l.tokens.unwrap_or(next), l.raw))
+            match self.row(app, user).await? {
+                // Only re-sealed meanwhile (a secrets rotation that did not wait for this refresh, as
+                // Node's does not, noevia#2790): the refreshed tokens are stored over it once more; the
+                // old refresh token is spent.
+                Some(l) if attempt == 0 && resealed_only(&l, &row) => prev = l.raw,
+                // A disconnect or a newer sign-in landed while the refresh was in flight: it wins.
+                Some(l) if l.state == "connected" && l.tokens.is_some() => {
+                    return Ok((l.tokens.unwrap_or(next), l.raw));
+                }
+                Some(_) => return Err(auth_error("reconnect")),
+                None => return Err(auth_error("disconnected")),
             }
-            Some(_) => Err(auth_error("reconnect")),
-            None => Err(auth_error("disconnected")),
         }
+        Err(auth_error("transient"))
     }
 
     /// core `sessionRow(userId, { rejectedToken })`: usable tokens and the ciphertext they live in.

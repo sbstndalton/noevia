@@ -157,7 +157,7 @@ pub(crate) fn prune_documents(dir: &Path, project: &JValue) {
     if crate::in_progress::busy(dir, id) {
         return;
     }
-    prune_listed_documents(dir, project, present);
+    prune_listed_documents(dir, project, present, None);
 }
 
 /// Step 1 of [`crate::in_progress`]'s rule for a cleanup that reads its list itself: the stored
@@ -167,10 +167,12 @@ pub(crate) fn document_entries(dir: &Path, id: &str) -> Vec<(String, std::path::
 }
 
 /// [`prune_documents`]' removal, of the files `present` lists only.
+/// `read_at`: for a list read without the projects.json lock, its stamp taken before the read.
 pub(crate) fn prune_listed_documents(
     dir: &Path,
     project: &JValue,
     present: Vec<(String, std::path::PathBuf)>,
+    read_at: Option<&crate::in_progress::ListStamp>,
 ) {
     let id = project.get("id").as_str().unwrap_or("");
     let mut keep = BTreeSet::new();
@@ -219,7 +221,7 @@ pub(crate) fn prune_listed_documents(
         .filter(|(name, _)| !keep.contains(name) && !kept_figure(name))
         .map(|(_, path)| path)
         .collect();
-    crate::in_progress::remove_unless_busy(dir, id, victims);
+    crate::in_progress::remove_unless_busy(dir, id, victims, read_at);
 }
 
 /// uploads.cjs `prune(workspace, project)`, on the project in the list (its assets lists changed
@@ -309,7 +311,7 @@ pub(crate) fn prune_uploads(dir: &Path, project: &mut JValue, now_ms: i64) {
             .filter(|(name, _)| !referenced.contains(name))
             .map(|(_, path)| path),
     );
-    crate::in_progress::remove_unless_busy(dir, &id, victims);
+    crate::in_progress::remove_unless_busy(dir, &id, victims, None);
 }
 
 /// uploads.cjs `referencedAssets`: the candidate ids named anywhere in the project's transcripts.
