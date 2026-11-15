@@ -1605,7 +1605,9 @@ fn read_targets_and_command_positions() {
             .expect("a read");
         (command_position(&toks, k), read_targets(&toks, k))
     };
-    let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
     assert_eq!(words("read -r a b"), (true, names(&["a", "b"])));
     assert_eq!(words("read -rd '' x"), (true, names(&["x"])));
     assert_eq!(words("read -p 'name: ' -a arr"), (true, names(&["arr"])));
@@ -1632,4 +1634,85 @@ fn continued_needs_an_unescaped_final_backslash() {
     assert_eq!(continued("a \\\\\nb"), "a \\\\");
     assert_eq!(continued("a \\\\\\\nb"), "a \\\\ b");
     assert_eq!(continued("a\\\nb\\\nc\nd"), "a b c");
+}
+
+/// noevia 02a649bc deploy/tools/assemble-release.sh 574-586, verbatim (core_refuses_conversation_import; #2878 item 7:
+/// the refusal text is bound by `local refusal="…"` on 575 and read as `"$refusal"` on 582).
+const ASSEMBLER_IMPORT_REFUSAL: &str = r###"core_refuses_conversation_import() {
+  local refusal="if (require('./rust-conversation-import.cjs').refuseOwned(req, res" helper index refuse_at route_at
+  helper="$tree/core/server/rust-conversation-import.cjs"; index="$tree/core/server/index.cjs"
+  [ ! -e "$tree/core/server/conversation-import.cjs" ] && [ -f "$helper" ] && [ -f "$index" ] || return 1
+  code_lines "$helper" | grep -qF "'POST /api/import/conversations'" || return 1
+  code_lines "$helper" | grep -qE '^function refuseOwned\(' || return 1
+  # The route must not write a transcript itself, and the refusal must run before it.
+  ! code_lines "$tree/core/server/routes/import.cjs" | grep -qE 'transcripts\.|writeHistory' || return 1
+  refuse_at="$(code_lines "$index" | grep -nF "$refusal" | head -1 | cut -d: -f1)"
+  route_at="$(code_lines "$index" | grep -n 'await importRoutes(' | head -1 | cut -d: -f1)"
+  [ -n "$refuse_at" ] || return 1
+  [ -z "$route_at" ] || [ "$refuse_at" -lt "$route_at" ]
+}
+"###;
+
+#[test]
+fn the_conversation_import_refusal_reads_its_local_pattern() {
+    let p = scan("deploy/tools/assemble-release.sh", ASSEMBLER_IMPORT_REFUSAL);
+    let refusal = "if (require('./rust-conversation-import.cjs').refuseOwned(req, res";
+    let numbered = |syntax: Syntax, pattern: &str| ProbeKind::Known {
+        file: "server/index.cjs".into(),
+        filter: Filter::CodeLines,
+        here: false,
+        test: Test::GrepOut {
+            syntax,
+            pattern: pattern.into(),
+            whole_line: false,
+            invert: false,
+            out: Output::Numbered,
+        },
+    };
+    // 582 and 583 (lines 9 and 10 here).
+    assert_eq!(at(&p, 9), vec![&numbered(Syntax::Fixed, refusal)]);
+    assert_eq!(
+        at(&p, 10),
+        vec![&numbered(Syntax::Basic, "await importRoutes(")]
+    );
+    // 578, 579 and the negated 581 read the helper and routes/import.cjs through code_lines.
+    for (line, file) in [
+        (5, "server/rust-conversation-import.cjs"),
+        (6, "server/rust-conversation-import.cjs"),
+        (8, "server/routes/import.cjs"),
+    ] {
+        let kinds = at(&p, line);
+        assert_eq!(kinds.len(), 1, "line {line}: {kinds:#?}");
+        assert_eq!(known(at_probe(&p, line)).0, file);
+        assert_eq!(known(at_probe(&p, line)).1, Filter::CodeLines);
+    }
+    let index = |text: &str| tree(&[("server/index.cjs", text)]);
+    let base = index(&format!(
+        "const a = 1;\n{refusal})) return;\nx();\nawait importRoutes(req);\n"
+    ));
+    // A comment line on top: code_lines drops it, so grep -n counts the same numbers.
+    let commented = index(&format!(
+        "// moved\nconst a = 1;\n{refusal})) return;\nx();\nawait importRoutes(req);\n"
+    ));
+    assert!(flips(&p, &base, &commented).flips.is_empty());
+    // A code line on top moves both; the refusal after the route flips both too.
+    let moved = index(&format!(
+        "let b;\nconst a = 1;\n{refusal})) return;\nx();\nawait importRoutes(req);\n"
+    ));
+    let e = flips(&p, &base, &moved);
+    assert_eq!(
+        e.flips.iter().map(|f| f.probe.line).collect::<Vec<_>>(),
+        vec![9, 10]
+    );
+    assert_eq!(
+        (&e.flips[0].before, &e.flips[0].after),
+        (
+            &Answer::Lines(vec![format!("2:{refusal})) return;")]),
+            &Answer::Lines(vec![format!("3:{refusal})) return;")])
+        )
+    );
+    let swapped = index(&format!(
+        "const a = 1;\nawait importRoutes(req);\nx();\n{refusal})) return;\n"
+    ));
+    assert_eq!(flips(&p, &base, &swapped).flips.len(), 2);
 }
