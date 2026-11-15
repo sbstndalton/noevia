@@ -31,7 +31,7 @@
 //! - core's reranker-settings fence (`RERANKER_SETTINGS_UNAVAILABLE` fails core's build) has no counterpart:
 //!   the front's installed list does not read the reranker settings;
 //! - core reuses its 2 s shared installed read and republishes every 15 s; here each GET reads now, so with
-//!   the switch at `1` a GET waits for core's facts up to the installed list's own deadline (15 s, where core's
+//!   the switch at `1` (and the background comparison at `shadow`) a GET waits for core's facts up to the installed list's own deadline (15 s, where core's
 //!   file was waited for at most 2 s), and each read does what `GET /api/models/installed` does (it also hands
 //!   core's remembered last-loaded model to the maintenance gate, `adopt_last_loaded`);
 //! - the installed list still asks core for the sidecar facts (`/internal/models/facts`, R11's bridge): with
@@ -113,13 +113,21 @@ pub fn shadow(app: &Arc<crate::App>, core: Option<Published>) {
     if core.is_none() || BUSY.swap(true, Ordering::AcqRel) {
         return;
     }
+    // Released when the task ends however it ends (also when it is dropped unfinished).
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            BUSY.store(false, Ordering::Release);
+        }
+    }
+    let release = Release;
     let app = Arc::clone(app);
     tokio::spawn(async move {
+        let _release = release;
         let native = build(&app).await;
         if let Some(line) = shadow_line(native.as_ref(), core.as_ref()) {
             eprintln!("{line}");
         }
-        BUSY.store(false, Ordering::Release);
     });
 }
 

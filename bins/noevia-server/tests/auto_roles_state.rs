@@ -502,7 +502,7 @@ async fn child_shadow_answers_from_cores_file_and_compares() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
 }
 
 #[test]
