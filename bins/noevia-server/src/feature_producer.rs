@@ -33,7 +33,7 @@
 //! pair stops (fails closed, never two producers). The supervisor pairing for the switch (refuse it
 //! unless the front runs alone) is a later step.
 //!
-//! **Fixed on purpose against Node** (sbstndalton/noevia issue linked in council/p27/opus-2.md):
+//! **Fixed on purpose against Node** (sbstndalton/noevia#2892):
 //! after a failed renew Node drops the session and registers a new one on each next tick, which the
 //! controller refuses while the old session is still current, so features stay unavailable until
 //! that lease runs out (up to 15 s) and every refused attempt spends one of the controller's 1024
