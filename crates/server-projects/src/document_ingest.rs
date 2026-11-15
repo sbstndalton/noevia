@@ -396,7 +396,7 @@ pub fn prune_now(dir: &std::path::Path, id: &str) {
     }
     if let Ok(projects) = crate::store::read(dir) {
         if let Some(p) = crate::store::find(&projects, id) {
-            crate::files::prune_listed_documents(p, present);
+            crate::files::prune_listed_documents(dir, p, present);
         }
     }
 }

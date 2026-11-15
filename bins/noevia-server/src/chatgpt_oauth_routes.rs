@@ -578,6 +578,15 @@ struct Row {
     tokens: Option<Tokens>,
 }
 
+/// Whether `now` holds exactly `was`'s sign-in under another ciphertext (re-sealed, not signed in again).
+fn resealed_only(now: &Row, was: &Row) -> bool {
+    let same = |a: &Tokens, b: &Tokens| {
+        a.access.as_str() == b.access.as_str()
+            && a.refresh.as_ref().map(|r| r.as_str()) == b.refresh.as_ref().map(|r| r.as_str())
+    };
+    now.state == was.state && matches!((&now.tokens, &was.tokens), (Some(a), Some(b)) if same(a, b))
+}
+
 /// A digest of a row's ciphertext: what Node names a sign-in by (never the ciphertext itself).
 pub fn generation_of(raw: &str) -> String {
     Sha256::digest(raw.as_bytes())
@@ -1570,7 +1579,8 @@ impl Broker {
         let _held = lock.lock().await;
         let latest = self.row(app, user).await?;
         let row = match latest {
-            Some(l) if l.raw != start.raw => {
+            // A row only re-sealed meanwhile (a secrets rotation, noevia#2790) is the same sign-in.
+            Some(l) if l.raw != start.raw && !resealed_only(&l, &start) => {
                 return match (l.state.as_str(), l.tokens) {
                     ("connected", Some(t)) => Ok((t, l.raw)),
                     _ => Err(auth_error("reconnect")),

@@ -365,7 +365,18 @@ async fn a_token_row_waits_for_a_refresh_in_flight_and_keeps_its_tokens() {
         .refresh_lock(B);
     let held = lock.lock().await;
     let rotation = tokio::spawn(async move { post(addr, ADMIN).await });
-    tokio::time::sleep(Duration::from_millis(800)).await;
+    // The storage rows come first in step 4: once A's is re-sealed, the token rows have been read and
+    // B's write waits for the lock.
+    let resealed = |db: &Connection| {
+        let units: Vec<u16> = storage_secret(db, A).encode_utf16().collect();
+        secret_envelope::open(&CURRENT, None, &units, Some(A.as_bytes())).is_ok()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !resealed(&db) {
+        assert!(std::time::Instant::now() < deadline, "step 4 began");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
         !rotation.is_finished(),
         "the rotation waits for the refresh"
@@ -396,6 +407,15 @@ async fn a_token_row_waits_for_a_refresh_in_flight_and_keeps_its_tokens() {
         )
         .unwrap();
     assert_eq!(now, fresh, "the refresh's tokens are kept");
+    assert!(
+        report["failures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["table"] == "chatgpt_oauth_tokens"
+                && f["reason"] == "changed while rotating; run the rotation again"),
+        "the rotation read the old row and reports the change: {report}"
+    );
     assert_eq!(
         open_current(&now, Some(B)),
         r#"{"access":"qa-a2","refresh":"qa-r2"}"#

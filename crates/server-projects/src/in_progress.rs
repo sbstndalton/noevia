@@ -11,11 +11,18 @@
 //! 1. lists the files it may remove,
 //! 2. skips the whole cleanup while [`busy`]: a marker of ANOTHER operation of the project exists,
 //! 3. only then takes the list it keeps against: under the projects.json lock it held since before
-//!    step 1 (`store::update`), or read after step 2 ([`crate::store::read_locked`]).
+//!    step 1 (`store::update`), or read after step 2 (`store::read`),
+//! 4. removes what that list does not name through [`remove_unless_busy`]: the files are moved aside
+//!    first, the markers are checked again, and only then are the files deleted (else put back).
 //!
 //! A file listed in step 1 was written after its operation's marker; at step 2 that marker is either
 //! still there (skip) or gone, which happens only after the record is on disk, and so in the list of
-//! step 3. The skipped cleanup is not lost: the holder runs its own at its end, as before.
+//! step 3. Originals are content-addressed, so an operation may also take up a file that was there
+//! before it (an orphan of the same bytes) without writing it: its marker came before it looked, so
+//! step 4's second check sees it, or it looked after the file was moved aside and wrote its own.
+//! A skipped cleanup is run by the holder at its end (uploads, syncs, text writes, research reports,
+//! document uploads and re-extraction prune fully at their end); one skipped for an image upload or
+//! a new project's files waits for the project's next operation (disk only).
 //!
 //! Markers held by this thread are the thread's own operation (its end cleanup runs while it still
 //! holds the lock and the marker). A `front-` marker of another start of this process kind was left by
@@ -126,6 +133,53 @@ impl Drop for Hold {
     }
 }
 
+/// Step 4 of the module rule: removes `victims` (files of `project`'s original folders a cleanup listed
+/// and found unnamed) unless an operation of the project began meanwhile. Each is moved into a folder of
+/// this cleanup's own below the marker folder, the markers are checked again, and the moved files are
+/// then deleted, or linked back where nothing took their place (a file written there meanwhile is never
+/// overwritten). A file that cannot be moved aside is left as it is.
+pub fn remove_unless_busy(dir: &Path, project: &str, victims: Vec<PathBuf>) {
+    if victims.is_empty() {
+        return;
+    }
+    let aside = folder(dir, project).join(format!(
+        ".pruning-{}-{}",
+        boot(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    if !dir.is_dir() || crate::store::create_dirs_below(dir, &aside).is_err() {
+        return;
+    }
+    let mut moved = Vec::new();
+    for (n, from) in victims.into_iter().enumerate() {
+        let to = aside.join(n.to_string());
+        match std::fs::rename(&from, &to) {
+            Ok(()) => moved.push((from, to)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => eprintln!("[documents] cleanup failed: {}", e.kind()),
+        }
+    }
+    let keep = busy(dir, project);
+    for (from, to) in moved {
+        if keep {
+            // Back where it was, unless an operation wrote that name meanwhile.
+            if let Err(e) = std::fs::hard_link(&to, &from) {
+                if e.kind() != std::io::ErrorKind::AlreadyExists {
+                    eprintln!(
+                        "[documents] a file of a cleanup could not be put back: {}",
+                        e.kind()
+                    );
+                    continue;
+                }
+            }
+        }
+        if let Err(e) = std::fs::remove_file(&to) {
+            eprintln!("[documents] cleanup failed: {}", e.kind());
+        }
+    }
+    let _ = std::fs::remove_dir(&aside);
+}
+
 /// Whether another operation of `project` may hold originals it has not recorded yet: a cleanup of
 /// the project then removes nothing (step 2 of the module rule). Unreadable means busy.
 pub fn busy(dir: &Path, project: &str) -> bool {
@@ -153,7 +207,7 @@ fn busy_at(dir: &Path, project: &str, now: u64) -> bool {
         let Some(name) = file_name.to_str() else {
             continue;
         };
-        if HELD.with(|h| h.borrow().iter().any(|n| n == name)) {
+        if name.starts_with('.') || HELD.with(|h| h.borrow().iter().any(|n| n == name)) {
             continue;
         }
         let mut parts = name.splitn(3, '-');
@@ -224,6 +278,38 @@ mod tests {
         assert!(!earlier.exists(), "and it is removed");
         std::fs::write(folder(dir, "p").join("notes.txt"), "").unwrap();
         assert!(!busy(dir, "p"), "other names are not markers");
+    }
+
+    #[test]
+    fn a_cleanup_puts_its_files_back_when_an_operation_began_and_never_overwrites() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let docs = dir.join("project-documents").join("x");
+        std::fs::create_dir_all(&docs).unwrap();
+        let (a, b) = (docs.join("a.pdf"), docs.join("b.json"));
+        std::fs::write(&a, "QA a").unwrap();
+        std::fs::write(&b, "QA b").unwrap();
+        remove_unless_busy(dir, "p", vec![a.clone(), docs.join("gone.pdf")]);
+        assert!(!a.exists(), "nothing in progress: removed");
+        assert!(b.exists(), "only what was listed");
+        std::fs::write(&a, "QA a").unwrap();
+        // Another thread's operation holds a marker: put back.
+        let other = std::thread::spawn({
+            let (dir, a) = (dir.to_path_buf(), a.clone());
+            move || {
+                let _op = hold(&dir, "p");
+                std::thread::spawn(move || remove_unless_busy(&dir, "p", vec![a]))
+                    .join()
+                    .unwrap();
+            }
+        });
+        other.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "QA a", "put back");
+        assert_eq!(
+            std::fs::read_dir(folder(dir, "p")).unwrap().count(),
+            0,
+            "no cleanup folder or marker is left"
+        );
     }
 
     #[test]

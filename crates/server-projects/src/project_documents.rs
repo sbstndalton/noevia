@@ -347,7 +347,8 @@ fn post_waiting(
         // A newer upload of the name was read now: the older queued job has nothing left to do.
         let _ = extract_queue::clear(&dir, &id, &name);
     }
-    document_ingest::prune_now(&dir, &id);
+    // The whole cleanup, as core's withSourceLock ran it (noevia#2798: one skipped meanwhile is run here).
+    crate::upload::prune_if_changed(&dir, ctx, &id);
     let index = outbox::Job {
         kind: "index",
         project: &id,

@@ -304,6 +304,7 @@ async fn server_main() -> ExitCode {
     );
     let app = App::new(config);
     // noevia#2791: the key a later secrets rotation must still find on disk.
+    #[cfg(feature = "rust-storage-reads")]
     if let Some(dir) = app.config.data_dir.as_deref() {
         noevia_server::secrets_rotate_routes::remember_start_keys(dir);
     }

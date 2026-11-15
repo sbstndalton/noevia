@@ -37,11 +37,17 @@
 //! - Core's save rewrote the whole list (every project's load fix-ups, every project's skills
 //!   reconciled); here only this project is changed.
 //! - multimodal-rag's `sourceChanged` nudge is the outbox index job's (as for an upload).
-//! - A create-only write (an adopt) whose record cannot be saved is removed from storage again
-//!   (#1664, as an upload does); core left it there.
+//! - A create-only write (an adopt, or since noevia#2799 any create with storage connected) whose
+//!   record cannot be saved is removed from storage again (#1664, as an upload does); core left it
+//!   there.
 //! - An adopt that makes the project's folder first also drops the plain-named copy (#687), as an
-//!   adopt into an existing folder does; core kept it there and in the index, because its folder
-//!   save replaced the file objects and its `f === current` no longer matched (FIXED in the tests; sbstndalton/noevia#2624).
+//!   adopt into an existing folder does; core before noevia#2624's fix kept it there and in the
+//!   index, because its folder save replaced the file objects and its `f === current` no longer
+//!   matched (FIXED_ADOPT_COPY in the tests).
+//! - The recordings (tests/fixtures/node-text-write.v1.json) were made at a core before the fixes
+//!   of noevia#2799 (create-only creates) and #2624: the tests map them (`create_only`,
+//!   FIXED_ADOPT_COPY). Once re-recorded at a core with both fixes, drop both mappings
+//!   (noevia#2856).
 //! - `expectAttachment` arrives as JSON, so an attachment id core's caller held as `undefined` (an
 //!   attachment record without an id, which core never writes) reads as `null`.
 use crate::extract::{Engine, Limits};
@@ -298,36 +304,10 @@ pub fn write_text(
         .map(|dir| crate::in_progress::hold(&dir, id));
     let result = locked(env, id, name, text, edit);
     if let Ok(dir) = store::user_dir(ctx.data_dir, ctx.user_id) {
-        prune(&dir, ctx, id);
+        crate::upload::prune_if_changed(&dir, ctx, id);
     }
     drop(op);
     result
-}
-
-/// `withSourceLock`'s end (`pruneDocuments`): the stored originals and images no source points at
-/// go; the list is written only when that changed the project (core's prune never writes it).
-fn prune(dir: &Path, ctx: Ctx<'_>, id: &str) {
-    let r = store::update(dir, ctx.switch, |projects| {
-        let Some(p) = store::find_mut(projects, id) else {
-            return ((), false);
-        };
-        let before = p.clone();
-        crate::files::prune_documents(dir, p);
-        crate::files::prune_uploads(dir, p, ctx.now_ms);
-        // prune_uploads always assigns `assets`; an empty list where there was none is no change.
-        if matches!(before.get("assets"), JValue::Undefined)
-            && matches!(p.get("assets"), JValue::Arr(a) if a.is_empty())
-        {
-            if let JValue::Obj(items) = p {
-                items.retain(|(k, _)| k != "assets");
-            }
-        }
-        let changed = *p != before;
-        ((), changed)
-    });
-    if let Err(e) = r {
-        eprintln!("noevia-server: a project text write's cleanup could not be saved: {e:?}");
-    }
 }
 
 fn locked(env: &Env<'_>, id: &str, name: &str, text: &str, edit: &Edit) -> Result<JValue, String> {

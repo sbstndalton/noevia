@@ -399,7 +399,8 @@ fn run_one(
     });
     match saved {
         Ok(Saved::Stored) => {
-            document_ingest::prune_now(dir, &job.project);
+            // The whole cleanup (noevia#2798: one skipped while this job ran is run here).
+            crate::upload::prune_if_changed(dir, ctx, &job.project);
             let index = outbox::Job {
                 kind: "index",
                 project: &job.project,
