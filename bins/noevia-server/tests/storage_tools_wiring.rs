@@ -80,3 +80,120 @@ fn the_box_follows_the_project_documents_box_only_when_offered() {
         assert_eq!(plain(&on[docs + 1]), fixture()["box"]);
     }
 }
+
+mod rate_limit {
+    //! The front's own storage answers are never read as the in-process server's rate limit (its
+    //! back-off key is shared by every account); another in-app tool's answer still is, as today.
+    use js_json::JValue;
+    use noevia_server::mcp_call::{execute, Backend, Credential, Failed, Request, Session};
+    use noevia_server::mcp_discovery_actor::ServerSpec;
+    use std::sync::Mutex;
+    use tool_rate_limit::RateLimit;
+
+    const EXISTS: &str = r#"{"content":[{"type":"text","text":"ERROR: \"Rate limit notes.md\" already exists; nothing was overwritten."}],"isError":true}"#;
+
+    struct Fake;
+
+    impl Backend for Fake {
+        fn now_ms(&self) -> f64 {
+            1_700_000_000_000.0
+        }
+        async fn servers(&self) -> Vec<ServerSpec> {
+            vec![ServerSpec {
+                id: "noevia".to_owned(),
+                url: "http://127.0.0.1:9/noevia".to_owned(),
+                auth: "internal".to_owned(),
+                directory: false,
+                title: None,
+                added_by: None,
+                token_env: None,
+            }]
+        }
+        async fn key_headers(&self, _: &str, _: &str) -> Credential<Vec<(String, String)>> {
+            Credential::Absent
+        }
+        async fn oauth_session(&self, _: &str, _: &str, _: Option<&str>) -> Credential<Session> {
+            Credential::Absent
+        }
+        async fn reject(&self, _: &str, _: &str, _: &str) {}
+        async fn directory_headers(&self, _: &str) -> Vec<(String, String)> {
+            Vec::new()
+        }
+        fn static_token(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn internal_token(
+            &self,
+            _: Option<&str>,
+            _: Option<&str>,
+            _: bool,
+            _: Option<&str>,
+        ) -> Option<String> {
+            Some("qa-synthetic-token".into())
+        }
+        async fn url_public(&self, _: &str) -> bool {
+            true
+        }
+        async fn inapp_write(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: &str,
+            _: &JValue,
+            _: Option<&str>,
+            _: bool,
+        ) -> Option<JValue> {
+            js_json::parse(EXISTS).ok()
+        }
+        async fn call(
+            &self,
+            _: &ServerSpec,
+            _: &[(String, String)],
+            _: &str,
+            _: &JValue,
+        ) -> Result<JValue, Failed> {
+            panic!("the in-process server is not called");
+        }
+    }
+
+    fn request(user: &str, name: &str) -> Request {
+        Request {
+            user: user.into(),
+            workspace_user: Some(user.into()),
+            server: "noevia".into(),
+            name: name.into(),
+            arguments: js_json::parse(r#"{"path":"QA/Rate limit notes.md"}"#).unwrap(),
+            project: None,
+            edit_target: None,
+            write: true,
+            nextcloud: None,
+        }
+    }
+
+    const QA_A: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const QA_B: &str = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+
+    #[tokio::test]
+    async fn a_storage_answer_naming_a_rate_limit_starts_no_back_off() {
+        let limits = Mutex::new(RateLimit::default());
+        let first = execute(&Fake, &limits, &request(QA_A, "storage_write_file")).await;
+        assert!(first.text.contains("already exists"), "{}", first.text);
+        // Another account's next call to the in-process server is not cooling down.
+        let next = execute(&Fake, &limits, &request(QA_B, "storage_read_file")).await;
+        assert!(next.text.contains("already exists"), "{}", next.text);
+        assert!(!next.text.contains("rate limiting"), "{}", next.text);
+    }
+
+    #[tokio::test]
+    async fn another_in_app_answer_naming_a_rate_limit_still_does() {
+        let limits = Mutex::new(RateLimit::default());
+        let first = execute(&Fake, &limits, &request(QA_A, "project_create_file")).await;
+        assert!(
+            first.text.contains("rate limited by its provider"),
+            "{}",
+            first.text
+        );
+        let next = execute(&Fake, &limits, &request(QA_B, "storage_read_file")).await;
+        assert!(next.text.contains("rate limiting"), "{}", next.text);
+    }
+}
