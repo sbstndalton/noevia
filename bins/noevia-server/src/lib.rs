@@ -27,6 +27,7 @@ pub mod chat_framing_suggest;
 pub mod chat_mirror;
 pub mod chat_native;
 pub mod chat_prepare_shadow;
+pub mod chat_provider;
 pub mod chat_turn;
 pub mod chat_wire;
 #[cfg(feature = "rust-chatgpt-status")]
@@ -143,6 +144,14 @@ pub mod sampling_settings_routes;
 #[cfg(feature = "rust-storage-reads")]
 pub mod secrets_rotate_routes;
 pub mod serve;
+#[cfg(feature = "rust-chatgpt-status")]
+pub mod signin_drive;
+#[cfg(feature = "rust-chatgpt-status")]
+pub mod signin_host;
+#[cfg(feature = "rust-chatgpt-status")]
+pub mod signin_turn;
+#[cfg(feature = "rust-chatgpt-status")]
+pub mod signin_wire;
 pub mod snapshot;
 pub mod source_job_routes;
 #[cfg(feature = "rust-storage-browse")]
@@ -607,6 +616,10 @@ pub const FEATURES: &[&str] = &[
     "rust-providers-reseal",
     #[cfg(feature = "rust-provider-key-seal")]
     "rust-provider-key-seal",
+    // Council p12-3: provider-row turns (chat_provider.rs `PROVIDERS_FEATURE`), still behind
+    // NOEVIA_RUST_CHAT_PROVIDERS; release-assemble pairs it with core's `providers` cap.
+    #[cfg(feature = "rust-storage-reads")]
+    "chat-providers-v1",
     #[cfg(feature = "rust-storage-reads")]
     "rust-mcp-credentials",
     #[cfg(feature = "rust-storage-reads")]

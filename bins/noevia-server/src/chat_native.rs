@@ -401,7 +401,13 @@ pub(crate) fn handoff_headers(token: HeaderValue) -> [(&'static str, HeaderValue
         (HANDOFF_HEADER, token),
         (
             chat_turn::handoff::HANDOFF_CAPS_HEADER,
-            HeaderValue::from_static(chat_turn::handoff::HANDOFF_CAPS),
+            // chat_provider.rs: `providers` only with its switch on (off everywhere; no core reads it yet), and the
+            // sign-in token beside it only with its own switch once the external-row rules are cleared (never yet).
+            HeaderValue::from_str(&crate::chat_provider::front_caps(
+                crate::chat_provider::offered(),
+                crate::chat_provider::signin_offered(),
+            ))
+            .unwrap_or_else(|_| HeaderValue::from_static(chat_turn::handoff::HANDOFF_CAPS)),
         ),
     ]
 }
@@ -489,6 +495,17 @@ async fn drive(
     if let Some(body) = shadow {
         crate::chat_prepare_shadow::spawn(Arc::clone(&app), user_dir.clone(), body, frame);
     }
+    // Council p6-1/p8-3: a provider row's turn (chat_provider.rs), only from a front that offered `providers`;
+    // council p10-1: the sign-in row's, only from a front that also named the sign-in token.
+    let (provider, signin) = match crate::chat_provider::setup(&app, &data_dir, &user, &p).await {
+        crate::chat_provider::Setup::Plain => (None, None),
+        crate::chat_provider::Setup::Refused => return failed(&tx),
+        crate::chat_provider::Setup::Provider(turn) => (Some(turn), None),
+        crate::chat_provider::Setup::Signin(turn) => (None, Some(turn)),
+    };
+    let client = provider
+        .as_ref()
+        .map_or_else(engine_client, |turn| turn.client());
     let host = Arc::new(FrontHost {
         app: Arc::clone(&app),
         user,
@@ -501,7 +518,7 @@ async fn drive(
         lease: Mutex::new(None),
         lease_token: Mutex::new(None),
         approvals,
-        client: engine_client(),
+        client,
     });
     for v in &forwarded {
         host.observe(v, false);
@@ -528,7 +545,33 @@ async fn drive(
     };
     let process = process();
     let helpers = helpers();
-    let ended = native::run(&*host, process, &helpers, &p).await;
+    let ended = match (provider, signin) {
+        (None, Some(turn)) => match (*turn).run(&*host, process, &helpers, &p).await {
+            Ok(ended) => ended,
+            Err(why) => {
+                // setup() builds the engine for the plan's account; refused all the same if they ever differ.
+                eprintln!("chat native: sign-in turn not run: {why}");
+                host.emit(&js::obj([
+                    ("type", js::s("error")),
+                    ("text", js::s(native::FAILED_TEXT)),
+                ]));
+                native::Ended::Error
+            }
+        },
+        (None, None) => native::run(&*host, process, &helpers, &p).await,
+        (Some(turn), _) => match (*turn).run(&*host, process, &helpers, &p).await {
+            Ok(ended) => ended,
+            Err(e) => {
+                // plan() only cuts what ProviderHost takes; refused all the same if they ever differ.
+                eprintln!("chat native: provider turn not run: {e:?}");
+                host.emit(&js::obj([
+                    ("type", js::s("error")),
+                    ("text", js::s(native::FAILED_TEXT)),
+                ]));
+                native::Ended::Error
+            }
+        },
+    };
     ticks.abort();
     // A tick already writing may outlive the abort: the gate holds the turn's end until it is done (review F1).
     let _ = ticks.await;

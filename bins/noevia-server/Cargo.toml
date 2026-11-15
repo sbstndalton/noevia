@@ -43,7 +43,7 @@ rust-stats = []
 rust-export = []
 # M6 (#1373): GET /api/providers/chatgpt (permanent under NOEVIA_RUST_AUTH; src/routes.rs CHATGPT_STATUS,
 # crates/server-chatgpt-status).
-rust-chatgpt-status = ["dep:server-chatgpt-status"]
+rust-chatgpt-status = ["dep:server-chatgpt-status", "dep:signin-transport"]
 # M4's second slice: a project's chat list (permanent since #1071; src/routes.rs PROJECT_CHATS).
 rust-project-chats = []
 # M4's third slice: the free-chat list (permanent since #1071; src/routes.rs FREE_CHATS).
@@ -64,6 +64,8 @@ embedding-worker = { path = "../../crates/embedding-worker" }
 context-fit = { path = "../../crates/context-fit" }
 current-time = { path = "../../crates/current-time" }
 chat-turn = { path = "../../crates/chat-turn" }
+# The provider call path of a native turn (chat_provider.rs; offered only behind NOEVIA_RUST_CHAT_PROVIDERS).
+chat-upstream = { path = "../../crates/chat-upstream" }
 # Track R8 P7a: the native preparation in shadow (chat_prepare_shadow.rs; workspace crate).
 chat-prepare = { path = "../../crates/chat-prepare" }
 edit-target-lookup = { path = "../../crates/edit-target-lookup" }
@@ -113,6 +115,8 @@ server-chatgpt-status = { path = "../../crates/server-chatgpt-status", optional 
 secret-envelope = { path = "../../crates/secret-envelope" }
 secrets-rotate = { path = "../../crates/secrets-rotate" }
 ssrf-policy = { path = "../../crates/ssrf-policy" }
+# The sign-in provider's chat transport (src/signin_wire.rs; inert until core offers its caps token).
+signin-transport = { path = "../../crates/signin-transport", optional = true }
 mcp-frame = { path = "../../crates/mcp-frame" }
 tool-rate-limit = { path = "../../crates/tool-rate-limit" }
 drive-tools = { path = "../../crates/drive-tools" }
