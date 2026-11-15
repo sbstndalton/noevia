@@ -715,11 +715,7 @@ fn a_repeating_todo_is_not_completed() {
     let repeating: Vec<&str> = TODO
         .iter()
         .flat_map(|l| {
-            if *l == "STATUS:NEEDS-ACTION" {
-                vec![*l, "RRULE:FREQ=WEEKLY"]
-            } else {
-                vec![*l]
-            }
+            std::iter::once(*l).chain((*l == "STATUS:NEEDS-ACTION").then_some("RRULE:FREQ=WEEKLY"))
         })
         .collect();
     assert_eq!(
