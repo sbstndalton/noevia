@@ -523,6 +523,13 @@ owner = "rust"
 methods = ["POST"]
 
 [[route]]
+# sbstndalton/noevia#2768 (track S1): the personal space's WebDAV address from the server's
+# LibreGraph drives list (storage_integration_routes.rs); Node never had this path.
+path = "/api/integrations/storage/space"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
 path = "/api/integrations/storage/test"
 owner = "rust"
 methods = ["POST"]
