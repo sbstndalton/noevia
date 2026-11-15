@@ -245,11 +245,17 @@ impl Script {
     }
 
     fn chat_asked(&self, recorded: &JValue, chat_id: Option<&str>) {
-        assert_eq!(
-            chat_id,
-            self.case.get("input").get("body").get("chatId").as_str(),
-            "the chat a skills bridge names"
-        );
+        // chat.cjs's chatId: the frame's (a Diary extras turn's is made up for it), else the request's.
+        let frame = self
+            .case
+            .get("handoff")
+            .get("prepared")
+            .get("chat")
+            .get("id");
+        let want = frame
+            .as_str()
+            .or_else(|| self.case.get("input").get("body").get("chatId").as_str());
+        assert_eq!(chat_id, want, "the chat a skills bridge names");
         if !matches!(recorded, JValue::Undefined) {
             assert_eq!(recorded.as_str(), chat_id, "the chat the scrub ran for");
         }
