@@ -8,7 +8,7 @@ engine or a refused maintenance hold defers the scan. Nothing calls this crate y
 
 ## Oracle
 
-`tests/record.cjs` drives the pinned core module (sha256 checked) over 33 hand scenarios and 300 seeded
+`tests/record.cjs` drives the pinned core module (sha256 checked) over 32 hand scenarios and 300 seeded
 ones; `tests/node_replay.rs` replays every case through `tests/common/mod.rs`'s scripted host and compares
 the reports, the host calls in order, the log lines and the state file. `tests/rules.rs` ports core's
 `model-folder-sync.test.cjs` case by case.
