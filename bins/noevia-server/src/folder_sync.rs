@@ -18,16 +18,26 @@
 //!   fails the scan, as Node's rethrown `coverageLost`;
 //! - `reloadPresets` (an engine without a preset file): `Maint::reload_presets(false)`;
 //! - `busy` (Core's `tuningActive()`): this process's own maintenance job, a front-run auto-tune that is
-//!   starting or running, or the inference gate's maintenance hold (a gate that does not answer counts as
-//!   held, so a gate outage defers the scan).
+//!   starting or running, the inference gate's maintenance hold (a gate that does not answer counts as
+//!   held, so a gate outage defers the scan), or Core's own `tuningActive()` (its calibrator, its
+//!   auto-tuner, its local maintenance hold: seen only there), asked on Core's trusted bridge
+//!   `POST /internal/models/tuning-active` with `{}` (core rust-folder-sync-tuning.cjs, answered only
+//!   under the same switch); anything but `200 {"active": false}` is busy, so a Core without the bridge
+//!   defers every scan (the release assembly pairs the two).
 //!
 //! Each scan runs on a blocking thread and drives one async step at a time (`Handle::block_on`), the
 //! model-writes idle-unload pattern, so no step is entered from inside another.
 //!
 //! Named differences from Core: the manager is asked with this front's model scan client (no redirects,
-//! no proxy, 8 MiB answer cap; a redirect or an oversized answer reads as no answer); Core's own
-//! calibrator, when Core runs it, is not seen by `busy` (pair the switch with the front's calibration and
-//! auto-tune, or the held batch's hold is the only fence).
+//! no proxy, 8 MiB answer cap; a redirect or an oversized answer reads as no answer); `busy` adds the
+//! bridge's answer to the front's own checks, where Node asked one in-process `tuningActive()`, so one
+//! more process boundary can make a scan defer (never run) while Core is unreachable.
+//!
+//! The state file (`model-folder-sync.json`, the never-retry list) has one writer at a time: the front
+//! while the switch is `rust` (Core then builds no sync and never opens the file), Core otherwise. The
+//! switch changes only with a restart of both processes, so a flip hands the file over between runs;
+//! both sides read and write the same `{"version":1,"failed":[...]}` shape, and Core reads it at its
+//! start, so a flip back keeps the front's never-retry list.
 use crate::model_maint::{reload::lease_lost, Maint};
 use crate::App;
 use js_json::JValue;
@@ -41,6 +51,12 @@ use tokio::runtime::Handle;
 pub const SWITCH: &str = "NOEVIA_RUST_FOLDER_SYNC";
 /// index.cjs `managerFetch`'s 120 s.
 const MANAGER_WAIT: Duration = Duration::from_secs(120);
+/// Core's tuning question (core rust-folder-sync-tuning.cjs).
+pub const CORE_TUNING: &str = "/internal/models/tuning-active";
+/// How long the front waits for Core's answer (the scan cache bridge's 5 s).
+const CORE_TUNING_WAIT: Duration = Duration::from_secs(5);
+/// Bytes of Core's answer read at most (`{"active":false}` is 16).
+const CORE_TUNING_CAP: usize = 4096;
 
 /// Whether this front runs the folder sync: the switch is `rust` and a model loader is configured.
 pub fn enabled(get: impl Fn(&str) -> Option<String>) -> bool {
@@ -89,6 +105,21 @@ impl FrontHost {
             None => Err(Fault::new(None, "model manager HTTP unreachable")),
         }
     }
+}
+
+/// Core's answer to the tuning question: `Some(active)` only for a 200 whose body is an object with a
+/// boolean `active`; everything else (another status, an oversized or unparsable body, a missing or
+/// non-boolean `active`) is `None`, which [`Host::busy`] reads as busy.
+fn tuning_answer(answer: Option<(u16, Vec<u8>)>) -> Option<bool> {
+    let (status, bytes) = answer?;
+    if status != 200 || bytes.len() > CORE_TUNING_CAP {
+        return None;
+    }
+    let body = js_json::wtf16::parse(std::str::from_utf8(&bytes).ok()?).ok()?;
+    if !body.is_object() {
+        return None;
+    }
+    body.get("active").as_bool()
 }
 
 /// The `error` of a refusal's JSON text (`Error` when it has none, as Node prints a bare Error).
@@ -163,11 +194,22 @@ impl Host for FrontHost {
                 return true;
             }
         }
-        match maint.gate.as_ref() {
+        let gate_busy = match maint.gate.as_ref() {
             // A gate that does not answer cannot say it is free: busy (Node's isBusy catch).
             Some(gate) => self.rt.block_on(gate.held()) != Some(false),
             None => false,
+        };
+        if gate_busy {
+            return true;
         }
+        // Core's calibrator and auto-tuner are seen only by Core: ask it; no clear "not tuning" is busy.
+        let research = &self.app.config.research;
+        let answer = self.rt.block_on(research.node_call(
+            CORE_TUNING,
+            &serde_json::json!({}),
+            CORE_TUNING_WAIT,
+        ));
+        tuning_answer(answer) != Some(false)
     }
 
     fn now(&self) -> u64 {
@@ -245,6 +287,51 @@ mod tests {
             (SWITCH, "rust"),
             ("MODEL_LOADER_URL", "http://qa.invalid")
         ])));
+    }
+
+    #[test]
+    fn only_a_clear_200_not_tuning_lets_a_scan_run() {
+        let ok = |body: &str| Some((200u16, body.as_bytes().to_vec()));
+        assert_eq!(tuning_answer(ok(r#"{"active":false}"#)), Some(false));
+        assert_eq!(tuning_answer(ok(r#"{"active":true}"#)), Some(true));
+        assert_eq!(tuning_answer(ok(r#"{"active":false,"extra":1}"#)), Some(false));
+        // No answer, another status, Core's 503 and the 404 of a Core without the bridge: no answer.
+        assert_eq!(tuning_answer(None), None);
+        for status in [201u16, 204, 400, 404, 500, 503] {
+            assert_eq!(
+                tuning_answer(Some((status, br#"{"active":false}"#.to_vec()))),
+                None,
+                "{status}"
+            );
+        }
+        // A body that is not an object with a boolean `active`.
+        for body in [
+            "",
+            "not json",
+            "false",
+            "null",
+            "[]",
+            r#"[{"active":false}]"#,
+            r#"{}"#,
+            r#"{"active":null}"#,
+            r#"{"active":0}"#,
+            r#"{"active":"false"}"#,
+            r#"{"Active":false}"#,
+        ] {
+            assert_eq!(tuning_answer(ok(body)), None, "{body}");
+        }
+        // Not UTF-8, or over the cap.
+        assert_eq!(tuning_answer(Some((200, vec![0xff, 0xfe]))), None);
+        let big = format!(r#"{{"active":false,"pad":"{}"}}"#, "x".repeat(CORE_TUNING_CAP));
+        assert_eq!(tuning_answer(ok(&big)), None);
+        let fits = format!(r#"{{"active":false,"pad":"{}"}}"#, "x".repeat(CORE_TUNING_CAP - 32));
+        assert!(fits.len() <= CORE_TUNING_CAP);
+        assert_eq!(tuning_answer(ok(&fits)), Some(false));
+    }
+
+    #[test]
+    fn the_bridge_path_is_cores() {
+        assert_eq!(CORE_TUNING, "/internal/models/tuning-active");
     }
 
     #[test]
