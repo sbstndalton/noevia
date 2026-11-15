@@ -41,7 +41,10 @@ RUN pip install --no-cache-dir --no-deps laya==0.3.5
 WORKDIR /service
 COPY server.py /service/server.py
 COPY --from=native-builder /native/release/noevia-laya /usr/local/bin/noevia-laya
+# The health probe is noevia-laya's own `healthcheck` (the old Python probe's rules, natively): a binary
+# older than it would start the server instead, so the build refuses it (fail closed).
+RUN rc=0; timeout 10 noevia-laya healthcheck http://127.0.0.1:9/health 2>/dev/null || rc=$?; test "$rc" -eq 1
 ENV USE_TF=0 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 PYTHONDONTWRITEBYTECODE=1
 USER 1000:1000
 ENTRYPOINT ["noevia-laya"]
-HEALTHCHECK --interval=30s --timeout=5s --start-period=90s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8040/health',timeout=3)"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=90s CMD ["noevia-laya", "healthcheck"]

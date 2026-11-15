@@ -19,6 +19,9 @@ const REFUSAL_TMPFS: &str = "/tmp:rw,exec,size=16777216,mode=1777";
 // images. The legacy Python HTTP oracle remains frozen in noevia-rs at services
 // commit 920d57d82d8f4c817760255cff602e15ccc64448.
 const SERVER_HASH: &str = "c3bb14541ba232735218dfbc5a962f08b72e24ebe391dab46db523eb16f2e2e1";
+const NATIVE_HEALTHCHECK: &str = "HEALTHCHECK --interval=30s --timeout=5s --start-period=90s CMD [\"noevia-laya\", \"healthcheck\"]";
+const PYTHON_HEALTHCHECK: &str = "HEALTHCHECK --interval=30s --timeout=5s --start-period=90s CMD python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8040/health',timeout=3)\"";
+const HEALTH_GUARD: &str = "# The health probe is noevia-laya's own `healthcheck` (the old Python probe's rules, natively): a binary\n# older than it would start the server instead, so the build refuses it (fail closed).\nRUN rc=0; timeout 10 noevia-laya healthcheck http://127.0.0.1:9/health 2>/dev/null || rc=$?; test \"$rc\" -eq 1\n";
 const ENGINE_DOCKER_HASH: &str = "3e63e74b0265b9a524d601a1ad1222335122a4988671c1a22924574d7d20d964";
 // Fixed ML collaborators exercise the actual retained engine and framed IPC.
 // HTTP cases, clients and assertions remain in Rust.
@@ -84,6 +87,14 @@ fn guard(directory: &Path) -> Result<()> {
     let (_, production) = docker
         .split_once("\nFROM ${RUNTIME_IMAGE}\n")
         .ok_or("missing production stage")?;
+    // The production HEALTHCHECK is the launcher's own probe, guarded at build time; the frozen
+    // engine bytes are checked with the retired python urllib line in its place.
+    require(
+        production.lines().filter(|line| *line == NATIVE_HEALTHCHECK).count() == 1
+            && production.contains(HEALTH_GUARD)
+            && !production.contains("urllib"),
+        "production health probe must be native",
+    )?;
     let baseline = format!(
         "ARG RUNTIME_IMAGE=python:3.12-slim\nFROM ${{RUNTIME_IMAGE}}\n{}",
         production
@@ -95,7 +106,9 @@ fn guard(directory: &Path) -> Result<()> {
     .replace(
         "ENTRYPOINT [\"noevia-laya\"]\n",
         "ENTRYPOINT [\"python\", \"/service/server.py\"]\n",
-    );
+    )
+    .replace(HEALTH_GUARD, "")
+    .replace(NATIVE_HEALTHCHECK, PYTHON_HEALTHCHECK);
     require(
         digest(baseline.as_bytes()) == ENGINE_DOCKER_HASH,
         "production engine installation bytes changed",
@@ -1029,6 +1042,14 @@ mod tests {
                 "FROM production AS synthetic\n",
             ),
             original.replace("ARG REUSE_CPU_RUNTIME=false", "ARG REUSE_CPU_RUNTIME=true"),
+            // The retired python urllib probe, or a native probe without its build guard.
+            original.replace(NATIVE_HEALTHCHECK, PYTHON_HEALTHCHECK),
+            original.replace(HEALTH_GUARD, ""),
+            original.replace("noevia-laya healthcheck http://127.0.0.1:9/health", "true"),
+            original.replace(
+                NATIVE_HEALTHCHECK,
+                &format!("{NATIVE_HEALTHCHECK}\n{NATIVE_HEALTHCHECK}"),
+            ),
         ] {
             fs::write(directory.path().join("Dockerfile"), mutant).unwrap();
             assert!(
