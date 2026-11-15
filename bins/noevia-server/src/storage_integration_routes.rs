@@ -1149,7 +1149,9 @@ async fn folder(ctx: &Arc<Ctx>, body: &JValue) -> Response<Body> {
     let reply = match attempt {
         Ok(r) => r,
         Err(Fetch::Timeout) => return error(504, "the storage server did not answer in time"),
-        Err(_) => return error(502, "the storage server could not be reached"),
+        // Not followed; a server that sends unknown paths to a sign-in page offers no space list.
+        Err(Fetch::Redirect) => return coded(404, SPACE_NOT_OFFERED, "storageSpaceNotOffered"),
+        Err(Fetch::Network) => return error(502, "the storage server could not be reached"),
     };
     let status = reply.status;
     let ok = reply.ok();
@@ -1279,6 +1281,8 @@ async fn with_saved_secret(ctx: &Arc<Ctx>, body: &JValue) -> Result<JValue, Box<
 // ---------------------------------------------------------------------------------------------
 // POST /space (track S1, sbstndalton/noevia#2768): the personal space's WebDAV address.
 
+/// The space finder for a connection that is not WebDAV.
+const SPACE_WEBDAV_ONLY: &str = "Finding a space address works only for a WebDAV connection.";
 const SPACE_NOT_OFFERED: &str =
     "This server does not offer a space address; keep the address as typed.";
 const SPACE_LIST_TOO_LARGE: &str =
@@ -1330,6 +1334,10 @@ async fn space(ctx: &Arc<Ctx>, body: &JValue) -> Response<Body> {
     let Some(target) = parse_url(&base).filter(|u| matches!(u.scheme(), "http" | "https")) else {
         return error(400, PRIVATE_URL);
     };
+    // Only a WebDAV login is sent: an S3 key pair never goes out as Basic credentials.
+    if !matches!(or_empty(given.get("kind")).as_str(), "webdav" | "nextcloud") {
+        return error(400, SPACE_WEBDAV_ONLY);
+    }
     let username = or_empty(given.get("username"));
     let secret = Zeroizing::new(or_empty(given.get("secret")));
     if username.is_empty() || secret.is_empty() {

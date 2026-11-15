@@ -1997,15 +1997,24 @@ async fn storage_space_finds_the_personal_space_address() {
             )
         )
     );
-    // A redirect is not followed; any other status is the server's failure.
+    // A redirect is not followed and reads as no space list; any other status is the server's failure.
     srv.set(|_: &Seen| now(reply("302 Found", "Location: /login\r\n", "")));
     assert_eq!(
         call(addr, SPACE, ADMIN, &home).await,
+        (404, not_offered.clone())
+    );
+    // Only a WebDAV login is sent: another kind is refused before any request.
+    srv.clear();
+    let s3 = home.replace(r#""kind":"webdav""#, r#""kind":"s3""#);
+    assert_ne!(s3, home);
+    assert_eq!(
+        call(addr, SPACE, ADMIN, &s3).await,
         (
-            502,
-            j(r#"{"error":"the storage server could not be reached"}"#)
+            400,
+            j(r#"{"error":"Finding a space address works only for a WebDAV connection."}"#)
         )
     );
+    assert!(srv.seen().is_empty());
     srv.set(|_: &Seen| now(reply("500 Oops", "", "")));
     assert_eq!(
         call(addr, SPACE, ADMIN, &home).await,
