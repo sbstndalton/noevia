@@ -45,6 +45,7 @@
 //!   `null`/`undefined` throws (the decision rejects); the port answers [`Decision::Thrown`] too.
 
 use js_json::{wtf16, JValue};
+use server_stats::compose::Read as Read2;
 use std::path::Path;
 
 /// The switch a later wiring step reads (exactly `rust`); unset = Core decides every load.
@@ -633,6 +634,174 @@ fn interp(v: &JValue) -> Option<String> {
         JValue::Num(n) => Some(plain(*n)),
         other => js_json::to_js_string(other).ok(),
     }
+}
+
+// ---- The front's host ----
+
+/// The router's listing, as `readModel` reads it (the bytes the engine answered).
+fn listing_of(reply: Result<super::router::RawReply, super::router::Fault>) -> Read2 {
+    match reply {
+        Ok(r) => match r.bytes {
+            Some(bytes) => Read2::Done {
+                ok: r.ok,
+                body: server_stats::js::body_of(&bytes),
+            },
+            None => Read2::Done {
+                ok: false,
+                body: prompt_framing::json::Value::Null,
+            },
+        },
+        Err(_) => Read2::Rejected,
+    }
+}
+
+
+/// [`LoadFacts`] over what the front has: its own preset file (`LLAMACPP_PRESET_PATH`, read once
+/// per decision), the fence directory its memory watchdog writes (`<UI_DATA_DIR>/budget-watch-
+/// <suffix>`, core index.cjs `budgetWatchDir`), the router's listing (asked for only when an
+/// estimate is needed, as `readModel` does) and crates/llamacpp-autoconfig's strict estimate
+/// (operation 3, `estimateFootprint`). Runs on a blocking thread: the listing is awaited with the
+/// runtime's handle.
+pub struct FrontFacts<L: FnMut() -> Read2> {
+    sizing: std::sync::Arc<crate::model_sizing::Sizing>,
+    presets: Option<Result<crate::model_sizing::Presets, crate::model_sizing::Thrown>>,
+    budget_gib: f64,
+    dir: Option<std::path::PathBuf>,
+    listing: L,
+    now: f64,
+}
+
+impl<L: FnMut() -> Read2> FrontFacts<L> {
+    /// The facts for one decision. `presets` is the file read now (`None`: no preset path).
+    pub fn new(
+        sizing: std::sync::Arc<crate::model_sizing::Sizing>,
+        budget_gib: f64,
+        dir: Option<std::path::PathBuf>,
+        listing: L,
+        now: f64,
+    ) -> Self {
+        let presets = sizing
+            .presets_path()
+            .map(crate::model_sizing::read_presets);
+        FrontFacts {
+            sizing,
+            presets,
+            budget_gib,
+            dir,
+            listing,
+            now,
+        }
+    }
+}
+
+fn owned(opts: &[(&'static str, String)]) -> Vec<(String, String)> {
+    opts.iter()
+        .map(|(k, v)| ((*k).to_owned(), v.clone()))
+        .collect()
+}
+
+impl<L: FnMut() -> Read2> LoadFacts for FrontFacts<L> {
+    /// `"meta":…,"modelBytes":…,"mmprojBytes":…`, the estimate's leading members.
+    type Read = String;
+    fn profile(&mut self, model: &str) -> Profiled {
+        match &self.presets {
+            None => Profiled::NoPresets,
+            Some(Err(_)) => Profiled::Thrown,
+            Some(Ok(p)) => Profiled::Profile(Profile {
+                revision: Some(p.revision.clone()),
+                defaults: p.span("*").map(|(_, _, o)| owned(o)).unwrap_or_default(),
+                options: p.span(model).map(|(_, _, o)| owned(o)).unwrap_or_default(),
+            }),
+        }
+    }
+    fn budget_gib(&mut self) -> f64 {
+        self.budget_gib
+    }
+    fn watch_dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+    fn models_mount(&self) -> bool {
+        self.sizing.has_models_mount()
+    }
+    fn read_model(&mut self, model: &str) -> Option<String> {
+        let listing = (self.listing)();
+        self.sizing.read_facts(model, &listing)
+    }
+    fn estimate(
+        &mut self,
+        read: &String,
+        options: &[(String, String)],
+        model: &str,
+    ) -> Result<JValue, EstimateFault> {
+        let opts = JValue::Obj(
+            options
+                .iter()
+                .map(|(k, v)| (k.clone(), JValue::Str(v.clone())))
+                .collect(),
+        );
+        let (Some(opts), Some(name)) = (wtf16::stringify(&opts), wtf16::stringify(&JValue::from(model)))
+        else {
+            return Err(EstimateFault::Other);
+        };
+        let args = format!("{{{read},\"options\":{opts},\"model\":{name}}}");
+        crate::model_sizing::strict(3, &args)
+            .and_then(|t| wtf16::parse(&t).ok())
+            .ok_or_else(|| EstimateFault::Impl(super::preset::impl_error("load footprint")))
+    }
+    fn now_ms(&self) -> f64 {
+        self.now
+    }
+}
+
+/// The front's own load decision (what `NOEVIA_RUST_LOAD_REFUSAL=rust` will answer in place of
+/// [`super::node_lease::NodeLeases::load_refusal`]). `budget_gib` is the inference budget the
+/// caller read; `None` (it could not be read) refuses, as the preset save does with no budget:
+/// a named difference (Core always has one). `state` is the process's quarantine and footprint
+/// cache. A decision that throws is `Unavailable`, as core's route answers 503.
+pub async fn decide(
+    maint: &super::Maint,
+    state: std::sync::Arc<std::sync::Mutex<LoadState>>,
+    model: &str,
+    budget_gib: Option<f64>,
+) -> super::node_lease::LoadDecision {
+    use super::node_lease::LoadDecision;
+    let Some(budget_gib) = budget_gib else {
+        return LoadDecision::Unavailable;
+    };
+    let sizing = std::sync::Arc::clone(&maint.sizing);
+    let dir = maint
+        .data_dir
+        .as_ref()
+        .map(|d| d.join(format!("budget-watch-{}", maint.suffix)));
+    let router = maint.router.clone();
+    let rt = tokio::runtime::Handle::current();
+    let model = model.to_owned();
+    let decided = tokio::task::spawn_blocking(move || {
+        let listing = move || match &router {
+            Some(r) => listing_of(rt.block_on(r.models_raw(None))),
+            None => Read2::Rejected,
+        };
+        let mut facts = FrontFacts::new(sizing, budget_gib, dir, listing, now_ms());
+        let Ok(mut held) = state.lock() else {
+            return Decision::Thrown;
+        };
+        over_budget(&mut facts, &mut held, &model)
+    })
+    .await;
+    match decided {
+        Ok(Decision::Proceed) => LoadDecision::Proceed,
+        Ok(Decision::Refused(body)) => wtf16::stringify(&body)
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .map_or(LoadDecision::Unavailable, LoadDecision::Refused),
+        Ok(Decision::Thrown) | Err(_) => LoadDecision::Unavailable,
+    }
+}
+
+/// `Date.now()`.
+fn now_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_millis() as f64)
 }
 
 #[cfg(test)]
