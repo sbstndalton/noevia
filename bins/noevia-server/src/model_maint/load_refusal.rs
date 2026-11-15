@@ -5,7 +5,7 @@
 //! Today every load the front asks the engine for (calibration, auto-tune, POST /api/models/load,
 //! the model-manager proxy's load guard, the Code role) is first decided by Core over loopback:
 //! `POST /internal/model-maintenance/load-refusal` (core model-load-refusal.cjs, node_lease.rs
-//! [`super::node_lease::NodeLease::load_refusal`]). This module is the same decision made here,
+//! [`super::node_lease::NodeLeases::load_refusal`]). This module is the same decision made here,
 //! over a [`LoadFacts`] host, so a front without Core can decide its own loads.
 //!
 //! **Inert.** Nothing on main calls [`over_budget`]. The switch [`SWITCH`] (exactly `rust`, read

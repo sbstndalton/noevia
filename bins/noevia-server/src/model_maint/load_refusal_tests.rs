@@ -1,5 +1,125 @@
-//! Hand-worked answers for [`super`] (core llamacpp-manager.cjs `overBudget`, budget-watch-pending.cjs).
+//! Hand-worked answers for [`super`] (core llamacpp-manager.cjs `overBudget`, budget-watch-pending.cjs
+//! `pendingRefusal`). Each expected body is written out from the Node source by hand.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 use super::*;
+use std::path::PathBuf;
+
+const REV_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const REV_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const T0: f64 = 1_700_000_000_000.0;
+const T0_ISO: &str = "2023-11-14T22:13:20.000Z";
+
+/// A scripted host: what each fact answers, and a log of the reads the decision made.
+struct Host {
+    profile: Profiled,
+    budget: f64,
+    dir: Option<PathBuf>,
+    mount: bool,
+    readable: bool,
+    estimate: Result<JValue, EstimateFault>,
+    now: f64,
+    reads: usize,
+    estimates: Vec<Vec<(String, String)>>,
+}
+
+impl Host {
+    fn new() -> Host {
+        Host {
+            profile: Profiled::Profile(profile(Some(REV_A), &[("ctx-size", "8192")], &[])),
+            budget: 16.0,
+            dir: None,
+            mount: true,
+            readable: true,
+            estimate: Ok(est(10.5, 8192.0)),
+            now: T0,
+            reads: 0,
+            estimates: Vec::new(),
+        }
+    }
+}
+
+impl LoadFacts for Host {
+    type Read = ();
+    fn profile(&mut self, _model: &str) -> Profiled {
+        self.profile.clone()
+    }
+    fn budget_gib(&mut self) -> f64 {
+        self.budget
+    }
+    fn watch_dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+    fn models_mount(&self) -> bool {
+        self.mount
+    }
+    fn read_model(&mut self, _model: &str) -> Option<()> {
+        self.reads += 1;
+        self.readable.then_some(())
+    }
+    fn estimate(
+        &mut self,
+        _read: &(),
+        options: &[(String, String)],
+        _model: &str,
+    ) -> Result<JValue, EstimateFault> {
+        self.estimates.push(options.to_vec());
+        self.estimate.clone()
+    }
+    fn now_ms(&self) -> f64 {
+        self.now
+    }
+}
+
+fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect()
+}
+
+fn profile(rev: Option<&str>, defaults: &[(&str, &str)], options: &[(&str, &str)]) -> Profile {
+    Profile {
+        revision: rev.map(str::to_owned),
+        defaults: pairs(defaults),
+        options: pairs(options),
+    }
+}
+
+/// An estimate as llamacpp-autoconfig's `estimateFootprint` shapes it.
+fn est(total: f64, ctx: f64) -> JValue {
+    JValue::obj([
+        ("totalGib", JValue::Num(total)),
+        ("modelGib", JValue::Num(7.25)),
+        ("kvGib", JValue::Num(2.5)),
+        ("ctx", JValue::Num(ctx)),
+        ("cacheRamGib", JValue::Num(0.5)),
+        ("extraGib", JValue::Num(0.25)),
+        ("cacheRamUnbounded", JValue::Bool(false)),
+    ])
+}
+
+fn decide(h: &mut Host) -> Decision {
+    over_budget(h, &mut LoadState::default(), "m")
+}
+
+fn refused(d: &Decision) -> &JValue {
+    match d {
+        Decision::Refused(b) => b,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+fn code(d: &Decision) -> &str {
+    refused(d).get("code").as_str().unwrap()
+}
+
+fn error(d: &Decision) -> &str {
+    refused(d).get("error").as_str().unwrap()
+}
 
 #[test]
 fn the_switch_is_exactly_rust() {
@@ -7,4 +127,507 @@ fn the_switch_is_exactly_rust() {
     for v in [None, Some(""), Some("RUST"), Some(" rust"), Some("1"), Some("on")] {
         assert!(!selected(v), "{v:?}");
     }
+}
+
+#[test]
+fn effective_options_merge_as_object_spread() {
+    let p = profile(
+        None,
+        &[("ctx-size", "4096"), ("batch-size", "512")],
+        &[("threads", "4"), ("ctx-size", "8192")],
+    );
+    assert_eq!(
+        p.effective(),
+        pairs(&[("ctx-size", "8192"), ("batch-size", "512"), ("threads", "4")])
+    );
+}
+
+#[test]
+fn a_bad_size_knob_refuses_before_the_budget_is_read() {
+    let mut h = Host::new();
+    h.profile = Profiled::Profile(profile(Some(REV_A), &[("ctx-size", "8192")], &[("batch-size", "0")]));
+    h.budget = f64::NAN;
+    let d = decide(&mut h);
+    assert_eq!(
+        d,
+        Decision::Refused(JValue::obj([
+            (
+                "error",
+                JValue::from("m was not loaded: batch-size must be a positive whole number (got \"0\")."),
+            ),
+            ("code", JValue::from("invalid_size")),
+        ]))
+    );
+    // The global section's knob counts too (effective = defaults under options).
+    h.profile = Profiled::Profile(profile(None, &[("ctx-size", "-1")], &[]));
+    assert_eq!(
+        error(&decide(&mut h)),
+        "m was not loaded: ctx-size must be a whole number (0 for the native context) (got \"-1\")."
+    );
+    // An options value shadows a bad default.
+    h.profile = Profiled::Profile(profile(None, &[("ctx-size", "-1")], &[("ctx-size", "0")]));
+    assert_eq!(decide(&mut h), Decision::Proceed);
+}
+
+#[test]
+fn no_budget_proceeds() {
+    for b in [0.0, -1.0, f64::NAN] {
+        let mut h = Host::new();
+        h.budget = b;
+        h.estimate = Ok(est(99.0, 8192.0));
+        assert_eq!(decide(&mut h), Decision::Proceed, "{b}");
+        assert_eq!(h.reads, 0, "no estimate without a budget");
+    }
+}
+
+#[test]
+fn a_preset_read_that_throws_is_pending_only_with_a_budget() {
+    let mut h = Host::new();
+    h.profile = Profiled::Thrown;
+    assert_eq!(
+        decide(&mut h),
+        Decision::Refused(JValue::obj([
+            ("error", JValue::from("Preset state is unavailable.")),
+            ("code", JValue::from("inference_budget_pending")),
+        ]))
+    );
+    h.budget = 0.0;
+    assert_eq!(decide(&mut h), Decision::Proceed);
+}
+
+#[test]
+fn no_presets_or_no_mount_means_no_estimate() {
+    let mut h = Host::new();
+    h.profile = Profiled::NoPresets;
+    h.estimate = Ok(est(99.0, 8192.0));
+    assert_eq!(decide(&mut h), Decision::Proceed);
+    let mut h = Host::new();
+    h.mount = false;
+    h.estimate = Ok(est(99.0, 8192.0));
+    assert_eq!(decide(&mut h), Decision::Proceed);
+    assert_eq!(h.reads, 0);
+}
+
+#[test]
+fn an_estimate_within_the_budget_proceeds() {
+    let mut h = Host::new();
+    h.estimate = Ok(est(16.0, 8192.0));
+    assert_eq!(decide(&mut h), Decision::Proceed, "equal to the budget fits");
+    assert_eq!(h.estimates, vec![pairs(&[("ctx-size", "8192")])]);
+}
+
+#[test]
+fn an_estimate_over_the_budget_refuses_with_node_text() {
+    let mut h = Host::new();
+    h.budget = 12.5;
+    h.estimate = Ok(est(18.75, 131_072.0));
+    let d = decide(&mut h);
+    assert_eq!(code(&d), "inference_budget");
+    assert_eq!(
+        error(&d),
+        "m needs about 18.75 GiB to load (weights 7.25, context 2.5 at 131,072 tokens, prompt cache 0.5, runtime 0.25), above the 12.5 GiB inference memory budget. Lower its context or prompt cache, use a smaller quantization, or raise the budget in Settings → Models & routing."
+    );
+    assert_eq!(refused(&d).get("budgetGib"), &JValue::Num(12.5));
+    assert_eq!(refused(&d).get("estimate"), &est(18.75, 131_072.0));
+    // Key order of the body: error, code, budgetGib, estimate.
+    let JValue::Obj(items) = refused(&d) else { panic!() };
+    let keys: Vec<&str> = items.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys, ["error", "code", "budgetGib", "estimate"]);
+}
+
+#[test]
+fn an_unbounded_prompt_cache_refuses_whatever_the_total() {
+    let mut h = Host::new();
+    let mut e = est(1.0, 8192.0);
+    if let JValue::Obj(items) = &mut e {
+        wtf16::set(items, "cacheRamUnbounded", JValue::Bool(true));
+    }
+    h.estimate = Ok(e);
+    let d = decide(&mut h);
+    assert_eq!(code(&d), "inference_budget");
+    assert_eq!(
+        error(&d),
+        "m has an unbounded prompt cache (cache-ram = -1), so it cannot be loaded within the 16 GiB inference memory budget. Set its prompt cache in Settings → Models & routing."
+    );
+}
+
+#[test]
+fn a_total_that_is_not_finite_refuses_and_names_the_context() {
+    for (total, ctx, shown) in [
+        (JValue::Num(f64::INFINITY), JValue::Null, "unbounded"),
+        (JValue::Null, JValue::Num(0.0), "0"),
+        (JValue::from("12"), JValue::Num(1e21), "1e+21"),
+        (JValue::Num(f64::NAN), JValue::Undefined, "undefined"),
+    ] {
+        let mut h = Host::new();
+        h.estimate = Ok(JValue::obj([("totalGib", total), ("ctx", ctx)]));
+        let d = decide(&mut h);
+        assert_eq!(code(&d), "inference_budget");
+        assert_eq!(
+            error(&d),
+            format!("m was not loaded: its memory need cannot be estimated as a finite figure (context {shown} tokens), so it cannot be checked against the 16 GiB inference memory budget. Set a whole-number context in Settings → Models & routing.")
+        );
+    }
+}
+
+#[test]
+fn a_missing_context_on_an_over_budget_estimate_throws_as_to_locale_string_does() {
+    let mut h = Host::new();
+    h.estimate = Ok(JValue::obj([("totalGib", JValue::Num(20.0)), ("ctx", JValue::Null)]));
+    assert_eq!(decide(&mut h), Decision::Thrown);
+    // Other parts missing are interpolated as `undefined`, as a template literal does.
+    h.estimate = Ok(JValue::obj([("totalGib", JValue::Num(20.0)), ("ctx", JValue::Num(4096.0))]));
+    assert_eq!(
+        error(&decide(&mut h)),
+        "m needs about 20 GiB to load (weights undefined, context undefined at 4,096 tokens, prompt cache undefined, runtime undefined), above the 16 GiB inference memory budget. Lower its context or prompt cache, use a smaller quantization, or raise the budget in Settings → Models & routing."
+    );
+}
+
+#[test]
+fn a_falsy_estimate_proceeds() {
+    for e in [JValue::Null, JValue::Bool(false), JValue::Num(0.0), JValue::from("")] {
+        let mut h = Host::new();
+        h.estimate = Ok(e.clone());
+        assert_eq!(decide(&mut h), Decision::Proceed, "{e:?}");
+    }
+}
+
+#[test]
+fn an_impl_fault_refuses_and_other_faults_proceed() {
+    let mut h = Host::new();
+    h.estimate = Err(EstimateFault::Impl("the sizing evaluator is unavailable".into()));
+    assert_eq!(
+        decide(&mut h),
+        Decision::Refused(JValue::obj([
+            (
+                "error",
+                JValue::from("m was not loaded: the sizing evaluator is unavailable"),
+            ),
+            ("code", JValue::from("autoconfig_impl")),
+            ("budgetGib", JValue::Num(16.0)),
+        ]))
+    );
+    h.estimate = Err(EstimateFault::Other);
+    assert_eq!(decide(&mut h), Decision::Proceed);
+}
+
+#[test]
+fn footprints_are_cached_per_revision_for_sixty_seconds() {
+    let mut h = Host::new();
+    let mut state = LoadState::default();
+    h.estimate = Ok(est(20.0, 8192.0));
+    assert_eq!(code(&over_budget(&mut h, &mut state, "m")), "inference_budget");
+    // A cached estimate is used even though the estimator would now say it fits.
+    h.estimate = Ok(est(1.0, 8192.0));
+    h.now = T0 + 59_999.0;
+    assert_eq!(code(&over_budget(&mut h, &mut state, "m")), "inference_budget");
+    assert_eq!((h.reads, h.estimates.len()), (1, 1));
+    // Sixty seconds later it is read again.
+    h.now = T0 + 60_000.0;
+    assert_eq!(over_budget(&mut h, &mut state, "m"), Decision::Proceed);
+    assert_eq!((h.reads, h.estimates.len()), (2, 2));
+    // A new revision is read again at once.
+    h.estimate = Ok(est(20.0, 8192.0));
+    h.profile = Profiled::Profile(profile(Some(REV_B), &[], &[]));
+    assert_eq!(code(&over_budget(&mut h, &mut state, "m")), "inference_budget");
+    assert_eq!(h.reads, 3);
+    assert_eq!(state.footprints.len(), 1);
+}
+
+#[test]
+fn an_unreadable_model_is_cached_as_no_estimate_and_a_throw_is_not_cached() {
+    let mut h = Host::new();
+    let mut state = LoadState::default();
+    h.readable = false;
+    assert_eq!(over_budget(&mut h, &mut state, "m"), Decision::Proceed);
+    h.readable = true;
+    h.estimate = Ok(est(99.0, 8192.0));
+    assert_eq!(over_budget(&mut h, &mut state, "m"), Decision::Proceed, "cached null");
+    assert_eq!(h.reads, 1);
+    let mut state = LoadState::default();
+    h.estimate = Err(EstimateFault::Other);
+    assert_eq!(over_budget(&mut h, &mut state, "m"), Decision::Proceed);
+    assert!(state.footprints.is_empty(), "a throw is never cached");
+    h.estimate = Ok(est(99.0, 8192.0));
+    assert_eq!(code(&over_budget(&mut h, &mut state, "m")), "inference_budget");
+}
+
+#[test]
+fn the_footprint_cache_keeps_sixty_four_models_oldest_out() {
+    let mut h = Host::new();
+    let mut state = LoadState::default();
+    for i in 0..65 {
+        over_budget(&mut h, &mut state, &format!("m{i}"));
+    }
+    assert_eq!(state.footprints.len(), 64);
+    let reads = h.reads;
+    over_budget(&mut h, &mut state, "m1");
+    assert_eq!(h.reads, reads, "m1 is still cached");
+    over_budget(&mut h, &mut state, "m0");
+    assert_eq!(h.reads, reads + 1, "m0 was the oldest and went");
+}
+
+#[test]
+fn the_quarantine_holds_until_revision_or_budget_change() {
+    let mut h = Host::new();
+    let mut state = LoadState::default();
+    state.quarantine.quarantine("m", Some(REV_A.into()), 16.0, T0);
+    let d = over_budget(&mut h, &mut state, "m");
+    assert_eq!(
+        d,
+        Decision::Refused(JValue::obj([
+            ("error", JValue::from("m was unloaded by the memory safety net because measured inference memory ran more than the allowed margin over the 16 GiB budget. It stays unloaded until its settings or the budget change: lower its context or prompt cache, or raise the budget, in Settings → Models & routing.")),
+            ("code", JValue::from("inference_budget_unloaded")),
+            ("budgetGib", JValue::Num(16.0)),
+            ("unloadedAt", JValue::from(T0_ISO)),
+        ]))
+    );
+    assert_eq!(h.reads, 0, "no estimate while quarantined");
+    // Another budget releases it, and forgets the entry.
+    h.budget = 20.0;
+    assert_eq!(over_budget(&mut h, &mut state, "m"), Decision::Proceed);
+    assert!(state.quarantine.is_empty());
+    // Another revision releases it too.
+    state.quarantine.quarantine("m", Some(REV_B.into()), 20.0, T0);
+    assert_eq!(over_budget(&mut h, &mut state, "m"), Decision::Proceed);
+    assert!(state.quarantine.is_empty());
+    // No presets: held under revision null.
+    h.profile = Profiled::NoPresets;
+    state.quarantine.quarantine("m", None, 20.0, T0);
+    assert_eq!(code(&over_budget(&mut h, &mut state, "m")), "inference_budget_unloaded");
+    // A NaN budget entry is never equal (stale at once).
+    let mut q = Quarantine::default();
+    q.quarantine("m", None, f64::NAN, T0);
+    assert_eq!(q.refusal("m", None, 16.0), None);
+    assert!(q.is_empty());
+}
+
+#[test]
+fn the_quarantine_keeps_map_order_and_sixty_four_entries() {
+    let mut q = Quarantine::default();
+    for i in 0..64 {
+        q.quarantine(&format!("m{i}"), None, 16.0, T0);
+    }
+    // Setting a key that is there keeps its place (JS Map): m0 stays the oldest.
+    q.quarantine("m0", None, 16.0, T0 + 1.0);
+    q.quarantine("m64", None, 16.0, T0);
+    assert_eq!(q.len(), 64);
+    assert!(q.refusal("m0", None, 16.0).is_none(), "m0 went first");
+    assert!(q.refusal("m1", None, 16.0).is_some());
+}
+
+// ---- pendingRefusal over real files ----
+
+fn fence_dir() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap()
+}
+
+fn write(dir: &Path, name: &str, text: &str) {
+    std::fs::write(dir.join(name), text).unwrap();
+}
+
+fn h(model: &str) -> String {
+    super::super::ini::sha(model)
+}
+
+fn unloaded(budget: f64, at: &str) -> Option<JValue> {
+    Some(JValue::obj([
+        ("error", JValue::from("This model stays unloaded until its settings or inference budget change.")),
+        ("code", JValue::from("inference_budget_unloaded")),
+        ("budgetGib", JValue::Num(budget)),
+        ("unloadedAt", JValue::from(at)),
+    ]))
+}
+
+fn pending() -> Option<JValue> {
+    Some(JValue::obj([
+        ("error", JValue::from("The memory safety net admission state is unavailable.")),
+        ("code", JValue::from("inference_budget_pending")),
+    ]))
+}
+
+fn payload(model: &str, rev: &str, budget: &str, at: &str) -> String {
+    format!(r#"{{"model":{},"revision":{rev},"budgetGib":{budget},"at":{at},"recorded":true}}"#, text(model))
+}
+
+fn text(s: &str) -> String {
+    wtf16::stringify(&JValue::from(s)).unwrap()
+}
+
+#[test]
+fn no_directory_no_fence() {
+    assert_eq!(pending_refusal(None, "m", None, 16.0), None);
+    let d = fence_dir();
+    assert_eq!(pending_refusal(Some(&d.path().join("absent")), "m", None, 16.0), None);
+    assert_eq!(pending_refusal(Some(d.path()), "m", None, 16.0), None);
+}
+
+#[test]
+fn a_matching_fence_refuses_and_a_stale_one_releases() {
+    let d = fence_dir();
+    let rev = format!("\"{REV_A}\"");
+    write(d.path(), &format!("{}.json", h("m")), &payload("m", &rev, "16", &T0.to_string()));
+    assert_eq!(pending_refusal(Some(d.path()), "m", Some(REV_A), 16.0), unloaded(16.0, T0_ISO));
+    assert_eq!(pending_refusal(Some(d.path()), "m", Some(REV_B), 16.0), None, "revision changed");
+    assert_eq!(pending_refusal(Some(d.path()), "m", None, 16.0), None, "revision gone");
+    assert_eq!(pending_refusal(Some(d.path()), "m", Some(REV_A), 24.0), None, "budget changed");
+    // Another model's fence is not this model's.
+    assert_eq!(pending_refusal(Some(d.path()), "n", Some(REV_A), 16.0), None);
+}
+
+#[test]
+fn a_null_revision_fence_matches_a_null_live_revision() {
+    let d = fence_dir();
+    write(d.path(), &format!("{}.json", h("m")), &payload("m", "null", "16", "0"));
+    assert_eq!(
+        pending_refusal(Some(d.path()), "m", None, 16.0),
+        unloaded(16.0, "1970-01-01T00:00:00.000Z")
+    );
+    assert_eq!(pending_refusal(Some(d.path()), "m", Some(REV_A), 16.0), None);
+}
+
+#[test]
+fn revision_known_false_skips_the_revision_comparison() {
+    let d = fence_dir();
+    let body = format!(
+        r#"{{"model":"m","revision":null,"revisionKnown":false,"budgetGib":16,"at":{T0}}}"#
+    );
+    write(d.path(), &format!("{}.json", h("m")), &body);
+    assert_eq!(pending_refusal(Some(d.path()), "m", Some(REV_B), 16.0), unloaded(16.0, T0_ISO));
+}
+
+#[test]
+fn a_damaged_fence_is_pending_unless_its_context_is_stale() {
+    let d = fence_dir();
+    let name = format!("{}.json", h("m"));
+    for bad in [
+        "{",
+        "null",
+        "5",
+        "[]",
+        r#"{"model":"other","revision":null,"budgetGib":16,"at":0}"#,
+        r#"{"model":"m","budgetGib":16,"at":0}"#,
+        r#"{"model":"m","revision":"ABC","budgetGib":16,"at":0}"#,
+        r#"{"model":"m","revision":null,"budgetGib":0,"at":0}"#,
+        r#"{"model":"m","revision":null,"budgetGib":"16","at":0}"#,
+        r#"{"model":"m","revision":null,"budgetGib":16}"#,
+        r#"{"model":"m","revision":null,"budgetGib":16,"at":8.64e15001}"#,
+        r#"{"model":"m","revision":null,"budgetGib":16,"at":8640000000000001}"#,
+        "\u{feff}{\"model\":\"m\",\"revision\":null,\"budgetGib\":16,\"at\":0}",
+    ] {
+        write(d.path(), &name, bad);
+        assert_eq!(pending_refusal(Some(d.path()), "m", None, 16.0), pending(), "{bad}");
+    }
+    // A stale context beside a damaged payload releases admission.
+    write(d.path(), &format!("{}.context", h("m")), r#"{"revision":null,"revisionKnown":true,"budgetGib":8}"#);
+    assert_eq!(pending_refusal(Some(d.path()), "m", None, 16.0), None);
+    // A context that still matches keeps the fence pending.
+    write(d.path(), &format!("{}.context", h("m")), r#"{"revision":null,"revisionKnown":true,"budgetGib":16}"#);
+    assert_eq!(pending_refusal(Some(d.path()), "m", None, 16.0), pending());
+}
+
+#[test]
+fn a_stale_payload_releases_even_when_its_date_is_bad() {
+    // stale(q) is checked before `new Date(q.at)`.
+    let d = fence_dir();
+    write(d.path(), &format!("{}.json", h("m")), r#"{"model":"m","revision":null,"budgetGib":8}"#);
+    assert_eq!(pending_refusal(Some(d.path()), "m", None, 16.0), None);
+}
+
+#[test]
+fn a_missing_payload_is_fenced_by_its_context_or_a_damaged_archive() {
+    let d = fence_dir();
+    let hash = h("m");
+    // Nothing of this hash: no fence.
+    write(d.path(), "unrelated.json", "{}");
+    assert_eq!(pending_refusal(Some(d.path()), "m", None, 16.0), None);
+    // A context-only pre-write after a crash fences its hash.
+    write(d.path(), &format!("{hash}.context"), r#"{"revision":null,"revisionKnown":true,"budgetGib":16}"#);
+    assert_eq!(pending_refusal(Some(d.path()), "m", None, 16.0), pending());
+    // ... unless it is stale.
+    assert_eq!(pending_refusal(Some(d.path()), "m", None, 32.0), None);
+    // A damaged context file (invalid) still fences by its name.
+    write(d.path(), &format!("{hash}.context"), "not json");
+    assert_eq!(pending_refusal(Some(d.path()), "m", None, 32.0), pending());
+    std::fs::remove_file(d.path().join(format!("{hash}.context"))).unwrap();
+    // A renamed damaged payload fences its hash too.
+    write(d.path(), &format!("{hash}.json.damaged-1700000000000"), "x");
+    assert_eq!(pending_refusal(Some(d.path()), "m", None, 16.0), pending());
+}
+
+#[test]
+fn context_shape_checks() {
+    for (ctx, valid) in [
+        (r#"{"revision":null,"revisionKnown":true,"budgetGib":null}"#, true),
+        (r#"{"revision":null,"revisionKnown":"yes","budgetGib":1}"#, false),
+        (r#"{"revisionKnown":true,"budgetGib":1}"#, false),
+        (r#"{"revision":null,"revisionKnown":true}"#, false),
+        (r#"{"revision":null,"revisionKnown":true,"budgetGib":"1"}"#, false),
+        ("0", false),
+        ("[]", false),
+    ] {
+        assert_eq!(valid_context(&wtf16::parse(ctx).unwrap()), valid, "{ctx}");
+    }
+}
+
+#[test]
+fn a_payload_that_is_a_directory_is_pending() {
+    // readFileSync of a directory throws EISDIR, which is not ENOENT.
+    let d = fence_dir();
+    std::fs::create_dir(d.path().join(format!("{}.json", h("m")))).unwrap();
+    assert_eq!(pending_refusal(Some(d.path()), "m", None, 16.0), pending());
+}
+
+#[test]
+fn a_fence_dated_with_a_string_is_read_as_damaged() {
+    // Named difference: Node parses the string with its date parser; the port does not guess.
+    let d = fence_dir();
+    write(
+        d.path(),
+        &format!("{}.json", h("m")),
+        r#"{"model":"m","revision":null,"budgetGib":16,"at":"2023-11-14T22:13:20.000Z"}"#,
+    );
+    assert_eq!(pending_refusal(Some(d.path()), "m", None, 16.0), pending());
+}
+
+#[test]
+fn the_fence_comes_before_the_quarantine_and_the_estimate() {
+    let d = fence_dir();
+    write(d.path(), &format!("{}.json", h("m")), &payload("m", &format!("\"{REV_A}\""), "16", "1"));
+    let mut host = Host::new();
+    host.dir = Some(d.path().to_path_buf());
+    host.estimate = Ok(est(99.0, 8192.0));
+    let mut state = LoadState::default();
+    state.quarantine.quarantine("m", Some(REV_A.into()), 16.0, T0);
+    assert_eq!(
+        over_budget(&mut host, &mut state, "m"),
+        Decision::Refused(unloaded(16.0, "1970-01-01T00:00:00.001Z").unwrap())
+    );
+    assert_eq!(host.reads, 0);
+}
+
+#[test]
+fn dates_as_to_iso_string_writes_them() {
+    for (ms, iso) in [
+        (0.0, Some("1970-01-01T00:00:00.000Z")),
+        (T0, Some(T0_ISO)),
+        (-1.0, Some("1969-12-31T23:59:59.999Z")),
+        (1.9, Some("1970-01-01T00:00:00.001Z")),
+        (-1.9, Some("1969-12-31T23:59:59.999Z")),
+        (951_782_400_000.0, Some("2000-02-29T00:00:00.000Z")),
+        (253_402_300_799_999.0, Some("9999-12-31T23:59:59.999Z")),
+        (253_402_300_800_000.0, Some("+010000-01-01T00:00:00.000Z")),
+        (-62_167_219_200_000.0, Some("0000-01-01T00:00:00.000Z")),
+        (-62_198_755_200_000.0, Some("-000001-01-01T00:00:00.000Z")),
+        (8.64e15, Some("+275760-09-13T00:00:00.000Z")),
+        (-8.64e15, Some("-271821-04-20T00:00:00.000Z")),
+        (8.64e15 + 1.0, None),
+        (f64::NAN, None),
+        (f64::INFINITY, None),
+    ] {
+        assert_eq!(iso_of_ms(ms).as_deref(), iso, "{ms}");
+    }
+    assert_eq!(date_of(&JValue::Null).as_deref(), Some("1970-01-01T00:00:00.000Z"));
+    assert_eq!(date_of(&JValue::Bool(true)).as_deref(), Some("1970-01-01T00:00:00.001Z"));
+    assert_eq!(date_of(&JValue::Undefined), None);
 }
