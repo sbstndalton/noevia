@@ -594,6 +594,32 @@ impl Backend for AppBackend {
         target: Option<&str>,
         write: bool,
     ) -> Option<JValue> {
+        // noevia#2858: the in-app storage file tools, reads and writes (storage_tools_call.rs,
+        // behind NOEVIA_RUST_STORAGE_TOOLS); their names never overlap the project tools'.
+        #[cfg(feature = "rust-storage-browse")]
+        {
+            if crate::storage_tools_call::enabled() && crate::storage_tools_call::is_tool(name) {
+                let failed = if crate::storage_tools_call::writes(name) {
+                    crate::storage_tools_call::OUTCOME_UNKNOWN
+                } else {
+                    crate::storage_tools_call::READ_FAILED
+                };
+                let app = Arc::clone(&self.app);
+                let (uid, name, arguments) = (uid.to_string(), name.to_string(), arguments.clone());
+                return match tokio::task::spawn_blocking(move || {
+                    crate::storage_tools_call::answer(&app, &uid, &name, &arguments, write)
+                })
+                .await
+                {
+                    Ok(answer) => answer,
+                    // A write may have begun: never let core's server answer instead.
+                    Err(_) => {
+                        eprintln!("noevia-server: an in-app storage tool task failed");
+                        Some(edit_target_lookup::inapp::error_result(failed))
+                    }
+                };
+            }
+        }
         if !crate::inapp_writes::enabled()
             || !write
             || !edit_target_lookup::inapp::TOOLS.contains(&name)

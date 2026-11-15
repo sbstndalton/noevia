@@ -216,6 +216,74 @@ impl Session {
     fn transport(&self) -> ChildTransport<'_> {
         ChildTransport::new(self.program.clone(), &[CHILD_ARG], &self.cancelled)
     }
+
+    /// One in-app storage tool call (noevia#2858, storage_tools_call.rs) over this session, with the
+    /// connection's own Diary folder as the folder never read (`storage_tools::run`'s `skip`). An
+    /// admission slot is taken for each request, not for the call: a search walks up to 40 folders,
+    /// and a slot held across them would refuse the account's other storage operations for its length.
+    pub(crate) fn run_tool(
+        &self,
+        call: &storage_tools::Call,
+    ) -> Result<String, storage_tools::ToolError> {
+        let connection = self.connection();
+        let mut t = EachRequest {
+            session: self,
+            inner: self.transport(),
+            refused: false,
+        };
+        let out = storage_tools::run(call, connection, &mut t, Some(&connection.corpus_root));
+        if t.refused {
+            return Err(storage_tools::ToolError {
+                message: BUSY.to_owned(),
+            });
+        }
+        out
+    }
+}
+
+/// A transport that takes an admission slot ([`Session::permit`]) for each request. A request that
+/// finds no slot is not sent, and nor is any later one of the call; the call then answers the busy
+/// text. The refusal reaches the engine as a failure it does not repeat (a timeout), so a refused
+/// request does not wait for a slot a second time.
+struct EachRequest<'a> {
+    session: &'a Session,
+    inner: ChildTransport<'a>,
+    refused: bool,
+}
+
+impl EachRequest<'_> {
+    fn slot(&mut self) -> Option<Permit> {
+        if self.refused {
+            return None;
+        }
+        let slot = self.session.permit().ok();
+        self.refused = slot.is_none();
+        slot
+    }
+}
+
+impl Transport for EachRequest<'_> {
+    fn elapsed(&self) -> Duration {
+        self.inner.elapsed()
+    }
+    fn amz_date(&self) -> String {
+        self.inner.amz_date()
+    }
+    fn attempt(&mut self, request: Request) -> Result<Response, TransportFailure> {
+        let Some(_slot) = self.slot() else {
+            return Err(TransportFailure::Timeout);
+        };
+        self.inner.attempt(request)
+    }
+    fn attempt_chunk(&mut self, request: Request) -> Result<Chunk, TransportFailure> {
+        let Some(_slot) = self.slot() else {
+            return Err(TransportFailure::Timeout);
+        };
+        self.inner.attempt_chunk(request)
+    }
+    fn delay(&mut self, delay: Duration) -> Result<(), TransportFailure> {
+        self.inner.delay(delay)
+    }
 }
 
 fn kind_name(k: Kind) -> &'static str {
