@@ -58,6 +58,7 @@ fn chats_mut(project: &mut JValue) -> Option<&mut Vec<JValue>> {
 
 /// `chatAutoNamed`'s lookup: the chat's meta as stored now (`Ok(None)`: no project, no chat list, or
 /// no such chat). `Err` where core's lookup throws (its op answers `autoNamed: false`).
+#[allow(clippy::result_unit_err)]
 pub fn meta(ctx: Ctx<'_>, list: List<'_>, chat: &str) -> Result<Option<JValue>, ()> {
     let items = match list {
         // getProject(projectId)?.chats: its heal is saved as getProject saves it.

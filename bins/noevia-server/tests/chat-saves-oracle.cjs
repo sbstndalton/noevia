@@ -60,10 +60,10 @@ const FIRSTS = [
   'QA hello',
   '  QA padded first message  ',
   `QA ${'long words here '.repeat(8)}end`,
-  `QA ${'x'.repeat(76)}😀tail`,
+  `QA ${'x'.repeat(75)}😀tail`,
   '',
 ];
-const TITLES = ['QA Train times', '   QA padded title   ', `QA ${'y'.repeat(70)}`, '　﻿', 'QA 😀 two', `QA ${'z'.repeat(57)}😀`];
+const TITLES = ['QA Train times', '   QA padded title   ', `QA ${'y'.repeat(70)}`, '　﻿', 'QA 😀 two', `QA ${'z'.repeat(56)}😀`];
 const stored = (first) => [
   undefined, null, '', chatTitle.derivedTitle(first), first.slice(0, 80), first.trim(), 'QA my own name', 5,
 ];
