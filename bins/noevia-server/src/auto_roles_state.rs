@@ -21,7 +21,8 @@
 //! - `machineRoles`: the chat roles in chat-machines `CHAT_ROLES` order (fast, smart, code, creative, vision)
 //!   whose `chatTarget` is truthy;
 //! - `machineModels`: one row per (model, machine id) in that order, `{ model, machine: { id, name }, roles }`,
-//!   leaving out a model the catalogue lists under any row's `name` (#1855, missing files included);
+//!   leaving out a model the catalogue lists under any row's `name` (#1855, missing files included: kept for
+//!   parity, filed as sbstndalton/noevia#2866, change core and this together);
 //! - a registry that cannot be read (`machinesUnavailable`) fails the whole build: core publishes nothing and
 //!   the file ages out, which the route reads as an engine it cannot reach. Here: [`Unavailable`], read the same.
 //!
@@ -233,7 +234,7 @@ pub async fn build(app: &Arc<crate::App>) -> Option<Published> {
     let doc = match &registry {
         Ok(s) => state(catalogue.as_deref(), &registry_target(s)),
         Err(refusal) => {
-            let code = refusal.1["code"].as_str().unwrap_or_default().to_owned();
+            let code = refusal.1.get("code").and_then(Value::as_str).unwrap_or_default().to_owned();
             state(catalogue.as_deref(), &move |_| Answer::Refused(code.clone()))
         }
     }
