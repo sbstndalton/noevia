@@ -1141,7 +1141,7 @@ fn the_supervisor_pairs_table_is_read_row_by_row() {
     assert!(e.dynamic.is_empty() && e.unchecked.is_empty());
     // A loop whose body assigns a read variable, an unquoted table with `$`, or no closing tag: left computed.
     for script in [
-        "while read -r m; do\n  m=x\n  grep -qF \"$m\" \"$PWD/server/index.cjs\"\ndone <<'T'\na\nT\n",
+        "while read -r m; do\n  m=\"$m.cjs\"\n  grep -qF \"$m\" \"$PWD/server/index.cjs\"\ndone <<'T'\na\nT\n",
         "while read -r m; do\n  grep -qF \"$m\" \"$PWD/server/index.cjs\"\ndone <<T\n$a\nT\n",
         "while read -r m; do\n  grep -qF \"$m\" \"$PWD/server/index.cjs\"\ndone <<'T'\na\n",
     ] {
