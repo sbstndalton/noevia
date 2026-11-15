@@ -89,7 +89,8 @@ import { finishedToolCall, pendingToolCall, resultSlot, settleReply } from './to
 import { clearTransientStatus, statusStep } from './reply-status';
 import { chatHome } from './chat-home';
 import { declinedNames, editBase, modelHistory, rerunBase } from './applied-writes';
-import { foldDeferredMerge, mergeTranscripts, savedCopyExtends, type DeferredMerge } from './transcript-merge';
+import { bareBlankReply, foldDeferredMerge, mergeTranscripts, savedCopyExtends, savedCopyFillsReply, type DeferredMerge } from './transcript-merge';
+import { fetchOpenApprovals, nextElsewhere, OPEN_APPROVALS_POLL_MS } from './open-approvals';
 import { entriesFor, messageFromEntry, withStoredAnswers } from './transcript-variants';
 import { answersBeforeRegenerate, branchesBeforeEdit, selectAnswer, selectBranch, type VariantSource } from './transcript-variants';
 import { skippedChatIds, withoutSkipped } from './list-save';
@@ -607,6 +608,11 @@ export default function App(): JSX.Element {
   // screen is adopted, so the other tab's turns appear without a reload. A copy that diverges from this
   // one is left to the next save, which merges it (#1515). Checks pause while the tab is hidden.
   const chatViewId = view.kind === 'chat' ? view.chatId : null;
+  // #2580: until when a chat whose approval this tab saw waiting in another tab may take the saved copy that
+  // fills in the reply shown blank here (that tab answered and its reply finished there); and the open chat's
+  // #1516 check, for an immediate read once the approval is answered.
+  const fillReplyUntil = useRef<Record<string, number>>({});
+  const chatSyncNow = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!chatViewId) return;
     const chatId = chatViewId;
@@ -618,17 +624,76 @@ export default function App(): JSX.Element {
         if (!alive || !revision || revision === historyRevisions.current[chatId] || busy()) return;
         if (!shouldSaveChat(chatId, deletedChats.current)) return;
         const local = entriesFor(messagesRef.current[chatId] ?? []);
-        if (!savedCopyExtends(local, history)) return;
+        const fills = (fillReplyUntil.current[chatId] ?? 0) > Date.now() && savedCopyFillsReply(local, history);
+        if (!savedCopyExtends(local, history) && !fills) return;
         historyRevisions.current[chatId] = revision;
-        setMessagesByChat((prev) => ({ ...prev, [chatId]: resolveLoadedHistory(prev[chatId] ?? [], withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid)) }));
+        const loaded = withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid);
+        if (fills) {
+          // The blank reply is replaced, never merged beside the written one (two replies in a row).
+          delete fillReplyUntil.current[chatId];
+          // Only the last message is swapped when the screen is exactly the saved entries; otherwise the saved copy is taken whole.
+          setMessagesByChat((prev) => {
+            const shown = prev[chatId] ?? [];
+            const exact = shown.length === loaded.length && entriesFor(shown).length === shown.length;
+            return { ...prev, [chatId]: exact ? [...shown.slice(0, -1), loaded[loaded.length - 1]] : loaded };
+          });
+          return;
+        }
+        setMessagesByChat((prev) => ({ ...prev, [chatId]: resolveLoadedHistory(prev[chatId] ?? [], loaded) }));
       }).catch(() => undefined);
     };
+    chatSyncNow.current = check;
     const timer = window.setInterval(check, CHAT_SYNC_MS);
     document.addEventListener('visibilitychange', check);
     return () => {
       alive = false;
+      if (chatSyncNow.current === check) chatSyncNow.current = null;
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', check);
+    };
+  }, [chatViewId]);
+
+  // #2580: the chat open here while its reply, shown blank, waits for an approval in another tab or window. Only
+  // the tab that started the turn has the card, so this one asks the server whether the account has a question
+  // open in the chat (only while the last reply shows blank, or one was open) and says it waits there. Once
+  // nothing is open, the saved copy is read at once and then at each ask while the reply there is still being
+  // written, and the written reply replaces the blank one.
+  const [approvalElsewhere, setApprovalElsewhere] = useState<string | null>(null);
+  useEffect(() => {
+    if (!chatViewId) return;
+    const chatId = chatViewId;
+    let alive = true, waiting = false, asking = false;
+    const blankReply = () => {
+      const shown = entriesFor(messagesRef.current[chatId] ?? []);
+      return bareBlankReply(shown[shown.length - 1]);
+    };
+    const stop = () => { if (waiting) { waiting = false; setApprovalElsewhere(null); } };
+    const ask = () => {
+      if (!alive || asking || document.visibilityState === 'hidden') return;
+      if (sendingChats.current.has(chatId)) { stop(); return; }
+      if (!waiting && !blankReply()) return;
+      // Answered there, its reply still being written: the saved copy is read again until it fills the blank.
+      if (!waiting && (fillReplyUntil.current[chatId] ?? 0) > Date.now()) chatSyncNow.current?.();
+      asking = true;
+      void fetchOpenApprovals(chatId).then((open) => {
+        asking = false;
+        if (!alive) return;
+        if (sendingChats.current.has(chatId)) { stop(); return; }
+        const next = nextElsewhere(waiting, open);
+        if (next.waiting) fillReplyUntil.current[chatId] = Date.now() + 10 * 60_000;
+        if (next.waiting !== waiting) setApprovalElsewhere(next.waiting ? chatId : null);
+        waiting = next.waiting;
+        if (next.reload) chatSyncNow.current?.();
+      });
+    };
+    ask();
+    const timer = window.setInterval(ask, OPEN_APPROVALS_POLL_MS);
+    document.addEventListener('visibilitychange', ask);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', ask);
+      setApprovalElsewhere(null);
     };
   }, [chatViewId]);
 
@@ -2034,6 +2099,7 @@ export default function App(): JSX.Element {
           messages={messages}
           onEditMessage={editAndResend}
           streaming={view.kind === 'chat' ? !!streamingChats[view.chatId] : false}
+          approvalElsewhere={approvalElsewhere === view.chatId && !streamingChats[view.chatId]}
           inferenceUp={health.inferenceUp}
           onSend={sendToCurrent}
           onChooseAnswer={chooseAnswer}

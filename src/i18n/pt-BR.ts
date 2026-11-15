@@ -1284,6 +1284,7 @@ export const PT_BR: Catalogue = {
   'code.active.untitled': "Tarefa do Code",
   'code.active.openProject': "Abrir {name} · aba Code",
   'chat.approval.group': "Aprovação necessária para {name}",
+  'chat.approval.elsewhere': "Aguardando sua aprovação em outra aba ou janela. Este chat será atualizado quando você responder lá.",
   'chat.approval.ask': "Permitir que {name} seja executada? Isso altera dados da sua conta.",
   'chat.approval.target': "Arquivo que será alterado:",
   'chat.approval.targetDrive': "Arquivo do Google Drive que será alterado:",

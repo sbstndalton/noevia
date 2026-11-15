@@ -1284,6 +1284,7 @@ export const SV_SE: Catalogue = {
   'code.active.untitled': "Code-uppgift",
   'code.active.openProject': "Öppna {name} · Code-fliken",
   'chat.approval.group': "Godkännande krävs för {name}",
+  'chat.approval.elsewhere': "Väntar på ditt godkännande i en annan flik eller ett annat fönster. Den här chatten uppdateras när du svarar där.",
   'chat.approval.ask': "Tillåta att {name} körs? Det ändrar data i ditt konto.",
   'chat.approval.target': "Filen som ändras:",
   'chat.approval.targetDrive': "Google Drive-filen som ändras:",

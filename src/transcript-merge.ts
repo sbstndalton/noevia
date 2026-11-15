@@ -132,3 +132,19 @@ export function foldDeferredMerge(deferred: DeferredMerge, current: HistoryEntry
 export function savedCopyExtends(shown: HistoryEntry[], saved: HistoryEntry[]): boolean {
   return saved.length > shown.length && shown.every((entry, i) => same(entry, saved[i]));
 }
+
+/** #2580: true when the saved copy is the transcript on screen with its last reply, shown here as a bare blank (no
+ *  text, not stopped, paused or failed), now written: another tab ran that turn. Later turns may follow it. Only
+ *  for a chat this tab saw waiting for an approval in another tab; anywhere else a blank stays as it is. */
+export function savedCopyFillsReply(shown: HistoryEntry[], saved: HistoryEntry[]): boolean {
+  const n = shown.length;
+  if (n === 0 || saved.length < n) return false;
+  const written = saved[n - 1];
+  const done = written.role === 'assistant' && (!!written.content.trim() || !!written.paused || written.stopped === true || !!written.failure);
+  return bareBlankReply(shown[n - 1]) && done && shown.slice(0, -1).every((entry, i) => same(entry, saved[i]));
+}
+
+/** #2580: a reply with nothing in it yet: no text, and not stopped, paused or failed (those are finished blanks). */
+export function bareBlankReply(entry: HistoryEntry | undefined): boolean {
+  return !!entry && entry.role === 'assistant' && !entry.content.trim() && !entry.stopped && !entry.paused && !entry.failure;
+}

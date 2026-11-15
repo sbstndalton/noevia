@@ -1284,6 +1284,7 @@ export const NB_NO: Catalogue = {
   'code.active.untitled': "Code-oppgave",
   'code.active.openProject': "Åpne {name} · Code-fanen",
   'chat.approval.group': "Godkjenning kreves for {name}",
+  'chat.approval.elsewhere': "Venter på godkjenningen din i en annen fane eller et annet vindu. Denne chatten oppdateres når du svarer der.",
   'chat.approval.ask': "Tillate at {name} kjører? Dette endrer data i kontoen din.",
   'chat.approval.target': "Filen som endres:",
   'chat.approval.targetDrive': "Google Disk-filen som endres:",

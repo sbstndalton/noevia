@@ -1284,6 +1284,7 @@ export const DE_DE: Catalogue = {
   'code.active.untitled': "Code-Aufgabe",
   'code.active.openProject': "{name} · Code-Tab öffnen",
   'chat.approval.group': "Freigabe erforderlich für {name}",
+  'chat.approval.elsewhere': "Wartet in einem anderen Tab oder Fenster auf deine Freigabe. Dieser Chat wird aktualisiert, sobald du dort antwortest.",
   'chat.approval.ask': "{name} ausführen lassen? Das ändert Daten in deinem Konto.",
   'chat.approval.target': "Datei, die geändert wird:",
   'chat.approval.targetDrive': "Google-Drive-Datei, die geändert wird:",
