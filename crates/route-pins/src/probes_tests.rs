@@ -1716,3 +1716,52 @@ fn the_conversation_import_refusal_reads_its_local_pattern() {
     ));
     assert_eq!(flips(&p, &base, &swapped).flips.len(), 2);
 }
+
+#[test]
+fn plain_greps_read_through_substitution_redirection_or_a_piped_group() {
+    // #2878 item 1: a plain grep's lines are a value in these forms too, so it answers with them (Selected).
+    let script = "diff <(grep 'x' \"$tree/core/server/b.cjs\") want\n\
+                  grep 'x' \"$tree/core/server/b.cjs\" > \"$out\"\n\
+                  grep 'x' \"$tree/core/server/b.cjs\" >>log\n\
+                  { grep 'x' \"$tree/core/server/b.cjs\" || true; } | sort\n\
+                  grep 'x' \"$tree/core/server/b.cjs\" >/dev/null\n\
+                  { grep 'x' \"$tree/core/server/b.cjs\"; } && echo core\n\
+                  if grep 'x' \"$tree/core/server/b.cjs\"; then :; fi\n\
+                  grep 'x' \"$tree/core/server/b.cjs\" >&2\n";
+    let p = scan("s", script);
+    let shape = |line: usize| -> Option<Output> {
+        match known(at_probe(&p, line)).2 {
+            Test::GrepOut { out, .. } => Some(*out),
+            Test::Grep { .. } => None,
+            other => panic!("line {line}: {other:?}"),
+        }
+    };
+    for line in 1..=4 {
+        assert_eq!(shape(line), Some(Output::Selected), "line {line}");
+    }
+    for line in 5..=8 {
+        assert_eq!(shape(line), None, "line {line}");
+    }
+    assert_eq!(p.len(), 8, "{p:#?}");
+    // Selected flips when a matching line changes even though a match stays.
+    let base = tree(&[("server/b.cjs", "x1\ny\n")]);
+    let after = tree(&[("server/b.cjs", "x2\ny\n")]);
+    let e = flips(&p, &base, &after);
+    assert_eq!(
+        e.flips.iter().map(|f| f.probe.line).collect::<Vec<_>>(),
+        vec![1, 2, 3, 4]
+    );
+}
+
+#[test]
+fn group_piped_needs_the_group_to_open_at_the_command() {
+    let t = tokens("{ grep x f || true; } | sort");
+    assert!(group_piped(&t, 1));
+    let t = tokens("{ a; { grep x f; } ; } | sort");
+    // The inner group is not piped; the outer one is, but grep does not open it.
+    assert!(!group_piped(&t, 4));
+    let t = tokens("{ grep x f; } && b | c");
+    assert!(!group_piped(&t, 1));
+    let t = tokens("grep x f; } | sort");
+    assert!(!group_piped(&t, 0));
+}

@@ -772,11 +772,19 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize, captured: bool) -> Found {
     let mut unsupported: Option<String> = None;
     let mut options = true;
     let mut piped_on = false;
+    // `<(grep …)` / `>(grep …)`: the lines are read as a file (p24 review #2878 item 1).
+    let substituted = matches!(
+        (k.checked_sub(2).and_then(|i| toks.get(i)), k.checked_sub(1).and_then(|i| toks.get(i))),
+        (Some(Tok::Op(a)), Some(Tok::Op(b))) if (a == "<" || a == ">") && b == "("
+    );
+    // `grep … > FILE` (not /dev/null): the lines are kept for a later read. The tokens drop a redirection's fd
+    // digit, so `2> FILE` counts too (stricter: it blocks, never passes).
+    let mut written = false;
     let mut j = k + 1;
     while let Some(t) = toks.get(j) {
         if is_end(t) {
-            // `grep … | next`: grep's lines are the next command's input.
-            piped_on = matches!(t, Tok::Op(o) if o == "|");
+            // `grep … | next`: grep's lines are the next command's input; `{ grep …; } | next` too.
+            piped_on = matches!(t, Tok::Op(o) if o == "|") || group_piped(toks, k);
             break;
         }
         match t {
@@ -787,8 +795,11 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize, captured: bool) -> Found {
                 j += 2;
                 continue;
             }
-            Tok::Op(_) => {
+            Tok::Op(o) => {
                 // A redirection and its target.
+                if (o == ">" || o == ">>") && lit(toks.get(j + 1)) != Some("/dev/null") {
+                    written = true;
+                }
                 j += 2;
                 continue;
             }
@@ -880,7 +891,7 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize, captured: bool) -> Found {
         Some(Output::Only)
     } else if numbered {
         Some(Output::Numbered)
-    } else if captured || piped_on {
+    } else if captured || piped_on || substituted || written {
         Some(Output::Selected)
     } else {
         None
@@ -906,6 +917,30 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize, captured: bool) -> Found {
         here: here_input,
         test,
     })
+}
+
+/// Whether the command at `toks[k]` opens a `{ …; }` group (`{` just before it) whose closing `}` is piped on
+/// (`{ grep x F || true; } | sort`): the group's output, so the command's lines, are the next command's input.
+fn group_piped(toks: &[Tok], k: usize) -> bool {
+    if k.checked_sub(1).and_then(|b| lit(toks.get(b))) != Some("{") {
+        return false;
+    }
+    let mut depth = 0usize;
+    for (i, t) in toks.iter().enumerate().skip(k) {
+        let after_end = i
+            .checked_sub(1)
+            .and_then(|b| toks.get(b))
+            .is_some_and(|p| matches!(p, Tok::Op(o) if o == ";" || o == "&"));
+        match lit(Some(t)) {
+            Some("{") => depth += 1,
+            Some("}") if after_end && depth == 0 => {
+                return matches!(toks.get(i + 1), Some(Tok::Op(o)) if o == "|");
+            }
+            Some("}") if after_end => depth -= 1,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The index whose left neighbour is the pipe a command at `toks[k]` reads: `k` itself, or the `{` of a group the
