@@ -215,6 +215,19 @@ test('an existing affected project: the first edit moves the file into the folde
   assert.equal(w.storage.objects.get(target), `${NOTES}Zusatz: r16`);
 });
 
+test('noevia#2624: the adopt that creates the folder drops the plain copy even when that save handed back new file objects', async (t) => {
+  const w = world(t);
+  const p = legacyProject(w);
+  // The project store's merge replaces the file objects on every save.
+  w.workspace.saveProjects = () => { for (const q of w.workspace.projects) if (q && Array.isArray(q.files)) q.files = q.files.map((f) => (f && typeof f === 'object' ? { ...f } : f)); };
+  const target = `${ROOT}/qa-687-project/Text/qa-687-notes.md`;
+  await w.store.writeProjectTextFile(p, 'qa-687-notes.md', `${NOTES}Zusatz: r15`, { expectName: 'qa-687-notes.md', expectContent: NOTES, expectAttachment: null, adoptTo: target, adoptAccount: w.storage.account() });
+  assert.equal(p.projectFolder, `${ROOT}/qa-687-project`, 'the folder was made by this edit');
+  assert.deepEqual(p.files.map((f) => f.name), [target], 'the plain-named copy is gone');
+  await new Promise((r) => setImmediate(r));
+  assert.ok(w.unindexed.some((a) => a[0] === p.id && a[1] === 'qa-687-notes.md'), 'the plain name leaves the index');
+});
+
 test('an existing affected project whose reserved folder is taken: refused, nothing written, next card shows the real folder', async (t) => {
   const w = world(t);
   const p = legacyProject(w);
