@@ -1630,7 +1630,7 @@ impl Broker {
                 .unwrap_or(now_ms() as f64),
         );
         let mut prev = row.raw.clone();
-        for attempt in 0..2 {
+        for attempt in 0..3 {
             let (a, u, n, was) = (Arc::clone(app), user.to_owned(), next.clone(), prev.clone());
             let swapped = tokio::task::spawn_blocking(move || {
                 let b = a
@@ -1662,9 +1662,9 @@ impl Broker {
             }
             match self.row(app, user).await? {
                 // Only re-sealed meanwhile (a secrets rotation that did not wait for this refresh, as
-                // Node's does not, noevia#2790): the refreshed tokens are stored over it once more; the
+                // Node's does not, noevia#2790): the refreshed tokens are stored over it again (twice at most); the
                 // old refresh token is spent.
-                Some(l) if attempt == 0 && resealed_only(&l, &row) => prev = l.raw,
+                Some(l) if attempt < 2 && resealed_only(&l, &row) => prev = l.raw,
                 // A disconnect or a newer sign-in landed while the refresh was in flight: it wins.
                 Some(l) if l.state == "connected" && l.tokens.is_some() => {
                     return Ok((l.tokens.unwrap_or(next), l.raw));

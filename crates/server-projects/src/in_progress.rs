@@ -138,15 +138,24 @@ impl Drop for Hold {
 /// What projects.json is on disk now (device, inode, size, modification time): every save replaces
 /// the file, so a cleanup that read its list without the lock can tell that a record landed since.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ListStamp(Option<(u64, u64, u64, i64, i64)>);
+pub struct ListStamp(Result<Option<(u64, u64, u64, i64, i64)>, u64>);
 
 /// The [`ListStamp`] of `dir/projects.json`; take it BEFORE reading the list.
 pub fn list_stamp(dir: &Path) -> ListStamp {
     use std::os::unix::fs::MetadataExt;
+    // A file that cannot be looked at never matches (each such stamp is unique): files go back.
     ListStamp(
-        std::fs::symlink_metadata(dir.join(crate::store::PROJECTS_FILE))
-            .ok()
-            .map(|m| (m.dev(), m.ino(), m.size(), m.mtime(), m.mtime_nsec())),
+        match std::fs::symlink_metadata(dir.join(crate::store::PROJECTS_FILE)) {
+            Ok(m) => Ok(Some((
+                m.dev(),
+                m.ino(),
+                m.size(),
+                m.mtime(),
+                m.mtime_nsec(),
+            ))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(SEQ.fetch_add(1, Ordering::Relaxed)),
+        },
     )
 }
 
@@ -193,6 +202,10 @@ fn recover(dir: &Path, project: &str) {
         if rest.split('-').next() == Some(boot()) {
             continue; // a cleanup of this start, still running
         }
+        // Only a real folder of a cleanup (never one reached through a link).
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
         let at = entry.path();
         if let Ok(files) = std::fs::read_dir(&at) {
             for f in files.flatten() {
@@ -206,12 +219,13 @@ fn recover(dir: &Path, project: &str) {
                     .and_then(|t| origin_folder(dir, project, t))
                     .zip(original.filter(|o| !o.is_empty() && !o.contains('/')))
                     .map(|(folder, o)| folder.join(o));
-                if let Some(to) = to {
-                    if !put_back(&f.path(), &to) {
-                        continue;
-                    }
+                // An entry that cannot be placed is left where it is (this code makes none).
+                let Some(to) = to else {
+                    continue;
+                };
+                if put_back(&f.path(), &to) {
+                    let _ = std::fs::remove_file(f.path());
                 }
-                let _ = std::fs::remove_file(f.path());
             }
         }
         let _ = std::fs::remove_dir(&at);
@@ -438,12 +452,27 @@ mod tests {
         std::fs::create_dir_all(&docs).unwrap();
         std::fs::write(left.join("0.d.b.pdf"), "QA b").unwrap();
         std::fs::write(left.join("1.zz.c.pdf"), "QA c").unwrap();
+        // A link named like a cleanup's folder is never followed.
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("0.d.keep.pdf"), "QA keep").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, folder(dir, "p").join(".pruning-front-0-2"))
+            .unwrap();
         let other = docs.join("other.pdf");
         std::fs::write(&other, "QA other").unwrap();
         remove_unless_busy(dir, "p", vec![other.clone()], None);
         assert_eq!(std::fs::read_to_string(docs.join("b.pdf")).unwrap(), "QA b");
         assert!(!other.exists());
-        assert!(!left.exists(), "the left folder is gone");
+        assert!(!left.join("0.d.b.pdf").exists(), "put back, then removed");
+        assert!(
+            left.join("1.zz.c.pdf").exists(),
+            "one it cannot place stays"
+        );
+        assert!(
+            elsewhere.join("0.d.keep.pdf").exists(),
+            "a link is not followed"
+        );
+        assert!(!docs.join("keep.pdf").exists());
     }
 
     #[test]

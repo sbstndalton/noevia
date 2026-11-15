@@ -792,8 +792,21 @@ pub fn remove(ctx: Ctx<'_>, dir: &Path, id: &str, purge_chats: bool) -> Result<b
     clear_dir(&uploads_dir(dir, id));
     clear_dir(&documents_dir(dir, id));
     clear_dir(&store::asset_dir(dir, id));
-    // noevia#2798: the project's operation markers (an operation still running finds its own gone).
-    clear_dir(&operations_dir(dir, id));
+    // noevia#2798: the project's operation markers (an operation still running finds its own gone),
+    // and whatever a cleanup of it left set aside.
+    let operations = operations_dir(dir, id);
+    if let Ok(entries) = std::fs::read_dir(&operations) {
+        for entry in entries.flatten() {
+            let aside = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(".pruning-"));
+            if aside && entry.file_type().is_ok_and(|t| t.is_dir()) {
+                clear_dir(&entry.path());
+            }
+        }
+    }
+    clear_dir(&operations);
     let folder = removed
         .get("projectFolder")
         .as_str()
