@@ -52,6 +52,24 @@ RUN set -e; mkdir -p /out; \
       echo "noevia-rs in this tree has no bins/noevia-server: the image ships without the Rust front"; \
     fi
 
+# The native supervisor (noevia-rs bins/web-supervisor, the port of build/web-supervisor.sh), started only
+# when NOEVIA_NATIVE_SUPERVISOR=1 (the script then hands the start to it). A stage of its own, so the
+# front's stage stays the one build the release's feature proof reads (deploy/tools/lib/
+# dockerfile-rs-features.cjs), and installed outside /usr/local/bin, which holds only the front. An rs
+# tree without the crate ships an empty directory; the switch then refuses to start.
+FROM rust:1.99-slim-bookworm AS supervisor
+ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
+COPY rs/ /src/
+WORKDIR /src
+RUN set -e; mkdir -p /out; \
+    if [ -f bins/web-supervisor/Cargo.toml ]; then \
+      cargo build --release --locked -p web-supervisor; \
+      cp target/release/noevia-web-supervisor /out/noevia-web-supervisor; \
+      test -x /out/noevia-web-supervisor; \
+    else \
+      echo "noevia-rs in this tree has no bins/web-supervisor: the image ships without the native supervisor"; \
+    fi
+
 FROM node:22-alpine AS build
 WORKDIR /app
 # COWORK_VERSION stays the noevia (integration repo) sha; it must match the assembled tree's
@@ -112,6 +130,7 @@ COPY --from=build /app/tests/reference ./tests/reference
 # store with no switch; the supervisor refuses to start without it. The rs-less build leaves
 # /out empty and the image without the binary, which the supervisor refuses too.
 COPY --from=front /out/ /usr/local/bin/
+COPY --from=supervisor /out/ /opt/noevia/supervisor/
 COPY noevia/build/web-supervisor.sh /app/web-supervisor.sh
 ENV UI_PORT=8021 NOEVIA_FRONT=rust NOEVIA_WEB_DIST=/app/dist
 EXPOSE 8021

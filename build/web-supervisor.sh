@@ -16,6 +16,23 @@
 # restart policy brings both back together.
 set -uo pipefail
 
+# The native supervisor (noevia-rs bins/web-supervisor, this script's port) as the entrypoint, behind
+# NOEVIA_NATIVE_SUPERVISOR (off). 1 hands the whole start to it before anything here runs (it makes
+# every check below itself, the prologue's scrub included); unset, empty and 0 keep this script, and
+# neither name reaches a process. Any other value stops here, so a typo never picks one silently.
+native_sup="${NOEVIA_WEB_SUPERVISOR_BIN:-/opt/noevia/supervisor/noevia-web-supervisor}"
+case "${NOEVIA_NATIVE_SUPERVISOR:-}" in
+  ''|0) unset NOEVIA_NATIVE_SUPERVISOR NOEVIA_WEB_SUPERVISOR_BIN ;;
+  1)
+    if [ ! -x "$native_sup" ]; then
+      echo "web-supervisor: NOEVIA_NATIVE_SUPERVISOR=1 but this image has no noevia-web-supervisor at $native_sup (its NOEVIA_RS_REF predates bins/web-supervisor); unset it or update the image" >&2
+      exit 2
+    fi
+    unset NOEVIA_NATIVE_SUPERVISOR NOEVIA_WEB_SUPERVISOR_BIN
+    exec "$native_sup" ;;
+  *) echo "web-supervisor: NOEVIA_NATIVE_SUPERVISOR must be 1, 0 or unset, got '$NOEVIA_NATIVE_SUPERVISOR'" >&2; exit 2 ;;
+esac
+
 # Only this script may hand out the project store (below);
 # never trust a value from the environment. (The retired confirmations, rust-auth's, the projects'
 # and the front routes', are scrubbed too, so an inherited value can never reach a Node of either age.)
