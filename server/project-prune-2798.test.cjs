@@ -209,3 +209,20 @@ test('a cleanup whose list was saved meanwhile (an operation started and ended i
   assert.equal(fs.existsSync(left), false);
   assert.equal(fs.existsSync(orphan), false, 'and the cleanup itself ran');
 });
+
+test('the stamp is taken before the list is read: a record saved while it is read puts the files back', async (t) => {
+  const w = world(t);
+  const orphan = path.join(documentSources.directory(w.workspace, w.project.id), `${sha('QA orphan')}.pdf`);
+  write(orphan, 'QA orphan');
+  write(path.join(w.dir, 'projects.json'), '{"projects":[]}');
+  // Taking in the list from disk races a front save of a record naming the orphan.
+  w.workspace.projectsFile = { refresh() {
+    const tmp = path.join(w.dir, 'projects.json.qa-tmp');
+    fs.writeFileSync(tmp, '{"projects":[{"id":"qa-prune-project"}]}');
+    fs.renameSync(tmp, path.join(w.dir, 'projects.json'));
+    return false;
+  } };
+  await w.store.withSourceLock(w.project, async () => {});
+  await tick();
+  assert.equal(fs.readFileSync(orphan, 'utf8'), 'QA orphan', 'put back');
+});

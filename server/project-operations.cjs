@@ -127,12 +127,16 @@ function recover(dir, projectId, origins) {
     if (!name.startsWith('.pruning-core-')) continue;
     if (name.slice('.pruning-core-'.length).split('-')[0] === BOOT) continue; // still running
     const left = path.join(at, name);
+    // Only a real folder of a cleanup (never one reached through a link).
+    try { if (!fs.lstatSync(left).isDirectory()) continue; } catch { continue; }
     let files = [];
     try { files = fs.readdirSync(left); } catch { continue; }
     for (const file of files) {
       const [, tag, ...rest] = file.split('.');
       const original = rest.join('.');
-      if (origins[tag] && original && !original.includes('/') && !putBack(path.join(left, file), path.join(origins[tag], original))) continue;
+      // An entry that cannot be placed is left where it is (this code makes none).
+      if (typeof origins[tag] !== 'string' || !original || original.includes('/')) continue;
+      if (!putBack(path.join(left, file), path.join(origins[tag], original))) continue;
       try { fs.rmSync(path.join(left, file), { force: true }); } catch { /* the next cleanup retries */ }
     }
     try { fs.rmdirSync(left); } catch { /* not empty: the next cleanup retries */ }
