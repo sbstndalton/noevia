@@ -477,6 +477,9 @@ async fn server_main() -> ExitCode {
     let worker_stop = stop_tx.clone();
     tokio::spawn(async move {
         terminated().await;
+        // Council p22-1 (p17-1 CONTINUE 2d): at the stop signal, before the drain, an adopt still
+        // waiting ends and takes no hold.
+        noevia_server::sweep_host::stop();
         let _ = stop_tx.send(true);
     });
     let drained = async {
@@ -488,8 +491,6 @@ async fn server_main() -> ExitCode {
         _ = drained => ExitCode::SUCCESS,
     };
     let _ = worker_stop.send(true);
-    // Council p22-1 (p17-1 CONTINUE 2d): an adopt still waiting ends before the process does.
-    noevia_server::sweep_host::stop();
     if let Some(mut watch) = budget_watch {
         if tokio::time::timeout(Duration::from_secs(2), &mut watch)
             .await
