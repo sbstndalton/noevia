@@ -522,6 +522,10 @@ impl PinTable {
             }
         }
         let mut taken: BTreeSet<(String, String)> = BTreeSet::new();
+        // Strict: the probe paths pinned under each key, so a key with an id parameter is kept only when every
+        // recorded id filling was refused with the same reply (a stub that refuses only UUID-shaped ids must not
+        // answer for every id).
+        let mut probed: BTreeMap<PinKey, BTreeSet<String>> = BTreeMap::new();
         for s in &rec.stubs {
             if !usable(s) {
                 continue;
@@ -541,6 +545,12 @@ impl PinTable {
                 if table.conflicts.contains(&key) {
                     continue;
                 }
+                if strict {
+                    probed
+                        .entry(key.clone())
+                        .or_default()
+                        .insert(r.path.clone());
+                }
                 match table.pins.get(&key) {
                     Some(have) if *have != reply => {
                         table.pins.remove(&key);
@@ -551,6 +561,19 @@ impl PinTable {
                         table.pins.insert(key, reply);
                     }
                 }
+            }
+        }
+        if strict {
+            let fills = rec.fills.len().max(1);
+            let thin: Vec<PinKey> = table
+                .pins
+                .keys()
+                .filter(|k| has_id_param(&k.1) && probed.get(*k).map_or(0, BTreeSet::len) < fills)
+                .cloned()
+                .collect();
+            for k in thin {
+                table.pins.remove(&k);
+                table.conflicts.insert(k);
             }
         }
         table
@@ -582,6 +605,16 @@ impl PinTable {
     pub fn conflicts(&self) -> &BTreeSet<PinKey> {
         &self.conflicts
     }
+}
+
+/// Whether a routes.toml pattern has a `{name}` parameter (filled with each recorded id); `{*}` and `{*?}` are
+/// filled once whatever the id.
+fn has_id_param(pattern: &str) -> bool {
+    pattern
+        .split('{')
+        .skip(1)
+        .filter_map(|rest| rest.split_once('}').map(|(name, _)| name))
+        .any(|name| !name.starts_with('*'))
 }
 
 /// The reply bytes of one recorded refusal. Without the raw text (older recordings) the parsed body is written back

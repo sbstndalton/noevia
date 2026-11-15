@@ -535,6 +535,44 @@ fn the_early_pin_table_never_pins_a_key_a_switch_gated_stub_refuses() {
 }
 
 #[test]
+fn the_early_pin_table_pins_an_id_pattern_only_when_every_id_filling_was_refused() {
+    let uuid = "/api/r/00000000-0000-4000-8000-000000000001";
+    // Refuses only the UUID-shaped id, and both fillings of /api/s/{id}.
+    let s = stub(
+        "server/rust-r.cjs",
+        vec![
+            refusal("GET", uuid, "/api/r/{job}", BODY),
+            refusal("GET", "/api/s/qa-1", "/api/s/{id}", BODY),
+            refusal(
+                "GET",
+                "/api/s/00000000-0000-4000-8000-000000000001",
+                "/api/s/{id}",
+                BODY,
+            ),
+            refusal("GET", "/api/w/qa-seg", "/api/w/{*}", BODY),
+        ],
+    );
+    let mut r = synthetic(vec![s]);
+    r.fills = vec![
+        "qa-1".to_string(),
+        "00000000-0000-4000-8000-000000000001".to_string(),
+    ];
+    let none = |_: &str, _: &str| false;
+    // leaked keeps its old rule: one probe is enough.
+    assert!(PinTable::leaked(&r, &none)
+        .lookup("GET", "/api/r/{job}", false)
+        .is_some());
+    let early = PinTable::early(&r, &none);
+    assert!(early.lookup("GET", "/api/r/{job}", false).is_none());
+    assert!(early
+        .conflicts()
+        .contains(&("GET".to_string(), "/api/r/{job}".to_string(), false)));
+    assert!(early.lookup("GET", "/api/s/{id}", false).is_some());
+    // A wildcard is filled once whatever the id.
+    assert!(early.lookup("GET", "/api/w/{*}", false).is_some());
+}
+
+#[test]
 fn the_pin_table_is_empty_when_the_front_answers_everything() {
     let all = |_: &str, _: &str| true;
     assert!(PinTable::leaked(&rec(), &all).is_empty());

@@ -331,7 +331,7 @@ fn the_pins_only_shrink_what_the_front_leaks_to_node() {
 }
 
 #[test]
-fn the_pin_lines_are_sorted_and_name_only_reachable_patterns() {
+fn the_pin_lines_are_unique_in_order_and_name_only_held_free_patterns() {
     let mut out = Vec::new();
     write(&mut out).unwrap();
     let text = String::from_utf8(out).unwrap();
@@ -341,6 +341,11 @@ fn the_pin_lines_are_sorted_and_name_only_reachable_patterns() {
     sorted.sort_unstable();
     sorted.dedup();
     assert_eq!(sorted.len(), lines.len(), "no line twice");
+    // Key order (method, pattern, slash) is the BTreeMap's, so equal (method, pattern) lines are adjacent.
+    for pair in lines.windows(2) {
+        let key = |l: &str| l.splitn(3, ' ').take(2).collect::<Vec<_>>().join(" ");
+        assert!(key(pair[0]) <= key(pair[1]), "{pair:?}");
+    }
     for line in &lines {
         let mut words = line.splitn(3, ' ');
         let (method, pattern, rest) = (

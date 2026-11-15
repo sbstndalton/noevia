@@ -62,6 +62,22 @@ for s in d['stubs']:
             conflicts.add(k)
         else:
             pins.setdefault(k, rep)
+fills = max(1, len(d.get('fills') or []))
+has_id = lambda p: any(not n.startswith('*') for n in re.findall(r'\{([^}]*)\}', p))
+probed = {}
+taken2 = set()
+for s in d['stubs']:
+    if not usable(s):
+        continue
+    for r in s.get('refusals', []):
+        if r.get('error') or native(r) or (r['method'], r['path']) in taken2:
+            continue
+        taken2.add((r['method'], r['path']))
+        if keep(s) and key(r) in pins:
+            probed.setdefault(key(r), set()).add(r['path'])
+for k in [k for k in pins if has_id(k[1]) and len(probed.get(k, ())) < fills]:
+    del pins[k]
+    conflicts.add(k)
 pins = {k: v for k, v in pins.items() if not k[1].startswith(HELD)}
 print('pins', len(pins), 'conflicts', len(conflicts))
 
