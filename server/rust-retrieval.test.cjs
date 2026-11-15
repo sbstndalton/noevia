@@ -154,7 +154,7 @@ dbTest('shadow: this process answers, the front is asked with the wanted version
     assert.deepEqual(hits, local, 'shadow returns this process\'s hits');
     await new Promise((r) => setImmediate(r));
     assert.equal(asked.length, 1);
-    assert.deepEqual(asked[0][3], {}, 'nothing is pending for this project');
+    assert.deepEqual({ ...asked[0][3] }, {}, 'nothing is pending for this project'); // a null-prototype map (#2886)
     assert.ok(lines.some((l) => l === `[rag] native search shadow: differs (node ${local.length} hits, native 0 hits, first difference at 0)`), lines.join('\n'));
     rag.configureNativeSearch({ mode: 'shadow', ask: async () => null });
     await rag.searchProject('qa-proj', 'alpha', USER);
@@ -185,7 +185,7 @@ dbTest('the wanted versions are this account\'s and this project\'s only', async
   try {
     await rag.searchProject('qa-proj', 'alpha', USER);
     const want = require('node:crypto').createHash('sha256').update(SECTION + ' foxtrot.').digest('hex');
-    assert.deepEqual(asked[0][3], { 'qa-long.md': want });
+    assert.deepEqual({ ...asked[0][3] }, { 'qa-long.md': want }); // a null-prototype map (#2886)
   } finally {
     release();
     await Promise.all([pending, other, otherAccount]);

@@ -225,5 +225,5 @@ test('switched off, the versions are never read', async () => {
 });
 
 test('rag.cjs wantedVersions: nothing wanted in a fresh process', () => {
-  assert.deepEqual(require('./rag.cjs').wantedVersions('qa-proj', 'qa-user'), {});
+  assert.deepEqual({ ...require('./rag.cjs').wantedVersions('qa-proj', 'qa-user') }, {}); // a null-prototype map (#2886)
 });

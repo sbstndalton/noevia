@@ -126,7 +126,8 @@ dbTest('#2518: file names that need JSON escapes match as names in the SQL filte
   console.warn = () => {};
   try {
     const odd = 'qa-"odd"\\ü $.x.md';
-    for (const [file, text] of [[odd, prose(40, 2, 'echo', 2)], ['__proto__', prose(40, 5, 'echo', 3)], ['qa-plain.md', prose(40, 7, 'echo', 4)]]) {
+    for (const [file, text] of [[odd, prose(60, 2, 'echo', 2)], ['__proto__', prose(60, 5, 'echo', 3)], ['qa-plain.md', prose(60, 7, 'echo', 4)]]) {
+      assert.ok(text.length > 2400, `${file} is indexed, not injected whole (DIRECT_INJECT_MAX)`);
       await rag.indexProjectFile(PROJECT, file, text, USER);
     }
     active = false;
