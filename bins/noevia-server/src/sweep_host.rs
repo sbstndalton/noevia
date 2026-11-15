@@ -977,6 +977,14 @@ mod tests {
         assert_eq!(seen.iter().filter(|s| **s == Seen::Lift).count(), 1);
     }
 
+    #[test]
+    fn stop_makes_no_guard() {
+        // Unset switches: no request and no start made the process's guard, and shutdown makes none.
+        // (No test in this binary calls front(): the guard stays unmade for the whole test run.)
+        stop();
+        assert!(FRONT.get().is_none());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn cancel_adopt_ends_a_waiting_adopt_with_false() {
         let fake = Fake::default();
