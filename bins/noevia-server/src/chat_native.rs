@@ -29,7 +29,8 @@
 //!   `Ask::Engine`) on every request;
 //! - core, through its loopback bridges (rust-chat-native.cjs): tool runs and Drive write targets, the
 //!   model manager's health and load, the template tools gate, the engine-busy signal, the chat title
-//!   store, usage and prefill samples;
+//!   store, usage and prefill samples (with NOEVIA_RUST_CHAT_SAVES the title store, and with
+//!   NOEVIA_RUST_USAGE_WRITES too the usage records, are this process's own: chat_saves.rs);
 //! - this process: the account's state files and partial (its workspace directory), the tool policy,
 //!   the audit log, the transcript append and the tombstones, and the approval registry (S9).
 
