@@ -1646,8 +1646,9 @@ if (require.main === module) {
       // the project's storage folder and is re-indexed identically, rather
       // than a second kind of file that only the model can make.
       writeTextFile: writeProjectTextFile,
-      // #687: the same storage check the chat loop made for the approval card, for this call's account.
+      // noevia#2858: list the storage file tools (the Rust front answers them).
       storageTools: STORAGE_TOOLS,
+      // #687: the same storage check the chat loop made for the approval card, for this call's account.
       storageAccount: () => { const userId = requestScope.getStore()?.workspace?.userId; try { const c = userId ? authService.getStorage(userId, true) : null; return c && storageClient.isBrowsable(c) ? require('./project-edit-target.cjs').storageAccount(c) : null; } catch { return null; } },
     });
     const internalServer = mcpInternal.startInternalServer({
