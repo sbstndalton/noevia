@@ -615,3 +615,65 @@ fn behind_methods_reads_only_the_hit_lines_of_the_unescaped_handler_text() {
         )])
     );
 }
+
+/// The recorder's `callRe` (council p30): both argument shapes, routes/ files, each pair once, in call order; other
+/// shapes, non-refusal functions and calls before the request chain are not calls.
+#[test]
+fn chain_calls_reads_the_recorders_refusal_calls() {
+    let index = "require('./rust-early.cjs').refuseOwned(req, res, { json })\n\
+                 async function handleRequestInner(req, res) {\n\
+                 \x20 if (require('./rust-auto-roles-write.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;\n\
+                 \x20 if (require('./rust-embedding-admin.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;\n\
+                 \x20 if (require('./routes/features.cjs').refuseOwnedFeatures(req, res, { parseRequestUrl, json })) return;\n\
+                 \x20 if (require('./rust-embedding-admin.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;\n\
+                 \x20 if (require('./rust-x.cjs').owned(req, res, { json })) return;\n\
+                 \x20 if (require('./rust-y.cjs').refuseOwned(req, res)) return;\n\
+                 \x20 if (require('./rust y.cjs').refuseOwned(req, res, p, json)) return;\n\
+                 \x20 if (require('./rust-z.js').refuseOwned(req, res, p, json)) return;\n\
+                 \x20   if (require('./rust-auth.cjs').refuseOwned(req, res, p, json)) return;\n";
+    assert_eq!(
+        chain_calls(index),
+        [
+            ("server/rust-auto-roles-write.cjs", "refuseOwned"),
+            ("server/rust-embedding-admin.cjs", "refuseOwned"),
+            ("server/routes/features.cjs", "refuseOwnedFeatures"),
+            ("server/rust-auth.cjs", "refuseOwned"),
+        ]
+        .map(|(f, n)| (f.to_string(), n.to_string()))
+    );
+    assert!(chain_calls("require('./rust-a.cjs').refuseOwned(req, res, p, json)").is_empty());
+}
+
+/// A refusal call the recording does not hold (core main 6454900's line 1309, verbatim) is drift that needs a
+/// re-record; the recorded calls around it are not.
+#[test]
+fn an_unrecorded_refusal_call_needs_a_re_record() {
+    let rec = recording(vec![stub(
+        "server/rust-a.cjs",
+        2,
+        &["server/index.cjs"],
+        &["refuseOwned"],
+    )]);
+    let t = tree(&[
+        (
+            "server/index.cjs",
+            "async function handleRequestInner(req, res) {\n\
+             require('./rust-a.cjs').refuseOwned(req, res, p, json);\n\
+             \x20 if (require('./rust-embedding-admin.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;\n",
+        ),
+        ("server/rust-a.cjs", "x\n"),
+    ]);
+    let r = recheck(&rec, &t).unwrap();
+    assert_eq!(
+        r.drift,
+        [Drift::Unrecorded {
+            file: "server/rust-embedding-admin.cjs".into(),
+            function: "refuseOwned".into()
+        }]
+    );
+    assert!(r.drift.iter().all(Drift::needs_rerecord));
+    assert_eq!(
+        report(&r.drift),
+        "- `server/rust-embedding-admin.cjs`: index.cjs calls `refuseOwned`, not in the recording (re-record)\n"
+    );
+}

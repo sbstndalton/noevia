@@ -6,17 +6,21 @@
 //! delete list's file deletions are made (route_pins::reach); `--also noevia-rs=DIR --also noevia=DIR` adds the other
 //! repos to the name search, so a recorder input or a pairing marker there is kept. With a `noevia-rs` tree it also
 //! lists core's `/internal/*` bridge families no Rust source names (route_pins::bridges), with the noevia lines that
-//! name their files. Neither section changes the exit code.
+//! name their files, and (council p30, route_pins::method_gaps) every (method, row) of its contracts/http/routes.toml
+//! the front forwards to Node (the `--manifest` front, else the table's own `methods`) with what core answers: a
+//! recorded refusal (pinnable), a core handler (port first) or nothing. None of these sections changes the exit code.
 //!
 //! Exit codes: 0 no drift, 1 drift found (the list is printed either way), 2 usage or read error. Read-only: it
 //! never writes into DIR. Inert: nothing in a release or in CI calls it yet (the deletion train will).
 
 use route_pins::recheck::{self, Tree};
-use route_pins::{bridges, reach};
-use route_pins::{classify, delete_list, embedded, Manifest, Verdict};
+use route_pins::{bridges, method_gaps, reach};
+use route_pins::{classify, delete_list, embedded, normalised, Manifest, Verdict};
 use std::path::Path;
 use std::process::ExitCode;
 
+/// The route table inside a noevia-rs tree (`--also noevia-rs=DIR`).
+const ROUTES_TOML: &str = "contracts/http/routes.toml";
 /// The recorder's `--exclude-dir` set, plus build output a checkout may hold.
 const SKIP_DIRS: &[&str] = &["node_modules", ".git", "target"];
 /// Files above this are not core sources (a stray archive); the recorder's grep would read them, so they are named.
@@ -107,13 +111,13 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let list = match manifest {
+    let manifest = match manifest {
         Some(file) => {
             let parsed = std::fs::read_to_string(&file)
                 .map_err(|e| e.to_string())
                 .and_then(|t| Manifest::parse(&t));
-            let m = match parsed {
-                Ok(m) => m,
+            match parsed {
+                Ok(m) => Some((m, Path::new(&file).display().to_string())),
                 Err(e) => {
                     eprintln!(
                         "route-pins-recheck: manifest {}: {e}",
@@ -121,9 +125,12 @@ fn main() -> ExitCode {
                     );
                     return ExitCode::from(2);
                 }
-            };
-            classify(&checked.recording, &m.front(&checked.recording))
+            }
         }
+        None => None,
+    };
+    let list = match &manifest {
+        Some((m, _)) => classify(&checked.recording, &m.front(&checked.recording)),
         None => classify(&checked.recording, &|_: &str, _: &str| true),
     };
     println!("## Recheck against {}", root.display());
@@ -194,6 +201,41 @@ fn main() -> ExitCode {
             "{}",
             bridges::report(&bridges::bridges(&tree, rust), tree_of("noevia"))
         );
+    }
+    if let Some(routes) = tree_of("noevia-rs").and_then(|t| t.get(ROUTES_TOML)) {
+        println!();
+        println!("## Requests the front still hands to Node");
+        println!();
+        let rows = match method_gaps::parse_routes(routes) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("route-pins-recheck: noevia-rs {ROUTES_TOML}: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let (behind, methods) =
+            recheck::handler_facts(&tree, &checked.recording, &method_gaps::patterns(&rows));
+        let facts = method_gaps::CoreFacts { behind, methods };
+        let by_table = |m: &str, p: &str| {
+            rows.iter()
+                .any(|r| normalised(&r.pattern) == normalised(p) && r.claims(m))
+        };
+        let (gaps, front) = match &manifest {
+            Some((m, file)) => (
+                method_gaps::gaps(
+                    &rows,
+                    &|me: &str, p: &str| m.owns(me, p),
+                    &checked.recording,
+                    &facts,
+                ),
+                format!("`{file}`"),
+            ),
+            None => (
+                method_gaps::gaps(&rows, &by_table, &checked.recording, &facts),
+                "the route table's own methods (no --manifest)".to_string(),
+            ),
+        };
+        print!("{}", method_gaps::report(&gaps, &front));
     }
     if checked.drift.is_empty() {
         ExitCode::SUCCESS

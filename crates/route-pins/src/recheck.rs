@@ -49,12 +49,19 @@ pub enum Drift {
         recorded: usize,
         now: usize,
     },
+    /// index.cjs calls a refusal the recording does not hold (council p30: core's `rust-embedding-admin.cjs` came
+    /// after the 6809eca6 recording). Nothing is known of what it refuses, so a delete list or pin table made from the
+    /// recording is incomplete for that core: re-record.
+    Unrecorded { file: String, function: String },
 }
 
 impl Drift {
     /// Whether this drift means the recorded refusals may be stale (re-record), rather than only a file fact moved.
     pub fn needs_rerecord(&self) -> bool {
-        matches!(self, Drift::NotCalled { .. } | Drift::Lines { .. })
+        matches!(
+            self,
+            Drift::NotCalled { .. } | Drift::Lines { .. } | Drift::Unrecorded { .. }
+        )
     }
 }
 
@@ -436,6 +443,51 @@ fn changed(file: &str, field: &'static str, was: &[String], now: &[String]) -> O
     })
 }
 
+/// The recorder's `callRe` over index.cjs from `async function handleRequestInner` on:
+/// `require('./FILE.cjs').refuseNAME(req, res, ` then `p, json` or `{`, as `(server/FILE.cjs, refuseNAME)` in call
+/// order, each pair once. FILE is the recorder's `[\w./-]+`; a text without the function has no calls.
+pub fn chain_calls(index: &str) -> Vec<(String, String)> {
+    const OPEN: &str = "require('./";
+    let Some(start) = index.find("async function handleRequestInner") else {
+        return Vec::new();
+    };
+    let handler = index.get(start..).unwrap_or("");
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (at, _) in handler.match_indices(OPEN) {
+        let rest = handler.get(at + OPEN.len()..).unwrap_or("");
+        let len = rest.find(|c: char| !path_char(c)).unwrap_or(rest.len());
+        let file = rest.get(..len).unwrap_or("");
+        let Some(after) = rest.get(len..).and_then(|r| r.strip_prefix("').")) else {
+            continue;
+        };
+        // The capture is greedy over path characters and must end in `.cjs` right before the quote.
+        if file.len() <= ".cjs".len() || !file.ends_with(".cjs") {
+            continue;
+        }
+        let Some(name_rest) = after.strip_prefix("refuse") else {
+            continue;
+        };
+        let name_len = name_rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(name_rest.len());
+        let function = format!("refuse{}", name_rest.get(..name_len).unwrap_or(""));
+        let Some(args) = name_rest
+            .get(name_len..)
+            .and_then(|r| r.strip_prefix("(req, res, "))
+        else {
+            continue;
+        };
+        if !(args.starts_with("p, json") || args.starts_with('{')) {
+            continue;
+        }
+        let pair = (format!("server/{file}"), function);
+        if !out.contains(&pair) {
+            out.push(pair);
+        }
+    }
+    out
+}
+
 /// Re-reads every stub's file facts from `tree` (see the module docs). `tree` must hold `server/index.cjs`.
 pub fn recheck(rec: &Recording, tree: &Tree) -> Result<Rechecked, String> {
     let index = tree
@@ -497,6 +549,15 @@ pub fn recheck(rec: &Recording, tree: &Tree) -> Result<Rechecked, String> {
         }
         out.stubs.push(n);
     }
+    for (file, function) in chain_calls(index) {
+        if !rec
+            .stubs
+            .iter()
+            .any(|s| s.file == file && s.function == function)
+        {
+            drift.push(Drift::Unrecorded { file, function });
+        }
+    }
     Ok(Rechecked {
         recording: out,
         drift,
@@ -526,6 +587,11 @@ pub fn report(drift: &[Drift]) -> String {
                 added,
                 removed,
             } => format!("- `{file}` {field}: +{added:?} −{removed:?}"),
+            Drift::Unrecorded { file, function } => {
+                format!(
+                    "- `{file}`: index.cjs calls `{function}`, not in the recording (re-record)"
+                )
+            }
         };
         out.push_str(&line);
         out.push('\n');
