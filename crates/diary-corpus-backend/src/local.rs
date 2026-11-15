@@ -288,10 +288,15 @@ impl CorpusBackend for LocalBackend {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(Error::io(&e, &target)),
         };
-        // read(limit + 1): a negative size reads everything, zero reads nothing.
+        // read(limit + 1): -1 reads everything, zero nothing, below -1 is refused by io.
         let mut data = Vec::new();
         let want = limit.saturating_add(1);
-        if want < 0 {
+        if want < -1 {
+            return Err(Error::Value(
+                "read length must be non-negative or -1".into(),
+            ));
+        }
+        if want == -1 {
             file.read_to_end(&mut data).map_err(|e| Error::fd(&e))?;
         } else {
             file.take(want as u64)

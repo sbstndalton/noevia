@@ -75,8 +75,11 @@ pub(crate) fn normpath(p: &[u8]) -> Vec<u8> {
 
 fn lstat_is_link(p: &[u8]) -> Result<bool, Error> {
     if p.contains(&0) {
-        // os.lstat raises ValueError for an embedded NUL; realpath does not catch it.
-        return Err(Error::Value("embedded null byte".into()));
+        // os.lstat raises ValueError for an embedded NUL ("lstat: embedded null character in
+        // path" in the recorded CPython 3.12); realpath does not catch it.
+        return Err(Error::Value(
+            "lstat: embedded null character in path".into(),
+        ));
     }
     Ok(std::fs::symlink_metadata(os(p)).is_ok_and(|m| m.file_type().is_symlink()))
 }
@@ -274,7 +277,7 @@ mod tests {
         );
         assert_eq!(
             resolve(&join(b, b"a\0b")).unwrap_err(),
-            Error::Value("embedded null byte".into())
+            Error::Value("lstat: embedded null character in path".into())
         );
     }
 }
