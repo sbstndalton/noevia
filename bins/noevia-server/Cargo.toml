@@ -64,6 +64,8 @@ chat-turn = { path = "../../crates/chat-turn" }
 chat-prepare = { path = "../../crates/chat-prepare" }
 edit-target-lookup = { path = "../../crates/edit-target-lookup" }
 engine-admission = { path = "../../crates/engine-admission" }
+# Pool 8 (council p32): core's recorded early refusals, answered behind NOEVIA_RUST_REFUSAL_PINS (refusal_pins.rs).
+route-pins = { path = "../../crates/route-pins" }
 model-stream = { path = "../../crates/model-stream" }
 research-core = { path = "../../crates/research-core" }
 project-retrieval = { path = "../../crates/project-retrieval" }

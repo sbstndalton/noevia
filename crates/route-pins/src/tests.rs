@@ -460,6 +460,7 @@ fn the_early_pin_table_leaves_out_stubs_that_run_after_sign_in() {
         vec![
             refusal("POST", "/api/l", "/api/l", BODY),
             refusal("GET", "/api/shared", "/api/shared", BODY),
+            refusal("GET", "/api/x/qa-1", "/api/x/{id}", BODY),
         ],
     );
     late.pathname_arg = true;
@@ -468,19 +469,26 @@ fn the_early_pin_table_leaves_out_stubs_that_run_after_sign_in() {
         vec![
             refusal("PUT", "/api/p", "/api/p", BODY),
             refusal("GET", "/api/shared", "/api/shared", r#"{"error":"plain"}"#),
+            refusal(
+                "GET",
+                "/api/x/00000000-0000-4000-8000-000000000001",
+                "/api/x/{id}",
+                BODY,
+            ),
         ],
     );
     let r = synthetic(vec![late, plain]);
     let none = |_: &str, _: &str| false;
     // Every stub: the late one is first in chain order and takes the shared request.
     let all = PinTable::leaked(&r, &none);
-    assert_eq!(all.len(), 3);
+    assert_eq!(all.len(), 4);
     assert_eq!(
         all.lookup("GET", "/api/shared", false)
             .map(|x| x.body.as_slice()),
         Some(BODY.as_bytes())
     );
-    // Early: the late stub's own refusal is gone, and the shared request depends on who asks, so it is a conflict.
+    // Early: the late stub's own refusal is gone, and the shared request depends on who asks, so it is a conflict;
+    // so is a pattern the late stub refuses under one id and the plain stub under another.
     let early = PinTable::early(&r, &none);
     assert_eq!(early.len(), 1);
     assert!(early.lookup("PUT", "/api/p", false).is_some());
@@ -489,9 +497,41 @@ fn the_early_pin_table_leaves_out_stubs_that_run_after_sign_in() {
     assert!(early
         .conflicts()
         .contains(&("GET".to_string(), "/api/shared".to_string(), false)));
+    assert!(early.lookup("GET", "/api/x/{id}", false).is_none());
+    assert!(early
+        .conflicts()
+        .contains(&("GET".to_string(), "/api/x/{id}".to_string(), false)));
     // answer() reads the trailing slash off the concrete path, the recorder's rule (a bare `/` has none).
     assert!(early.answer("PUT", "/api/p", "/api/p").is_some());
     assert!(early.answer("PUT", "/api/p", "/api/p/").is_none());
+}
+
+#[test]
+fn the_early_pin_table_never_pins_a_key_a_switch_gated_stub_refuses() {
+    let mut gated = stub(
+        "server/rust-g.cjs",
+        vec![refusal("PUT", "/api/g", "/api/g", r#"{"error":"g"}"#)],
+    );
+    gated.env = vec!["NOEVIA_RUST_G".to_string()];
+    let plain = stub(
+        "server/rust-plain.cjs",
+        vec![
+            refusal("PUT", "/api/g", "/api/g", BODY),
+            refusal("PUT", "/api/p", "/api/p", BODY),
+        ],
+    );
+    let r = synthetic(vec![gated, plain]);
+    let none = |_: &str, _: &str| false;
+    // leaked skips the gated stub, so the plain one's reply is pinned for PUT /api/g (the delete list's view).
+    assert!(PinTable::leaked(&r, &none)
+        .lookup("PUT", "/api/g", false)
+        .is_some());
+    let early = PinTable::early(&r, &none);
+    assert!(early.lookup("PUT", "/api/g", false).is_none());
+    assert!(early
+        .conflicts()
+        .contains(&("PUT".to_string(), "/api/g".to_string(), false)));
+    assert!(early.lookup("PUT", "/api/p", false).is_some());
 }
 
 #[test]

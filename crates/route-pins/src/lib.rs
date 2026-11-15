@@ -470,32 +470,60 @@ pub struct PinTable {
 impl PinTable {
     /// Built from what the first matching stub in core's order answers for each forwarded request.
     pub fn leaked(rec: &Recording, front: &dyn Front) -> PinTable {
-        PinTable::build(rec, front, |_| true)
+        PinTable::build(rec, front, |_| true, false)
     }
 
     /// [`PinTable::leaked`] without the stubs core calls only after its sign-in check ([`Stub::pathname_arg`]): a
     /// signed-out request never reaches those, so their recorded reply is not what Node gives everyone. This is the
-    /// table a front may answer from before it knows who is asking (the noevia-server `refusal_pins` step).
+    /// table a front may answer from before it knows who is asking (the noevia-server `refusal_pins` step). It is
+    /// also strict about switch-gated stubs: one that refuses a key with every switch unset still runs first in
+    /// core's chain for that request on some deployments, so the key is a conflict here (`leaked` skips such a
+    /// stub, as the delete list always has).
     pub fn early(rec: &Recording, front: &dyn Front) -> PinTable {
-        PinTable::build(rec, front, |s| !s.pathname_arg)
+        PinTable::build(rec, front, |s| !s.pathname_arg, true)
     }
 
-    fn build(rec: &Recording, front: &dyn Front, keep: impl Fn(&Stub) -> bool) -> PinTable {
+    fn build(
+        rec: &Recording,
+        front: &dyn Front,
+        keep: impl Fn(&Stub) -> bool,
+        strict: bool,
+    ) -> PinTable {
+        let usable = |s: &Stub| s.error.is_none() && s.switched.is_empty() && s.env.is_empty();
+        let key_of = |r: &Refusal| {
+            r.pattern.clone().map(|pattern| {
+                (
+                    r.method.clone(),
+                    pattern,
+                    r.path.len() > 1 && r.path.ends_with('/'),
+                )
+            })
+        };
         let mut table = PinTable::default();
-        let mut taken: BTreeSet<(String, String)> = BTreeSet::new();
-        let mut left_out: BTreeSet<(String, String)> = BTreeSet::new();
+        // A left-out stub still runs in core's chain: a key it refuses on any probe is answered differently for some
+        // callers or some ids, so it is a conflict, never a pin, whichever stub comes first. Strict (`early`): so is
+        // a key a gated stub refuses (unset or under a switch value) and a key a stub threw on (Node's answer there
+        // is not the recording's).
         for s in &rec.stubs {
-            if s.error.is_some() || !s.switched.is_empty() || !s.env.is_empty() {
-                continue;
-            }
-            // A left-out stub still runs in core's chain: a later stub refusing the same request answers it only for
-            // some callers, so that key is a conflict, never a pin.
-            if !keep(s) {
-                for r in &s.refusals {
-                    if r.error.is_none() && !front.answers(&r.method, &r.path) {
-                        left_out.insert((r.method.clone(), r.path.clone()));
-                    }
+            let left_out = if usable(s) {
+                !keep(s)
+            } else {
+                strict && s.error.is_none()
+            };
+            let recorded = s
+                .refusals
+                .iter()
+                .chain(s.switched.iter().flat_map(|w| w.refusals.iter()));
+            for r in recorded {
+                let unknown = strict && r.error.is_some();
+                if (left_out || unknown) && !front.answers(&r.method, &r.path) {
+                    table.conflicts.extend(key_of(r));
                 }
+            }
+        }
+        let mut taken: BTreeSet<(String, String)> = BTreeSet::new();
+        for s in &rec.stubs {
+            if !usable(s) {
                 continue;
             }
             for r in &s.refusals {
@@ -503,23 +531,13 @@ impl PinTable {
                     continue;
                 }
                 // Core's chain stops at the first stub that refuses: a later stub never sees this request.
-                if !taken.insert((r.method.clone(), r.path.clone())) {
+                if !taken.insert((r.method.clone(), r.path.clone())) || !keep(s) {
                     continue;
                 }
-                let Some(pattern) = r.pattern.clone() else {
+                let Some(key) = key_of(r) else {
                     continue;
                 };
-                let key = (
-                    r.method.clone(),
-                    pattern,
-                    r.path.len() > 1 && r.path.ends_with('/'),
-                );
                 let reply = reply_of(r);
-                if left_out.contains(&(r.method.clone(), r.path.clone())) {
-                    table.pins.remove(&key);
-                    table.conflicts.insert(key);
-                    continue;
-                }
                 if table.conflicts.contains(&key) {
                     continue;
                 }

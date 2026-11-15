@@ -130,6 +130,7 @@ pub mod provider_test_routes;
 pub mod prune_missing;
 pub mod public_pages;
 pub mod reasoning_settings_routes;
+pub mod refusal_pins;
 pub mod reply;
 pub mod reranker_routes;
 pub mod reranker_settings;
@@ -1528,8 +1529,19 @@ async fn handle(
                     reply::error(StatusCode::INTERNAL_SERVER_ERROR, "read error", false)
                 })
         }
-        // Node-owned: forwarded without a client-named lease (#2485).
-        _ => chat_edge::forward_node(&app, conn, req).await,
+        // Node-owned: forwarded without a client-named lease (#2485). With NOEVIA_RUST_REFUSAL_PINS=1 a request
+        // core would only refuse as the front's gets core's recorded refusal here instead (refusal_pins.rs).
+        _ => {
+            if app.config.refusal_pins {
+                if let Some(res) = whatwg
+                    .as_deref()
+                    .and_then(|p| refusal_pins::answer(req.method().as_str(), p))
+                {
+                    return res;
+                }
+            }
+            chat_edge::forward_node(&app, conn, req).await
+        }
     }
 }
 

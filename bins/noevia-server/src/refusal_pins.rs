@@ -1,0 +1,91 @@
+//! Core's early ownership refusals, answered by the front (pool item 8, council p32; research-2 item 4 of council
+//! p30). Core's `handleRequestInner` runs about 40 `require('./rust-X.cjs').refuseOwned(req, res, …)` checks before
+//! any of its own routes: each answers a fixed 503 (or 405) for a request the front owns. Today the front still
+//! hands some of those requests to Node (a method the row does not list, a trailing slash, a row whose handler is a
+//! refusal only), and Node answers the refusal. With `NOEVIA_RUST_REFUSAL_PINS=1` the front answers them itself with
+//! the bytes Node wrote (crates/route-pins `PinTable::early` over the compiled-in recording), so Node never sees them
+//! and those stubs become dead code a deletion train can remove (`route-pins` delete list).
+//!
+//! What a pinned reply is, from core main's index.cjs: `publicHeaders(res)` (the six security headers,
+//! [`reply::security_headers`]) and, on `/api/` paths, `X-Noevia-API: 1` (set in `handleRequest` before
+//! `handleRequestInner`), then the stub's own status, headers and body. Requests Node answers before the stubs are
+//! never pinned: an unparseable target (the caller passes only a WHATWG pathname), the chat relay (its paths are
+//! `/internal/…`, no routes.toml row), and the inference gate on non-GET Diary paths ([`HELD`]; every Diary route
+//! is held anyway while the cloud move runs). The stubs core calls only after its sign-in check (`pathname_arg`)
+//! are left out by `PinTable::early`: a signed-out caller gets Node's sign-in answer for those, not the refusal.
+//!
+//! Inert: the switch is off unless set, and the table is built on first use only. The recording is core 6809eca6's;
+//! a deployment whose core refuses differently must re-record before turning the switch on (route-pins-recheck
+//! reports that as drift).
+
+use crate::{owned_routes, reply, routes};
+use axum::body::Body;
+use axum::http::{HeaderName, HeaderValue, Response, StatusCode};
+use route_pins::{PinTable, Reply};
+use std::sync::OnceLock;
+
+/// The deployment switch: `1` turns the pins on; anything else (or unset) leaves every such request Node's.
+pub const SWITCH: &str = "NOEVIA_RUST_REFUSAL_PINS";
+
+/// Pattern prefixes never pinned: Node's inference gate answers non-GET Diary requests before any stub, and the
+/// cloud move holds all Diary work (the same hold as tests/owned_routes_no_node.rs).
+pub const HELD: &[&str] = &["/api/diary", "/api/profile/diary-connectors"];
+
+/// The pin table for this binary: the recording against the front's own dispatch with every switch off
+/// ([`owned_routes::answers`]). A request the front answers natively under a switch never reaches the forward, so
+/// the switches-off table is the widest one that can apply. An unreadable recording pins nothing.
+pub fn table() -> &'static PinTable {
+    static TABLE: OnceLock<PinTable> = OnceLock::new();
+    TABLE.get_or_init(|| match route_pins::embedded() {
+        Ok(rec) => PinTable::early(&rec, &owned_routes::answers),
+        Err(_) => PinTable::default(),
+    })
+}
+
+/// Whether a routes.toml pattern is held out of the pins.
+pub fn held(pattern: &str) -> bool {
+    HELD.iter().any(|h| pattern.starts_with(h))
+}
+
+/// The routes.toml pattern the front's matcher gives `pathname` (the catch-all bundle row is no pin).
+pub fn pattern_of(pathname: &str) -> Option<&'static str> {
+    routes::route_for(pathname)
+        .filter(|r| !r.catch_all)
+        .map(|r| r.path)
+}
+
+/// The pinned reply for `method pathname` (Node's WHATWG pathname, no query), if core would only refuse it.
+pub fn reply_for(method: &str, pathname: &str) -> Option<&'static Reply> {
+    let pattern = pattern_of(pathname)?;
+    if held(pattern) {
+        return None;
+    }
+    table().answer(method, pattern, pathname)
+}
+
+/// The front's answer for a request it would otherwise forward to Node, when that answer is a pinned refusal.
+pub fn answer(method: &str, pathname: &str) -> Option<Response<Body>> {
+    response(reply_for(method, pathname)?, pathname)
+}
+
+/// `pin` as Node sends it on `pathname`. `None` when a recorded status or header is not one HTTP can carry (a
+/// reply the front cannot reproduce exactly stays Node's).
+pub fn response(pin: &Reply, pathname: &str) -> Option<Response<Body>> {
+    let status = StatusCode::from_u16(pin.status)
+        .ok()
+        .filter(|s| !s.is_informational())?;
+    let mut res = Response::new(Body::from(pin.body.clone()));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    reply::security_headers(h, pathname.starts_with("/api/"));
+    for (name, value) in &pin.headers {
+        let name = HeaderName::from_bytes(name.as_bytes()).ok()?;
+        let value = HeaderValue::from_str(value).ok()?;
+        h.insert(name, value);
+    }
+    Some(res)
+}
+
+#[cfg(test)]
+#[path = "refusal_pins_tests.rs"]
+mod tests;

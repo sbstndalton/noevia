@@ -130,6 +130,10 @@ pub struct Config {
     /// Track R12, NOEVIA_RUST_SECRETS_ROTATE=1: the front answers POST /api/admin/secrets/rotate itself
     /// (secrets_rotate_routes.rs). Unset (anything but `1`): Node's rotation, as today.
     pub secrets_rotate: bool,
+    /// Pool 8 (council p32), NOEVIA_RUST_REFUSAL_PINS=1: a request the front would hand to Node only for one of
+    /// core's early ownership refusals is answered here with Node's recorded bytes (refusal_pins.rs). Unset
+    /// (anything but `1`): forwarded, as today.
+    pub refusal_pins: bool,
     /// NOEVIA_START_ID: the id the web supervisor makes for this container start (32 lowercase
     /// hex) and hands Node too, which writes it into a running reply's partial file
     /// (`running: { start }`, core chat-partial.cjs; sbstndalton/noevia#1071). A partial whose
@@ -517,6 +521,7 @@ impl Config {
             settings_routes: get(SETTINGS_ROUTES).as_deref() == Some("1"),
             reasoning_defaults: server_reasoning_settings::read::Defaults::from_lookup(&get),
             secrets_rotate: get("NOEVIA_RUST_SECRETS_ROTATE").as_deref() == Some("1"),
+            refusal_pins: get(crate::refusal_pins::SWITCH).as_deref() == Some("1"),
             start_id,
             rust_chatgpt_status,
             #[cfg(feature = "rust-chatgpt-status")]

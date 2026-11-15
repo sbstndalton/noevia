@@ -2482,6 +2482,7 @@ dependencies = [
  "reqwest",
  "research-core",
  "role-engine",
+ "route-pins",
  "rustix",
  "rustls",
  "s3-sign",
