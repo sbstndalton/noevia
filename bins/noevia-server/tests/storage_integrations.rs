@@ -809,6 +809,7 @@ async fn storage_test_folder_and_login_proofs() {
             "/dav/a/b%20c/" => reply("201 Created", "", ""),
             "/dav/there/" => reply("405 Method Not Allowed", "", ""),
             "/dav/conflict/x/" => reply("409 Conflict", "", ""),
+            "/dav/moved/" => reply("302 Found", "Location: /login\r\n", ""),
             _ => reply("500 Oops", "", ""),
         })
     });
@@ -827,6 +828,14 @@ async fn storage_test_folder_and_login_proofs() {
     assert_eq!(
         call(addr, FOLDER, ADMIN, r#"{"path":"there"}"#).await,
         (200, j(r#"{"path":"there","existed":true}"#))
+    );
+    // A redirect is not followed: the server could not be reached (as core answers).
+    assert_eq!(
+        call(addr, FOLDER, ADMIN, r#"{"path":"moved"}"#).await,
+        (
+            502,
+            j(r#"{"error":"the storage server could not be reached"}"#)
+        )
     );
     assert_eq!(
         call(addr, FOLDER, ADMIN, r#"{"path":"conflict/x"}"#).await,

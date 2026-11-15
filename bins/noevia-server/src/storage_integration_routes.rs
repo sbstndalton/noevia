@@ -1149,9 +1149,7 @@ async fn folder(ctx: &Arc<Ctx>, body: &JValue) -> Response<Body> {
     let reply = match attempt {
         Ok(r) => r,
         Err(Fetch::Timeout) => return error(504, "the storage server did not answer in time"),
-        // Not followed; a server that sends unknown paths to a sign-in page offers no space list.
-        Err(Fetch::Redirect) => return coded(404, SPACE_NOT_OFFERED, "storageSpaceNotOffered"),
-        Err(Fetch::Network) => return error(502, "the storage server could not be reached"),
+        Err(_) => return error(502, "the storage server could not be reached"),
     };
     let status = reply.status;
     let ok = reply.ok();
@@ -1353,7 +1351,9 @@ async fn space(ctx: &Arc<Ctx>, body: &JValue) -> Response<Body> {
     let reply = match fetch(ctx.client(), "GET", &url, &headers, None, CHECK_TIMEOUT).await {
         Ok(r) => r,
         Err(Fetch::Timeout) => return error(504, "the storage server did not answer in time"),
-        Err(_) => return error(502, "the storage server could not be reached"),
+        // Not followed; a server that sends unknown paths to a sign-in page offers no space list.
+        Err(Fetch::Redirect) => return coded(404, SPACE_NOT_OFFERED, "storageSpaceNotOffered"),
+        Err(Fetch::Network) => return error(502, "the storage server could not be reached"),
     };
     let status = reply.status;
     if !reply.ok() {
