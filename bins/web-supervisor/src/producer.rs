@@ -114,7 +114,8 @@ mod tests {
         assert!(msg.contains("NOEVIA_SUPERVISOR_FRONT_ONLY=1"), "{msg}");
         // A bad value is refused with the same message in both modes.
         for front_only in [false, true] {
-            assert!(refusal(check(&env(Some("yes")), front_only)).contains("must be 1, 0 or unset"));
+            let msg = refusal(check(&env(Some("yes")), front_only));
+            assert!(msg.contains("must be 1, 0 or unset"), "{msg}");
         }
     }
 
