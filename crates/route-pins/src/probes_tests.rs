@@ -1515,3 +1515,25 @@ fn captured_and_piped_greps_and_only_parts() {
         vec!["a"]
     );
 }
+
+#[test]
+fn a_table_row_binding_beats_the_script_wide_values() {
+    // `dir` has two core values; `m` is the loop's field, also assigned elsewhere in the script.
+    let script = "dir=\"$tree/core/server\"\n\
+                  dir=\"$tree/core/lib\"\n\
+                  m=\"other.cjs\"\n\
+                  m=\"more.cjs\"\n\
+                  while read -r m; do\n\
+                    grep -q x \"$dir/$m\"\n\
+                  done <<'ROWS'\n\
+                  a.cjs\n\
+                  b.cjs\n\
+                  ROWS\n";
+    let p = scan("s", script);
+    let files: Vec<&str> = p.iter().filter_map(Probe::file).collect();
+    assert_eq!(
+        files,
+        vec!["lib/a.cjs", "server/a.cjs", "lib/b.cjs", "server/b.cjs"]
+    );
+    assert!(p.iter().all(|q| q.line == 6));
+}

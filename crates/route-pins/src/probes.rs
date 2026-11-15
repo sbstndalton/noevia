@@ -474,7 +474,11 @@ impl Ctx<'_> {
                 Part::Var(v) if v == "tree" || v == "PWD" => vec![format!("${v}")],
                 Part::Var(v) if depth < 6 => {
                     let mut o = Vec::new();
-                    for value in self.all.get(v).map(Vec::as_slice).unwrap_or_default() {
+                    // A name with one value (also a table loop's row binding, which [`table_loops`] puts in `vars`
+                    // only) is that value; a name assigned twice is each of its values.
+                    let one = self.vars.get(v).and_then(Option::as_ref).map(std::slice::from_ref);
+                    let values = one.or_else(|| self.all.get(v).map(Vec::as_slice));
+                    for value in values.unwrap_or_default() {
                         let sub = self.candidates(value, depth + 1);
                         if sub.is_empty() {
                             return Vec::new();
