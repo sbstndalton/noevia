@@ -752,11 +752,12 @@ impl NodeBridge {
         self.base.is_empty() || self.token.is_none()
     }
 
-    /// A front alone that reads its own budget (`native` and [`NodeBridge::alone`]). Then there is no
+    /// A front alone that reads its own budget: `native` and no core address at all. Then there is no
     /// core process: nothing core holds, no load of core's to guard. See [`NodeBridge::held`] and
-    /// [`NodeBridge::quarantine`].
+    /// [`NodeBridge::quarantine`]. An address without the secret is a misconfigured pair, not a front
+    /// alone: a core may be running there, so its hold stays unknown (no baseline) as today.
     pub fn owns_budget_alone(&self) -> bool {
-        self.alone() && matches!(self.native, Some((BudgetMode::Native, _)))
+        self.base.is_empty() && matches!(self.native, Some((BudgetMode::Native, _)))
     }
 
     /// A 200 answer's object, or `None`.

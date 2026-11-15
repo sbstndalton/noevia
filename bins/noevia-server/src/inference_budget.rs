@@ -260,7 +260,7 @@ pub fn differing_fields(core: Option<&JValue>, native: Option<&JValue>) -> Vec<S
         (Some(_), None) => return vec!["native".into()],
         (Some(c), Some(n)) => (c, n),
     };
-    let show = |v: &JValue| js_json::wtf16::stringify(v);
+    let show = js_json::wtf16::stringify;
     FIELDS
         .iter()
         .filter(|k| show(core.get(k)) != show(native.get(k)))

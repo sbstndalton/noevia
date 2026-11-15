@@ -103,11 +103,15 @@ async fn native_alone_reads_its_own_budget_and_answers_for_the_absent_core() {
     assert_eq!(bridge.budget().await, Some(16.0));
     assert_eq!(bridge.held().await, Some(false));
     assert_eq!(bridge.quarantine(&entry("qa-model", 16.0)).await, Some(false));
-    // A token alone, or an address alone, is still no core.
+    // An address without the secret is a misconfigured pair, not a front alone: core's hold stays unknown.
     let half = NodeBridge::new(Some(&closed_base()), None)
         .unwrap()
         .with_budget_source(Some((BudgetMode::Native, Arc::clone(&r.reader))));
-    assert!(half.owns_budget_alone());
+    assert!(half.alone());
+    assert!(!half.owns_budget_alone());
+    assert_eq!(half.held().await, None);
+    assert_eq!(half.quarantine(&entry("qa-model", 16.0)).await, None);
+    assert_eq!(half.budget().await, Some(16.0));
 }
 
 #[tokio::test]
