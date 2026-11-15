@@ -880,6 +880,69 @@ fn commands(line: &str) -> Vec<Vec<Tok>> {
     commands
 }
 
+/// The line holding the `}` that closes the brace group opened on line `n` (a function's `name() {`): braces count
+/// only as words of the script itself, not inside quotes or a `$(…)` (also one inside double quotes), nor in a `#`
+/// comment. None when the group never closes.
+fn function_end(lines: &[&str], n: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    // 'u' the script, 's' inside `$(…)`, '"' and '\'' inside quotes.
+    let mut stack: Vec<char> = vec!['u'];
+    for (m, line) in lines.iter().enumerate().skip(n) {
+        let chars: Vec<char> = line.chars().collect();
+        let mut i = 0usize;
+        while let Some(&c) = chars.get(i) {
+            let prev = i.checked_sub(1).and_then(|j| chars.get(j)).copied();
+            let next = chars.get(i + 1).copied();
+            let top = stack.last().copied().unwrap_or('u');
+            match top {
+                '\'' => {
+                    if c == '\'' {
+                        stack.pop();
+                    }
+                }
+                '"' => match c {
+                    '\\' => i += 1,
+                    '"' => {
+                        stack.pop();
+                    }
+                    '$' if next == Some('(') => {
+                        stack.push('s');
+                        i += 1;
+                    }
+                    _ => {}
+                },
+                _ => match c {
+                    '\'' | '"' => stack.push(c),
+                    '\\' => i += 1,
+                    '$' if next == Some('(') => {
+                        stack.push('s');
+                        i += 1;
+                    }
+                    ')' if top == 's' => {
+                        stack.pop();
+                    }
+                    '#' if prev.is_none_or(|p| matches!(p, ' ' | '\t' | ';')) => break,
+                    '{' | '}' if top == 'u' => {
+                        let word = prev.is_none_or(|p| matches!(p, ' ' | '\t' | ';' | '('))
+                            && next.is_none_or(|x| matches!(x, ' ' | '\t' | ';' | ')'));
+                        if word && c == '{' {
+                            depth += 1;
+                        } else if word {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                return Some(m);
+                            }
+                        }
+                    }
+                    _ => {}
+                },
+            }
+            i += 1;
+        }
+    }
+    None
+}
+
 /// A script helper (`name() {` … `}`) whose body reads a core file it names itself into a value
 /// (`body="$(code_body "$ex_core/x.cjs")"`, then awk over it, as `mw_core_has` does): every call of the helper is
 /// a probe of that file computed at run time ([`ProbeKind::Dynamic`], blocks on an edit). Bodies that read only their
@@ -889,7 +952,6 @@ fn helper_reads(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) {
     let mut helpers: Vec<(String, BTreeSet<String>, usize, usize)> = Vec::new();
     for (n, line) in lines.iter().enumerate() {
         let t = line.trim_start();
-        let indent = line.len() - t.len();
         let fname: String = t
             .chars()
             .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
@@ -897,17 +959,7 @@ fn helper_reads(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) {
         if fname.is_empty() || !t.get(fname.len()..).is_some_and(|r| r.starts_with("() {")) {
             continue;
         }
-        let one_line = t.trim_end().ends_with('}');
-        let last = if one_line {
-            n
-        } else {
-            lines
-                .iter()
-                .enumerate()
-                .skip(n + 1)
-                .find(|(_, l)| l.trim() == "}" && l.len() - l.trim_start().len() <= indent)
-                .map_or(n, |(m, _)| m)
-        };
+        let last = function_end(&lines, n).unwrap_or(n);
         let mut files = BTreeSet::new();
         for body in lines.get(n..=last).unwrap_or_default() {
             for toks in commands(body) {

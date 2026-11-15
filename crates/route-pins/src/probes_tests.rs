@@ -1158,3 +1158,28 @@ fn the_supervisor_pairs_table_is_read_row_by_row() {
     );
     assert_eq!(known(&p[0]).2, &grep(Syntax::Fixed, "a"));
 }
+
+/// Where a function's brace group closes (a Python mirror of the same rule closes all 82 definitions of noevia
+/// df816a8a's assemble-release.sh and the 3 of web-supervisor.sh).
+#[test]
+fn function_ends_count_braces_outside_quotes_and_substitutions() {
+    let lines: Vec<&str> = ASSEMBLER_READERS.lines().collect();
+    // ex_core_serves spans two lines and closes with `; }`; ex_set_has closes after its awk program (whose braces
+    // are quoted); mw_core_has closes on its own `  }`; mw_pair is cut off in the excerpt.
+    assert_eq!(function_end(&lines, 4), Some(5));
+    assert_eq!(function_end(&lines, 7), Some(10));
+    assert_eq!(function_end(&lines, 44), Some(54));
+    assert_eq!(function_end(&lines, 55), None);
+    let f = [
+        "f() {",
+        "  x=\"$(node -e '",
+        "  if (a) { b }",
+        "' \"$1\")\"",
+        "  # it's a comment {",
+        "  [ -f \"$1\" ] || { echo no; return; }",
+        "  y=\"${x}\"",
+        "}",
+        "g",
+    ];
+    assert_eq!(function_end(&f, 0), Some(7));
+}
