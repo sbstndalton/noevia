@@ -435,6 +435,10 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
         },
         None => None,
     };
+    // noevia#2858: an answer the front made for one of its storage tools is never read as the
+    // server's rate limit. Its error texts repeat the person's file names (a "Rate limit notes.md"
+    // that already exists), and the back-off key of the in-process server is server-wide.
+    let own_storage = native.is_some() && own_storage_tool(name);
     let mut outcome = match native {
         Some(result) => Ok(result),
         None => b.call(&server, &headers, name, &req.arguments).await,
@@ -473,7 +477,7 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
                 }
             };
             let is_error = result.truthy() && result.get("isError").truthy();
-            if is_error && tool_rate_limit::is_rate_limited_text(&text) {
+            if is_error && !own_storage && tool_rate_limit::is_rate_limited_text(&text) {
                 let wait = limited(limits, |l| l.hit(&rate_key, None, b.now_ms()));
                 return Answer::plain(tool_rate_limit::rate_limited_text(name, wait));
             }
@@ -501,6 +505,17 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
             )),
         },
     }
+}
+
+/// Whether `name` is one of the in-app storage file tools the front answers itself.
+#[cfg(feature = "rust-storage-browse")]
+fn own_storage_tool(name: &str) -> bool {
+    crate::storage_tools_call::is_tool(name)
+}
+
+#[cfg(not(feature = "rust-storage-browse"))]
+fn own_storage_tool(_name: &str) -> bool {
+    false
 }
 
 /// core `mcp-internal.cjs` `mintToken(key, { uid, pid, w, t })` for one call (30 s), with `jti` and `now`

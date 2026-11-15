@@ -3,7 +3,8 @@
 noevia's own storage file tools, over the account's existing storage connection (any WebDAV
 server the connection points at), replacing the curated external Files box.
 
-This crate is **inert**: a leaf crate nothing depends on, no binary, no wiring. It holds:
+A leaf crate with no binary; only the front's hook uses it, behind a default-off switch (see
+"Wired" below). It holds:
 
 * the box definition `storage-files` (server `noevia`), with JSON Schemas and `manifest_line()` in
   the tool-box manifest shape:
