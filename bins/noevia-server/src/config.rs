@@ -144,6 +144,10 @@ pub struct Config {
     /// Track R8 P7a: which accounts' handed-off turns are also prepared natively, in shadow
     /// (`NOEVIA_CHAT_PREPARE`, chat_prepare_shadow.rs); off by default, logs only.
     pub chat_prepare: crate::chat_prepare_shadow::Switch,
+    /// Whether the front registers its own feature facts (`NOEVIA_RUST_FEATURE_PRODUCER`,
+    /// feature_producer.rs); off by default. Parsed here with the other switches, so a value it
+    /// cannot read refuses startup before anything is opened.
+    pub feature_producer: crate::feature_producer::Switch,
     /// GET /api/providers/chatgpt (M6, sbstndalton/noevia#1373). An invalid
     /// NOEVIA_FEATURE_CHATGPT_OAUTH refuses startup (Node does not start with one either).
     pub rust_chatgpt_status: Option<ChatgptStatus>,
@@ -427,6 +431,9 @@ impl Config {
             crate::chat_native::Switch::parse(get("NOEVIA_CHAT_EXECUTOR").as_deref())?;
         let chat_prepare =
             crate::chat_prepare_shadow::Switch::parse(get("NOEVIA_CHAT_PREPARE").as_deref())?;
+        let feature_producer = crate::feature_producer::Switch::parse(
+            get(crate::feature_producer::SWITCH).as_deref(),
+        )?;
         let research = std::sync::Arc::new(crate::research_routes::Research::new(
             crate::research_routes::Settings::from_lookup(
                 &get,
@@ -438,6 +445,7 @@ impl Config {
         Ok(Config {
             chat_executor,
             chat_prepare,
+            feature_producer,
             host,
             port,
             trust_proxy: get("TRUST_PROXY").as_deref() == Some("true"),

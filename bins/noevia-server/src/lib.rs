@@ -617,6 +617,9 @@ pub const FEATURES: &[&str] = &[
     "rust-model-downloads-read",
     "rust-autotune-resume",
     "rust-budget-watch-v3",
+    // The front can register its own feature facts (feature_producer.rs, NOEVIA_RUST_FEATURE_PRODUCER,
+    // off by default): the web supervisor turns it on only for a front it starts alone.
+    "rust-feature-producer",
     #[cfg(feature = "rust-storage-reads")]
     "rust-connectors",
     // An account's deletion forgets the MCP sign-ins (rust-storage-reads) and the ChatGPT tokens

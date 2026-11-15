@@ -30,8 +30,9 @@
 //!
 //! **Never beside Node.** The controller holds one current session. With the switch on and Node
 //! present, Node's registration is refused, Node's `readyFeatures()` fails and Node exits 1, so the
-//! pair stops (fails closed, never two producers). The supervisor pairing for the switch (refuse it
-//! unless the front runs alone) is a later step.
+//! pair stops (fails closed, never two producers). The web supervisor refuses the switch for every
+//! start that runs Node, and for the front alone (`NOEVIA_SUPERVISOR_FRONT_ONLY=1`) turns it on
+//! itself when the front lists [`CAPABILITY`] (nothing else would produce the facts there).
 //!
 //! **Fixed on purpose against Node** (sbstndalton/noevia#2892):
 //! after a failed renew Node drops the session and registers a new one on each next tick, which the
@@ -52,8 +53,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The switch. Unset, empty or `0`: off (Node produces, as today); `1`: on; anything else refuses
-/// the start, so a typo never silently leaves a front alone without features.
+/// the start (config.rs parses it with the other switches), so a typo never silently leaves a front
+/// alone without features.
 pub const SWITCH: &str = "NOEVIA_RUST_FEATURE_PRODUCER";
+/// The `--features` line of a front that can produce its own facts. The web supervisor turns the
+/// switch on only for a front it starts alone, and only when the front lists this line.
+pub const CAPABILITY: &str = "rust-feature-producer";
 /// feature-runtime.cjs `maintain()`: one renew (or a new registration) every 5 s.
 pub const TICK: Duration = Duration::from_secs(5);
 /// feature-runtime.cjs `LEASE_MS`, counted from before the call (Node's `first + LEASE_MS`).
@@ -378,13 +383,14 @@ impl Producer {
     }
 }
 
-/// Boot: with the switch on, the first registration must succeed before the routes serve, as
-/// Node's `readyFeatures()` precedes its listeners. `Ok(None)` with the switch off.
+/// Boot: with the switch on (config.rs `feature_producer`), the first registration must succeed
+/// before the routes serve, as Node's `readyFeatures()` precedes its listeners. `Ok(None)` with
+/// the switch off. `get` reads the facts' own environment names.
 pub async fn start(
     app: &Arc<crate::App>,
     get: &impl Fn(&str) -> Option<String>,
 ) -> Result<Option<Arc<Producer>>, String> {
-    if Switch::parse(get(SWITCH).as_deref())? == Switch::Off {
+    if app.config.feature_producer == Switch::Off {
         return Ok(None);
     }
     let Some(layer) = app.feature_context.as_ref() else {
@@ -769,11 +775,19 @@ mod tests {
 
     #[tokio::test]
     async fn start_is_off_unless_switched_on() -> Result<(), Error> {
-        let (_dir, _db, app) = fixture(&[])?;
-        assert!(start(&app, &lookup(&[])).await?.is_none());
-        assert!(start(&app, &lookup(&[(SWITCH, "0")])).await?.is_none());
-        assert!(start(&app, &lookup(&[(SWITCH, "yes")])).await.is_err());
-        let producer = start(&app, &lookup(&[(SWITCH, "1")])).await?.ok_or("on")?;
+        for off in [&[][..], &[(SWITCH, "0")][..], &[(SWITCH, "")][..]] {
+            let (_dir, _db, app) = fixture(off)?;
+            assert_eq!(app.config.feature_producer, Switch::Off);
+            // Only the parsed switch counts: a stray value in the facts' lookup changes nothing.
+            assert!(start(&app, &lookup(&[(SWITCH, "1")])).await?.is_none());
+        }
+        // config.rs refuses anything else before the front opens anything.
+        for bad in ["yes", "true", " 1", "2"] {
+            assert!(fixture(&[(SWITCH, bad)]).is_err(), "{bad:?}");
+        }
+        let (_dir, _db, app) = fixture(&[(SWITCH, "1")])?;
+        assert_eq!(app.config.feature_producer, Switch::On);
+        let producer = start(&app, &lookup(&[])).await?.ok_or("on")?;
         let controller = app
             .feature_context
             .as_ref()
@@ -794,15 +808,30 @@ mod tests {
     async fn start_needs_the_feature_runtime() -> Result<(), Error> {
         let dir = tempfile::tempdir()?;
         let data = dir.path().to_string_lossy().into_owned();
-        let config = crate::config::Config::from_lookup(|key| match key {
-            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
-            "UI_DATA_DIR" => Some(data.clone()),
-            _ => None,
-        })?;
-        let app = App::new(config);
-        assert!(app.feature_context.is_none());
-        assert!(start(&app, &lookup(&[(SWITCH, "1")])).await.is_err());
-        assert!(start(&app, &lookup(&[])).await?.is_none());
+        for (switch, on) in [(None, false), (Some("1"), true)] {
+            let config = crate::config::Config::from_lookup(|key| match key {
+                "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+                "UI_DATA_DIR" => Some(data.clone()),
+                SWITCH => switch.map(str::to_owned),
+                _ => None,
+            })?;
+            let app = App::new(config);
+            assert!(app.feature_context.is_none());
+            let started = start(&app, &lookup(&[])).await;
+            if on {
+                assert!(started.is_err());
+            } else {
+                assert!(started?.is_none());
+            }
+        }
         Ok(())
+    }
+
+    #[test]
+    fn the_front_advertises_the_capability_the_supervisor_pairs_on() {
+        assert_eq!(
+            crate::FEATURES.iter().filter(|f| **f == CAPABILITY).count(),
+            1
+        );
     }
 }
