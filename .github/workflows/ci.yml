@@ -359,6 +359,13 @@ jobs:
             base_lock="$RUNNER_TEMP/base-versions.lock"
           fi
           bash deploy/tools/check-services-rs-pins.sh "$TREE" release/versions.lock $base_lock
+      # #2808: every release-kit web switch row is read on the side it names by the code lines of this release's
+      # tree, and every switch-code.txt row holds there (a mistyped kit row would flip a key nothing reads).
+      - name: Release kit switch rows are read by the pinned code
+        if: env.RUN_JOB == 'true'
+        env:
+          TREE: ${{ steps.assemble.outputs.tree }}
+        run: bash deploy/release-kit/check-switch-rows.sh "$TREE"
       # #2112: exercise the directory list and actual production COPY parser against the assembled Diary Dockerfile.
       - name: Diary overlay COPY contract matches the pinned Diary Dockerfile
         if: env.RUN_JOB == 'true'

@@ -21,6 +21,7 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
 | `rollback-diary.sh <backup-dir> [--keep-switches] [--restore\|--restore-force]` | `diary-<id>/rollback-diary.sh` | `DRY=1 bash rollback-diary.sh <backup-dir>`, then without `DRY` (a DRY run never restores) |
 | `backup-diary.sh` | (none: the GO asked for it, #2635) | `DRY=1 bash backup-diary.sh`, then `bash backup-diary.sh`; its last line names the backup |
 | `manifest-compare.sh <backup-dir>` | `diary-<id>/manifest-compare.sh` | exit 0: only expected changes, the backup still counts; exit 4: user data changed since it (take a new one with `backup-diary.sh`); exit 3: something unexplained; exit 5: both; exit 1: no conclusion |
+| `check-switch-rows.sh <release-tree>` | (none: the A3 reviewer's one-liner, #2808) | `bash check-switch-rows.sh <assembled tree>`; CI runs it on the tree of `release/versions.lock` ("Assembled release"). Exit 0: every row is read on its side; 1: a row is refused and named |
 | `stamp.sh <file> <KIND> [--append] < body` | hand-written times in GATE/GO/LIVE files | `printf '%s\n' "…" \| bash stamp.sh agents/<name>.GATE GATE`; `bash stamp.sh --check <file>` names a first-line time more than 120 s off the file's write time |
 
 ### What changed against the hand-made scripts
@@ -29,16 +30,37 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
   `COWORK_VERSION`) go back to their pre-cutover values. A switch flipped or a Diary key set after the cutover stays and
   is named (`rollback_env_keeps_later_changes=[…]`, key names only). With no later change the `.env` is asserted
   byte-identical to the backup, as before.
-- **No rollback onto a release that cannot run a live switch (#2638, #2639).** Every web switch still set after the
-  rollback must be named by the target's Rust front and meet `switch-code.txt` (for `NOEVIA_CODE_EXECUTOR`: the
-  target's `code_routes.rs` with the exact `SWITCH` constant, and Core's `rust-code-executor.cjs`). Otherwise the
+- **No rollback onto a release that cannot run a live switch (#2638, #2639, #2686).** Every web switch still set after
+  the rollback must be read by the side(s) `web-switches.txt` names for it (`front`: `rs/bins/noevia-server/src` and
+  `rs/crates/*/src`; `core`: `core/server`; or `both`) in the target's code lines (comments, trailing comments, Rust
+  test modules, test files and other binaries do not count; `lib.sh` `kit_reads`), and meet `switch-code.txt` (for
+  `NOEVIA_CODE_EXECUTOR`: a code line of the target's `code_routes.rs` with the exact `SWITCH` constant, and Core's
+  `rust-code-executor.cjs`). Otherwise the
   rollback refuses before changing anything (`target_cannot_run_switches=[…]`). Roll those switches back first with
   `rollback-switch.sh`, or pass `--drop-unsupported` to remove their `.env` and web override lines in the same edit.
   Override lines whose `.env` line is gone are named as `stale_override_lines`.
 - **Switch rollbacks work after an image rollback, and only remove.** With `ROLLBACK=1` `switch.sh` runs on whatever
-  image and version are live and verifies that the image did not change; because it skips the DRY, the 08:00–09:30Z
-  window and the release binding, it refuses anything but removing the key. Forward flips stay bound to
-  `WEB_VERSION`/`WEB_IMAGE`.
+  image and version are live (also while web is not running, #2807) and verifies that the image did not change; because
+  it skips the DRY, the 08:00–09:30Z window and the release binding, it refuses anything but removing the key. Forward
+  flips stay bound to `WEB_VERSION`/`WEB_IMAGE`.
+- **A switch rollback never puts the switch back on (#2807).** `switch.sh` and `diary-switch.sh` with `ROLLBACK=1` never
+  restore their files after the edit (those files hold the value being taken away). A failed check prints
+  `CHECK_FAILED reason=…` and `rollback=committed checks_failed=<reason>` (the switch is removed, health is NOT
+  confirmed) and exits 1: read the saved log, then fix forward or roll the image back. `rollback=incomplete` means the
+  files were not both edited (an interruption); nothing was put back. A forward flip still restores on a failed check
+  of web (or of the Diary).
+- **Other containers only warn (#2807).** The egress (`{{.Id}} RestartCount StartedAt Status`) and the list of the
+  project's other containers are read before the edit and compared after it; a change is a `WARN …` line, never a
+  restore, on both kinds of run: the run ends with `switch=verified_with_warnings … warnings=[…]` and exit 3 (the
+  switch is in place). The egress RestartCount is a delta, never required to be 0. A forward web flip needs a running
+  egress before its edit (a rollback prints a NOTE and goes on). A forward Diary flip needs a running web (its checks go
+  through it); a Diary rollback without one skips those two checks with a WARN.
+- **Kit rows are checked against the code (#2808).** `web-switches.txt` rows are `KEY ^pattern$ front|core|both`.
+  `check-switch-rows.sh` (CI, "Assembled release") refuses a row whose key the pinned tree's code lines do not read on
+  exactly that side (a typo reads as `code_reads=none`), a repeated or unreadable row, and a `switch-code.txt` row that
+  does not hold, or a table without a final newline. Code lines leave out Rust modules declared under `#[cfg(test)]`
+  (inline, or `mod x;` with its own file). Grow both files in the pin pull request that carries the switch, not
+  before. Values are not checked.
 - **A web rollback can be finished after an interruption.** `rollback-web.sh` ignores HUP, logs to `FLIPS_DIR`, checks
   every preflight backup file before it commits, and records the commit; run again after a failure past that point,
   it resumes (recreate and checks only) when the committed files are unchanged.
@@ -73,7 +95,7 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
 Unchanged: the windows (no step 04:00–04:30 America/New_York; no forward flip 08:00–09:30Z), the one-line `.env` and
 override edits through temp files, the Compose resolution checks, the web-only recreate through the release's `up.sh`
 call, the verification list (same image, healthy, value, no restart, issuer kept once, no rekey, key unchanged, ready
-version, signed-out 401, no start-up refusal, no other container of the project changed) and the automatic restore.
+version, signed-out 401, no start-up refusal) and the automatic restore of a forward run.
 
 ## kit.conf
 
