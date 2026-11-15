@@ -50,6 +50,7 @@ pub mod embedding_background;
 pub mod export_routes;
 pub mod extraction;
 pub mod feature_context;
+pub mod feature_producer;
 pub mod gdrive;
 pub mod gdrive_tools;
 pub mod health;

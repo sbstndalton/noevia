@@ -172,6 +172,11 @@ pub struct ServiceUrl {
 
 /// core `parseServiceUrl(raw, {paths:['/'], linkLocal})`; `None` is any refusal (callers word it).
 pub fn parse_service_url(raw: &str, link_local: bool) -> Option<ServiceUrl> {
+    parse_service_url_on(raw, &["/"], link_local)
+}
+
+/// core `parseServiceUrl(raw, {paths, linkLocal})`: the pathname must be one of `paths`.
+pub fn parse_service_url_on(raw: &str, paths: &[&str], link_local: bool) -> Option<ServiceUrl> {
     let url = url::Url::parse(js_trim(raw)).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
         return None;
@@ -186,7 +191,7 @@ pub fn parse_service_url(raw: &str, link_local: bool) -> Option<ServiceUrl> {
     {
         return None;
     }
-    if url.path() != "/" {
+    if !paths.contains(&url.path()) {
         return None;
     }
     let base_url = url.origin().ascii_serialization();
@@ -384,6 +389,24 @@ fn view(saved: &JValue, machine: Option<&str>, deployment: &Deployment) -> JValu
     };
     out.push(("source".into(), JValue::Str(source.into())));
     JValue::Obj(out)
+}
+
+/// core decision-settings.cjs `unavailable()` is null: `configuration({COWORK_DECISION_URL:
+/// get().url})` has no reason (decision-endpoint.cjs: `parseServiceUrl(String(url ?? ''))`, paths
+/// `['/']`, link-local allowed). The feature producer's choice and system-one facts.
+pub(crate) fn decision_configured(
+    reader: &Reader<'_>,
+    deployment: &Deployment,
+) -> Result<bool, StoreError> {
+    let saved = saved(reader)?;
+    let machine = machine_url(reader)?;
+    let current = view(&saved, machine.as_deref(), deployment);
+    let url = match current.get("url") {
+        // `String(raw ?? '')`; a value String() throws on is caught there: not a URL.
+        JValue::Null | JValue::Undefined => String::new(),
+        other => js_json::to_js_string(other).unwrap_or_default(),
+    };
+    Ok(parse_service_url(&url, true).is_some())
 }
 
 // ---------------------------------------------------------------------------------------------
