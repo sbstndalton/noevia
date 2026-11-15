@@ -207,6 +207,47 @@ fn diary_routes_are_held() {
 }
 
 #[test]
+fn node_s_own_model_handlers_under_the_models_wildcard_are_never_pinned() {
+    // sbstndalton/noevia#2929: both resolve to the `/api/models/{*}` row, and core's residual stub lets them through
+    // to Node's handlers while model writes are Node's.
+    for (method, path) in [
+        ("POST", "/api/models/pull"),
+        ("GET", "/api/models/mtp-artifact"),
+        ("HEAD", "/api/models/mtp-artifact"),
+        ("POST", "/api/models/qa-seg/qa-rest"),
+    ] {
+        assert_eq!(pattern_of(path), Some("/api/models/{*}"), "{path}");
+        assert!(reply_for(method, path).is_none(), "{method} {path}");
+        assert!(answer(method, path).is_none(), "{method} {path}");
+    }
+}
+
+#[test]
+fn no_wildcard_pattern_is_ever_pinned() {
+    // A `{*}`/`{*?}` row stands for paths the recorder never probed (#2929).
+    for (_, pattern, _) in table().keys() {
+        assert!(!pattern.contains("{*"), "{pattern}");
+    }
+    let rec = rec();
+    for s in &rec.stubs {
+        for r in s
+            .refusals
+            .iter()
+            .chain(s.switched.iter().flat_map(|w| w.refusals.iter()))
+        {
+            if r.pattern.as_deref().is_some_and(|p| p.contains("{*")) {
+                assert!(
+                    reply_for(&r.method, &r.path).is_none(),
+                    "{} {}",
+                    r.method,
+                    r.path
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn unrouted_paths_and_the_bundle_are_never_pinned() {
     for (method, path) in [
         ("GET", "/"),

@@ -564,11 +564,18 @@ impl PinTable {
             }
         }
         if strict {
+            // A wildcard key (`{*}`, `{*?}`) is never pinned: the recorder probes one path under it, and a stub's
+            // `owned()` reads the concrete path, so it can exempt exact paths that routes.toml has no row for (core
+            // `rust-residual-fallbacks.cjs` lets `POST /api/models/pull` and `GET /api/models/mtp-artifact` through
+            // to Node's own handlers; sbstndalton/noevia#2929). One probe cannot show the refusal holds for them all.
             let fills = rec.fills.len().max(1);
             let thin: Vec<PinKey> = table
                 .pins
                 .keys()
-                .filter(|k| has_id_param(&k.1) && probed.get(*k).map_or(0, BTreeSet::len) < fills)
+                .filter(|k| {
+                    has_wildcard(&k.1)
+                        || (has_id_param(&k.1) && probed.get(*k).map_or(0, BTreeSet::len) < fills)
+                })
                 .cloned()
                 .collect();
             for k in thin {
@@ -615,6 +622,16 @@ fn has_id_param(pattern: &str) -> bool {
         .skip(1)
         .filter_map(|rest| rest.split_once('}').map(|(name, _)| name))
         .any(|name| !name.starts_with('*'))
+}
+
+/// Whether a routes.toml pattern has a wildcard tail (`{*}` or `{*?}`), which stands for paths the recorder never
+/// probed.
+fn has_wildcard(pattern: &str) -> bool {
+    pattern
+        .split('{')
+        .skip(1)
+        .filter_map(|rest| rest.split_once('}').map(|(name, _)| name))
+        .any(|name| name.starts_with('*'))
 }
 
 /// The reply bytes of one recorded refusal. Without the raw text (older recordings) the parsed body is written back

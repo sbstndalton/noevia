@@ -568,8 +568,54 @@ fn the_early_pin_table_pins_an_id_pattern_only_when_every_id_filling_was_refused
         .conflicts()
         .contains(&("GET".to_string(), "/api/r/{job}".to_string(), false)));
     assert!(early.lookup("GET", "/api/s/{id}", false).is_some());
-    // A wildcard is filled once whatever the id.
-    assert!(early.lookup("GET", "/api/w/{*}", false).is_some());
+    // A wildcard is probed once, so its key is a conflict (#2929); leaked keeps it.
+    assert!(early.lookup("GET", "/api/w/{*}", false).is_none());
+    assert!(early
+        .conflicts()
+        .contains(&("GET".to_string(), "/api/w/{*}".to_string(), false)));
+    assert!(PinTable::leaked(&r, &none)
+        .lookup("GET", "/api/w/{*}", false)
+        .is_some());
+}
+
+#[test]
+fn the_early_pin_table_never_pins_a_wildcard_key_however_often_it_was_refused() {
+    // sbstndalton/noevia#2929: core rust-residual-fallbacks refuses /api/models/qa-seg/qa-rest but lets
+    // POST /api/models/pull through to Node's handler; one probe under {*} cannot show the refusal holds for every
+    // path. Even several alike refusals under {*} or {*?} pin nothing; a plain row of the same stub still does.
+    let s = stub(
+        "server/rust-residual-fallbacks.cjs",
+        vec![
+            refusal(
+                "POST",
+                "/api/models/qa-seg/qa-rest",
+                "/api/models/{*}",
+                BODY,
+            ),
+            refusal("POST", "/api/models/qa-seg", "/api/models/{*}", BODY),
+            refusal("GET", "/api/files/qa-seg", "/api/files/{*?}", BODY),
+            refusal("GET", "/api/files", "/api/files/{*?}", BODY),
+            refusal("POST", "/api/models/estimate", "/api/models/estimate", BODY),
+        ],
+    );
+    let mut r = synthetic(vec![s]);
+    r.fills = vec!["qa-1".to_string()];
+    let none = |_: &str, _: &str| false;
+    let early = PinTable::early(&r, &none);
+    for (method, pattern) in [("POST", "/api/models/{*}"), ("GET", "/api/files/{*?}")] {
+        assert!(
+            early.lookup(method, pattern, false).is_none(),
+            "{method} {pattern}"
+        );
+        assert!(early
+            .conflicts()
+            .contains(&(method.to_string(), pattern.to_string(), false)));
+        assert!(early.answer(method, pattern, "/api/models/pull").is_none());
+    }
+    assert!(early
+        .lookup("POST", "/api/models/estimate", false)
+        .is_some());
+    assert_eq!(early.len(), 1);
 }
 
 #[test]
