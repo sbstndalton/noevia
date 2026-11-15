@@ -429,8 +429,10 @@ function createToolboxes({
       }
       const warning = documentSources.notice(f);
       // #2907: with NOEVIA_INAPP_CLIP_SAFE=1 the cut never ends on a halved pair (read-cut.cjs).
-      const cut = require('./read-cut.cjs').pairSafeEnd(f.content, 0, Math.min(f.content.length, TOOL_RESULT_CAP));
-      return `${warning ? warning + "\n" : ""}File "${f.name}" (${f.content.length} chars):\n\n${f.content.slice(0, cut)}${f.content.length > TOOL_RESULT_CAP ? '\n…[truncated]' : ''}`;
+      // `content` is read once: a large text in its own file is re-read on every access (source-text.cjs).
+      const content = f.content;
+      const cut = require('./read-cut.cjs').pairSafeEnd(content, 0, Math.min(content.length, TOOL_RESULT_CAP));
+      return `${warning ? warning + "\n" : ""}File "${f.name}" (${content.length} chars):\n\n${content.slice(0, cut)}${content.length > TOOL_RESULT_CAP ? '\n…[truncated]' : ''}`;
     }
     // Not a built-in and no route: if the name came from a discovered MCP box, the injected
     // executor runs it there — and refuses it if more than one server offers the name.

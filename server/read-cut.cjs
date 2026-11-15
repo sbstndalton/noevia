@@ -9,7 +9,8 @@ const clipSafe = () => process.env.NOEVIA_INAPP_CLIP_SAFE === '1';
 // cut is before the end of the text, the piece keeps at least one unit and its last unit is a high
 // surrogate (charCodeAt, whatever follows it). Otherwise `to`, today's cut.
 function pairSafeEnd(s, from, to, safe = clipSafe()) {
-  if (!safe || to >= s.length || to <= from + 1) return to;
+  // A content that is not a string keeps today's path (and today's error), whatever the switch.
+  if (!safe || typeof s !== 'string' || !(to < s.length) || to <= from + 1) return to;
   const last = s.charCodeAt(to - 1);
   return last >= 0xd800 && last <= 0xdbff ? to - 1 : to;
 }

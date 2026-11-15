@@ -37,6 +37,8 @@ test('the rule: only the switch value 1, only before the end, never an empty pie
     assert.equal(pairSafeEnd('a\ud83d', 0, 2), 2, 'a text ending on a lone half is kept');
     assert.equal(pairSafeEnd('a\ud83db', 0, 2), 1, 'any high half, as charCodeAt');
     assert.equal(pairSafeEnd(s, 0, 0), 0);
+    assert.equal(pairSafeEnd(5, 0, NaN), NaN, 'a content that is not a string: today\'s cut');
+    assert.equal(pairSafeEnd(['\ud83d', 'x', 'y'], 0, 2), 2);
   });
   assert.equal(pairSafeEnd(s, 0, 2, true), 1); assert.equal(pairSafeEnd(s, 0, 2, false), 2);
 });
