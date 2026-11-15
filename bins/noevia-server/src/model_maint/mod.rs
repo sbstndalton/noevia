@@ -294,7 +294,8 @@ impl Maint {
                     budget_watch::NodeBridge::new(
                         first(get, &[crate::node_link::BASE]).as_deref(),
                         get(crate::node_link::SECRET).as_deref(),
-                    )?,
+                    )?
+                    .with_budget_source(crate::inference_budget::source(get)),
                 ),
             )
         } else {
