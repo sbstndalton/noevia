@@ -12,7 +12,11 @@
 //! quoted core path a parameter pin of `PinTable::early` would answer without a probe showing core refuses it. None
 //! of these sections changes the exit code.
 //!
-//! Exit codes: 0 no drift, 1 drift found (the list is printed either way), 2 usage or read error. Read-only: it
+//! `--fail-on-shadows` (council p33; the gate for turning `NOEVIA_RUST_REFUSAL_PINS=1` on) exits 3 when the shadow
+//! section has a hit, or when it could not run because no `--also noevia-rs=DIR` was given.
+//!
+//! Exit codes: 0 no drift, 1 drift found (the list is printed either way), 2 usage or read error, 3 shadows with
+//! `--fail-on-shadows` (checked before drift). Read-only: it
 //! never writes into DIR. Inert: nothing in a release or in CI calls it yet (the deletion train will).
 
 use route_pins::recheck::{self, Tree};
@@ -64,19 +68,23 @@ fn walk(
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: route-pins-recheck --core DIR [--manifest FILE] [--also LABEL=DIR]...");
+    eprintln!(
+        "usage: route-pins-recheck --core DIR [--manifest FILE] [--also LABEL=DIR]... [--fail-on-shadows]"
+    );
     ExitCode::from(2)
 }
 
 fn main() -> ExitCode {
     let mut core = None;
     let mut manifest = None;
+    let mut fail_on_shadows = false;
     let mut also = Vec::new();
     let mut args = std::env::args_os().skip(1);
     while let Some(a) = args.next() {
         match a.to_str() {
             Some("--core") => core = args.next(),
             Some("--manifest") => manifest = args.next(),
+            Some("--fail-on-shadows") => fail_on_shadows = true,
             Some("--also") => match args.next().as_ref().and_then(|v| v.to_str()) {
                 Some(v) => match v.split_once('=') {
                     Some((label, dir)) if !label.is_empty() && !dir.is_empty() => {
@@ -204,6 +212,7 @@ fn main() -> ExitCode {
             bridges::report(&bridges::bridges(&tree, rust), tree_of("noevia"))
         );
     }
+    let mut shadow_count: Option<usize> = None;
     if let Some(routes) = tree_of("noevia-rs").and_then(|t| t.get(ROUTES_TOML)) {
         println!();
         println!("## Requests the front still hands to Node");
@@ -251,6 +260,13 @@ fn main() -> ExitCode {
             &method_gaps::patterns(&rows),
         );
         print!("{}", shadowed::report(&shadows));
+        shadow_count = Some(shadows.len());
+    }
+    if fail_on_shadows && shadow_count != Some(0) {
+        if shadow_count.is_none() {
+            eprintln!("route-pins-recheck: --fail-on-shadows needs --also noevia-rs=DIR (its {ROUTES_TOML})");
+        }
+        return ExitCode::from(3);
     }
     if checked.drift.is_empty() {
         ExitCode::SUCCESS
