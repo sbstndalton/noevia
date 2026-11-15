@@ -1,7 +1,8 @@
 //! `inference-budget.cjs` `get()` (the figure core enforces) through [`model_writes::budget`]:
 //! the hand-worked answers in `fixtures/budget-get-cases.json`, and the same cases through core's
 //! own `createInferenceBudget` (`budget-get-oracle.cjs`) when `NOEVIA_CORE_CHECKOUT` names a core
-//! checkout. `BUDGET_GET_ORACLE_REQUIRED=1` turns a skipped oracle into a failure.
+//! checkout (pinned: `budget-get-oracle.core-ref`). `BUDGET_GET_ORACLE_REQUIRED=1` turns a skipped oracle
+//! into a failure.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
