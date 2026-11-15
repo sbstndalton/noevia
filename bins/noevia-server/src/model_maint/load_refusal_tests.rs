@@ -631,3 +631,107 @@ fn dates_as_to_iso_string_writes_them() {
     assert_eq!(date_of(&JValue::Bool(true)).as_deref(), Some("1970-01-01T00:00:00.001Z"));
     assert_eq!(date_of(&JValue::Undefined), None);
 }
+
+// ---- The front's host over a real preset file ----
+
+fn sizing(env: &[(&str, &str)]) -> std::sync::Arc<crate::model_sizing::Sizing> {
+    let mut all: std::collections::HashMap<String, String> = [
+        ("MODEL_MANAGER_KIND", "llamacpp"),
+        ("MODEL_MANAGER_BASE_URL", "http://127.0.0.1:9/v1"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect();
+    for (k, v) in env {
+        all.insert((*k).to_owned(), (*v).to_owned());
+    }
+    let get = |k: &str| all.get(k).cloned();
+    let engine = std::sync::Arc::new(server_stats::Engine::from_lookup(&get).unwrap());
+    std::sync::Arc::new(crate::model_sizing::Sizing::from_lookup(
+        engine.kind(),
+        std::sync::Arc::clone(&engine),
+        &get,
+    ))
+}
+
+const INI: &str = "[*]\nctx-size = 4096\nbatch-size = 512\n\n[m]\nctx-size = 8192\n\n[bad]\nubatch-size = 0\n";
+
+#[test]
+fn the_front_host_reads_its_own_preset_file_once() {
+    let d = fence_dir();
+    let ini = d.path().join("models.ini");
+    std::fs::write(&ini, INI).unwrap();
+    let asked = std::cell::Cell::new(0);
+    let listing = || {
+        asked.set(asked.get() + 1);
+        Read2::Rejected
+    };
+    let mut facts = FrontFacts::new(
+        sizing(&[("LLAMACPP_PRESET_PATH", ini.to_str().unwrap())]),
+        16.0,
+        None,
+        listing,
+        T0,
+    );
+    let Profiled::Profile(p) = facts.profile("m") else { panic!() };
+    assert_eq!(p.revision.as_deref(), Some(super::super::ini::sha(INI).as_str()));
+    assert_eq!(p.effective(), pairs(&[("ctx-size", "8192"), ("batch-size", "512")]));
+    // A model without a section has the global section only (Node: options {}).
+    let Profiled::Profile(q) = facts.profile("unlisted") else { panic!() };
+    assert!(q.options.is_empty());
+    // The file is read once per decision: a later edit is not seen by this host.
+    std::fs::write(&ini, "[*]\n").unwrap();
+    assert_eq!(facts.profile("m"), Profiled::Profile(p));
+    // No models mount: no estimate, so the listing is never asked for.
+    let mut state = LoadState::default();
+    assert_eq!(over_budget(&mut facts, &mut state, "m"), Decision::Proceed);
+    assert_eq!(
+        error(&over_budget(&mut facts, &mut state, "bad")),
+        "bad was not loaded: ubatch-size must be a positive whole number (got \"0\")."
+    );
+    drop(facts);
+    assert_eq!(asked.get(), 0);
+}
+
+#[test]
+fn the_front_host_without_presets_or_with_an_unreadable_file() {
+    let mut facts = FrontFacts::new(sizing(&[]), 16.0, None, || Read2::Rejected, T0);
+    assert_eq!(facts.profile("m"), Profiled::NoPresets);
+    assert_eq!(over_budget(&mut facts, &mut LoadState::default(), "m"), Decision::Proceed);
+    // A preset path that is a directory: Node's read() throws, so the decision is pending.
+    let d = fence_dir();
+    let mut facts = FrontFacts::new(
+        sizing(&[("LLAMACPP_PRESET_PATH", d.path().to_str().unwrap())]),
+        16.0,
+        None,
+        || Read2::Rejected,
+        T0,
+    );
+    assert_eq!(facts.profile("m"), Profiled::Thrown);
+    assert_eq!(
+        code(&over_budget(&mut facts, &mut LoadState::default(), "m")),
+        "inference_budget_pending"
+    );
+}
+
+#[test]
+fn the_front_host_reads_the_watchdogs_fences() {
+    let d = fence_dir();
+    let ini = d.path().join("models.ini");
+    std::fs::write(&ini, INI).unwrap();
+    let fences = d.path().join("budget-watch-0123456789abcdef");
+    std::fs::create_dir(&fences).unwrap();
+    let rev = super::super::ini::sha(INI);
+    write(&fences, &format!("{}.json", h("m")), &payload("m", &text(&rev), "16", &T0.to_string()));
+    let mut facts = FrontFacts::new(
+        sizing(&[("LLAMACPP_PRESET_PATH", ini.to_str().unwrap())]),
+        16.0,
+        Some(fences),
+        || Read2::Rejected,
+        T0,
+    );
+    assert_eq!(
+        over_budget(&mut facts, &mut LoadState::default(), "m"),
+        Decision::Refused(unloaded(16.0, T0_ISO).unwrap())
+    );
+}
