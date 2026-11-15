@@ -33,11 +33,13 @@
 //! pair stops (fails closed, never two producers). The supervisor pairing for the switch (refuse it
 //! unless the front runs alone) is a later step.
 //!
-//! **Fixed on purpose against Node:** after a failed renew Node drops the session and waits for the
-//! next tick to register a new one, which the controller refuses while the old session is still
-//! current, so features stay unavailable until that lease runs out (up to 15 s). Here a failed renew
-//! registers a new session at once when the controller allows it, and otherwise keeps the old one
-//! and renews it again on the next tick.
+//! **Fixed on purpose against Node** (sbstndalton/noevia issue linked in council/p27/opus-2.md):
+//! after a failed renew Node drops the session and registers a new one on each next tick, which the
+//! controller refuses while the old session is still current, so features stay unavailable until
+//! that lease runs out (up to 15 s) and every refused attempt spends one of the controller's 1024
+//! sessions (never freed while the front runs). Here a failed renew keeps the session and renews it
+//! again next tick while this side's lease (shorter than the controller's) still runs; only an
+//! expired lease registers anew.
 use crate::decision_settings_routes::{self, js_trim, Deployment};
 use crate::upkeep::WriterLayer;
 use server_account::feature_context::{
@@ -213,7 +215,7 @@ struct Lease {
 pub enum Step {
     Registered,
     Renewed,
-    /// The renew failed and a new session could not be registered yet; the old one is kept.
+    /// The renew failed while the lease still runs; the session is kept and renewed next tick.
     Kept,
 }
 
@@ -339,15 +341,14 @@ impl Producer {
                 lease.active = Some(active);
                 Ok(Step::Renewed)
             }
-            Err(renew) => match self.register(&writer, &mut lease) {
-                Ok(()) => Ok(Step::Registered),
-                // The controller still has the old session current: renew it next tick.
-                Err(_) if Instant::now() < active.expires => Ok(Step::Kept),
-                Err(_) => {
-                    lease.active = None;
-                    Err(renew)
-                }
-            },
+            // The controller's lease outlives ours (it counts from after the call), so while ours
+            // runs the session is still current there: renew it again next tick rather than spend a
+            // registration the controller would refuse (and count against its 1024).
+            Err(_) if Instant::now() < active.expires => Ok(Step::Kept),
+            Err(renew) => {
+                lease.active = None;
+                Err(renew)
+            }
         }
     }
 
@@ -732,6 +733,21 @@ mod tests {
         assert!(read(&app, |r| controller.view(r).map(|_| ())).is_err(), "stale snapshot");
         assert_eq!(p.tick()?, Step::Renewed);
         assert!(read(&app, |r| controller.view(r))?.snapshot.choice.is_none());
+
+        // The controller drops the session (as a lost renew would leave it) while this side's lease
+        // runs: the session is kept, no registration is spent; once the lease is out, a new one.
+        let session = p.lease()?.active.clone().ok_or("active")?.session;
+        let cancel = Cancellation::default();
+        let control = Producer::control(&cancel)?;
+        let writer = app.writes.writer()?;
+        controller.release(&writer, &control, p.boot.parse()?, session.parse()?)?;
+        let spent = p.lease()?.sessions;
+        assert_eq!(p.tick()?, Step::Kept);
+        assert_eq!(p.lease()?.sessions, spent, "no registration spent");
+        p.lease()?.active.as_mut().ok_or("active")?.expires = Instant::now();
+        assert_eq!(p.tick()?, Step::Registered);
+        assert_eq!(p.lease()?.sessions, spent + 1);
+        assert!(read(&app, |r| controller.view(r).map(|_| ())).is_ok());
 
         // Facts are read once: an admin change after boot does not change this boot's facts, so a
         // later registration of the same boot is still accepted.
