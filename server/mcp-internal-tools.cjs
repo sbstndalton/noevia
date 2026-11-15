@@ -111,6 +111,19 @@ function createInternalTools(ports) {
     const s = String(text == null ? '' : text);
     return s.length > cap ? `${s.slice(0, cap)}\n…[truncated]` : s;
   };
+  // noevia#2853/#2854, the project tools only, behind NOEVIA_INAPP_CLIP_SAFE=1 (off by default; the
+  // Rust front's in-app tools read the same switch, so both sides answer alike): the cut never ends on
+  // the first half of a surrogate pair (that lone half made the reply fail as "could not be checked"),
+  // and the search's no-match answer, which quotes the query, is clipped too.
+  const clipSafe = () => process.env.NOEVIA_INAPP_CLIP_SAFE === '1';
+  const clipProject = (text) => {
+    if (!clipSafe()) return clip(text);
+    const s = String(text == null ? '' : text);
+    if (s.length <= cap) return s;
+    const last = s.charCodeAt(cap - 1);
+    const end = last >= 0xd800 && last <= 0xdbff ? cap - 1 : cap;
+    return `${s.slice(0, end)}\n…[truncated]`;
+  };
 
   return {
     // ── Diary ────────────────────────────────────────────────────────────
@@ -181,7 +194,7 @@ function createInternalTools(ports) {
         const project = requireProject(ports, ctx);
         const files = Array.isArray(project.files) ? project.files : [];
         if (!files.length) return 'This project has no files attached.';
-        return clip('Pass a name exactly as shown (or just its file name, when unique) to project_read_file.\n' + files.map((f) => {
+        return clipProject('Pass a name exactly as shown (or just its file name, when unique) to project_read_file.\n' + files.map((f) => {
           const kind = f.source ? `from folder ${f.source}` : f.document ? 'document' : 'text';
           // #1806: the saved length of a text in its own file; the text is not read to list it.
           const size = require('./source-text.cjs').isExternal(f) || typeof f.content === 'string' ? `${require('./source-text.cjs').textLength(f)} chars` : 'no readable text';
@@ -212,13 +225,20 @@ function createInternalTools(ports) {
         // An empty result from a deployment with no index reads to the model as
         // "there is nothing there", which is a different and wrong answer.
         if (!ports.ragAvailable()) return 'Retrieval is not available on this deployment, so the project could not be searched. Read a file by name instead.';
-        const hits = await ports.search(project.id, query, ctx.userId);
         // A stale index row can outlive the file it came from; the project's
-        // current file list is the authority on what is attached.
-        const present = new Set((project.files || []).map((f) => f.name));
+        // current file list is the authority on what is attached. #2853: with the switch, a
+        // malformed list is noticed before anything is searched.
+        const safe = clipSafe();
+        const presentNow = () => new Set((project.files || []).map((f) => f.name));
+        const early = safe ? presentNow() : null;
+        const hits = await ports.search(project.id, query, ctx.userId);
+        const present = early || presentNow();
         const usable = hits.filter((h) => present.has(h.file));
-        if (!usable.length) return `Nothing in this project matched "${query}".`;
-        return clip(usable.map((h) => `[from ${h.file}] ${h.body}`).join('\n\n'));
+        if (!usable.length) {
+          const none = `Nothing in this project matched "${query}".`;
+          return safe ? clipProject(none) : none;
+        }
+        return clipProject(usable.map((h) => `[from ${h.file}] ${h.body}`).join('\n\n'));
       },
     },
 
