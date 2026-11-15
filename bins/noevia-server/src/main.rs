@@ -488,6 +488,8 @@ async fn server_main() -> ExitCode {
         _ = drained => ExitCode::SUCCESS,
     };
     let _ = worker_stop.send(true);
+    // Council p22-1 (p17-1 CONTINUE 2d): an adopt still waiting ends before the process does.
+    noevia_server::sweep_host::stop();
     if let Some(mut watch) = budget_watch {
         if tokio::time::timeout(Duration::from_secs(2), &mut watch)
             .await

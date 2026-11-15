@@ -507,6 +507,18 @@ pub fn start(app: &crate::App) {
     });
 }
 
+/// At shutdown (main.rs, after the stop signal): routes/models.cjs `cancelSweepAdopt`, so an adopt
+/// still waiting for the loader's progress ends (`false`) and takes no hold while the front drains its
+/// requests. Core exposes it but only its tests call it (its adopt dies with the process); the front
+/// keeps running tasks through its drain, so it ends the wait itself. Only a guard that was made (both switches, [`start`] or a
+/// sweep request) is touched; unset switches: nothing at all happens. A watched sweep is left as
+/// Node leaves it: its hold goes with the process.
+pub fn stop() {
+    if let Some(guard) = FRONT.get() {
+        guard.cancel_adopt();
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
