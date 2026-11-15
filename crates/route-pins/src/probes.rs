@@ -711,6 +711,61 @@ impl Ctx<'_> {
             _ => None,
         }
     }
+
+    /// The core files an input word ([`Ctx::input`]) can read when a name in it has several values (also one set at
+    /// run time, #2878 item 2), and whether some value reads no known file (`partial`).
+    fn input_files(&self, parts: &[Part], depth: usize) -> (BTreeSet<String>, bool) {
+        let parts: Vec<&Part> = parts
+            .iter()
+            .filter(|p| !matches!(p, Part::Lit(s) if s.is_empty()))
+            .collect();
+        let mut files = BTreeSet::new();
+        let [Part::Var(v)] = parts.as_slice() else {
+            return (files, true);
+        };
+        let Some(values) = self.all.get(v).filter(|_| depth < 6) else {
+            return (files, true);
+        };
+        let mut partial = false;
+        for value in values {
+            match self.input(value, depth + 1) {
+                Some((Some(p), _)) => {
+                    files.insert(p);
+                }
+                Some((None, _)) => {}
+                None => {
+                    let (more, part) = self.input_files(value, depth + 1);
+                    files.extend(more);
+                    partial |= part;
+                }
+            }
+        }
+        (files, partial)
+    }
+}
+
+/// An input word (here-string, `ex_set_has` code) computed at run time: one computed probe per core file a name with
+/// several values can make it read (review of #2878 item 2: a here-string over a name also set in a loop must not
+/// drop its probe), plus one listed probe when a value reads no known file; else one computed probe of no file.
+fn computed_input(ctx: &Ctx, parts: &[Part], why: &str) -> Found {
+    let (files, partial) = ctx.input_files(parts, 0);
+    if files.is_empty() {
+        return dynamic(None, why);
+    }
+    let mut kinds: Vec<ProbeKind> = files
+        .into_iter()
+        .map(|f| ProbeKind::Dynamic {
+            file: Some(f),
+            why: format!("{why}: a variable with several values can name this file"),
+        })
+        .collect();
+    if partial {
+        kinds.push(ProbeKind::Dynamic {
+            file: None,
+            why: format!("{why}: a value set at run time can name other files"),
+        });
+    }
+    Found::Many(kinds)
 }
 
 fn is_end(tok: &Tok) -> bool {
@@ -861,7 +916,7 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize, captured: bool) -> Found {
         match ctx.input(h, 0) {
             Some((Some(p), filter)) => (p, filter, true),
             Some((None, _)) => return Found::Elsewhere,
-            None => return dynamic(None, "the here-string is computed at run time"),
+            None => return computed_input(ctx, h, "the here-string is computed at run time"),
         }
     } else if let Some(input) = pipe_source(ctx, toks, piped_at(toks, k)) {
         // The pipe from `code_lines F |` (also into a `{ grep …; }` group); a filter between them is p22's
@@ -1154,12 +1209,24 @@ fn sed_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
                 );
             }
             Some((None, _)) => return Found::Elsewhere,
-            None => return dynamic(None, "the here-string is computed at run time"),
+            None => {
+                let why = "the here-string is computed at run time";
+                return match here {
+                    Some(h) => computed_input(ctx, h, why),
+                    None => dynamic(None, why),
+                };
+            }
         },
         [_] if from.is_some() => match from.and_then(|f| ctx.core_path(f)) {
             Some(Some(p)) => (p, Filter::Raw),
             Some(None) => return Found::Elsewhere,
-            None => return dynamic(None, "the redirected file is computed at run time"),
+            None => {
+                let why = "the redirected file is computed at run time";
+                return match from {
+                    Some(f) => computed_file(ctx, f, why),
+                    None => dynamic(None, why),
+                };
+            }
         },
         [_] => match pipe_source(ctx, toks, piped_at(toks, k)) {
             Some(Ok(input)) => input,
@@ -1240,7 +1307,7 @@ fn set_has_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
     let (file, filter) = match ctx.input(code, 0) {
         Some((Some(f), filter)) => (f, filter),
         Some((None, _)) => return Found::Elsewhere,
-        None => return dynamic(None, "ex_set_has reads code computed at run time"),
+        None => return computed_input(ctx, code, "ex_set_has reads code computed at run time"),
     };
     let arg = |i: usize| match toks.get(k + i) {
         Some(Tok::Word(w)) => ctx.text(w, 0),
@@ -1754,16 +1821,14 @@ fn node_program_start(after: &str) -> Option<&str> {
 
 /// `text` up to its line's end, with the lines a trailing `\` continues joined in (the `\` and newline dropped).
 /// As bash: only a `\` that is the line's last character and not itself escaped continues it (`\ ` at the end is
-/// an escaped blank, `\\` a literal backslash; p24 review #2878 item 5).
+/// an escaped blank, `\\` a literal backslash; p24 review #2878 item 5), and the pair is removed with nothing in
+/// its place (`a\` + `b` is `ab`).
 fn continued(text: &str) -> String {
     let mut out = String::new();
     for line in text.split('\n') {
         let escapes = line.chars().rev().take_while(|c| *c == '\\').count();
         match line.strip_suffix('\\').filter(|_| escapes % 2 == 1) {
-            Some(head) => {
-                out.push_str(head);
-                out.push(' ');
-            }
+            Some(head) => out.push_str(head),
             None => {
                 out.push_str(line);
                 break;

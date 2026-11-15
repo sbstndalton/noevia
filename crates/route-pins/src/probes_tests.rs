@@ -1482,7 +1482,7 @@ fn node_program_start_and_continuations() {
     assert_eq!(node_program_start("--version"), None);
     assert_eq!(node_program_start("-e \"$prog\""), Some("\"$prog\""));
     assert_eq!(node_program_start("-e x"), None);
-    assert_eq!(continued(" a \\\n  b \\\n c\nd"), " a    b   c");
+    assert_eq!(continued(" a \\\n  b \\\n c\nd"), " a   b  c");
     assert_eq!(continued(" a\nb"), " a");
 }
 
@@ -1630,10 +1630,11 @@ fn read_targets_and_command_positions() {
 #[test]
 fn continued_needs_an_unescaped_final_backslash() {
     // #2878 item 5, as bash: `\` + blank is an escaped blank, `\\` a literal backslash; neither continues the line.
+    // A continuing `\` and its newline are removed with nothing in their place (review F4).
     assert_eq!(continued("a \\ \nb"), "a \\ ");
     assert_eq!(continued("a \\\\\nb"), "a \\\\");
-    assert_eq!(continued("a \\\\\\\nb"), "a \\\\ b");
-    assert_eq!(continued("a\\\nb\\\nc\nd"), "a b c");
+    assert_eq!(continued("a \\\\\\\nb"), "a \\\\b");
+    assert_eq!(continued("a\\\nb\\\nc\nd"), "abc");
 }
 
 /// noevia 02a649bc deploy/tools/assemble-release.sh 574-586, verbatim (core_refuses_conversation_import; #2878 item 7:
@@ -1803,4 +1804,29 @@ fn a_wrapper_passing_its_argument_on_is_read_at_its_calls() {
     assert_eq!(words("f 2>/dev/null a <<<\"$x\" b | c"), 2);
     assert_eq!(positional(&[Part::Lit(String::new()), Part::Var("2".into())]), Some(2));
     assert_eq!(positional(&[Part::Var("x".into())]), None);
+}
+
+#[test]
+fn a_here_string_over_a_name_also_set_in_a_loop_keeps_its_file() {
+    // Review F1 of the #2878 item 2 change: `code` has a core value and a loop value, so the here-string, sed's
+    // here-string and ex_set_has each name a.cjs (blocking) plus one listed probe; before the fix they gave none.
+    let script = "code=\"$(code_lines \"$tree/core/server/a.cjs\")\"\n\
+                  for code in x; do :; done\n\
+                  grep -q 'y' <<<\"$code\"\n\
+                  v=\"$(sed -n 's/^v=\\(.*\\)$/\\1/p' <<<\"$code\")\"\n\
+                  ex_set_has \"$code\" OPS op\n\
+                  f=\"$tree/core/server/b.cjs\"\n\
+                  for f in x; do :; done\n\
+                  sed -n 's/x/y/p' < \"$f\"\n";
+    let p = scan("s", script);
+    for (line, file) in [(3, "server/a.cjs"), (4, "server/a.cjs"), (5, "server/a.cjs"), (8, "server/b.cjs")] {
+        let files: Vec<Option<&str>> = at(&p, line)
+            .iter()
+            .map(|k| match k {
+                ProbeKind::Dynamic { file, .. } => file.as_deref(),
+                other => panic!("line {line} not computed: {other:?}"),
+            })
+            .collect();
+        assert_eq!(files, vec![Some(file), None], "line {line}: {p:#?}");
+    }
 }
