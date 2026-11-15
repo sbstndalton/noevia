@@ -22,9 +22,9 @@ fn work() -> tempfile::TempDir {
         r#"#!/usr/bin/env bash
 if [ -n "${{STUB_LOCK_PROBE:-}}" ]; then if ! command -v flock >/dev/null; then echo "probe noflock" >> "{log}"; elif flock -n "${{UI_DATA_DIR:-}}/embedding-pair.lock" true 2>/dev/null; then echo "probe ${{1:-serve}} lock free" >> "{log}"; else echo "probe ${{1:-serve}} lock held" >> "{log}"; fi; fi
 case "${{1:-}}" in --ensure-*) echo "front ${{1#--}} UI_DATA_DIR=${{UI_DATA_DIR:-}} ONLY=${{NOEVIA_FRONT_ONLY-unset}}" >> "{log}"; [ "${{1:-}}" = "${{STUB_ENSURE_FAIL:-}}" ] && exit 4; exit 0;; esac
-if [ "${{1:-}}" = --features ]; then printf '%s\n' ${{STUB_FEATURES-rust-auth front-only-v1 boot-ensure-v1}}; exit 0; fi
+if [ "${{1:-}}" = --features ]; then printf '%s\n' ${{STUB_FEATURES-rust-auth front-only-v1 boot-ensure-v1 rust-feature-producer}}; exit 0; fi
 trap 'echo "front TERM" >> "{log}"; exit 0' TERM
-echo "front serve DATA=${{UI_DATA_DIR:-}} ONLY=${{NOEVIA_FRONT_ONLY-unset}} UPSTREAM=${{NOEVIA_LEGACY_UPSTREAM:-}} SPORT=${{NOEVIA_PROJECT_STORE_PORT:-}} TOK=${{#NOEVIA_PROJECT_STORE_TOKEN}} START=${{#NOEVIA_START_ID}} KCONF=${{NOEVIA_FRONT_CLIENT_IP-unset}} CLAIM=${{NOEVIA_LEGACY_CLAIM_BIN-unset}}" >> "{log}"
+echo "front serve DATA=${{UI_DATA_DIR:-}} ONLY=${{NOEVIA_FRONT_ONLY-unset}} UPSTREAM=${{NOEVIA_LEGACY_UPSTREAM:-}} SPORT=${{NOEVIA_PROJECT_STORE_PORT:-}} TOK=${{#NOEVIA_PROJECT_STORE_TOKEN}} START=${{#NOEVIA_START_ID}} KCONF=${{NOEVIA_FRONT_CLIENT_IP-unset}} CLAIM=${{NOEVIA_LEGACY_CLAIM_BIN-unset}} FPROD=${{NOEVIA_RUST_FEATURE_PRODUCER-unset}}" >> "{log}"
 for _ in $(seq 1 400); do [ -f "{die}" ] && exit 3; [ -f "{die0}" ] && exit 0; sleep 0.05; done
 "#,
         log = d.join("log").display(),
@@ -156,7 +156,7 @@ fn the_front_is_prepared_then_started_alone_and_docker_stop_exits_0() {
         [
             format!("front ensure-secrets-key UI_DATA_DIR={d} ONLY=unset"),
             format!("front ensure-schema UI_DATA_DIR={d} ONLY=unset"),
-            format!("front serve DATA={d} ONLY=1 UPSTREAM=http://127.0.0.1:9021 SPORT=10021 TOK=64 START=32 KCONF=unset CLAIM=unset"),
+            format!("front serve DATA={d} ONLY=1 UPSTREAM=http://127.0.0.1:9021 SPORT=10021 TOK=64 START=32 KCONF=unset CLAIM=unset FPROD=1"),
             "front TERM".to_owned(),
         ],
         "{stderr}"
@@ -250,6 +250,10 @@ fn a_front_without_the_capabilities_is_refused_before_anything_starts() {
     for (features, missing) in [
         ("rust-auth boot-ensure-v1", "front-only-v1"),
         ("rust-auth front-only-v1", "boot-ensure-v1"),
+        (
+            "rust-auth front-only-v1 boot-ensure-v1",
+            "rust-feature-producer",
+        ),
     ] {
         let w = work();
         let out = supervisor(w.path())
@@ -342,4 +346,63 @@ fn without_the_switch_the_pair_checks_run_as_before() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(log(w.path()), "", "nothing started");
+}
+
+#[test]
+fn the_front_alone_produces_its_own_feature_facts_whatever_was_inherited() {
+    for inherited in [None, Some(""), Some("1")] {
+        let w = work();
+        let mut cmd = supervisor(w.path());
+        if let Some(v) = inherited {
+            cmd.env("NOEVIA_RUST_FEATURE_PRODUCER", v);
+        }
+        let child = cmd.spawn().unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(wait_for(w.path(), "front serve"), "{}", log(w.path()));
+        term(&child);
+        let (code, stderr) = finish(child);
+        assert_eq!(code, Some(0), "{inherited:?}: {stderr}");
+        let log = log(w.path());
+        let serve = log
+            .lines()
+            .find(|l| l.starts_with("front serve"))
+            .unwrap_or_default();
+        assert!(serve.ends_with(" FPROD=1"), "{inherited:?}: {serve}");
+    }
+}
+
+#[test]
+fn the_front_alone_refuses_an_explicit_off_or_a_bad_value_before_anything_starts() {
+    for (value, message) in [
+        ("0", "leaves no feature producer"),
+        ("yes", "NOEVIA_RUST_FEATURE_PRODUCER must be 1, 0 or unset, got 'yes'"),
+    ] {
+        let w = work();
+        let out = supervisor(w.path())
+            .env("NOEVIA_RUST_FEATURE_PRODUCER", value)
+            .output()
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{value}: {stderr}");
+        assert!(stderr.contains(message), "{value}: {stderr}");
+        assert_eq!(log(w.path()), "", "{value}: nothing started");
+    }
+}
+
+#[test]
+fn beside_core_the_switch_is_refused_before_the_front_is_asked_anything() {
+    // The pair start (switch off): no node and no Core here, so any later check would refuse too;
+    // the producer's refusal comes first, right after the front selection, as in the script.
+    let w = work();
+    let out = supervisor(w.path())
+        .env("NOEVIA_SUPERVISOR_FRONT_ONLY", "0")
+        .env("NOEVIA_RUST_FEATURE_PRODUCER", "1")
+        .output()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("NOEVIA_RUST_FEATURE_PRODUCER=1 makes the front the feature producer, but Core beside it produces too"),
+        "{stderr}"
+    );
+    assert_eq!(log(w.path()), "", "nothing started, --features not asked");
 }

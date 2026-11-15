@@ -39,6 +39,16 @@ case "$front" in
   node) echo "web-supervisor: NOEVIA_FRONT=node is no longer supported: the Rust front owns sign-in and routes Node no longer has (sbstndalton/noevia#1071); set NOEVIA_FRONT=rust" >&2; exit 2 ;;
   *) echo "web-supervisor: NOEVIA_FRONT must be rust, got '$front'" >&2; exit 2 ;;
 esac
+# The front as its own feature producer (noevia-rs bins/noevia-server feature_producer.rs): the front's
+# feature runtime holds one current session and Node, which this script always starts, registers its own,
+# so the two never run together (Node's start would fail on the refused registration). Only a start
+# without Node may turn it on. Unset, empty and 0 leave Node the producer; 1 and anything else (the front
+# refuses those too) stop here.
+case "${NOEVIA_RUST_FEATURE_PRODUCER:-}" in
+  ''|0) ;;
+  1) echo "web-supervisor: NOEVIA_RUST_FEATURE_PRODUCER=1 makes the front the feature producer, but Core beside it produces too; it needs the front alone (NOEVIA_SUPERVISOR_FRONT_ONLY=1 of the native supervisor); unset it" >&2; exit 2 ;;
+  *) echo "web-supervisor: NOEVIA_RUST_FEATURE_PRODUCER must be 1, 0 or unset, got '$NOEVIA_RUST_FEATURE_PRODUCER'" >&2; exit 2 ;;
+esac
 
 bin="${NOEVIA_SERVER_BIN:-/usr/local/bin/noevia-server}"
 if [ ! -x "$bin" ]; then
@@ -563,7 +573,7 @@ if [ "$source_jobs_core_owner" != "$source_jobs_front_owner" ]; then
 fi
 # The project source operations (sbstndalton/noevia#2191 round 8): the upload, the folder sync and the folder
 # import's plan run in the front, with no worker call to Node. A Core that refuses them
-# (server/rust-project-source-work.cjs) and reads the front's storage latch and file-operation list needs a
+# (server/rust-project-source-work.cjs) and reads the front's file-operation list needs a
 # front that runs them (rust-project-source-work), and such a front needs that Core. Old/old stays usable.
 source_work_core_owner=""
 source_work_front_owner=""

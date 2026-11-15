@@ -8,7 +8,7 @@
 //! first, bounded, then Core) and the container exits non-zero; SIGTERM/SIGINT exit 0.
 //!
 //! With `NOEVIA_SUPERVISOR_FRONT_ONLY=1` (off by default) there is no Core: the front is prepared
-//! and started alone (front_only.rs).
+//! and started alone (front_only.rs) and produces its own feature facts (producer.rs).
 //!
 //! Behaviour oracle: tests/parity/test-web-supervisor.sh (the script's own suite, copied with the
 //! script at noevia 11bf2da7) runs against this binary in tests/parity.rs.
@@ -18,6 +18,7 @@ pub mod env;
 pub mod front_only;
 pub mod pairing;
 pub mod plan;
+pub mod producer;
 pub mod supervise;
 
 use std::io::Read;
@@ -184,6 +185,9 @@ pub fn prepare(env: &mut Env, cwd: &Path, warn: &mut dyn FnMut(String)) -> Resul
         "node" => return Err(Refusal("web-supervisor: NOEVIA_FRONT=node is no longer supported: the Rust front owns sign-in and routes Node no longer has (sbstndalton/noevia#1071); set NOEVIA_FRONT=rust".to_owned())),
         other => return Err(Refusal(format!("web-supervisor: NOEVIA_FRONT must be rust, got '{other}'"))),
     }
+    // The front's own feature producer never runs beside Core (producer.rs); the script refuses it
+    // at this same point.
+    producer::check(env, front_only::enabled(env))?;
     let bin = env
         .get_or("NOEVIA_SERVER_BIN", DEFAULT_SERVER_BIN)
         .to_owned();

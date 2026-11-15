@@ -9,12 +9,15 @@
 //!   whatever `NOEVIA_SUPERVISOR_ENSURE` says, because nothing else would make the key or the schema,
 //! - starts only the front, told `NOEVIA_FRONT_ONLY=1` so it answers `/api/ready` itself and refuses
 //!   what is still Node's instead of proxying into a port nobody listens on,
+//! - tells the front to produce its own feature facts (`NOEVIA_RUST_FEATURE_PRODUCER=1`,
+//!   producer.rs): without Core nothing else would, and every feature would stay unavailable,
 //! - keeps the pair lock, the per-start store secret and start id, the stop signals and the exit
 //!   rules of the pair (the front's exit ends the container non-zero; TERM/INT exit 0).
 //!
-//! The mode runs only when the front advertises both [`CAPABILITY`] and the ensure capability in
-//! `--features`: an older front, told nothing about the missing Node, would report itself not
-//! ready forever and proxy every unported route into a closed port.
+//! The mode runs only when the front advertises [`CAPABILITY`], the ensure capability and the
+//! feature producer's in `--features`: an older front, told nothing about the missing Node, would
+//! report itself not ready forever, proxy every unported route into a closed port, or leave every
+//! feature unavailable.
 
 use std::path::Path;
 use std::time::Duration;
@@ -67,6 +70,7 @@ pub fn plan(
             )));
         }
     }
+    let producer = crate::producer::solo(env, features)?;
     // The one pairing rule that is about the front alone (pairing.rs): a configured code network
     // needs the front's guard, with or without Core.
     if !env.get("COWORK_CODE_NET_ADDR").is_empty() && !features.has("code-net-guard") {
@@ -119,6 +123,7 @@ pub fn plan(
         ),
         ("UI_DATA_DIR".to_owned(), data),
         (FRONT_FLAG.to_owned(), "1".to_owned()),
+        producer,
     ];
     Ok(Solo {
         front: ChildSpec {
@@ -139,7 +144,7 @@ mod tests {
     use super::*;
 
     fn both() -> Features {
-        Features::parse("rust-auth\nfront-only-v1\nboot-ensure-v1\n")
+        Features::parse("rust-auth\nfront-only-v1\nboot-ensure-v1\nrust-feature-producer\n")
     }
 
     fn get<'a>(set: &'a [(String, String)], key: &str) -> Option<&'a str> {
@@ -190,6 +195,11 @@ mod tests {
             Some("http://127.0.0.1:9021")
         );
         assert_eq!(get(&s.front.set, "UI_DATA_DIR"), Some("/data"));
+        assert_eq!(
+            get(&s.front.set, crate::producer::SWITCH),
+            Some("1"),
+            "the front alone is its own feature producer"
+        );
         assert_eq!(s.legacy_port, 9021);
         assert_eq!(s.store_port, 10021);
         // Nothing Node-only reaches the front.
@@ -250,6 +260,28 @@ mod tests {
     }
 
     #[test]
+    fn a_front_that_cannot_produce_its_features_is_refused_and_an_explicit_off_too() {
+        let without = Features::parse("rust-auth\nfront-only-v1\nboot-ensure-v1\n");
+        let err = plan(&Env::default(), "/f", &without, Path::new("/d"), &[0; 32], &[0; 16])
+            .err()
+            .map(|r| r.0)
+            .unwrap_or_default();
+        assert!(
+            err.contains("does not advertise rust-feature-producer"),
+            "{err}"
+        );
+        let off = Env::from_pairs([(crate::producer::SWITCH, "0")]);
+        let err = plan(&off, "/f", &both(), Path::new("/d"), &[0; 32], &[0; 16])
+            .err()
+            .map(|r| r.0)
+            .unwrap_or_default();
+        assert!(err.contains("leaves no feature producer"), "{err}");
+        // An inherited 1 (or nothing) gives the same start.
+        let on = Env::from_pairs([(crate::producer::SWITCH, "1")]);
+        assert_eq!(solo(&on), solo(&Env::default()));
+    }
+
+    #[test]
     fn ports_and_random_input_are_checked_as_for_the_pair() {
         let refuse = |env: Env, token: &[u8], start: &[u8]| {
             plan(&env, "/f", &both(), Path::new("/d"), token, start)
@@ -281,7 +313,9 @@ mod tests {
             .map(|r| r.0)
             .unwrap_or_default();
         assert!(err.contains("has no code-net-guard"), "{err}");
-        let guarded = Features::parse("front-only-v1\nboot-ensure-v1\ncode-net-guard\n");
+        let guarded = Features::parse(
+            "front-only-v1\nboot-ensure-v1\nrust-feature-producer\ncode-net-guard\n",
+        );
         assert!(plan(&env, "/f", &guarded, Path::new("/d"), &[0; 32], &[0; 16]).is_ok());
         // Unset: no guard needed.
         assert!(plan(
