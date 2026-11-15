@@ -20,7 +20,11 @@
 //!   becomes its characters in both), and a file that is not UTF-8 or holds a lone surrogate escape reads
 //!   as no file (Node reads it with U+FFFD / keeps the surrogate);
 //! - `stop()` during a scan stops the schedule for good: Node's tick re-arms its timer after a scan that
-//!   was running when `stop()` cleared it (sbstndalton/noevia#2841 item 1).
+//!   was running when `stop()` cleared it (sbstndalton/noevia#2841 item 1);
+//! - a stem the manager lists twice in one answer is registered once: Node registers it again, the manager
+//!   answers 409 (the name is taken by the first) and Node puts a model it has just set up on the never-retry
+//!   list, so it is never set up again once its settings are removed (noevia#2841 item 2). The recorder hands
+//!   Node the de-duplicated listing, so both sides make the same calls.
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -294,7 +298,11 @@ impl FolderSync {
         let stems = host.list_unregistered().map_err(|f| thrown(f.message))?;
         let fresh: Vec<String> = {
             let skip = self.skip_lock();
-            stems.into_iter().filter(|s| !skip.has(s)).collect()
+            let mut listed = HashSet::new();
+            stems
+                .into_iter()
+                .filter(|s| !skip.has(s) && listed.insert(s.clone()))
+                .collect()
         };
         let held = host.held_writes();
         let register_fresh = || {

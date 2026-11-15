@@ -47,7 +47,9 @@ async function play(scenario) {
         calls.push('list');
         const v = listQ.length ? listQ.shift() : { ok: [] };
         if (v.fail) throw fault(v.fail);
-        return v.ok;
+        // Named difference (noevia#2841 item 2): the Rust port registers a stem listed twice once; Node is
+        // handed the de-duplicated listing, so the second register (409, remembered) is not recorded.
+        return [...new Set(v.ok)];
       },
       register: async (stem) => {
         calls.push(`register:${stem}`);

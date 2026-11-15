@@ -341,3 +341,51 @@ fn stop_is_for_good() {
     sync.stop();
     assert!(sync.stopped());
 }
+
+#[test]
+fn a_stem_listed_twice_is_registered_once_and_never_remembered() {
+    // noevia#2841 item 2: Node registered it twice, and the second answer (409, the name is taken by the
+    // first) put a model it had just set up on the never-retry list. The port registers each stem of one
+    // listing once, so the scripted 409 is never asked for.
+    let dir = temp_dir("twice");
+    let out = play(
+        &json!({
+            "list": [{ "ok": ["qa-a", "qa-b", "qa-a"] }],
+            "register": { "qa-a": ["ok", { "status": 409, "message": "taken" }] },
+        }),
+        &dir,
+    );
+    assert_eq!(
+        out.calls,
+        [
+            "busy",
+            "list",
+            "busy",
+            "register:qa-a",
+            "busy",
+            "register:qa-b",
+            "reload"
+        ]
+    );
+    assert_eq!(out.state_after, None, "nothing remembered");
+    assert_eq!(
+        out.reports,
+        [r#"{"added":["qa-a","qa-b"],"skipped":[],"failed":[],"at":1000}"#]
+    );
+    assert_eq!(
+        out.logs,
+        ["[models] set up 2 new models from the models folder: qa-a, qa-b."]
+    );
+    // A stem already on the never-retry list is still skipped however often it is listed.
+    let seeded = temp_dir("twice-seeded");
+    let out = play(
+        &json!({ "state": r#"{"skip":["qa-a"]}"#, "list": [{ "ok": ["qa-a", "qa-a", "qa-c", "qa-c"] }] }),
+        &seeded,
+    );
+    assert_eq!(
+        out.calls,
+        ["busy", "list", "busy", "register:qa-c", "reload"]
+    );
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(seeded);
+}

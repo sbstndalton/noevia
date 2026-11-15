@@ -23,5 +23,7 @@ git -C ~/noevia-work/noevia-core worktree add --detach ~/noevia-work/wt/<name>-c
 
 ## Named differences
 
-See the crate documentation (`src/lib.rs`): non-string stems, non-string state entries, and `stop()`
-during a scan (Node re-arms its timer).
+See the crate documentation (`src/lib.rs`): non-string stems, non-string state entries, `stop()`
+during a scan (Node re-arms its timer), and a stem listed twice in one answer (registered once; Node's
+second register is refused and remembers a model it has just set up; the recorder hands Node the
+de-duplicated listing).

@@ -36,8 +36,8 @@
 //! The state file (`model-folder-sync.json`, the never-retry list) has one writer at a time: the front
 //! while the switch is `rust` (Core then builds no sync and never opens the file), Core otherwise. The
 //! switch changes only with a restart of both processes, so a flip hands the file over between runs;
-//! both sides read and write the same `{"version":1,"failed":[...]}` shape, and Core reads it at its
-//! start, so a flip back keeps the front's never-retry list.
+//! both sides read and write the same `{"skip":[...]}` shape (the last 500 stems), and Core reads it at
+//! its start, so a flip back keeps the front's never-retry list.
 use crate::model_maint::{reload::lease_lost, Maint};
 use crate::App;
 use js_json::JValue;
