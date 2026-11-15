@@ -108,20 +108,31 @@ fn write_marker(dir: &Path, at: &Path, path: &Path) -> std::io::Result<()> {
         if !dir.is_dir() {
             return Err(std::io::ErrorKind::NotFound.into());
         }
-        crate::store::create_dirs_below(dir, at)?;
-        let opened = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path);
-        match opened {
-            Ok(_) => return Ok(()),
-            // The folder was tidied away by another operation's end in between ([`tidy`]): again.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && attempt < 3 => attempt += 1,
+        let made = crate::store::create_dirs_below(dir, at).and_then(|()| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(path)
+                .map(drop)
+        });
+        match made {
+            Ok(()) => return Ok(()),
+            // A folder was tidied away by another operation's end in between ([`tidy`]): again (the
+            // marker's name is unique, so AlreadyExists is a folder that vanished, never the marker).
+            Err(e) if retry_after_tidy(&e) && attempt < 3 => attempt += 1,
             Err(e) => return Err(e),
         }
     }
+}
+
+/// A folder creation or open that lost a race with [`tidy`] (the folder vanished between two steps).
+fn retry_after_tidy(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::AlreadyExists
+    )
 }
 
 /// Removes `project`'s marker folder and `project-operations` when they are empty, so a user folder
@@ -281,7 +292,14 @@ pub fn remove_unless_busy(
         boot(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
-    if crate::store::create_dirs_below(dir, &aside).is_err() {
+    let mut attempt = 0;
+    let made = loop {
+        match crate::store::create_dirs_below(dir, &aside) {
+            Err(e) if retry_after_tidy(&e) && attempt < 3 => attempt += 1,
+            other => break other,
+        }
+    };
+    if made.is_err() {
         return;
     }
     let tags = [
@@ -521,6 +539,37 @@ mod tests {
             "a link is not followed"
         );
         assert!(!docs.join("keep.pdf").exists());
+    }
+
+    /// Markers are written while other operations end and tidy the folders away (bounded stress).
+    #[test]
+    fn a_marker_is_always_written_while_folders_are_tidied_away() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().to_path_buf();
+        let workers: Vec<_> = ["p", "q", "p"]
+            .into_iter()
+            .map(|project| {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    let mut missed = 0;
+                    for _ in 0..300 {
+                        let h = hold(&dir, project);
+                        if !h.written() {
+                            missed += 1;
+                        }
+                        drop(h);
+                        remove_unless_busy(&dir, project, vec![dir.join("none")], None);
+                    }
+                    missed
+                })
+            })
+            .collect();
+        let missed: u32 = workers.into_iter().map(|w| w.join().unwrap()).sum();
+        assert_eq!(missed, 0, "every marker was written");
+        assert!(
+            !dir.join(DIR).exists(),
+            "and every folder tidied at the end"
+        );
     }
 
     #[test]
