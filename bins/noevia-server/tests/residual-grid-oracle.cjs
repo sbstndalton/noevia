@@ -70,6 +70,8 @@ const FAMILIES = {
 // - POST /api/integrations/storage/test with `{}`: the empty baseUrl is refused
 //   (storage_integration_routes.rs:1110-1114) or, if approved, yields the unparsable target `/`
 //   (:1128-1130), both before the only fetch (:1136).
+// - POST /api/integrations/storage/space with `{}`: the empty baseUrl is refused
+//   (storage_integration_routes.rs:1332), before the only fetch (:1353); it saves nothing.
 // - POST /api/providers/test with `{}`: 400 valid baseUrl required (provider_test_routes.rs:397-398)
 //   before any probe.
 // - POST /api/models/machines with `{}`: the empty action is neither tune nor tuneAbort, so it
