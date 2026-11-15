@@ -1,5 +1,6 @@
 //! Parity with build/web-supervisor.sh: the script's own suite (tests/parity/test-web-supervisor.sh,
-//! copied with the script at noevia 11bf2da7) drives this binary through stub `node` and front
+//! copied with the script at noevia 11bf2da7, refreshed to main 728e0f10 + branch
+//! council/p29-4-feature-producer-refusal e0824fb8) drives this binary through stub `node` and front
 //! processes, then the bash reference, in the same environment. Both must pass every check.
 //! Needs bash >= 4.3 and a real `node` (the stubs hand `node -e` probes to it); without node the
 //! test says so and skips, except under CI (`CI` set), where it fails. The suite's check count is

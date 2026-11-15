@@ -11,7 +11,8 @@
 //! and started alone (front_only.rs) and produces its own feature facts (producer.rs).
 //!
 //! Behaviour oracle: tests/parity/test-web-supervisor.sh (the script's own suite, copied with the
-//! script at noevia 11bf2da7) runs against this binary in tests/parity.rs.
+//! script at noevia 11bf2da7, refreshed to main 728e0f10 + council/p29-4-feature-producer-refusal
+//! e0824fb8) runs against this binary in tests/parity.rs.
 
 pub mod ensure;
 pub mod env;
