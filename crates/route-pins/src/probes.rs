@@ -73,6 +73,10 @@ pub enum ProbeKind {
     Known {
         file: String,
         filter: Filter,
+        /// The lines reach grep through a bash here-string of a command substitution (`<<<"$(code_lines F)"`, and
+        /// `code_has`' own `<<<"$code"`): the substitution drops the trailing newlines and the here-string adds
+        /// one, so trailing empty lines are gone and an empty text is ONE empty line (`grep -v x` matches it).
+        here: bool,
         test: Test,
     },
     /// A part is computed at run time (`why`); `file` when at least the core file is known.
@@ -528,9 +532,9 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
         j += 1;
     }
     // The input: one file, a here-string, or the pipe from `code_lines F |` / `cat F |`.
-    let (file, filter) = if let [f] = files.as_slice() {
+    let (file, filter, here_input) = if let [f] = files.as_slice() {
         match ctx.core_path(f) {
-            Some(Some(p)) => (p, Filter::Raw),
+            Some(Some(p)) => (p, Filter::Raw, false),
             Some(None) => return Found::Elsewhere,
             None => return dynamic(None, "the file is computed at run time"),
         }
@@ -538,7 +542,7 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
         return dynamic(None, "grep over several files");
     } else if let Some(h) = here {
         match ctx.input(h, 0) {
-            Some((Some(p), filter)) => (p, filter),
+            Some((Some(p), filter)) => (p, filter, true),
             Some((None, _)) => return Found::Elsewhere,
             None => return dynamic(None, "the here-string is computed at run time"),
         }
@@ -555,7 +559,7 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
             return dynamic(None, "grep reads a pipe");
         };
         match ctx.core_path(f) {
-            Some(Some(p)) => (p, filter),
+            Some(Some(p)) => (p, filter, false),
             Some(None) => return Found::Elsewhere,
             None => return dynamic(None, "the piped file is computed at run time"),
         }
@@ -573,6 +577,7 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
     Found::Probe(ProbeKind::Known {
         file,
         filter,
+        here: here_input,
         test: Test::Grep {
             syntax,
             pattern,
@@ -610,7 +615,13 @@ fn function_at(ctx: &Ctx, toks: &[Tok], k: usize, requires: bool) -> Found {
     } else {
         Filter::CodeHas
     };
-    Found::Probe(ProbeKind::Known { file, filter, test })
+    // code_has greps its awk output through `<<<"$code"`; core_requires reads the file itself.
+    Found::Probe(ProbeKind::Known {
+        file,
+        filter,
+        here: !requires,
+        test,
+    })
 }
 
 /// A helper of the scripts that reads a core module by evaluating it (`*_core_version`, `*_core_owner`,
@@ -634,6 +645,7 @@ fn evaluator_at(ctx: &Ctx, toks: &[Tok], k: usize, helper: &str) -> Found {
         Some(Some(file)) => Found::Probe(ProbeKind::Known {
             file,
             filter: Filter::Raw,
+            here: false,
             test: Test::Evaluated {
                 helper: helper.to_string(),
             },
@@ -716,6 +728,18 @@ fn grep_lines(text: &str) -> Vec<&str> {
         v.pop();
     }
     v
+}
+
+/// The lines grep reads from a here-string of `lines` (see [`ProbeKind::Known`]'s `here`): trailing empty lines
+/// dropped, and one empty line when nothing is left.
+pub fn here_lines(mut lines: Vec<&str>) -> Vec<&str> {
+    while lines.last() == Some(&"") {
+        lines.pop();
+    }
+    if lines.is_empty() {
+        lines.push("");
+    }
+    lines
 }
 
 /// The lines a filter keeps.
@@ -897,7 +921,13 @@ fn requires_answer(text: &str, module: &str) -> Answer {
 
 /// The probe's answer on `tree`; None for a dynamic probe.
 pub fn answer(probe: &Probe, tree: &Tree) -> Option<Answer> {
-    let ProbeKind::Known { file, filter, test } = &probe.kind else {
+    let ProbeKind::Known {
+        file,
+        filter,
+        here,
+        test,
+    } = &probe.kind
+    else {
         return None;
     };
     let Some(text) = tree.get(file) else {
@@ -912,13 +942,11 @@ pub fn answer(probe: &Probe, tree: &Tree) -> Option<Answer> {
             pattern,
             whole_line,
             invert,
-        } => grep_answer(
-            &filtered(text, *filter),
-            *syntax,
-            pattern,
-            *whole_line,
-            *invert,
-        ),
+        } => {
+            let lines = filtered(text, *filter);
+            let lines = if *here { here_lines(lines) } else { lines };
+            grep_answer(&lines, *syntax, pattern, *whole_line, *invert)
+        }
         Test::Requires { module } => requires_answer(text, module),
         Test::Evaluated { helper } => Answer::Unchecked(format!("{helper} evaluates the module")),
     })

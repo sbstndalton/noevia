@@ -15,7 +15,12 @@ fn tree(files: &[(&str, &str)]) -> Tree {
 
 fn known(p: &Probe) -> (&str, Filter, &Test) {
     match &p.kind {
-        ProbeKind::Known { file, filter, test } => (file.as_str(), *filter, test),
+        ProbeKind::Known {
+            file,
+            filter,
+            test,
+            ..
+        } => (file.as_str(), *filter, test),
         other => panic!("not known: {other:?} at {}", p.text),
     }
 }
@@ -573,4 +578,41 @@ fn review_fixes_continuations_patterns_helpers() {
     assert_eq!((e.unresolved.len(), e.clean()), (1, true));
     assert!(report(&e).contains("- no known file (read with the pairing block) s:1"));
     assert_eq!(flips(&p, &b, &b), Effect::default());
+}
+
+/// Review G of p20: bash's here-string of a command substitution. Checked with bash 5.3.9 and GNU grep 3.12 on MS02
+/// (each probe of this test too, over the same file):
+/// `grep -qv x <<<"$(printf '')"` is 0 (one empty line), `grep -qv x "$empty_file"` is 1 (no line),
+/// `grep -c '' <<<"$(printf 'a\n\n\n')"` is 1 (trailing empty lines gone), `printf 'a\n\n\n' | grep -c ''` is 3.
+#[test]
+fn here_strings_drop_trailing_empty_lines_and_never_read_nothing() {
+    assert_eq!(here_lines(vec![]), vec![""]);
+    assert_eq!(here_lines(vec!["", ""]), vec![""]);
+    assert_eq!(here_lines(vec!["a", "", ""]), vec!["a"]);
+    assert_eq!(here_lines(vec!["", "a"]), vec!["", "a"]);
+    let script = "grep -qv 'x' <<<\"$(code_lines \"$tree/core/a\")\"\n\
+                  grep -qv 'x' \"$tree/core/a\"\n\
+                  code_lines \"$tree/core/a\" | grep -qv 'x'\n\
+                  code_has \"$tree/core/a\" '^$'\n\
+                  grep -qx '' <<<\"$(cat \"$tree/core/a\")\"\n";
+    let p = scan("s", script);
+    assert_eq!(p.len(), 5);
+    let here: Vec<bool> = p
+        .iter()
+        .map(|p| matches!(p.kind, ProbeKind::Known { here: true, .. }))
+        .collect();
+    assert_eq!(here, vec![true, false, false, true, true]);
+    // Only comment lines: code_lines keeps nothing.
+    let comments = tree(&[("a", "// one\n// two\n")]);
+    let got: Vec<Option<Answer>> = p.iter().map(|p| answer(p, &comments)).collect();
+    assert_eq!(
+        got,
+        vec![
+            Some(Answer::Match(true)),  // one empty line, not x
+            Some(Answer::Match(true)),  // the raw comment lines hold no x
+            Some(Answer::Match(false)), // the pipe carries no line
+            Some(Answer::Match(true)),  // code_has' awk printed nothing: one empty line matches ^$
+            Some(Answer::Match(false)), // cat keeps the comment lines: none is empty
+        ]
+    );
 }
