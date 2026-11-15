@@ -138,6 +138,11 @@ pub struct Config {
     /// store is configured, which the supervisor always does and Node needs): a front that could
     /// not tell a running reply from an interrupted one never starts there.
     pub start_id: Option<String>,
+    /// `NOEVIA_FRONT_ONLY=1` (only that value): the web supervisor started this front without Node
+    /// (its NOEVIA_SUPERVISOR_FRONT_ONLY mode, which prepared the key and the schema first). The
+    /// front then answers `/api/ready` from its own state and refuses what is still Node's instead
+    /// of proxying it into a port nobody listens on (legacy_proxy.rs `detached`). Unset: as before.
+    pub front_only: bool,
     /// Track R8: which accounts' chat turns the native executor runs (`NOEVIA_CHAT_EXECUTOR`, chat_native.rs);
     /// default: none (every turn relayed to core as before). A value it cannot read refuses startup.
     pub chat_executor: crate::chat_native::Switch,
@@ -302,6 +307,10 @@ impl Config {
         // The front always owns them (Node no longer has them), so everything they need is a
         // startup requirement: a build without one of them, or an environment they cannot serve
         // from, refuses to start instead of leaving the route unanswered.
+        // A front alone builds its clients of Node from a lookup without Node's address and secret
+        // (node_link.rs): none of them dials the reserved port or sends the per-start secret.
+        let front_only = get(FRONT_ONLY).as_deref() == Some("1");
+        let node = crate::node_link::lookup(&get, front_only);
         let rust_auth = server_store::RustAuth::owned();
         let rust_projects = server_store::RustProjects::owned();
         let retired = retired_flags(&get);
@@ -331,7 +340,7 @@ impl Config {
                 engine.kind(),
                 &engine,
                 std::sync::Arc::clone(&sizing),
-                &get,
+                &node,
             )
             .map_err(|e| format!("model maintenance: {e}"))?,
         );
@@ -434,9 +443,17 @@ impl Config {
         let feature_producer = crate::feature_producer::Switch::parse(
             get(crate::feature_producer::SWITCH).as_deref(),
         )?;
+        // Node registers its own feature session at boot and the runtime holds one: the front
+        // produces only when it runs alone (the web supervisor refuses the switch beside Node too).
+        if feature_producer == crate::feature_producer::Switch::On && !front_only {
+            return Err(format!(
+                "{}=1 needs {FRONT_ONLY}=1: Node beside this front produces the feature facts itself",
+                crate::feature_producer::SWITCH
+            ));
+        }
         let research = std::sync::Arc::new(crate::research_routes::Research::new(
             crate::research_routes::Settings::from_lookup(
-                &get,
+                &node,
                 format!("http://{}", upstream.authority()),
             )?,
         )?);
@@ -453,7 +470,7 @@ impl Config {
             research,
             approval_revocation: crate::approval_revocation::Revoker::new(
                 format!("http://{}", upstream.authority()),
-                get("NOEVIA_PROJECT_STORE_TOKEN"),
+                node(crate::node_link::SECRET),
             ),
             upstream,
             dist: get("NOEVIA_WEB_DIST")
@@ -526,6 +543,7 @@ impl Config {
             reasoning_defaults: server_reasoning_settings::read::Defaults::from_lookup(&get),
             secrets_rotate: get("NOEVIA_RUST_SECRETS_ROTATE").as_deref() == Some("1"),
             start_id,
+            front_only,
             rust_chatgpt_status,
             #[cfg(feature = "rust-chatgpt-status")]
             chatgpt_oauth: Some(crate::chatgpt_oauth_routes::Settings::from_lookup(
@@ -569,6 +587,9 @@ pub const RETIRED_SWITCHES: &[&str] = &[
     "NOEVIA_RUST_ROUTING_MODE",
     "NOEVIA_RUST_PROJECTS",
 ];
+
+/// Set by the web supervisor on a front it starts without Node (see [`Config::front_only`]).
+pub const FRONT_ONLY: &str = "NOEVIA_FRONT_ONLY";
 
 /// The cargo features the permanent front routes need, and whether this build has each. The
 /// web supervisor checks the same names in `--features` before starting either process.
@@ -976,6 +997,94 @@ mod export_tests {
             // Without the store (a front run alone, as the replay tools do) it may be absent.
             assert_eq!(lookup(&[UP, DATA]).unwrap().start_id, None);
         }
+    }
+
+    #[test]
+    fn front_only_is_on_for_exactly_one() {
+        // A build without every front route feature refuses to configure (see above).
+        if !FRONT_ROUTE_FEATURES.iter().all(|(_, on)| *on) {
+            return;
+        }
+        assert!(!lookup(&[UP, DATA]).unwrap().front_only);
+        for off in ["", "0", "true", " 1", "1 ", "yes"] {
+            assert!(
+                !lookup(&[UP, DATA, (FRONT_ONLY, off)]).unwrap().front_only,
+                "{off:?}"
+            );
+        }
+        assert!(lookup(&[UP, DATA, (FRONT_ONLY, "1")]).unwrap().front_only);
+    }
+
+    /// A stand-in Node on a free loopback port: counts the connections it is offered and drops each.
+    async fn stand_in_node() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = std::sync::Arc::clone(&hits);
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+        (base, hits)
+    }
+
+    #[tokio::test]
+    async fn a_front_alone_sends_nothing_to_node_and_the_pair_does() {
+        if !FRONT_ROUTE_FEATURES.iter().all(|(_, on)| *on) {
+            return;
+        }
+        let (base, hits) = stand_in_node().await;
+        let count = || hits.load(std::sync::atomic::Ordering::SeqCst);
+        let up = (crate::node_link::BASE, base.as_str());
+        let wait = std::time::Duration::from_secs(2);
+        let body = serde_json::json!({});
+
+        // Alone: the per-start secret is set, the stand-in listens on the configured address, and no
+        // client of Node reaches it (node_link.rs).
+        let alone = lookup(&[up, DATA, STORE_TOKEN, (FRONT_ONLY, "1")]).unwrap();
+        assert!(alone.front_only);
+        assert_eq!(alone.research.front_token(), None);
+        assert!(alone
+            .research
+            .node_call("/internal/tasks/facts", &body, wait)
+            .await
+            .is_none());
+        assert!(alone
+            .research
+            .node_open("/internal/model-downloads-read/facts", &body, wait)
+            .await
+            .is_none());
+        assert!(alone
+            .research
+            .admission()
+            .enter_gate(crate::chat_admission::Gate::Chat)
+            .await
+            .is_err());
+        assert!(alone.approval_revocation.ack("user-1", None).await.is_err());
+        assert!(matches!(
+            alone.maint.node.load_refusal("model-a").await,
+            crate::model_maint::node_lease::LoadDecision::Unavailable
+        ));
+        assert_eq!(count(), 0, "a front alone dialled Node");
+
+        // The pair, on the same stand-in: the bridge and the leases dial it, so the zero above is not a
+        // listener nobody could reach.
+        let pair = lookup(&[up, DATA, STORE_TOKEN]).unwrap();
+        assert!(!pair.front_only);
+        assert_eq!(pair.research.front_token(), Some(STORE_TOKEN.1));
+        let _ = pair
+            .research
+            .node_call("/internal/tasks/facts", &body, wait)
+            .await;
+        let bridge = count();
+        assert!(bridge >= 1, "the pair's bridge never reached the stand-in");
+        let _ = pair.maint.node.load_refusal("model-a").await;
+        assert!(
+            count() > bridge,
+            "the pair's leases never reached the stand-in"
+        );
     }
 
     #[test]

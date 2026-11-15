@@ -295,12 +295,20 @@ async fn server_main() -> ExitCode {
             config.dist.display()
         );
     }
+    if config.front_only {
+        println!(
+            "noevia-server: {}",
+            noevia_server::node_link::alone_summary()
+        );
+    }
+    let legacy = if config.front_only {
+        "none: front only".to_owned()
+    } else {
+        config.upstream.authority()
+    };
     println!(
         "noevia-server listening on http://{}:{} (legacy upstream {}, trust proxy {})",
-        config.host,
-        config.port,
-        config.upstream.authority(),
-        config.trust_proxy
+        config.host, config.port, legacy, config.trust_proxy
     );
     let app = App::new(config);
     noevia_server::extraction::spawn(&app);
@@ -413,9 +421,12 @@ async fn server_main() -> ExitCode {
         };
     // #697: the memory watchdog (Core's inference-budget-watch.cjs, which Core no longer starts:
     // rust-budget-watch). Its first reading is one interval from now; it stops with the server.
+    // A front alone: the watchdog asks Node nothing (node_link.rs); without Node's budget its tick reads NaN
+    // and does nothing, as it did against a Node that is down (CONTINUE: a native budget source).
+    let env = |k: &str| std::env::var(k).ok();
     let budget_watch = noevia_server::model_maint::budget_watch::spawn(
         &app.config.maint,
-        &|k: &str| std::env::var(k).ok(),
+        &noevia_server::node_link::lookup(&env, app.config.front_only),
         stop_rx.clone(),
     );
     let mut stop_wait = stop_rx.clone();

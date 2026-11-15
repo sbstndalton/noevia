@@ -785,7 +785,9 @@ mod tests {
         for bad in ["yes", "true", " 1", "2"] {
             assert!(fixture(&[(SWITCH, bad)]).is_err(), "{bad:?}");
         }
-        let (_dir, _db, app) = fixture(&[(SWITCH, "1")])?;
+        // Beside Node the front refuses to produce (Node registers its own session).
+        assert!(fixture(&[(SWITCH, "1")]).is_err());
+        let (_dir, _db, app) = fixture(&[(SWITCH, "1"), (crate::config::FRONT_ONLY, "1")])?;
         assert_eq!(app.config.feature_producer, Switch::On);
         let producer = start(&app, &lookup(&[])).await?.ok_or("on")?;
         let controller = app
@@ -813,6 +815,7 @@ mod tests {
                 "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
                 "UI_DATA_DIR" => Some(data.clone()),
                 SWITCH => switch.map(str::to_owned),
+                crate::config::FRONT_ONLY => switch.map(|_| "1".to_owned()),
                 _ => None,
             })?;
             let app = App::new(config);
