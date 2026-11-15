@@ -300,7 +300,6 @@ mod tests {
         );
     }
 
-    /// createKiwixTools's URL check.
     /// noevia#2667: a store that cannot be read answers not ready until a value was read, keeps the last
     /// one read from the same controller afterwards, and a later read takes over.
     #[test]
@@ -334,6 +333,7 @@ mod tests {
         );
     }
 
+    /// createKiwixTools's URL check.
     #[test]
     fn kiwix_url_check() {
         for ok in [

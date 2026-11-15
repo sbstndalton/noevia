@@ -443,6 +443,23 @@ mod tests {
     }
 
     #[test]
+    fn a_list_that_cannot_be_looked_at_never_matches() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            list_stamp(root.path()),
+            list_stamp(root.path()),
+            "no file: equal"
+        );
+        let file = root.path().join("not-a-folder");
+        std::fs::write(&file, "").unwrap();
+        assert_ne!(
+            list_stamp(&file),
+            list_stamp(&file),
+            "unreadable: never equal"
+        );
+    }
+
+    #[test]
     fn what_an_earlier_start_left_set_aside_is_put_back() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
