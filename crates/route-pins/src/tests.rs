@@ -454,6 +454,47 @@ fn the_pin_table_never_pins_a_pattern_whose_probes_disagree_or_a_switch() {
 }
 
 #[test]
+fn the_early_pin_table_leaves_out_stubs_that_run_after_sign_in() {
+    let mut late = stub(
+        "server/rust-late.cjs",
+        vec![
+            refusal("POST", "/api/l", "/api/l", BODY),
+            refusal("GET", "/api/shared", "/api/shared", BODY),
+        ],
+    );
+    late.pathname_arg = true;
+    let plain = stub(
+        "server/rust-plain.cjs",
+        vec![
+            refusal("PUT", "/api/p", "/api/p", BODY),
+            refusal("GET", "/api/shared", "/api/shared", r#"{"error":"plain"}"#),
+        ],
+    );
+    let r = synthetic(vec![late, plain]);
+    let none = |_: &str, _: &str| false;
+    // Every stub: the late one is first in chain order and takes the shared request.
+    let all = PinTable::leaked(&r, &none);
+    assert_eq!(all.len(), 3);
+    assert_eq!(
+        all.lookup("GET", "/api/shared", false)
+            .map(|x| x.body.as_slice()),
+        Some(BODY.as_bytes())
+    );
+    // Early: the late stub's own refusal is gone, and the shared request depends on who asks, so it is a conflict.
+    let early = PinTable::early(&r, &none);
+    assert_eq!(early.len(), 1);
+    assert!(early.lookup("PUT", "/api/p", false).is_some());
+    assert!(early.lookup("POST", "/api/l", false).is_none());
+    assert!(early.lookup("GET", "/api/shared", false).is_none());
+    assert!(early
+        .conflicts()
+        .contains(&("GET".to_string(), "/api/shared".to_string(), false)));
+    // answer() reads the trailing slash off the concrete path, the recorder's rule (a bare `/` has none).
+    assert!(early.answer("PUT", "/api/p", "/api/p").is_some());
+    assert!(early.answer("PUT", "/api/p", "/api/p/").is_none());
+}
+
+#[test]
 fn the_pin_table_is_empty_when_the_front_answers_everything() {
     let all = |_: &str, _: &str| true;
     assert!(PinTable::leaked(&rec(), &all).is_empty());

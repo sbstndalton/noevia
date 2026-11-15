@@ -470,10 +470,32 @@ pub struct PinTable {
 impl PinTable {
     /// Built from what the first matching stub in core's order answers for each forwarded request.
     pub fn leaked(rec: &Recording, front: &dyn Front) -> PinTable {
+        PinTable::build(rec, front, |_| true)
+    }
+
+    /// [`PinTable::leaked`] without the stubs core calls only after its sign-in check ([`Stub::pathname_arg`]): a
+    /// signed-out request never reaches those, so their recorded reply is not what Node gives everyone. This is the
+    /// table a front may answer from before it knows who is asking (the noevia-server `refusal_pins` step).
+    pub fn early(rec: &Recording, front: &dyn Front) -> PinTable {
+        PinTable::build(rec, front, |s| !s.pathname_arg)
+    }
+
+    fn build(rec: &Recording, front: &dyn Front, keep: impl Fn(&Stub) -> bool) -> PinTable {
         let mut table = PinTable::default();
         let mut taken: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut left_out: BTreeSet<(String, String)> = BTreeSet::new();
         for s in &rec.stubs {
             if s.error.is_some() || !s.switched.is_empty() || !s.env.is_empty() {
+                continue;
+            }
+            // A left-out stub still runs in core's chain: a later stub refusing the same request answers it only for
+            // some callers, so that key is a conflict, never a pin.
+            if !keep(s) {
+                for r in &s.refusals {
+                    if r.error.is_none() && !front.answers(&r.method, &r.path) {
+                        left_out.insert((r.method.clone(), r.path.clone()));
+                    }
+                }
                 continue;
             }
             for r in &s.refusals {
@@ -493,6 +515,11 @@ impl PinTable {
                     r.path.len() > 1 && r.path.ends_with('/'),
                 );
                 let reply = reply_of(r);
+                if left_out.contains(&(r.method.clone(), r.path.clone())) {
+                    table.pins.remove(&key);
+                    table.conflicts.insert(key);
+                    continue;
+                }
                 if table.conflicts.contains(&key) {
                     continue;
                 }
@@ -509,6 +536,12 @@ impl PinTable {
             }
         }
         table
+    }
+
+    /// The pinned reply for a concrete request path, given the routes.toml pattern the caller's matcher resolved it
+    /// to: the trailing slash is read from `path` the way the recorder keyed it (a bare `/` has none).
+    pub fn answer(&self, method: &str, pattern: &str, path: &str) -> Option<&Reply> {
+        self.lookup(method, pattern, path.len() > 1 && path.ends_with('/'))
     }
 
     pub fn lookup(&self, method: &str, pattern: &str, trailing_slash: bool) -> Option<&Reply> {
