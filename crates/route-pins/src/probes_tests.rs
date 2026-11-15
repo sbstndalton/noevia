@@ -106,9 +106,13 @@ fn shell_words() {
 
 #[test]
 fn assignments_resolve_once_and_refuse_two_values() {
-    let vars =
-        assignments("a=\"$tree/core\"\nb=\"$a/server\"\nlocal c=1\nc=2\nif x; then d=3; fi\n");
-    let ctx = Ctx { vars: &vars };
+    let script = "a=\"$tree/core\"\nb=\"$a/server\"\nlocal c=1\nc=2\nif x; then d=3; fi\n";
+    let vars = assignments(script);
+    let all = all_assignments(script);
+    let ctx = Ctx {
+        vars: &vars,
+        all: &all,
+    };
     assert_eq!(
         ctx.text(&[Part::Var("b".into())], 0).as_deref(),
         Some("$tree/core/server")

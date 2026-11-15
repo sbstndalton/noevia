@@ -379,6 +379,19 @@ fn lit(tok: Option<&Tok>) -> Option<&str> {
 /// Every `name=value` assignment in the script (a name with two different values maps to None).
 fn assignments(script: &str) -> BTreeMap<String, Option<Vec<Part>>> {
     let mut vars: BTreeMap<String, Option<Vec<Part>>> = BTreeMap::new();
+    for (name, values) in all_assignments(script) {
+        let one = match values.as_slice() {
+            [v] => Some(v.clone()),
+            _ => None,
+        };
+        vars.insert(name, one);
+    }
+    vars
+}
+
+/// Every distinct value each name is assigned in the script, in first-seen order.
+fn all_assignments(script: &str) -> BTreeMap<String, Vec<Vec<Part>>> {
+    let mut vars: BTreeMap<String, Vec<Vec<Part>>> = BTreeMap::new();
     for line in script.lines() {
         let toks = tokens(line);
         for (k, t) in toks.iter().enumerate() {
@@ -407,22 +420,22 @@ fn assignments(script: &str) -> BTreeMap<String, Option<Vec<Part>>> {
                 value.push(Part::Lit(rest.to_string()));
             }
             value.extend(parts.iter().skip(1).cloned());
-            match vars.get(name) {
-                None => {
-                    vars.insert(name.to_string(), Some(value));
-                }
-                Some(Some(old)) if *old == value => {}
-                Some(_) => {
-                    vars.insert(name.to_string(), None);
-                }
+            let values = vars.entry(name.to_string()).or_default();
+            if !values.contains(&value) {
+                values.push(value);
             }
         }
     }
     vars
 }
 
+/// At most this many texts per word when variables with several values are expanded.
+const MAX_CANDIDATES: usize = 32;
+
 struct Ctx<'a> {
     vars: &'a BTreeMap<String, Option<Vec<Part>>>,
+    /// Every value of each name ([`all_assignments`]): a word over a name assigned twice reads one of them.
+    all: &'a BTreeMap<String, Vec<Vec<Part>>>,
 }
 
 impl Ctx<'_> {
@@ -444,6 +457,52 @@ impl Ctx<'_> {
             }
         }
         Some(out)
+    }
+
+    /// Every text the word can have when each variable takes one of the values the script assigns it (a variable
+    /// assigned once is that value; `$tree`/`$PWD` kept). Empty when a part is never assigned, is a substitution,
+    /// or the expansion exceeds [`MAX_CANDIDATES`] (then the caller keeps its computed probe of no file).
+    fn candidates(&self, parts: &[Part], depth: usize) -> Vec<String> {
+        let mut texts = vec![String::new()];
+        for p in parts {
+            let options: Vec<String> = match p {
+                Part::Lit(s) => vec![s.clone()],
+                Part::Var(v) if v == "tree" || v == "PWD" => vec![format!("${v}")],
+                Part::Var(v) if depth < 6 => {
+                    let mut o = Vec::new();
+                    for value in self.all.get(v).map(Vec::as_slice).unwrap_or_default() {
+                        let sub = self.candidates(value, depth + 1);
+                        if sub.is_empty() {
+                            return Vec::new();
+                        }
+                        o.extend(sub);
+                    }
+                    o
+                }
+                _ => Vec::new(),
+            };
+            if options.is_empty() || texts.len() * options.len() > MAX_CANDIDATES {
+                return Vec::new();
+            }
+            texts = texts
+                .iter()
+                .flat_map(|t| options.iter().map(move |o| format!("{t}{o}")))
+                .collect();
+        }
+        texts.dedup();
+        texts
+    }
+
+    /// The core files a computed file word can name ([`Ctx::candidates`] that start in core), deduplicated.
+    fn core_candidates(&self, parts: &[Part]) -> BTreeSet<String> {
+        self.candidates(parts, 0)
+            .into_iter()
+            .filter_map(|t| {
+                t.strip_prefix("$tree/core/")
+                    .or_else(|| t.strip_prefix("$PWD/"))
+                    .map(str::to_string)
+            })
+            .collect()
     }
 
     /// The core path a file word names: `Some(Some(path))` for core, `Some(None)` for a known non-core path,
@@ -497,6 +556,8 @@ fn is_end(tok: &Tok) -> bool {
 
 enum Found {
     Probe(ProbeKind),
+    /// Several probes: a computed file word that can name any of these core files.
+    Many(Vec<ProbeKind>),
     /// Reads a path that is not core: not a probe of core.
     Elsewhere,
 }
@@ -506,6 +567,24 @@ fn dynamic(file: Option<String>, why: &str) -> Found {
         file,
         why: why.to_string(),
     })
+}
+
+/// A file word computed at run time: one computed probe per core file it can name (a variable the script assigns
+/// several values, p22 review item 8: each blocks on an edit of its file), else one computed probe of no file.
+fn computed_file(ctx: &Ctx, parts: &[Part], why: &str) -> Found {
+    let files = ctx.core_candidates(parts);
+    if files.is_empty() {
+        return dynamic(None, why);
+    }
+    Found::Many(
+        files
+            .into_iter()
+            .map(|f| ProbeKind::Dynamic {
+                file: Some(f),
+                why: format!("{why}: a variable with several values can name this file"),
+            })
+            .collect(),
+    )
 }
 
 /// The grep command whose name is at `toks[k]`.
@@ -588,7 +667,7 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
         match ctx.core_path(f) {
             Some(Some(p)) => (p, Filter::Raw, false),
             Some(None) => return Found::Elsewhere,
-            None => return dynamic(None, "the file is computed at run time"),
+            None => return computed_file(ctx, f, "the file is computed at run time"),
         }
     } else if files.len() > 1 {
         return dynamic(None, "grep over several files");
@@ -667,7 +746,7 @@ fn function_at(ctx: &Ctx, toks: &[Tok], k: usize, requires: bool) -> Found {
     let file = match ctx.core_path(f) {
         Some(Some(p)) => p,
         Some(None) => return Found::Elsewhere,
-        None => return dynamic(None, "the file is computed at run time"),
+        None => return computed_file(ctx, f, "the file is computed at run time"),
     };
     let Some(arg) = ctx.text(p, 0) else {
         return dynamic(Some(file), "the pattern is computed at run time");
@@ -723,7 +802,7 @@ fn evaluator_at(ctx: &Ctx, toks: &[Tok], k: usize, helper: &str) -> Found {
             },
         }),
         Some(None) => Found::Elsewhere,
-        None => dynamic(None, "the file is computed at run time"),
+        None => computed_file(ctx, f, "the file is computed at run time"),
     }
 }
 
@@ -731,7 +810,11 @@ fn evaluator_at(ctx: &Ctx, toks: &[Tok], k: usize, helper: &str) -> Found {
 /// themselves (`code_has() {` … with `"$1"`) are computed, so they come out as dynamic only if they name core.
 pub fn scan(name: &str, script: &str) -> Vec<Probe> {
     let vars = assignments(script);
-    let ctx = Ctx { vars: &vars };
+    let all = all_assignments(script);
+    let ctx = Ctx {
+        vars: &vars,
+        all: &all,
+    };
     let mut out = Vec::new();
     for (n, line) in script.lines().enumerate() {
         for kind in line_probes(&ctx, line) {
@@ -839,7 +922,7 @@ fn sed_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
         [_, f] => match ctx.core_path(f) {
             Some(Some(p)) => (p, Filter::Raw),
             Some(None) => return Found::Elsewhere,
-            None => return dynamic(None, "the file is computed at run time"),
+            None => return computed_file(ctx, f, "the file is computed at run time"),
         },
         // `sed … <<<"$code"` (here-string lines) and `sed … < F`.
         [_] if here.is_some() => match here.and_then(|h| ctx.input(h, 0)) {
@@ -1151,7 +1234,14 @@ fn line_probes(ctx: &Ctx, line: &str) -> Vec<ProbeKind> {
                 Some(h) if is_evaluator(h) => evaluator_at(ctx, toks, k, h),
                 _ => continue,
             };
-            let Found::Probe(kind) = found else { continue };
+            let kind = match found {
+                Found::Probe(kind) => kind,
+                Found::Many(kinds) => {
+                    out.extend(kinds);
+                    continue;
+                }
+                Found::Elsewhere => continue,
+            };
             // A computed probe that names no core path at all is not one of core's (e.g. a helper's own body).
             if let ProbeKind::Dynamic { file: None, .. } = kind {
                 if !(line.contains("$tree/core")
@@ -1261,7 +1351,10 @@ fn table_loops(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) {
             for (v, value) in names.iter().zip(read_fields(row, names.len())) {
                 vars.insert((*v).to_string(), Some(vec![Part::Lit(value)]));
             }
-            let row_ctx = Ctx { vars: &vars };
+            let row_ctx = Ctx {
+                vars: &vars,
+                all: ctx.all,
+            };
             for (i, l) in &body {
                 for kind in line_probes(&row_ctx, l) {
                     expanded.push(Probe {
