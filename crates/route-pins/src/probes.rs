@@ -70,6 +70,17 @@ pub enum Test {
     /// `process.argv[1]`): the module and every file its static requires reach run, so a change to any of them is
     /// undecided.
     Loads { via: String },
+    /// `sed -n 's/RE/…/p'` (flags `p`/`g` only): what it prints is a function of the lines RE matches, so the answer
+    /// is that list ([`Answer::Lines`]); a version or header the pairing reads this way changes only with them.
+    SedPrint { syntax: Syntax, pattern: String },
+    /// The assembler's `ex_set_has CODE NAME OP`: awk finds the first line that starts with `const NAME = new Set([`,
+    /// joins it and the lines after it up to the first one holding `]`, and asks for `'OP'` in the joined text.
+    SetHas { name: String, op: String },
+    /// The assembler's `ex_core_serves PATH`: some module `DIR/*.cjs` or `DIR/*/*.cjs` (no `*.test.cjs`, nothing
+    /// under `DIR/fixtures/`) holds `'PATH'` or `"PATH"` on a `code_body` line. The probe's file is `DIR/`. With
+    /// PATH computed at run time (the front's bridge paths, all starting with `/`) the answer is the set of every
+    /// quoted literal that starts with `/` in those lines: equal sets give every such PATH the same answer.
+    Serves { path: Option<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +132,8 @@ pub enum Answer {
     Requires(&'static str),
     /// Not decidable here (an unsupported pattern construct, an escaped module literal): never compared.
     Unchecked(String),
+    /// The lines (or literals) a value-reading probe depends on ([`Test::SedPrint`], [`Test::Serves`]).
+    Lines(Vec<String>),
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -698,6 +711,9 @@ pub fn scan(name: &str, script: &str) -> Vec<Probe> {
                     Some("grep") => grep_at(&ctx, toks, k),
                     Some("code_has") => function_at(&ctx, toks, k, false),
                     Some("core_requires") => function_at(&ctx, toks, k, true),
+                    Some("sed") => sed_at(&ctx, toks, k),
+                    Some("ex_set_has") => set_has_at(&ctx, toks, k),
+                    Some("ex_core_serves") => serves_at(&ctx, toks, k),
                     Some(h) if is_evaluator(h) => evaluator_at(&ctx, toks, k, h),
                     _ => continue,
                 };
@@ -721,7 +737,262 @@ pub fn scan(name: &str, script: &str) -> Vec<Probe> {
         }
     }
     node_evals(name, script, &ctx, &mut out);
+    helper_reads(name, script, &ctx, &mut out);
     out
+}
+
+/// The input of a command at `toks[k]` that reads the pipe from `code_lines F |`, `code_body F |` or `cat F |`:
+/// None when it does not read such a pipe.
+fn pipe_source(ctx: &Ctx, toks: &[Tok], k: usize) -> Option<Result<(String, Filter), Found>> {
+    if !matches!(k.checked_sub(1).and_then(|i| toks.get(i)), Some(Tok::Op(o)) if o == "|") {
+        return None;
+    }
+    let cmd = k.checked_sub(3).and_then(|i| toks.get(i));
+    let file = k.checked_sub(2).and_then(|i| toks.get(i));
+    let filter = match lit(cmd) {
+        Some("code_lines") => Filter::CodeLines,
+        Some("code_body") => Filter::CodeBody,
+        Some("cat") => Filter::Raw,
+        _ => return Some(Err(dynamic(None, "reads a pipe"))),
+    };
+    let Some(Tok::Word(f)) = file else {
+        return Some(Err(dynamic(None, "reads a pipe")));
+    };
+    Some(match ctx.core_path(f) {
+        Some(Some(p)) => Ok((p, filter)),
+        Some(None) => Err(Found::Elsewhere),
+        None => Err(dynamic(None, "the piped file is computed at run time")),
+    })
+}
+
+/// The sed command at `toks[k]`: `sed -n 's/RE/R/p'` over a core file or the pipe from one.
+fn sed_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
+    let (mut quiet, mut syntax) = (false, Syntax::Basic);
+    let mut unsupported: Option<String> = None;
+    let mut words: Vec<&[Part]> = Vec::new();
+    let mut j = k + 1;
+    while let Some(t) = toks.get(j) {
+        if is_end(t) {
+            break;
+        }
+        match t {
+            Tok::Op(_) => {
+                j += 2;
+                continue;
+            }
+            Tok::Word(w) => match lit(Some(t)) {
+                Some(f) if f.starts_with('-') && f.len() > 1 && words.is_empty() => {
+                    for ch in f.chars().skip(1) {
+                        match ch {
+                            'n' => quiet = true,
+                            'E' | 'r' => syntax = Syntax::Extended,
+                            other => unsupported = Some(format!("sed option -{other}")),
+                        }
+                    }
+                }
+                _ => words.push(w.as_slice()),
+            },
+        }
+        j += 1;
+    }
+    let (file, filter) = match words.as_slice() {
+        [_, f] => match ctx.core_path(f) {
+            Some(Some(p)) => (p, Filter::Raw),
+            Some(None) => return Found::Elsewhere,
+            None => return dynamic(None, "the file is computed at run time"),
+        },
+        [_] => match pipe_source(ctx, toks, k) {
+            Some(Ok(input)) => input,
+            Some(Err(found)) => return found,
+            None => return dynamic(None, "sed without an input"),
+        },
+        _ => return dynamic(None, "sed with several scripts or files"),
+    };
+    if let Some(why) = unsupported {
+        return dynamic(Some(file), &why);
+    }
+    let script = words.first().and_then(|w| ctx.text(w, 0));
+    match script.as_deref().map(sed_substitution) {
+        Some(Some(pattern)) if quiet => Found::Probe(ProbeKind::Known {
+            file,
+            filter,
+            here: false,
+            test: Test::SedPrint { syntax, pattern },
+        }),
+        _ => dynamic(Some(file), "a sed script other than -n 's/RE/…/p'"),
+    }
+}
+
+/// The RE of `s<d>RE<d>REPL<d>FLAGS` when FLAGS are only `p` and `g` with a `p` (an escaped delimiter in RE is
+/// the delimiter itself); None for any other script.
+fn sed_substitution(script: &str) -> Option<String> {
+    let mut chars = script.strip_prefix('s')?.chars();
+    let d = chars.next().filter(|c| *c != '\\' && *c != '\n')?;
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    while parts.len() < 2 {
+        let c = chars.next()?;
+        if c == '\\' {
+            let e = chars.next()?;
+            if e != d {
+                cur.push('\\');
+            }
+            cur.push(e);
+        } else if c == d {
+            parts.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(c);
+        }
+    }
+    let flags = chars.as_str();
+    let print = flags.contains('p') && flags.chars().all(|c| c == 'p' || c == 'g');
+    print.then(|| parts.swap_remove(0))
+}
+
+/// `ex_set_has "$CODE" NAME OP` at `toks[k]`, CODE being `$(code_body F)` (also through a variable).
+fn set_has_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
+    let Some(Tok::Word(code)) = toks.get(k + 1) else {
+        return dynamic(None, "missing arguments");
+    };
+    let (file, filter) = match ctx.input(code, 0) {
+        Some((Some(f), filter)) => (f, filter),
+        Some((None, _)) => return Found::Elsewhere,
+        None => return dynamic(None, "ex_set_has reads code computed at run time"),
+    };
+    let arg = |i: usize| match toks.get(k + i) {
+        Some(Tok::Word(w)) => ctx.text(w, 0),
+        _ => None,
+    };
+    match (arg(2), arg(3)) {
+        // awk -v decodes backslash escapes: not read here.
+        (Some(name), Some(op)) if !name.contains('\\') && !op.contains('\\') => {
+            Found::Probe(ProbeKind::Known {
+                file,
+                filter,
+                here: true,
+                test: Test::SetHas { name, op },
+            })
+        }
+        _ => dynamic(Some(file), "ex_set_has with a list name or op computed at run time"),
+    }
+}
+
+/// `ex_core_serves PATH` at `toks[k]`: every module under the script's `$ex_core`.
+fn serves_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
+    let Some(Some(dir)) = ctx.core_path(&[Part::Var("ex_core".into())]) else {
+        return dynamic(None, "ex_core_serves without a known $ex_core");
+    };
+    let path = match toks.get(k + 1) {
+        Some(Tok::Word(w)) => ctx.text(w, 0),
+        _ => return dynamic(None, "missing arguments"),
+    };
+    Found::Probe(ProbeKind::Known {
+        file: format!("{dir}/"),
+        filter: Filter::CodeBody,
+        here: true,
+        test: Test::Serves { path },
+    })
+}
+
+/// The commands of one line: the line's own and every one inside a `$(…)` of it.
+fn commands(line: &str) -> Vec<Vec<Tok>> {
+    let mut commands = vec![tokens(line)];
+    let mut next = 0usize;
+    while let Some(toks) = commands.get(next) {
+        let inner: Vec<Vec<Tok>> = toks
+            .iter()
+            .filter_map(|t| match t {
+                Tok::Word(parts) => Some(parts),
+                Tok::Op(_) => None,
+            })
+            .flatten()
+            .filter_map(|p| match p {
+                Part::Subst(cmd) => Some(tokens(cmd)),
+                _ => None,
+            })
+            .collect();
+        next += 1;
+        if commands.len() < 64 {
+            commands.extend(inner);
+        }
+    }
+    commands
+}
+
+/// A script helper (`name() {` … `}`) whose body reads a core file it names itself into a value
+/// (`body="$(code_body "$ex_core/x.cjs")"`, then awk over it, as `mw_core_has` does): every call of the helper is
+/// a probe of that file computed at run time ([`ProbeKind::Dynamic`], blocks on an edit). Bodies that read only their
+/// arguments (`code_has`, `ex_set_has`) are covered where they are called.
+fn helper_reads(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) {
+    let lines: Vec<&str> = script.lines().collect();
+    let mut helpers: Vec<(String, BTreeSet<String>, usize, usize)> = Vec::new();
+    for (n, line) in lines.iter().enumerate() {
+        let t = line.trim_start();
+        let indent = line.len() - t.len();
+        let fname: String = t
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if fname.is_empty() || !t.get(fname.len()..).is_some_and(|r| r.starts_with("() {")) {
+            continue;
+        }
+        let one_line = t.trim_end().ends_with('}');
+        let last = if one_line {
+            n
+        } else {
+            lines
+                .iter()
+                .enumerate()
+                .skip(n + 1)
+                .find(|(_, l)| l.trim() == "}" && l.len() - l.trim_start().len() <= indent)
+                .map_or(n, |(m, _)| m)
+        };
+        let mut files = BTreeSet::new();
+        for body in lines.get(n..=last).unwrap_or_default() {
+            for toks in commands(body) {
+                for (k, tok) in toks.iter().enumerate() {
+                    if !matches!(lit(Some(tok)), Some("code_body" | "code_lines" | "cat")) {
+                        continue;
+                    }
+                    if let Some(Tok::Word(f)) = toks.get(k + 1) {
+                        if let Some(Some(file)) = ctx.core_path(f) {
+                            files.insert(file);
+                        }
+                    }
+                }
+            }
+        }
+        if !files.is_empty() {
+            helpers.push((fname, files, n, last));
+        }
+    }
+    for (fname, files, first, last) in &helpers {
+        for (n, line) in lines.iter().enumerate() {
+            if (*first..=*last).contains(&n) {
+                continue;
+            }
+            let calls = commands(line).iter().any(|toks| {
+                toks.iter().enumerate().any(|(k, t)| {
+                    lit(Some(t)) == Some(fname.as_str())
+                        && !matches!(toks.get(k + 1), Some(Tok::Op(o)) if o == "(")
+                })
+            });
+            if !calls {
+                continue;
+            }
+            for file in files {
+                out.push(Probe {
+                    script: name.to_string(),
+                    line: n + 1,
+                    text: line.trim().to_string(),
+                    kind: ProbeKind::Dynamic {
+                        file: Some(file.clone()),
+                        why: format!("{fname} reads it into a value"),
+                    },
+                });
+            }
+        }
+    }
 }
 
 /// The flags after which `node` takes a program text.
@@ -1114,10 +1385,18 @@ pub fn answer(probe: &Probe, tree: &Tree) -> Option<Answer> {
     else {
         return None;
     };
+    if let Test::Serves { path } = test {
+        return Some(serves_answer(tree, file, path.as_deref()));
+    }
     let Some(text) = tree.get(file) else {
         return Some(match test {
             Test::Requires { .. } => Answer::Requires("no"),
-            Test::Grep { .. } | Test::Evaluated { .. } | Test::Loads { .. } => Answer::Missing,
+            Test::Grep { .. }
+            | Test::Evaluated { .. }
+            | Test::Loads { .. }
+            | Test::SedPrint { .. }
+            | Test::SetHas { .. }
+            | Test::Serves { .. } => Answer::Missing,
         });
     };
     Some(match test {
@@ -1133,8 +1412,112 @@ pub fn answer(probe: &Probe, tree: &Tree) -> Option<Answer> {
         }
         Test::Requires { module } => requires_answer(text, module),
         Test::Evaluated { helper } => Answer::Unchecked(format!("{helper} evaluates the module")),
-        Test::Loads { via } => Answer::Unchecked(format!("{via} loads the module and its requires")),
+        Test::Loads { via } => {
+            Answer::Unchecked(format!("{via} loads the module and its requires"))
+        }
+        Test::SedPrint { syntax, pattern } => {
+            let re = if *syntax == Syntax::Extended {
+                Regex::ere(pattern)
+            } else {
+                Regex::bre(pattern)
+            };
+            match re {
+                Ok(re) => Answer::Lines(
+                    filtered(text, *filter)
+                        .into_iter()
+                        .filter(|l| re.is_match(l, false))
+                        .map(str::to_string)
+                        .collect(),
+                ),
+                Err(ere::Error::Unsupported(why)) => Answer::Unchecked(why),
+                Err(ere::Error::Invalid(why)) => {
+                    Answer::Unchecked(format!("sed would fail: {why}"))
+                }
+            }
+        }
+        Test::SetHas { name, op } => {
+            let lines = filtered(text, *filter);
+            let lines = if *here { here_lines(lines) } else { lines };
+            Answer::Match(set_has(&lines, name, op))
+        }
+        Test::Serves { .. } => Answer::Unchecked("unreachable".into()),
     })
+}
+
+/// `ex_set_has`' awk program over `lines`.
+fn set_has(lines: &[&str], name: &str, op: &str) -> bool {
+    let start = format!("const {name} = new Set([");
+    let want = format!("'{op}'");
+    let mut buf: Option<String> = None;
+    for l in lines {
+        if buf.is_none() && l.starts_with(&start) {
+            buf = Some(String::new());
+        }
+        if let Some(b) = buf.as_mut() {
+            b.push_str(l);
+            if l.contains(']') {
+                return b.contains(&want);
+            }
+        }
+    }
+    false
+}
+
+/// Whether core path `key` is one of the modules `ex_core_serves` reads under `dir` (given with its `/`): bash's
+/// `"$dir"/*.cjs "$dir"/*/*.cjs` (no dot names), less `*.test.cjs` and `fixtures/`.
+pub fn serves_file(dir: &str, key: &str) -> bool {
+    let Some(rest) = key.strip_prefix(dir) else {
+        return false;
+    };
+    let segs: Vec<&str> = rest.split('/').collect();
+    (1..=2).contains(&segs.len())
+        && segs.iter().all(|s| !s.is_empty() && !s.starts_with('.'))
+        && rest.ends_with(".cjs")
+        && !rest.ends_with(".test.cjs")
+        && !rest.starts_with("fixtures/")
+}
+
+/// Every `'/…'` and `"/…"` in `line` (a quote, `/`, up to the next same quote), quotes kept.
+fn slash_literals(line: &str, out: &mut BTreeSet<String>) {
+    for q in ['\'', '"'] {
+        for (i, c) in line.char_indices() {
+            if c != q {
+                continue;
+            }
+            let Some(rest) = line.get(i + 1..) else {
+                continue;
+            };
+            if !rest.starts_with('/') {
+                continue;
+            }
+            if let Some(end) = rest.find(q) {
+                out.insert(format!("{q}{}{q}", rest.get(..end).unwrap_or_default()));
+            }
+        }
+    }
+}
+
+fn serves_answer(tree: &Tree, dir: &str, path: Option<&str>) -> Answer {
+    let mut literals = BTreeSet::new();
+    let mut found = false;
+    for (key, text) in tree {
+        if !serves_file(dir, key) {
+            continue;
+        }
+        for l in here_lines(filtered(text, Filter::CodeBody)) {
+            match path {
+                Some(p) => {
+                    found |= l.contains(&format!("'{p}'")) || l.contains(&format!("\"{p}\""));
+                }
+                None => slash_literals(l, &mut literals),
+            }
+        }
+    }
+    match path {
+        Some(_) => Answer::Match(found),
+        None => Answer::Lines(literals.into_iter().collect()),
+    }
+}
 }
 
 /// A probe whose answer the edits change.
@@ -1188,6 +1571,11 @@ pub fn flips(probes: &[Probe], before: &Tree, after: &Tree) -> Effect {
                     Test::Loads { .. } => loaded(before, file)
                         .union(&loaded(after, file))
                         .any(|f| changed(f.as_str())),
+                    Test::Serves { .. } => before
+                        .keys()
+                        .chain(after.keys())
+                        .filter(|k| serves_file(file, k))
+                        .any(|k| changed(k.as_str())),
                     _ => changed(file),
                 };
                 if !touched {
@@ -1220,6 +1608,8 @@ fn answer_label(a: &Answer) -> String {
         Answer::Match(false) => "no match".into(),
         Answer::Requires(s) => format!("requires: {s}"),
         Answer::Unchecked(why) => format!("unchecked ({why})"),
+        Answer::Lines(v) if v.len() <= 2 => format!("lines: {}", v.join(" / ")),
+        Answer::Lines(v) => format!("{} lines", v.len()),
     }
 }
 

@@ -757,3 +757,275 @@ fn a_loaded_module_blocks_on_any_file_it_requires() {
     after.remove("server/machines-helper.cjs");
     assert_eq!(flips(&p, &base, &after).unchecked.len(), 1);
 }
+
+/// noevia df816a8a deploy/tools/assemble-release.sh, verbatim: lines 1933-1934, 1943-1984 (the readers of the native
+/// chat executor pairing) and 2062-2075 (a helper reading rust-model-writes.cjs into a value, and its caller).
+const ASSEMBLER_READERS: &str = r###"ex_rs_src="$tree/rs/bins/noevia-server/src"
+ex_core="$tree/core/server"
+# ex_core_serves <path>: true when a Core server module (not a test, not a fixture) names the path as a quoted literal
+# in code (captured first, as above).
+ex_core_serves() { local f; for f in "$ex_core"/*.cjs "$ex_core"/*/*.cjs; do [ -f "$f" ] || continue; case "$f" in *.test.cjs | "$ex_core"/fixtures/*) continue ;; esac
+  grep -qF -e "'$1'" -e "\"$1\"" <<<"$(code_body "$f")" && return 0; done; return 1; }
+# ex_set_has <code> <NAME> <op>: true when `const NAME = new Set([...])` in the code lists 'op' (the list may wrap).
+ex_set_has() { awk -v n="$2" -v op="'$3'" '
+  !on && index($0, "const " n " = new Set([") == 1 { on = 1; buf = "" }
+  on { buf = buf $0; if (index($0, "]")) { if (index(buf, op)) found = 1; exit } }
+  END { exit !found }' <<<"$1"; }
+# Native chat executor (noevia-rs#495/#500/#503 with noevia-core#369/#372/#374/#377).
+if [ -f "$ex_rs_src/chat_native.rs" ]; then
+  ce_front_header="$(code_body "$ex_rs_src/chat_native.rs" | sed -n 's/^pub const HANDOFF_HEADER: &str = "\([a-z0-9-][a-z0-9-]*\)";$/\1/p')"
+  [ -n "$ce_front_header" ] || die "native chat executor pairing: the Rust front's chat_native.rs names no HANDOFF_HEADER"
+  ce_loaded="$(core_requires "$ex_core/index.cjs" ./rust-chat-native.cjs)"
+  [ "$ce_loaded" != invalid ] || die "native chat executor pairing: Core's index.cjs could not be read"
+  { [ "$ce_loaded" = yes ] && [ -f "$ex_core/rust-chat-native.cjs" ]; } \
+    || die "native chat executor pairing: the Rust front carries the native executor (chat_native.rs, NOEVIA_CHAT_EXECUTOR) but Core does not load server/rust-chat-native.cjs (no turn would ever be handed off)"
+  code_has "$ex_core/rust-chat-native.cjs" "^const HANDOFF_HEADER = '$ce_front_header';" \
+    || die "native chat executor pairing: the Rust front asks for the hand-off with $ce_front_header but Core's rust-chat-native.cjs reads another header (no turn would ever be handed off)"
+  # The prepared frame's version: the front reads one version only and ends a turn whose frame names another.
+  ce_front_v="$(code_body "$tree/rs/crates/chat-turn/src/prepared.rs" | sed -n 's/^pub const VERSION: f64 = \([0-9][0-9]*\)\(\.0\)\{0,1\};$/\1/p')"
+  ce_core_v="$(code_body "$ex_core/rust-chat-native.cjs" | sed -n 's/^const PREPARED_VERSION = \([0-9][0-9]*\);$/\1/p')"
+  { [ -n "$ce_front_v" ] && [ "$ce_front_v" = "$ce_core_v" ]; } \
+    || die "native chat executor pairing: the Rust front reads prepared frames of version '${ce_front_v:-unreadable}' but Core's rust-chat-native.cjs writes version '${ce_core_v:-unreadable}'"
+  # Every loopback bridge the front calls (a /internal/chat/... literal in chat_native.rs) is one Core serves: a whole
+  # path constant, or an op in the prefix's op list (NATIVE_OPS, SKILL_OPS).
+  ce_paths="$(code_body "$ex_rs_src/chat_native.rs" | { grep -oE '"/internal/chat/[^"]*"' || true; } | tr -d '"' | sort -u)"
+  [ -n "$ce_paths" ] || die "native chat executor pairing: the Rust front's chat_native.rs names no /internal/chat bridge path"
+  ce_core_code="$(code_body "$ex_core/rust-chat-native.cjs")"
+  while IFS= read -r ce_path; do
+    [[ "$ce_path" =~ ^/internal/chat/[a-z0-9-]+(/[a-z0-9-]+)?$ ]] \
+      || die "native chat executor pairing: the Rust front's chat_native.rs names a bridge path this guard cannot read: $ce_path"
+    if ! grep -qF "'$ce_path'" <<<"$ce_core_code"; then
+      ce_prefix="${ce_path%/*}/"; ce_op="${ce_path##*/}"
+      # The op must be in the op list that belongs to its prefix, not in any list.
+      case "$ce_prefix" in
+        /internal/chat/native/) ce_ops=NATIVE_OPS ;;
+        /internal/chat/skills/) ce_ops=SKILL_OPS ;;
+        *) ce_ops="" ;;
+      esac
+      { [ -n "$ce_ops" ] && grep -qF "'$ce_prefix'" <<<"$ce_core_code" && ex_set_has "$ce_core_code" "$ce_ops" "$ce_op"; } \
+        || die "native chat executor pairing: the Rust front's executor calls $ce_path but Core's rust-chat-native.cjs does not serve it (a Core from before the bridge: the call would answer 404)"
+  mw_core_has() { # <core list> <path>
+    local body list
+    body="$(code_body "$ex_core/rust-model-writes.cjs")" || return 2
+    list="$(awk -v start="const $1 = " '
+      on && /^(const|let|var|function|module[.]exports) / { exit 2 }
+      !on && index($0, start) == 1 { on = 1 }
+      on { sub(/\/\/.*/, ""); print; if ($0 ~ /[]][)]?;/) { done = 1; exit } }
+      END { if (on && !done) exit 2 }
+    ' <<<"$body")" || return 2
+    grep -qF "'$2'" <<<"$list"
+  }
+  mw_pair() { # <what> <front answers: yes|no> <core list> <path>
+    local rc=0
+    mw_core_has "$3" "$4" || rc=$?
+"###;
+
+fn at(p: &[Probe], line: usize) -> Vec<&ProbeKind> {
+    p.iter().filter(|p| p.line == line).map(|p| &p.kind).collect()
+}
+
+#[test]
+fn assembler_value_readers() {
+    let p = scan("deploy/tools/assemble-release.sh", ASSEMBLER_READERS);
+    // 1964: the core half of the prepared-frame version.
+    assert_eq!(
+        at(&p, 24),
+        vec![&ProbeKind::Known {
+            file: "server/rust-chat-native.cjs".into(),
+            filter: Filter::CodeBody,
+            here: false,
+            test: Test::SedPrint {
+                syntax: Syntax::Basic,
+                pattern: "^const PREPARED_VERSION = \\([0-9][0-9]*\\);$".into(),
+            },
+        }]
+    );
+    // The front halves (rs files) are not core's.
+    for line in [14, 23, 29] {
+        assert!(at(&p, line).is_empty(), "line {line}");
+    }
+    // 1983: the op list read through ex_set_has, name and op computed: blocks on an edit of the module.
+    let dynamic_43: Vec<(Option<&str>, &str)> = p
+        .iter()
+        .filter(|p| p.line == 43)
+        .filter_map(|p| match &p.kind {
+            ProbeKind::Dynamic { file, why } => Some((file.as_deref(), why.as_str())),
+            ProbeKind::Known { .. } => None,
+        })
+        .collect();
+    assert!(dynamic_43.contains(&(
+        Some("server/rust-chat-native.cjs"),
+        "ex_set_has with a list name or op computed at run time"
+    )));
+    // 2075: mw_core_has reads rust-model-writes.cjs into a value; its call is the probe, its body is not.
+    assert_eq!(
+        at(&p, 58),
+        vec![&ProbeKind::Dynamic {
+            file: Some("server/rust-model-writes.cjs".into()),
+            why: "mw_core_has reads it into a value".into(),
+        }]
+    );
+    let in_body = p.iter().filter(|p| (45..=55).contains(&p.line)).count();
+    assert_eq!(in_body, 0);
+    // The version answer, and its flip.
+    let sed = p.iter().find(|p| p.line == 24).unwrap();
+    let before = tree(&[(
+        "server/rust-chat-native.cjs",
+        "const PREPARED_VERSION = 3;\n// const PREPARED_VERSION = 4;\nconst X = 1;\n",
+    )]);
+    assert_eq!(
+        answer(sed, &before),
+        Some(Answer::Lines(vec!["const PREPARED_VERSION = 3;".into()]))
+    );
+    let after = tree(&[(
+        "server/rust-chat-native.cjs",
+        "const PREPARED_VERSION = 4;\nconst X = 1;\n",
+    )]);
+    let e = flips(std::slice::from_ref(sed), &before, &after);
+    assert_eq!(e.flips.len(), 1);
+    let row = "| lines: const PREPARED_VERSION = 3; | lines: const PREPARED_VERSION = 4; |";
+    assert!(report(&e).contains(row));
+    // A comment-only edit keeps the value.
+    let after = tree(&[(
+        "server/rust-chat-native.cjs",
+        "const PREPARED_VERSION = 3;\nconst X = 1;\n",
+    )]);
+    assert!(flips(std::slice::from_ref(sed), &before, &after).clean());
+}
+
+#[test]
+fn sed_scripts_read_and_refused() {
+    assert_eq!(sed_substitution("s/^a\\(b\\)$/\\1/p").as_deref(), Some("^a\\(b\\)$"));
+    assert_eq!(sed_substitution("s|a\\|b|x|gp").as_deref(), Some("a|b"));
+    assert_eq!(sed_substitution("s/a/b/"), None);
+    assert_eq!(sed_substitution("s/a/b/pw out"), None);
+    assert_eq!(sed_substitution("p"), None);
+    assert_eq!(sed_substitution("s/a/b"), None);
+    let core = "x=\"$(cat \"$tree/core/a\" | sed -nE 's/^v=([0-9]+)$/\\1/p')\"\n\
+                sed -n 's/^v=//p' \"$tree/core/b\"\n\
+                sed 's/^v=//p' \"$tree/core/c\"\n\
+                sed -n -i 's/a/b/p' \"$tree/core/d\"\n";
+    let p = scan("s", core);
+    let kinds: Vec<(usize, Option<&str>, bool)> = p
+        .iter()
+        .map(|p| (p.line, p.file(), matches!(p.kind, ProbeKind::Known { .. })))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (1, Some("a"), true),
+            (2, Some("b"), true),
+            (3, Some("c"), false),
+            (4, Some("d"), false),
+        ]
+    );
+    let ProbeKind::Known { test, .. } = &p[0].kind else {
+        panic!("not known");
+    };
+    assert!(matches!(test, Test::SedPrint { syntax: Syntax::Extended, .. }));
+    assert_eq!(
+        answer(&p[0], &tree(&[("a", "v=12\nw=1\nv=x\n")])),
+        Some(Answer::Lines(vec!["v=12".into()]))
+    );
+}
+
+/// Each answer below is what the assembler's own ex_set_has and ex_core_serves (df816a8a lines 1945-1951) gave
+/// under bash 5.3.9 + GNU grep 3.12 on MS02 over the same files.
+#[test]
+fn set_lists_and_served_paths() {
+    let native = "const NATIVE_OPS = new Set([\n  'turn',\n  'usage',\n]);\n";
+    let code = format!("{native}const SKILL_OPS = new Set(['list']);\n");
+    let lines: Vec<&str> = code.lines().collect();
+    assert!(set_has(&lines, "NATIVE_OPS", "turn"));
+    assert!(set_has(&lines, "NATIVE_OPS", "usage"));
+    assert!(!set_has(&lines, "NATIVE_OPS", "nope"));
+    assert!(set_has(&lines, "SKILL_OPS", "list"));
+    assert!(!set_has(&["  const NATIVE_OPS = new Set(['turn']);"], "NATIVE_OPS", "turn"));
+    assert!(!set_has(&["const NATIVE_OPS = new Set([", "  'turn',"], "NATIVE_OPS", "turn"));
+    let script = "ex_core=\"$tree/core/server\"\n\
+                  ce_core_code=\"$(code_body \"$ex_core/n.cjs\")\"\n\
+                  ex_set_has \"$ce_core_code\" NATIVE_OPS turn\n\
+                  ex_core_serves '/internal/code/y'\n\
+                  ex_core_serves \"$ce_path\"\n";
+    let p = scan("s", script);
+    assert_eq!(
+        p.iter().map(|p| &p.kind).collect::<Vec<_>>(),
+        vec![
+            &ProbeKind::Known {
+                file: "server/n.cjs".into(),
+                filter: Filter::CodeBody,
+                here: true,
+                test: Test::SetHas {
+                    name: "NATIVE_OPS".into(),
+                    op: "turn".into()
+                },
+            },
+            &ProbeKind::Known {
+                file: "server/".into(),
+                filter: Filter::CodeBody,
+                here: true,
+                test: Test::Serves {
+                    path: Some("/internal/code/y".into())
+                },
+            },
+            &ProbeKind::Known {
+                file: "server/".into(),
+                filter: Filter::CodeBody,
+                here: true,
+                test: Test::Serves { path: None },
+            },
+        ]
+    );
+    assert_eq!(
+        answer(&p[0], &tree(&[("server/n.cjs", code.as_str())])),
+        Some(Answer::Match(true))
+    );
+    let core = tree(&[
+        ("server/a.cjs", "const P = '/internal/chat/turn';\n"),
+        ("server/a.test.cjs", "x('/internal/chat/x')\n"),
+        ("server/fixtures/f.cjs", "x('/internal/chat/f')\n"),
+        (
+            "server/routes/r.cjs",
+            "const Q = \"/internal/code/y\";\n// \"/internal/code/c\"\n",
+        ),
+        ("server/routes/deep/z.cjs", "x('/internal/chat/deep')\n"),
+        ("server/.hidden.cjs", "x('/internal/chat/hidden')\n"),
+    ]);
+    assert_eq!(answer(&p[1], &core), Some(Answer::Match(true)));
+    assert_eq!(
+        answer(&p[2], &core),
+        Some(Answer::Lines(vec![
+            "\"/internal/code/y\"".into(),
+            "'/internal/chat/turn'".into()
+        ]))
+    );
+    for (path, want) in [
+        ("/internal/chat/turn", true),
+        ("/internal/code/c", false),
+        ("/internal/chat/x", false),
+        ("/internal/chat/f", false),
+        ("/internal/chat/deep", false),
+        ("/internal/chat/hidden", false),
+    ] {
+        let s = format!("ex_core=\"$tree/core/server\"\nex_core_serves '{path}'\n");
+        let probes = scan("s", &s);
+        assert_eq!(answer(&probes[0], &core), Some(Answer::Match(want)), "{path}");
+    }
+    // A test file or a module two levels down changes nothing; the served module's removal flips the set.
+    let mut after = core.clone();
+    after.insert("server/a.test.cjs".into(), "y\n".into());
+    after.insert("server/routes/deep/z.cjs".into(), "y\n".into());
+    assert_eq!(flips(&p[1..], &core, &after), Effect::default());
+    let mut after = core.clone();
+    after.remove("server/a.cjs");
+    let e = flips(&p[1..], &core, &after);
+    assert_eq!(e.flips.len(), 1);
+    assert_eq!(e.flips[0].probe.line, 5);
+    // A comment-only edit of a served module keeps both answers.
+    let mut after = core.clone();
+    after.insert(
+        "server/routes/r.cjs".into(),
+        "const Q = \"/internal/code/y\";\n".into(),
+    );
+    assert_eq!(flips(&p[1..], &core, &after), Effect::default());
+}
