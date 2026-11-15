@@ -47,6 +47,9 @@
 //! - **A number past `f64` in a fence file** (`1e400`): `JSON.parse` gives `Infinity`, js-json refuses
 //!   the text, so the port reads the file as damaged. A stale payload holding one is released by
 //!   Node and refused (pending) by the port: fails closed.
+//! - **The footprint cache time.** Node stamps an estimate with `Date.now()` after `await readModel`;
+//!   the port stamps it with the decision's clock, read before the listing. An entry expires up to one
+//!   listing's duration early (one extra estimate, never a stale one).
 //! - **A non-integer context in the message.** `ctx.toLocaleString('en-US')` of a fraction rounds
 //!   to three digits; the port writes the JS number text. Estimates give whole contexts.
 //! - **A context that is not a number** when the total is finite: Node's `toLocaleString` call on
