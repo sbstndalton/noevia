@@ -1120,6 +1120,11 @@ const chatRoutes = require('./routes/chat.cjs').createChatRoutes({
 const modelAssignmentsFacts = require('./rust-model-assignments-facts.cjs').createModelAssignmentsFacts({
   secret: FRONT_SECRET, json, readJson, env: process.env, modelsInstalled: modelService.modelsInstalled, decisionSettings, rerankSettings,
 });
+// NOEVIA_RUST_FOLDER_SYNC=rust: the front's folder sync asks this process whether it tunes (its own calibrator and
+// auto-tuner are seen only here); unset, the path is not answered (rust-folder-sync-tuning.cjs).
+const folderSyncTuning = require('./rust-folder-sync-tuning.cjs').createFolderSyncTuning({
+  secret: FRONT_SECRET, json, readJson, tuningActive: () => modelManager.tuningActive?.(),
+});
 const modelManagerScanCache = require('./rust-model-manager-scan-cache.cjs').createModelManagerScanCache({
   secret: FRONT_SECRET, json, readJson, service: modelService,
 });
@@ -1416,6 +1421,7 @@ async function handleRequestInner(req, res) {
   if (require('./rust-model-manager-proxy.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (require('./rust-model-manager-scan.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (await modelManagerScanCache(req, res)) return;
+  if (await folderSyncTuning(req, res)) return;
   if (require('./rust-autotune-cancel.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (await autotuneCancelBridge(req, res)) return;
   if (require('./rust-calibration-cancel.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
