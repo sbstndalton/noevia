@@ -254,27 +254,138 @@ fn a_hold_that_fails_or_a_lease_lost_after_the_write_fails_the_scan() {
     );
     assert_eq!(failed.reports, [r#"{"added":[],"error":"engine unavailable"}"#]);
     assert_eq!(failed.logs, ["[models] folder scan failed: engine unavailable"]);
-    // The registrations ran; the report still says none (Node's rethrow drops them), and the refused one
-    // is remembered.
+    // The registrations ran: the report and the log say what was set up, what failed, then the failure
+    // (Node's rethrow dropped them: noevia#2841 item 4), and the refused one is remembered.
     let lost = play(
         &json!({
             "held": true,
-            "list": [{ "ok": ["a", "b"] }],
-            "register": { "b": [{ "status": 404, "message": "gone" }] },
+            "list": [{ "ok": ["a", "b", "c"] }],
+            "register": {
+                "b": [{ "status": 404, "message": "gone", "missing": true }],
+                "c": [{ "status": 500, "message": "boom" }],
+            },
             "hold": [{ "lost": "The maintenance lease was lost, so this change stopped." }],
         }),
         &dir,
     );
     assert_eq!(
         lost.reports,
-        [r#"{"added":[],"error":"The maintenance lease was lost, so this change stopped."}"#]
+        [r#"{"added":["a"],"failed":["c (boom)"],"error":"The maintenance lease was lost, so this change stopped."}"#]
     );
     assert_eq!(
         lost.calls,
-        ["busy", "list", "write:begin", "register:a", "register:b", "write:lost"]
+        [
+            "busy",
+            "list",
+            "write:begin",
+            "register:a",
+            "register:b",
+            "register:c",
+            "write:lost"
+        ]
+    );
+    assert_eq!(
+        lost.logs,
+        [
+            "[models] set up 1 new model from the models folder: a. The engine will offer them after its next reload.",
+            "[models] could not set up: c (boom)",
+            "[models] folder scan failed: The maintenance lease was lost, so this change stopped.",
+        ]
     );
     assert_eq!(lost.state_after.as_deref(), Some(r#"{"skip":["b"]}"#));
+    // Nothing set up and nothing failed: only the failure, and an empty message prints as Error.
+    let bare = play(
+        &json!({
+            "held": true,
+            "list": [{ "ok": ["d"] }],
+            "register": { "d": [{ "status": 409, "message": "taken" }] },
+            "hold": [{ "lost": "" }],
+        }),
+        &dir,
+    );
+    assert_eq!(bare.reports, [r#"{"added":[],"failed":[],"error":"Error"}"#]);
+    assert_eq!(bare.logs, ["[models] folder scan failed: Error"]);
+    // The next scan does not list the models the lost scan set up: nothing is registered twice.
+    let next = play(
+        &json!({
+            "held": true,
+            "list": [{ "ok": ["e"] }, { "ok": [] }],
+            "hold": [{ "lost": "lost" }],
+            "runs": 2,
+        }),
+        &dir,
+    );
+    assert_eq!(
+        next.reports,
+        [
+            r#"{"added":["e"],"failed":[],"error":"lost"}"#,
+            r#"{"added":[],"skipped":[],"failed":[],"at":1000}"#
+        ]
+    );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn only_the_managers_no_file_404_is_never_retried() {
+    let dir = temp_dir("404");
+    // A 404 without the manager's own answer (a route that is not there, a proxy during a restart) fails
+    // this scan and is tried again at the next one (noevia#2841 item 3: Node remembered it for good).
+    let out = play(
+        &json!({
+            "list": [{ "ok": ["qa-new"] }, { "ok": ["qa-new"] }, { "ok": ["qa-new"] }],
+            "register": {
+                "qa-new": [
+                    { "status": 404, "message": "model manager HTTP 404" },
+                    { "status": 404, "message": "model manager HTTP 404", "missing": true },
+                ],
+            },
+            "runs": 3,
+        }),
+        &dir,
+    );
+    assert_eq!(
+        out.reports,
+        [
+            r#"{"added":[],"skipped":[],"failed":["qa-new (model manager HTTP 404)"],"at":1000}"#,
+            r#"{"added":[],"skipped":["qa-new"],"failed":[],"at":1001}"#,
+            r#"{"added":[],"skipped":["qa-new"],"failed":[],"at":1002}"#
+        ]
+    );
+    assert_eq!(
+        out.calls.iter().filter(|c| c.starts_with("register:")).count(),
+        2,
+        "retried once, then remembered"
+    );
+    assert_eq!(
+        out.logs,
+        ["[models] could not set up: qa-new (model manager HTTP 404)"]
+    );
+    assert_eq!(out.state_after.as_deref(), Some(r#"{"skip":["qa-new"]}"#));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_fault_rule() {
+    use model_folder_sync::Fault;
+    for s in [400, 409] {
+        assert!(Fault::new(Some(s), "x").never_retry(), "{s}");
+    }
+    for s in [404, 401, 403, 500, 502, 503] {
+        assert!(!Fault::new(Some(s), "x").never_retry(), "{s}");
+    }
+    assert!(!Fault::new(None, "x").never_retry());
+    let gone = Fault::missing_file("m");
+    assert_eq!(
+        (gone.status, gone.missing_file, gone.never_retry()),
+        (Some(404), true, true)
+    );
+    // The flag only counts on a 404.
+    let odd = Fault {
+        status: Some(503),
+        message: String::new(),
+        missing_file: true,
+    };
+    assert!(!odd.never_retry());
 }
 
 #[test]

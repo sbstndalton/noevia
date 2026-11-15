@@ -37,11 +37,16 @@ fn queue(v: &Value, key: &str) -> VecDeque<Value> {
         .unwrap_or_default()
 }
 
+/// A scripted failure: `{ status, message }`, and `"missing": true` on a 404 that is the manager's own
+/// "no such file" answer (the only permanent 404).
 fn fault(v: &Value) -> Fault {
-    Fault::new(
-        v.get("status").and_then(Value::as_u64).map(|s| s as u16),
-        v.get("message").and_then(Value::as_str).unwrap_or(""),
-    )
+    let status = v.get("status").and_then(Value::as_u64).map(|s| s as u16);
+    let message = v.get("message").and_then(Value::as_str).unwrap_or("");
+    if status == Some(404) && v.get("missing").and_then(Value::as_bool) == Some(true) {
+        Fault::missing_file(message)
+    } else {
+        Fault::new(status, message)
+    }
 }
 
 pub struct Scripted<'a> {
@@ -151,7 +156,7 @@ impl Host for Scripted<'_> {
         &self,
         write: impl FnOnce() -> T,
         reload_if: impl FnOnce(&T) -> bool,
-    ) -> Result<(T, Option<bool>), HoldFault> {
+    ) -> Result<(T, Option<bool>), HoldFault<T>> {
         self.call("write:begin");
         let hold = self.hold.borrow_mut().pop_front().unwrap_or_else(|| Value::String("ok".into()));
         if hold.as_str() == Some("refused") {
@@ -165,7 +170,10 @@ impl Host for Scripted<'_> {
         let written = write();
         if let Some(m) = hold.get("lost").and_then(Value::as_str) {
             self.call("write:lost");
-            return Err(HoldFault::Failed(m.to_owned()));
+            return Err(HoldFault::Lost {
+                message: m.to_owned(),
+                written,
+            });
         }
         let asked = reload_if(&written);
         self.call(format!("write:end:{asked}"));

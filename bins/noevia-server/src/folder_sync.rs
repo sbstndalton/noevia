@@ -12,10 +12,12 @@
 //!   an answer that is not 2xx fails the scan with the manager's `error` or `model manager HTTP {status}`
 //!   (`unreachable` without an answer);
 //! - `register`: `POST /api/v1/sections/{stem}/safe-defaults` with `{}`, failing the same way, with the
-//!   status that decides "never retry";
+//!   status that decides "never retry" (a 404 only when its `detail` is the manager's own
+//!   [`MANAGER_NO_FILE`]: noevia#2841 item 3);
 //! - `writePresets`: [`Maint::preset_hold`] (409 = refused, the scan is deferred), the registrations, the
 //!   router's reload inside the same hold when one was set up, the release; a lease lost under the reload
-//!   fails the scan, as Node's rethrown `coverageLost`;
+//!   fails the scan, as Node's rethrown `coverageLost`, and hands back the batch written before it
+//!   ([`HoldFault::Lost`], so the scan still reports and logs it: noevia#2841 item 4);
 //! - `reloadPresets` (an engine without a preset file): `Maint::reload_presets(false)`;
 //! - `busy` (Core's `tuningActive()`): this process's own maintenance job, a front-run auto-tune that is
 //!   starting or running, the inference gate's maintenance hold (a gate that does not answer counts as
@@ -57,6 +59,9 @@ pub const CORE_TUNING: &str = "/internal/models/tuning-active";
 const CORE_TUNING_WAIT: Duration = Duration::from_secs(5);
 /// Bytes of Core's answer read at most (`{"active":false}` is 16).
 const CORE_TUNING_CAP: usize = 4096;
+/// The model manager's `detail` when no model file in its folder matches the name (noevia-model-manager
+/// sections/safe_defaults.rs): the one 404 that means the file itself is not there.
+pub const MANAGER_NO_FILE: &str = "no downloaded GGUF matches this name";
 
 /// Whether this front runs the folder sync: the switch is `rust` and a model loader is configured.
 pub fn enabled(get: impl Fn(&str) -> Option<String>) -> bool {
@@ -92,18 +97,24 @@ impl FrontHost {
             .block_on(loader.send_with(method, &path, "", MANAGER_WAIT, body));
         match answer {
             Some((status, body)) if status.is_success() => Ok(body),
-            Some((status, body)) => {
-                let error = body
-                    .as_ref()
-                    .and_then(|b| b.get("error").as_str().map(str::to_owned))
-                    .filter(|e| !e.is_empty());
-                Err(Fault::new(
-                    Some(status.as_u16()),
-                    error.unwrap_or_else(|| format!("model manager HTTP {}", status.as_u16())),
-                ))
-            }
+            Some((status, body)) => Err(fault_of(status.as_u16(), body.as_ref())),
             None => Err(Fault::new(None, "model manager HTTP unreachable")),
         }
+    }
+}
+
+/// A manager answer that is not 2xx as the scan's fault: the message is its `error` or `model manager HTTP
+/// {status}`; a 404 whose `detail` is [`MANAGER_NO_FILE`] is the manager's own refusal of the name.
+fn fault_of(status: u16, body: Option<&JValue>) -> Fault {
+    let error = body
+        .and_then(|b| b.get("error").as_str().map(str::to_owned))
+        .filter(|e| !e.is_empty())
+        .unwrap_or_else(|| format!("model manager HTTP {status}"));
+    let no_file = body.and_then(|b| b.get("detail").as_str()) == Some(MANAGER_NO_FILE);
+    if status == 404 && no_file {
+        Fault::missing_file(error)
+    } else {
+        Fault::new(Some(status), error)
     }
 }
 
@@ -163,7 +174,7 @@ impl Host for FrontHost {
         &self,
         write: impl FnOnce() -> T,
         reload_if: impl FnOnce(&T) -> bool,
-    ) -> Result<(T, Option<bool>), HoldFault> {
+    ) -> Result<(T, Option<bool>), HoldFault<T>> {
         let maint = self.maint();
         let hold = match self.rt.block_on(maint.preset_hold()) {
             Ok(hold) => hold,
@@ -178,7 +189,10 @@ impl Host for FrontHost {
         let outcome = self.rt.block_on(maint.reload_held(&hold));
         self.rt.block_on(hold.release());
         if lease_lost(&outcome) {
-            return Err(HoldFault::Failed(refusal_text(&outcome.body)));
+            return Err(HoldFault::Lost {
+                message: refusal_text(&outcome.body),
+                written,
+            });
         }
         Ok((written, Some(outcome.status == 200)))
     }
@@ -332,6 +346,40 @@ mod tests {
     #[test]
     fn the_bridge_path_is_cores() {
         assert_eq!(CORE_TUNING, "/internal/models/tuning-active");
+    }
+
+    #[test]
+    fn only_the_managers_own_no_file_answer_makes_a_404_permanent() {
+        let body = |text: &str| js_json::wtf16::parse(text).ok();
+        let no_file = body(&format!(r#"{{"detail":"{MANAGER_NO_FILE}"}}"#));
+        let f = fault_of(404, no_file.as_ref());
+        assert!(f.missing_file && f.never_retry());
+        assert_eq!(f.status, Some(404));
+        assert_eq!(f.message, "model manager HTTP 404");
+        // A route that is not there, a proxy's 404, an empty or unreadable body: retried next scan.
+        for text in [
+            r#"{"detail":"Not Found"}"#,
+            r#"{"error":"no downloaded GGUF matches this name"}"#,
+            r#"{"detail":"No downloaded GGUF matches this name"}"#,
+            r#"{"detail":["no downloaded GGUF matches this name"]}"#,
+            "{}",
+            "[]",
+        ] {
+            let f = fault_of(404, body(text).as_ref());
+            assert!(!f.missing_file && !f.never_retry(), "{text}");
+        }
+        assert!(!fault_of(404, None).never_retry());
+        // The same detail on another status is that status's rule.
+        assert!(!fault_of(503, no_file.as_ref()).never_retry());
+        assert!(fault_of(409, None).never_retry());
+        assert!(fault_of(400, None).never_retry());
+        // The manager's `error` stays the message, as index.cjs reads it.
+        let named = body(r#"{"error":"taken","detail":"x"}"#);
+        assert_eq!(fault_of(409, named.as_ref()).message, "taken");
+        assert_eq!(
+            fault_of(409, body(r#"{"error":""}"#).as_ref()).message,
+            "model manager HTTP 409"
+        );
     }
 
     #[test]

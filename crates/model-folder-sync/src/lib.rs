@@ -3,8 +3,9 @@
 //!
 //! A model file that appears in the models folder becomes a usable model on its own: the sync asks the model
 //! manager for the files that have no settings, registers each with safe defaults, and reloads the engine's
-//! presets once. A file the manager refuses (400, 404 or 409: a draft head, a name already taken, a clash) is
-//! remembered in the state file and never retried, so a broken file cannot cause an endless retry loop. A busy
+//! presets once. A file the manager refuses (400 or 409: a draft head, a name already taken, a clash; 404
+//! only as the manager's own "no such file" answer, [`Fault::missing_file`]) is remembered in the state file
+//! and never retried, so a broken file cannot cause an endless retry loop. A busy
 //! engine (calibration, auto-tune, the maintenance hold, #872) defers the scan to the next tick; so does a
 //! refused maintenance hold (never remembered: busy is transient).
 //!
@@ -24,15 +25,27 @@
 //! - a stem the manager lists twice in one answer is registered once: Node registers it again, the manager
 //!   answers 409 (the name is taken by the first) and Node puts a model it has just set up on the never-retry
 //!   list, so it is never set up again once its settings are removed (noevia#2841 item 2). The recorder hands
-//!   Node the de-duplicated listing, so both sides make the same calls.
+//!   Node the de-duplicated listing, so both sides make the same calls;
+//! - a 404 is permanent only when it is the manager's own refusal of the name ([`Fault::missing_file`]):
+//!   any other 404 (a manager without the route, a proxy answering while the manager restarts) is a
+//!   transient failure, retried at the next scan. Node remembered every 404, so one such answer put every
+//!   new file on the never-retry list for good (noevia#2841 item 3). The recorder hands Node any other 404
+//!   as a 503, which Node treats the same way;
+//! - a lease lost after the held write ([`HoldFault::Lost`]) still reports and logs what the write did: the
+//!   models it set up (with the "after its next reload" note: the reload did not complete under the hold)
+//!   and the files it could not set up, then the failure. Node rethrew the error, reported `{ added: [],
+//!   error }` and logged only the failure, so registrations that happened were invisible (noevia#2841
+//!   item 4). The report is [`Report::Lost`]; the recorder rewrites Node's output for those scans into this
+//!   shape from the batch it saw written.
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// The model manager's answers that mean "never retry this file": 400, 409 and 404.
-pub const RETRY_NEVER: [u16; 3] = [400, 409, 404];
+/// The model manager's answers that always mean "never retry this file": 400 and 409. A 404 means it only
+/// as the manager's own refusal of the name ([`Fault::missing_file`]).
+pub const RETRY_NEVER: [u16; 2] = [400, 409];
 /// Node's `intervalMs`: 15 minutes between the end of one scan and the start of the next.
 pub const INTERVAL: Duration = Duration::from_secs(15 * 60);
 /// Node's `firstDelayMs`: the first scan 20 s after start.
@@ -49,6 +62,9 @@ pub struct Fault {
     pub status: Option<u16>,
     /// `e.message`; an empty message reads as absent, as in Node.
     pub message: String,
+    /// The manager answered 404 because no model file in its folder matches the name (its own refusal,
+    /// not a missing route): only then is a 404 permanent.
+    pub missing_file: bool,
 }
 
 impl Fault {
@@ -56,18 +72,40 @@ impl Fault {
         Fault {
             status,
             message: message.into(),
+            missing_file: false,
+        }
+    }
+
+    /// The manager's 404 for a name no model file in its folder matches.
+    pub fn missing_file(message: impl Into<String>) -> Fault {
+        Fault {
+            status: Some(404),
+            message: message.into(),
+            missing_file: true,
+        }
+    }
+
+    /// Whether this answer puts the file on the never-retry list.
+    pub fn never_retry(&self) -> bool {
+        match self.status {
+            Some(404) => self.missing_file,
+            Some(s) => RETRY_NEVER.contains(&s),
+            None => false,
         }
     }
 }
 
-/// Why `writePresets` did not run its write.
+/// Why `writePresets` did not finish.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HoldFault {
-    /// The maintenance hold was refused (409, Node's `holdRefused`): the scan is deferred.
+pub enum HoldFault<T = ()> {
+    /// The maintenance hold was refused (409, Node's `holdRefused`): the scan is deferred; nothing was
+    /// written.
     Refused,
-    /// Anything else (the hold could not be taken or covered, or the lease was lost): the scan fails
-    /// with this message.
+    /// The hold could not be taken or covered: the scan fails with this message; nothing was written.
     Failed(String),
+    /// The write ran, then the lease was lost (under the reload): the scan fails with this message, and
+    /// `written` is what the write returned.
+    Lost { message: String, written: T },
 }
 
 /// What the sync needs from the process that runs it (index.cjs's `createFolderSync` arguments).
@@ -82,12 +120,13 @@ pub trait Host {
     /// Whether the engine has Node's `writePresets` (a held write and its reload under one hold).
     fn held_writes(&self) -> bool;
     /// `writePresets(write, reloadIf)`: take the hold, run `write`, reload when `reload_if` says so
-    /// (`Some(ok)`; `None` when not asked), release. Only called when [`Host::held_writes`] is true.
+    /// (`Some(ok)`; `None` when not asked), release. A failure after `write` ran is [`HoldFault::Lost`]
+    /// with what it returned. Only called when [`Host::held_writes`] is true.
     fn write_presets<T>(
         &self,
         write: impl FnOnce() -> T,
         reload_if: impl FnOnce(&T) -> bool,
-    ) -> Result<(T, Option<bool>), HoldFault>;
+    ) -> Result<(T, Option<bool>), HoldFault<T>>;
     /// `busy()` (`modelManager.tuningActive()`): a host that cannot tell answers true (Node's catch).
     fn busy(&self) -> bool;
     /// `now()`: milliseconds since the epoch.
@@ -115,6 +154,13 @@ pub enum Report {
     },
     /// The scan failed: `{ added: [], error }`.
     Failed { error: String },
+    /// The held write ran and then its lease was lost: `{ added, failed, error }` (Node reported
+    /// `{ added: [], error }`; noevia#2841 item 4).
+    Lost {
+        added: Vec<String>,
+        failed: Vec<String>,
+        error: String,
+    },
 }
 
 impl Report {
@@ -143,13 +189,23 @@ impl Report {
                 if *deferred { r#","deferred":true"# } else { "" }
             ),
             Report::Failed { error } => format!(r#"{{"added":[],"error":{}}}"#, json!(error)),
+            Report::Lost {
+                added,
+                failed,
+                error,
+            } => format!(
+                r#"{{"added":{},"failed":{},"error":{}}}"#,
+                list(added),
+                list(failed),
+                json!(error)
+            ),
         }
     }
 
     /// The models this scan set up.
     pub fn added(&self) -> &[String] {
         match self {
-            Report::Done { added, .. } => added,
+            Report::Done { added, .. } | Report::Lost { added, .. } => added,
             _ => &[],
         }
     }
@@ -316,9 +372,7 @@ impl FolderSync {
                 }
                 match host.register(stem) {
                     Ok(()) => batch.added.push(stem.clone()),
-                    Err(f) if f.status.is_some_and(|s| RETRY_NEVER.contains(&s)) => {
-                        self.remember(stem)
-                    }
+                    Err(f) if f.never_retry() => self.remember(stem),
                     Err(f) => batch.failed.push(format!(
                         "{stem} ({})",
                         if f.message.is_empty() {
@@ -342,6 +396,17 @@ impl FolderSync {
                     })
                 }
                 Err(HoldFault::Failed(message)) => return Err(thrown(message)),
+                // The registrations happened: say so before the failure (noevia#2841 item 4).
+                Err(HoldFault::Lost { message, written }) => {
+                    log_batch(host, &written, None);
+                    let error = thrown(message);
+                    host.log(&format!("[models] folder scan failed: {error}"));
+                    return Ok(Report::Lost {
+                        added: written.added,
+                        failed: written.failed,
+                        error,
+                    });
+                }
             }
         } else {
             let batch = register_fresh();
@@ -352,25 +417,7 @@ impl FolderSync {
             };
             (batch, reload)
         };
-        if !batch.added.is_empty() {
-            let n = batch.added.len();
-            let note = if reload == Some(true) {
-                ""
-            } else {
-                " The engine will offer them after its next reload."
-            };
-            host.log(&format!(
-                "[models] set up {n} new model{} from the models folder: {}.{note}",
-                if n == 1 { "" } else { "s" },
-                batch.added.join(", ")
-            ));
-        }
-        if !batch.failed.is_empty() {
-            host.log(&format!(
-                "[models] could not set up: {}",
-                batch.failed.join(", ")
-            ));
-        }
+        log_batch(host, &batch, reload);
         Ok(Report::Done {
             added: batch.added,
             skipped: self.skipped(),
@@ -378,6 +425,30 @@ impl FolderSync {
             deferred: batch.deferred,
             at: host.now(),
         })
+    }
+}
+
+/// The lines a scan logs for its batch: the models set up (with the next-reload note unless the reload
+/// answered ok), then the files that failed.
+fn log_batch<H: Host>(host: &H, batch: &Batch, reload: Option<bool>) {
+    if !batch.added.is_empty() {
+        let n = batch.added.len();
+        let note = if reload == Some(true) {
+            ""
+        } else {
+            " The engine will offer them after its next reload."
+        };
+        host.log(&format!(
+            "[models] set up {n} new model{} from the models folder: {}.{note}",
+            if n == 1 { "" } else { "s" },
+            batch.added.join(", ")
+        ));
+    }
+    if !batch.failed.is_empty() {
+        host.log(&format!(
+            "[models] could not set up: {}",
+            batch.failed.join(", ")
+        ));
     }
 }
 
@@ -480,5 +551,15 @@ mod tests {
             .to_json(),
             r#"{"added":[],"error":"x \"y\""}"#
         );
+        let lost = Report::Lost {
+            added: vec!["a".into(), "b".into()],
+            failed: vec!["c (boom)".into()],
+            error: "lost".into(),
+        };
+        assert_eq!(
+            lost.to_json(),
+            r#"{"added":["a","b"],"failed":["c (boom)"],"error":"lost"}"#
+        );
+        assert_eq!(lost.added(), ["a", "b"]);
     }
 }
