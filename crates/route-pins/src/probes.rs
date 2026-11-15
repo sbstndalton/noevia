@@ -605,6 +605,8 @@ fn all_assignments(script: &str) -> BTreeMap<String, Vec<Vec<Part>>> {
         }
     };
     let mut splits: Vec<(String, String)> = Vec::new();
+    // `IFS=…` as an assignment of its own (a statement, `local`/`export IFS=…`), not a command's prefix.
+    let mut ifs_set = false;
     for line in logical_lines(script) {
         let toks = tokens(&line);
         for (k, t) in toks.iter().enumerate() {
@@ -644,6 +646,13 @@ fn all_assignments(script: &str) -> BTreeMap<String, Vec<Vec<Part>>> {
             if !is_ident(name) {
                 continue;
             }
+            if name == "IFS"
+                && toks
+                    .get(k + 1)
+                    .is_none_or(|t| is_end(t) || matches!(t, Tok::Op(_)))
+            {
+                ifs_set = true;
+            }
             let mut value: Vec<Part> = Vec::new();
             let rest = first.get(eq + 1..).unwrap_or_default();
             if !rest.is_empty() {
@@ -655,25 +664,34 @@ fn all_assignments(script: &str) -> BTreeMap<String, Vec<Vec<Part>>> {
     }
     // `for x in $v`: bash splits v's value at blanks ([`split_words`]). A name the script never sets is a run-time
     // value; so is a word with a glob, and a word holding another name (its own value may split again) is also one.
-    for (name, v) in splits {
-        let values = vars.get(&v).cloned().unwrap_or_default();
-        if values.is_empty() {
-            add(&mut vars, &name, run_time_value());
-        }
-        for val in values {
-            for word in split_words(&val) {
-                let nested = word
-                    .iter()
-                    .any(|p| matches!(p, Part::Var(n) if n != "tree" && n != "PWD"));
-                if has_glob(&word) {
-                    add(&mut vars, &name, run_time_value());
-                    continue;
-                }
-                add(&mut vars, &name, word);
-                if nested {
-                    add(&mut vars, &name, run_time_value());
+    // To a fixed point (review of the F5 change: a split source that is itself a split target, set by a later loop,
+    // was read before its own values came in); bounded, `add` only grows the lists.
+    for _ in 0..8 {
+        let before = vars.clone();
+        for (name, v) in &splits {
+            let values = vars.get(v).cloned().unwrap_or_default();
+            if values.is_empty() || ifs_set {
+                // `IFS=:` set for the script (not as a command prefix) splits elsewhere than at blanks.
+                add(&mut vars, name, run_time_value());
+            }
+            for val in values {
+                for word in split_words(&val) {
+                    let nested = word
+                        .iter()
+                        .any(|p| matches!(p, Part::Var(n) if n != "tree" && n != "PWD"));
+                    if has_glob(&word) {
+                        add(&mut vars, name, run_time_value());
+                        continue;
+                    }
+                    add(&mut vars, name, word);
+                    if nested {
+                        add(&mut vars, name, run_time_value());
+                    }
                 }
             }
+        }
+        if vars == before {
+            break;
         }
     }
     vars
@@ -2246,13 +2264,20 @@ fn continued(text: &str) -> String {
     out
 }
 
-/// Whether a word is `"$@"` / `"$*"` (also unquoted): every argument of the helper it is in.
+/// Whether a word is `"$@"` (also unquoted) or an unquoted `$*`: every argument of the helper it is in, one word each.
+/// A quoted `"$*"` is ONE word (the arguments joined), so the words after it keep their places ([`carried`] reads it
+/// as argument 1; review of the F6 change).
 fn all_args(w: &[Part]) -> bool {
-    let parts: Vec<&Part> = w
-        .iter()
-        .filter(|p| !matches!(p, Part::Lit(s) if s.is_empty()))
-        .collect();
-    matches!(parts.as_slice(), [Part::Var(v)] if v == "@" || v == "*")
+    match w {
+        [Part::Var(v)] => v == "@" || v == "*",
+        [Part::Lit(e), Part::Var(v)] => e.is_empty() && v == "@",
+        _ => false,
+    }
+}
+
+/// Whether a word is a quoted `"$*"`.
+fn joined_args(w: &[Part]) -> bool {
+    matches!(w, [Part::Lit(e), Part::Var(v)] if e.is_empty() && v == "*")
 }
 
 /// The positional parameters of the enclosing helper a word carries (review F6 of #2878 item 6): `"$1"` itself, or a
@@ -2262,6 +2287,11 @@ fn carried(w: &[Part], all: &BTreeMap<String, Vec<Vec<Part>>>, depth: usize) -> 
     let mut out = BTreeSet::new();
     if let Some(m) = positional(w) {
         out.insert(m);
+        return out;
+    }
+    if joined_args(w) {
+        // `"$*"` starts with argument 1 (a path the caller passes as `$1` and nothing after it).
+        out.insert(1);
         return out;
     }
     if depth >= 4 {
@@ -2426,16 +2456,23 @@ fn positional_node_helpers(
                     }
                     let words = call_args(&toks, k);
                     let inside = defs.iter().any(|(_, f, l)| (*f..=*l).contains(&n));
+                    // The words that can be the helper's `a`-th argument: that word, or with `"$@"` (or an
+                    // unquoted `$*`) at word i <= a - 1 every word after it, since the caller's own arguments come
+                    // first (review of the F6 change: `mm "$@" "$tree/core/x.cjs"` must still read x.cjs).
+                    let mut read: Vec<&[Part]> = Vec::new();
                     for a in args {
-                        if inside && !passed_on(&words, *a, ctx.all).is_empty() {
-                            // Another helper's body passing its own argument on (also as `"$@"` or through a
-                            // local): its callers are read.
-                            continue;
+                        let Some(at) = a.checked_sub(1) else { continue };
+                        match words.iter().position(|w| all_args(w)).filter(|i| at >= *i) {
+                            Some(i) => read.extend(words.iter().skip(i + 1).copied()),
+                            None => read.extend(words.get(at).copied()),
                         }
-                        let Some(w) = a.checked_sub(1).and_then(|i| words.get(i)) else {
-                            continue;
-                        };
-                        if positional(w).is_some() {
+                    }
+                    read.dedup();
+                    for w in read {
+                        if positional(w).is_some() || (inside && !carried(w, ctx.all, 0).is_empty())
+                        {
+                            // Another helper's body passing its own argument on (also through a local): its
+                            // callers are read.
                             continue;
                         }
                         let kind = match ctx.core_path(w) {

@@ -2285,3 +2285,70 @@ fn a_captured_read_of_a_file_word_with_several_values_names_each_file() {
     let e = flips(&p, &base, &after);
     assert_eq!((e.dynamic.len(), e.clean()), (2, false));
 }
+
+#[test]
+fn literal_words_after_all_arguments_and_a_joined_star_keep_their_probes() {
+    // Review of the F6 change (medium): `"$*"` is one word, so mm's `$2` is the literal after it; and a literal after
+    // `"$@"` can be mm's `$2` when the caller passes fewer arguments. Both were skipped as pass-throughs.
+    let script = "mm() {\n\
+                  \x20 node -e 'require(process.argv[1])' \"$2\"\n\
+                  }\n\
+                  w() { mm \"$*\" \"$tree/core/server/x.cjs\"; }\n\
+                  v() { mm \"$@\" \"$tree/core/server/y.cjs\"; }\n\
+                  w a\n\
+                  v a\n";
+    let p = scan("s", script);
+    let loads: Vec<(usize, String, String)> = p
+        .iter()
+        .filter_map(|q| match &q.kind {
+            ProbeKind::Known {
+                file,
+                test: Test::Loads { via },
+                ..
+            } => Some((q.line, file.clone(), via.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        loads,
+        vec![
+            (4, "server/x.cjs".to_string(), "mm (node)".to_string()),
+            (5, "server/y.cjs".to_string(), "mm (node)".to_string()),
+        ],
+        "{p:#?}"
+    );
+    let star = vec![Part::Lit(String::new()), Part::Var("*".into())];
+    assert!(!all_args(&star) && joined_args(&star));
+    assert!(all_args(&[Part::Var("*".into())]));
+    assert_eq!(carried(&star, &BTreeMap::new(), 0), BTreeSet::from([1]));
+}
+
+#[test]
+fn loop_splits_reach_a_fixed_point_and_a_script_ifs_keeps_them_computed() {
+    // Review of the F5 change (low): x splits y, which a later loop sets too; before the fixed point x had only a.cjs.
+    let script = "y=\"server/a.cjs\"\n\
+                  f() { for x in $y; do grep -q p \"$tree/core/$x\"; done; }\n\
+                  list=\"server/b.cjs\"\n\
+                  for y in $list; do f; done\n";
+    let p = scan("s", script);
+    let files: Vec<Option<&str>> = at(&p, 2)
+        .iter()
+        .map(|k| match k {
+            ProbeKind::Dynamic { file, .. } => file.as_deref(),
+            other => panic!("not computed: {other:?}"),
+        })
+        .collect();
+    assert_eq!(files, vec![Some("server/a.cjs"), Some("server/b.cjs")]);
+    // `IFS=:` for the script: the split is not at blanks, so the words are also run-time values (listed).
+    let all = all_assignments("IFS=:\nlist=\"a:b\"\nfor f in $list; do :; done\n");
+    assert!(all.get("f").is_some_and(|v| v.contains(&run_time_value())));
+    // A prefix `IFS= read` changes nothing for the script.
+    let all = all_assignments("IFS= read -r q < x\nlist=\"a b\"\nfor g in $list; do :; done\n");
+    assert_eq!(
+        all.get("g"),
+        Some(&vec![
+            vec![Part::Lit("a".into())],
+            vec![Part::Lit("b".into())]
+        ])
+    );
+}
