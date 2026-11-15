@@ -848,18 +848,34 @@ impl Ctx<'_> {
     }
 
     /// The core files an input word ([`Ctx::input`]) can read when a name in it has several values (also one set at
-    /// run time, #2878 item 2), and whether some value reads no known file (`partial`).
-    fn input_files(&self, parts: &[Part], depth: usize) -> (BTreeSet<String>, bool) {
+    /// run time, #2878 item 2), and whether some value reads no known file (`partial`). A `$(code_lines F)` /
+    /// `$(code_body F)` / `$(cat F)` whose F has several values reads each core file F can name (second review of
+    /// the F1 fix: before, `code="$(code_lines "$f")"` over a twice-assigned `f` named no file); Err past
+    /// [`MAX_CANDIDATES`].
+    fn input_files(
+        &self,
+        parts: &[Part],
+        depth: usize,
+    ) -> Result<(BTreeSet<String>, bool), TooMany> {
         let parts: Vec<&Part> = parts
             .iter()
             .filter(|p| !matches!(p, Part::Lit(s) if s.is_empty()))
             .collect();
         let mut files = BTreeSet::new();
+        if let [Part::Subst(inner)] = parts.as_slice() {
+            let toks = tokens(inner);
+            if matches!(lit(toks.first()), Some("code_lines" | "code_body" | "cat")) {
+                if let [_, Tok::Word(file)] = toks.as_slice() {
+                    return self.core_candidates(file);
+                }
+            }
+            return Ok((files, true));
+        }
         let [Part::Var(v)] = parts.as_slice() else {
-            return (files, true);
+            return Ok((files, true));
         };
-        let Some(values) = self.all.get(v).filter(|_| depth < 6) else {
-            return (files, true);
+        let Some(values) = self.all.get(v.as_str()).filter(|_| depth < 6) else {
+            return Ok((files, true));
         };
         let mut partial = false;
         for value in values {
@@ -869,13 +885,13 @@ impl Ctx<'_> {
                 }
                 Some((None, _)) => {}
                 None => {
-                    let (more, part) = self.input_files(value, depth + 1);
+                    let (more, part) = self.input_files(value, depth + 1)?;
                     files.extend(more);
                     partial |= part;
                 }
             }
         }
-        (files, partial)
+        Ok((files, partial))
     }
 }
 
@@ -883,7 +899,9 @@ impl Ctx<'_> {
 /// several values can make it read (review of #2878 item 2: a here-string over a name also set in a loop must not
 /// drop its probe), plus one listed probe when a value reads no known file; else one computed probe of no file.
 fn computed_input(ctx: &Ctx, parts: &[Part], why: &str) -> Found {
-    let (files, partial) = ctx.input_files(parts, 0);
+    let Ok((files, partial)) = ctx.input_files(parts, 0) else {
+        return dynamic(None, &format!("{TOO_MANY_FILES} ({MAX_CANDIDATES}): {why}"));
+    };
     if files.is_empty() {
         return dynamic(None, why);
     }

@@ -2255,3 +2255,33 @@ fn a_pipe_on_the_next_line_and_a_captured_helper_read_a_grep_for_its_lines() {
     assert!(continues_into_pipe(&["a \\", "  | b"], 0));
     assert!(!continues_into_pipe(&["a \\", "  || b"], 0));
 }
+
+#[test]
+fn a_captured_read_of_a_file_word_with_several_values_names_each_file() {
+    // Second review of the p25 F1 fix: `$(code_lines "$f")` over an `f` assigned twice (as a value or straight in
+    // the here-string) named no file, so neither line was a probe at all (no "core" on the line).
+    let script = "f=\"$tree/core/server/a.cjs\"\n\
+                  f=\"$tree/core/server/b.cjs\"\n\
+                  code=\"$(code_lines \"$f\")\"\n\
+                  grep -q 'y' <<<\"$code\"\n\
+                  grep -q 'y' <<<\"$(code_lines \"$f\")\"\n";
+    let p = scan("s", script);
+    for line in [4, 5] {
+        let files: Vec<Option<&str>> = at(&p, line)
+            .iter()
+            .map(|k| match k {
+                ProbeKind::Dynamic { file, .. } => file.as_deref(),
+                other => panic!("line {line} not computed: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            files,
+            vec![Some("server/a.cjs"), Some("server/b.cjs")],
+            "line {line}: {p:#?}"
+        );
+    }
+    let base = tree(&[("server/b.cjs", "1\n")]);
+    let after = tree(&[("server/b.cjs", "2\n")]);
+    let e = flips(&p, &base, &after);
+    assert_eq!((e.dynamic.len(), e.clean()), (2, false));
+}
