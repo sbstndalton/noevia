@@ -11,6 +11,8 @@
 //! a class instance, a hole) is not representable here, so core's `$: unreadable` never occurs; a surrogate pair cut by
 //! [`clip_transcript`]'s or [`render_brain_context`]'s slices leaves U+FFFD (one unit, so every length is
 //! core's), where core keeps the lone half.
+//! A lone surrogate escape (`\ud800`) in model output or in a stored record is refused by `js_json::parse`, so
+//! such an output is `invalid-json` and such a record reads as none, where core accepts both: stricter only.
 
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
