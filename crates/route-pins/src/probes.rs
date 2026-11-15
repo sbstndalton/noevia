@@ -20,6 +20,13 @@
 //! Shell is read word by word (quotes, `$var`, `${var}`, `$(…)`, `<<<`, pipes, redirections), and simple
 //! assignments `name="…"` in the same script resolve variables such as `ex_core="$tree/core/server"` and
 //! `fs_index="$(code_lines "$tree/core/server/index.cjs")"`. A name assigned two different values is not resolved.
+//! Council p22 added the readers p20 left out: bash's here-string line rule ([`here_lines`]); `node -e` programs that
+//! load a core module ([`Test::Loads`], blocking on any change to it or to a file its static requires reach); the
+//! value readers `sed -n 's/RE/…/p'` ([`Test::SedPrint`]), `ex_set_has` ([`Test::SetHas`]) and `ex_core_serves`
+//! ([`Test::Serves`], every module under `$ex_core`); helpers whose body reads a core file it names into a value
+//! (each call is a computed probe of that file); and table loops (`while read -r …; do … done <<'TAG'`), read once per
+//! row.
+//!
 //! No I/O, no production caller (inert).
 
 use crate::ere::{self, Regex};
