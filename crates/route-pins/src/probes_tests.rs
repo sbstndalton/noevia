@@ -1547,3 +1547,89 @@ fn a_table_row_binding_beats_the_script_wide_values() {
     );
     assert!(p.iter().all(|q| q.line == 6));
 }
+
+#[test]
+fn run_time_assignments_keep_a_word_computed() {
+    // #2878 item 2: a name the script also sets in a loop, by `read` or with `+=` names its literal values (each
+    // blocks) and is listed as computed too; before, the literal value read as the only one (a Known probe).
+    let script = "f=\"$tree/core/server/a.cjs\"\n\
+                  for f in x y; do :; done\n\
+                  grep -q 'x' \"$f\"\n\
+                  g=\"$tree/core/server/b.cjs\"\n\
+                  IFS= read -r g < list\n\
+                  code_has \"$g\" 'y'\n\
+                  h=\"$tree/core/server/c.cjs\"\n\
+                  h+=\"x\"\n\
+                  grep -q 'z' \"$h\"\n\
+                  k=\"$tree/core/server/d.cjs\"\n\
+                  grep -q 'w' \"$k\"\n\
+                  while read -ra k2; do :; done\n";
+    let p = scan("s", script);
+    for (line, file) in [(3, "server/a.cjs"), (6, "server/b.cjs"), (9, "server/c.cjs")] {
+        let kinds: Vec<Option<&str>> = at(&p, line)
+            .iter()
+            .map(|k| match k {
+                ProbeKind::Dynamic { file, .. } => file.as_deref(),
+                other => panic!("line {line} not computed: {other:?}"),
+            })
+            .collect();
+        assert_eq!(kinds, vec![Some(file), None], "line {line}");
+    }
+    // Assigned once and never set at run time: still a Known probe.
+    assert_eq!(known(at_probe(&p, 11)).0, "server/d.cjs");
+    let base = tree(&[("server/a.cjs", "1\n")]);
+    let mut after = base.clone();
+    after.insert("server/a.cjs".into(), "2\n".into());
+    let e = flips(&p, &base, &after);
+    assert_eq!(
+        e.dynamic.iter().map(|q| (q.line, q.file())).collect::<Vec<_>>(),
+        vec![(3, Some("server/a.cjs"))]
+    );
+    assert_eq!(
+        e.unresolved.iter().map(|q| q.line).collect::<Vec<_>>(),
+        vec![3, 6, 9]
+    );
+}
+
+fn at_probe(p: &[Probe], line: usize) -> &Probe {
+    p.iter().find(|p| p.line == line).expect("a probe at the line")
+}
+
+#[test]
+fn read_targets_and_command_positions() {
+    let words = |s: &str| {
+        let toks = tokens(s);
+        let k = toks
+            .iter()
+            .position(|t| matches!(lit(Some(t)), Some("read" | "mapfile" | "readarray")))
+            .expect("a read");
+        (command_position(&toks, k), read_targets(&toks, k))
+    };
+    let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(words("read -r a b"), (true, names(&["a", "b"])));
+    assert_eq!(words("read -rd '' x"), (true, names(&["x"])));
+    assert_eq!(words("read -p 'name: ' -a arr"), (true, names(&["arr"])));
+    assert_eq!(words("read -rafields"), (true, names(&["fields"])));
+    assert_eq!(words("x | while IFS= read -r line; do"), (true, names(&["line"])));
+    assert_eq!(words("mapfile -t -d '' lines < <(ls)"), (true, names(&["lines"])));
+    assert_eq!(words("readarray rows"), (true, names(&["rows"])));
+    // An argument, not a command.
+    assert!(!words("echo read x").0);
+    let toks = tokens("declare -r v=1");
+    assert!(command_position(&toks, 2));
+    let toks = tokens("grep -q x=y f");
+    assert!(!command_position(&toks, 2));
+    let all = all_assignments("export v=\"$tree/core/a\"\nv=\"$tree/core/b\"\nn+=1\nfor i in 1; do :; done\n");
+    assert_eq!(all.get("v").map(Vec::len), Some(2));
+    assert_eq!(all.get("n"), Some(&vec![run_time_value()]));
+    assert_eq!(all.get("i"), Some(&vec![run_time_value()]));
+}
+
+#[test]
+fn continued_needs_an_unescaped_final_backslash() {
+    // #2878 item 5, as bash: `\` + blank is an escaped blank, `\\` a literal backslash; neither continues the line.
+    assert_eq!(continued("a \\ \nb"), "a \\ ");
+    assert_eq!(continued("a \\\\\nb"), "a \\\\");
+    assert_eq!(continued("a \\\\\\\nb"), "a \\\\ b");
+    assert_eq!(continued("a\\\nb\\\nc\nd"), "a b c");
+}

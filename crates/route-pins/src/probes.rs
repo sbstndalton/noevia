@@ -393,29 +393,152 @@ fn assignments(script: &str) -> BTreeMap<String, Option<Vec<Part>>> {
     vars
 }
 
-/// Every distinct value each name is assigned in the script, in first-seen order.
+/// The value [`all_assignments`] records for a name the script sets at run time (a `for`/`select` loop variable, a
+/// `read`/`mapfile` target, `name+=…`): a substitution, so a word over it is computed ([`Ctx::text`] gives None and
+/// [`Ctx::candidates`] a `partial` expansion).
+fn run_time_value() -> Vec<Part> {
+    vec![Part::Subst("a value set at run time".into())]
+}
+
+fn is_ident(w: &str) -> bool {
+    !w.is_empty()
+        && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !w.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// Whether `toks[k]` starts a simple command: first on the line, after an operator or a keyword that takes a
+/// command (`then`, `do`, `while`, `!`, …), after `local`/`export`/`declare`/`readonly`/`typeset` and their flags, or
+/// after assignment words that prefix the command (`IFS= read -r x`).
+fn command_position(toks: &[Tok], k: usize) -> bool {
+    let mut i = k;
+    loop {
+        let Some(b) = i.checked_sub(1) else {
+            return true;
+        };
+        let prev = toks.get(b);
+        if matches!(prev, Some(Tok::Op(_))) {
+            return true;
+        }
+        match lit(prev) {
+            Some(
+                "local" | "export" | "declare" | "readonly" | "typeset" | "then" | "do" | "else"
+                | "elif" | "if" | "while" | "until" | "!" | "{",
+            ) => return true,
+            Some(f) if f.starts_with('-') && f.len() > 1 => {
+                // `declare -r x=…`: a flag of the builtin before the name.
+                i = b;
+            }
+            _ => {
+                let Some(Tok::Word(parts)) = prev else {
+                    return false;
+                };
+                let Some(Part::Lit(first)) = parts.first() else {
+                    return false;
+                };
+                // A prefix assignment `NAME=…` (also `NAME+=…`).
+                let name = first.split('=').next().unwrap_or_default();
+                if !first.contains('=') || !is_ident(name.trim_end_matches('+')) {
+                    return false;
+                }
+                i = b;
+            }
+        }
+    }
+}
+
+/// The names a `read`/`mapfile`/`readarray` command at `toks[k]` sets (p24 review #2878 item 2).
+fn read_targets(toks: &[Tok], k: usize) -> Vec<String> {
+    let mapfile = matches!(lit(toks.get(k)), Some("mapfile" | "readarray"));
+    // Options whose argument is the next word (`read -a NAME` names an array: a target).
+    let takes_arg: &[char] = if mapfile {
+        &['d', 'n', 'O', 's', 'u', 'C', 'c']
+    } else {
+        &['d', 'p', 't', 'n', 'N', 'u', 'i', 'a']
+    };
+    let mut names = Vec::new();
+    let mut j = k + 1;
+    let mut options = true;
+    while let Some(t) = toks.get(j) {
+        if is_end(t) || matches!(t, Tok::Op(_)) {
+            break;
+        }
+        let w = lit(Some(t));
+        match w {
+            Some("--") if options => options = false,
+            Some(f) if options && f.starts_with('-') && f.len() > 1 => {
+                let letters: Vec<char> = f.chars().skip(1).collect();
+                if let Some(at) = letters.iter().position(|c| takes_arg.contains(c)) {
+                    let array = letters.get(at) == Some(&'a');
+                    if at + 1 == letters.len() {
+                        j += 1;
+                        if let (true, Some(name)) = (array, lit(toks.get(j))) {
+                            names.push(name.to_string());
+                        }
+                    } else if array {
+                        let name: String = letters.iter().skip(at + 1).collect();
+                        names.push(name);
+                    }
+                }
+            }
+            Some(name) if is_ident(name) => {
+                options = false;
+                names.push(name.to_string());
+            }
+            _ => options = false,
+        }
+        j += 1;
+    }
+    if mapfile {
+        // mapfile's one array is its last word (default MAPFILE).
+        names.split_off(names.len().saturating_sub(1))
+    } else {
+        names
+    }
+}
+
+/// Every distinct value each name is assigned in the script, in first-seen order. A name the script also sets at run
+/// time (a loop variable, a `read` target, `name+=…`) gets [`run_time_value`] among its values, so a word over it
+/// stays computed and listed instead of naming only the literal values (p24 review #2878 item 2).
 fn all_assignments(script: &str) -> BTreeMap<String, Vec<Vec<Part>>> {
     let mut vars: BTreeMap<String, Vec<Vec<Part>>> = BTreeMap::new();
+    let add = |vars: &mut BTreeMap<String, Vec<Vec<Part>>>, name: &str, value: Vec<Part>| {
+        let values = vars.entry(name.to_string()).or_default();
+        if !values.contains(&value) {
+            values.push(value);
+        }
+    };
     for line in script.lines() {
         let toks = tokens(line);
         for (k, t) in toks.iter().enumerate() {
             let Tok::Word(parts) = t else { continue };
-            let at_command = k == 0
-                || matches!(toks.get(k - 1), Some(Tok::Op(_)))
-                || matches!(
-                    lit(toks.get(k - 1)),
-                    Some("local" | "then" | "do" | "else" | "{")
-                );
+            if !command_position(&toks, k) {
+                continue;
+            }
+            match lit(Some(t)) {
+                Some("for" | "select") => {
+                    if let Some(name) = lit(toks.get(k + 1)).filter(|n| is_ident(n)) {
+                        add(&mut vars, name, run_time_value());
+                    }
+                    continue;
+                }
+                Some("read" | "mapfile" | "readarray") => {
+                    for name in read_targets(&toks, k) {
+                        add(&mut vars, &name, run_time_value());
+                    }
+                    continue;
+                }
+                _ => {}
+            }
             let Some(Part::Lit(first)) = parts.first() else {
                 continue;
             };
             let Some(eq) = first.find('=') else { continue };
             let name = first.get(..eq).unwrap_or_default();
-            if !at_command
-                || name.is_empty()
-                || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                || name.starts_with(|c: char| c.is_ascii_digit())
-            {
+            if let Some(base) = name.strip_suffix('+').filter(|b| is_ident(b)) {
+                add(&mut vars, base, run_time_value());
+                continue;
+            }
+            if !is_ident(name) {
                 continue;
             }
             let mut value: Vec<Part> = Vec::new();
@@ -424,10 +547,7 @@ fn all_assignments(script: &str) -> BTreeMap<String, Vec<Vec<Part>>> {
                 value.push(Part::Lit(rest.to_string()));
             }
             value.extend(parts.iter().skip(1).cloned());
-            let values = vars.entry(name.to_string()).or_default();
-            if !values.contains(&value) {
-                values.push(value);
-            }
+            add(&mut vars, name, value);
         }
     }
     vars
@@ -438,9 +558,8 @@ const MAX_CANDIDATES: usize = 32;
 
 /// What [`Ctx::candidates`] makes of a word.
 enum Expansion {
-    Texts(Vec<String>),
-    /// A part is computed at run time.
-    Unknown,
+    /// The texts from the values the script assigns; `partial`: a part can also be computed at run time.
+    Texts { texts: Vec<String>, partial: bool },
     /// More than [`MAX_CANDIDATES`] texts.
     TooMany,
 }
@@ -486,11 +605,12 @@ impl Ctx<'_> {
     }
 
     /// Every text the word can have when each variable takes one of the values the script assigns it (a variable
-    /// assigned once is that value; `$tree`/`$PWD` kept). [`Expansion::Unknown`] when a part is never assigned or
-    /// is a substitution (also a loop or `read` variable, see [`all_assignments`]); [`Expansion::TooMany`] when the
-    /// expansion exceeds [`MAX_CANDIDATES`].
+    /// assigned once is that value; `$tree`/`$PWD` kept). A value computed at run time (a substitution, a loop or
+    /// `read` variable, see [`all_assignments`]) or a name never assigned adds no text and makes the expansion
+    /// `partial`; [`Expansion::TooMany`] when it exceeds [`MAX_CANDIDATES`].
     fn candidates(&self, parts: &[Part], depth: usize) -> Expansion {
         let mut texts = vec![String::new()];
+        let mut partial = false;
         for p in parts {
             let options: Vec<String> = match p {
                 Part::Lit(s) => vec![s.clone()],
@@ -500,11 +620,14 @@ impl Ctx<'_> {
                     // A name with one value (also a table loop's row binding, which [`table_loops`] puts in `vars`
                     // only) is that value; a name assigned twice is each of its values.
                     let one = self.vars.get(v).and_then(Option::as_ref).map(std::slice::from_ref);
-                    let values = one.or_else(|| self.all.get(v).map(Vec::as_slice));
-                    for value in values.unwrap_or_default() {
+                    let values = one.or_else(|| self.all.get(v).map(Vec::as_slice)).unwrap_or_default();
+                    for value in values {
                         match self.candidates(value, depth + 1) {
-                            Expansion::Texts(sub) => o.extend(sub),
-                            other => return other,
+                            Expansion::Texts { texts: sub, partial: more } => {
+                                partial |= more;
+                                o.extend(sub);
+                            }
+                            Expansion::TooMany => return Expansion::TooMany,
                         }
                     }
                     o
@@ -512,7 +635,10 @@ impl Ctx<'_> {
                 _ => Vec::new(),
             };
             if options.is_empty() {
-                return Expansion::Unknown;
+                return Expansion::Texts {
+                    texts: Vec::new(),
+                    partial: true,
+                };
             }
             if texts.len().saturating_mul(options.len()) > MAX_CANDIDATES {
                 return Expansion::TooMany;
@@ -523,25 +649,24 @@ impl Ctx<'_> {
                 .collect();
         }
         texts.dedup();
-        Expansion::Texts(texts)
+        Expansion::Texts { texts, partial }
     }
 
-    /// The core files a computed file word can name ([`Ctx::candidates`] that start in core), deduplicated; Err
-    /// when the expansion is past [`MAX_CANDIDATES`].
-    fn core_candidates(&self, parts: &[Part]) -> Result<BTreeSet<String>, TooMany> {
-        let texts = match self.candidates(parts, 0) {
-            Expansion::Texts(t) => t,
-            Expansion::Unknown => Vec::new(),
-            Expansion::TooMany => return Err(TooMany),
+    /// The core files a computed file word can name ([`Ctx::candidates`] that start in core), deduplicated, and
+    /// whether a value computed at run time can name others too; Err when the expansion is past [`MAX_CANDIDATES`].
+    fn core_candidates(&self, parts: &[Part]) -> Result<(BTreeSet<String>, bool), TooMany> {
+        let Expansion::Texts { texts, partial } = self.candidates(parts, 0) else {
+            return Err(TooMany);
         };
-        Ok(texts
+        let files = texts
             .into_iter()
             .filter_map(|t| {
                 t.strip_prefix("$tree/core/")
                     .or_else(|| t.strip_prefix("$PWD/"))
                     .map(str::to_string)
             })
-            .collect())
+            .collect();
+        Ok((files, partial))
     }
 
     /// The core path a file word names: `Some(Some(path))` for core, `Some(None)` for a known non-core path,
@@ -611,21 +736,27 @@ fn dynamic(file: Option<String>, why: &str) -> Found {
 /// A file word computed at run time: one computed probe per core file it can name (a variable the script assigns
 /// several values, p22 review item 8: each blocks on an edit of its file), else one computed probe of no file.
 fn computed_file(ctx: &Ctx, parts: &[Part], why: &str) -> Found {
-    let Ok(files) = ctx.core_candidates(parts) else {
+    let Ok((files, partial)) = ctx.core_candidates(parts) else {
         return dynamic(None, &format!("{TOO_MANY_FILES} ({MAX_CANDIDATES}): {why}"));
     };
     if files.is_empty() {
         return dynamic(None, why);
     }
-    Found::Many(
-        files
-            .into_iter()
-            .map(|f| ProbeKind::Dynamic {
-                file: Some(f),
-                why: format!("{why}: a variable with several values can name this file"),
-            })
-            .collect(),
-    )
+    let mut kinds: Vec<ProbeKind> = files
+        .into_iter()
+        .map(|f| ProbeKind::Dynamic {
+            file: Some(f),
+            why: format!("{why}: a variable with several values can name this file"),
+        })
+        .collect();
+    if partial {
+        // Also set at run time (a loop or `read` variable, #2878 item 2): listed for the hand-read as well.
+        kinds.push(ProbeKind::Dynamic {
+            file: None,
+            why: format!("{why}: a value set at run time can name other files"),
+        });
+    }
+    Found::Many(kinds)
 }
 
 /// The grep command whose name is at `toks[k]`.
