@@ -1552,8 +1552,10 @@ test('a turn routing modes kept local hands off only to a front naming routed-lo
   };
   const project = { routing: 'auto' };
   const plain = await runTurn(t, { frames: answer, project, deps });
-  const kept = await runTurn(t, { requested: true, caps: ['skills', 'once'], frames: answer, project, deps });
-  const handed = await runTurn(t, { requested: true, caps: ['skills', 'once', 'routed-local'], frames: answer, project, deps });
+  // The caps the front sends today (crates/chat-turn HANDOFF_CAPS), with and without the token.
+  const today = ['skills', 'once', 'provenance', 'more-tools', 'retrieved-images', 'supervise', 'tool-gate', 'reasoner'];
+  const kept = await runTurn(t, { requested: true, caps: today, frames: answer, project, deps });
+  const handed = await runTurn(t, { requested: true, caps: [...today, 'routed-local'], frames: answer, project, deps });
   const routing = (out) => out.events.find((e) => e.type === 'meta')?.routing;
   for (const out of [plain, kept, handed]) assert.deepEqual(routing(out), { route: 'local', reason: 'mode' });
   // Without the token the turn runs here to its end, exactly as without the request.
