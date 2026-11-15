@@ -246,34 +246,20 @@ struct Cached {
 }
 
 impl Footprints {
-    /// `footprint(model)` over a profile already read: `Ok(None)` = no estimate (no presets, no
-    /// mount, unreadable model), `Err` = the estimator threw (never cached).
-    fn get<H: LoadFacts>(
-        &mut self,
-        host: &mut H,
-        model: &str,
-        profiled: &Profiled,
-    ) -> Result<Option<JValue>, EstimateFault> {
-        let profile = match profiled {
-            Profiled::NoPresets => return Ok(None),
-            _ if !host.models_mount() => return Ok(None),
-            Profiled::Thrown => return Ok(None),
-            Profiled::Profile(p) => p,
-        };
-        let now = host.now_ms();
-        if let Some((_, hit)) = self.entries.iter().find(|(m, _)| m == model) {
-            if hit.revision == profile.revision && now - hit.at < FOOTPRINT_TTL_MS {
-                return Ok(hit.value.clone());
-            }
-        }
-        let value = match host.read_model(model) {
-            None => None,
-            Some(read) => Some(host.estimate(&read, &profile.effective(), model)?),
-        };
+    /// The cached estimate for `model` at `revision` younger than 60 s: `Some(value)` (a value of
+    /// `None` = cached "no estimate"), `None` = not cached.
+    fn hit(&self, model: &str, revision: Option<&str>, now: f64) -> Option<Option<JValue>> {
+        let (_, hit) = self.entries.iter().find(|(m, _)| m == model)?;
+        (hit.revision.as_deref() == revision && now - hit.at < FOOTPRINT_TTL_MS)
+            .then(|| hit.value.clone())
+    }
+
+    /// `footprints.set(model, …)` and the 64 cap.
+    fn store(&mut self, model: &str, revision: Option<String>, at: f64, value: Option<JValue>) {
         let cached = Cached {
-            revision: profile.revision.clone(),
-            at: now,
-            value: value.clone(),
+            revision,
+            at,
+            value,
         };
         match self.entries.iter_mut().find(|(m, _)| m == model) {
             Some(slot) => slot.1 = cached,
@@ -282,7 +268,6 @@ impl Footprints {
         if self.entries.len() > MAP_CAP {
             self.entries.remove(0);
         }
-        Ok(value)
     }
 
     /// How many estimates are cached (tests).
@@ -296,6 +281,61 @@ impl Footprints {
     }
 }
 
+/// `footprint(model)` over a profile already read: `Ok(None)` = no estimate (no presets, no
+/// mount, unreadable model), `Err` = the estimator threw (never cached). The state is taken only
+/// for the cache look-up and the store, never across the listing and the estimate (noevia#2912:
+/// Node awaits `readModel` too, so other decisions run meanwhile; a second decision for the same
+/// model may estimate again and the last store wins, as in Node).
+fn footprint<H: LoadFacts, S: StateAccess + ?Sized>(
+    host: &mut H,
+    state: &mut S,
+    model: &str,
+    profiled: &Profiled,
+) -> Result<Option<JValue>, EstimateFault> {
+    let profile = match profiled {
+        Profiled::NoPresets => return Ok(None),
+        _ if !host.models_mount() => return Ok(None),
+        Profiled::Thrown => return Ok(None),
+        Profiled::Profile(p) => p,
+    };
+    let now = host.now_ms();
+    let revision = profile.revision.as_deref();
+    if let Some(hit) = state.with(|s| s.footprints.hit(model, revision, now)) {
+        return Ok(hit);
+    }
+    let value = match host.read_model(model) {
+        None => None,
+        Some(read) => Some(host.estimate(&read, &profile.effective(), model)?),
+    };
+    state.with(|s| {
+        s.footprints
+            .store(model, profile.revision.clone(), now, value.clone())
+    });
+    Ok(value)
+}
+
+/// How a decision reaches the process's [`LoadState`]: a short closure each time, so a lock is
+/// never held across the router listing or the estimate. A plain `LoadState` (tests) and a
+/// `Mutex` (the front; a poisoned lock keeps its caches, nothing here panics) both do.
+pub trait StateAccess {
+    fn with<R>(&mut self, f: impl FnOnce(&mut LoadState) -> R) -> R;
+}
+
+impl StateAccess for LoadState {
+    fn with<R>(&mut self, f: impl FnOnce(&mut LoadState) -> R) -> R {
+        f(self)
+    }
+}
+
+impl StateAccess for &std::sync::Mutex<LoadState> {
+    fn with<R>(&mut self, f: impl FnOnce(&mut LoadState) -> R) -> R {
+        let mut held = self
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        f(&mut held)
+    }
+}
+
 /// The decision's in-process state (Node keeps both maps inside `createLlamaCppManager`).
 #[derive(Debug, Default, Clone)]
 pub struct LoadState {
@@ -304,7 +344,11 @@ pub struct LoadState {
 }
 
 /// `overBudget(model)`.
-pub fn over_budget<H: LoadFacts>(host: &mut H, state: &mut LoadState, model: &str) -> Decision {
+pub fn over_budget<H: LoadFacts, S: StateAccess + ?Sized>(
+    host: &mut H,
+    state: &mut S,
+    model: &str,
+) -> Decision {
     let profiled = host.profile(model);
     // noevia#1132: a context or batch size that is not a positive integer never loads.
     if let Profiled::Profile(p) = &profiled {
@@ -341,13 +385,13 @@ pub fn over_budget<H: LoadFacts>(host: &mut H, state: &mut LoadState, model: &st
     ) {
         return Decision::Refused(body);
     }
-    if let Some(held) = state
-        .quarantine
-        .refusal(model, live_revision.as_deref(), budget_gib)
-    {
+    if let Some(held) = state.with(|s| {
+        s.quarantine
+            .refusal(model, live_revision.as_deref(), budget_gib)
+    }) {
         return held;
     }
-    let est = match state.footprints.get(host, model, &profiled) {
+    let est = match footprint(host, state, model, &profiled) {
         Ok(Some(est)) => est,
         Ok(None) | Err(EstimateFault::Other) => return Decision::Proceed,
         Err(EstimateFault::Impl(message)) => {
@@ -799,11 +843,8 @@ pub async fn decide(
             None => Read2::Rejected,
         };
         let mut facts = FrontFacts::new(sizing, budget_gib, dir, listing, now_ms());
-        // The state is only two caches: a poisoned lock keeps them (nothing here panics).
-        let mut held = state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        over_budget(&mut facts, &mut held, &model)
+        // noevia#2912: the lock is taken per look-up, never across the listing.
+        over_budget(&mut facts, &mut &*state, &model)
     })
     .await;
     match decided {

@@ -771,3 +771,76 @@ fn the_front_host_reads_the_watchdogs_fences() {
         Decision::Refused(unloaded(16.0, T0_ISO).unwrap())
     );
 }
+
+/// A host that checks, while the decision reads the model and estimates it, that the shared state
+/// is free (noevia#2912: the lock is never held across the listing).
+struct Probing<'a> {
+    inner: Host,
+    shared: &'a std::sync::Mutex<LoadState>,
+    free_during_read: Vec<bool>,
+}
+
+impl LoadFacts for Probing<'_> {
+    type Read = ();
+    fn profile(&mut self, model: &str) -> Profiled {
+        self.inner.profile(model)
+    }
+    fn budget_gib(&mut self) -> f64 {
+        self.inner.budget_gib()
+    }
+    fn watch_dir(&self) -> Option<&Path> {
+        self.inner.watch_dir()
+    }
+    fn models_mount(&self) -> bool {
+        self.inner.models_mount()
+    }
+    fn read_model(&mut self, model: &str) -> Option<()> {
+        self.free_during_read.push(self.shared.try_lock().is_ok());
+        self.inner.read_model(model)
+    }
+    fn estimate(
+        &mut self,
+        read: &(),
+        options: &[(String, String)],
+        model: &str,
+    ) -> Result<JValue, EstimateFault> {
+        self.free_during_read.push(self.shared.try_lock().is_ok());
+        self.inner.estimate(read, options, model)
+    }
+    fn now_ms(&self) -> f64 {
+        self.inner.now_ms()
+    }
+}
+
+#[test]
+fn the_shared_state_is_not_locked_across_the_listing_or_the_estimate() {
+    let shared = std::sync::Mutex::new(LoadState::default());
+    let mut h = Probing {
+        inner: Host::new(),
+        shared: &shared,
+        free_during_read: Vec::new(),
+    };
+    h.inner.estimate = Ok(est(99.0, 8192.0));
+    assert_eq!(
+        code(&over_budget(&mut h, &mut &shared, "m")),
+        "inference_budget"
+    );
+    assert_eq!(h.free_during_read, [true, true]);
+    // The estimate was stored once the lock was taken again: the next decision is a cache hit.
+    assert_eq!(shared.lock().unwrap().footprints.len(), 1);
+    assert_eq!(
+        code(&over_budget(&mut h, &mut &shared, "m")),
+        "inference_budget"
+    );
+    assert_eq!(h.inner.reads, 1);
+    // A quarantine set through the mutex is seen by the next decision.
+    shared
+        .lock()
+        .unwrap()
+        .quarantine
+        .quarantine("m", Some(REV_A.into()), 16.0, T0);
+    assert_eq!(
+        code(&over_budget(&mut h, &mut &shared, "m")),
+        "inference_budget_unloaded"
+    );
+}
