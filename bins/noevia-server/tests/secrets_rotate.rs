@@ -413,7 +413,7 @@ async fn a_token_row_waits_for_a_refresh_in_flight_and_keeps_its_tokens() {
             .unwrap()
             .iter()
             .any(|f| f["table"] == "chatgpt_oauth_tokens"
-                && f["reason"] == "changed while rotating; run the rotation again"),
+                && f["error"] == "changed while rotating; run the rotation again"),
         "the rotation read the old row and reports the change: {report}"
     );
     assert_eq!(
