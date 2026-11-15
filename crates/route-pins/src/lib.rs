@@ -39,6 +39,7 @@
 pub mod bridges;
 pub mod ere;
 pub mod jsspan;
+pub mod method_gaps;
 pub mod methods_near;
 pub mod probes;
 pub mod reach;

@@ -396,6 +396,21 @@ pub fn behind_methods(
         .collect()
 }
 
+/// [`behind`] and [`behind_methods`] for any routes.toml patterns (council p30, [`crate::method_gaps`]): the core
+/// handler lines outside `rec`'s stubs that name each pattern, and the methods each of those lines compares.
+pub fn handler_facts(
+    tree: &Tree,
+    rec: &Recording,
+    patterns: &[String],
+) -> (BTreeMap<String, Vec<String>>, BTreeMap<String, Vec<String>>) {
+    let stub_files: BTreeSet<&str> = rec.stubs.iter().map(|s| s.file.as_str()).collect();
+    let handlers: BTreeMap<&str, Vec<String>> =
+        handler_lines(tree, &stub_files).into_iter().collect();
+    let b = behind(tree, &stub_files, patterns);
+    let m = behind_methods(&handlers, &b);
+    (b, m)
+}
+
 /// `behind` as `pattern <- file` facts, for drift that ignores line numbers.
 fn behind_files(b: &BTreeMap<String, Vec<String>>) -> Vec<String> {
     let set: BTreeSet<String> = b

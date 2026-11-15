@@ -695,10 +695,7 @@ impl Regex {
 /// What `grep -o` prints for one line, given each pattern's longest match at a position (`longest(chars, at)`):
 /// from the left, the leftmost position where some pattern matches, the longest of them there; an empty match
 /// prints nothing and the search goes on one character later; after a match it goes on at its end (GNU grep).
-pub fn only_parts(
-    line: &str,
-    longest: impl Fn(&[char], usize) -> Option<usize>,
-) -> Vec<String> {
+pub fn only_parts(line: &str, longest: impl Fn(&[char], usize) -> Option<usize>) -> Vec<String> {
     let chars: Vec<char> = line.chars().collect();
     let mut out = Vec::new();
     let mut at = 0usize;
