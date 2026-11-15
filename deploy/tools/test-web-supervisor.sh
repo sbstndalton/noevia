@@ -45,6 +45,7 @@ echo "\$name AUTH=\${NOEVIA_RUST_AUTH-unset}" >> "$work/log"
 echo "\$name LCLAIM=\${NOEVIA_LEGACY_CLAIM_BIN:-}" >> "$work/log"
 echo "\$name PID=\$\$" >> "$work/log"
 echo "\$name START=\${NOEVIA_START_ID-unset}" >> "$work/log"
+echo "\$name FPROD=\${NOEVIA_RUST_FEATURE_PRODUCER-unset}" >> "$work/log"
 echo "\$name KCONF=\${NOEVIA_FRONT_CLIENT_IP:-}" >> "$work/log"
 trap 'echo "\$name TERM" >> "$work/log"; if [ "\$name" = front ] && [ "\${STUB_FRONT_STUCK:-}" = 1 ]; then while :; do sleep 0.05; done; fi; if [ "\$name" = front ] && [ "\${STUB_FRONT_DRAIN:-}" = 1 ]; then sleep 0.15; echo "front JOINED" >> "$work/log"; fi; if [ "\$name" = node ] && [ "\${STUB_NODE_DRAIN:-}" = 1 ]; then sleep 3; echo "node HOOKS-DONE" >> "$work/log"; fi; exit 0' TERM
 # The supervisor TERMs the survivor as soon as one child exits. A front told to die at once would
@@ -83,6 +84,28 @@ check "NOEVIA_FRONT=node is refused, nothing started" '[ $rc -eq 2 ] && grep -q 
 reset
 run NOEVIA_FRONT=bogus >/dev/null 2>"$work/err"; rc=$?
 check "an unknown NOEVIA_FRONT is refused" '[ $rc -eq 2 ] && grep -q "must be rust" "$work/err" && [ ! -s "$work/log" ]'
+# The front's own feature producer (noevia-rs feature_producer.rs) never runs beside Node: unset, empty
+# and 0 leave Node the producer and reach both processes as given; 1 and anything else stop the start.
+reset; touch "$work/die-front"
+run >/dev/null 2>"$work/err"; rc=$?
+check "an unset NOEVIA_RUST_FEATURE_PRODUCER starts the pair and stays unset" '[ $rc -eq 3 ] && ! grep -q "FEATURE_PRODUCER" "$work/err" && grep -q "^front FPROD=unset$" "$work/log" && grep -q "^node FPROD=unset$" "$work/log"'
+for value in "" 0; do
+  reset; touch "$work/die-front"
+  run NOEVIA_RUST_FEATURE_PRODUCER="$value" >/dev/null 2>"$work/err"; rc=$?
+  check "NOEVIA_RUST_FEATURE_PRODUCER='$value' leaves Node the producer and reaches the front as given" '[ $rc -eq 3 ] && ! grep -q "FEATURE_PRODUCER" "$work/err" && grep -q "^front FPROD=$value\$" "$work/log" && grep -q "^node " "$work/log"'
+done
+reset
+run NOEVIA_RUST_FEATURE_PRODUCER=1 >/dev/null 2>"$work/err"; rc=$?
+check "NOEVIA_RUST_FEATURE_PRODUCER=1 beside Node is refused, nothing started" '[ $rc -eq 2 ] && grep -q "NOEVIA_RUST_FEATURE_PRODUCER=1 makes the front the feature producer, but Core beside it produces too" "$work/err" && [ ! -s "$work/log" ]'
+for value in yes true " 1" "1 " 01 2; do
+  reset
+  run NOEVIA_RUST_FEATURE_PRODUCER="$value" >/dev/null 2>"$work/err"; rc=$?
+  check "NOEVIA_RUST_FEATURE_PRODUCER='$value' is refused as the front refuses it, nothing started" '[ $rc -eq 2 ] && grep -qF "NOEVIA_RUST_FEATURE_PRODUCER must be 1, 0 or unset, got '"'"'$value'"'"'" "$work/err" && [ ! -s "$work/log" ]'
+done
+# The refusal comes before the binary is looked at, as the front selection's does.
+reset
+run NOEVIA_RUST_FEATURE_PRODUCER=1 NOEVIA_SERVER_BIN="$work/missing" >/dev/null 2>"$work/err"; rc=$?
+check "the producer refusal precedes the missing-binary refusal" '[ $rc -eq 2 ] && grep -q "Core beside it produces too" "$work/err" && ! grep -q "no noevia-server" "$work/err" && [ ! -s "$work/log" ]'
 # A Node front cannot be selected by turning either retired switch off.
 for value in "" 0 1; do
   reset
