@@ -352,7 +352,7 @@ impl<T: Transport> S3Backend<T> {
         if response.body.len() > limit {
             return Err(Error::Value("File exceeds its safety limit".into()));
         }
-        let etag = clean_etag(response.header("etag"));
+        let etag = clean_etag(response.header("etag").as_deref());
         Ok(Some((response.body, etag)))
     }
 
@@ -509,12 +509,12 @@ impl<T: Transport> CorpusBackend for S3Backend<T> {
                 let headers = [("Content-Type", "text/markdown; charset=utf-8"), condition];
                 let response = self.request("PUT", &key, &[], &headers, data, None)?;
                 if matches!(response.status, 200 | 201 | 204) {
-                    let mut etag = clean_etag(response.header("etag"));
+                    let mut etag = clean_etag(response.header("etag").as_deref());
                     if etag.is_none() {
                         // Some servers omit the ETag on PUT; a guessed one would never match later.
                         let head = self.request("HEAD", &key, &[], &[], b"", Some(0))?;
                         etag = if head.status == 200 {
-                            clean_etag(head.header("etag"))
+                            clean_etag(head.header("etag").as_deref())
                         } else {
                             None
                         };

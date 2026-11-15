@@ -58,10 +58,16 @@ is decided on those results.
   a listing must be UTF-8 (Python's parser honours a declared encoding); ElementTree's
   `ParseError` message is not reproduced. A listing's DOCTYPE and internal entities are read
   (as ElementTree does), within roxmltree's entity limits.
-- **D9** WebDAV: the base URL must be an absolute http(s) URL without control characters
-  (httpx fails at the first request otherwise); `max_retries=0` answers `(False, None, 0)` where
-  Python raises `UnboundLocalError`; a listing in a charset other than UTF-8, Latin-1 or ASCII is
-  read as UTF-8 (httpx honours any codec).
+- **D9** WebDAV: the base URL must be a plain absolute http(s) URL (no control character,
+  leading blank, query, fragment or backslash, and a `//` authority); httpx would fail at the
+  first request or send the request elsewhere. `max_retries=0` answers `(False, None, 0)` where
+  Python raises `UnboundLocalError`. A listing declared in a codec other than UTF-8, Latin-1 or
+  ASCII (and their Python aliases) is read as UTF-8. An href Python's `urlparse` refuses with a
+  `ValueError` ("Invalid IPv6 URL", the NFKC netloc check) is a `StorageReply` here.
+- **D11** A response header sent more than once is read joined with `", "`, as httpx's
+  `headers.get` reads it (both backends); the recordings hold one value per header.
 - **D10** (finding noevia#2839) WebDAV listings keep a `;` in a file name: Python's `urlparse` cuts `;…` off the last
-  segment as "params", so a file `a;b.md` is listed as `a` (and then cannot be read).
+  segment as "params", so a file `a;b.md` is listed as `a` (and then cannot be read). The same
+  rule decides the self entry: a self href `/base/d;v` listed for `d` is skipped by Python and is
+  "unrelated" here.
 - `repr()` in messages treats unassigned code points as printable (Python escapes them).

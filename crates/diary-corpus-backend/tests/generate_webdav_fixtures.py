@@ -290,6 +290,8 @@ def main() -> int:
                 else:
                     raise AssertionError(op)
                 expected = {"value": value}
+            except AssertionError:
+                raise  # the stub's own check failed: a recorder fault, never a recorded result
             except httpx.HTTPStatusError as exc:
                 expected = {"error": {"type": "HTTPStatusError", "status": exc.response.status_code}}
             except Exception as exc:  # noqa: BLE001

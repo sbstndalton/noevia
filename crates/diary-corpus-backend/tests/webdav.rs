@@ -248,14 +248,13 @@ fn recorded_exchanges() {
                 other => panic!("{label}: {other}"),
             };
             if name == "listing-semicolon" {
-                // Named difference D10: Python's urlparse cuts `;b.md` off as params and lists `a`.
-                assert_eq!(
-                    step["expected"]["value"][0]["name"], "a",
-                    "{label}: the recorded Python listing"
-                );
-                let got = got.unwrap();
-                assert_eq!(got[0]["name"], "a;b.md", "{label}");
-                assert_eq!(got[0]["path"], "d/a;b.md", "{label}");
+                // Named difference D10: Python's urlparse cuts `;b.md` off as params and lists `a`;
+                // the port keeps the name. Everything else in the row is Python's.
+                let mut want = step["expected"]["value"].clone();
+                assert_eq!(want[0]["name"], "a", "{label}: the recorded Python listing");
+                want[0]["name"] = json!("a;b.md");
+                want[0]["path"] = json!("d/a;b.md");
+                assert_eq!(got.unwrap(), want, "{label}");
             } else {
                 check(&label, &step["expected"], got);
             }

@@ -56,12 +56,16 @@ pub struct HttpResponse {
 }
 
 impl HttpResponse {
-    /// The first header of that name (case-insensitive), as httpx's `headers.get`.
-    pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
+    /// The header of that name (case-insensitive), as httpx's `headers.get`: repeated headers are
+    /// joined with `", "`.
+    pub fn header(&self, name: &str) -> Option<String> {
+        let values: Vec<&str> = self
+            .headers
             .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .filter(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
+            .collect();
+        (!values.is_empty()).then(|| values.join(", "))
     }
 }
 

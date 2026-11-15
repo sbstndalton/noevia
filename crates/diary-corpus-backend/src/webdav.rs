@@ -177,10 +177,17 @@ impl<T: Transport> WebDavBackend<T> {
     ) -> Result<Self, Error> {
         let base_url = format!("{}/", config.base_url.trim_end_matches('/'));
         let base_path = format!("{}/", unquote(&url_path(&base_url)).trim_end_matches('/'));
-        // httpx refuses a URL holding an ASCII control character (InvalidURL at the request).
-        if base_url.chars().any(|c| c.is_ascii_control()) {
+        // httpx refuses a URL holding an ASCII control character (InvalidURL at the request); a
+        // base that is not a plain absolute http(s) URL (leading blank, no `//` authority, a query,
+        // fragment or backslash) would put the request elsewhere than Python's, so it is refused.
+        if base_url
+            .chars()
+            .any(|c| c.is_ascii_control() || matches!(c, '?' | '#' | '\\'))
+            || base_url.starts_with(|c: char| c <= ' ')
+            || split_reference(&base_url).0.is_none_or(str::is_empty)
+        {
             return Err(Error::Value(
-                "WebDAV base_url holds a control character".into(),
+                "WebDAV base_url must be an absolute http(s) URL".into(),
             ));
         }
         let parsed = url::Url::parse(&base_url)
@@ -288,7 +295,7 @@ impl<T: Transport> WebDavBackend<T> {
         if response.body.len() > limit {
             return Err(Error::Value("File exceeds its safety limit".into()));
         }
-        let etag = clean_etag(response.header("etag"));
+        let etag = clean_etag(response.header("etag").as_deref());
         Ok(Some((response.body, etag)))
     }
 
@@ -349,22 +356,77 @@ fn find_text(node: roxmltree::Node<'_, '_>, local: &str) -> Option<String> {
     dav_child(node, local).map(text)
 }
 
-/// httpx's `.text`: the declared charset (UTF-8 when none), errors replaced. Named difference
-/// (README D9): charsets other than UTF-8, Latin-1 and ASCII are read as UTF-8.
+/// `encodings.normalize_encoding` + the codec registry's lower-casing: runs of characters other
+/// than ASCII letters, digits and `.` become one `_` (none at either end).
+fn normalize_encoding(name: &str) -> String {
+    let mut out = String::new();
+    let mut punct = false;
+    for c in name.chars() {
+        if c.is_alphanumeric() || c == '.' {
+            if punct && !out.is_empty() {
+                out.push('_');
+            }
+            if c.is_ascii() {
+                out.push(c.to_ascii_lowercase());
+            }
+            punct = false;
+        } else {
+            punct = true;
+        }
+    }
+    out
+}
+
+const LATIN_1: [&str; 13] = [
+    "latin_1",
+    "8859",
+    "cp819",
+    "csisolatin1",
+    "ibm819",
+    "iso8859",
+    "iso8859_1",
+    "iso_8859_1",
+    "iso_8859_1_1987",
+    "iso_ir_100",
+    "l1",
+    "latin",
+    "latin1",
+];
+const ASCII: [&str; 13] = [
+    "ascii",
+    "646",
+    "ansi_x3.4_1968",
+    "ansi_x3_4_1968",
+    "ansi_x3.4_1986",
+    "cp367",
+    "csascii",
+    "ibm367",
+    "iso646_us",
+    "iso_646.irv_1991",
+    "iso_ir_6",
+    "us",
+    "us_ascii",
+];
+
+/// httpx's `.text`: the declared charset (UTF-8 when none or unknown), errors replaced. Named
+/// difference (README D9): codecs other than UTF-8, Latin-1 and ASCII are read as UTF-8.
 fn text_of(response: &HttpResponse) -> String {
     let charset = response.header("content-type").and_then(|ct| {
         ct.split(';').skip(1).find_map(|param| {
             let (key, value) = param.split_once('=')?;
             key.trim()
                 .eq_ignore_ascii_case("charset")
-                .then(|| value.trim().trim_matches('"').to_ascii_lowercase())
+                .then(|| normalize_encoding(value.trim().trim_matches('"')))
         })
     });
+    let known = |set: &[&str], name: &str| {
+        set.contains(&name) || set.contains(&name.replace('.', "_").as_str())
+    };
     match charset.as_deref() {
-        Some("iso-8859-1" | "latin-1" | "latin1" | "l1" | "iso8859-1" | "iso_8859_1" | "cp819") => {
+        Some(name) if known(&LATIN_1, name) => {
             response.body.iter().map(|&b| char::from(b)).collect()
         }
-        Some("ascii" | "us-ascii") => response
+        Some(name) if known(&ASCII, name) => response
             .body
             .iter()
             .map(|&b| {
@@ -425,7 +487,7 @@ impl<T: Transport> CorpusBackend for WebDavBackend<T> {
             if matches!(response.status, 200 | 201 | 204) {
                 return Ok(PutOutcome {
                     ok: true,
-                    version: clean_etag(response.header("etag")),
+                    version: clean_etag(response.header("etag").as_deref()),
                     status: response.status,
                 });
             }
