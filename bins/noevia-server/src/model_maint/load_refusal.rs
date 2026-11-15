@@ -35,10 +35,16 @@
 //! - **One preset read.** Node calls `presets.get(model)` up to five times in one decision; the
 //!   port reads one [`Profiled`] snapshot, so a file changing in the middle of a decision cannot
 //!   mix two revisions. With an unchanged file the answers are the same.
-//! - **`unloadedAt` from a string.** A fence whose `at` is a string goes through `new Date(string)`
-//!   in Node (the engine's date parser). The port refuses to guess: such a fence is read as
-//!   damaged (`inference_budget_pending`). Both refuse the load; only the code differs. The front's
-//!   own journal writes `at` as a number (budget_watch/journal.rs), so its fences never hit this.
+//! - **`unloadedAt` from a string.** A fence whose `at` is a string, array or object goes through
+//!   `new Date(...)`'s date parser in Node. The port does not guess: such a fence answers
+//!   `inference_budget_pending` at once, before any context sidecar is consulted (council p29
+//!   review F2: a stale sidecar must not release it). Where Node's parser gives a date, both refuse
+//!   and only the code differs; where it gives none, Node may release on a stale sidecar and the
+//!   port still refuses (fails closed). The front's journal writes `at` as a number
+//!   (budget_watch/journal.rs), so its own fences never hit this.
+//! - **A number past `f64` in a fence file** (`1e400`): `JSON.parse` gives `Infinity`, js-json refuses
+//!   the text, so the port reads the file as damaged. A stale payload holding one is released by
+//!   Node and refused (pending) by the port: fails closed.
 //! - **A non-integer context in the message.** `ctx.toLocaleString('en-US')` of a fraction rounds
 //!   to three digits; the port writes the JS number text. Estimates give whole contexts.
 //! - **A context that is not a number** when the total is finite: Node's `toLocaleString` call on
@@ -93,7 +99,7 @@ pub enum Profiled {
 /// The parts of a preset profile the decision reads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Profile {
-    /// `profile.revision`: the sha-256 hex of the section, or `null`.
+    /// `profile.revision`: the sha-256 hex of the whole preset file, or `null`.
     pub revision: Option<String>,
     /// `profile.defaults` (the global section), in order.
     pub defaults: Vec<(String, String)>,
@@ -433,6 +439,8 @@ pub fn pending_refusal(
     match fence {
         Ok(None) => None,
         Ok(Some(body)) => Some(body),
+        // A date the port does not parse refuses at once (see the module's named differences).
+        Err(Read::Date) => pending(),
         Err(e) => {
             // A renamed damaged payload (or the context-only pre-write after a crash) still
             // fences its own hash; a stale context releases admission at once.
@@ -469,6 +477,8 @@ pub fn pending_refusal(
 enum Read {
     Missing,
     Bad,
+    /// A valid, current payload whose `at` the port does not parse (a string, array or object).
+    Date,
 }
 
 /// `JSON.parse(fs.readFileSync(file, 'utf8'))`.
@@ -561,7 +571,10 @@ fn fence_body(
         return Ok(None);
     }
     // `new Date(q.at).toISOString()` throws a RangeError for an invalid date.
-    let at = date_of(q.get("at")).ok_or(Read::Bad)?;
+    let at = match q.get("at") {
+        JValue::Str(_) | JValue::Arr(_) | JValue::Obj(_) => return Err(Read::Date),
+        other => date_of(other).ok_or(Read::Bad)?,
+    };
     Ok(Some(JValue::obj([
         ("error", JValue::from(FENCE_UNLOADED)),
         ("code", JValue::from("inference_budget_unloaded")),
@@ -758,11 +771,14 @@ impl<L: FnMut() -> Read2> LoadFacts for FrontFacts<L> {
 /// caller read; `None` (it could not be read) refuses, as the preset save does with no budget:
 /// a named difference (Core always has one). `state` is the process's quarantine and footprint
 /// cache. A decision that throws is `Unavailable`, as core's route answers 503.
+/// `hold` is the caller's maintenance hold token, sent with the router listing as Node's request
+/// closure sends its hold headers (council p29 review F3); `None` for an unheld caller.
 pub async fn decide(
     maint: &super::Maint,
     state: std::sync::Arc<std::sync::Mutex<LoadState>>,
     model: &str,
     budget_gib: Option<f64>,
+    hold: Option<&str>,
 ) -> super::node_lease::LoadDecision {
     use super::node_lease::LoadDecision;
     let Some(budget_gib) = budget_gib else {
@@ -776,15 +792,17 @@ pub async fn decide(
     let router = maint.router.clone();
     let rt = tokio::runtime::Handle::current();
     let model = model.to_owned();
+    let hold = hold.map(str::to_owned);
     let decided = tokio::task::spawn_blocking(move || {
         let listing = move || match &router {
-            Some(r) => listing_of(rt.block_on(r.models_raw(None))),
+            Some(r) => listing_of(rt.block_on(r.models_raw(hold.as_deref()))),
             None => Read2::Rejected,
         };
         let mut facts = FrontFacts::new(sizing, budget_gib, dir, listing, now_ms());
-        let Ok(mut held) = state.lock() else {
-            return Decision::Thrown;
-        };
+        // The state is only two caches: a poisoned lock keeps them (nothing here panics).
+        let mut held = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         over_budget(&mut facts, &mut held, &model)
     })
     .await;

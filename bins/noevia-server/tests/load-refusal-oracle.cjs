@@ -54,7 +54,7 @@ function payloads(model) {
     (rev, b) => j({ model, revision: rev, budgetGib: b, at: true }),
     (rev, b) => j({ model, revision: rev, budgetGib: b }),
     (rev, b) => `{"model":${j(model)},"revision":${j(rev)},"budgetGib":${b},"at":8640000000000001}`,
-    (rev, b) => `{"model":${j(model)},"revision":${j(rev)},"budgetGib":${b},"at":1e400}`,
+    // Not `"at":1e400`: js-json refuses numbers past f64 (a named difference, unit-tested in the port).
     (rev, b) => j({ model, revision: rev, budgetGib: b, at: 8.64e15 }),
     (rev, b) => j({ model, revision: rev, budgetGib: b, at: -8.64e15 }),
     (rev, b) => j({ model, revision: rev, revisionKnown: false, budgetGib: b, at: 5 }),

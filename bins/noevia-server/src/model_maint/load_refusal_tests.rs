@@ -588,6 +588,42 @@ fn a_fence_dated_with_a_string_is_read_as_damaged() {
         r#"{"model":"m","revision":null,"budgetGib":16,"at":"2023-11-14T22:13:20.000Z"}"#,
     );
     assert_eq!(pending_refusal(Some(d.path()), "m", None, 16.0), pending());
+    // Review F2: a stale context beside it must not release it (Node: unloaded).
+    write(
+        d.path(),
+        &format!("{}.context", h("m")),
+        r#"{"revision":null,"revisionKnown":true,"budgetGib":8}"#,
+    );
+    assert_eq!(pending_refusal(Some(d.path()), "m", None, 16.0), pending());
+    // An array or object date is the same named difference.
+    for at in ["[5]", "{}"] {
+        write(
+            d.path(),
+            &format!("{}.json", h("m")),
+            &format!(r#"{{"model":"m","revision":null,"budgetGib":16,"at":{at}}}"#),
+        );
+        assert_eq!(pending_refusal(Some(d.path()), "m", None, 16.0), pending(), "{at}");
+    }
+    // A stale payload is released before its date is read, as in Node.
+    write(
+        d.path(),
+        &format!("{}.json", h("m")),
+        r#"{"model":"m","revision":null,"budgetGib":8,"at":"x"}"#,
+    );
+    assert_eq!(pending_refusal(Some(d.path()), "m", None, 16.0), None);
+}
+
+#[test]
+fn a_missing_date_with_a_stale_context_is_released_as_in_node() {
+    // `new Date(undefined)` throws: Node's catch then releases on a stale context.
+    let d = fence_dir();
+    write(d.path(), &format!("{}.json", h("m")), r#"{"model":"m","revision":null,"budgetGib":16}"#);
+    write(
+        d.path(),
+        &format!("{}.context", h("m")),
+        r#"{"revision":null,"revisionKnown":true,"budgetGib":8}"#,
+    );
+    assert_eq!(pending_refusal(Some(d.path()), "m", None, 16.0), None);
 }
 
 #[test]
