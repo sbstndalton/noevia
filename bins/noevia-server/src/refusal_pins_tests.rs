@@ -208,18 +208,23 @@ fn diary_routes_are_held() {
 
 #[test]
 fn node_s_own_model_handlers_under_the_models_wildcard_are_never_pinned() {
-    // sbstndalton/noevia#2929: both resolve to the `/api/models/{*}` row, and core's residual stub lets them through
-    // to Node's handlers while model writes are Node's.
+    // sbstndalton/noevia#2929: both resolve to the `/api/models/{*}` row (one segment in the front's matcher), and
+    // core's residual stub lets them through to Node's handlers while model writes are Node's. Before the fix the
+    // `{*}` key was pinned from the recorder's two-segment probe, which the front's matcher does not even resolve
+    // to that row: the pin applied only to paths nobody recorded.
     for (method, path) in [
         ("POST", "/api/models/pull"),
         ("GET", "/api/models/mtp-artifact"),
         ("HEAD", "/api/models/mtp-artifact"),
-        ("POST", "/api/models/qa-seg/qa-rest"),
+        ("POST", "/api/models/qa-seg"),
+        ("GET", "/api/models/qa-seg/"),
     ] {
         assert_eq!(pattern_of(path), Some("/api/models/{*}"), "{path}");
         assert!(reply_for(method, path).is_none(), "{method} {path}");
         assert!(answer(method, path).is_none(), "{method} {path}");
     }
+    assert_eq!(pattern_of("/api/models/qa-seg/qa-rest"), None);
+    assert!(reply_for("POST", "/api/models/qa-seg/qa-rest").is_none());
 }
 
 #[test]

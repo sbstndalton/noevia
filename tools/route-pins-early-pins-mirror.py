@@ -75,11 +75,16 @@ for s in d['stubs']:
         taken2.add((r['method'], r['path']))
         if keep(s) and key(r) in pins:
             probed.setdefault(key(r), set()).add(r['path'])
-for k in [k for k in pins if has_id(k[1]) and len(probed.get(k, ())) < fills]:
+# A wildcard key is never pinned (council p33, sbstndalton/noevia#2929): one probe stands for paths never probed.
+wild = lambda p: any(n.startswith('*') for n in re.findall(r'\{([^}]*)\}', p))
+for k in [k for k in pins if wild(k[1]) or (has_id(k[1]) and len(probed.get(k, ())) < fills)]:
     del pins[k]
     conflicts.add(k)
 pins = {k: v for k, v in pins.items() if not k[1].startswith(HELD)}
 print('pins', len(pins), 'conflicts', len(conflicts))
+if '--keys' in sys.argv:
+    for k in sorted(pins):
+        print('PIN', k[0], k[1], 'slash' if k[2] else '', pins[k][0])
 
 
 def pinned(r):
