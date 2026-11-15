@@ -2012,6 +2012,10 @@ fn node_evals(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) -> Vec<
                     if let Some(n) = positional(w) {
                         positionals.push((line_no, n));
                     } else {
+                        // `local m="$1"; node -e '…' "$m"`: the helper's argument too (review F6 of #2878 item 6).
+                        for n in carried(w, ctx.all, 0) {
+                            positionals.push((line_no, n));
+                        }
                         match ctx.core_path(w) {
                             Some(Some(file)) => push_file(file, &mut kinds),
                             Some(None) => {}
@@ -2090,6 +2094,59 @@ fn continued(text: &str) -> String {
         }
     }
     out
+}
+
+/// Whether a word is `"$@"` / `"$*"` (also unquoted): every argument of the helper it is in.
+fn all_args(w: &[Part]) -> bool {
+    let parts: Vec<&Part> = w
+        .iter()
+        .filter(|p| !matches!(p, Part::Lit(s) if s.is_empty()))
+        .collect();
+    matches!(parts.as_slice(), [Part::Var(v)] if v == "@" || v == "*")
+}
+
+/// The positional parameters of the enclosing helper a word carries (review F6 of #2878 item 6): `"$1"` itself, or a
+/// name the script assigns one (`local f="$1"`, also through another such name, as [`all_assignments`] records them;
+/// a name of the same spelling in another helper counts too: stricter, never fail-open).
+fn carried(w: &[Part], all: &BTreeMap<String, Vec<Vec<Part>>>, depth: usize) -> BTreeSet<usize> {
+    let mut out = BTreeSet::new();
+    if let Some(m) = positional(w) {
+        out.insert(m);
+        return out;
+    }
+    if depth >= 4 {
+        return out;
+    }
+    let parts: Vec<&Part> = w
+        .iter()
+        .filter(|p| !matches!(p, Part::Lit(s) if s.is_empty()))
+        .collect();
+    if let [Part::Var(v)] = parts.as_slice() {
+        for value in all.get(v.as_str()).map(Vec::as_slice).unwrap_or_default() {
+            out.extend(carried(value, all, depth + 1));
+        }
+    }
+    out
+}
+
+/// The enclosing helper's positional parameters the `a`-th argument of a call carries: `"$@"`/`"$*"` as word `i`
+/// (0-based) hands on argument `a - i` for every `a` past it (review F6 of #2878 item 6), else [`carried`] of the
+/// `a`-th word. A `shift` in the helper is not followed.
+fn passed_on(
+    words: &[&[Part]],
+    a: usize,
+    all: &BTreeMap<String, Vec<Vec<Part>>>,
+) -> BTreeSet<usize> {
+    let Some(at) = a.checked_sub(1) else {
+        return BTreeSet::new();
+    };
+    if let Some(i) = words.iter().position(|w| all_args(w)).filter(|i| at >= *i) {
+        return BTreeSet::from([a - i]);
+    }
+    words
+        .get(at)
+        .map(|w| carried(w, all, 0))
+        .unwrap_or_default()
 }
 
 /// The positional parameter a word is (`"$1"`, `$2`), if it is nothing else.
@@ -2186,9 +2243,7 @@ fn positional_node_helpers(
                         let words = call_args(&toks, k);
                         let passed: Vec<usize> = args
                             .iter()
-                            .filter_map(|a| {
-                                words.get(a.checked_sub(1)?).copied().and_then(positional)
-                            })
+                            .flat_map(|a| passed_on(&words, *a, ctx.all))
                             .filter(|m| *m >= 1)
                             .collect();
                         for m in passed {
@@ -2220,12 +2275,17 @@ fn positional_node_helpers(
                         continue;
                     }
                     let words = call_args(&toks, k);
+                    let inside = defs.iter().any(|(_, f, l)| (*f..=*l).contains(&n));
                     for a in args {
+                        if inside && !passed_on(&words, *a, ctx.all).is_empty() {
+                            // Another helper's body passing its own argument on (also as `"$@"` or through a
+                            // local): its callers are read.
+                            continue;
+                        }
                         let Some(w) = a.checked_sub(1).and_then(|i| words.get(i)) else {
                             continue;
                         };
                         if positional(w).is_some() {
-                            // Another helper's body passing its own argument on: its callers are read.
                             continue;
                         }
                         let kind = match ctx.core_path(w) {

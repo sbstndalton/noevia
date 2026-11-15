@@ -2119,3 +2119,78 @@ fn a_grep_inside_a_construct_whose_output_is_read_answers_with_its_lines() {
     assert_eq!(compound_edge(&t, 2), None);
     assert_eq!(compound_edge(&t, 4), Some(true));
 }
+
+#[test]
+fn a_wrapper_passing_all_its_arguments_or_a_local_is_read_at_its_calls() {
+    // Review F6 of #2878 item 6: `"$@"`, `"$*"` and a local holding the argument were not followed, so none of the
+    // calls below was a probe.
+    let script = "mm() {\n\
+                  \x20 node -e 'require(process.argv[1])' \"$1\"\n\
+                  }\n\
+                  wrap_all() {\n\
+                  \x20 mm \"$@\"\n\
+                  }\n\
+                  wrap_local() {\n\
+                  \x20 local f=\"$2\"\n\
+                  \x20 mm \"$f\"\n\
+                  }\n\
+                  base_local() {\n\
+                  \x20 local m=\"$1\"\n\
+                  \x20 node -e 'require(process.argv[1])' \"$m\"\n\
+                  }\n\
+                  wrap_all \"$tree/core/server/a.cjs\"\n\
+                  wrap_local x \"$tree/core/server/b.cjs\"\n\
+                  base_local \"$tree/core/server/c.cjs\"\n\
+                  wrap_star() { mm \"$*\"; }\n\
+                  wrap_star \"$tree/core/server/d.cjs\"\n";
+    let p = scan("s", script);
+    let loads: Vec<(usize, String, String)> = p
+        .iter()
+        .filter_map(|q| match &q.kind {
+            ProbeKind::Known {
+                file,
+                test: Test::Loads { via },
+                ..
+            } => Some((q.line, file.clone(), via.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        loads,
+        vec![
+            (
+                17,
+                "server/c.cjs".to_string(),
+                "base_local (node)".to_string()
+            ),
+            (
+                15,
+                "server/a.cjs".to_string(),
+                "wrap_all (node)".to_string()
+            ),
+            (
+                16,
+                "server/b.cjs".to_string(),
+                "wrap_local (node)".to_string()
+            ),
+            (
+                19,
+                "server/d.cjs".to_string(),
+                "wrap_star (node)".to_string()
+            ),
+        ],
+        "{p:#?}"
+    );
+    // The bodies' own calls are no probes.
+    for line in [5, 9, 18] {
+        assert!(at(&p, line).is_empty(), "line {line}: {p:#?}");
+    }
+    let at_word = vec![Part::Lit(String::new()), Part::Var("@".into())];
+    let lit_word = vec![Part::Lit("x".into())];
+    let words: Vec<&[Part]> = vec![lit_word.as_slice(), at_word.as_slice()];
+    let none = BTreeMap::new();
+    assert!(passed_on(&words, 1, &none).is_empty());
+    assert_eq!(passed_on(&words, 2, &none), BTreeSet::from([1]));
+    assert_eq!(passed_on(&words, 3, &none), BTreeSet::from([2]));
+    assert!(passed_on(&words, 0, &none).is_empty());
+}
