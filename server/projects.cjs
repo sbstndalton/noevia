@@ -297,19 +297,26 @@ function createProjectStore({
     // noevia#2798 (project-operations.cjs): list what may go, skip while another operation (the
     // front's) holds a marker, then take in the list as it is on disk. A save still queued here means
     // this view cannot be brought up to date now: the next operation's cleanup runs instead.
-    let present = null;
+    let present = null, origins = null;
     if (typeof workspace.dir === 'string') {
       const listed = (at) => projectOperations.present(at);
       try {
+        origins = {
+          d: typeof documentSources.directory === 'function' ? documentSources.directory(workspace, project.id) : null,
+          u: require('./uploads.cjs').directory(workspace, project.id),
+          a: typeof workspace.assetDir === 'function' ? workspace.assetDir(project.id) : null,
+        };
         present = {
-          documents: typeof documentSources.directory === 'function' ? listed(documentSources.directory(workspace, project.id)) : null,
-          uploads: listed(require('./uploads.cjs').directory(workspace, project.id)),
-          assets: typeof workspace.assetDir === 'function' ? listed(workspace.assetDir(project.id)) : new Set(),
+          documents: origins.d ? listed(origins.d) : null,
+          uploads: listed(origins.u),
+          assets: origins.a ? listed(origins.a) : new Set(),
         };
       } catch (err) { console.warn('[documents] cleanup failed:', err.message); return; }
       if (projectOperations.busy(workspace.dir, project.id)) return;
     }
     if (typeof workspace.pendingStoreWrites === 'function' && workspace.pendingStoreWrites()) return;
+    // Taken before the list is read: a record the front saves after it puts the cleanup's files back.
+    const readAt = present ? projectOperations.listStamp(workspace.dir) : undefined;
     try { if (workspace.projectsFile && Array.isArray(workspace.projects)) workspace.projectsFile.refresh(workspace.projects); }
     catch (err) { console.warn('[documents] cleanup skipped: the project list could not be read:', err.message); return; }
     // The live record for this id, not the (possibly superseded) object the caller held: a
@@ -320,7 +327,7 @@ function createProjectStore({
     catch (err) { console.warn('[documents] cleanup failed:', err.message); }
     try { require('./uploads.cjs').prune(workspace, live, present ? { uploads: present.uploads, assets: present.assets, victims } : undefined); }
     catch (err) { console.warn('[uploads] cleanup failed:', err.message); }
-    if (present) projectOperations.removeUnlessBusy(workspace.dir, project.id, victims);
+    if (present) projectOperations.removeUnlessBusy(workspace.dir, project.id, victims, readAt, origins);
   }
   const changedInStorage = (stored) => `"${stored}" changed in storage since noevia last read it (it was edited, moved or deleted there, or storage is now a different account). Nothing was saved. Sync this project's Sources first, then try again.`;
   // #655: each way the pre-write check can fail says what actually happened. "Changed in storage,

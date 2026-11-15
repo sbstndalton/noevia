@@ -176,3 +176,36 @@ test('removeUnlessBusy(): removes when nothing began, puts back when an operatio
   assert.equal(fs.readFileSync(a, 'utf8'), 'QA newer');
   assert.deepEqual(fs.readdirSync(operations.folder(w.dir, w.project.id)), ['front-qa1boot-0'], 'no cleanup folder is left');
 });
+
+test('a cleanup whose list was saved meanwhile (an operation started and ended in between) puts its files back', async (t) => {
+  const w = world(t);
+  const orphan = path.join(documentSources.directory(w.workspace, w.project.id), `${sha('QA orphan')}.pdf`);
+  write(orphan, 'QA orphan');
+  write(path.join(w.dir, 'projects.json'), '{"projects":[]}');
+  const realBusy = operations.busy;
+  t.after(() => { operations.busy = realBusy; });
+  let calls = 0;
+  operations.busy = (...args) => {
+    calls += 1;
+    // Between the cleanup's list and its second check, a front upload of the same bytes took up the
+    // orphan and saved its record (the store replaces projects.json).
+    if (calls === 2) {
+      const tmp = path.join(w.dir, 'projects.json.qa-tmp');
+      fs.writeFileSync(tmp, '{"projects":[{"id":"qa-prune-project"}]}');
+      fs.renameSync(tmp, path.join(w.dir, 'projects.json'));
+    }
+    return realBusy(...args);
+  };
+  await w.store.withSourceLock(w.project, async () => {});
+  await tick();
+  assert.equal(calls, 2, 'listed, checked, moved aside, checked again');
+  assert.equal(fs.readFileSync(orphan, 'utf8'), 'QA orphan', 'put back');
+  // A core cleanup that stopped half-way (set aside, not yet deleted) is put back by the next one.
+  const left = path.join(operations.folder(w.dir, w.project.id), '.pruning-core-0000000000000000-0');
+  write(path.join(left, `0.d.${sha('QA left')}.pdf`), 'QA left');
+  operations.busy = realBusy;
+  operations.removeUnlessBusy(w.dir, w.project.id, [orphan]);
+  assert.equal(fs.readFileSync(path.join(documentSources.directory(w.workspace, w.project.id), `${sha('QA left')}.pdf`), 'utf8'), 'QA left');
+  assert.equal(fs.existsSync(left), false);
+  assert.equal(fs.existsSync(orphan), false, 'and the cleanup itself ran');
+});

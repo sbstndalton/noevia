@@ -88,16 +88,73 @@ function busy(dir, projectId, now = Date.now()) {
   return false;
 }
 
+/** What projects.json is on disk now (device, inode, size, modification time): every save replaces the
+ *  file, so a cleanup that read its list without the front's lock can tell that a record landed since.
+ *  Take it BEFORE reading the list. */
+function listStamp(dir) {
+  try { const st = fs.lstatSync(path.join(dir, 'projects.json'), { bigint: true }); return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}`; }
+  catch (err) { return err && err.code === 'ENOENT' ? 'none' : `error:${Date.now()}:${Math.random()}`; }
+}
+
+// The project's three original folders, by the tag a set-aside name keeps (uploads.cjs directory,
+// document-sources.cjs directory, workspace.cjs assetDir; the front's in_progress.rs the same).
+function originFolders(dir, projectId) {
+  return {
+    d: path.join(dir, 'project-documents', hash(String(projectId))),
+    u: path.join(dir, 'project-uploads', hash(String(projectId))),
+    a: path.join(dir, 'project-assets', String(projectId).replace(/[^a-zA-Z0-9_-]/g, '')),
+  };
+}
+
+/** Back at `from` unless something was written there meanwhile (never overwritten); false when it
+ *  could not be put back (it then stays set aside, to be put back after a restart). */
+function putBack(aside, from) {
+  try { fs.linkSync(aside, from); return true; }
+  catch (err) {
+    if (err && err.code === 'EEXIST') return true;
+    console.warn(`[documents] a file of a cleanup could not be put back: ${err && err.code || 'error'}`);
+    return false;
+  }
+}
+
+/** Puts back what a cleanup of an earlier start of core left set aside (it stopped between its move
+ *  and its end): .pruning-core-<boot>-<n>/<i>.<tag>.<name>. */
+function recover(dir, projectId, origins) {
+  const at = folder(dir, projectId);
+  let names;
+  try { names = fs.readdirSync(at); } catch { return; }
+  for (const name of names) {
+    if (!name.startsWith('.pruning-core-')) continue;
+    if (name.slice('.pruning-core-'.length).split('-')[0] === BOOT) continue; // still running
+    const left = path.join(at, name);
+    let files = [];
+    try { files = fs.readdirSync(left); } catch { continue; }
+    for (const file of files) {
+      const [, tag, ...rest] = file.split('.');
+      const original = rest.join('.');
+      if (origins[tag] && original && !original.includes('/') && !putBack(path.join(left, file), path.join(origins[tag], original))) continue;
+      try { fs.rmSync(path.join(left, file), { force: true }); } catch { /* the next cleanup retries */ }
+    }
+    try { fs.rmdirSync(left); } catch { /* not empty: the next cleanup retries */ }
+  }
+}
+
 /** Step 4: removes `victims` (paths in the project's original folders a cleanup listed and found
  *  unnamed) unless an operation of the project began meanwhile. Each is moved into this cleanup's own
- *  folder below the marker folder, the markers are checked again, then the moved files are deleted, or
- *  linked back where nothing took their place (a file written there meanwhile is never overwritten). */
-function removeUnlessBusy(dir, projectId, victims) {
+ *  folder below the marker folder, the markers are checked again, and `readAt` (the listStamp() taken
+ *  before the list was read) must still be the file's: an operation may have started and ended in
+ *  between. Then the moved files are deleted, or linked back where nothing took their place (a file
+ *  written there meanwhile is never overwritten). `origins` ({ d, u, a }): the project's documents,
+ *  uploads and images folders as the caller names them (default: core's own paths). */
+function removeUnlessBusy(dir, projectId, victims, readAt, origins = originFolders(dir, projectId)) {
   if (!victims || !victims.length) return;
   const at = folder(dir, projectId);
-  const aside = path.join(at, `.pruning-${BOOT}-${seq++}`);
   try {
     if (!fs.statSync(dir).isDirectory()) return;
+  } catch { return; }
+  recover(dir, projectId, origins);
+  const aside = path.join(at, `.pruning-core-${BOOT}-${seq++}`);
+  try {
     mkdirIn(path.join(dir, DIR));
     mkdirIn(at);
     mkdirIn(aside);
@@ -105,30 +162,28 @@ function removeUnlessBusy(dir, projectId, victims) {
     console.warn(`[documents] cleanup skipped: ${err && err.code || 'error'}`);
     return;
   }
+  const tagged = Object.entries(origins).filter(([, f]) => typeof f === 'string');
   const moved = [];
   victims.forEach((from, n) => {
-    const to = path.join(aside, String(n));
+    const origin = tagged.find(([, f]) => f === path.dirname(from));
+    if (!origin) return; // not one of the project's original folders: never removed here
+    const to = path.join(aside, `${n}.${origin[0]}.${path.basename(from)}`);
     try { fs.renameSync(from, to); moved.push([from, to]); }
     catch (err) { if (!(err && err.code === 'ENOENT')) console.warn(`[documents] cleanup failed: ${err && err.code || 'error'}`); }
   });
   // Through the exports, so a test can step in between the move and the check.
-  const keep = module.exports.busy(dir, projectId);
+  const keep = module.exports.busy(dir, projectId) || (readAt !== undefined && readAt !== listStamp(dir));
   for (const [from, to] of moved) {
-    if (keep) {
-      try { fs.linkSync(to, from); }
-      catch (err) {
-        if (!(err && err.code === 'EEXIST')) { console.warn(`[documents] a file of a cleanup could not be put back: ${err && err.code || 'error'}`); continue; }
-      }
-    }
+    if (keep && !putBack(to, from)) continue;
     try { fs.rmSync(to, { force: true }); } catch (err) { console.warn(`[documents] cleanup failed: ${err && err.code || 'error'}`); }
   }
-  try { fs.rmdirSync(aside); } catch { /* left for a later cleanup; it holds nothing a cleanup reads */ }
+  try { fs.rmdirSync(aside); } catch { /* not empty: put back after a restart */ }
 }
 
-/** Step 1: the names a cleanup may remove from `at` (none when it does not exist). */
+/** Step 1: the files a cleanup may remove from `at` (regular files only; none when it does not exist). */
 function present(at) {
-  try { return new Set(fs.readdirSync(at)); }
+  try { return new Set(fs.readdirSync(at, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name)); }
   catch (err) { if (err && err.code === 'ENOENT') return new Set(); throw err; }
 }
 
-module.exports = { DIR, STALE_MS, folder, hold, busy, present, removeUnlessBusy };
+module.exports = { DIR, STALE_MS, folder, hold, busy, present, listStamp, removeUnlessBusy };
