@@ -657,21 +657,29 @@ pub fn write_brain(
             .create(parent)
             .map_err(WriteError::Io)?;
     }
+    // core: `${file}.${process.pid}.tmp`; a per-call counter as well, since two threads of this process may
+    // write the same chat at once (core's synchronous write cannot). A failed write leaves no temporary file.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut tmp = file.clone().into_os_string();
-    tmp.push(format!(".{}.tmp", std::process::id()));
+    tmp.push(format!(".{}.{seq}.tmp", std::process::id()));
     let tmp = std::path::PathBuf::from(tmp);
-    {
+    let written = (|| {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .mode(0o600)
-            .open(&tmp)
-            .map_err(WriteError::Io)?;
-        f.write_all(text.as_bytes()).map_err(WriteError::Io)?;
+            .open(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        drop(f);
+        std::fs::rename(&tmp, &file)
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(WriteError::Io(e));
     }
-    std::fs::rename(&tmp, &file).map_err(WriteError::Io)?;
     Ok(checked)
 }
 

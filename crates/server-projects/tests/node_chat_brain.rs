@@ -1,7 +1,7 @@
 //! Replays `fixtures/node-chat-brain.v1.json` (written by `record_chat_brain.cjs` from noevia-core's own
 //! chat-brain.cjs): every recorded brain, model output, retrieval block, linked block and clip must come out of
 //! `server_projects::chat_brain` exactly. Recorded on the builder; until then this test says so and passes,
-//! unless `CHAT_BRAIN_ORACLE_REQUIRED=1` (CI and the build script set it), when a missing fixture fails.
+//! unless `CHAT_BRAIN_ORACLE_REQUIRED=1` (council/p21/opus-1-build.sh sets it; no CI step does yet), when a missing fixture fails.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

@@ -4,8 +4,8 @@
 //! [`refusal::with_caps`] must give core's answer exactly.
 //!
 //! The fixture needs a core with the routed-local lift (council p21-1's core branch), so it is recorded on the
-//! builder; until then this test says so and passes, unless `ROUTED_LOCAL_ORACLE_REQUIRED=1` (CI and the build
-//! script set it), when a missing fixture fails. The tests below the replay need no fixture.
+//! builder; until then this test says so and passes, unless `ROUTED_LOCAL_ORACLE_REQUIRED=1` (council/p21/opus-1-build.sh
+//! sets it; no CI step does yet), when a missing fixture fails. The tests below the replay need no fixture.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -90,7 +90,14 @@ fn every_recorded_routed_local_case() {
                 Some(text) => refusal::caps(text),
                 None => Vec::new(),
             };
-            assert_eq!(got, want, "{:?}", h.get("header"));
+            // Core's caps are a Set: compare the first occurrence of each token (with_caps only asks `contains`).
+            let mut once: Vec<&str> = Vec::new();
+            for c in &got {
+                if !once.contains(c) {
+                    once.push(c);
+                }
+            }
+            assert_eq!(once, want, "{:?}", h.get("header"));
             got
         })
         .collect();
