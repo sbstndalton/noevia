@@ -714,7 +714,7 @@ fn pipe_source(ctx: &Ctx, toks: &[Tok], k: usize) -> Option<Result<(String, Filt
         Some("code_lines") => Filter::CodeLines,
         Some("code_body") => Filter::CodeBody,
         Some("cat") => Filter::Raw,
-        _ => return Some(Err(dynamic(None, "reads a pipe"))),
+        _ => return Some(Err(filtered_pipe(ctx, toks, k))),
     };
     let Some(Tok::Word(f)) = file else {
         return Some(Err(dynamic(None, "reads a pipe")));
@@ -726,18 +726,50 @@ fn pipe_source(ctx: &Ctx, toks: &[Tok], k: usize) -> Option<Result<(String, Filt
     })
 }
 
+/// A pipe whose first command reads a core file but whose last stage before `toks[k]` is another filter
+/// (`code_body F | tr -d '\r' | sed …`): a computed probe of that file (blocks on an edit); any other pipe names
+/// no known file.
+fn filtered_pipe(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
+    let start = toks
+        .get(..k)
+        .unwrap_or_default()
+        .iter()
+        .rposition(|t| is_end(t) && !matches!(t, Tok::Op(o) if o == "|"))
+        .map_or(0, |i| i + 1);
+    let first = toks.get(start);
+    if matches!(lit(first), Some("code_lines" | "code_body" | "cat")) {
+        if let Some(Tok::Word(f)) = toks.get(start + 1) {
+            match ctx.core_path(f) {
+                Some(Some(p)) => return dynamic(Some(p), "reads a filtered pipe of the file"),
+                Some(None) => return Found::Elsewhere,
+                None => {}
+            }
+        }
+    }
+    dynamic(None, "reads a pipe")
+}
+
 /// The sed command at `toks[k]`: `sed -n 's/RE/R/p'` over a core file or the pipe from one.
 fn sed_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
     let (mut quiet, mut syntax) = (false, Syntax::Basic);
     let mut unsupported: Option<String> = None;
     let mut words: Vec<&[Part]> = Vec::new();
+    let mut here: Option<&[Part]> = None;
+    let mut from: Option<&[Part]> = None;
     let mut j = k + 1;
     while let Some(t) = toks.get(j) {
         if is_end(t) {
             break;
         }
         match t {
-            Tok::Op(_) => {
+            Tok::Op(o) => {
+                if let Some(Tok::Word(w)) = toks.get(j + 1) {
+                    match o.as_str() {
+                        "<<<" => here = Some(w.as_slice()),
+                        "<" => from = Some(w.as_slice()),
+                        _ => {}
+                    }
+                }
                 j += 2;
                 continue;
             }
@@ -762,6 +794,28 @@ fn sed_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
             Some(None) => return Found::Elsewhere,
             None => return dynamic(None, "the file is computed at run time"),
         },
+        // `sed … <<<"$code"` (here-string lines) and `sed … < F`.
+        [_] if here.is_some() => match here.and_then(|h| ctx.input(h, 0)) {
+            Some((Some(p), filter)) => {
+                return sed_probe(
+                    ctx,
+                    words.first().copied(),
+                    quiet,
+                    syntax,
+                    unsupported,
+                    p,
+                    filter,
+                    true,
+                );
+            }
+            Some((None, _)) => return Found::Elsewhere,
+            None => return dynamic(None, "the here-string is computed at run time"),
+        },
+        [_] if from.is_some() => match from.and_then(|f| ctx.core_path(f)) {
+            Some(Some(p)) => (p, Filter::Raw),
+            Some(None) => return Found::Elsewhere,
+            None => return dynamic(None, "the redirected file is computed at run time"),
+        },
         [_] => match pipe_source(ctx, toks, k) {
             Some(Ok(input)) => input,
             Some(Err(found)) => return found,
@@ -769,15 +823,38 @@ fn sed_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
         },
         _ => return dynamic(None, "sed with several scripts or files"),
     };
+    sed_probe(
+        ctx,
+        words.first().copied(),
+        quiet,
+        syntax,
+        unsupported,
+        file,
+        filter,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sed_probe(
+    ctx: &Ctx,
+    script: Option<&[Part]>,
+    quiet: bool,
+    syntax: Syntax,
+    unsupported: Option<String>,
+    file: String,
+    filter: Filter,
+    here: bool,
+) -> Found {
     if let Some(why) = unsupported {
         return dynamic(Some(file), &why);
     }
-    let script = words.first().and_then(|w| ctx.text(w, 0));
+    let script = script.and_then(|w| ctx.text(w, 0));
     match script.as_deref().map(sed_substitution) {
         Some(Some(pattern)) if quiet => Found::Probe(ProbeKind::Known {
             file,
             filter,
-            here: false,
+            here,
             test: Test::SedPrint { syntax, pattern },
         }),
         _ => dynamic(Some(file), "a sed script other than -n 's/RE/…/p'"),
@@ -1218,6 +1295,13 @@ fn node_evals(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) {
             .next()
             .unwrap_or_default();
         let mut kinds: Vec<ProbeKind> = Vec::new();
+        let computed = q == '"' && program.contains(['$', '`']);
+        if computed && (supervisor || line.contains("core")) {
+            kinds.push(ProbeKind::Dynamic {
+                file: None,
+                why: "node runs a program computed at run time".into(),
+            });
+        }
         let push_file = |file: String, kinds: &mut Vec<ProbeKind>| {
             let kind = ProbeKind::Known {
                 file,
@@ -1233,6 +1317,9 @@ fn node_evals(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) {
         };
         if supervisor {
             for spec in reach::requires(program) {
+                if spec.contains(['$', '`']) {
+                    continue;
+                }
                 match spec.strip_prefix("./") {
                     Some(path) if path.starts_with("server/") && !path.contains("..") => {
                         push_file(path.to_string(), &mut kinds);
@@ -1316,6 +1403,10 @@ fn loaded(tree: &Tree, file: &str) -> BTreeSet<String> {
     let none = BTreeSet::new();
     let mut seen = BTreeSet::new();
     let mut stack = vec![file.to_string()];
+    // `require('./server/x')` names `server/x.cjs` (or `server/x/index.cjs`) to Node.
+    if let Some(resolved) = reach::resolve(tree, &none, "", &format!("./{file}")) {
+        stack.push(resolved);
+    }
     while let Some(f) = stack.pop() {
         if !seen.insert(f.clone()) {
             continue;
@@ -1580,9 +1671,11 @@ pub fn answer(probe: &Probe, tree: &Tree) -> Option<Answer> {
             } else {
                 Regex::bre(pattern)
             };
+            let lines = filtered(text, *filter);
+            let lines = if *here { here_lines(lines) } else { lines };
             match re {
                 Ok(re) => Answer::Lines(
-                    filtered(text, *filter)
+                    lines
                         .into_iter()
                         .filter(|l| re.is_match(l, false))
                         .map(str::to_string)
@@ -1677,7 +1770,6 @@ fn serves_answer(tree: &Tree, dir: &str, path: Option<&str>) -> Answer {
         None => Answer::Lines(literals.into_iter().collect()),
     }
 }
-}
 
 /// A probe whose answer the edits change.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1738,6 +1830,12 @@ pub fn flips(probes: &[Probe], before: &Tree, after: &Tree) -> Effect {
                     _ => changed(file),
                 };
                 if !touched {
+                    continue;
+                }
+                if let Test::Loads { via } = test {
+                    // Both sides may read "no file" (an extensionless spec): a touched load blocks regardless.
+                    let why = format!("{via} loads the module and its requires");
+                    effect.unchecked.push((p.clone(), why));
                     continue;
                 }
                 let (Some(b), Some(a)) = (answer(p, before), answer(p, after)) else {

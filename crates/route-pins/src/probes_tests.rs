@@ -695,9 +695,17 @@ fn node_programs_load_core_modules() {
          node -e x \"$PWD/server/d.cjs\"\n",
     );
     let got: Vec<(usize, &ProbeKind)> = p.iter().map(|p| (p.line, &p.kind)).collect();
+    let computed = ProbeKind::Dynamic {
+        file: None,
+        why: "node runs a program computed at run time".into(),
+    };
     assert_eq!(
         got,
-        vec![(1, &loads("server/a.cjs")), (3, &loads("server/c.cjs"))]
+        vec![
+            (1, &loads("server/a.cjs")),
+            (3, &loads("server/c.cjs")),
+            (4, &computed),
+        ]
     );
     // A computed argument of a core-reading line is listed.
     let p = scan(
@@ -957,7 +965,7 @@ fn set_lists_and_served_paths() {
                 here: true,
                 test: Test::SetHas {
                     name: "NATIVE_OPS".into(),
-                    op: "turn".into()
+                    op: "turn".into(),
                 },
             },
             &ProbeKind::Known {
@@ -965,7 +973,7 @@ fn set_lists_and_served_paths() {
                 filter: Filter::CodeBody,
                 here: true,
                 test: Test::Serves {
-                    path: Some("/internal/code/y".into())
+                    path: Some("/internal/code/y".into()),
                 },
             },
             &ProbeKind::Known {
@@ -996,7 +1004,7 @@ fn set_lists_and_served_paths() {
         answer(&p[2], &core),
         Some(Answer::Lines(vec![
             "\"/internal/code/y\"".into(),
-            "'/internal/chat/turn'".into()
+            "'/internal/chat/turn'".into(),
         ]))
     );
     for (path, want) in [
@@ -1182,4 +1190,54 @@ fn function_ends_count_braces_outside_quotes_and_substitutions() {
         "g",
     ];
     assert_eq!(function_end(&f, 0), Some(7));
+}
+
+/// Review fixes (p22 reviewer findings 1-3, 5): sed over a here-string or `<`, a filtered pipe, an extensionless
+/// require, a computed program.
+#[test]
+fn review_fixes_sed_inputs_filtered_pipes_and_require_specs() {
+    let script = "ex_core=\"$tree/core/server\"\n\
+                  ce_core_code=\"$(code_body \"$ex_core/n.cjs\")\"\n\
+                  v=\"$(sed -n 's/^const V = \\([0-9]*\\);$/\\1/p' <<<\"$ce_core_code\")\"\n\
+                  w=\"$(sed -n 's/^const W = //p' < \"$ex_core/m.cjs\")\"\n\
+                  x=\"$(code_body \"$ex_core/n.cjs\" | tr -d '\\r' | sed -n 's/^const V = //p')\"\n";
+    let p = scan("s", script);
+    let got: Vec<(usize, Option<&str>, bool)> = p
+        .iter()
+        .map(|p| (p.line, p.file(), matches!(p.kind, ProbeKind::Known { .. })))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (3, Some("server/n.cjs"), true),
+            (4, Some("server/m.cjs"), true),
+            (5, Some("server/n.cjs"), false),
+        ]
+    );
+    assert!(matches!(p[0].kind, ProbeKind::Known { here: true, .. }));
+    let before = tree(&[("server/n.cjs", "const V = 3;\n")]);
+    let after = tree(&[("server/n.cjs", "const V = 4;\n")]);
+    let e = flips(&p, &before, &after);
+    assert_eq!((e.flips.len(), e.dynamic.len()), (1, 1));
+    // `require('./server/x')` (no extension) loads server/x.cjs: an edit of it blocks.
+    let p = scan(
+        "build/web-supervisor.sh",
+        "x=\"$(node -e \"require('./server/x').M\" 2>/dev/null)\"\n",
+    );
+    assert_eq!(p.len(), 1);
+    let before = tree(&[("server/x.cjs", "module.exports = { M: 1 };\n")]);
+    let after = tree(&[("server/x.cjs", "module.exports = { M: 2 };\n")]);
+    assert_eq!(flips(&p, &before, &after).unchecked.len(), 1);
+    // A spec with a variable is not a file; the program is listed as computed.
+    let p = scan(
+        "build/web-supervisor.sh",
+        "x=\"$(node -e \"require('./server/$m.cjs')\")\"\n",
+    );
+    assert!(matches!(
+        p.as_slice(),
+        [Probe {
+            kind: ProbeKind::Dynamic { file: None, .. },
+            ..
+        }]
+    ));
 }
