@@ -2119,6 +2119,16 @@ if [ -f "$ex_rs_src/folder_sync.rs" ]; then
   { code_has "$ex_core/index.cjs" "^const FOLDER_SYNC_SWITCH = 'NOEVIA_RUST_FOLDER_SYNC';" \
     && code_has "$ex_core/index.cjs" "process\\.env\\[FOLDER_SYNC_SWITCH\\][[:space:]]*!==[[:space:]]*'rust'[[:space:]]*\\?[[:space:]]*require\\('\\./model-folder-sync\\.cjs'\\)"; } \
     || die "folder sync pairing: the Rust front can scan the models folder (folder_sync.rs, NOEVIA_RUST_FOLDER_SYNC=rust) but Core does not skip its own folder sync under the same switch (both would register the same files)"
+  # Council p22-1: a front whose busy asks Core's tuning bridge needs a Core that answers it under the same switch value
+  # (rust-folder-sync-tuning.cjs, mounted in index.cjs): without it every scan is deferred (the bridge's 404 is busy).
+  if grep -qF 'pub const CORE_TUNING: &str = "/internal/models/tuning-active";' <<<"$fs_front"; then
+    { code_has "$ex_core/rust-folder-sync-tuning.cjs" "^const PATH='/internal/models/tuning-active';" \
+      && code_has "$ex_core/rust-folder-sync-tuning.cjs" "^const SWITCH='NOEVIA_RUST_FOLDER_SYNC';" \
+      && code_has "$ex_core/rust-folder-sync-tuning.cjs" "env\\[SWITCH\\]!=='rust'\\)return false;" \
+      && code_has "$ex_core/index.cjs" "require\\('\\./rust-folder-sync-tuning\\.cjs'\\)\\.createFolderSyncTuning\\(" \
+      && code_has "$ex_core/index.cjs" "^  if \\(await folderSyncTuning\\(req, res\\)\\) return;"; } \
+      || die "folder sync pairing: the Rust front asks Core's tuning bridge (/internal/models/tuning-active) but Core has no rust-folder-sync-tuning.cjs answering it under NOEVIA_RUST_FOLDER_SYNC=rust (every scan would be deferred)"
+  fi
 elif ex_front_named NOEVIA_RUST_FOLDER_SYNC; then
   die "folder sync pairing: the Rust front names NOEVIA_RUST_FOLDER_SYNC but has no bins/noevia-server/src/folder_sync.rs (the sync moved: update this guard)"
 fi
