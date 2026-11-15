@@ -8,7 +8,7 @@ engine or a refused maintenance hold defers the scan. Nothing calls this crate y
 
 ## Oracle
 
-`tests/record.cjs` drives the pinned core module (sha256 checked) over 28 hand scenarios and 300 seeded
+`tests/record.cjs` drives the pinned core module (sha256 checked) over 33 hand scenarios and 300 seeded
 ones; `tests/node_replay.rs` replays every case through `tests/common/mod.rs`'s scripted host and compares
 the reports, the host calls in order, the log lines and the state file. `tests/rules.rs` ports core's
 `model-folder-sync.test.cjs` case by case.
@@ -24,6 +24,16 @@ git -C ~/noevia-work/noevia-core worktree add --detach ~/noevia-work/wt/<name>-c
 ## Named differences
 
 See the crate documentation (`src/lib.rs`): non-string stems, non-string state entries, `stop()`
-during a scan (Node re-arms its timer), and a stem listed twice in one answer (registered once; Node's
+during a scan (Node re-arms its timer), a stem listed twice in one answer (registered once; Node's
 second register is refused and remembers a model it has just set up; the recorder hands Node the
-de-duplicated listing).
+de-duplicated listing), and noevia#2841 items 3 and 4:
+
+- a 404 is permanent only as the manager's own "no such file" answer (`Fault::missing_file`, read by the
+  front from the manager's `detail`); any other 404 is retried at the next scan. The recorder hands Node
+  such a 404 as a 503 (scenario faults without `"missing": true`), which Node treats the same way.
+- a lease lost after the held write (`HoldFault::Lost`) still reports `{added, failed, error}`
+  (`Report::Lost`) and logs the set-up and could-not lines before the failure line. The recorder rewrites
+  Node's output for those scans into this shape from the batch Node wrote.
+
+`bins/noevia-server/tests/folder_sync_writes.rs` drives the front's host over a scripted manager on
+127.0.0.1: the manager's 404 bodies, 400/409, and a two-scan run with the state file.
