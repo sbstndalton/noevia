@@ -1,8 +1,8 @@
 //! What the front still hands to Node, per route-table row and method (council p30, pool item 8; research p30
 //! note 2 item 3: "method-limited" rows).
 //!
-//! Every routes.toml row but one is `owner = "rust"`, and 131 of them list `methods`: the front answers those
-//! methods and proxies every other one to Node (bins/noevia-server legacy_proxy.rs). Such a forwarded request is
+//! All but three routes.toml rows are `owner = "rust"` (the `node` rows forward every method), and 130 of the
+//! others list `methods` (plus the catch-all): the front answers those methods and proxies every other one to Node (bins/noevia-server legacy_proxy.rs). Such a forwarded request is
 //! answered in core by one of three things, and only the first can be pinned in the front without porting anything:
 //!
 //! * a recorded refusal stub ([`Answer::Refused`]): core's request chain refuses it with a fixed reply before any

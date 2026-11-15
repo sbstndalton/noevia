@@ -404,13 +404,24 @@ pub fn behind_methods(
 }
 
 /// [`behind`] and [`behind_methods`] for any routes.toml patterns (council p30, [`crate::method_gaps`]): the core
-/// handler lines outside `rec`'s stubs that name each pattern, and the methods each of those lines compares.
+/// handler lines outside the stubs that name each pattern, and the methods each of those lines compares. The stubs
+/// are `rec`'s and every refusal index.cjs calls ([`chain_calls`], as the recorder's `stubFiles`), so a stub the
+/// recording lacks is not read as a Node handler.
 pub fn handler_facts(
     tree: &Tree,
     rec: &Recording,
     patterns: &[String],
 ) -> (BTreeMap<String, Vec<String>>, BTreeMap<String, Vec<String>>) {
-    let stub_files: BTreeSet<&str> = rec.stubs.iter().map(|s| s.file.as_str()).collect();
+    let called: Vec<(String, String)> = tree
+        .get("server/index.cjs")
+        .map(|i| chain_calls(i.as_str()))
+        .unwrap_or_default();
+    let stub_files: BTreeSet<&str> = rec
+        .stubs
+        .iter()
+        .map(|s| s.file.as_str())
+        .chain(called.iter().map(|(f, _)| f.as_str()))
+        .collect();
     let handlers: BTreeMap<&str, Vec<String>> =
         handler_lines(tree, &stub_files).into_iter().collect();
     let b = behind(tree, &stub_files, patterns);

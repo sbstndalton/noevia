@@ -677,3 +677,21 @@ fn an_unrecorded_refusal_call_needs_a_re_record() {
         "- `server/rust-embedding-admin.cjs`: index.cjs calls `refuseOwned`, not in the recording (re-record)\n"
     );
 }
+
+/// A stub index.cjs calls but the recording lacks is a stub to handler_facts too (the recorder's `stubFiles`): its
+/// own `OWNED_PATH` line is no Node handler.
+#[test]
+fn handler_facts_skip_every_called_stub() {
+    let rec = recording(vec![]);
+    let t = tree(&[
+        (
+            "server/index.cjs",
+            "async function handleRequestInner(req, res) {\n\
+             \x20 if (require('./rust-embedding-admin.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;\n",
+        ),
+        ("server/rust-embedding-admin.cjs", "const OWNED_PATH = '/api/embedding';\n"),
+        ("server/routes/embedding.cjs", "  if (p !== '/api/embedding') return false;\n"),
+    ]);
+    let (behind, _) = handler_facts(&t, &rec, &["/api/embedding".to_string()]);
+    assert_eq!(behind["/api/embedding"], ["server/routes/embedding.cjs:1"]);
+}
