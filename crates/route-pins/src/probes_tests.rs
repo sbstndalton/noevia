@@ -1245,3 +1245,233 @@ fn review_fixes_sed_inputs_filtered_pipes_and_require_specs() {
         }]
     ));
 }
+
+/// noevia 02a649bc deploy/tools/assemble-release.sh 576 and 582-583 (core_refuses_conversation_import, verbatim
+/// but for the local line), 3460, and a `{ grep …; }` group after a pipe (the 1969 shape over a core file).
+const ASSEMBLER_VALUES: &str = r#"  helper="$tree/core/server/rust-conversation-import.cjs"; index="$tree/core/server/index.cjs"
+  refuse_at="$(code_lines "$index" | grep -nF "if (require('./x.cjs').refuseOwned(req, res" | head -1 | cut -d: -f1)"
+  route_at="$(code_lines "$index" | grep -n 'await importRoutes(' | head -1 | cut -d: -f1)"
+  core_latch="$(code_lines "$tree/core/server/index.cjs" | grep -o "storage-latch\.db" | head -1 || true)"
+  paths="$(code_body "$tree/core/server/b.cjs" | { grep -oE '"/internal/chat/[^"]*"' || true; } | tr -d '"' | sort -u)"
+  n="$(grep -c 'x' "$tree/core/server/b.cjs")"; m="$(grep -vc 'x' "$tree/core/server/b.cjs")"
+  grep -qc 'x' "$tree/core/server/b.cjs"; grep -l 'x' "$tree/core/server/b.cjs" >/dev/null
+  code_lines "$tree/core/server/b.cjs" | tr -d '\r' | grep -q 'x'
+"#;
+
+#[test]
+fn value_printing_greps_answer_with_their_lines() {
+    let p = scan("deploy/tools/assemble-release.sh", ASSEMBLER_VALUES);
+    let out = |line: usize| -> Vec<Output> {
+        at(&p, line)
+            .iter()
+            .filter_map(|k| match k {
+                ProbeKind::Known {
+                    test: Test::GrepOut { out, .. },
+                    ..
+                } => Some(*out),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(out(2), vec![Output::Numbered]);
+    assert_eq!(out(3), vec![Output::Numbered]);
+    assert_eq!(out(4), vec![Output::Only]);
+    assert_eq!(out(5), vec![Output::Only]);
+    assert_eq!(out(6), vec![Output::Count, Output::Count]);
+    // -q and -l print no value: yes/no as before.
+    assert!(out(7).is_empty());
+    assert!(at(&p, 7)
+        .iter()
+        .all(|k| matches!(k, ProbeKind::Known { test: Test::Grep { .. }, .. })));
+    assert_eq!(at(&p, 7).len(), 2);
+    // A filter between the core file and grep: a computed probe of the file (blocks on its edit).
+    assert_eq!(
+        at(&p, 8),
+        vec![&ProbeKind::Dynamic {
+            file: Some("server/b.cjs".into()),
+            why: "reads a filtered pipe of the file".into(),
+        }]
+    );
+    let (file, filter, _) = known(p.iter().find(|q| q.line == 2).unwrap());
+    assert_eq!((file, filter), ("server/index.cjs", Filter::CodeLines));
+    let (file, filter, _) = known(p.iter().find(|q| q.line == 5).unwrap());
+    assert_eq!((file, filter), ("server/b.cjs", Filter::CodeBody));
+
+    // Answers (GNU grep 3.12 over the same text: `grep -n`, `grep -c`, `grep -vc`, `grep -o`).
+    let index = "// head\nconst a = 1;\nawait importRoutes(app);\n";
+    let b = "x1\ny\n\"/internal/chat/a\" x\n";
+    let base = tree(&[("server/index.cjs", index), ("server/b.cjs", b)]);
+    let ans = |line: usize, t: &Tree| -> Vec<Answer> {
+        p.iter()
+            .filter(|q| q.line == line)
+            .filter_map(|q| answer(q, t))
+            .collect()
+    };
+    let lines = |v: &[&str]| Answer::Lines(v.iter().map(|s| s.to_string()).collect());
+    // code_lines drops the comment line: importRoutes is line 2 of what grep reads.
+    assert_eq!(ans(3, &base), vec![lines(&["2:await importRoutes(app);"])]);
+    assert_eq!(ans(2, &base), vec![lines(&[])]);
+    assert_eq!(ans(6, &base), vec![lines(&["2"]), lines(&["1"])]);
+    assert_eq!(ans(5, &base), vec![lines(&["\"/internal/chat/a\" x"])]);
+    // The route moves down one line: the numbered probe flips, a yes/no one would not.
+    let mut after = base.clone();
+    after.insert(
+        "server/index.cjs".into(),
+        "// head\nconst a = 1;\nconst b = 2;\nawait importRoutes(app);\n".into(),
+    );
+    let e = flips(&p, &base, &after);
+    assert_eq!(
+        e.flips.iter().map(|f| f.probe.line).collect::<Vec<_>>(),
+        vec![3]
+    );
+    assert_eq!(e.flips[0].after, lines(&["3:await importRoutes(app);"]));
+    // One more line with x in b.cjs: -c flips; -vc, -o (no new chat path) and the -q/-l probes do not.
+    let mut after = base.clone();
+    after.insert("server/b.cjs".into(), format!("{b}x2\n"));
+    let e = flips(&p, &base, &after);
+    let mut flipped: Vec<usize> = e.flips.iter().map(|f| f.probe.line).collect();
+    flipped.dedup();
+    assert_eq!(flipped, vec![6]);
+    assert_eq!(e.dynamic.len(), 1);
+    // -o -v prints nothing whatever the lines are.
+    assert_eq!(
+        grep_output(&["a", "b"], Syntax::Fixed, "a", false, true, Output::Only),
+        lines(&[])
+    );
+    assert_eq!(
+        grep_output(&["a", "b", "a"], Syntax::Fixed, "a", false, true, Output::Numbered),
+        lines(&["2:b"])
+    );
+}
+
+#[test]
+fn a_variable_with_several_values_names_each_file() {
+    let script = "f=\"$tree/core/server/a.cjs\"\n\
+                  f=\"$tree/core/server/b.cjs\"\n\
+                  g=\"$tree/noevia/x\"\n\
+                  g=\"$tree/core/server/c.cjs\"\n\
+                  grep -q 'x' \"$f\"\n\
+                  code_has \"$g\" 'y'\n\
+                  grep -q 'x' \"$unset/core\"\n";
+    let p = scan("s", script);
+    let files = |line: usize| -> Vec<Option<String>> {
+        at(&p, line)
+            .iter()
+            .map(|k| match k {
+                ProbeKind::Dynamic { file, .. } => file.clone(),
+                other => panic!("not computed: {other:?}"),
+            })
+            .collect()
+    };
+    assert_eq!(
+        files(5),
+        vec![Some("server/a.cjs".into()), Some("server/b.cjs".into())]
+    );
+    // A non-core value is no probe; the core one still blocks.
+    assert_eq!(files(6), vec![Some("server/c.cjs".into())]);
+    // Never assigned: one computed probe of no file, as before.
+    assert_eq!(files(7), vec![None]);
+    let base = tree(&[("server/a.cjs", "1\n"), ("server/b.cjs", "1\n")]);
+    let mut after = base.clone();
+    after.insert("server/b.cjs".into(), "2\n".into());
+    let e = flips(&p, &base, &after);
+    assert_eq!(
+        e.dynamic.iter().map(|q| (q.line, q.file())).collect::<Vec<_>>(),
+        vec![(5, Some("server/b.cjs"))]
+    );
+    assert!(!e.clean());
+    // The expansion is bounded: past MAX_CANDIDATES texts the word names no file.
+    let mut many = String::new();
+    for i in 0..6 {
+        many.push_str(&format!("p=\"$tree/core/{i}\"\nq=\"x{i}\"\n"));
+    }
+    many.push_str("grep -q 'x' \"$p/$q/$q\" # core\n");
+    let p = scan("s", &many);
+    assert_eq!(
+        p.last().map(|q| q.kind.clone()),
+        Some(ProbeKind::Dynamic {
+            file: None,
+            why: "the file is computed at run time".into(),
+        })
+    );
+}
+
+#[test]
+fn node_flag_forms_and_positional_helpers() {
+    let script = "a=\"$(node --no-warnings -e 'process.stdout.write(\"1\")' \"$tree/core/server/a.cjs\")\"\n\
+                  b=\"$(node -pe 'require(process.argv[1]).X' \"$tree/core/server/b.cjs\")\"\n\
+                  c=\"$(node -e'require(process.argv[1])' \"$tree/core/server/c.cjs\")\"\n\
+                  d=\"$(timeout 5 node -e '\n\
+                    require(process.argv[1]);\n\
+                  ' \\\n\
+                    \"$tree/core/server/d.cjs\" 2>/dev/null)\"\n\
+                  node \"$tree/core/server/e.cjs\"\n\
+                  node -r ./pre.cjs --input-type=commonjs --eval 'x' \"$tree/core/server/f.cjs\"\n\
+                  module_marker() {\n\
+                    [ -f \"$1\" ] || return 1\n\
+                    timeout -k 2 10 node -e 'require(process.argv[1])' \"$2\" \"$1\"\n\
+                  }\n\
+                  module_marker \"$tree/core/server/g.cjs\" \"$tree/noevia/h\"\n\
+                  [ \"$(module_marker \"$computed\" x)\" = yes ] # core\n\
+                  lease_core_version() {\n\
+                    node -e 'x' \"$1\"\n\
+                  }\n\
+                  lease_core_version \"$tree/core/server/i.cjs\"\n";
+    let p = scan("deploy/tools/assemble-release.sh", script);
+    let load = |line: usize| -> Vec<String> {
+        at(&p, line)
+            .iter()
+            .filter_map(|k| match k {
+                ProbeKind::Known {
+                    file,
+                    test: Test::Loads { via },
+                    ..
+                } => Some(format!("{file} {via}")),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(load(1), vec!["server/a.cjs node -e"]);
+    assert_eq!(load(2), vec!["server/b.cjs node -e"]);
+    assert_eq!(load(3), vec!["server/c.cjs node -e"]);
+    // The argument on the `\` continuation line.
+    assert_eq!(load(4), vec!["server/d.cjs node -e"]);
+    // A script path is no program.
+    assert!(at(&p, 8).is_empty());
+    assert_eq!(load(9), vec!["server/f.cjs node -e"]);
+    // The helper's node reads "$2" and "$1": the call's core argument is a load at the call, the other is not core.
+    assert_eq!(load(14), vec!["server/g.cjs module_marker (node)"]);
+    assert_eq!(
+        at(&p, 15),
+        vec![&ProbeKind::Dynamic {
+            file: None,
+            why: "module_marker runs node on an argument computed at run time".into(),
+        }]
+    );
+    // An evaluator helper keeps its one probe (evaluator_at), not a second.
+    assert_eq!(at(&p, 19).len(), 1);
+    assert!(matches!(
+        at(&p, 19)[0],
+        ProbeKind::Known {
+            test: Test::Evaluated { .. },
+            ..
+        }
+    ));
+    // The helper bodies themselves: no probe.
+    assert!(at(&p, 12).is_empty() && at(&p, 17).is_empty());
+}
+
+#[test]
+fn node_program_start_and_continuations() {
+    assert_eq!(node_program_start("-e 'x'"), Some("'x'"));
+    assert_eq!(node_program_start("  --print \"y\""), Some("\"y\""));
+    assert_eq!(node_program_start("-ep 'x'"), Some("'x'"));
+    assert_eq!(node_program_start("-e'x' a"), Some("'x' a"));
+    assert_eq!(node_program_start("--require ./a.cjs -e 'x'"), Some("'x'"));
+    assert_eq!(node_program_start("x.js 'a'"), None);
+    assert_eq!(node_program_start("--version"), None);
+    assert_eq!(node_program_start("-e \"$prog\""), Some("\"$prog\""));
+    assert_eq!(node_program_start("-e x"), None);
+    assert_eq!(continued(" a \\\n  b \\\n c\nd"), " a    b   c");
+    assert_eq!(continued(" a\nb"), " a");
+}

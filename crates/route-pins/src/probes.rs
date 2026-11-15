@@ -827,7 +827,8 @@ pub fn scan(name: &str, script: &str) -> Vec<Probe> {
         }
     }
     table_loops(name, script, &ctx, &mut out);
-    node_evals(name, script, &ctx, &mut out);
+    let positionals = node_evals(name, script, &ctx, &mut out);
+    positional_node_helpers(name, script, &ctx, &positionals, &mut out);
     helper_reads(name, script, &ctx, &mut out);
     out
 }
@@ -1379,7 +1380,8 @@ const NODE_PROGRAM_FLAGS: &[&str] = &["--eval", "--print", "-e", "-p"];
 /// counts in the supervisor, whose working directory is core's root (it reads `$PWD/server/…`); an argument naming a
 /// core file counts in any script (the program reads `process.argv[1]`). A positional argument (`"$1"`) is a
 /// helper's own body (its callers are the probes); any other computed argument is a [`ProbeKind::Dynamic`].
-fn node_evals(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) {
+fn node_evals(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) -> Vec<(usize, usize)> {
+    let mut positionals: Vec<(usize, usize)> = Vec::new();
     let supervisor = name.ends_with("web-supervisor.sh");
     let mut from = 0usize;
     while let Some(rel) = script.get(from..).and_then(|s| s.find("node ")) {
@@ -1404,20 +1406,10 @@ fn node_evals(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) {
         if line.trim_start().starts_with('#') {
             continue;
         }
-        let after = script
-            .get(from..)
-            .unwrap_or_default()
-            .trim_start_matches([' ', '\t']);
-        let Some(flag) = NODE_PROGRAM_FLAGS
-            .iter()
-            .find(|f| after.strip_prefix(**f).is_some_and(|r| r.starts_with([' ', '\t'])))
-        else {
+        let after = script.get(from..).unwrap_or_default();
+        let Some(program_at) = node_program_start(after) else {
             continue;
         };
-        let program_at = after
-            .get(flag.len()..)
-            .unwrap_or_default()
-            .trim_start_matches([' ', '\t']);
         let mut chars = program_at.chars();
         let Some(q) = chars.next().filter(|c| *c == '\'' || *c == '"') else {
             // `node -e "$prog"` is a quote too; a bare word program is not read.
@@ -1428,12 +1420,8 @@ fn node_evals(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) {
             continue;
         };
         let program = rest.get(..end).unwrap_or_default();
-        let tail = rest
-            .get(end + 1..)
-            .unwrap_or_default()
-            .split('\n')
-            .next()
-            .unwrap_or_default();
+        let tail = continued(rest.get(end + 1..).unwrap_or_default());
+        let tail = tail.as_str();
         let mut kinds: Vec<ProbeKind> = Vec::new();
         let computed = q == '"' && program.contains(['$', '`']);
         if computed && (supervisor || line.contains("core")) {
@@ -1492,7 +1480,13 @@ fn node_evals(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) {
                             Part::Var(v) => v.chars().all(|c| c.is_ascii_digit()),
                             Part::Subst(_) => false,
                         });
-                    if !positional {
+                    if positional {
+                        if let [.., Part::Var(v)] = w.as_slice() {
+                            if let Ok(n) = v.parse::<usize>() {
+                                positionals.push((line_no, n));
+                            }
+                        }
+                    } else {
                         match ctx.core_path(w) {
                             Some(Some(file)) => push_file(file, &mut kinds),
                             Some(None) => {}
@@ -1516,6 +1510,139 @@ fn node_evals(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) {
                 text: line.trim().to_string(),
                 kind,
             });
+        }
+    }
+    positionals
+}
+
+/// The text of `node`'s program after `node ` (`after`), starting at its opening quote: past other options
+/// (`--no-warnings`, `--input-type=commonjs`; `-r`/`--require`/`--import` and their module), at `-e`/`-p`/
+/// `--eval`/`--print`, a cluster of `e`/`p` (`-pe`), or the flag with the quote attached (`-e'…'`). None for a
+/// script path (`node x.js`) or no program (p22 review item 6).
+fn node_program_start(after: &str) -> Option<&str> {
+    let mut rest = after.trim_start_matches([' ', '\t']);
+    for _ in 0..16 {
+        let word_end = rest.find([' ', '\t', '\n', '\'', '"']).unwrap_or(rest.len());
+        let word = rest.get(..word_end)?;
+        let next = rest.get(word_end..)?;
+        let program_flag = NODE_PROGRAM_FLAGS.contains(&word)
+            || word
+                .strip_prefix('-')
+                .is_some_and(|c| !c.is_empty() && !c.starts_with('-') && c.chars().all(|x| x == 'e' || x == 'p'));
+        if program_flag {
+            let at = next.trim_start_matches([' ', '\t']);
+            return at.starts_with(['\'', '"']).then_some(at);
+        }
+        if !word.starts_with('-') || word.len() < 2 || next.starts_with(['\'', '"']) {
+            return None;
+        }
+        rest = next.trim_start_matches([' ', '\t']);
+        if matches!(word, "-r" | "--require" | "--import") {
+            // The module word: a preload of a core file is not read here (none in the scripts).
+            let end = rest.find([' ', '\t', '\n']).unwrap_or(rest.len());
+            rest = rest.get(end..)?.trim_start_matches([' ', '\t']);
+        }
+    }
+    None
+}
+
+/// `text` up to its line's end, with the lines a trailing `\` continues joined in (the `\` and newline dropped).
+fn continued(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.split('\n') {
+        match line.trim_end_matches([' ', '\t']).strip_suffix('\\') {
+            Some(head) => {
+                out.push_str(head);
+                out.push(' ');
+            }
+            None => {
+                out.push_str(line);
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// A helper (`name() {` … `}`, not an evaluator nor `code_has`/`core_requires`) whose `node` program reads a
+/// positional argument (`node -e '…' "$1"`, line `at` in `positionals`): each call whose N-th argument names a core
+/// file is a [`Test::Loads`] probe of it at the call, a computed N-th argument a computed probe (p22 review item 4).
+fn positional_node_helpers(
+    name: &str,
+    script: &str,
+    ctx: &Ctx,
+    positionals: &[(usize, usize)],
+    out: &mut Vec<Probe>,
+) {
+    let lines: Vec<&str> = script.lines().collect();
+    let mut helpers: Vec<(String, BTreeSet<usize>, usize, usize)> = Vec::new();
+    for (n, line) in lines.iter().enumerate() {
+        let t = line.trim_start();
+        let fname: String = t
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if fname.is_empty()
+            || !t.get(fname.len()..).is_some_and(|r| r.starts_with("() {"))
+            || is_evaluator(&fname)
+            || matches!(fname.as_str(), "code_has" | "core_requires")
+        {
+            continue;
+        }
+        let last = function_end(&lines, n).unwrap_or(n);
+        let args: BTreeSet<usize> = positionals
+            .iter()
+            .filter(|(at, _)| (n + 1..=last + 1).contains(at))
+            .map(|(_, a)| *a)
+            .filter(|a| *a >= 1)
+            .collect();
+        if !args.is_empty() {
+            helpers.push((fname, args, n, last));
+        }
+    }
+    for (fname, args, first, last) in &helpers {
+        for (n, line) in lines.iter().enumerate() {
+            if (*first..=*last).contains(&n) {
+                continue;
+            }
+            for toks in commands(line) {
+                for (k, t) in toks.iter().enumerate() {
+                    if lit(Some(t)) != Some(fname.as_str())
+                        || matches!(toks.get(k + 1), Some(Tok::Op(o)) if o == "(")
+                    {
+                        continue;
+                    }
+                    for a in args {
+                        let kind = match toks.get(k + a) {
+                            Some(Tok::Word(w)) if !toks.get(k + 1..=k + a).unwrap_or_default().iter().any(is_end) => {
+                                match ctx.core_path(w) {
+                                    Some(Some(file)) => ProbeKind::Known {
+                                        file,
+                                        filter: Filter::Raw,
+                                        here: false,
+                                        test: Test::Loads {
+                                            via: format!("{fname} (node)"),
+                                        },
+                                    },
+                                    Some(None) => continue,
+                                    None if line.contains("core") => ProbeKind::Dynamic {
+                                        file: None,
+                                        why: format!("{fname} runs node on an argument computed at run time"),
+                                    },
+                                    None => continue,
+                                }
+                            }
+                            _ => continue,
+                        };
+                        out.push(Probe {
+                            script: name.to_string(),
+                            line: n + 1,
+                            text: line.trim().to_string(),
+                            kind,
+                        });
+                    }
+                }
+            }
         }
     }
 }
