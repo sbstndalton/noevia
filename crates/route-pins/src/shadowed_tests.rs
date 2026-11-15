@@ -147,7 +147,7 @@ fn a_wildcard_pin_over_core_s_residual_stub_shadows_pull_and_mtp_artifact() {
             "x('/api/models/test-only');",
         ),
     ]);
-    let routes = vec![
+    let routes = [
         "/api/models/{*}".to_string(),
         "/api/models/estimate".to_string(),
         "/api/models/load".to_string(),
@@ -250,7 +250,7 @@ fn an_id_pin_is_shadowed_by_a_literal_core_handler_and_not_by_a_path_independent
     assert_eq!(hits[0].literal, "/api/s/search");
     assert_eq!(hits[0].at, ["server/routes/s.cjs:1"]);
     // A more specific routes.toml row for the literal takes it away from the pin.
-    let routes = vec!["/api/s/{id}".to_string(), "/api/s/search".to_string()];
+    let routes = ["/api/s/{id}".to_string(), "/api/s/search".to_string()];
     assert!(shadowed(&pins, &rec, &core, &routes).is_empty());
 }
 
