@@ -8,13 +8,15 @@
 //! lists core's `/internal/*` bridge families no Rust source names (route_pins::bridges), with the noevia lines that
 //! name their files, and (council p30, route_pins::method_gaps) every (method, row) of its contracts/http/routes.toml
 //! the front forwards to Node (the `--manifest` front, else the table's own `methods`) with what core answers: a
-//! recorded refusal (pinnable), a core handler (port first) or nothing. None of these sections changes the exit code.
+//! recorded refusal (pinnable), a core handler (port first) or nothing, and (council p33, route_pins::shadowed) every
+//! quoted core path a parameter pin of `PinTable::early` would answer without a probe showing core refuses it. None
+//! of these sections changes the exit code.
 //!
 //! Exit codes: 0 no drift, 1 drift found (the list is printed either way), 2 usage or read error. Read-only: it
 //! never writes into DIR. Inert: nothing in a release or in CI calls it yet (the deletion train will).
 
 use route_pins::recheck::{self, Tree};
-use route_pins::{bridges, method_gaps, reach};
+use route_pins::{bridges, method_gaps, reach, shadowed, PinTable};
 use route_pins::{classify, delete_list, embedded, normalised, Manifest, Verdict};
 use std::path::Path;
 use std::process::ExitCode;
@@ -236,6 +238,19 @@ fn main() -> ExitCode {
             ),
         };
         print!("{}", method_gaps::report(&gaps, &front));
+        // Council p33 (sbstndalton/noevia#2929 class): core literals a parameter pin of the early table would answer.
+        // The front is the manifest's when given, else none (every recorded probe forwarded: the widest table).
+        let pins = match &manifest {
+            Some((m, _)) => PinTable::early(&checked.recording, &m.front(&checked.recording)),
+            None => PinTable::early(&checked.recording, &|_: &str, _: &str| false),
+        };
+        let shadows = shadowed::shadowed(
+            &pins,
+            &checked.recording,
+            &tree,
+            &method_gaps::patterns(&rows),
+        );
+        print!("{}", shadowed::report(&shadows));
     }
     if checked.drift.is_empty() {
         ExitCode::SUCCESS

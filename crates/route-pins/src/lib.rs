@@ -44,6 +44,7 @@ pub mod methods_near;
 pub mod probes;
 pub mod reach;
 pub mod recheck;
+pub mod shadowed;
 pub mod train;
 pub mod train_fn;
 
