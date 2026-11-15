@@ -9,3 +9,7 @@ NOEVIA_CODE_EXECUTOR rs/bins/noevia-server/src/code_routes.rs pub const SWITCH: 
 NOEVIA_CODE_EXECUTOR core/server/rust-code-executor.cjs NOEVIA_CODE_EXECUTOR
 NOEVIA_CHAT_EXECUTOR rs/bins/noevia-server/src/chat_native.rs
 NOEVIA_CHAT_EXECUTOR core/server/rust-chat-native.cjs
+NOEVIA_RUST_MODEL_WRITES rs/bins/noevia-server/src/model_writes_routes.rs pub const SWITCH: &str = "NOEVIA_RUST_MODEL_WRITES";
+NOEVIA_RUST_MODEL_WRITES core/server/rust-model-writes.cjs const SWITCH = 'NOEVIA_RUST_MODEL_WRITES';
+NOEVIA_RUST_MODEL_MANAGER rs/bins/noevia-server/src/model_manager_routes.rs pub const SWITCH: &str = "NOEVIA_RUST_MODEL_MANAGER";
+NOEVIA_RUST_MODEL_MANAGER core/server/rust-model-manager-proxy.cjs const SWITCH = 'NOEVIA_RUST_MODEL_MANAGER';
