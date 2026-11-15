@@ -8,9 +8,11 @@
 //! [`super::node_lease::NodeLeases::load_refusal`]). This module is the same decision made here,
 //! over a [`LoadFacts`] host, so a front without Core can decide its own loads.
 //!
-//! **Inert.** Nothing on main calls [`over_budget`]. The switch [`SWITCH`] (exactly `rust`, read
-//! by [`selected`]) names the mode a later wiring step reads; unset, every load is still decided
-//! by Core.
+//! **Off by default.** Every front load path asks [`super::Maint::load_decision`] (council p32-1);
+//! with the switch [`SWITCH`] unset (anything but exactly `rust`, read once at start by [`Loads`])
+//! it calls Core's route exactly as before, reads no budget and records nothing. Switched on, the
+//! decision is [`decide`] here, with Core's budget figure and the quarantine the watchdog's
+//! acknowledgements fill ([`Loads::acknowledged`]).
 //!
 //! The answer is a [`Decision`]: `Proceed` (Node's `null`), `Refused(body)` (exactly the body
 //! Node's request closure answers its 409 with: `invalid_size`, `inference_budget_pending`,
@@ -54,7 +56,7 @@ use js_json::{wtf16, JValue};
 use server_stats::compose::Read as Read2;
 use std::path::Path;
 
-/// The switch a later wiring step reads (exactly `rust`); unset = Core decides every load.
+/// The switch [`Loads`] reads at start (exactly `rust`); unset = Core decides every load.
 pub const SWITCH: &str = "NOEVIA_RUST_LOAD_REFUSAL";
 
 /// Whether the front decides its loads itself (the value is exactly `rust`).
@@ -187,6 +189,22 @@ impl Quarantine {
         }
         if self.entries.len() > MAP_CAP {
             self.entries.remove(0);
+        }
+    }
+
+    /// llamacpp-manager.cjs `acknowledgeQuarantine` after Core kept the obligation (not
+    /// invalidated): an entry for this exact revision and budget keeps its time; any other (or none)
+    /// is replaced by a fresh `quarantine(model, budgetGib)` (`at` = now, as Node's `Date.now()`).
+    pub fn acknowledge(&mut self, model: &str, revision: Option<String>, budget_gib: f64, now: f64) {
+        // `previous.budgetGib !== budgetGib`: a NaN budget is never the same, so it re-quarantines.
+        #[allow(clippy::float_cmp)]
+        let same = self
+            .entries
+            .iter()
+            .find(|(m, _)| m == model)
+            .is_some_and(|(_, h)| h.revision == revision && h.budget_gib == budget_gib);
+        if !same {
+            self.quarantine(model, revision, budget_gib, now);
         }
     }
 
@@ -853,6 +871,101 @@ pub async fn decide(
             .and_then(|t| serde_json::from_str(&t).ok())
             .map_or(LoadDecision::Unavailable, LoadDecision::Refused),
         Ok(Decision::Thrown) | Err(_) => LoadDecision::Unavailable,
+    }
+}
+
+/// The front's load decisions (council p32-1, the wiring step of noevia#2908/#2912): which side
+/// decides, read once at start from [`SWITCH`]; the process's [`LoadState`]; and where the budget
+/// is read. Unset (today), every load is decided by Core over loopback exactly as before and this
+/// holds no bridge and records nothing.
+///
+/// With `NOEVIA_RUST_LOAD_REFUSAL=rust` the decision is [`decide`], here; the budget is still Core's
+/// figure (`/internal/model-manager/budget-watch-facts` `want: budget`, the watchdog's own source),
+/// until a native budget source replaces it (council p24-4). Named difference: Core unreachable for
+/// the budget refuses the load as unchecked (503), as Core unreachable for the whole decision does
+/// today; Node in-process always has its budget.
+///
+/// The quarantine is filled where Node's is: when the memory watchdog's unload obligation is
+/// acknowledged (core `acknowledgeQuarantine`, budget_watch.rs `NativeIo::acknowledge`), Core
+/// having kept it (not invalidated). The durable fence (`pending_refusal`) is read first in any
+/// case, so a restart that forgets the in-memory entry still refuses.
+pub struct Loads {
+    rust: bool,
+    state: std::sync::Arc<std::sync::Mutex<LoadState>>,
+    budget: Option<super::budget_watch::NodeBridge>,
+}
+
+impl std::fmt::Debug for Loads {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Loads")
+            .field("rust", &self.rust)
+            .field("budget", &self.budget)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Loads {
+    /// The switch and, only when it is on, the budget bridge (the same loopback and per-start
+    /// secret as the watchdog's).
+    pub fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Result<Loads, String> {
+        let rust = selected(get(SWITCH).as_deref());
+        let budget = if rust {
+            Some(super::budget_watch::NodeBridge::new(
+                get("NOEVIA_LEGACY_UPSTREAM")
+                    .filter(|v| !v.is_empty())
+                    .as_deref(),
+                get("NOEVIA_PROJECT_STORE_TOKEN").as_deref(),
+            )?)
+        } else {
+            None
+        };
+        Ok(Loads {
+            rust,
+            state: std::sync::Arc::default(),
+            budget,
+        })
+    }
+
+    /// Whether this front decides its own loads.
+    pub fn rust(&self) -> bool {
+        self.rust
+    }
+
+    /// The watchdog's unload obligation for `model` was kept by Core: hold it here too (only when
+    /// this front decides; unset, nothing is recorded).
+    pub fn acknowledged(&self, model: &str, revision: Option<String>, budget_gib: f64) {
+        if !self.rust {
+            return;
+        }
+        let now = now_ms();
+        let mut state: &std::sync::Mutex<LoadState> = &self.state;
+        state.with(|s| s.quarantine.acknowledge(model, revision, budget_gib, now));
+    }
+
+    /// The process's state (tests, status).
+    pub fn state(&self) -> &std::sync::Mutex<LoadState> {
+        &self.state
+    }
+}
+
+impl super::Maint {
+    /// The decision every front load path asks for before it loads `model` (calibration, auto-tune,
+    /// POST /api/models/load, the model-manager proxy's guard, the Code role): Core's
+    /// ([`super::node_lease::NodeLeases::load_refusal`]) unless [`Loads::rust`], then [`decide`]
+    /// with Core's budget. `hold` is the caller's gate hold token, sent with the router listing.
+    pub async fn load_decision(
+        &self,
+        model: &str,
+        hold: Option<&str>,
+    ) -> super::node_lease::LoadDecision {
+        if !self.loads.rust {
+            return self.node.load_refusal(model).await;
+        }
+        let budget = match &self.loads.budget {
+            Some(bridge) => bridge.budget().await,
+            None => None,
+        };
+        decide(self, std::sync::Arc::clone(&self.loads.state), model, budget, hold).await
     }
 }
 

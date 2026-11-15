@@ -225,6 +225,8 @@ pub struct Maint {
     pub data_dir: Option<PathBuf>,
     pub suffix: String,
     pub(crate) recheck: evidence_recheck::Recheck,
+    /// Who decides this front's loads (`NOEVIA_RUST_LOAD_REFUSAL`; unset = Core, as today).
+    pub(crate) loads: load_refusal::Loads,
 }
 
 impl std::fmt::Debug for Maint {
@@ -387,6 +389,7 @@ impl Maint {
             data_dir,
             suffix,
             recheck: evidence_recheck::Recheck::new(get)?,
+            loads: load_refusal::Loads::from_lookup(get)?,
         })
     }
 

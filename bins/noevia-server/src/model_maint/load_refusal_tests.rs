@@ -844,3 +844,224 @@ fn the_shared_state_is_not_locked_across_the_listing_or_the_estimate() {
         "inference_budget_unloaded"
     );
 }
+
+// ---- Council p32-1: the wiring (Loads, Maint::load_decision, the quarantine acknowledgement) ----
+
+#[test]
+fn an_acknowledgement_keeps_an_entry_for_the_same_obligation_and_replaces_any_other() {
+    let mut q = Quarantine::default();
+    q.acknowledge("m", Some(REV_A.into()), 16.0, T0);
+    // Same revision and budget: `previous` is kept, with its time.
+    q.acknowledge("m", Some(REV_A.into()), 16.0, T0 + 5_000.0);
+    let body = |q: &mut Quarantine, rev: &str, b: f64| match q.refusal("m", Some(rev), b) {
+        Some(Decision::Refused(body)) => body,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    assert_eq!(body(&mut q, REV_A, 16.0).get("unloadedAt").as_str(), Some(T0_ISO));
+    // Another budget (Core kept it under the new one): a fresh quarantine, now.
+    q.acknowledge("m", Some(REV_A.into()), 20.0, T0 + 5_000.0);
+    assert_eq!(q.len(), 1);
+    assert_eq!(
+        body(&mut q, REV_A, 20.0).get("unloadedAt").as_str(),
+        Some("2023-11-14T22:13:25.000Z")
+    );
+    // Another revision too.
+    q.acknowledge("m", Some(REV_B.into()), 20.0, T0 + 9_000.0);
+    assert_eq!(
+        body(&mut q, REV_B, 20.0).get("unloadedAt").as_str(),
+        Some("2023-11-14T22:13:29.000Z")
+    );
+    // NaN is never the same budget: always re-quarantined (and never refuses, as in Node).
+    q.acknowledge("n", None, f64::NAN, T0);
+    q.acknowledge("n", None, f64::NAN, T0 + 1.0);
+    assert_eq!(q.len(), 2);
+    assert_eq!(q.refusal("n", None, f64::NAN), None);
+    // The 64 cap holds for acknowledgements as for quarantine().
+    for i in 0..70 {
+        q.acknowledge(&format!("x{i}"), None, 16.0, T0);
+    }
+    assert_eq!(q.len(), 64);
+}
+
+fn lookup(env: &[(&str, String)]) -> impl Fn(&str) -> Option<String> + '_ {
+    move |k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone())
+}
+
+#[test]
+fn unset_the_loads_are_cores_and_nothing_is_recorded() {
+    for value in [None, Some(""), Some("1"), Some("Rust"), Some("node"), Some(" rust")] {
+        let env: Vec<(&str, String)> = value.map(|v| (SWITCH, v.to_owned())).into_iter().collect();
+        let loads = Loads::from_lookup(&lookup(&env)).unwrap();
+        assert!(!loads.rust(), "{value:?}");
+        assert!(loads.budget.is_none(), "no bridge unless switched on");
+        loads.acknowledged("m", Some(REV_A.into()), 16.0);
+        assert!(loads.state().lock().unwrap().quarantine.is_empty(), "{value:?}");
+    }
+    let env = [(SWITCH, "rust".to_owned())];
+    let loads = Loads::from_lookup(&lookup(&env)).unwrap();
+    assert!(loads.rust());
+    loads.acknowledged("m", Some(REV_A.into()), 16.0);
+    assert_eq!(loads.state().lock().unwrap().quarantine.len(), 1);
+}
+
+/// A synthetic Core on loopback: the budget fact and the load-refusal route, counting each.
+struct FakeCore {
+    base: String,
+    budget_asks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    decision_asks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+async fn fake_core(budget: &'static str) -> FakeCore {
+    use std::sync::atomic::Ordering;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let budget_asks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let decision_asks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (b, d) = (budget_asks.clone(), decision_asks.clone());
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                return;
+            };
+            let (b, d) = (b.clone(), d.clone());
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first = head.lines().next().unwrap_or("").to_owned();
+                let authorised = head
+                    .to_ascii_lowercase()
+                    .contains("x-noevia-store-token: qa-token");
+                let (status, body) = if !authorised {
+                    (403, "{}".to_owned())
+                } else if first.contains(super::super::budget_watch::FACTS_PATH) {
+                    b.fetch_add(1, Ordering::SeqCst);
+                    (200, format!("{{\"budget\":{{\"budgetGib\":{budget}}}}}"))
+                } else if first.contains("/internal/model-maintenance/load-refusal") {
+                    d.fetch_add(1, Ordering::SeqCst);
+                    (200, "{\"refusal\":null}".to_owned())
+                } else {
+                    (404, "{}".to_owned())
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+    FakeCore {
+        base,
+        budget_asks,
+        decision_asks,
+    }
+}
+
+/// A Maint as `from_lookup` builds it: llama.cpp, no preset path, Core at `upstream`.
+fn wired_maint(switch: Option<&str>, upstream: Option<&str>, data: &Path) -> super::super::Maint {
+    let mut env: Vec<(&str, String)> = vec![
+        ("MODEL_MANAGER_KIND", "llamacpp".into()),
+        ("MODEL_MANAGER_BASE_URL", "http://127.0.0.1:9/v1".into()),
+        ("NOEVIA_PROJECT_STORE_TOKEN", "qa-token".into()),
+        ("UI_DATA_DIR", data.to_string_lossy().into_owned()),
+    ];
+    if let Some(s) = switch {
+        env.push((SWITCH, s.into()));
+    }
+    if let Some(u) = upstream {
+        env.push(("NOEVIA_LEGACY_UPSTREAM", u.into()));
+    }
+    let get = lookup(&env);
+    let engine = std::sync::Arc::new(server_stats::Engine::from_lookup(&get).unwrap());
+    let sizing = std::sync::Arc::new(crate::model_sizing::Sizing::from_lookup(
+        engine.kind(),
+        std::sync::Arc::clone(&engine),
+        &get,
+    ));
+    super::super::Maint::from_lookup(engine.kind(), &engine, sizing, &get).unwrap()
+}
+
+#[tokio::test]
+async fn unset_every_load_is_still_decided_by_core() {
+    use std::sync::atomic::Ordering;
+    let core = fake_core("16").await;
+    let d = fence_dir();
+    let maint = wired_maint(None, Some(&core.base), d.path());
+    assert!(!maint.loads.rust());
+    let decided = maint.load_decision("m", Some("qa-hold")).await;
+    assert!(matches!(decided, super::super::node_lease::LoadDecision::Proceed), "{decided:?}");
+    assert_eq!(core.decision_asks.load(Ordering::SeqCst), 1, "Core's route decided");
+    assert_eq!(core.budget_asks.load(Ordering::SeqCst), 0, "no budget read here");
+}
+
+#[tokio::test]
+async fn switched_on_the_front_decides_with_cores_budget_and_its_own_quarantine() {
+    use super::super::node_lease::LoadDecision;
+    use std::sync::atomic::Ordering;
+    let core = fake_core("16").await;
+    let d = fence_dir();
+    let maint = wired_maint(Some("rust"), Some(&core.base), d.path());
+    assert!(maint.loads.rust());
+    // No presets, nothing held: the load may go (no estimate without presets).
+    let decided = maint.load_decision("m", None).await;
+    assert!(matches!(decided, LoadDecision::Proceed), "{decided:?}");
+    // The watchdog's unload obligation, kept by Core (revision null: no presets).
+    maint.loads.acknowledged("m", None, 16.0);
+    match maint.load_decision("m", None).await {
+        LoadDecision::Refused(body) => {
+            assert_eq!(body["code"], "inference_budget_unloaded");
+            assert_eq!(body["budgetGib"], 16.0);
+            assert!(body["error"].as_str().unwrap().starts_with("m was unloaded by the memory safety net"));
+            // serde_json (no preserve_order) sorts keys: the same as today's Core answer, which
+            // node_lease.rs parses into the same Value type.
+            let mut keys: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            assert_eq!(keys, ["budgetGib", "code", "error", "unloadedAt"]);
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    // Another model is not held.
+    assert!(matches!(maint.load_decision("other", None).await, LoadDecision::Proceed));
+    assert_eq!(core.decision_asks.load(Ordering::SeqCst), 0, "Core's decision never asked");
+    assert_eq!(core.budget_asks.load(Ordering::SeqCst), 3, "the budget read per decision");
+}
+
+#[tokio::test]
+async fn switched_on_the_watchdogs_durable_fence_refuses_after_a_restart() {
+    use super::super::node_lease::LoadDecision;
+    let core = fake_core("16").await;
+    let d = fence_dir();
+    let maint = wired_maint(Some("rust"), Some(&core.base), d.path());
+    // The fence the watchdog's journal writes, in the directory both use (no in-memory entry).
+    let fences = d.path().join(format!("budget-watch-{}", maint.suffix));
+    std::fs::create_dir(&fences).unwrap();
+    write(&fences, &format!("{}.json", h("m")), &payload("m", "null", "16", &T0.to_string()));
+    match maint.load_decision("m", None).await {
+        LoadDecision::Refused(body) => {
+            let code = body["code"].as_str().unwrap();
+            assert!(code.starts_with("inference_budget_"), "{code}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert!(maint.loads.state().lock().unwrap().quarantine.is_empty());
+}
+
+#[tokio::test]
+async fn switched_on_with_no_budget_the_load_is_unchecked() {
+    use super::super::node_lease::LoadDecision;
+    let d = fence_dir();
+    // No Core at all: the budget cannot be read, so nothing loads unchecked.
+    let maint = wired_maint(Some("rust"), None, d.path());
+    assert!(matches!(maint.load_decision("m", None).await, LoadDecision::Unavailable));
+    // Core answers a null budget (`Number(null)` = 0): no budget, the load goes, as in Node.
+    let core = fake_core("null").await;
+    let maint = wired_maint(Some("rust"), Some(&core.base), d.path());
+    let decided = maint.load_decision("m", None).await;
+    assert!(matches!(decided, LoadDecision::Proceed), "{decided:?}");
+    // Zero: no budget either.
+    let core = fake_core("0").await;
+    let maint = wired_maint(Some("rust"), Some(&core.base), d.path());
+    assert!(matches!(maint.load_decision("m", None).await, LoadDecision::Proceed));
+}
