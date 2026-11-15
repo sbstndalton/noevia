@@ -42,7 +42,7 @@ fn free_title(dir: &Path, i: usize) -> JValue {
 fn a_derived_title_is_replaced_and_a_given_name_is_kept() {
     let first = "QA what are the train times tomorrow";
     let free = format!(r#"[{{"id":"c1","title":"{first}"}},{{"id":"c2","title":"QA my own name"}},{{"id":"c3"}}]"#);
-    let (root, dir) = workspace(r#"{"projects":[]}"#, Some(&free));
+    let (root, dir) = workspace(r#"{"projects":[]}"#, Some(free.as_str()));
     let data = root.path();
     assert!(chat_saves::auto_named(data, USER, None, "c1", first, active));
     assert!(!chat_saves::auto_named(data, USER, None, "c2", first, active));
