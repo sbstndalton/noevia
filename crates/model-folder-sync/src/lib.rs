@@ -1,5 +1,5 @@
 //! noevia-core's model folder sync (`server/model-folder-sync.cjs` `createFolderSync`, roadmap C3) as Rust
-//! over a [`Host`] the front implements. Nothing calls this crate yet.
+//! over a [`Host`] the front implements. Only the front's folder_sync.rs calls it, behind its switch (off).
 //!
 //! A model file that appears in the models folder becomes a usable model on its own: the sync asks the model
 //! manager for the files that have no settings, registers each with safe defaults, and reloads the engine's

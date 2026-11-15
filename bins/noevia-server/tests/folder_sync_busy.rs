@@ -159,7 +159,10 @@ async fn a_core_that_is_slow_or_gone_defers_the_scan() {
     let app_slow = app(port, dir.path());
     let started = std::time::Instant::now();
     assert!(busy(&app_slow).await, "no answer in time: busy");
-    assert!(started.elapsed() < Duration::from_secs(7), "the front stops waiting at its own limit");
+    assert!(
+        started.elapsed() < Duration::from_secs(7),
+        "the front stops waiting at its own limit"
+    );
 
     // Nothing listens on the Core address.
     let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
