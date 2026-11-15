@@ -1252,7 +1252,18 @@ fn the_native_continuation_is_node_after_the_cut() {
             let JValue::Arr(stores) = c.get("stores") else {
                 panic!()
             };
-            let want: Vec<String> = stores[earlier..].iter().map(js::stringify).collect();
+            let mut want: Vec<String> = stores[earlier..].iter().map(js::stringify).collect();
+            // Named difference (track R16, deleted_chat_read): Node removes a chat deleted while its turn ran in
+            // handleChatTurn's finally, which runs before the response's `finish` gives the model lease back; the
+            // native turn gives the lease back as it ends, and its turn end (after.rs) removes the chat after that.
+            // Nothing outside the process sees the order.
+            if let [.., delete, release] = want.as_mut_slice() {
+                if delete.starts_with(r#"{"op":"transcripts.deleteChat""#)
+                    && release.starts_with(r#"{"op":"lease.release""#)
+                {
+                    std::mem::swap(delete, release);
+                }
+            }
             let got: Vec<String> = script
                 .stores
                 .lock()
