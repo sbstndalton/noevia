@@ -16,7 +16,7 @@
 //   QA_APP_ROOT        the checkout under test (default: this one)
 //   QA_SCRIPTS         optional list (space/comma separated) to run instead of the default set; skip.txt is then ignored
 //   QA_SHOTS_ROOT      screenshots root (default qa-shots-ci); passing scripts' folders are removed, so only failures stay
-//   QA_JOBS            scripts at once (default 6)   QA_SCRIPT_TIMEOUT_S  per script (default 240)   QA_DEADLINE_S  whole run (default 780)
+//   QA_JOBS            scripts at once (default 4)   QA_SCRIPT_TIMEOUT_S  per script (default 240)   QA_DEADLINE_S  whole run (default 780)
 'use strict';
 const fs = require('node:fs');
 const os = require('node:os');
@@ -27,14 +27,19 @@ const ROOT = path.resolve(process.env.QA_APP_ROOT || path.join(__dirname, '../..
 const QA = path.join(ROOT, 'qa');
 const SKIP_FILE = path.join(__dirname, 'skip.txt');
 const num = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
-const JOBS = num(process.env.QA_JOBS, 6);
+const JOBS = num(process.env.QA_JOBS, 4);
 const SCRIPT_TIMEOUT_MS = num(process.env.QA_SCRIPT_TIMEOUT_S, 240) * 1000;
 const DEADLINE_MS = Date.now() + num(process.env.QA_DEADLINE_S, 780) * 1000;
 const SHOTS_ROOT = path.resolve(ROOT, process.env.QA_SHOTS_ROOT || 'qa-shots-ci');
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*\.cjs$/;
 const PASS_LINE = /^(PASS|ok)\b|: (PASS|pass|passed|ok)\b|\bchecks? passed\b|\bQA passed\b/;
 
-function die(message) { console.error(`qa-ci: ${message}`); process.exit(2); }
+/** A refusal to run is red, and is written where a reviewer reads the run (a red run with no row is not proof of anything). */
+function die(message) {
+  console.error(`qa-ci: ${message}`);
+  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Browser QA did not run\n\n${message}\n`);
+  process.exit(2);
+}
 
 function readSkips() {
   const skips = new Map();
@@ -83,25 +88,30 @@ function runScript(name, slot) {
       cwd: ROOT, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, QA_PORT: String(port), QA_SHOTS: shots, QA_SCREENSHOTS: shots, QA_SCREENSHOT: shots, QA_SHOT_ON_CLOSE: '1', CI: '1' },
     });
-    let output = '', timedOut = false;
-    const keep = (d) => { output += d; if (output.length > 400000) output = `${output.slice(0, 100000)}\n[...cut...]\n${output.slice(-200000)}`; };
+    let output = '', timedOut = false, sawFail = '';
+    const keep = (d) => {
+      const hit = /(?:^|\n)\s*((?:FAIL\b|not ok\b)[^\n]*)/.exec(String(d));
+      if (hit && !sawFail) sawFail = hit[1];
+      output += d; if (output.length > 400000) output = `${output.slice(0, 100000)}\n[...cut...]\n${output.slice(-200000)}`; };
     child.stdout.on('data', keep);
     child.stderr.on('data', keep);
-    const timer = setTimeout(() => { timedOut = true; try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } }, SCRIPT_TIMEOUT_MS);
+    // No script may run past the run deadline (plus a few seconds), so the job's own time limit never cuts the table off.
+    const limit = Math.min(SCRIPT_TIMEOUT_MS, Math.max(5000, DEADLINE_MS - Date.now() + 5000));
+    const timer = setTimeout(() => { timedOut = true; try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } }, limit);
     const finish = (code, signal) => {
       clearTimeout(timer);
       try { process.kill(-child.pid, 'SIGKILL'); } catch { /* nothing left */ }
       const lines = output.split('\n');
-      const failLine = lines.find((l) => /^\s*(FAIL\b|not ok\b)/.test(l));
+      const failLine = sawFail || lines.find((l) => /^\s*(FAIL\b|not ok\b)/.test(l));
       const checks = lines.filter((l) => PASS_LINE.test(l.trim())).length;
       let reason = '';
-      if (timedOut) reason = `timed out after ${SCRIPT_TIMEOUT_MS / 1000}s`;
+      if (timedOut) reason = `timed out after ${Math.round(limit / 1000)}s`;
       else if (signal) reason = `killed by ${signal}`;
       else if (code !== 0) reason = `exit code ${code}`;
       else if (failLine) reason = 'exit 0 but printed a FAIL line';
       else if (!checks) reason = 'exit 0 but printed no PASS line (it checked nothing, or uses another output format)';
       if (failLine) reason += `${reason ? '; ' : ''}${failLine.trim().slice(0, 200)}`;
-      resolve({ name, ok: !reason, reason, seconds: Math.round((Date.now() - started) / 1000), checks, output });
+      resolve({ name, ok: !reason, reason, failLine, seconds: Math.round((Date.now() - started) / 1000), checks, output });
     };
     child.on('error', (e) => { output += `\nspawn error: ${e.message}`; finish(1, null); });
     child.on('close', finish);
@@ -110,8 +120,9 @@ function runScript(name, slot) {
 
 async function runWithRetry(name, slot) {
   let r = await runScript(name, slot);
-  // Two scripts that keep a fixed port of their own can meet; that is the only thing a second try is for.
-  if (!r.ok && /EADDRINUSE/.test(r.output) && Date.now() < DEADLINE_MS) r = { ...(await runScript(name, slot)), retried: true };
+  // Two scripts that keep a fixed port of their own can meet; that is the only thing a second try is for: a script that
+  // reported a failed check, or had time left for nothing, is not tried again.
+  if (!r.ok && !r.failLine && /EADDRINUSE/.test(r.output) && DEADLINE_MS - Date.now() > 60000) r = { ...(await runScript(name, slot)), retried: true };
   return r;
 }
 
