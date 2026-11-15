@@ -394,6 +394,23 @@ async fn server_main() -> ExitCode {
     // #1071: permanent; NOEVIA_RUST_PROJECTS is retired (a leftover value is reported above).
     println!("noevia-server: Rust owns the project routes, projects.json and free-chats.json");
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    // NOEVIA_RUST_FEATURE_PRODUCER=1 (off; unset changes nothing): a front without Node registers its
+    // own feature facts before the routes serve, as Core's readyFeatures() precedes its listeners.
+    let feature_producer =
+        match noevia_server::feature_producer::start(&app, &|k: &str| std::env::var(k).ok()).await {
+            Ok(Some(producer)) => {
+                println!("noevia-server: the front produces its own feature facts");
+                Some(noevia_server::feature_producer::spawn(
+                    producer,
+                    stop_rx.clone(),
+                ))
+            }
+            Ok(None) => None,
+            Err(e) => {
+                eprintln!("noevia-server: {e}");
+                return ExitCode::from(1);
+            }
+        };
     // #697: the memory watchdog (Core's inference-budget-watch.cjs, which Core no longer starts:
     // rust-budget-watch). Its first reading is one interval from now; it stops with the server.
     let budget_watch = noevia_server::model_maint::budget_watch::spawn(
@@ -495,6 +512,16 @@ async fn server_main() -> ExitCode {
         {
             watch.abort();
             let _ = watch.await;
+        }
+    }
+    // The session is given back (Core's release() at shutdown), bounded like the watch.
+    if let Some(mut producer) = feature_producer {
+        if tokio::time::timeout(Duration::from_secs(3), &mut producer)
+            .await
+            .is_err()
+        {
+            producer.abort();
+            let _ = producer.await;
         }
     }
     if let Some(worker) = dav {

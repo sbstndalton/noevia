@@ -181,21 +181,17 @@ pub fn snapshot(settings: &Settings, reader: &Reader<'_>) -> Result<Snapshot, St
     })
 }
 
-/// `crypto.randomUUID()`.
+/// `crypto.randomUUID()` (no indexing: the workspace denies it).
 fn uuid_v4() -> String {
     use rand_core::RngCore;
-    let mut b = [0u8; 16];
-    rand_core::OsRng.fill_bytes(&mut b);
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let mut bytes = [0u8; 16];
+    rand_core::OsRng.fill_bytes(&mut bytes);
+    let [a0, a1, a2, a3, b0, b1, c0, c1, d0, d1, e0, e1, e2, e3, e4, e5] = bytes;
+    let c0 = (c0 & 0x0f) | 0x40;
+    let d0 = (d0 & 0x3f) | 0x80;
     format!(
-        "{}-{}-{}-{}-{}",
-        &h[0..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..32]
+        "{a0:02x}{a1:02x}{a2:02x}{a3:02x}-{b0:02x}{b1:02x}-{c0:02x}{c1:02x}-{d0:02x}{d1:02x}-\
+         {e0:02x}{e1:02x}{e2:02x}{e3:02x}{e4:02x}{e5:02x}"
     )
 }
 
@@ -428,4 +424,363 @@ pub fn spawn(
         let p = Arc::clone(&producer);
         let _ = tokio::task::spawn_blocking(move || p.release()).await;
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::App;
+    use server_store::{db_path, rusqlite::Connection};
+    type Error = Box<dyn std::error::Error>;
+
+    const START: &str = "11111111111111111111111111111111";
+
+    fn lookup<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |key| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| (*v).to_string())
+        }
+    }
+
+    fn settings(pairs: &[(&str, &str)]) -> Settings {
+        Settings::from_lookup(&lookup(pairs), [None; 23])
+    }
+
+    /// A front over a synthetic cowork.db (Node's schema), as account_routes.rs's tests build it.
+    fn fixture(
+        extra: &[(&str, &str)],
+    ) -> Result<(tempfile::TempDir, Connection, Arc<App>), Error> {
+        let dir = tempfile::tempdir()?;
+        let db = Connection::open(db_path(dir.path()))?;
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))?;
+        let data = dir.path().to_string_lossy().into_owned();
+        let config = crate::config::Config::from_lookup(|key| match key {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(data.clone()),
+            "NOEVIA_START_ID" => Some(START.into()),
+            "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
+            _ => extra
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| (*v).to_string()),
+        })?;
+        Ok((dir, db, App::new(config)))
+    }
+
+    fn producer(app: &Arc<App>, pairs: &[(&str, &str)]) -> Result<Producer, Error> {
+        let controller = app
+            .feature_context
+            .as_ref()
+            .ok_or("missing runtime")?
+            .controller();
+        let settings = Settings::from_lookup(&lookup(pairs), app.config.feature_context_env);
+        Ok(Producer::new(controller, Arc::clone(&app.writes), settings)?)
+    }
+
+    fn read<T>(
+        app: &Arc<App>,
+        f: impl FnOnce(&Reader<'_>) -> Result<T, StoreError>,
+    ) -> Result<T, Error> {
+        Ok(app.writes.writer()?.read(f)?)
+    }
+
+    #[test]
+    fn ids_are_random_v4() -> Result<(), Error> {
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..64 {
+            let id = uuid_v4();
+            assert_eq!(id.len(), 36, "{id}");
+            assert_eq!(id.chars().nth(14), Some('4'), "{id}");
+            assert!(matches!(id.chars().nth(19), Some('8' | '9' | 'a' | 'b')), "{id}");
+            assert!(id.chars().all(|c| c == '-' || c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+            assert!(seen.insert(id));
+        }
+        // And the controller's id type takes it.
+        let cancel = Cancellation::default();
+        let control = Producer::control(&cancel)?;
+        assert!(!control.request.is_nil());
+        Ok(())
+    }
+
+    #[test]
+    fn switch_is_strict() {
+        for off in [None, Some(""), Some("0")] {
+            assert_eq!(Switch::parse(off), Ok(Switch::Off), "{off:?}");
+        }
+        assert_eq!(Switch::parse(Some("1")), Ok(Switch::On));
+        for bad in [" 1", "1 ", "true", "yes", "on", "2", "01"] {
+            assert!(Switch::parse(Some(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn settings_read_the_environment_as_core() {
+        let none = settings(&[]);
+        assert!(!none.rust_browser && !none.browser_engine && !none.code_harness);
+        assert!(!none.trust_proxy);
+        assert_eq!(none.system_one_url, "");
+        assert_eq!(none.decision, Deployment::default());
+        // `String(x || '').trim()` with JS whitespace (a no-break space and a BOM are blank).
+        for blank in ["", " ", "\t\n", "\u{a0}", "\u{feff}", "\u{3000} "] {
+            let s = settings(&[("CODE_HARNESS_ENDPOINT", blank), ("NOEVIA_BROWSER_ENGINE", blank)]);
+            assert!(!s.code_harness && !s.browser_engine, "{blank:?}");
+        }
+        let s = settings(&[
+            ("CODE_HARNESS_ENDPOINT", " http://sandbox:9 "),
+            ("NOEVIA_BROWSER_ENGINE", "x"),
+            ("NOEVIA_RUST_BROWSER", "1"),
+            ("TRUST_PROXY", "true"),
+            ("COWORK_SYSTEM_ONE_URL", "http://10.0.0.1"),
+            ("COWORK_DECISION_URL", "http://10.0.0.2"),
+        ]);
+        assert!(s.code_harness && s.browser_engine && s.rust_browser && s.trust_proxy);
+        assert_eq!(s.system_one_url, "http://10.0.0.1");
+        assert_eq!(s.decision.url, "http://10.0.0.2");
+        // Exact comparisons in core: `=== '1'` and `=== 'true'`.
+        for (name, value) in [
+            ("NOEVIA_RUST_BROWSER", "true"),
+            ("NOEVIA_RUST_BROWSER", " 1"),
+            ("TRUST_PROXY", "TRUE"),
+            ("TRUST_PROXY", "1"),
+            ("TRUST_PROXY", " true"),
+        ] {
+            let s = settings(&[(name, value)]);
+            assert!(!s.rust_browser && !s.trust_proxy, "{name}={value}");
+        }
+    }
+
+    #[test]
+    fn browser_fact_follows_the_owner() {
+        let fact = |pairs: &[(&str, &str)]| browser_fact(&settings(pairs));
+        assert!(fact(&[]) == BrowserFact::MissingPlaywright);
+        assert!(fact(&[("NOEVIA_BROWSER_ENGINE", "x")]) == BrowserFact::MissingPlaywright);
+        assert!(fact(&[("NOEVIA_RUST_BROWSER", "1")]) == BrowserFact::MissingChromium);
+        assert!(
+            fact(&[("NOEVIA_RUST_BROWSER", "1"), ("NOEVIA_BROWSER_ENGINE", "x")])
+                == BrowserFact::Available
+        );
+    }
+
+    #[test]
+    fn system_one_url_rule() {
+        for configured in [
+            "http://10.0.0.1",
+            "http://10.0.0.1/",
+            "http://10.0.0.1/v1",
+            "http://10.0.0.1:8040/v1/",
+            " http://pi5.lan:8040 ",
+        ] {
+            assert!(!system_one_unconfigured(configured), "{configured}");
+        }
+        for unconfigured in [
+            "",
+            "http://10.0.0.1/v2",
+            "http://10.0.0.1/v1/chat",
+            "http://8.8.8.8",
+            "http://u:p@10.0.0.1",
+            "http://10.0.0.1/?x",
+            // system-one-router.cjs passes no linkLocal: the default refuses link-local.
+            "http://169.254.1.2",
+            "http://[fe80::1]",
+        ] {
+            assert!(system_one_unconfigured(unconfigured), "{unconfigured}");
+        }
+        // The decision rule is unchanged: paths ['/'] only.
+        assert!(decision_settings_routes::parse_service_url("http://10.0.0.1/v1", true).is_none());
+        assert!(decision_settings_routes::parse_service_url("http://169.254.1.2", true).is_some());
+    }
+
+    #[test]
+    fn boot_facts_take_env_then_admin_row_then_default() -> Result<(), Error> {
+        let (_dir, db, app) = fixture(&[])?;
+        let facts = read(&app, |r| boot_facts(&settings(&[]), r))?;
+        assert!(facts.env == [None; 23]);
+        assert!(facts.restart == [false, false], "catalog defaults");
+        assert!(facts.browser == BrowserFact::MissingPlaywright);
+        assert!(!facts.code && !facts.trust_proxy);
+
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES('feature:kiwix','true'),('feature:diaryMcpWrite','false')",
+            [],
+        )?;
+        let facts = read(&app, |r| boot_facts(&settings(&[]), r))?;
+        assert!(facts.restart == [false, true], "admin rows");
+
+        // An untyped row is not a choice (features.cjs reads 'true'/'false' text only).
+        db.execute(
+            "UPDATE settings SET value='yes' WHERE key='feature:kiwix'",
+            [],
+        )?;
+        let facts = read(&app, |r| boot_facts(&settings(&[]), r))?;
+        assert!(facts.restart == [false, false], "untyped row falls to the default");
+
+        // An env choice wins over the row (and is the facts' env slot).
+        let mut env = [None; 23];
+        *env.get_mut(index_of(Feature::DiaryMcpWrite)?).ok_or("index")? = Some(true);
+        *env.get_mut(index_of(Feature::Kiwix)?).ok_or("index")? = Some(false);
+        db.execute(
+            "UPDATE settings SET value='true' WHERE key='feature:kiwix'",
+            [],
+        )?;
+        let s = Settings::from_lookup(
+            &lookup(&[("CODE_HARNESS_ENDPOINT", "http://sandbox:9"), ("TRUST_PROXY", "true")]),
+            env,
+        );
+        let facts = read(&app, |r| boot_facts(&s, r))?;
+        assert!(facts.restart == [true, false], "env wins");
+        assert!(facts.env == env);
+        assert!(facts.code && facts.trust_proxy);
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_follows_the_decision_view() -> Result<(), Error> {
+        let (_dir, db, app) = fixture(&[])?;
+        let unset = settings(&[]);
+        let snap = read(&app, |r| snapshot(&unset, r))?;
+        assert!(snap.choice == Some(ChoiceReason::Unconfigured));
+        assert!(snap.system_one_unconfigured);
+        let (decision, machines) = read(&app, |r| {
+            Ok((
+                source_fingerprint(r, ContextSource::Decision)?,
+                source_fingerprint(r, ContextSource::InferenceMachines)?,
+            ))
+        })?;
+        assert_eq!(snap.decision, decision);
+        assert_eq!(snap.machines, machines);
+
+        // Unconfigured decision but a system-one endpoint: only the choice reason.
+        let one = settings(&[("COWORK_SYSTEM_ONE_URL", "http://10.0.0.1/v1")]);
+        let snap = read(&app, |r| snapshot(&one, r))?;
+        assert!(snap.choice == Some(ChoiceReason::Unconfigured));
+        assert!(!snap.system_one_unconfigured);
+
+        // The deployment's URL configures it: `unavailable() && ...` is null.
+        let env_url = settings(&[("COWORK_DECISION_URL", "http://192.168.1.20:8040")]);
+        let snap = read(&app, |r| snapshot(&env_url, r))?;
+        assert!(snap.choice.is_none() && !snap.system_one_unconfigured);
+        // A path is not a decision service URL.
+        let bad = settings(&[("COWORK_DECISION_URL", "http://192.168.1.20:8040/v1")]);
+        assert!(read(&app, |r| snapshot(&bad, r))?.choice.is_some());
+
+        // A saved admin row wins over the deployment (an empty saved URL is unconfigured).
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES('decision:configuration','{\"url\":\"\",\"timeoutMs\":1500}')",
+            [],
+        )?;
+        let snap = read(&app, |r| snapshot(&env_url, r))?;
+        assert!(snap.choice == Some(ChoiceReason::Unconfigured));
+        assert_ne!(snap.decision, decision, "the fingerprint follows the row");
+        db.execute(
+            "UPDATE settings SET value='{\"url\":\"http://10.0.0.9:8040\",\"timeoutMs\":900}' WHERE key='decision:configuration'",
+            [],
+        )?;
+        assert!(read(&app, |r| snapshot(&unset, r))?.choice.is_none());
+        // A non-string URL is `String(url)`: a number is not a URL.
+        db.execute(
+            "UPDATE settings SET value='{\"url\":8040,\"timeoutMs\":900}' WHERE key='decision:configuration'",
+            [],
+        )?;
+        assert!(read(&app, |r| snapshot(&unset, r))?.choice.is_some());
+
+        // An Inference machine's address wins over the saved row.
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES('inference:machines','{\"version\":1,\"machines\":[{\"id\":\"m1\",\"name\":\"Box\",\"address\":\"http://10.0.0.7\"}],\"assignments\":{\"decision\":{\"machine\":\"m1\",\"port\":8040}}}')",
+            [],
+        )?;
+        let snap = read(&app, |r| snapshot(&unset, r))?;
+        assert!(snap.choice.is_none() && !snap.system_one_unconfigured);
+        assert_ne!(snap.machines, machines);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn producer_registers_renews_and_releases() -> Result<(), Error> {
+        let (_dir, db, app) = fixture(&[])?;
+        let controller = app
+            .feature_context
+            .as_ref()
+            .ok_or("missing runtime")?
+            .controller();
+        // No producer: every feature read is unavailable (a front alone today).
+        assert!(read(&app, |r| controller.view(r).map(|_| ())).is_err());
+
+        let p = producer(&app, &[("TRUST_PROXY", "true")])?;
+        assert_eq!(p.tick()?, Step::Registered);
+        let view = read(&app, |r| controller.view(r))?;
+        assert!(view.facts == *p.facts());
+        assert!(view.facts.trust_proxy);
+        assert!(view.snapshot.choice == Some(ChoiceReason::Unconfigured));
+        assert_eq!(p.tick()?, Step::Renewed);
+        assert_eq!(p.tick()?, Step::Renewed);
+
+        // Another producer (Node's registration) is refused while this session is current.
+        let other = producer(&app, &[])?;
+        assert!(other.tick().is_err());
+        assert!(read(&app, |r| controller.view(r))?.facts == *p.facts());
+
+        // A source change is seen by the next renew's snapshot.
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES('decision:configuration','{\"url\":\"http://10.0.0.9:8040\",\"timeoutMs\":900}')",
+            [],
+        )?;
+        assert!(read(&app, |r| controller.view(r).map(|_| ())).is_err(), "stale snapshot");
+        assert_eq!(p.tick()?, Step::Renewed);
+        assert!(read(&app, |r| controller.view(r))?.snapshot.choice.is_none());
+
+        // Facts are read once: an admin change after boot does not change this boot's facts, so a
+        // later registration of the same boot is still accepted.
+        db.execute("INSERT INTO settings(key,value) VALUES('feature:kiwix','true')", [])?;
+        p.release()?;
+        assert!(read(&app, |r| controller.view(r).map(|_| ())).is_err(), "released");
+        p.release()?; // nothing left to give back
+        assert_eq!(p.tick()?, Step::Registered);
+        assert!(read(&app, |r| controller.view(r))?.facts.restart == [false, false]);
+        p.release()?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn start_is_off_unless_switched_on() -> Result<(), Error> {
+        let (_dir, _db, app) = fixture(&[])?;
+        assert!(start(&app, &lookup(&[])).await?.is_none());
+        assert!(start(&app, &lookup(&[(SWITCH, "0")])).await?.is_none());
+        assert!(start(&app, &lookup(&[(SWITCH, "yes")])).await.is_err());
+        let producer = start(&app, &lookup(&[(SWITCH, "1")])).await?.ok_or("on")?;
+        let controller = app
+            .feature_context
+            .as_ref()
+            .ok_or("missing runtime")?
+            .controller();
+        assert!(read(&app, |r| controller.view(r).map(|_| ())).is_ok());
+
+        // The loop gives the session back when told to stop.
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let handle = spawn(producer, rx);
+        tx.send(true)?;
+        tokio::time::timeout(Duration::from_secs(10), handle).await??;
+        assert!(read(&app, |r| controller.view(r).map(|_| ())).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn start_needs_the_feature_runtime() -> Result<(), Error> {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path().to_string_lossy().into_owned();
+        let config = crate::config::Config::from_lookup(|key| match key {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(data.clone()),
+            _ => None,
+        })?;
+        let app = App::new(config);
+        assert!(app.feature_context.is_none());
+        assert!(start(&app, &lookup(&[(SWITCH, "1")])).await.is_err());
+        assert!(start(&app, &lookup(&[])).await?.is_none());
+        Ok(())
+    }
 }
