@@ -21,7 +21,7 @@ test('other paths pass, a query string does not',async()=>{
 test('the answer is tuningActive() === true',async()=>{
  for(const [value,active] of [[true,true],[false,false],[undefined,false],[1,false],['true',false],[null,false]])
   assert.deepEqual((await ask({tuningActive:()=>value})).result,{status:200,body:{active}});
- assert.deepEqual((await ask({tuningActive:undefined})).result,{status:200,body:{active:false}});
+ assert.deepEqual((await ask({tuningActive:null})).result,{status:200,body:{active:false}});
 });
 test('a tuningActive that throws is 503 (busy for the front), logged without the error',async()=>{
  const r=await ask({tuningActive:()=>{throw Error('qa secret detail');}});
