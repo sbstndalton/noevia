@@ -587,11 +587,11 @@ async fn core_service(
             .get("diaryJournal")
             .as_str()
             .map(str::to_string);
-        if want.is_none() || sent.get("handle").as_str() != want.as_deref() || sc.journal_finished {
+        let finished = sc.journal_finished;
+        if want.is_none() || sent.get("handle").as_str() != want.as_deref() || finished {
             sc.errors.push(format!(
-                "{path}: handle {} (finished: {})",
+                "{path}: handle {} (finished: {finished})",
                 js::stringify(sent.get("handle")),
-                sc.journal_finished
             ));
             return Ok(empty(404));
         }
