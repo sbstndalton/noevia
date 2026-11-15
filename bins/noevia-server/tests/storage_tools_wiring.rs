@@ -103,17 +103,28 @@ mod hook {
     #[tokio::test]
     async fn off_or_not_a_storage_tool_is_not_claimed() {
         assert!(claim(false, "storage_read_file", answered).await.is_none());
-        for other in ["project_create_file", "project_read_file", "nc_webdav_read_file", ""] {
+        for other in [
+            "project_create_file",
+            "project_read_file",
+            "nc_webdav_read_file",
+            "",
+        ] {
             assert!(claim(true, other, answered).await.is_none(), "{other}");
         }
     }
 
     #[tokio::test]
     async fn a_claimed_call_is_answered_by_the_front() {
-        let out = claim(true, "storage_read_file", answered).await.unwrap().unwrap();
+        let out = claim(true, "storage_read_file", answered)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(text(&out), "QA answer");
         // `None` from the tool (no workspace account) stays `None`: core's server refuses it.
-        assert!(claim(true, "storage_read_file", || None).await.unwrap().is_none());
+        assert!(claim(true, "storage_read_file", || None)
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
@@ -122,10 +133,12 @@ mod hook {
             ("storage_write_file", OUTCOME_UNKNOWN),
             ("storage_read_file", READ_FAILED),
         ] {
-            let out = claim(true, name, || -> Option<JValue> { panic!("QA task failure") })
-                .await
-                .unwrap()
-                .unwrap();
+            let out = claim(true, name, || -> Option<JValue> {
+                panic!("QA task failure")
+            })
+            .await
+            .unwrap()
+            .unwrap();
             assert_eq!(text(&out), format!("ERROR: {expected}"), "{name}");
             assert!(out.get("isError").truthy(), "{name}");
         }
@@ -241,7 +254,12 @@ mod rate_limit {
     #[tokio::test]
     async fn another_in_app_answer_naming_a_rate_limit_still_does() {
         let limits = Mutex::new(RateLimit::default());
-        let first = execute(&Fake(EXISTS), &limits, &request(QA_A, "project_create_file")).await;
+        let first = execute(
+            &Fake(EXISTS),
+            &limits,
+            &request(QA_A, "project_create_file"),
+        )
+        .await;
         assert!(
             first.text.contains("rate limited by its provider"),
             "{}",
