@@ -36,6 +36,7 @@ pub const ENFORCED: &[&str] = &[
     "web-address-read",
     "start-id-both",
     "dav-listener-v1",
+    "feature-producer",
 ];
 
 /// How the assembler tests a supervisor script for one guard.
@@ -111,6 +112,14 @@ pub const GUARDS: &[Guard] = &[
         id: "dav-listener-v1",
         rule: Rule::CodeLine("rust-dav-listener-v1"),
         refusal: "DAV listener ownership pairing: supervisor comparison absent",
+    },
+    // Not an assembler check yet (the assembler half is on noevia council/p32-2-platform): a release
+    // whose front can produce its own feature facts needs a supervisor that refuses that switch
+    // beside Core (producer.rs), or Core's own registration is refused and the pair stops.
+    Guard {
+        id: "feature-producer",
+        rule: Rule::CodeLine("NOEVIA_RUST_FEATURE_PRODUCER=1 makes the front the feature producer"),
+        refusal: "feature producer pairing: web supervisor does not refuse NOEVIA_RUST_FEATURE_PRODUCER=1 beside Core",
     },
 ];
 
@@ -244,6 +253,8 @@ pub struct ReleaseFacts {
     pub front_reads_start_id: bool,
     /// `dav_listener_core_owner = v1`: Core hands the DAV listener to the front.
     pub dav_listener_v1: bool,
+    /// The front lists rust-feature-producer (its `--features`, or the FEATURES literal).
+    pub feature_producer: bool,
 }
 
 /// The supervisor guards a release with these facts needs, in [`GUARDS`] order.
@@ -258,6 +269,7 @@ pub fn required(facts: &ReleaseFacts) -> Vec<&'static Guard> {
             "web-address-read" => facts.web_address != WebAddress::None,
             "start-id-both" => facts.front_reads_start_id,
             "dav-listener-v1" => facts.dav_listener_v1,
+            "feature-producer" => facts.feature_producer,
             _ => false,
         })
         .collect()
@@ -407,6 +419,7 @@ mod tests {
             web_address: WebAddress::ReadsAndWrites,
             front_reads_start_id: true,
             dav_listener_v1: true,
+            feature_producer: true,
         };
         assert_eq!(ids(&all), ENFORCED);
         // Every guard is reachable from exactly one fact (none is listed but never required).
@@ -424,6 +437,7 @@ mod tests {
             web_address: WebAddress::ReadsAndWrites,
             front_reads_start_id: true,
             dav_listener_v1: true,
+            feature_producer: true,
         };
         assert_eq!(verdict(&all, ENFORCED), Ok(()));
         assert_eq!(verdict(&ReleaseFacts::default(), &[]), Ok(()));
@@ -441,9 +455,13 @@ mod tests {
             ..all
         };
         assert_eq!(verdict(&reads_only, &no_write), Ok(()));
-        let no_dav = &ENFORCED[..ENFORCED.len() - 1];
-        assert_eq!(first(no_dav), Some("dav-listener-v1"));
-        assert!(verdict(&all, no_dav).err().is_some_and(
+        let no_dav: Vec<&str> = ENFORCED
+            .iter()
+            .copied()
+            .filter(|id| *id != "dav-listener-v1")
+            .collect();
+        assert_eq!(first(&no_dav), Some("dav-listener-v1"));
+        assert!(verdict(&all, &no_dav).err().is_some_and(
             |g| g.refusal == "DAV listener ownership pairing: supervisor comparison absent"
         ));
         // An old script without the calibration comparison still serves a release that moves none.
@@ -458,6 +476,14 @@ mod tests {
             .collect();
         assert_eq!(verdict(&old, &no_cal), Ok(()));
         assert_eq!(first(&no_cal), Some("calibration-worker-v2"));
+        // The producer row is last: a supervisor older than producer.rs passes every other row.
+        let no_producer = &ENFORCED[..ENFORCED.len() - 1];
+        assert_eq!(first(no_producer), Some("feature-producer"));
+        let without_producer = ReleaseFacts {
+            feature_producer: false,
+            ..all
+        };
+        assert_eq!(verdict(&without_producer, no_producer), Ok(()));
     }
 
     #[test]
@@ -640,6 +666,31 @@ mod tests {
             .probe("rust-dav-listener.cjs", "invalid");
         assert!(refusal(&bad, &features("rust-dav-listener-v1"))
             .contains("DAV listener ownership mismatch"));
+    }
+
+    #[test]
+    fn the_feature_producer_is_refused_beside_core_before_the_front_is_probed() {
+        use crate::producer::SWITCH;
+        // prepare() refuses before it looks for noevia-server, so no binary is needed here.
+        let start = |value: &str, alone: bool| {
+            let mut pairs = vec![(SWITCH, value), ("NOEVIA_SERVER_BIN", "/nonexistent/front")];
+            if alone {
+                pairs.push(("NOEVIA_SUPERVISOR_FRONT_ONLY", "1"));
+            }
+            let mut env = Env::from_pairs(pairs);
+            crate::prepare(&mut env, std::path::Path::new("/"), &mut |_| {})
+                .err()
+                .map(|r| r.0)
+                .unwrap_or_default()
+        };
+        assert!(start("1", false).contains("makes the front the feature producer"));
+        assert!(start("yes", false).contains("must be 1, 0 or unset"));
+        // Unset, empty and 0 pass the producer check and stop only at the missing binary.
+        for off in ["", "0"] {
+            assert!(start(off, false).contains("has no noevia-server"), "{off:?}");
+        }
+        // Alone the check passes and the start goes on to the front (missing here).
+        assert!(!start("1", true).contains("makes the front the feature producer"));
     }
 
     #[test]

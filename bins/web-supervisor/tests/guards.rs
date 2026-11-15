@@ -70,8 +70,9 @@ fn removing_each_guards_lines_drops_that_guard_alone() {
         ("web-address-read", &["WEB_ADDRESS_READ_OWNER"]),
         ("start-id-both", &["NOEVIA_START_ID=\"$start_id\""]),
         ("dav-listener-v1", &["rust-dav-listener-v1"]),
+        ("feature-producer", &["makes the front the feature producer"]),
     ];
-    // Six guards here; the calibration worker's is dropped the same way in the test above
+    // Seven guards here; the calibration worker's is dropped the same way in the test above
     // (noevia#2843 item 3).
     for (id, needles) in cases {
         let cut: String = text
@@ -163,6 +164,7 @@ fn the_replaced_script_passes_a_release_that_moves_everything_and_a_cut_one_does
         web_address: WebAddress::ReadsAndWrites,
         front_reads_start_id: true,
         dav_listener_v1: true,
+        feature_producer: true,
     };
     let text = String::from_utf8(script()).unwrap_or_else(|e| unreachable!("{e}"));
     assert_eq!(verdict(&all, &earned(&text)), Ok(()));
