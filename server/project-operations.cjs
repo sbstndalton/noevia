@@ -111,7 +111,8 @@ function removeUnlessBusy(dir, projectId, victims) {
     try { fs.renameSync(from, to); moved.push([from, to]); }
     catch (err) { if (!(err && err.code === 'ENOENT')) console.warn(`[documents] cleanup failed: ${err && err.code || 'error'}`); }
   });
-  const keep = busy(dir, projectId);
+  // Through the exports, so a test can step in between the move and the check.
+  const keep = module.exports.busy(dir, projectId);
   for (const [from, to] of moved) {
     if (keep) {
       try { fs.linkSync(to, from); }
