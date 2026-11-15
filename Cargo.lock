@@ -2477,6 +2477,7 @@ dependencies = [
  "project-retrieval",
  "prompt-framing",
  "provider-egress",
+ "provider-key-seal",
  "rand_core 0.6.4",
  "regex",
  "reqwest",
@@ -2886,6 +2887,13 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "serde_json",
+]
+
+[[package]]
+name = "provider-key-seal"
+version = "0.1.0"
+dependencies = [
+ "js-json",
 ]
 
 [[package]]

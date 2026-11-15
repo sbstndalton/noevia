@@ -119,6 +119,8 @@ pub mod project_storage_io;
 pub mod project_store;
 pub mod provider_files;
 #[cfg(feature = "rust-storage-reads")]
+pub mod provider_key_seal_host;
+#[cfg(feature = "rust-storage-reads")]
 pub mod provider_models_routes;
 #[cfg(feature = "rust-storage-reads")]
 pub mod provider_reseal;
@@ -281,6 +283,10 @@ use std::sync::Arc;
 /// store, `POST /v1/providers/reseal` (provider_reseal.rs, one pass per file under its lock with the
 /// current and the previous key), which core's secrets rotation (rust-providers-reseal.cjs) calls in
 /// place of rewriting the files itself; the pair is checked like `rust-providers`.
+/// `rust-provider-key-seal` (cargo feature of the same name, not a default one): this build seals an
+/// account's plaintext provider keys on the internal store, `POST /v1/providers/seal-legacy { user }`
+/// (provider_key_seal_host.rs, one pass under the file's lock), which a paired core's seal-on-load
+/// migration calls in place of its own write through the store. Unpaired until core has the client.
 ///
 /// `rust-google-drive`: this build is Google Drive's token authority (gdrive.rs, sbstndalton/noevia#2190
 /// round 7): the per-account device sign-in, the sealed refresh tokens (`google-drive-users/<id>.sealed`)
@@ -599,6 +605,8 @@ pub const FEATURES: &[&str] = &[
     "rust-providers",
     #[cfg(feature = "rust-storage-reads")]
     "rust-providers-reseal",
+    #[cfg(feature = "rust-provider-key-seal")]
+    "rust-provider-key-seal",
     #[cfg(feature = "rust-storage-reads")]
     "rust-mcp-credentials",
     #[cfg(feature = "rust-storage-reads")]
