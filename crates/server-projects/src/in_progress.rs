@@ -103,17 +103,33 @@ pub fn hold(dir: &Path, project: &str) -> Hold {
 
 fn write_marker(dir: &Path, at: &Path, path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
-    if !dir.is_dir() {
-        return Err(std::io::ErrorKind::NotFound.into());
+    let mut attempt = 0;
+    loop {
+        if !dir.is_dir() {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
+        crate::store::create_dirs_below(dir, at)?;
+        let opened = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path);
+        match opened {
+            Ok(_) => return Ok(()),
+            // The folder was tidied away by another operation's end in between ([`tidy`]): again.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && attempt < 3 => attempt += 1,
+            Err(e) => return Err(e),
+        }
     }
-    crate::store::create_dirs_below(dir, at)?;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)?;
-    Ok(())
+}
+
+/// Removes `project`'s marker folder and `project-operations` when they are empty, so a user folder
+/// with no operation running looks as it did before markers (the recorded states, Node's folders).
+fn tidy(dir: &Path, project: &str) {
+    if std::fs::remove_dir(folder(dir, project)).is_ok() {
+        let _ = std::fs::remove_dir(dir.join(DIR));
+    }
 }
 
 impl Drop for Hold {
@@ -131,6 +147,14 @@ impl Drop for Hold {
         }
         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
             HELD.with(|h| h.borrow_mut().retain(|n| n != name));
+        }
+        // <user dir>/project-operations/<sha256 id>/<name>: the folder and its parent, when empty.
+        if let Some(at) = path.parent() {
+            if std::fs::remove_dir(at).is_ok() {
+                if let Some(ops) = at.parent() {
+                    let _ = std::fs::remove_dir(ops);
+                }
+            }
         }
     }
 }
@@ -291,6 +315,7 @@ pub fn remove_unless_busy(
         }
     }
     let _ = std::fs::remove_dir(&aside);
+    tidy(dir, project);
 }
 
 /// Whether another operation of `project` may hold originals it has not recorded yet: a cleanup of
@@ -372,8 +397,12 @@ mod tests {
         assert!(!busy(dir, "q"), "markers are per project");
         drop(own);
         assert!(!busy(dir, "p"));
-        assert_eq!(std::fs::read_dir(folder(dir, "p")).unwrap().count(), 0);
+        assert!(
+            !dir.join(DIR).exists(),
+            "the empty marker folders go with the last marker"
+        );
 
+        std::fs::create_dir_all(folder(dir, "p")).unwrap();
         std::fs::write(folder(dir, "p").join("core-abc-0"), "").unwrap();
         assert!(busy(dir, "p"), "a fresh core marker counts");
         assert!(
@@ -418,9 +447,8 @@ mod tests {
         });
         other.join().unwrap();
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "QA a", "put back");
-        assert_eq!(
-            std::fs::read_dir(folder(dir, "p")).unwrap().count(),
-            0,
+        assert!(
+            !dir.join(DIR).exists(),
             "no cleanup folder or marker is left"
         );
     }

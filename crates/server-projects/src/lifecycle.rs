@@ -759,6 +759,9 @@ fn clear_operations(operations: &Path) {
         }
     }
     clear_dir(operations);
+    if let Some(all) = operations.parent() {
+        let _ = std::fs::remove_dir(all); // only when no other project has markers
+    }
 }
 
 fn clear_dir(d: &Path) {
