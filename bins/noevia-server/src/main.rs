@@ -30,6 +30,35 @@ fn owned_routes_cli(mut args: impl Iterator<Item = OsString>, writer: &mut impl 
     }
 }
 
+/// `--refusal-pins [delete-list]`: the pins NOEVIA_RUST_REFUSAL_PINS=1 answers, or the stub delete list with them on.
+fn refusal_pins_cli(mut args: impl Iterator<Item = OsString>, writer: &mut impl Write) -> ExitCode {
+    let what = args.next();
+    if args.next().is_some() {
+        eprintln!("noevia-server: --refusal-pins takes at most one argument (delete-list)");
+        return ExitCode::from(2);
+    }
+    let written = match what.as_deref().map(OsStr::to_str) {
+        None => noevia_server::refusal_pins::write(writer),
+        Some(Some("delete-list")) => match noevia_server::refusal_pins::delete_list() {
+            Some(list) => writer
+                .write_all(list.as_bytes())
+                .and_then(|()| writer.flush()),
+            None => {
+                eprintln!("noevia-server: the compiled-in refusal recording does not parse");
+                return ExitCode::FAILURE;
+            }
+        },
+        Some(_) => {
+            eprintln!("noevia-server: --refusal-pins takes at most one argument (delete-list)");
+            return ExitCode::from(2);
+        }
+    };
+    match written {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
 fn feature_probe(writer: &mut impl Write) -> ExitCode {
     match write_features(writer) {
         Ok(()) => ExitCode::SUCCESS,
@@ -246,6 +275,11 @@ fn main() -> ExitCode {
     // core's Node refusal stubs are gone. Before the runtime and any listener; reads no configuration.
     if command.as_deref() == Some(OsStr::new("--owned-routes")) {
         return owned_routes_cli(args, &mut io::stdout().lock());
+    }
+    // Pool 8 (council p32): the pin table and the delete list with it on, for a deletion train. Reads no
+    // configuration and binds nothing.
+    if command.as_deref() == Some(OsStr::new("--refusal-pins")) {
+        return refusal_pins_cli(args, &mut io::stdout().lock());
     }
     // Before the runtime and any listener: no network surface (sbstndalton/noevia#2582).
     if command.as_deref() == Some(OsStr::new("--operator-invitation")) {
@@ -711,6 +745,35 @@ mod tests {
             ExitCode::from(2)
         );
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn refusal_pins_cli_prints_the_table_or_the_delete_list_and_refuses_other_arguments() {
+        let mut out = Vec::new();
+        assert_eq!(
+            refusal_pins_cli(std::iter::empty(), &mut out),
+            ExitCode::SUCCESS
+        );
+        let mut want = Vec::new();
+        noevia_server::refusal_pins::write(&mut want).unwrap();
+        assert_eq!(out, want);
+        assert!(!out.is_empty());
+        let mut list = Vec::new();
+        assert_eq!(
+            refusal_pins_cli([OsString::from("delete-list")].into_iter(), &mut list),
+            ExitCode::SUCCESS
+        );
+        assert!(String::from_utf8(list)
+            .unwrap()
+            .starts_with("# Node refusal stubs: safe delete list\n"));
+        for args in [vec!["x"], vec!["delete-list", "x"]] {
+            let mut none = Vec::new();
+            assert_eq!(
+                refusal_pins_cli(args.into_iter().map(OsString::from), &mut none),
+                ExitCode::from(2)
+            );
+            assert!(none.is_empty());
+        }
     }
 
     #[test]

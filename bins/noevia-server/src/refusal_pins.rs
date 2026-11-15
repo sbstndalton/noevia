@@ -86,6 +86,37 @@ pub fn response(pin: &Reply, pathname: &str) -> Option<Response<Body>> {
     Some(res)
 }
 
+/// The front with the switch on, as route-pins asks it: answered natively, or from the pin table. A request this
+/// says yes to never reaches Node through the front.
+pub fn answers_with_pins(method: &str, pathname: &str) -> bool {
+    owned_routes::answers(method, pathname) || reply_for(method, pathname).is_some()
+}
+
+/// Core's refusal stubs judged against [`answers_with_pins`]: the delete list for a deployment that runs with
+/// `NOEVIA_RUST_REFUSAL_PINS=1` (a stub that is dead only through the pins stays needed while the switch is off
+/// anywhere). `None` when the compiled-in recording does not parse.
+pub fn delete_list() -> Option<String> {
+    let rec = route_pins::embedded().ok()?;
+    let verdicts = route_pins::classify(&rec, &answers_with_pins);
+    Some(route_pins::delete_list(&rec, &verdicts))
+}
+
+/// One line per pin, sorted: `METHOD pattern status` with ` (trailing slash)` for the slash probes. Held patterns
+/// are left out: the front never answers them from the table.
+pub fn write(writer: &mut impl std::io::Write) -> std::io::Result<()> {
+    for (method, pattern, slash) in table().keys() {
+        if held(pattern) {
+            continue;
+        }
+        let Some(pin) = table().lookup(method, pattern, *slash) else {
+            continue;
+        };
+        let tail = if *slash { " (trailing slash)" } else { "" };
+        writeln!(writer, "{method} {pattern} {}{tail}", pin.status)?;
+    }
+    writer.flush()
+}
+
 #[cfg(test)]
 #[path = "refusal_pins_tests.rs"]
 mod tests;

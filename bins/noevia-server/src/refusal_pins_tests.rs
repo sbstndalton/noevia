@@ -282,3 +282,75 @@ fn a_reply_http_cannot_carry_stays_node_s() {
     };
     assert!(response(&bad_value, "/api/x").is_none());
 }
+
+/// The delete list with the pins on only ever improves on the one without: a stub the pins make dead had every
+/// leak pinned, and it is never one that runs after sign-in or reads a switch.
+#[test]
+fn the_pins_only_shrink_what_the_front_leaks_to_node() {
+    use route_pins::Verdict;
+    let rec = rec();
+    let without = route_pins::classify(&rec, &owned_routes::answers);
+    let with = route_pins::classify(&rec, &answers_with_pins);
+    assert_eq!(without.len(), with.len());
+    let mut freed = 0usize;
+    for ((a, b), s) in without.iter().zip(&with).zip(&rec.stubs) {
+        assert_eq!(a.file, b.file);
+        match (&a.verdict, &b.verdict) {
+            (Verdict::Live { leaks: before }, Verdict::Live { leaks: after }) => {
+                assert!(after.iter().all(|l| before.contains(l)), "{}", a.file);
+            }
+            (Verdict::Live { leaks }, other) => {
+                freed += 1;
+                assert!(
+                    !s.pathname_arg,
+                    "{} is freed although it runs after sign-in",
+                    a.file
+                );
+                for (method, path) in leaks {
+                    assert!(
+                        reply_for(method, path).is_some(),
+                        "{}: {method} {path} is no longer a leak but is not pinned",
+                        a.file
+                    );
+                }
+                assert!(
+                    !matches!(other, Verdict::SwitchGated | Verdict::Unrecorded),
+                    "{}",
+                    a.file
+                );
+            }
+            (before, after) => assert_eq!(before, after, "{}", a.file),
+        }
+    }
+    // Printed for the deletion train's notes (cargo test -- --nocapture).
+    println!("stubs freed by the pins: {freed}");
+    let list = delete_list().unwrap();
+    for s in &rec.stubs {
+        assert!(list.contains(&format!("| `{}` |", s.file)), "{}", s.file);
+    }
+}
+
+#[test]
+fn the_pin_lines_are_sorted_and_name_only_reachable_patterns() {
+    let mut out = Vec::new();
+    write(&mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(!lines.is_empty());
+    let mut sorted = lines.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), lines.len(), "no line twice");
+    for line in &lines {
+        let mut words = line.splitn(3, ' ');
+        let (method, pattern, rest) = (
+            words.next().unwrap(),
+            words.next().unwrap(),
+            words.next().unwrap(),
+        );
+        assert!(route_pins::METHODS.contains(&method), "{line}");
+        assert!(pattern.starts_with('/') && !held(pattern), "{line}");
+        let status: u16 = rest.split(' ').next().unwrap().parse().unwrap();
+        assert!((200..600).contains(&status), "{line}");
+    }
+}
