@@ -108,7 +108,9 @@ impl Backend for Fake {
 
 fn request(server: &str, name: &str, write: bool, target: Option<&str>) -> Request {
     Request {
-        user: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".into(),
+        // noevia#2848: the request's own user differs from the workspace's, so the hooks are shown to
+        // get the workspace account.
+        user: "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee".into(),
         workspace_user: Some("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".into()),
         server: server.into(),
         name: name.into(),
@@ -203,6 +205,8 @@ async fn the_front_answers_an_in_app_write_and_otherwise_the_server_does() {
 /// answered twice.
 struct Both {
     log: Mutex<Vec<String>>,
+    /// The account each hook was asked for.
+    uids: Mutex<Vec<String>>,
 }
 
 impl Backend for Both {
@@ -245,13 +249,14 @@ impl Backend for Both {
     }
     async fn inapp_write(
         &self,
-        _: &str,
+        uid: &str,
         _: Option<&str>,
         name: &str,
         _: &JValue,
         _: Option<&str>,
         write: bool,
     ) -> Option<JValue> {
+        self.uids.lock().unwrap().push(uid.to_owned());
         self.log.lock().unwrap().push(format!("write:{name}"));
         (write
             && matches!(
@@ -260,7 +265,14 @@ impl Backend for Both {
             ))
         .then(|| text_result("written by the front"))
     }
-    async fn inapp_read(&self, _: &str, _: Option<&str>, name: &str, _: &JValue) -> Option<JValue> {
+    async fn inapp_read(
+        &self,
+        uid: &str,
+        _: Option<&str>,
+        name: &str,
+        _: &JValue,
+    ) -> Option<JValue> {
+        self.uids.lock().unwrap().push(uid.to_owned());
         self.log.lock().unwrap().push(format!("read:{name}"));
         matches!(name, "project_list_files" | "project_read_file")
             .then(|| text_result("read by the front"))
@@ -283,20 +295,23 @@ impl Backend for Both {
 #[tokio::test]
 async fn the_write_hook_is_asked_first_then_the_read_hook_then_the_server() {
     let limits = Mutex::new(RateLimit::default());
-    for (name, write, text, log) in [
+    for (server, name, write, text, log) in [
         (
+            "noevia",
             "project_append_file",
             true,
             "written by the front",
             vec!["write:project_append_file"],
         ),
         (
+            "noevia",
             "project_read_file",
             false,
             "read by the front",
             vec!["write:project_read_file", "read:project_read_file"],
         ),
         (
+            "noevia",
             "project_search",
             false,
             "from the server",
@@ -306,12 +321,29 @@ async fn the_write_hook_is_asked_first_then_the_read_hook_then_the_server() {
                 "server:noevia:project_search",
             ],
         ),
+        // noevia#2848: another server's call never reaches either hook.
+        (
+            "remote",
+            "project_read_file",
+            false,
+            "from the server",
+            vec!["server:remote:project_read_file"],
+        ),
     ] {
         let b = Both {
             log: Mutex::new(Vec::new()),
+            uids: Mutex::new(Vec::new()),
         };
-        let a = execute(&b, &limits, &request("noevia", name, write, None)).await;
+        let a = execute(&b, &limits, &request(server, name, write, None)).await;
         assert!(a.text.contains(text), "{name}: {}", a.text);
         assert_eq!(b.log.lock().unwrap().clone(), log, "{name}");
+        assert!(
+            b.uids
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|u| u == "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"),
+            "{name}: the workspace account"
+        );
     }
 }
