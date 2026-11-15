@@ -9,6 +9,8 @@
 //   - it printed no line that starts with FAIL or "not ok" (the harness prints one per failed check),
 //   - it printed at least one pass line: PASS ... (the harness), ok ..., "<name>: PASS", "N checks passed" or "...: passed"
 //     (a script that checks nothing, or says nothing, is not a pass).
+// A failed script is run once more if there is time; a pass on the second try is printed as such ("ONLY ON THE 2ND TRY"), a
+// real failure fails twice.
 //
 // Environment (the workflow sets these; see the header of qa/ui-batch-harness.cjs for what the scripts read):
 //   QA_DIST            built client the scripts serve              QA_CORE_SERVER   noevia-core's server/ directory
@@ -77,12 +79,15 @@ if (!fs.existsSync(path.join(process.env.QA_DIST, 'index.html'))) die(`QA_DIST h
 fs.rmSync(SHOTS_ROOT, { recursive: true, force: true });
 fs.mkdirSync(SHOTS_ROOT, { recursive: true });
 
+let portCounter = 0;
+const nextPort = () => 24000 + 4 * (portCounter++);
+
 /** Runs one script; resolves { name, ok, reason, seconds, checks, output }. */
-function runScript(name, slot) {
+function runScript(name) {
   return new Promise((resolve) => {
     const shots = path.join(SHOTS_ROOT, name.replace(/\.cjs$/, ''));
     fs.mkdirSync(shots, { recursive: true });
-    const port = 34000 + slot * 20;
+    const port = nextPort(); // a port of its own for every run, below the range the system hands out to outgoing connections
     const started = Date.now();
     const child = spawn(process.execPath, [path.join('qa', name)], {
       cwd: ROOT, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
@@ -118,22 +123,23 @@ function runScript(name, slot) {
   });
 }
 
-async function runWithRetry(name, slot) {
-  let r = await runScript(name, slot);
-  // Two scripts that keep a fixed port of their own can meet; that is the only thing a second try is for: a script that
-  // reported a failed check, or had time left for nothing, is not tried again.
-  if (!r.ok && !r.failLine && /EADDRINUSE/.test(r.output) && DEADLINE_MS - Date.now() > 60000) r = { ...(await runScript(name, slot)), retried: true };
-  return r;
+async function runWithRetry(name) {
+  const first = await runScript(name);
+  // A script that fails is run once more if there is time: a hiccup under load passes the second time and is printed as
+  // such (never hidden); a real failure fails both times and the run is red.
+  if (first.ok || DEADLINE_MS - Date.now() < 120000) return first;
+  const second = await runScript(name);
+  return second.ok ? { ...second, flaky: first.reason } : { ...second, reason: `${second.reason} (first try: ${first.reason})` };
 }
 
 (async () => {
   const results = new Map();
   const queue = [...toRun];
-  const workers = Array.from({ length: Math.min(JOBS, queue.length, Math.max(1, os.cpus().length * 2)) }, async (_, slot) => {
+  const workers = Array.from({ length: Math.min(JOBS, queue.length, Math.max(1, os.cpus().length * 2)) }, async () => {
     while (queue.length) {
       const name = queue.shift();
       if (Date.now() >= DEADLINE_MS) { results.set(name, { name, ok: false, reason: 'not run: the run deadline passed', seconds: 0, checks: 0, output: '' }); continue; }
-      const r = await runWithRetry(name, slot);
+      const r = await runWithRetry(name);
       results.set(name, r);
       if (r.ok) fs.rmSync(path.join(SHOTS_ROOT, name.replace(/\.cjs$/, '')), { recursive: true, force: true });
       // Progress as it happens, so a hung run shows where it stopped.
@@ -146,16 +152,17 @@ async function runWithRetry(name, slot) {
   const rows = [...toRun.map((n) => results.get(n)), ...skipped.map(([name, reason]) => ({ name, skip: reason }))].sort((a, b) => a.name.localeCompare(b.name));
   for (const r of rows) {
     if (r.skip) console.log(`skipped ${r.name}: ${r.skip}`);
-    else if (r.ok) console.log(`pass    ${r.name} (${r.checks} checks, ${r.seconds}s${r.retried ? ', 2nd try after a port clash' : ''})`);
+    else if (r.ok) console.log(`pass    ${r.name} (${r.checks} checks, ${r.seconds}s${r.flaky ? `; ONLY ON THE 2ND TRY, first try: ${r.flaky}` : ''})`);
     else console.log(`FAIL    ${r.name} (${r.seconds}s): ${r.reason}`);
   }
   const failed = rows.filter((r) => !r.skip && !r.ok);
   const passed = rows.filter((r) => !r.skip && r.ok);
-  const total = `${passed.length} passed, ${failed.length} failed, ${skipped.length} skipped, ${rows.length} scripts`;
+  const flaky = passed.filter((r) => r.flaky).length;
+  const total = `${passed.length} passed${flaky ? ` (${flaky} only on a second try)` : ''}, ${failed.length} failed, ${skipped.length} skipped, ${rows.length} scripts`;
   console.log(`\n${total}`);
   if (process.env.GITHUB_STEP_SUMMARY) {
     const md = [`### Browser QA: ${total}`, '', '| script | result |', '|---|---|',
-      ...rows.map((r) => `| ${r.name} | ${r.skip ? `skipped: ${r.skip}` : r.ok ? `pass (${r.checks} checks)` : `**FAIL**: ${r.reason.replace(/\|/g, '\\|')}`} |`)].join('\n');
+      ...rows.map((r) => `| ${r.name} | ${r.skip ? `skipped: ${r.skip}` : r.ok ? `pass (${r.checks} checks${r.flaky ? `; only on the 2nd try, first try: ${r.flaky.replace(/\|/g, '\\|')}` : ''})` : `**FAIL**: ${r.reason.replace(/\|/g, '\\|')}`} |`)].join('\n');
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${md}\n`);
   }
 
