@@ -664,18 +664,19 @@ pub fn write_brain(
     let mut tmp = file.clone().into_os_string();
     tmp.push(format!(".{}.{seq}.tmp", std::process::id()));
     let tmp = std::path::PathBuf::from(tmp);
-    let written = (|| {
+    fn put(tmp: &Path, file: &Path, text: &str) -> std::io::Result<()> {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .mode(0o600)
-            .open(&tmp)?;
+            .open(tmp)?;
         f.write_all(text.as_bytes())?;
         drop(f);
-        std::fs::rename(&tmp, &file)
-    })();
+        std::fs::rename(tmp, file)
+    }
+    let written = put(&tmp, &file, &text);
     if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
         return Err(WriteError::Io(e));
