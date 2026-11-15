@@ -81,6 +81,57 @@ fn the_box_follows_the_project_documents_box_only_when_offered() {
     }
 }
 
+mod hook {
+    //! `storage_tools_call::claim`, the first step of the front's in-app hook: what it claims, and
+    //! that a claimed call never falls through to core's server, even when its task fails.
+    use js_json::JValue;
+    use noevia_server::storage_tools_call::{claim, OUTCOME_UNKNOWN, READ_FAILED};
+
+    fn answered() -> Option<JValue> {
+        js_json::parse(r#"{"content":[{"type":"text","text":"QA answer"}]}"#).ok()
+    }
+
+    fn text(v: &JValue) -> String {
+        match v.get("content") {
+            JValue::Arr(items) => items.first().and_then(|i| i.get("text").as_str()),
+            _ => None,
+        }
+        .unwrap_or_default()
+        .to_owned()
+    }
+
+    #[tokio::test]
+    async fn off_or_not_a_storage_tool_is_not_claimed() {
+        assert!(claim(false, "storage_read_file", answered).await.is_none());
+        for other in ["project_create_file", "project_read_file", "nc_webdav_read_file", ""] {
+            assert!(claim(true, other, answered).await.is_none(), "{other}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_claimed_call_is_answered_by_the_front() {
+        let out = claim(true, "storage_read_file", answered).await.unwrap().unwrap();
+        assert_eq!(text(&out), "QA answer");
+        // `None` from the tool (no workspace account) stays `None`: core's server refuses it.
+        assert!(claim(true, "storage_read_file", || None).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_failed_task_answers_and_never_falls_through() {
+        for (name, expected) in [
+            ("storage_write_file", OUTCOME_UNKNOWN),
+            ("storage_read_file", READ_FAILED),
+        ] {
+            let out = claim(true, name, || -> Option<JValue> { panic!("QA task failure") })
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(text(&out), format!("ERROR: {expected}"), "{name}");
+            assert!(out.get("isError").truthy(), "{name}");
+        }
+    }
+}
+
 mod rate_limit {
     //! The front's own storage answers are never read as the in-process server's rate limit (its
     //! back-off key is shared by every account); another in-app tool's answer still is, as today.
@@ -92,7 +143,8 @@ mod rate_limit {
 
     const EXISTS: &str = r#"{"content":[{"type":"text","text":"ERROR: \"Rate limit notes.md\" already exists; nothing was overwritten."}],"isError":true}"#;
 
-    struct Fake;
+    /// An in-process server whose in-app answer is always `.0`.
+    struct Fake(&'static str);
 
     impl Backend for Fake {
         fn now_ms(&self) -> f64 {
@@ -143,7 +195,7 @@ mod rate_limit {
             _: Option<&str>,
             _: bool,
         ) -> Option<JValue> {
-            js_json::parse(EXISTS).ok()
+            js_json::parse(self.0).ok()
         }
         async fn call(
             &self,
@@ -170,16 +222,18 @@ mod rate_limit {
         }
     }
 
+    const DONE: &str = r#"{"content":[{"type":"text","text":"Created QA/Rate limit notes.md."}]}"#;
+
     const QA_A: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
     const QA_B: &str = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
 
     #[tokio::test]
     async fn a_storage_answer_naming_a_rate_limit_starts_no_back_off() {
         let limits = Mutex::new(RateLimit::default());
-        let first = execute(&Fake, &limits, &request(QA_A, "storage_write_file")).await;
+        let first = execute(&Fake(EXISTS), &limits, &request(QA_A, "storage_write_file")).await;
         assert!(first.text.contains("already exists"), "{}", first.text);
         // Another account's next call to the in-process server is not cooling down.
-        let next = execute(&Fake, &limits, &request(QA_B, "storage_read_file")).await;
+        let next = execute(&Fake(EXISTS), &limits, &request(QA_B, "storage_read_file")).await;
         assert!(next.text.contains("already exists"), "{}", next.text);
         assert!(!next.text.contains("rate limiting"), "{}", next.text);
     }
@@ -187,13 +241,28 @@ mod rate_limit {
     #[tokio::test]
     async fn another_in_app_answer_naming_a_rate_limit_still_does() {
         let limits = Mutex::new(RateLimit::default());
-        let first = execute(&Fake, &limits, &request(QA_A, "project_create_file")).await;
+        let first = execute(&Fake(EXISTS), &limits, &request(QA_A, "project_create_file")).await;
         assert!(
             first.text.contains("rate limited by its provider"),
             "{}",
             first.text
         );
-        let next = execute(&Fake, &limits, &request(QA_B, "storage_read_file")).await;
+        let next = execute(&Fake(EXISTS), &limits, &request(QA_B, "storage_read_file")).await;
         assert!(next.text.contains("rate limiting"), "{}", next.text);
+    }
+
+    #[tokio::test]
+    async fn a_storage_answer_ends_no_back_off_other_tools_earned() {
+        // A back-off that has run out but still counts its strikes (the next 429 waits longer).
+        let limits = Mutex::new(RateLimit::default());
+        let earlier = Fake(DONE).now_ms() - 20_000.0;
+        limits.lock().unwrap().hit("noevia\u{0}", None, earlier);
+        let stored = execute(&Fake(DONE), &limits, &request(QA_A, "storage_write_file")).await;
+        assert!(stored.text.contains("Created"), "{}", stored.text);
+        assert_eq!(limits.lock().unwrap().len(), 1);
+        // Another in-app tool's success ends it, as today (and proves the key above is the one).
+        let project = execute(&Fake(DONE), &limits, &request(QA_B, "project_create_file")).await;
+        assert!(project.text.contains("Created"), "{}", project.text);
+        assert!(limits.lock().unwrap().is_empty());
     }
 }

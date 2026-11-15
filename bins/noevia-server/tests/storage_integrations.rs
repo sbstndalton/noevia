@@ -1872,6 +1872,41 @@ fn drives_reply(drives: &[String]) -> String {
     )
 }
 
+/// A server installed under a path asks its own LibreGraph list, below that path.
+#[tokio::test]
+async fn storage_space_asks_below_the_path_the_server_is_installed_under() {
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed(d.path());
+    let srv = upstream(true).await;
+    let base = srv.base("https");
+    let f = front(d.path()).await;
+    let space = format!("{base}/qa-cloud/dav/spaces/qa-storage$qa-space");
+    let personal = [drive("personal", &space)];
+    srv.set(move |r: &Seen| match (r.method.as_str(), r.path.as_str()) {
+        ("GET", "/qa-cloud/graph/v1.0/me/drives") => now(drives_reply(&personal)),
+        _ => now(reply("404 Not Found", "", "")),
+    });
+    for typed in [
+        "/qa-cloud/remote.php/dav/files/qa-user/",
+        "/qa-cloud/remote.php/webdav",
+        "/qa-cloud/dav/files/qa-user",
+        "/qa-cloud/dav/spaces/qa-storage$qa-space/",
+        "/qa-cloud/",
+        "/qa-cloud",
+    ] {
+        let body = format!(
+            r#"{{"kind":"webdav","baseUrl":"{base}{typed}","username":"qa-user","secret":"qa-token"}}"#
+        );
+        assert_eq!(
+            call(f.addr, SPACE, ADMIN, &body).await,
+            (200, serde_json::json!({ "webDavUrl": space })),
+            "{typed}"
+        );
+    }
+    let paths: Vec<String> = srv.seen().iter().map(|r| r.path.clone()).collect();
+    assert_eq!(paths, vec!["/qa-cloud/graph/v1.0/me/drives".to_string(); 6]);
+}
+
 #[tokio::test]
 async fn storage_space_finds_the_personal_space_address() {
     let d = tempfile::tempdir().unwrap();

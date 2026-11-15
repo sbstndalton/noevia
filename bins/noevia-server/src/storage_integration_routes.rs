@@ -1312,8 +1312,21 @@ fn personal_space(drives: &JValue, origin: &url::Origin) -> Option<String> {
     ok.then(|| url.as_str().to_string())
 }
 
-/// `{baseUrl, username, secret}` (or `useSavedSecret`, `/test`'s rule): `GET <origin>/graph/v1.0/
-/// me/drives` with Basic auth under `/test`'s outbound policy, answered `{webDavUrl}` for the
+/// The path the storage server is installed under, in the typed address's case: what comes before
+/// its first `/remote.php/` or `/dav/`, or the whole path when it names neither (the server's own
+/// address), without trailing slashes. `""` for a server at the origin's root.
+fn install_prefix(path: &str) -> &str {
+    let lower = format!("{}/", path.to_ascii_lowercase());
+    let at = ["/remote.php/", "/dav/"]
+        .iter()
+        .filter_map(|marker| lower.find(marker))
+        .min()
+        .unwrap_or(path.len());
+    path.get(..at).unwrap_or("").trim_end_matches('/')
+}
+
+/// `{baseUrl, username, secret}` (or `useSavedSecret`, `/test`'s rule): `GET <origin><prefix>/graph/
+/// v1.0/me/drives` (the prefix the server is installed under, [`install_prefix`]) with Basic auth under `/test`'s outbound policy, answered `{webDavUrl}` for the
 /// personal drive's space address; 404 `storageSpaceNotOffered` when the server has no such list
 /// or names no usable personal space. Nothing is saved, and no login proof is written.
 async fn space(ctx: &Arc<Ctx>, body: &JValue) -> Response<Body> {
@@ -1342,7 +1355,11 @@ async fn space(ctx: &Arc<Ctx>, body: &JValue) -> Response<Body> {
         return error(400, FIELDS_REQUIRED);
     }
     let origin = target.origin();
-    let url = format!("{}{DRIVES_PATH}", origin.ascii_serialization());
+    let url = format!(
+        "{}{}{DRIVES_PATH}",
+        origin.ascii_serialization(),
+        install_prefix(target.path())
+    );
     let auth = basic(&username, &secret);
     let headers = [
         ("Authorization", auth.as_str()),

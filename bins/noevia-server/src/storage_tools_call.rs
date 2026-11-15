@@ -160,6 +160,32 @@ pub fn answer(
     })
 }
 
+/// The front's hook for one in-app tool call (mcp_call.rs `AppBackend::inapp_write`, first): `None`
+/// when the call is not this front's to answer (switch off, or not a storage tool name), else its
+/// answer from `run` on a blocking thread. A task that fails answers [`OUTCOME_UNKNOWN`] for a
+/// write (it may have begun) and [`READ_FAILED`] for a read: a storage tool never falls through to
+/// core's server once claimed.
+pub async fn claim<F>(enabled: bool, name: &str, run: F) -> Option<Option<JValue>>
+where
+    F: FnOnce() -> Option<JValue> + Send + 'static,
+{
+    if !enabled || !is_tool(name) {
+        return None;
+    }
+    let failed = if writes(name) {
+        OUTCOME_UNKNOWN
+    } else {
+        READ_FAILED
+    };
+    Some(match tokio::task::spawn_blocking(run).await {
+        Ok(answer) => answer,
+        Err(_) => {
+            eprintln!("noevia-server: an in-app storage tool task failed");
+            Some(error_result(failed))
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

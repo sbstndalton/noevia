@@ -481,7 +481,8 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
                 let wait = limited(limits, |l| l.hit(&rate_key, None, b.now_ms()));
                 return Answer::plain(tool_rate_limit::rate_limited_text(name, wait));
             }
-            if !is_error {
+            // Nor does one of them end the server's back-off that other tools earned.
+            if !is_error && !own_storage {
                 limited(limits, |l| l.clear(&rate_key));
             }
             if text.is_empty() {
@@ -612,27 +613,17 @@ impl Backend for AppBackend {
         // noevia#2858: the in-app storage file tools, reads and writes (storage_tools_call.rs,
         // behind NOEVIA_RUST_STORAGE_TOOLS); their names never overlap the project tools'.
         #[cfg(feature = "rust-storage-browse")]
-        {
-            if crate::storage_tools_call::enabled() && crate::storage_tools_call::is_tool(name) {
-                let failed = if crate::storage_tools_call::writes(name) {
-                    crate::storage_tools_call::OUTCOME_UNKNOWN
-                } else {
-                    crate::storage_tools_call::READ_FAILED
-                };
-                let app = Arc::clone(&self.app);
-                let (uid, name, arguments) = (uid.to_string(), name.to_string(), arguments.clone());
-                return match tokio::task::spawn_blocking(move || {
-                    crate::storage_tools_call::answer(&app, &uid, &name, &arguments, write)
-                })
-                .await
-                {
-                    Ok(answer) => answer,
-                    // A write may have begun: never let core's server answer instead.
-                    Err(_) => {
-                        eprintln!("noevia-server: an in-app storage tool task failed");
-                        Some(edit_target_lookup::inapp::error_result(failed))
-                    }
-                };
+        if crate::storage_tools_call::is_tool(name) {
+            let app = Arc::clone(&self.app);
+            let (owner, tool, given) = (uid.to_string(), name.to_string(), arguments.clone());
+            let claimed = crate::storage_tools_call::claim(
+                crate::storage_tools_call::enabled(),
+                name,
+                move || crate::storage_tools_call::answer(&app, &owner, &tool, &given, write),
+            )
+            .await;
+            if let Some(answer) = claimed {
+                return answer;
             }
         }
         if !crate::inapp_writes::enabled()
