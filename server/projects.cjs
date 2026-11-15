@@ -304,7 +304,7 @@ function createProjectStore({
         present = {
           documents: typeof documentSources.directory === 'function' ? listed(documentSources.directory(workspace, project.id)) : null,
           uploads: listed(require('./uploads.cjs').directory(workspace, project.id)),
-          assets: typeof workspace.assetDir === 'function' ? listed(workspace.assetDir(project.id)) : null,
+          assets: typeof workspace.assetDir === 'function' ? listed(workspace.assetDir(project.id)) : new Set(),
         };
       } catch (err) { console.warn('[documents] cleanup failed:', err.message); return; }
       if (projectOperations.busy(workspace.dir, project.id)) return;
@@ -315,10 +315,12 @@ function createProjectStore({
     // The live record for this id, not the (possibly superseded) object the caller held: a
     // rebuilt project list must not make a stale reference look deleted and prune everything.
     const live = (workspace.projects || []).find((p) => p && p.id === project.id) || { id: project.id, files: [] };
-    try { documentSources.prune(workspace, live, present && present.documents); }
+    const victims = [];
+    try { documentSources.prune(workspace, live, present && present.documents ? { names: present.documents, victims } : undefined); }
     catch (err) { console.warn('[documents] cleanup failed:', err.message); }
-    try { require('./uploads.cjs').prune(workspace, live, present); }
+    try { require('./uploads.cjs').prune(workspace, live, present ? { uploads: present.uploads, assets: present.assets, victims } : undefined); }
     catch (err) { console.warn('[uploads] cleanup failed:', err.message); }
+    if (present) projectOperations.removeUnlessBusy(workspace.dir, project.id, victims);
   }
   const changedInStorage = (stored) => `"${stored}" changed in storage since noevia last read it (it was edited, moved or deleted there, or storage is now a different account). Nothing was saved. Sync this project's Sources first, then try again.`;
   // #655: each way the pre-write check can fail says what actually happened. "Changed in storage,

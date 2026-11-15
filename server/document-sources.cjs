@@ -183,8 +183,9 @@ function readOriginal(workspace, projectId, file) {
 }
 // Called only when this project's source operations are idle. Retain current
 // bytes plus the last readable version for stale fallbacks, not unlimited history.
-// noevia#2798: `present` (a Set, when given) is what the caller listed before its marker check
-// (project-operations.cjs): only those names may go.
+// noevia#2798: `present` ({ names: Set, victims: [] }, when given) is what the caller listed before
+// its marker check (project-operations.cjs): only those names may go, and they are handed back in
+// `victims` for the caller to remove (removeUnlessBusy) instead of removed here.
 function prune(workspace, project, present) {
   const dir = directory(workspace, project.id);
   if (!fs.existsSync(dir)) return;
@@ -197,7 +198,11 @@ function prune(workspace, project, present) {
   }
   // #1726: a kept version's figure files (<version>.fig<n>.<ext>) are kept with it.
   const keptFigure = (name) => /^[a-f0-9]{64}\.fig\d{1,3}\.(png|jpg|webp)$/.test(name) && keep.has(name.slice(0, 64) + '.json');
-  for (const name of fs.readdirSync(dir)) if ((!present || present.has(name)) && !keep.has(name) && !keptFigure(name)) fs.rmSync(path.join(dir, name), { force: true });
+  for (const name of fs.readdirSync(dir)) {
+    if (keep.has(name) || keptFigure(name)) continue;
+    if (!present) fs.rmSync(path.join(dir, name), { force: true });
+    else if (present.names.has(name)) present.victims.push(path.join(dir, name));
+  }
 }
 // #1770: whether the stored result for `version` is a transient failure (it is read again next time).
 function retryable(workspace, projectId, version) {

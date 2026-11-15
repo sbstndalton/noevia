@@ -154,3 +154,25 @@ test('busy(): front markers count until stale, core markers of an earlier start 
   operations.hold(gone, w.project.id)();
   assert.equal(fs.existsSync(gone), false);
 });
+
+test('removeUnlessBusy(): removes when nothing began, puts back when an operation began, never overwrites a newer file', (t) => {
+  const w = world(t);
+  const docs = documentSources.directory(w.workspace, w.project.id);
+  const a = path.join(docs, `${sha('QA a')}.pdf`);
+  write(a, 'QA a');
+  operations.removeUnlessBusy(w.dir, w.project.id, [a, path.join(docs, 'gone.pdf')]);
+  assert.equal(fs.existsSync(a), false, 'nothing in progress: removed');
+  // A front operation begins while the cleanup holds the file aside (it takes up the same bytes).
+  write(a, 'QA a');
+  const marker = path.join(operations.folder(w.dir, w.project.id), 'front-qa1boot-0');
+  const realBusy = operations.busy;
+  t.after(() => { operations.busy = realBusy; });
+  operations.busy = (...args) => { write(marker, ''); return realBusy(...args); };
+  operations.removeUnlessBusy(w.dir, w.project.id, [a]);
+  assert.equal(fs.readFileSync(a, 'utf8'), 'QA a', 'put back');
+  // An operation wrote that name meanwhile: its file stays as it wrote it.
+  operations.busy = (...args) => { write(a, 'QA newer'); return realBusy(...args); };
+  operations.removeUnlessBusy(w.dir, w.project.id, [a]);
+  assert.equal(fs.readFileSync(a, 'utf8'), 'QA newer');
+  assert.deepEqual(fs.readdirSync(operations.folder(w.dir, w.project.id)), ['front-qa1boot-0'], 'no cleanup folder is left');
+});

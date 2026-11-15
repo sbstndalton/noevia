@@ -10,10 +10,15 @@
 // record is saved: an empty file <user dir>/project-operations/<sha256 id>/<by>-<boot>-<n>. A cleanup
 //   1. lists the files it may remove,
 //   2. skips the whole cleanup while busy(): a marker of ANOTHER operation of the project exists,
-//   3. only then takes in the list it keeps against (from disk).
+//   3. only then takes in the list it keeps against (from disk),
+//   4. removes what that list does not name through removeUnlessBusy(): moved aside first, the markers
+//      checked again, then deleted (or put back).
 // A file listed in step 1 was written after its operation's marker; at step 2 that marker is still
 // there (skip) or gone, which happens only once the record is on disk, and so in the list of step 3.
-// The skipped cleanup is not lost: the holder runs its own at its end.
+// Originals are content-addressed, so an operation may also take up a file of the same bytes that was
+// already there without writing it: its marker came before it looked, so step 4's second check sees
+// it, or it looked after the file was moved aside and wrote its own. A skipped cleanup is run by the
+// holder at its end.
 //
 // Core's own operations are serialised by its own lock (projects.cjs withSourceLock), so core's
 // markers of this start are never "another operation" for core's cleanup, which runs only when that
@@ -68,6 +73,7 @@ function busy(dir, projectId, now = Date.now()) {
   try { names = fs.readdirSync(at); }
   catch (err) { return !(err && err.code === 'ENOENT'); }
   for (const name of names) {
+    if (name.startsWith('.')) continue; // a cleanup's own folder
     const [by, boot] = name.split('-');
     if (by === 'core' && boot) {
       if (boot !== BOOT) { try { fs.rmSync(path.join(at, name), { force: true }); } catch { /* the next cleanup retries */ } }
@@ -82,10 +88,46 @@ function busy(dir, projectId, now = Date.now()) {
   return false;
 }
 
+/** Step 4: removes `victims` (paths in the project's original folders a cleanup listed and found
+ *  unnamed) unless an operation of the project began meanwhile. Each is moved into this cleanup's own
+ *  folder below the marker folder, the markers are checked again, then the moved files are deleted, or
+ *  linked back where nothing took their place (a file written there meanwhile is never overwritten). */
+function removeUnlessBusy(dir, projectId, victims) {
+  if (!victims || !victims.length) return;
+  const at = folder(dir, projectId);
+  const aside = path.join(at, `.pruning-${BOOT}-${seq++}`);
+  try {
+    if (!fs.statSync(dir).isDirectory()) return;
+    mkdirIn(path.join(dir, DIR));
+    mkdirIn(at);
+    mkdirIn(aside);
+  } catch (err) {
+    console.warn(`[documents] cleanup skipped: ${err && err.code || 'error'}`);
+    return;
+  }
+  const moved = [];
+  victims.forEach((from, n) => {
+    const to = path.join(aside, String(n));
+    try { fs.renameSync(from, to); moved.push([from, to]); }
+    catch (err) { if (!(err && err.code === 'ENOENT')) console.warn(`[documents] cleanup failed: ${err && err.code || 'error'}`); }
+  });
+  const keep = busy(dir, projectId);
+  for (const [from, to] of moved) {
+    if (keep) {
+      try { fs.linkSync(to, from); }
+      catch (err) {
+        if (!(err && err.code === 'EEXIST')) { console.warn(`[documents] a file of a cleanup could not be put back: ${err && err.code || 'error'}`); continue; }
+      }
+    }
+    try { fs.rmSync(to, { force: true }); } catch (err) { console.warn(`[documents] cleanup failed: ${err && err.code || 'error'}`); }
+  }
+  try { fs.rmdirSync(aside); } catch { /* left for a later cleanup; it holds nothing a cleanup reads */ }
+}
+
 /** Step 1: the names a cleanup may remove from `at` (none when it does not exist). */
 function present(at) {
   try { return new Set(fs.readdirSync(at)); }
   catch (err) { if (err && err.code === 'ENOENT') return new Set(); throw err; }
 }
 
-module.exports = { DIR, STALE_MS, folder, hold, busy, present };
+module.exports = { DIR, STALE_MS, folder, hold, busy, present, removeUnlessBusy };
