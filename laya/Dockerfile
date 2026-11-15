@@ -42,8 +42,9 @@ WORKDIR /service
 COPY server.py /service/server.py
 COPY --from=native-builder /native/release/noevia-laya /usr/local/bin/noevia-laya
 # The health probe is noevia-laya's own `healthcheck` (the old Python probe's rules, natively): a binary
-# older than it would start the server instead, so the build refuses it (fail closed).
-RUN rc=0; timeout 10 noevia-laya healthcheck http://127.0.0.1:9/health 2>/dev/null || rc=$?; test "$rc" -eq 1
+# older than it would start the server instead (exit 1 or a timeout), so the build requires the usage
+# answer only the probe gives (exit 2, no connection, no engine) and refuses anything else (fail closed).
+RUN rc=0; timeout 10 noevia-laya healthcheck usage-check extra 2>/dev/null || rc=$?; test "$rc" -eq 2
 ENV USE_TF=0 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 PYTHONDONTWRITEBYTECODE=1
 USER 1000:1000
 ENTRYPOINT ["noevia-laya"]
