@@ -884,7 +884,7 @@ let nativeSearch = null;
 function configureNativeSearch(client) { nativeSearch = client || null; }
 // This process's wanted versions for one project's files (fileVersions), as the native search takes them.
 function wantedVersions(projectId, userId) {
-  const out = {};
+  const out = Object.create(null); // a file named __proto__ is a key like any other
   for (const [key, version] of fileVersions) {
     const [u, p, file] = JSON.parse(key);
     if (u === (userId || null) && p === projectId) out[file] = version;
@@ -937,16 +937,25 @@ async function textHits(index, qbuf, projectId, query, userId) {
   const settings=require('./rerank-settings.cjs');
   return settings.withSettings(() => { initRerank(); return textHitsConfigured(index,qbuf,projectId,query,userId,rerank); });
 }
+// noevia#2518: with NOEVIA_SEARCH_VERSIONS_IN_SQL=1 this process's wanted versions go into the SQL as one JSON object,
+// so a chunk of a file being re-indexed (another version) or deleted (null) never takes a place in the pool x 4 window
+// and the answer is the first `pool` current hits. Unset (or anything but '1'): the filter after the LIMIT, as before.
+// The front's native search (noevia-rs project-retrieval VersionCut) reads the same variable.
+const CURRENT_SQL = " AND NOT EXISTS (SELECT 1 FROM json_each(?) w WHERE w.key = c.file AND (w.type = 'null' OR w.value IS NOT c.version))";
+const versionsInSql = () => process.env.NOEVIA_SEARCH_VERSIONS_IN_SQL === '1';
 async function textHitsConfigured(index,qbuf,projectId,query,userId,rerank) {
+  const inSql = versionsInSql();
+  const limit = (rerank ? rerank.pool : TOP_K) * 4;
   const rows = index.db
     .prepare(
       `SELECT c.file, c.chunk_no, c.body, c.version, 1.0 - vec_distance_cosine(v.embedding, ?) AS score
        FROM ${slots.joinSql(index.slot)}
-       WHERE 1.0 - vec_distance_cosine(v.embedding, ?) >= ? AND COALESCE(c.kind, 'text') = 'text'
+       WHERE 1.0 - vec_distance_cosine(v.embedding, ?) >= ? AND COALESCE(c.kind, 'text') = 'text'${inSql ? CURRENT_SQL : ''}
        ORDER BY score DESC
        LIMIT ?`
     )
-    .all(qbuf, qbuf, MIN_SCORE, (rerank ? rerank.pool : TOP_K) * 4);
+    .all(...(inSql ? [qbuf, qbuf, MIN_SCORE, JSON.stringify(wantedVersions(projectId, userId)), limit] : [qbuf, qbuf, MIN_SCORE, limit]));
+  // Under the switch every row is already current: the filter below is then a no-op.
   const hits = rows.filter((r) => isCurrentVersion(projectId, r.file, userId, r.version)).slice(0, rerank ? rerank.pool : TOP_K).map((r) => ({ file: r.file, body: r.body, score: Math.round(r.score * 1000) / 1000 }));
   if (!rerank) return hits;
   return rerankPool({ query, pool: hits, decisions: rerank.decisions, keep: rerank.keep, deadlineMs: rerank.deadlineMs });
