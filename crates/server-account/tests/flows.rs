@@ -434,6 +434,53 @@ fn password_sign_in_and_its_limits() {
     );
 }
 
+/// noevia-rs#517: the `invite.create` audit records the role the invitation grants. A role
+/// other than "admin" (a junk string, a number, null) creates a member invitation and is
+/// logged as "member", never as the raw request value.
+#[test]
+fn invitation_audit_records_the_stored_role() {
+    let w = world(false);
+    let mut owner = Browser::new("10.0.0.1");
+    setup(&w, &mut owner);
+    let cases = [
+        (r#"{"role":"QA-junk-role"}"#, "member"),
+        (r#"{"role":5}"#, "member"),
+        (r#"{"role":null}"#, "member"),
+        (r#"{}"#, "member"),
+        (r#"{"role":"admin"}"#, "admin"),
+    ];
+    for (i, (body, want)) in cases.into_iter().enumerate() {
+        let (s, v, _) = call(
+            &w,
+            &mut owner,
+            "POST",
+            "/api/admin/invitations",
+            body,
+            T0 + i as i64,
+        );
+        assert_eq!(s, 201, "{body}");
+        let token = v["token"].as_str().unwrap().to_string();
+        let stored: String = w
+            .node
+            .query_row(
+                "SELECT role FROM invitations WHERE token_hash=?1",
+                [server_auth::js::digest(&token)],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, want, "{body}");
+        let detail: String = w
+            .node
+            .query_row(
+                "SELECT detail FROM audit_events WHERE action='invite.create' ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(detail, format!(r#"{{"role":"{want}"}}"#), "{body}");
+    }
+}
+
 #[test]
 fn invitations_disable_and_recovery() {
     let w = world(false);
@@ -742,6 +789,65 @@ fn app_passwords_appearance_and_records() {
     assert_eq!(
         (s, v["error"].clone()),
         (400, "That format is not available.".into())
+    );
+    // #2478: the setup steps passed, in their own order, each once; absent until one is recorded.
+    for (body, error) in [
+        (r#"{"setupDone":"diary"}"#, "Send setup steps as a list."),
+        (
+            r#"{"setupDone":["diary","account"]}"#,
+            "Unknown setup step.",
+        ),
+        (r#"{"setupDone":["diary",1]}"#, "Unknown setup step."),
+        (
+            r#"{"setupDone":["diary","diary","diary","diary","diary","diary","diary","diary","diary","diary","diary"]}"#,
+            "Send setup steps as a list.",
+        ),
+    ] {
+        let (s, v, _) = call(
+            &w,
+            &mut owner,
+            "PUT",
+            "/api/account/preferences",
+            body,
+            T0 + 2,
+        );
+        assert_eq!((s, v["error"].clone()), (400, error.into()), "{body}");
+    }
+    let (s, v, _) = call(
+        &w,
+        &mut owner,
+        "PUT",
+        "/api/account/preferences",
+        r#"{"setupDone":["prefs","diary","diary"]}"#,
+        T0 + 2,
+    );
+    assert_eq!(s, 200);
+    assert_eq!(v["setupDone"], serde_json::json!(["diary", "prefs"]));
+    assert_eq!(v["sendKey"], "mod-enter", "the other choices are kept");
+    let (s, v, _) = call(
+        &w,
+        &mut owner,
+        "GET",
+        "/api/account/preferences",
+        "",
+        T0 + 2,
+    );
+    assert_eq!(
+        (s, v["setupDone"].clone()),
+        (200, serde_json::json!(["diary", "prefs"]))
+    );
+    let (s, v, _) = call(
+        &w,
+        &mut owner,
+        "PUT",
+        "/api/account/preferences",
+        r#"{"setupDone":[]}"#,
+        T0 + 2,
+    );
+    assert_eq!(s, 200);
+    assert!(
+        v.get("setupDone").is_none(),
+        "an empty list reads as before"
     );
     let (s, v, _) = call(
         &w,
