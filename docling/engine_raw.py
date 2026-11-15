@@ -11,7 +11,9 @@ Not used yet: the image does not copy this file and noevia-docling still asks fo
 Reply (see raw.rs): {"page_count", "converted_pages", "grouped", "native", "pictures"}. Differences in
 the work done, not in the answer: the PDF text layer is read for every page of the range (extract() reads
 only the pages the fallback needs, and once more for the OCR marks), and every picture with an image is
-encoded (extract() stops at the figure cap and skips pages read by OCR).
+encoded (extract() stops at the figure cap and skips pages read by OCR). Known limit: every picture is one
+entry, so a document with about 2,000 pictures exceeds the native server's reply bound (422) where extract()
+answers.
 """
 import base64
 
@@ -36,7 +38,9 @@ def raw(path, name, figures=False, pages=None, convert=ex._convert, pages_from=e
     out = {
         "page_count": count,
         "converted_pages": [int(n) for n in (getattr(document, "pages", {}) or {})],
-        "grouped": {str(int(n)): [str(piece) for piece in pieces] for n, pieces in grouped.items()},
+        # Joined here exactly as extract() joins them, so the reply stays one string per page: the native
+        # server bounds a reply's JSON punctuation (20,000), and a long page can have hundreds of pieces.
+        "grouped": {str(int(n)): ["\n\n".join(str(piece) for piece in pieces)] for n, pieces in grouped.items()},
         "native": None,
         "pictures": None,
     }

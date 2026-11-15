@@ -53,7 +53,7 @@ def test_pdf_reply_shape():
     assert out == {
         "page_count": None,
         "converted_pages": [1, 2],
-        "grouped": {"1": ["a"], "2": ["b"]},
+        "grouped": {"1": ["a"], "2": ["b"]},  # one piece each: joined pieces stay one string
         "native": {"1": "layer", "2": ""},
         "pictures": [
             {"page": 1, "png": base64.b64encode(b"\x89PNG").decode(), "caption": "cap", "text": "words"},
