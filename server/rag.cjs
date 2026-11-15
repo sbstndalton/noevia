@@ -1303,6 +1303,49 @@ function dropIndexSlot(entry, target) {
   return withIndex(entry, (index) => index.db.transaction(() => slots.dropSlot(index.db, target))());
 }
 
+// Council p19 (rust-retrieval.cjs askFilesContext): with NOEVIA_RUST_RETRIEVAL on, the paired front composes the files
+// context (its native filesContext, which runs the native search itself, past the same account and tombstone guards,
+// with this process's wanted versions); a deferral or any failure is this process's own filesContext, unchanged.
+// shadow: this process answers, and the front composes beside it over the excerpts this process placed (no second
+// embed); one log line says whether text, placed and injected agree. A multimodal turn (#1726, images with onImages)
+// gets the front's image half through onImages, before onSources, as filesContext calls them. The shared index (no
+// account) and a request the client will not send stay here. Defined above filesContext: the tests run that body as a
+// slice.
+async function filesContextRouted(projectId, files, query, userId, onSources, options = {}) {
+  const native = nativeSearch && userId && typeof nativeSearch.askFilesContext === 'function' ? nativeSearch : null;
+  const withImages = options?.images === true && typeof options?.onImages === 'function';
+  if (!native || !Array.isArray(files) || files.length === 0) return filesContext(projectId, files, query, userId, onSources, options);
+  const client = require('./rust-retrieval.cjs');
+  const attached = options?.attached === true;
+  if (native.mode === 'on') {
+    const request = client.filesContextRequest({ projectId, files, query, userId, attached, images: withImages, versions: wantedVersions(projectId, userId) });
+    const theirs = request && await native.askFilesContext(request);
+    if (theirs && (withImages || !theirs.images)) {
+      if (withImages && theirs.images) { try { options.onImages(theirs.images); } catch { /* a reporting hook never breaks the prompt */ } }
+      if (typeof onSources === 'function') { try { onSources(theirs.placed, theirs.injected); } catch { /* a reporting hook never breaks the prompt */ } }
+      return theirs.text;
+    }
+    return filesContext(projectId, files, query, userId, onSources, options);
+  }
+  let reported = null;
+  const report = (placed, injected) => {
+    reported = { placed: placed.slice(), injected: injected.slice() };
+    if (typeof onSources === 'function') onSources(placed, injected);
+  };
+  const text = await filesContext(projectId, files, query, userId, report, options);
+  if (native.mode === 'shadow' && typeof text === 'string' && reported) {
+    const hits = reported.injected.filter((e) => e.kind === 'excerpt');
+    const request = client.filesContextRequest({ projectId, files, query, userId, attached, versions: wantedVersions(projectId, userId), hits });
+    if (request) {
+      // Asked after this process's answer and never waited for.
+      native.askFilesContext(request).then((theirs) => {
+        console.warn(`[rag] native files context shadow: ${theirs ? client.compareFilesContext({ text, ...reported }, theirs) : 'native deferred'}`);
+      });
+    }
+  }
+  return text;
+}
+
 // The files-context for one chat message: retrieved chunks when the index has
 // vectors, otherwise the verbatim small files (old behavior, still the path
 // for anything <= DIRECT_INJECT_MAX). Never throws. `{ attached: true }` words it for a chat's own attachments.
@@ -1395,4 +1438,4 @@ const trackedFileState = () => ({ queues: fileQueues.size, generations: fileGene
 
 // #1646: the sentence a hybrid cloud route without a grant removes (read_project_file is not offered there).
 const READ_FILE_HINT = ' Use read_project_file with PDF startPage/endPage and offset for pages beyond the summary.';
-module.exports = { ...testSeam, configureNativeSearch, setLifecycleGuard, appendFileTail, foreground, foregroundBusy, searchProjectWithImages, syncProjectMedia, releaseMediaModel, readCaption, writeCaption, mediaModelFor, embeddingOff, READ_FILE_HINT, servedModels, servedModelsCached, init, trackedFileState, indexProjectFile, deleteProjectFile, searchProject, filesContext, chunkText, ragAvailable, retrievalStatus, embed, embedModel, embeddingIdentity, embeddingConfig: getEmbeddingConfig, onIndexed, listIndexes, indexCoverage, fillMissing, dropIndexSlot, rerankPool, configureRerank, reloadRerank };
+module.exports = { ...testSeam, configureNativeSearch, setLifecycleGuard, appendFileTail, foreground, foregroundBusy, searchProjectWithImages, syncProjectMedia, releaseMediaModel, readCaption, writeCaption, mediaModelFor, embeddingOff, READ_FILE_HINT, servedModels, servedModelsCached, init, trackedFileState, indexProjectFile, deleteProjectFile, searchProject, filesContext: filesContextRouted, chunkText, ragAvailable, retrievalStatus, embed, embedModel, embeddingIdentity, embeddingConfig: getEmbeddingConfig, onIndexed, listIndexes, indexCoverage, fillMissing, dropIndexSlot, rerankPool, configureRerank, reloadRerank };
