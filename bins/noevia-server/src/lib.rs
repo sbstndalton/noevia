@@ -7,6 +7,8 @@ pub mod admin_user_routes;
 pub mod approval_registry;
 pub mod approval_revocation;
 pub mod auto_roles_routes;
+// Council p22: the auto-roles snapshot state built here (NOEVIA_RUST_AUTO_ROLES_STATE, off).
+pub mod auto_roles_state;
 pub mod autotune_cancel_routes;
 pub mod autotune_clear_routes;
 pub mod autotune_read_routes;
