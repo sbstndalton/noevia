@@ -740,23 +740,23 @@ fn check_source_jobs(features: &Features, core: &dyn CoreView) -> Result<(), Ref
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::collections::HashMap;
 
     /// A Core made of in-memory files; each node probe answers by the module it names.
     #[derive(Default)]
-    struct Fake {
+    pub(crate) struct Fake {
         files: HashMap<String, String>,
         probes: HashMap<String, NodeOut>,
     }
 
     impl Fake {
-        fn file(mut self, rel: &str, text: &str) -> Self {
+        pub(crate) fn file(mut self, rel: &str, text: &str) -> Self {
             self.files.insert(rel.to_owned(), text.to_owned());
             self
         }
-        fn probe(mut self, module: &str, out: &str) -> Self {
+        pub(crate) fn probe(mut self, module: &str, out: &str) -> Self {
             self.probes.insert(
                 module.to_owned(),
                 NodeOut {
@@ -797,7 +797,7 @@ mod tests {
 
     const BASE: &str = "code-net-guard rust-auth client-address-header rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store";
 
-    fn features(extra: &str) -> Features {
+    pub(crate) fn features(extra: &str) -> Features {
         Features::parse(
             &format!("{BASE} {extra}")
                 .split_whitespace()
@@ -806,11 +806,11 @@ mod tests {
         )
     }
 
-    fn run(core: &Fake, f: &Features, env: &Env) -> Result<Paired, Refusal> {
+    pub(crate) fn run(core: &Fake, f: &Features, env: &Env) -> Result<Paired, Refusal> {
         check(env, "/usr/local/bin/noevia-server", f, core, &mut |_| {})
     }
 
-    fn refusal(core: &Fake, f: &Features) -> String {
+    pub(crate) fn refusal(core: &Fake, f: &Features) -> String {
         run(core, f, &Env::default())
             .err()
             .map(|r| r.0)
