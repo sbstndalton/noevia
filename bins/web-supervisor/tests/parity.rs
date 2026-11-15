@@ -9,7 +9,7 @@
 use std::path::Path;
 use std::process::Command;
 
-const SUITE_CHECKS: u32 = 374;
+const SUITE_CHECKS: u32 = 384;
 
 fn have(program: &str) -> bool {
     Command::new(program)
@@ -76,6 +76,7 @@ fn the_script_suite_passes_against_the_native_supervisor_and_the_reference() {
     );
     let (passed, failed) = native_counts.unwrap_or_default();
     assert_eq!(failed, 0);
-    // The suite makes 374 checks (noevia 11bf2da7: 363; + 11 for the feature producer, p29-4).
+    // The suite makes 384 checks (noevia 11bf2da7: 363; + 11 for the feature producer, p29-4;
+    // + 10 for the entrypoint switch NOEVIA_NATIVE_SUPERVISOR, p32-2).
     assert_eq!(passed, SUITE_CHECKS, "the suite ran {passed} checks");
 }

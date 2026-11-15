@@ -30,6 +30,9 @@ pub const SCRUBBED: &[&str] = &[
     "NOEVIA_START_ID",
     // Set only on the front the supervisor starts alone (front_only.rs).
     "NOEVIA_FRONT_ONLY",
+    // The entrypoint switch and its binary (entry.rs): read before the prologue, never handed on.
+    "NOEVIA_NATIVE_SUPERVISOR",
+    "NOEVIA_WEB_SUPERVISOR_BIN",
 ];
 
 /// Retired deployment switches (sbstndalton/noevia#1071): a leftover only warns and reaches no process.
@@ -93,6 +96,11 @@ impl Env {
     /// `${NAME+set}`: present, even when empty.
     pub fn is_set(&self, name: &str) -> bool {
         self.vars.contains_key(OsStr::new(name))
+    }
+
+    /// The raw value, when set (entry.rs compares bytes, as the script's `case` does).
+    pub fn get_os(&self, name: &str) -> Option<&OsStr> {
+        self.vars.get(OsStr::new(name)).map(OsString::as_os_str)
     }
 
     /// `${NAME:-}`: the value, or empty when unset. Values that are not UTF-8 read as empty.
@@ -187,6 +195,8 @@ mod tests {
             include_str!("supervise.rs"),
             include_str!("ensure.rs"),
             include_str!("front_only.rs"),
+            include_str!("entry.rs"),
+            include_str!("producer.rs"),
         ];
         let mut seen = 0;
         for src in sources {

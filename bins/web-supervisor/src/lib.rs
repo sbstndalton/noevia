@@ -7,14 +7,18 @@
 //! with a per-start store secret and start id; if either exits the other is stopped (the front
 //! first, bounded, then Core) and the container exits non-zero; SIGTERM/SIGINT exit 0.
 //!
+//! The script hands the start to this binary when `NOEVIA_NATIVE_SUPERVISOR=1` (off by default;
+//! entry.rs); the image installs it at /usr/local/bin/noevia-web-supervisor.
+//!
 //! With `NOEVIA_SUPERVISOR_FRONT_ONLY=1` (off by default) there is no Core: the front is prepared
 //! and started alone (front_only.rs) and produces its own feature facts (producer.rs).
 //!
 //! Behaviour oracle: tests/parity/test-web-supervisor.sh (the script's own suite, copied with the
 //! script at noevia 11bf2da7, refreshed to main 728e0f10 + council/p29-4-feature-producer-refusal
-//! e0824fb8) runs against this binary in tests/parity.rs.
+//! e0824fb8 + council/p32-2-platform's entrypoint switch) runs against this binary in tests/parity.rs.
 
 pub mod ensure;
+pub mod entry;
 pub mod env;
 pub mod front_only;
 pub mod guards;
@@ -171,6 +175,9 @@ pub enum Start {
 
 /// Everything before the launch: the refusal (exit 2) or the plan.
 pub fn prepare(env: &mut Env, cwd: &Path, warn: &mut dyn FnMut(String)) -> Result<Start, Refusal> {
+    // The entrypoint switch comes first, as on the script's first line (entry.rs); the prologue then
+    // scrubs it.
+    entry::check(env)?;
     for w in env.scrub() {
         warn(w);
     }

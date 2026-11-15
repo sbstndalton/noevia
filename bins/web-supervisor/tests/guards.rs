@@ -70,7 +70,10 @@ fn removing_each_guards_lines_drops_that_guard_alone() {
         ("web-address-read", &["WEB_ADDRESS_READ_OWNER"]),
         ("start-id-both", &["NOEVIA_START_ID=\"$start_id\""]),
         ("dav-listener-v1", &["rust-dav-listener-v1"]),
-        ("feature-producer", &["makes the front the feature producer"]),
+        (
+            "feature-producer",
+            &["makes the front the feature producer"],
+        ),
     ];
     // Seven guards here; the calibration worker's is dropped the same way in the test above
     // (noevia#2843 item 3).

@@ -262,10 +262,17 @@ mod tests {
     #[test]
     fn a_front_that_cannot_produce_its_features_is_refused_and_an_explicit_off_too() {
         let without = Features::parse("rust-auth\nfront-only-v1\nboot-ensure-v1\n");
-        let err = plan(&Env::default(), "/f", &without, Path::new("/d"), &[0; 32], &[0; 16])
-            .err()
-            .map(|r| r.0)
-            .unwrap_or_default();
+        let err = plan(
+            &Env::default(),
+            "/f",
+            &without,
+            Path::new("/d"),
+            &[0; 32],
+            &[0; 16],
+        )
+        .err()
+        .map(|r| r.0)
+        .unwrap_or_default();
         assert!(
             err.contains("does not advertise rust-feature-producer"),
             "{err}"

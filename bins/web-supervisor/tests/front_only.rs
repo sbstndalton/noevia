@@ -374,7 +374,10 @@ fn the_front_alone_produces_its_own_feature_facts_whatever_was_inherited() {
 fn the_front_alone_refuses_an_explicit_off_or_a_bad_value_before_anything_starts() {
     for (value, message) in [
         ("0", "leaves no feature producer"),
-        ("yes", "NOEVIA_RUST_FEATURE_PRODUCER must be 1, 0 or unset, got 'yes'"),
+        (
+            "yes",
+            "NOEVIA_RUST_FEATURE_PRODUCER must be 1, 0 or unset, got 'yes'",
+        ),
     ] {
         let w = work();
         let out = supervisor(w.path())

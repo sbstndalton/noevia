@@ -687,7 +687,10 @@ mod tests {
         assert!(start("yes", false).contains("must be 1, 0 or unset"));
         // Unset, empty and 0 pass the producer check and stop only at the missing binary.
         for off in ["", "0"] {
-            assert!(start(off, false).contains("has no noevia-server"), "{off:?}");
+            assert!(
+                start(off, false).contains("has no noevia-server"),
+                "{off:?}"
+            );
         }
         // Alone the check passes and the start goes on to the front (missing here).
         assert!(!start("1", true).contains("makes the front the feature producer"));

@@ -49,6 +49,7 @@ echo "\$name LCLAIM=\${NOEVIA_LEGACY_CLAIM_BIN:-}" >> "$work/log"
 echo "\$name PID=\$\$" >> "$work/log"
 echo "\$name START=\${NOEVIA_START_ID-unset}" >> "$work/log"
 echo "\$name FPROD=\${NOEVIA_RUST_FEATURE_PRODUCER-unset}" >> "$work/log"
+echo "\$name NSUP=\${NOEVIA_NATIVE_SUPERVISOR-unset} NSBIN=\${NOEVIA_WEB_SUPERVISOR_BIN-unset}" >> "$work/log"
 echo "\$name KCONF=\${NOEVIA_FRONT_CLIENT_IP:-}" >> "$work/log"
 trap 'echo "\$name TERM" >> "$work/log"; if [ "\$name" = front ] && [ "\${STUB_FRONT_STUCK:-}" = 1 ]; then while :; do sleep 0.05; done; fi; if [ "\$name" = front ] && [ "\${STUB_FRONT_DRAIN:-}" = 1 ]; then sleep 0.15; echo "front JOINED" >> "$work/log"; fi; if [ "\$name" = node ] && [ "\${STUB_NODE_DRAIN:-}" = 1 ]; then sleep 3; echo "node HOOKS-DONE" >> "$work/log"; fi; exit 0' TERM
 # The supervisor TERMs the survivor as soon as one child exits. A front told to die at once would
@@ -109,6 +110,40 @@ done
 reset
 run NOEVIA_RUST_FEATURE_PRODUCER=1 NOEVIA_SERVER_BIN="$work/missing" >/dev/null 2>"$work/err"; rc=$?
 check "the producer refusal precedes the missing-binary refusal" '[ $rc -eq 2 ] && grep -q "Core beside it produces too" "$work/err" && ! grep -q "no noevia-server" "$work/err" && [ ! -s "$work/log" ]'
+# The native supervisor as the entrypoint (NOEVIA_NATIVE_SUPERVISOR, off): unset, empty and 0 keep
+# this script and neither name reaches a process; anything but 1 stops the start before the prologue.
+for value in "" 0; do
+  reset; touch "$work/die-front"
+  run NOEVIA_NATIVE_SUPERVISOR="$value" NOEVIA_WEB_SUPERVISOR_BIN="$work/native" >/dev/null 2>"$work/err"; rc=$?
+  check "NOEVIA_NATIVE_SUPERVISOR='$value' starts the pair here and reaches neither process" '[ $rc -eq 3 ] && ! grep -q "NATIVE_SUPERVISOR" "$work/err" && grep -q "^front NSUP=unset NSBIN=unset$" "$work/log" && grep -q "^node NSUP=unset NSBIN=unset$" "$work/log"'
+done
+for value in yes true " 1" "1 " 01 2; do
+  reset
+  run NOEVIA_NATIVE_SUPERVISOR="$value" NOEVIA_RUST_AUTH=1 >/dev/null 2>"$work/err"; rc=$?
+  check "NOEVIA_NATIVE_SUPERVISOR='$value' is refused before the prologue, nothing started" '[ $rc -eq 2 ] && grep -qF "NOEVIA_NATIVE_SUPERVISOR must be 1, 0 or unset, got '"'"'$value'"'"'" "$work/err" && ! grep -q "is retired" "$work/err" && [ ! -s "$work/log" ]'
+done
+# 1 hands the start to the native binary before the script does anything; under the native
+# supervisor (WEB_SUPERVISOR_BIN) 1 is its own start, so it starts the pair and names no binary.
+cat > "$work/native" <<NATIVE
+#!/usr/bin/env bash
+echo "native ARGS=\$* NSUP=\${NOEVIA_NATIVE_SUPERVISOR-unset} NSBIN=\${NOEVIA_WEB_SUPERVISOR_BIN-unset} FRONT=\${NOEVIA_FRONT-unset}" >> "$work/log"
+exit 7
+NATIVE
+chmod +x "$work/native"
+reset; touch "$work/die-front"
+run NOEVIA_NATIVE_SUPERVISOR=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/native" >/dev/null 2>"$work/err"; rc=$?
+if [ -n "${WEB_SUPERVISOR_BIN:-}" ]; then
+  check "NOEVIA_NATIVE_SUPERVISOR=1: the native supervisor starts the pair itself and tells neither process" '[ $rc -eq 3 ] && ! grep -q "^native " "$work/log" && grep -q "^front NSUP=unset NSBIN=unset$" "$work/log" && grep -q "^node NSUP=unset NSBIN=unset$" "$work/log"'
+else
+  check "NOEVIA_NATIVE_SUPERVISOR=1 execs the native supervisor (no arguments, both names unset), its exit is the container's" '[ $rc -eq 7 ] && grep -qx "native ARGS= NSUP=unset NSBIN=unset FRONT=rust" "$work/log" && ! grep -q "^front \|^node " "$work/log"'
+fi
+reset; touch "$work/die-front"
+run NOEVIA_NATIVE_SUPERVISOR=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/missing" >/dev/null 2>"$work/err"; rc=$?
+if [ -n "${WEB_SUPERVISOR_BIN:-}" ]; then
+  check "NOEVIA_NATIVE_SUPERVISOR=1 never looks for a binary in the native supervisor" '[ $rc -eq 3 ] && ! grep -q "noevia-web-supervisor" "$work/err" && grep -q "^front " "$work/log"'
+else
+  check "NOEVIA_NATIVE_SUPERVISOR=1 in an image without the binary is refused, nothing started" '[ $rc -eq 2 ] && grep -q "has no noevia-web-supervisor at $work/missing" "$work/err" && [ ! -s "$work/log" ]'
+fi
 # A Node front cannot be selected by turning either retired switch off.
 for value in "" 0 1; do
   reset
