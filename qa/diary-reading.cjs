@@ -19,16 +19,20 @@ const {createFixture}=require('./diary-fixture.cjs');
    assert.ok(await scroll.evaluate(el=>el.scrollTop>0));
    const dock=await page.locator('.diary-composer-dock').boundingBox();
    await scroll.hover();
-   // A wheel that lands in the same few ms as a pin-to-bottom write for a streamed chunk can be dropped by the browser
-   // (the write cancels its scroll animation). It failed this way on a loaded runner on main's code too (run 43671104646),
-   // while the pull request's head passes it alone: a reader who sees nothing move scrolls again, so the script does.
+   // A wheel that lands in the same few ms as a pin-to-bottom write for a streamed chunk may be dropped by the browser
+   // (suspected: the write cancels its scroll animation, noevia#2906). It failed this way on a loaded runner on main's
+   // code too (run 43671104646), while the pull request's head passes it alone: a reader who sees nothing move scrolls
+   // again, so the script does, a few times and only while the reply is still streaming (the later checks need chunks).
    const atTop=()=>document.querySelector('.diary-content-scroll').scrollTop===0;
-   let reached=false;
-   for(let i=0;i<12&&!reached;i++){
-    await page.mouse.wheel(0,-100000);
+   const busy=()=>page.locator('.diary-conversation').getAttribute('aria-busy');
+   let attempts=0,reached=false;
+   while(!reached&&attempts<4&&await busy()==='true'){
+    attempts++;await page.mouse.wheel(0,-100000);
     reached=await page.waitForFunction(atTop,null,{timeout:400}).then(()=>true,()=>false);
    }
-   if(!reached){const state=await scroll.evaluate(el=>({top:el.scrollTop,height:el.scrollHeight,client:el.clientHeight,busy:document.querySelector('.diary-conversation').getAttribute('aria-busy')}));throw new Error('the wheel never reached the top of the reading view: '+JSON.stringify(state));}
+   if(!reached){const state=await scroll.evaluate(el=>({top:el.scrollTop,height:el.scrollHeight,client:el.clientHeight}));throw new Error(`the wheel never reached the top of the reading view after ${attempts} tries: `+JSON.stringify({...state,busy:await busy()}));}
+   if(attempts>1)console.log(`note: ${width}px took ${attempts} wheel tries`);
+   assert.equal(await busy(),'true','the scroll-up checks need the reply still streaming');
    const current=await page.locator('.diary-conversation').innerText();
    await page.waitForFunction(previous=>document.querySelector('.diary-conversation').textContent.length>previous.length+1000,current);
    assert.equal(await scroll.evaluate(el=>el.scrollTop),0,'new tokens must not move a reader who scrolled up');
