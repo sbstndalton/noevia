@@ -268,30 +268,32 @@ pub fn differing_fields(core: Option<&JValue>, native: Option<&JValue>) -> Vec<S
         .collect()
 }
 
-static SHARED: OnceLock<Option<Arc<Reader>>> = OnceLock::new();
+static SHARED: OnceLock<Arc<Reader>> = OnceLock::new();
 
-/// This process's reader, unless the switch is off: one memory per process, as core has one
-/// `createInferenceBudget`. Built from the process environment on first use.
-pub fn shared() -> Option<(Mode, Arc<Reader>)> {
-    let mode = mode();
+/// The figure's source for a caller built from `get`: `None` when the switch is off (today), else the mode
+/// and this process's reader (one memory per process, as core has one `createInferenceBudget`; built from
+/// the first caller's `UI_DATA_DIR` and `INFERENCE_MEMORY_BUDGET_GIB`).
+pub fn source(get: &impl Fn(&str) -> Option<String>) -> Option<(Mode, Arc<Reader>)> {
+    let mode = Mode::from_lookup(get);
     if mode == Mode::Core {
         return None;
     }
-    let reader = SHARED
-        .get_or_init(|| {
-            let get = |k: &str| std::env::var(k).ok();
-            let dir = get("UI_DATA_DIR").filter(|d| !d.is_empty()).map(PathBuf::from);
-            Some(Arc::new(Reader::new(Box::new(DbRows::new(dir)), &get)))
-        })
-        .clone()?;
-    Some((mode, reader))
+    let reader = SHARED.get_or_init(|| {
+        let dir = get("UI_DATA_DIR")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from);
+        Arc::new(Reader::new(Box::new(DbRows::new(dir)), get))
+    });
+    Some((mode, Arc::clone(reader)))
 }
 
-static MODE: OnceLock<Mode> = OnceLock::new();
+static PROCESS: OnceLock<Option<(Mode, Arc<Reader>)>> = OnceLock::new();
 
-/// The switch, read once per process.
-pub fn mode() -> Mode {
-    *MODE.get_or_init(|| Mode::from_lookup(&|k: &str| std::env::var(k).ok()))
+/// [`source`] over the process environment, read once.
+pub fn shared() -> Option<(Mode, Arc<Reader>)> {
+    PROCESS
+        .get_or_init(|| source(&|k: &str| std::env::var(k).ok()))
+        .clone()
 }
 
 #[cfg(test)]

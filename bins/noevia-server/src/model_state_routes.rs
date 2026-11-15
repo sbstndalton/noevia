@@ -88,12 +88,27 @@ pub(crate) async fn sizing_budget(app: &crate::App) -> Option<f64> {
 
 /// [`sizing_budget`] with only the bridge to Core (the native auto-tune runner's facts).
 pub(crate) async fn sizing_budget_via(research: &crate::research_routes::Research) -> Option<f64> {
-    node_facts_via(research, &json!({ "want": "budget" }), BUDGET_DEADLINE)
+    budget_figure(research)
         .await?
-        .get("budget")
         .get("budgetGib")
         .as_num()
         .filter(|n| n.is_finite() && *n > 0.0)
+}
+
+/// Core's `inferenceBudget.get()` object (`/internal/models/facts {want:'budget'}`), or, with
+/// `NOEVIA_RUST_INFERENCE_BUDGET=native`, this front's own (`crate::inference_budget`); at `shadow`, core's,
+/// with the native figure compared in the background. Unset: core's only, as before.
+async fn budget_figure(research: &crate::research_routes::Research) -> Option<JValue> {
+    let source = crate::inference_budget::shared();
+    if let Some((crate::inference_budget::Mode::Native, reader)) = &source {
+        return Some(reader.get_async().await?.to_json());
+    }
+    let facts = node_facts_via(research, &json!({ "want": "budget" }), BUDGET_DEADLINE).await;
+    let figure = facts.as_ref().map(|f| f.get("budget").clone());
+    if let Some((_, reader)) = &source {
+        reader.shadow(figure.clone());
+    }
+    figure
 }
 
 /// One read, after the session gate.
@@ -119,8 +134,7 @@ async fn budget(app: &Arc<crate::App>, admin: bool) -> Response<Body> {
     if !admin {
         return reply::error(StatusCode::FORBIDDEN, ADMIN_REQUIRED, true);
     }
-    let facts = node_facts(app, &json!({ "want": "budget" }), BUDGET_DEADLINE).await;
-    let figure = facts.as_ref().map(|f| f.get("budget").clone());
+    let figure = budget_figure(&app.config.research).await;
     let Some(JValue::Obj(mut body)) = figure.filter(|b| b.get("budgetGib").as_num().is_some())
     else {
         return reply::error(StatusCode::SERVICE_UNAVAILABLE, BUDGET_UNAVAILABLE, true);
