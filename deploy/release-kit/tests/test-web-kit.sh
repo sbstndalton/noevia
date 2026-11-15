@@ -150,6 +150,44 @@ check "a kit.conf with a repeated or unknown key is refused" '[ $rc != 0 ] && gr
 printf 'GATE=$(id)\n' >"$K/kit2.conf"; run env KIT_CONF="$K/kit2.conf" bash "$K/switch.sh" NOEVIA_CODE_EXECUTOR rust -
 check "a kit.conf value can never carry a command" '[ $rc != 0 ] && grep -q conf_line_unreadable <<<"$out"'
 
+# #2807: a rollback never puts the switch back on; facts about other containers are compared with their values before
+# the edit and only warn, on both kinds of run.
+flipw() { run env DRY=1 bash "$K/switch.sh" "$@"; local d; d=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out"); tick 61; run env CONFIRM_DRY="$d" bash "$K/switch.sh" "$@"; }
+files() { h "$A/config/.env" "$C/docker-compose.override.yml"; }
+ups() { grep -c "^up " "$FAKE/events" 2>/dev/null || true; }
+# sandbox <hh>: a QA container of the project that is recreated (a new start time) while the checks run.
+sandbox() { mkdir -p "$FAKE/c/cowork-qa-sandbox-1"; echo cowork >"$FAKE/c/cowork-qa-sandbox-1/Project"; echo sha256:qa-sandbox >"$FAKE/c/cowork-qa-sandbox-1/Image"
+  printf 'echo 2026-01-01T%s:05:05Z >"%s/c/cowork-qa-sandbox-1/Started"\n' "$1" "$FAKE" >"$FAKE/on_sleep"; }
+setup s5; before=$(files); echo 1 >"$FAKE/c/cowork-egress-rs-1/RC"
+flipw NOEVIA_RUST_MCP_CALLS 1 -
+check "#2807: a flip with the egress RestartCount already 1 before it verifies (a delta, not a value)" '[ $rc = 0 ] && grep -q "^switch=verified NOEVIA_RUST_MCP_CALLS=\[1\].*warnings=\[\]" <<<"$out" && ! grep -q RESTORE <<<"$out" && [ "$(cat "$F"/bak/NOEVIA_RUST_MCP_CALLS-*/egress-before.txt | cut -d" " -f2)" = 1 ]'
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_MCP_CALLS
+check "#2807: its rollback with the egress count 1 removes the switch and verifies" '[ $rc = 0 ] && grep -q "^switch=verified NOEVIA_RUST_MCP_CALLS=\[-\].*warnings=\[\]" <<<"$out" && [ "$(files)" = "$before" ]'
+flipw NOEVIA_RUST_MCP_CALLS 1 -; sandbox 05; : >"$FAKE/events"
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_MCP_CALLS
+check "#2807: another project container recreated during a rollback's checks is a WARN (exit 3); the removal stays, no restore" '[ $rc = 3 ] && grep -q "^WARN other_container_changed:changed:/cowork-qa-sandbox-1" <<<"$out" && grep -q "warnings=\[other_container_changed:changed:/cowork-qa-sandbox-1 \]" <<<"$out" && ! grep -q RESTORE <<<"$out" && [ "$(ups)" = 1 ] && [ "$(files)" = "$before" ] && [ "$(cenv NOEVIA_RUST_MCP_CALLS)" = - ]'
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -; d=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out"); tick 61; sandbox 07
+run env CONFIRM_DRY="$d" bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -
+check "#2807: the same during a forward flip warns, keeps the flip and exits 3 (verified with warnings)" '[ $rc = 3 ] && grep -q "^WARN other_container_changed:changed:/cowork-qa-sandbox-1" <<<"$out" && grep -q "^switch=verified_with_warnings NOEVIA_RUST_MCP_CALLS=\[1\]" <<<"$out" && ! grep -q RESTORE <<<"$out" && [ "$(cenv NOEVIA_RUST_MCP_CALLS)" = 1 ]'
+printf 'echo 2 >"%s/c/cowork-egress-rs-1/RC"; echo 2026-01-01T06:06:06Z >"%s/c/cowork-egress-rs-1/Started"\n' "$FAKE" "$FAKE" >"$FAKE/on_sleep"
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_MCP_CALLS
+check "#2807: an egress restart during a rollback's checks is named as a delta and only warns" '[ $rc = 3 ] && grep -q "^WARN egress_changed_during_check:cowork-egress-rs-1(restarts=1->2,status=running->running)" <<<"$out" && [ "$(files)" = "$before" ]'
+flipw NOEVIA_RUST_MCP_CALLS 1 -; echo restarting >"$FAKE/c/cowork-web-1/Status"
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_DRIVE_TOOLS 1 -
+check "a forward flip still refuses while web is not running" '[ $rc != 0 ] && grep -q switch_error=web_not_running <<<"$out"'
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_MCP_CALLS
+check "#2807: a rollback runs while web is not running (a crash-restart loop) and verifies" '[ $rc = 0 ] && grep -q "rollback while web is restarting" <<<"$out" && grep -q "^switch=verified NOEVIA_RUST_MCP_CALLS=\[-\]" <<<"$out" && [ "$(files)" = "$before" ]'
+flipw NOEVIA_RUST_MCP_CALLS 1 -; echo 200 >"$FAKE/http_code"; : >"$FAKE/events"
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_MCP_CALLS; rm -f "$FAKE/http_code"
+check "#2807: a rollback whose check of web fails keeps the switch removed, says so and exits 1 (no restore, one recreate)" '[ $rc = 1 ] && grep -q "^CHECK_FAILED reason=auth_not_denied" <<<"$out" && grep -q "^rollback=committed checks_failed=auth_not_denied" <<<"$out" && ! grep -qE "RESTORE|automatic_restore" <<<"$out" && [ "$(ups)" = 1 ] && [ "$(files)" = "$before" ] && [ "$(cenv NOEVIA_RUST_MCP_CALLS)" = - ]'
+flipw NOEVIA_RUST_MCP_CALLS 1 -; touch "$FAKE/up_fail"
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_MCP_CALLS
+check "#2807: a rollback whose recreate fails keeps the files without the switch" '[ $rc = 1 ] && grep -q "^rollback=committed checks_failed=web_up_failed" <<<"$out" && ! grep -q RESTORE <<<"$out" && [ "$(files)" = "$before" ]'
+up web; echo exited >"$FAKE/c/cowork-egress-rs-1/Status"; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -
+check "a forward flip refuses when the egress is not running before the edit" '[ $rc != 0 ] && grep -q "switch_error=egress_not_running_before:cowork-egress-rs-1" <<<"$out"'
+echo running >"$FAKE/c/cowork-egress-rs-1/Status"; flipw NOEVIA_RUST_MCP_CALLS 1 -; echo exited >"$FAKE/c/cowork-egress-rs-1/Status"; run bash "$K/rollback-switch.sh" NOEVIA_RUST_MCP_CALLS
+check "a rollback with the egress not running says so and goes on" '[ $rc = 0 ] && grep -q "^NOTE cowork-egress-rs-1 is exited before the edit" <<<"$out" && grep -q "^switch=verified NOEVIA_RUST_MCP_CALLS=\[-\]" <<<"$out"'
+
 run bash -c ". '$kit/lib.sh'; kit_conf '$kit/kit.conf.example' && echo \$CONF_ROLLBACK_VERSION"
 check "kit.conf.example parses" '[ $rc = 0 ] && [ "$out" = fedcba9876543210fedcba9876543210fedcba98 ]'
 
@@ -164,9 +202,11 @@ cutover() {
   sed "s/^COWORK_VERSION=.*/COWORK_VERSION=$V/" "$B/.env" >"$A/config/.env"
   awk '{print} /NOEVIA_RUST_STATS:/{print "      NOEVIA_RUST_RETRIEVAL: ${NOEVIA_RUST_RETRIEVAL:-}"}' "$C/docker-compose.override.yml" >"$C/o" && mv "$C/o" "$C/docker-compose.override.yml"
   printf 'echo new\n' >"$A/tools/preflight/check.php"
-  # The target release tree: its front reads retrieval and MCP calls; no Code executor unless asked.
+  # The target release tree: its front reads retrieval and MCP calls, its Core those and Drive tools; no Code executor
+  # unless asked.
   mkdir -p "$A/releases/$OV/rs/bins/noevia-server/src" "$A/releases/$OV/rs/crates" "$A/releases/$OV/core/server"
   printf 'const A: &str = "NOEVIA_RUST_RETRIEVAL";\nconst B: &str = "NOEVIA_RUST_MCP_CALLS";\n' >"$A/releases/$OV/rs/bins/noevia-server/src/config.rs"
+  printf "const r = process.env.NOEVIA_RUST_RETRIEVAL;\nconst m = env.NOEVIA_RUST_MCP_CALLS === '1';\nconst d = process.env['NOEVIA_RUST_DRIVE_TOOLS'];\n" >"$A/releases/$OV/core/server/index.cjs"
   up web; ln -sfn "$A/releases/$V" "$A/current"
 }
 later() { printf '%s=%s\n' "$1" "$2" >>"$A/config/.env"; [ "${3:-}" = web ] && awk -v l="      $1: \${$1:-}" '{print} /NOEVIA_RUST_STATS:/{print l}' "$C/docker-compose.override.yml" >"$C/o" && mv "$C/o" "$C/docker-compose.override.yml"; up web; }
@@ -227,12 +267,58 @@ cutover r11; touch "$FAKE/up_fail"; rbw "$B"; echo QA_HAND_EDIT=1 >>"$A/config/.
 check "no resume over files changed after the interrupted run" '[ $rc != 0 ] && grep -q committed_env_changed_since_the_interrupted_run <<<"$out"'
 cutover r12; rm "$A/tools/preflight.bak.before-${V:0:7}/diary-models-check.sh"; envh=$(h "$A/config/.env"); rbw "$B"
 check "a missing preflight backup file is refused before anything is committed" '[ $rc != 0 ] && grep -q "missing_pf_bak:diary-models-check.sh" <<<"$out" && [ "$(h "$A/config/.env")" = "$envh" ]'
-cutover r13; later NOEVIA_RUST_EDIT_TARGET 1 web; printf 'const X: &str = "NOEVIA_RUST_EDIT_TARGETS";\n' >"$A/releases/$OV/rs/bins/noevia-server/src/edit.rs"; mkdir -p "$A/releases/$OV/rs/bins/noevia-server/tests"; printf '"NOEVIA_RUST_EDIT_TARGET"\n' >"$A/releases/$OV/rs/bins/noevia-server/tests/t.rs"; rbw "$B"
-check "a longer key name or a test file does not count as the front reading the switch" '[ $rc != 0 ] && grep -qF "target_cannot_run_switches=[NOEVIA_RUST_EDIT_TARGET ]" <<<"$out"'
+cutover r13; later NOEVIA_RUST_DRIVE_TOOLS 1 web; printf 'const X: &str = "NOEVIA_RUST_DRIVE_TOOLSX";\n' >"$A/releases/$OV/rs/bins/noevia-server/src/edit.rs"; mkdir -p "$A/releases/$OV/rs/bins/noevia-server/src/tests"; printf 'const K: &str = "NOEVIA_RUST_DRIVE_TOOLS";\n' >"$A/releases/$OV/rs/bins/noevia-server/src/tests/t.rs"; rbw "$B"
+check "a longer key name or a test file does not count as the front reading the switch" '[ $rc != 0 ] && grep -qF "target_cannot_run_switches=[NOEVIA_RUST_DRIVE_TOOLS ]" <<<"$out"'
+# #2686: only code lines of the side web-switches.txt names count: no comment, no Rust test module, no tests.rs, no other
+# binary; a key Core alone reads is kept when the target's Core reads it.
+cutover r15; later NOEVIA_RUST_DRIVE_TOOLS 1 web; R=$A/releases/$OV/rs; mkdir -p "$R/bins/noevia-server/src/drive" "$R/bins/web-supervisor/src" "$R/crates/qa/src"
+printf '// reads "NOEVIA_RUST_DRIVE_TOOLS"\n/* "NOEVIA_RUST_DRIVE_TOOLS"\n "NOEVIA_RUST_DRIVE_TOOLS" */\nfn a() {} // "NOEVIA_RUST_DRIVE_TOOLS"\n#[cfg(test)]\nmod tests {\n    const K: &str = "NOEVIA_RUST_DRIVE_TOOLS";\n}\n' >"$R/bins/noevia-server/src/drive.rs"
+printf 'const K: &str = "NOEVIA_RUST_DRIVE_TOOLS";\n' >"$R/bins/noevia-server/src/drive/tests.rs"; printf 'const K: &str = "NOEVIA_RUST_DRIVE_TOOLS";\n' >"$R/bins/web-supervisor/src/main.rs"
+printf '//! "NOEVIA_RUST_DRIVE_TOOLS"\n' >"$R/crates/qa/src/lib.rs"; rbw "$B"
+check "#2686: comments, a trailing comment, a test module, tests.rs and another binary do not count as the front reading a key" '[ $rc != 0 ] && grep -qF "target_cannot_run_switches=[NOEVIA_RUST_DRIVE_TOOLS ]" <<<"$out"'
+printf 'pub fn on() -> bool { std::env::var("NOEVIA_RUST_DRIVE_TOOLS").is_ok() } // "x"\n' >"$R/crates/qa/src/lib.rs"; rbw "$B"
+check "#2686: a code line in a crate does count" '[ $rc = 0 ] && grep -qF "kept_later_keys=[NOEVIA_RUST_DRIVE_TOOLS ]" <<<"$out"'
+cutover r16; echo 'NOEVIA_QA_CORE_ONLY ^1$ core' >>"$K/web-switches.txt"; later NOEVIA_QA_CORE_ONLY 1 web; Q=$A/releases/$OV/core/server
+printf '// NOEVIA_QA_CORE_ONLY=1 makes the front ...\n' >>"$A/releases/$OV/rs/bins/noevia-server/src/config.rs"; printf "const q = process.env.NOEVIA_QA_CORE_ONLY === '1'; // \"NOEVIA_QA_CORE_ONLYX\"\n" >"$Q/rust-qa.cjs"; rbw "$B"
+check "#2686: a switch Core alone reads is kept when the target's Core reads it (the front names it only in a comment)" '[ $rc = 0 ] && grep -qF "kept_later_keys=[NOEVIA_QA_CORE_ONLY ]" <<<"$out" && grep -qx "NOEVIA_QA_CORE_ONLY=1" "$A/config/.env"'
+cutover r17; echo 'NOEVIA_QA_CORE_ONLY ^1$ core' >>"$K/web-switches.txt"; later NOEVIA_QA_CORE_ONLY 1 web; Q=$A/releases/$OV/core/server; mkdir -p "$Q/test"
+printf 'const q = "NOEVIA_QA_CORE_ONLY";\n' >>"$A/releases/$OV/rs/bins/noevia-server/src/config.rs"; printf "// process.env.NOEVIA_QA_CORE_ONLY\n/**\n * env.NOEVIA_QA_CORE_ONLY\n */\n" >"$Q/rust-qa.cjs"
+printf "process.env.NOEVIA_QA_CORE_ONLY\n" >"$Q/rust-qa.test.cjs"; printf "process.env.NOEVIA_QA_CORE_ONLY\n" >"$Q/test/helper.cjs"; rbw "$B"
+check "#2686: Core comments, a .test.cjs and a test/ helper do not count, and the front reading a Core-only key does not either" '[ $rc != 0 ] && grep -qF "target_cannot_run_switches=[NOEVIA_QA_CORE_ONLY ]" <<<"$out"'
 cutover r8; ( exec 9>>"$F/.switch.lock"; flock 9; bash "$K/rollback-web.sh" "$B" >"$S/locked.out" 2>&1 ); out=$(cat "$S/locked.out")
 check "rollback-web.sh waits for no flip: it refuses while a flip holds the lock" 'grep -q rollback_error=locked_by_a_flip <<<"$out"'
 cutover r9; rm -rf "$A/releases/$OV/rs"; rbw "$B"
 check "an unreadable target tree is refused" '[ $rc != 0 ] && grep -q target_tree_unreadable <<<"$out"'
+
+# ---------------- check-switch-rows.sh (#2808) ----------------
+# tree <name>: a release tree whose front reads "NOEVIA_QA_FRONT" and whose Core reads NOEVIA_QA_CORE and NOEVIA_QA_BOTH.
+tree() { S=$work/$1; R=$S/tree; mkdir -p "$R/rs/bins/noevia-server/src" "$R/rs/crates/qa/src" "$R/core/server"
+  printf 'pub const SWITCH: &str = "NOEVIA_QA_FRONT";\n' >"$R/rs/bins/noevia-server/src/qa.rs"; printf 'fn b() { let _ = std::env::var("NOEVIA_QA_BOTH"); }\n' >"$R/rs/crates/qa/src/lib.rs"
+  printf "const c = process.env.NOEVIA_QA_CORE === '1';\nconst b = env.NOEVIA_QA_BOTH;\n" >"$R/core/server/index.cjs"
+  printf 'NOEVIA_QA_FRONT ^1$ front\nNOEVIA_QA_CORE ^1$ core\nNOEVIA_QA_BOTH ^(shadow|on)$ both\n' >"$S/ws.txt"; printf '# rows\nNOEVIA_QA_FRONT rs/bins/noevia-server/src/qa.rs pub const SWITCH: &str = "NOEVIA_QA_FRONT";\n' >"$S/sc.txt"; }
+rows() { run env KIT_WEB_SWITCHES="$S/ws.txt" KIT_SWITCH_CODE="$S/sc.txt" bash "$kit/check-switch-rows.sh" "$R"; }
+tree c1; rows
+check "#2808: rows read on exactly their side pass" '[ $rc = 0 ] && grep -q "^rows=ok web_switch_rows=3 switch_code_rows=1" <<<"$out" && grep -q "^code rows ok NOEVIA_QA_FRONT" <<<"$out"'
+echo 'NOEVIA_QA_FRON ^1$ front' >>"$S/ws.txt"; rows
+check "#2808: a mistyped key is refused and named (nothing reads it)" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_QA_FRON declared=front code_reads=none" <<<"$out" && grep -q "^rows=refused" <<<"$out"'
+tree c2; sed -i "s/^NOEVIA_QA_BOTH .*/NOEVIA_QA_BOTH ^on\$ front/; s/^NOEVIA_QA_CORE .*/NOEVIA_QA_CORE ^1\$ both/" "$S/ws.txt"; rows
+check "#2808: a side that is not the code's is refused both ways" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_QA_BOTH declared=front code_reads=both" <<<"$out" && grep -q "^ROW_WRONG NOEVIA_QA_CORE declared=both code_reads=core" <<<"$out"'
+tree c3; printf 'NOEVIA_QA_LATE ^1$ front\n' >>"$S/ws.txt"; printf '// "NOEVIA_QA_LATE"\n#[cfg(test)]\nmod tests { const K: &str = "NOEVIA_QA_LATE"; }\n' >"$R/rs/bins/noevia-server/src/late.rs"; mkdir -p "$R/rs/bins/web-supervisor/src"; printf '"NOEVIA_QA_LATE"\n' >"$R/rs/bins/web-supervisor/src/main.rs"; rows
+check "#2808: a key named only in comments, a test module or another binary is read by nothing" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_QA_LATE declared=front code_reads=none" <<<"$out"'
+tree c4; printf 'NOEVIA_QA_FRONT rs/bins/noevia-server/src/qa.rs pub const SWITCH: &str = "NOEVIA_QA_FRONTX";\nNOEVIA_QA_NOPE core/server/x.cjs\n' >>"$S/sc.txt"; rows
+check "#2808: a switch-code row that does not hold, or names an unknown key, is refused" '[ $rc = 1 ] && grep -q "^CODE_ROW_FAILS NOEVIA_QA_FRONT" <<<"$out" && grep -q "^CODE_ROW_KEY_UNKNOWN NOEVIA_QA_NOPE" <<<"$out"'
+tree c5; printf 'NOEVIA_QA_FRONT ^1$\nNOEVIA_QA_CORE ^1$ core\n' >>"$S/ws.txt"; rows
+check "#2808: a row without its side, and a repeated row, are refused" '[ $rc = 1 ] && grep -q "^ROW_UNREADABLE NOEVIA_QA_FRONT" <<<"$out" && grep -q "^ROW_DUPLICATE NOEVIA_QA_CORE" <<<"$out"'
+tree c6; printf 'NOEVIA_QA_FRON ^1$ front' >>"$S/ws.txt"; rows
+check "#2808: a table whose last row has no final newline is refused (read would skip that row)" '[ $rc = 64 ] && grep -q rows_error=table_without_final_newline <<<"$out"'
+tree c7; printf 'NOEVIA_QA_DECL ^1$ front\nNOEVIA_QA_ATTR ^1$ front\nNOEVIA_QA_TMOD ^1$ front\n' >>"$S/ws.txt"; F7=$R/rs/bins/noevia-server/src
+printf '#[cfg(test)]\nmod tests;\n#[cfg(test)] mod backing_tests;\npub const K: &str = "NOEVIA_QA_DECL";\n#[cfg(test)]\n#[allow(dead_code)]\nmod more {\n    const A: &str = "NOEVIA_QA_ATTR";\n}\n' >"$F7/lib.rs"
+printf 'const T: &str = "NOEVIA_QA_TMOD";\n' >"$F7/backing_tests.rs"; mkdir -p "$R/rs/crates/qb/src"
+printf '#[cfg(test)] mod qb_tests; // test helpers\nmod real;\n#[cfg(test)] use std::fmt;\nmod inline {\n    pub const B: &str = "NOEVIA_QA_INL";\n}\n' >"$R/rs/crates/qb/src/lib.rs"; printf 'pub const R: &str = "NOEVIA_QA_REAL";\n' >"$R/rs/crates/qb/src/real.rs"
+printf 'NOEVIA_QA_REAL ^1$ front\nNOEVIA_QA_INL ^1$ front\n' >>"$S/ws.txt"; rows
+check "#2808: a declared test module (mod x;) does not end the file, its own file and an attributed test module do not count" '[ $rc = 1 ] && grep -q "^row ok NOEVIA_QA_DECL side=front" <<<"$out" && grep -q "^ROW_WRONG NOEVIA_QA_ATTR declared=front code_reads=none" <<<"$out" && grep -q "^ROW_WRONG NOEVIA_QA_TMOD declared=front code_reads=none" <<<"$out" && grep -q "^row ok NOEVIA_QA_REAL side=front" <<<"$out" && grep -q "^row ok NOEVIA_QA_INL side=front" <<<"$out"'
+run bash "$kit/check-switch-rows.sh" "$work/none"
+check "#2808: an unreadable tree is refused (exit 64)" '[ $rc = 64 ] && grep -q rows_error=tree_unreadable <<<"$out"'
 
 # ---------------- stamp.sh ----------------
 setup t1; run bash -c "echo 'body line' | bash '$K/stamp.sh' '$S/x.GATE' GATE"

@@ -9,9 +9,10 @@
 # switch flipped or a Diary key set after the cutover) is KEPT and its key name printed, never a value. With no other
 # difference the result is byte-identical to the backup (asserted).
 # Switches (#2638, #2639): every web switch (web-switches.txt) still set after that must be one the target release can
-# run: its Rust front names the key and switch-code.txt's files are there. Otherwise the rollback refuses and names the
-# key; with --drop-unsupported it removes that key's .env line and its web override line in the same edit (the switch is
-# then off on the old image: say so in LIVE-SWITCHES.md). A web override line whose .env line is gone is named as stale.
+# run: the code lines of the side(s) web-switches.txt names for it (front, core or both; comments, Rust test modules,
+# test files and other binaries do not count, #2686) read the key, and switch-code.txt's rows hold. Otherwise the
+# rollback refuses and names the key; with --drop-unsupported it removes that key's .env line and its web override line
+# in the same edit (the switch is then off on the old image: say so in LIVE-SWITCHES.md). A web override line whose .env line is gone is named as stale.
 # The preflight files listed in PREFLIGHT_FILES come back from <tools/preflight>.bak.before-<RELEASE_ID>; `current` points
 # at the old release. DRY=1 prints what it would change (key names only) and changes nothing.
 # Refuses inside 04:00-04:30 America/New_York, while a flip, cutover or Diary step runs (shared lock), or when the live
@@ -70,23 +71,17 @@ later=$(env_keys_differing "$B/.env" "$W/env" | tr '\n' ' ')
 [ -n "$later" ] || cmp -s "$W/env" "$B/.env" || die env_differs_from_backup
 
 # ---- switches the target cannot run ----
-# The key as a whole word in the front's source (bins/*/src, crates/*/src; never tests/).
-names_in_front() { local f; while IFS= read -r f; do grep -qswF -- "$1" "$f" && return 0; done < <({ find "$TT"/rs/bins/*/src "$TT"/rs/crates/*/src -type f -name '*.rs' 2>/dev/null || true; } | LC_ALL=C sort); return 1; }
-rows_hold() { local k p s
-  while read -r k p s; do
-    case "$k" in '' | '#'*) continue ;; esac; [ "$k" = "$1" ] || continue
-    [ -f "$TT/$p" ] || return 1; [ -z "$s" ] || grep -qF -- "$s" "$TT/$p" || return 1
-  done <"$HERE/switch-code.txt"; return 0; }
+# The side(s) web-switches.txt names read the key in the target's code lines, and its switch-code.txt rows hold (lib.sh).
 unsup=; stale=
 cp "$OVR" "$W/ovr"
-while read -r k _; do
+while read -r k _ side _ || [ -n "$k" ]; do
   case "$k" in '' | '#'*) continue ;; esac
   v=$(env_get "$W/env" "$k")
   if [ "$v" = - ] || [ -z "$v" ]; then
     ovr_block "$OVR" web | grep -qxF -- "$(ovr_line "$k")" && stale="$stale$k "
     continue
   fi
-  names_in_front "$k" && rows_hold "$k" && continue
+  kit_reads "$TT" "$k" "${side:-}" && kit_row_holds "$TT" "$HERE/switch-code.txt" "$k" && continue
   unsup="$unsup$k "
   if [ $DROP = 1 ]; then env_put "$W/env" "$k" - >"$W/env.n"; mv "$W/env.n" "$W/env"; ovr_drop "$W/ovr" web "$k" >"$W/ovr.n"; mv "$W/ovr.n" "$W/ovr"; fi
 done <"$HERE/web-switches.txt"

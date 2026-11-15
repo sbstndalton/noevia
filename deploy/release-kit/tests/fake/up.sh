@@ -19,3 +19,5 @@ if [ "$svc" = web ]; then
 else
   : >"$d/logs"; if grep -qE '^DIARY_RUST_(ANSWER|INDEX)=(shadow|on)$|^DIARY_RUST_(ROUTES|WRITES)=.' "$d/Env"; then echo '1 /usr/local/bin/noevia-diary' >"$d/top"; else : >"$d/top"; fi
 fi
+# $FAKE/on_up, when present, runs once after a recreate (a test changes another container right then) and is removed.
+if [ -f "$FAKE/on_up" ]; then mv "$FAKE/on_up" "$FAKE/on_up.ran"; bash "$FAKE/on_up.ran"; fi
