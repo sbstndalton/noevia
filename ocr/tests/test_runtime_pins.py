@@ -6,8 +6,8 @@ from pathlib import Path
 def test_native_sidecar_runtime_defaults_match_merged_s4():
     root = Path(__file__).resolve().parents[2]
     expected = {
-        "NOEVIA_RS_REF": "86c77d2532e9ece60b131414fd1995c2cc62045e",
-        "NOEVIA_RS_SHA256": "768bf0dc502fdc262661ca2438a79e8b956ca2116c02aa82abdd4bb4faef363c",
+        "NOEVIA_RS_REF": "6e47e5970d8b49d8f1375688a86fec83c18418dc",
+        "NOEVIA_RS_SHA256": "eff5f7f24adb946fd3688faaedb3f9bfcc677110def7c5327453c6094795ef9a",
     }
     for service in ("ocr", "diary", "model-manager", "docling", "laya"):
         text = (root / service / "Dockerfile").read_text()
