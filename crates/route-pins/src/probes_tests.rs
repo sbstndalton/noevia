@@ -616,3 +616,144 @@ fn here_strings_drop_trailing_empty_lines_and_never_read_nothing() {
         ]
     );
 }
+
+/// noevia df816a8a build/web-supervisor.sh, verbatim: line 318 (a one-line marker read), 326-332 + 348-352 (a
+/// helper whose program reads "$1", and its caller), 423-433 (a program spanning lines that reads its argument) and
+/// 529-530 (the argument through a variable).
+const SUPERVISOR_NODE: &str = r###"machines_core_owner="$(node -e "try { const m = require('./server/rust-inference-machines.cjs'); if (m.MACHINES_CLIENT_MARKER === 'noevia-inference-machines-client/1') process.stdout.write('rust'); } catch {}" 2>/dev/null || true)"
+auto_roles_core_owner() {
+  [ -f "$1" ] || { echo none; return; }
+  command -v node >/dev/null 2>&1 || { echo invalid; return; }
+  local auto_roles_bound="timeout -k 2 10"
+  command -v timeout >/dev/null 2>&1 || { echo invalid; return; }
+  $auto_roles_bound node -e '
+    const fs = require("node:fs"), vm = require("node:vm");
+    process.stdout.write(value === "rust-auto-roles-write" && markers.length === 1 ? "rust" : "invalid");
+  ' "$1" 2>/dev/null || echo invalid
+}
+auto_roles_write_owner="$(auto_roles_core_owner "$PWD/server/rust-auto-roles-write.cjs")"
+auto_roles_write_front=none
+source_startup_core=none
+if [ -f "$PWD/server/rust-source-startup.cjs" ]; then
+  source_startup_core="$(timeout -k 2 10 node -e '
+    const fs=require("node:fs"),vm=require("node:vm");
+    try {
+      const src=fs.readFileSync(process.argv[1],"utf8");
+      const value=vm.runInNewContext("const module={exports:{}};"+src+"\nmodule.exports.RUST_SOURCE_STARTUP_OWNED",{}, {timeout:2000});
+      process.stdout.write(value === "rust-source-startup-v1" ? "v1" : "invalid");
+    } catch { process.stdout.write("invalid"); }
+  ' "$PWD/server/rust-source-startup.cjs" 2>/dev/null)" || source_startup_core=invalid
+fi
+source_client_file="$PWD/server/project-store-client.cjs"
+source_client_marker="$(node -e 'const c=require(process.argv[1]); if(c.SOURCE_JOBS_CLIENT_MARKER) process.stdout.write(c.SOURCE_JOBS_CLIENT_MARKER)' "$source_client_file" 2>/dev/null || true)"
+"###;
+
+fn loads(file: &str) -> ProbeKind {
+    ProbeKind::Known {
+        file: file.into(),
+        filter: Filter::Raw,
+        here: false,
+        test: Test::Loads {
+            via: "node -e".into(),
+        },
+    }
+}
+
+#[test]
+fn node_programs_load_core_modules() {
+    let p = scan("build/web-supervisor.sh", SUPERVISOR_NODE);
+    let got: Vec<(usize, &ProbeKind)> = p.iter().map(|p| (p.line, &p.kind)).collect();
+    let evaluated = ProbeKind::Known {
+        file: "server/rust-auto-roles-write.cjs".into(),
+        filter: Filter::Raw,
+        here: false,
+        test: Test::Evaluated {
+            helper: "auto_roles_core_owner".into(),
+        },
+    };
+    assert_eq!(
+        got,
+        vec![
+            (12, &evaluated),
+            (1, &loads("server/rust-inference-machines.cjs")),
+            (16, &loads("server/rust-source-startup.cjs")),
+            (26, &loads("server/project-store-client.cjs")),
+        ]
+    );
+    // The helper's own `node -e … "$1"` (line 7) and `command -v node` (line 4) are no probes.
+    assert!(p.iter().all(|p| p.line != 7 && p.line != 4));
+    // In the assembler a `require('./server/…')` is relative to an unknown working directory: not read.
+    let line1 = SUPERVISOR_NODE.lines().next().unwrap();
+    assert!(scan("deploy/tools/assemble-release.sh", line1).is_empty());
+    // `--eval`, `-p`, a double-quoted program with `\"` inside, a comment line, a bare-word program.
+    let p = scan(
+        "build/web-supervisor.sh",
+        "x=\"$(node --eval \"require('./server/a.cjs'); \\\" \" 2>/dev/null)\"\n\
+         # node -e \"require('./server/b.cjs')\"\n\
+         node -p 'require(process.argv[1]).X' \"$PWD/server/c.cjs\"\n\
+         node -e \"$prog\"\n\
+         node -e x \"$PWD/server/d.cjs\"\n",
+    );
+    let got: Vec<(usize, &ProbeKind)> = p.iter().map(|p| (p.line, &p.kind)).collect();
+    assert_eq!(
+        got,
+        vec![(1, &loads("server/a.cjs")), (3, &loads("server/c.cjs"))]
+    );
+    // A computed argument of a core-reading line is listed.
+    let p = scan(
+        "build/web-supervisor.sh",
+        "node -e 'require(process.argv[1])' \"$core_dir/x.cjs\"\n",
+    );
+    assert!(matches!(
+        p.as_slice(),
+        [Probe {
+            kind: ProbeKind::Dynamic { file: None, .. },
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn a_loaded_module_blocks_on_any_file_it_requires() {
+    let p = scan("build/web-supervisor.sh", SUPERVISOR_NODE);
+    let base = tree(&[
+        (
+            "server/rust-inference-machines.cjs",
+            "const h = require('./machines-helper.cjs');\nmodule.exports = { MACHINES_CLIENT_MARKER: h.M };\n",
+        ),
+        ("server/machines-helper.cjs", "module.exports = { M: 'a' };\n"),
+        ("server/other.cjs", "1\n"),
+        ("server/rust-source-startup.cjs", "module.exports = {};\n"),
+    ]);
+    // An unrelated file: nothing.
+    let mut after = base.clone();
+    after.insert("server/other.cjs".into(), "2\n".into());
+    assert!(flips(&p, &base, &after).clean());
+    // The helper the machines module requires: that probe is undecided (blocks), the others are not read.
+    let mut after = base.clone();
+    after.insert(
+        "server/machines-helper.cjs".into(),
+        "module.exports = { M: 'b' };\n".into(),
+    );
+    let e = flips(&p, &base, &after);
+    assert_eq!(e.unchecked.len(), 1);
+    assert_eq!(e.unchecked[0].0.line, 1);
+    assert_eq!(e.unchecked[0].1, "node -e loads the module and its requires");
+    assert!(e.flips.is_empty() && !e.clean());
+    // Deleting a loaded module: undecided before, "no file" after: still blocks, as unchecked.
+    let mut after = base.clone();
+    after.remove("server/rust-source-startup.cjs");
+    let e = flips(&p, &base, &after);
+    assert_eq!(
+        e.unchecked.iter().map(|(p, _)| p.line).collect::<Vec<_>>(),
+        vec![16]
+    );
+    // The helper a deleted require pointed at is still read from the tree before.
+    let mut after = base.clone();
+    after.insert(
+        "server/rust-inference-machines.cjs".into(),
+        "module.exports = { MACHINES_CLIENT_MARKER: 'a' };\n".into(),
+    );
+    after.remove("server/machines-helper.cjs");
+    assert_eq!(flips(&p, &base, &after).unchecked.len(), 1);
+}

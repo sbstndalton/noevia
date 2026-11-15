@@ -24,8 +24,9 @@
 
 use crate::ere::{self, Regex};
 use crate::jsspan;
+use crate::reach;
 use crate::recheck::Tree;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Which lines of the file a probe reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +66,10 @@ pub enum Test {
     /// A script helper that evaluates the module (`lease_core_version`, `auto_roles_core_owner`, …: node reads its
     /// exports). Not answered here: a change to the file is undecided, so the train refuses to apply it.
     Evaluated { helper: String },
+    /// `node -e '…'` loads the module with Node's own `require` (the supervisor's marker reads, a script that reads
+    /// `process.argv[1]`): the module and every file its static requires reach run, so a change to any of them is
+    /// undecided.
+    Loads { via: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -715,7 +720,186 @@ pub fn scan(name: &str, script: &str) -> Vec<Probe> {
             }
         }
     }
+    node_evals(name, script, &ctx, &mut out);
     out
+}
+
+/// The flags after which `node` takes a program text.
+const NODE_PROGRAM_FLAGS: &[&str] = &["--eval", "--print", "-e", "-p"];
+
+/// `node -e '<program>' ARGS…` (also `-p`, `--eval`, `--print`), the program possibly spanning lines: every core
+/// module it loads, as [`Test::Loads`] at the line of `node`. A `require('./server/X')` literal in the program
+/// counts in the supervisor, whose working directory is core's root (it reads `$PWD/server/…`); an argument naming a
+/// core file counts in any script (the program reads `process.argv[1]`). A positional argument (`"$1"`) is a
+/// helper's own body (its callers are the probes); any other computed argument is a [`ProbeKind::Dynamic`].
+fn node_evals(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) {
+    let supervisor = name.ends_with("web-supervisor.sh");
+    let mut from = 0usize;
+    while let Some(rel) = script.get(from..).and_then(|s| s.find("node ")) {
+        let at = from + rel;
+        from = at + "node ".len();
+        let before = script.get(..at).unwrap_or_default();
+        if !before
+            .chars()
+            .next_back()
+            .is_none_or(|c| matches!(c, ' ' | '\t' | '\n' | '(' | ';' | '|' | '&'))
+        {
+            continue;
+        }
+        let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+        let line_no = before.matches('\n').count() + 1;
+        let line = script
+            .get(line_start..)
+            .unwrap_or_default()
+            .split('\n')
+            .next()
+            .unwrap_or_default();
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        let after = script
+            .get(from..)
+            .unwrap_or_default()
+            .trim_start_matches([' ', '\t']);
+        let Some(flag) = NODE_PROGRAM_FLAGS
+            .iter()
+            .find(|f| after.strip_prefix(**f).is_some_and(|r| r.starts_with([' ', '\t'])))
+        else {
+            continue;
+        };
+        let program_at = after
+            .get(flag.len()..)
+            .unwrap_or_default()
+            .trim_start_matches([' ', '\t']);
+        let mut chars = program_at.chars();
+        let Some(q) = chars.next().filter(|c| *c == '\'' || *c == '"') else {
+            // `node -e "$prog"` is a quote too; a bare word program is not read.
+            continue;
+        };
+        let rest = chars.as_str();
+        let Some(end) = closing_quote(rest, q) else {
+            continue;
+        };
+        let program = rest.get(..end).unwrap_or_default();
+        let tail = rest
+            .get(end + 1..)
+            .unwrap_or_default()
+            .split('\n')
+            .next()
+            .unwrap_or_default();
+        let mut kinds: Vec<ProbeKind> = Vec::new();
+        let push_file = |file: String, kinds: &mut Vec<ProbeKind>| {
+            let kind = ProbeKind::Known {
+                file,
+                filter: Filter::Raw,
+                here: false,
+                test: Test::Loads {
+                    via: "node -e".into(),
+                },
+            };
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        };
+        if supervisor {
+            for spec in reach::requires(program) {
+                match spec.strip_prefix("./") {
+                    Some(path) if path.starts_with("server/") && !path.contains("..") => {
+                        push_file(path.to_string(), &mut kinds);
+                    }
+                    _ if spec.contains("server/") => kinds.push(ProbeKind::Dynamic {
+                        file: None,
+                        why: format!("node requires {spec} (not a plain core path)"),
+                    }),
+                    _ => {}
+                }
+            }
+        }
+        let toks = tokens(tail);
+        let mut j = 0usize;
+        while let Some(t) = toks.get(j) {
+            if is_end(t) {
+                break;
+            }
+            match t {
+                Tok::Op(_) => {
+                    // A redirection and its target.
+                    j += 2;
+                    continue;
+                }
+                Tok::Word(w) => {
+                    // `"$1"` reads as an empty literal then the variable.
+                    let positional = w.iter().any(|p| matches!(p, Part::Var(_)))
+                        && w.iter().all(|p| match p {
+                            Part::Lit(s) => s.is_empty(),
+                            Part::Var(v) => v.chars().all(|c| c.is_ascii_digit()),
+                            Part::Subst(_) => false,
+                        });
+                    if !positional {
+                        match ctx.core_path(w) {
+                            Some(Some(file)) => push_file(file, &mut kinds),
+                            Some(None) => {}
+                            None if line.contains("core") || tail.contains("core") => {
+                                kinds.push(ProbeKind::Dynamic {
+                                    file: None,
+                                    why: "node reads a file computed at run time".into(),
+                                });
+                            }
+                            None => {}
+                        }
+                    }
+                }
+            }
+            j += 1;
+        }
+        for kind in kinds {
+            out.push(Probe {
+                script: name.to_string(),
+                line: line_no,
+                text: line.trim().to_string(),
+                kind,
+            });
+        }
+    }
+}
+
+/// The byte offset of the quote that closes a shell `'…'` (the next `'`) or `"…"` (the next `"` not escaped by
+/// `\`) whose text starts at `text`.
+fn closing_quote(text: &str, q: char) -> Option<usize> {
+    if q == '\'' {
+        return text.find('\'');
+    }
+    let mut escaped = false;
+    for (i, c) in text.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '"' => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The module and every file its static relative requires reach in `tree` (what `node` runs when it loads it).
+fn loaded(tree: &Tree, file: &str) -> BTreeSet<String> {
+    let none = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut stack = vec![file.to_string()];
+    while let Some(f) = stack.pop() {
+        if !seen.insert(f.clone()) {
+            continue;
+        }
+        let Some(text) = tree.get(&f) else {
+            continue;
+        };
+        for spec in reach::requires(text) {
+            if let Some(next) = reach::resolve(tree, &none, &f, spec) {
+                stack.push(next);
+            }
+        }
+    }
+    seen
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -933,7 +1117,7 @@ pub fn answer(probe: &Probe, tree: &Tree) -> Option<Answer> {
     let Some(text) = tree.get(file) else {
         return Some(match test {
             Test::Requires { .. } => Answer::Requires("no"),
-            Test::Grep { .. } | Test::Evaluated { .. } => Answer::Missing,
+            Test::Grep { .. } | Test::Evaluated { .. } | Test::Loads { .. } => Answer::Missing,
         });
     };
     Some(match test {
@@ -949,6 +1133,7 @@ pub fn answer(probe: &Probe, tree: &Tree) -> Option<Answer> {
         }
         Test::Requires { module } => requires_answer(text, module),
         Test::Evaluated { helper } => Answer::Unchecked(format!("{helper} evaluates the module")),
+        Test::Loads { via } => Answer::Unchecked(format!("{via} loads the module and its requires")),
     })
 }
 
@@ -998,8 +1183,14 @@ pub fn flips(probes: &[Probe], before: &Tree, after: &Tree) -> Effect {
                     effect.unresolved.push(p.clone());
                 }
             }
-            ProbeKind::Known { file, .. } => {
-                if !changed(file) {
+            ProbeKind::Known { file, test, .. } => {
+                let touched = match test {
+                    Test::Loads { .. } => loaded(before, file)
+                        .union(&loaded(after, file))
+                        .any(|f| changed(f.as_str())),
+                    _ => changed(file),
+                };
+                if !touched {
                     continue;
                 }
                 let (Some(b), Some(a)) = (answer(p, before), answer(p, after)) else {
