@@ -90,7 +90,7 @@ impl User {
 
 /// What the snapshot says: the served catalogue (None: unknown), the roles on other machines and the
 /// machine models to list.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Published {
     pub catalogue: Option<Vec<String>>,
     pub machine_roles: Vec<String>,
@@ -263,15 +263,21 @@ pub async fn serve(
     }
     // Asks Node to publish (the demand marker); when it was idle the snapshot is waited for, up to
     // two seconds, while the roles file is read. With NOEVIA_RUST_AUTO_ROLES_STATE=1 the state is
-    // built here instead (auto_roles_state.rs) and Node is not asked.
-    let state = if crate::auto_roles_state::enabled() {
+    // built here instead (auto_roles_state.rs) and Node is not asked; with `shadow` Node's answers and the
+    // state built here is compared off the request path.
+    let mode = crate::auto_roles_state::mode();
+    let state = if mode == crate::auto_roles_state::Mode::On {
         crate::auto_roles_state::build(app).await.unwrap_or_default()
     } else {
         let published_dir = data_dir.clone();
         let state = app.demand.read(data_dir.clone(), move |now| {
             published_checked(&published_dir, now)
         });
-        state.await.unwrap_or_default()
+        let state = state.await;
+        if mode == crate::auto_roles_state::Mode::Shadow {
+            crate::auto_roles_state::shadow(app, state.clone());
+        }
+        state.unwrap_or_default()
     };
     let writer = app.auto_roles.user(&user);
     let done = tokio::task::spawn_blocking(move || {

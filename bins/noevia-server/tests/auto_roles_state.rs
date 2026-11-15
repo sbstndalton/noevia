@@ -89,10 +89,22 @@ fn case(name: &str) -> Case {
 const EMPTY: &str = r#"{"catalogue":null,"machineRoles":[],"machineModels":[]}"#;
 
 #[test]
-fn the_switch_is_exactly_one() {
-    assert!(auto_roles_state::switch_on(Some("1")));
-    for off in [None, Some(""), Some("0"), Some("true"), Some(" 1"), Some("1 "), Some("on")] {
-        assert!(!auto_roles_state::switch_on(off), "{off:?}");
+fn the_switch_is_exactly_one_or_shadow() {
+    use auto_roles_state::{mode_of, Mode};
+    assert_eq!(mode_of(Some("1")), Mode::On);
+    assert_eq!(mode_of(Some("shadow")), Mode::Shadow);
+    for off in [
+        None,
+        Some(""),
+        Some("0"),
+        Some("true"),
+        Some(" 1"),
+        Some("1 "),
+        Some("on"),
+        Some("Shadow"),
+        Some("shadow "),
+    ] {
+        assert_eq!(mode_of(off), Mode::Off, "{off:?}");
     }
     assert_eq!(auto_roles_state::SWITCH, "NOEVIA_RUST_AUTO_ROLES_STATE");
     assert_eq!(
@@ -247,6 +259,39 @@ fn what_the_route_answers_from_a_built_state() {
         auto_roles_routes::answer(roles, &published),
         r#"{"configured":true,"roles":{"fast":"alpha","smart":"qa-remote","vision":"ghost"},"missing":[{"role":"vision","model":"ghost"}],"machineModels":[{"model":"qa-remote","machine":{"id":"m1","name":"Rock"},"roles":["smart"]}]}"#
     );
+}
+
+#[test]
+fn the_shadow_names_the_fields_that_differ_and_nothing_else() {
+    use auto_roles_routes::Published;
+    use auto_roles_state::{differences, shadow_line};
+    let core = Published {
+        catalogue: Some(vec!["qa-alpha".into()]),
+        machine_roles: vec!["smart".into()],
+        machine_models: vec![wtf16::parse(r#"{"model":"qa-remote","machine":{"id":"m1","name":"Rock"},"roles":["smart"]}"#).unwrap()],
+    };
+    assert!(differences(&core, &core).is_empty());
+    assert_eq!(shadow_line(Some(&core), Some(&core)), None);
+    // Core's file unusable or stale: nothing to compare.
+    assert_eq!(shadow_line(Some(&core), None), None);
+    assert_eq!(shadow_line(None, None), None);
+    assert_eq!(
+        shadow_line(None, Some(&core)).as_deref(),
+        Some("auto-roles state shadow: unavailable here, core's file usable")
+    );
+    let mut native = core.clone();
+    native.catalogue = None;
+    native.machine_models.clear();
+    assert_eq!(differences(&native, &core), ["catalogue", "machineModels"]);
+    let line = shadow_line(Some(&native), Some(&core)).unwrap();
+    assert_eq!(line, "auto-roles state shadow: differs in catalogue, machineModels");
+    // Field names only: no model or machine name reaches the log.
+    for private in ["qa-alpha", "qa-remote", "Rock", "m1"] {
+        assert!(!line.contains(private), "{line}");
+    }
+    let mut native = core.clone();
+    native.machine_roles = vec!["fast".into(), "smart".into()];
+    assert_eq!(differences(&native, &core), ["machineRoles"]);
 }
 
 #[test]
@@ -418,6 +463,73 @@ fn with_the_switch_on_the_front_builds_the_state_itself() {
     );
     assert!(out.status.success(), "{log}");
     assert!(log.contains("1 passed"), "the child ran no test: {log}");
+}
+
+/// Runs in a child process with the switch at `shadow`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn child_shadow_answers_from_cores_file_and_compares() {
+    if std::env::var_os(CHILD).is_none() {
+        return; // only as the child of the next test
+    }
+    assert_eq!(auto_roles_state::mode(), auto_roles_state::Mode::Shadow);
+    let (dir, front, _engine, facts) = rig(&[]).await;
+    // Core's file: another catalogue, the same machine roles and models as the registry gives.
+    let models = r#"[{"model":"qa-remote-smart","machine":{"id":"m1","name":"Rock"},"roles":["smart"]}]"#;
+    std::fs::write(
+        dir.path().join(auto_roles_routes::SNAPSHOT_FILE),
+        format!(
+            r#"{{"version":1,"kind":"auto-roles","writtenAt":{},"everyMs":15000,"catalogue":[{{"name":"qa-other","missingFile":false}}],"machineRoles":["smart"],"machineModels":{models}}}"#,
+            noevia_server::identity::now_ms()
+        ),
+    )
+    .unwrap();
+    let (status, body) = get(front.addr, auto_roles_routes::PATH, ADMIN).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["missing"],
+        serde_json::json!([{"role":"fast","model":"qa-alpha"},{"role":"vision","model":"qa-ghost"}]),
+        "core's file answers"
+    );
+    assert_eq!(body["machineModels"], j(models));
+    assert!(dir.path().join(noevia_server::snapshot::DEMAND_FILE).exists());
+    // The comparison runs off the request path: wait (bounded) for its engine read, then for its line.
+    for _ in 0..100 {
+        if facts.count("/internal/models/facts") >= 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+}
+
+#[test]
+fn with_the_switch_at_shadow_cores_file_answers_and_the_difference_is_logged() {
+    if std::env::var_os(CHILD).is_some() {
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "child_shadow_answers_from_cores_file_and_compares",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD, "1")
+        .env(auto_roles_state::SWITCH, "shadow")
+        .output()
+        .unwrap();
+    let log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{log}");
+    assert!(log.contains("1 passed"), "the child ran no test: {log}");
+    assert!(
+        log.contains("auto-roles state shadow: differs in catalogue\n"),
+        "only the catalogue differs: {log}"
+    );
+    assert!(!log.contains("qa-other") && !log.contains("qa-alpha"), "{log}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

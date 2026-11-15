@@ -11,8 +11,9 @@
 //!   `inference_machines::target`); here the registry is read once and `target` asked in process.
 //!
 //! Behind `NOEVIA_RUST_AUTO_ROLES_STATE=1` (read once; unset or any other value: core's snapshot file, as
-//! today). On, the GET builds the state per request and no longer touches the demand marker for it, so
-//! core stops building it once nothing else asks (the health route still touches the marker for its own
+//! today; `shadow`: core's file answers and the state built here is compared with it, see [`Mode::Shadow`]).
+//! On, the GET builds the state per request and no longer touches the demand marker for it, so core stops
+//! building it once nothing else asks (the health route still touches the marker for its own
 //! snapshot). The state goes through the very reader of core's file ([`crate::auto_roles_routes::from_state`]),
 //! so both paths answer from the same interpretation.
 //!
@@ -43,15 +44,80 @@ pub const SWITCH: &str = "NOEVIA_RUST_AUTO_ROLES_STATE";
 /// core chat-machines.cjs `CHAT_ROLES` (the key order of `ROLE_LABEL`).
 pub const CHAT_ROLES: [&str; 5] = ["fast", "smart", "code", "creative", "vision"];
 
-/// `NOEVIA_RUST_AUTO_ROLES_STATE=1`, read once.
-pub fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| switch_on(std::env::var(SWITCH).ok().as_deref()))
+/// What the switch says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Unset or any other value: core's file, as today.
+    Off,
+    /// `1`: the state is built here; core is not asked.
+    On,
+    /// `shadow`: core's file answers; the state built here is compared with it off the request path and
+    /// each difference logged by field name only (no model or machine names).
+    Shadow,
 }
 
-/// The switch's rule: exactly `1`.
-pub fn switch_on(raw: Option<&str>) -> bool {
-    raw == Some("1")
+/// The switch's rule: exactly `1` or exactly `shadow`.
+pub fn mode_of(raw: Option<&str>) -> Mode {
+    match raw {
+        Some("1") => Mode::On,
+        Some("shadow") => Mode::Shadow,
+        _ => Mode::Off,
+    }
+}
+
+/// `NOEVIA_RUST_AUTO_ROLES_STATE`, read once.
+pub fn mode() -> Mode {
+    static MODE: OnceLock<Mode> = OnceLock::new();
+    *MODE.get_or_init(|| mode_of(std::env::var(SWITCH).ok().as_deref()))
+}
+
+/// The switch is `1`.
+pub fn enabled() -> bool {
+    mode() == Mode::On
+}
+
+/// The fields in which the state built here differs from core's (`[]`: the same).
+pub fn differences(native: &Published, core: &Published) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if native.catalogue != core.catalogue {
+        out.push("catalogue");
+    }
+    if native.machine_roles != core.machine_roles {
+        out.push("machineRoles");
+    }
+    if native.machine_models != core.machine_models {
+        out.push("machineModels");
+    }
+    out
+}
+
+/// The shadow's log line for one comparison (`None`: nothing to say). `core` is core's file as the route
+/// read it (`None`: unusable or stale, which is not compared), `native` the state built here.
+pub fn shadow_line(native: Option<&Published>, core: Option<&Published>) -> Option<String> {
+    let core = core?;
+    let Some(native) = native else {
+        return Some("auto-roles state shadow: unavailable here, core's file usable".to_owned());
+    };
+    let fields = differences(native, core);
+    (!fields.is_empty()).then(|| format!("auto-roles state shadow: differs in {}", fields.join(", ")))
+}
+
+/// Builds the state here and compares it with core's, off the request path (one at a time: a comparison
+/// still running skips the next).
+pub fn shadow(app: &Arc<crate::App>, core: Option<Published>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if core.is_none() || BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let app = Arc::clone(app);
+    tokio::spawn(async move {
+        let native = build(&app).await;
+        if let Some(line) = shadow_line(native.as_ref(), core.as_ref()) {
+            eprintln!("{line}");
+        }
+        BUSY.store(false, Ordering::Release);
+    });
 }
 
 /// Core's build threw (`machinesUnavailable`): nothing is published.
