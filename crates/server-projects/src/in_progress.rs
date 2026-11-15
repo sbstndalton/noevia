@@ -138,7 +138,10 @@ impl Drop for Hold {
 /// What projects.json is on disk now (device, inode, size, modification time): every save replaces
 /// the file, so a cleanup that read its list without the lock can tell that a record landed since.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ListStamp(Result<Option<(u64, u64, u64, i64, i64)>, u64>);
+pub struct ListStamp(Result<Option<FileId>, u64>);
+
+/// Device, inode, size, modification seconds and nanoseconds.
+type FileId = (u64, u64, u64, i64, i64);
 
 /// The [`ListStamp`] of `dir/projects.json`; take it BEFORE reading the list.
 pub fn list_stamp(dir: &Path) -> ListStamp {

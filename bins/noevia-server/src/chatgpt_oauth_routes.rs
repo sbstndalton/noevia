@@ -581,8 +581,7 @@ struct Row {
 /// Whether `now` holds exactly `was`'s sign-in under another ciphertext (re-sealed, not signed in again).
 fn resealed_only(now: &Row, was: &Row) -> bool {
     let same = |a: &Tokens, b: &Tokens| {
-        a.access.as_str() == b.access.as_str()
-            && a.refresh.as_ref().map(|r| r.as_str()) == b.refresh.as_ref().map(|r| r.as_str())
+        *a.access == *b.access && a.refresh.as_deref() == b.refresh.as_deref()
     };
     now.state == was.state && matches!((&now.tokens, &was.tokens), (Some(a), Some(b)) if same(a, b))
 }

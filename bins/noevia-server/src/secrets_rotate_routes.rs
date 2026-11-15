@@ -66,8 +66,10 @@ pub const SWITCH: &str = "NOEVIA_RUST_SECRETS_ROTATE";
 
 /// noevia#2791: per data folder, a digest of the current key this process read at its start; `None`
 /// where none could be read then (a key Node made after the front started is not checked).
-static START_KEYS: std::sync::Mutex<Vec<(PathBuf, Option<[u8; 32]>)>> =
-    std::sync::Mutex::new(Vec::new());
+static START_KEYS: std::sync::Mutex<Vec<StartKey>> = std::sync::Mutex::new(Vec::new());
+
+/// A data folder and the digest of its current key at the start.
+type StartKey = (PathBuf, Option<[u8; 32]>);
 
 fn current_digest(keys: &SecretKeys) -> [u8; 32] {
     use sha2::Digest;

@@ -188,13 +188,16 @@ fn kiwix_box(app: &App) -> Option<bool> {
     value
 }
 
+/// The last registered kiwix value and the controller it was read from.
+type LastKiwix = Option<(usize, bool)>;
+
 /// [`kiwix_box`]'s rule over what was read (noevia#2667): core's registered value when it can be read
 /// (kept as the controller's last), else the last one read from this controller, else not ready.
 fn settle_kiwix(
     registered: Option<bool>,
-    last: Option<(usize, bool)>,
+    last: LastKiwix,
     key: usize,
-) -> (Option<bool>, Option<(usize, bool)>) {
+) -> (Option<bool>, LastKiwix) {
     match registered {
         Some(v) => (Some(v), Some((key, v))),
         None => (last.filter(|(k, _)| *k == key).map(|(_, v)| v), last),
