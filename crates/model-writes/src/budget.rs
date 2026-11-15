@@ -183,3 +183,176 @@ pub fn put(
         Err(refusal) => answer(400, refusal, None),
     })
 }
+
+// ── `get()`: the figure core enforces, read from the settings row ─────────────────────────────
+
+/// What `store.get(KEY)` gave (features.cjs `settingsStore`: `SELECT value FROM settings WHERE
+/// key=?` through better-sqlite3, then `?.value`), by SQLite storage class.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stored {
+    /// No row (`undefined`).
+    Missing,
+    /// A NULL value.
+    Null,
+    /// An INTEGER (a JS number).
+    Integer(i64),
+    /// A REAL (a JS number).
+    Real(f64),
+    /// TEXT, as its bytes (better-sqlite3 decodes UTF-8, a bad sequence as U+FFFD).
+    Text(Vec<u8>),
+    /// A BLOB (a `Buffer`; `JSON.parse` reads it as `String(buffer)`, UTF-8).
+    Blob(Vec<u8>),
+    /// The read threw (the database could not be opened or read).
+    Failed,
+}
+
+/// What `Number(JSON.parse(store.get(KEY) || 'null')?.budgetGib)` came to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Parsed {
+    /// It ran: the number (often NaN).
+    Number(f64),
+    /// It threw (the read, `JSON.parse`, or a `Number()` of an object with its own `toString`).
+    Threw,
+    /// `JSON.parse` reads the text but this port cannot hold it ([`js_json::wtf16::Refusal::Unsupported`]:
+    /// a number outside the `f64` range, very deep nesting, U+10F800..U+10FFFF). The caller has no figure.
+    Unsupported,
+}
+
+/// `Number(value)` over a parsed JSON value, `Err` where it throws (ToPrimitive of an object
+/// whose own `toString` is not callable).
+pub fn js_number(v: &JValue) -> Result<f64, js_json::CoerceError> {
+    Ok(match v {
+        JValue::Undefined => f64::NAN,
+        JValue::Null => 0.0,
+        JValue::Bool(b) => f64::from(u8::from(*b)),
+        JValue::Num(n) => *n,
+        JValue::Str(s) => js::string_to_number(s),
+        // ToPrimitive, then StringToNumber: `Number([])` is 0, `Number([null])` 0, `Number([[5]])` 5,
+        // `Number([1, 2])` NaN, `Number({})` NaN.
+        JValue::Arr(_) | JValue::Obj(_) => js::string_to_number(&js_json::to_js_string(v)?),
+    })
+}
+
+/// `JSON.parse(text)?.budgetGib` then `Number()`.
+fn number_of_text(text: &str) -> Parsed {
+    match js_json::wtf16::parse(text) {
+        Ok(v) => match js_number(v.get("budgetGib")) {
+            Ok(n) => Parsed::Number(n),
+            Err(_) => Parsed::Threw,
+        },
+        Err(js_json::wtf16::Refusal::Unsupported) => Parsed::Unsupported,
+        Err(_) => Parsed::Threw,
+    }
+}
+
+/// `Number(JSON.parse(store.get(KEY) || 'null')?.budgetGib)`.
+pub fn parse_stored(stored: &Stored) -> Parsed {
+    match stored {
+        Stored::Failed => Parsed::Threw,
+        // `undefined || 'null'`, `null || 'null'`.
+        Stored::Missing | Stored::Null => Parsed::Number(f64::NAN),
+        // A non-zero number is `JSON.parse(String(n))`, a number again, whose `.budgetGib` is
+        // `undefined`; 0 is falsy (`'null'`). Either way NaN.
+        Stored::Integer(_) | Stored::Real(_) => Parsed::Number(f64::NAN),
+        // '' is falsy: `JSON.parse('null')`.
+        Stored::Text(bytes) if bytes.is_empty() => Parsed::Number(f64::NAN),
+        // A Buffer is truthy even when empty (`JSON.parse('')` throws).
+        Stored::Text(bytes) | Stored::Blob(bytes) => number_of_text(&String::from_utf8_lossy(bytes)),
+    }
+}
+
+/// `createInferenceBudget`'s memory between reads: `lastKnown` and `unreadableLogged`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Memory {
+    pub last_known: Option<f64>,
+    pub unreadable_logged: bool,
+}
+
+/// One `savedGib(when)`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Saved {
+    /// The figure (`lastKnown` after the read) and the line Node logs, if it logs one.
+    Figure(Option<f64>, Option<String>),
+    /// [`Parsed::Unsupported`]: no figure; the memory is left as it was.
+    Unsupported,
+}
+
+impl Memory {
+    /// `savedGib(when)` over what the store gave. `when` is `' at startup'` for the read
+    /// `createInferenceBudget` makes, `''` for every other.
+    pub fn saved_gib(&mut self, stored: &Stored, when: &str) -> Saved {
+        match parse_stored(stored) {
+            Parsed::Number(v) => {
+                // `lastKnown = v > 0 ? v : null` (NaN > 0 is false; Infinity is kept).
+                self.last_known = (v > 0.0).then_some(v);
+                self.unreadable_logged = false;
+                Saved::Figure(self.last_known, None)
+            }
+            Parsed::Threw => {
+                let mut line = None;
+                if !self.unreadable_logged {
+                    self.unreadable_logged = true;
+                    line = Some(format!(
+                        "[inference-budget] saved budget could not be read{when}; using {}.",
+                        if self.last_known.is_none() {
+                            "deployment limit"
+                        } else {
+                            "the last known figure"
+                        }
+                    ));
+                }
+                Saved::Figure(self.last_known, line)
+            }
+            Parsed::Unsupported => Saved::Unsupported,
+        }
+    }
+}
+
+/// `get()`'s answer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Figure {
+    pub budget_gib: f64,
+    /// `source`: `'admin'` when a figure is saved, else `'deployment'`.
+    pub admin: bool,
+    pub default_gib: f64,
+    pub range: Range,
+    pub limited: bool,
+}
+
+/// `get()` once `savedGib()` gave `saved`: the saved figure, else the deployment's, held to
+/// the host's range ("a host with less RAM than when the figure was saved still gets a budget
+/// it can hold").
+pub fn figure(saved: Option<f64>, default_gib: f64, r: Range) -> Figure {
+    let raw = saved.unwrap_or(default_gib);
+    // `Math.min(r.maxGib, Math.max(r.minGib, raw))`; `raw` is never NaN.
+    let budget_gib = r.max_gib.min(r.min_gib.max(raw));
+    Figure {
+        budget_gib,
+        admin: saved.is_some(),
+        default_gib,
+        range: r,
+        // `budgetGib !== raw`.
+        limited: budget_gib != raw,
+    }
+}
+
+impl Figure {
+    /// The object `get()` returns, in its key order.
+    pub fn to_json(&self) -> JValue {
+        JValue::obj([
+            ("budgetGib", JValue::Num(self.budget_gib)),
+            (
+                "source",
+                JValue::from(if self.admin { "admin" } else { "deployment" }),
+            ),
+            ("defaultGib", JValue::Num(self.default_gib)),
+            ("minGib", JValue::Num(self.range.min_gib)),
+            ("maxGib", JValue::Num(self.range.max_gib)),
+            (
+                "hostRamGib",
+                self.range.host_ram_gib.map_or(JValue::Null, JValue::Num),
+            ),
+            ("limited", JValue::Bool(self.limited)),
+        ])
+    }
+}
