@@ -47,14 +47,20 @@ function mkdirIn(at) {
 function hold(dir, projectId) {
   const at = folder(dir, projectId);
   const file = path.join(at, `core-${BOOT}-${seq++}`);
-  try {
-    if (!fs.statSync(dir).isDirectory()) throw Object.assign(new Error('not a folder'), { code: 'ENOTDIR' });
-    mkdirIn(path.join(dir, DIR));
-    mkdirIn(at);
-    fs.writeFileSync(file, '', { flag: 'wx', mode: 0o600 });
-  } catch (err) {
-    console.warn(`[projects] a project operation's marker could not be written: ${err && err.code || 'error'}`);
-    return () => {};
+  // The front removes empty marker folders when its last marker goes (in_progress.rs tidy), so a folder
+  // made a moment ago may be gone again: made again, a few times.
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      if (!fs.statSync(dir).isDirectory()) throw Object.assign(new Error('not a folder'), { code: 'ENOTDIR' });
+      mkdirIn(path.join(dir, DIR));
+      mkdirIn(at);
+      fs.writeFileSync(file, '', { flag: 'wx', mode: 0o600 });
+      break;
+    } catch (err) {
+      if (err && err.code === 'ENOENT' && attempt < 3 && fs.existsSync(dir)) continue;
+      console.warn(`[projects] a project operation's marker could not be written: ${err && err.code || 'error'}`);
+      return () => {};
+    }
   }
   let released = false;
   return () => {
@@ -158,13 +164,17 @@ function removeUnlessBusy(dir, projectId, victims, readAt, origins = originFolde
   } catch { return; }
   recover(dir, projectId, origins);
   const aside = path.join(at, `.pruning-core-${BOOT}-${seq++}`);
-  try {
-    mkdirIn(path.join(dir, DIR));
-    mkdirIn(at);
-    mkdirIn(aside);
-  } catch (err) {
-    console.warn(`[documents] cleanup skipped: ${err && err.code || 'error'}`);
-    return;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      mkdirIn(path.join(dir, DIR));
+      mkdirIn(at);
+      mkdirIn(aside);
+      break;
+    } catch (err) {
+      if (err && err.code === 'ENOENT' && attempt < 3) continue; // tidied by the front meanwhile
+      console.warn(`[documents] cleanup skipped: ${err && err.code || 'error'}`);
+      return;
+    }
   }
   const tagged = Object.entries(origins).filter(([, f]) => typeof f === 'string');
   const moved = [];
