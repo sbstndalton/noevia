@@ -28,6 +28,8 @@ pub const SCRUBBED: &[&str] = &[
     "NOEVIA_FRONT_CLIENT_IP",
     "NOEVIA_LEGACY_CLAIM_BIN",
     "NOEVIA_START_ID",
+    // Set only on the front the supervisor starts alone (front_only.rs).
+    "NOEVIA_FRONT_ONLY",
 ];
 
 /// Retired deployment switches (sbstndalton/noevia#1071): a leftover only warns and reaches no process.
@@ -45,6 +47,23 @@ pub const RETIRED: &[&str] = &[
     "NOEVIA_RUST_STORAGE_BROWSE",
     "NOEVIA_RUST_PROJECTS",
     "NOEVIA_RUST_PROJECT_WRITES",
+];
+
+/// Every name the checks and the plan read (noevia#2702 item 2): a value that is not UTF-8 would read
+/// as empty there (skipping the code-net guard's refusal, or taking a garbled NOEVIA_FRONT as rust),
+/// where the script compared the bytes and refused. Such a value refuses the start. Kept honest by
+/// `every_name_the_code_reads_is_listed`.
+pub const READ: &[&str] = &[
+    "COWORK_CODE_NET_ADDR",
+    "COWORK_DAV_PORT",
+    "NOEVIA_FRONT",
+    "NOEVIA_SERVER_BIN",
+    "NOEVIA_SUPERVISOR_ENSURE",
+    "NOEVIA_SUPERVISOR_FRONT_ONLY",
+    "PATH",
+    "UI_DATA_DIR",
+    "UI_HOST",
+    "UI_PORT",
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -91,6 +110,15 @@ impl Env {
         }
     }
 
+    /// The first name of [`READ`] whose value is set but not valid UTF-8.
+    pub fn non_utf8_read(&self) -> Option<&'static str> {
+        READ.iter().copied().find(|name| {
+            self.vars
+                .get(OsStr::new(name))
+                .is_some_and(|v| v.to_str().is_none())
+        })
+    }
+
     pub fn remove(&mut self, name: &str) {
         self.vars.remove(OsStr::new(name));
     }
@@ -134,10 +162,63 @@ mod tests {
     }
 
     #[test]
+    fn a_non_utf8_value_of_a_read_name_is_found_and_others_are_not() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = || OsString::from_vec(vec![b'1', 0xff, b'2']);
+        let env = Env::from_pairs([(OsString::from("OTHER"), bad())]);
+        assert_eq!(env.non_utf8_read(), None);
+        let env = Env::from_pairs([
+            (OsString::from("UI_PORT"), OsString::from("8021")),
+            (OsString::from("COWORK_CODE_NET_ADDR"), bad()),
+        ]);
+        assert_eq!(env.non_utf8_read(), Some("COWORK_CODE_NET_ADDR"));
+        assert_eq!(env.get("COWORK_CODE_NET_ADDR"), "");
+    }
+
+    /// Every `get("…")`, `get_or("…"` and `is_set("…")` name in the crate's non-test code is in
+    /// READ (or is only removed: SCRUBBED and RETIRED never reach a check).
+    #[test]
+    fn every_name_the_code_reads_is_listed() {
+        let sources = [
+            include_str!("lib.rs"),
+            include_str!("pairing.rs"),
+            include_str!("plan.rs"),
+            include_str!("supervise.rs"),
+            include_str!("ensure.rs"),
+            include_str!("front_only.rs"),
+        ];
+        let mut seen = 0;
+        for src in sources {
+            // Non-test code only, with whitespace dropped so a call rustfmt splits across lines
+            // (`env` then `.get_or("…"` on the next line) is still one call.
+            let code: String = src
+                .split("#[cfg(test)]")
+                .next()
+                .unwrap()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            for call in [".get(\"", ".get_or(\"", ".is_set(\""] {
+                for (at, _) in code.match_indices(call) {
+                    let rest = &code[at + call.len()..];
+                    let name = &rest[..rest.find('"').unwrap()];
+                    assert!(READ.contains(&name), "{name} is read but not in READ");
+                    seen += 1;
+                }
+            }
+        }
+        assert!(
+            seen >= 10,
+            "only {seen} reads found: the scan no longer matches the code"
+        );
+    }
+
+    #[test]
     fn scrub_drops_confirmations_and_warns_for_each_retired_switch_even_empty() {
         let mut env = Env::from_pairs([
             ("NOEVIA_RUST_AUTH_CONFIRMED", "1"),
             ("NOEVIA_START_ID", "spoof"),
+            ("NOEVIA_FRONT_ONLY", "1"),
             ("NOEVIA_RUST_AUTH", ""),
             ("NOEVIA_RUST_PROJECTS", "1"),
             ("KEEP", "1"),
@@ -148,6 +229,10 @@ mod tests {
         assert!(warnings[1].contains("NOEVIA_RUST_PROJECTS is retired"));
         assert!(!env.is_set("NOEVIA_RUST_AUTH_CONFIRMED"));
         assert!(!env.is_set("NOEVIA_START_ID"));
+        assert!(
+            !env.is_set("NOEVIA_FRONT_ONLY"),
+            "a pair front never believes it is alone"
+        );
         assert!(!env.is_set("NOEVIA_RUST_AUTH"));
         assert!(env.is_set("KEEP"));
     }

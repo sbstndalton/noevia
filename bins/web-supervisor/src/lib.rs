@@ -7,10 +7,15 @@
 //! with a per-start store secret and start id; if either exits the other is stopped (the front
 //! first, bounded, then Core) and the container exits non-zero; SIGTERM/SIGINT exit 0.
 //!
+//! With `NOEVIA_SUPERVISOR_FRONT_ONLY=1` (off by default) there is no Core: the front is prepared
+//! and started alone (front_only.rs).
+//!
 //! Behaviour oracle: tests/parity/test-web-supervisor.sh (the script's own suite, copied with the
 //! script at noevia 11bf2da7) runs against this binary in tests/parity.rs.
 
+pub mod ensure;
 pub mod env;
+pub mod front_only;
 pub mod pairing;
 pub mod plan;
 pub mod supervise;
@@ -21,16 +26,29 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use env::Env;
-use pairing::{CoreView, Features, NodeOut, Refusal};
+use pairing::{Bound, CoreView, Features, NodeOut, Refusal};
 
-/// How long one `node -e` probe or the `--features` query may run before it is stopped (TERM, then
-/// KILL two seconds later, as the script's `timeout -k 2 10`). The script bounded only some probes;
-/// here every one is, so a hanging require cannot hold the container's start forever.
+/// The script's `timeout -k 2 10`, kept for the three probes it bounded (then KILL two seconds
+/// after the TERM).
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The probes and the `--features` query the script left unbounded: a cold or loaded host may be
+/// slow there, so the limit is generous, and a run it stops refuses with its own message rather
+/// than reading as a pairing mismatch (noevia#2702 item 1). It still keeps a hung require from
+/// holding the container's start forever.
+pub const OPEN_PROBE_TIMEOUT: Duration = Duration::from_secs(120);
 const PROBE_KILL_AFTER: Duration = Duration::from_secs(2);
 
-/// Runs a command with the given environment, stdout captured, stderr dropped, bounded in time.
-pub fn run_bounded(mut cmd: Command, env: &Env, cwd: &Path) -> NodeOut {
+/// The time limit of a bound.
+pub fn limit(bound: Bound) -> Duration {
+    match bound {
+        Bound::Script => PROBE_TIMEOUT,
+        Bound::Open => OPEN_PROBE_TIMEOUT,
+    }
+}
+
+/// Runs a command with the given environment, stdout captured, stderr dropped, stopped at `limit`
+/// (TERM, then KILL two seconds later).
+pub fn run_bounded(mut cmd: Command, env: &Env, cwd: &Path, limit: Duration) -> NodeOut {
     cmd.env_clear()
         .envs(env.vars())
         .current_dir(cwd)
@@ -56,10 +74,10 @@ pub fn run_bounded(mut cmd: Command, env: &Env, cwd: &Path) -> NodeOut {
             Err(_) => break None,
         }
         let elapsed = started.elapsed();
-        if !termed && elapsed >= PROBE_TIMEOUT {
+        if !termed && elapsed >= limit {
             supervise::signal(child.id(), nix::sys::signal::Signal::SIGTERM);
             termed = true;
-        } else if elapsed >= PROBE_TIMEOUT + PROBE_KILL_AFTER {
+        } else if elapsed >= limit + PROBE_KILL_AFTER {
             let _ = child.kill();
             let _ = child.wait();
             break None;
@@ -70,6 +88,7 @@ pub fn run_bounded(mut cmd: Command, env: &Env, cwd: &Path) -> NodeOut {
     NodeOut {
         ok: status.is_some_and(|s| s.success()) && !termed,
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        timed_out: termed,
     }
 }
 
@@ -97,10 +116,10 @@ impl CoreView for FsCore<'_> {
     fn is_file(&self, rel: &str) -> bool {
         self.path(rel).is_file()
     }
-    fn node(&self, script: &str, args: &[String]) -> NodeOut {
+    fn node(&self, script: &str, args: &[String], bound: Bound) -> NodeOut {
         let mut cmd = Command::new("node");
         cmd.arg("-e").arg(script).args(args);
-        run_bounded(cmd, self.env, &self.dir)
+        run_bounded(cmd, self.env, &self.dir, limit(bound))
     }
     fn has_node(&self) -> bool {
         on_path(self.env.get("PATH"), "node")
@@ -130,16 +149,35 @@ fn random(n: usize) -> Vec<u8> {
     }
 }
 
+const DEFAULT_SERVER_BIN: &str = "/usr/local/bin/noevia-server";
+
+/// The data directory both children use: UI_DATA_DIR, or Core's own `server/ui-data`.
+pub fn data_dir(env: &Env, cwd: &Path) -> PathBuf {
+    match env.get("UI_DATA_DIR") {
+        "" => cwd.join("server/ui-data"),
+        dir => PathBuf::from(dir),
+    }
+}
+
+/// What a start runs: the pair (the script's behaviour) or, behind its switch, the front alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Start {
+    Pair(plan::Launch),
+    FrontOnly(front_only::Solo),
+}
+
 /// Everything before the launch: the refusal (exit 2) or the plan.
-pub fn prepare(
-    env: &mut Env,
-    cwd: &Path,
-    warn: &mut dyn FnMut(String),
-) -> Result<plan::Launch, Refusal> {
+pub fn prepare(env: &mut Env, cwd: &Path, warn: &mut dyn FnMut(String)) -> Result<Start, Refusal> {
     for w in env.scrub() {
         warn(w);
     }
     let env: &Env = env;
+    // noevia#2702 item 2: the script compared these bytes; a value read as empty here would not.
+    if let Some(name) = env.non_utf8_read() {
+        return Err(Refusal(format!(
+            "web-supervisor: {name} is not valid UTF-8; set it to a plain value"
+        )));
+    }
     // Rust is the only front (#1071, #2094): unset or empty means rust.
     match env.get_or("NOEVIA_FRONT", "rust") {
         "rust" => {}
@@ -147,42 +185,91 @@ pub fn prepare(
         other => return Err(Refusal(format!("web-supervisor: NOEVIA_FRONT must be rust, got '{other}'"))),
     }
     let bin = env
-        .get_or("NOEVIA_SERVER_BIN", "/usr/local/bin/noevia-server")
+        .get_or("NOEVIA_SERVER_BIN", DEFAULT_SERVER_BIN)
         .to_owned();
     if !executable(Path::new(&bin)) {
         return Err(Refusal("web-supervisor: NOEVIA_FRONT=rust but this image has no noevia-server (its NOEVIA_RS_REF predates bins/noevia-server); update the image".to_owned()));
     }
     let mut cmd = Command::new(&bin);
     cmd.arg("--features");
-    let features = Features::parse(&run_bounded(cmd, env, cwd).stdout);
+    let answer = run_bounded(cmd, env, cwd, OPEN_PROBE_TIMEOUT);
+    if answer.timed_out {
+        return Err(Refusal(format!("web-supervisor: noevia-server --features did not answer within {} s; this is not a pairing mismatch: retry the start", OPEN_PROBE_TIMEOUT.as_secs())));
+    }
+    let features = Features::parse(&answer.stdout);
+    if front_only::enabled(env) {
+        // No Core: none of its files, markers or `node` are looked at.
+        let solo = front_only::plan(
+            env,
+            &bin,
+            &features,
+            &data_dir(env, cwd),
+            &random(32),
+            &random(16),
+        )?;
+        for w in &solo.warnings {
+            warn(w.clone());
+        }
+        return Ok(Start::FrontOnly(solo));
+    }
     let core = FsCore {
         dir: cwd.to_path_buf(),
         env,
     };
     let paired = pairing::check(env, &bin, &features, &core, warn)?;
-    let launch = plan::plan(env, &bin, &paired, &random(32), &random(16))?;
+    let mut launch = plan::plan(env, &bin, &paired, &random(32), &random(16))?;
+    launch.ensure = ensure::plan(env, &bin, &features, &data_dir(env, cwd))?;
     for w in &launch.warnings {
         warn(w.clone());
     }
-    Ok(launch)
+    Ok(Start::Pair(launch))
+}
+
+const SECRET: &[&str] = &["NOEVIA_PROJECT_STORE_TOKEN", "NOEVIA_START_ID"];
+
+fn describe_child(out: &mut String, name: &str, spec: &plan::ChildSpec) {
+    out.push_str(format!("{name} {} {}", spec.program, spec.args.join(" ")).trim_end());
+    for (k, v) in spec
+        .set
+        .iter()
+        .filter(|(k, _)| !SECRET.contains(&k.as_str()))
+    {
+        out.push_str(&format!(" {k}={v}"));
+    }
+    out.push('\n');
+}
+
+fn describe_steps(out: &mut String, steps: &[plan::ChildSpec]) {
+    for step in steps {
+        out.push_str(&format!(
+            "ensure {} {}\n",
+            step.program,
+            step.args.join(" ")
+        ));
+    }
+}
+
+/// The secret-free summary `--check` prints for either kind of start.
+pub fn describe_start(start: &Start) -> String {
+    match start {
+        Start::Pair(launch) => describe(launch),
+        Start::FrontOnly(solo) => {
+            let mut out = String::from("web-supervisor: front only (no Core)\n");
+            describe_child(&mut out, "front", &solo.front);
+            describe_steps(&mut out, &solo.ensure);
+            out
+        }
+    }
 }
 
 /// The secret-free summary `--check` prints: what each child would be told, never the store
 /// secret or the start id.
 pub fn describe(launch: &plan::Launch) -> String {
-    const SECRET: &[&str] = &["NOEVIA_PROJECT_STORE_TOKEN", "NOEVIA_START_ID"];
     let mut out = String::from("web-supervisor: pair ok\n");
     for (name, spec) in [("node", &launch.node), ("front", &launch.front)] {
-        out.push_str(format!("{name} {} {}", spec.program, spec.args.join(" ")).trim_end());
-        for (k, v) in spec
-            .set
-            .iter()
-            .filter(|(k, _)| !SECRET.contains(&k.as_str()))
-        {
-            out.push_str(&format!(" {k}={v}"));
-        }
-        out.push('\n');
+        describe_child(&mut out, name, spec);
     }
+    describe_steps(&mut out, &launch.ensure);
     out
 }
 
@@ -197,20 +284,20 @@ pub fn run() -> i32 {
         return 2;
     };
     let mut warn = |w: String| eprintln!("{w}");
-    let launch = match prepare(&mut env, &cwd, &mut warn) {
-        Ok(launch) => launch,
+    let start = match prepare(&mut env, &cwd, &mut warn) {
+        Ok(start) => start,
         Err(Refusal(msg)) => {
             eprintln!("{msg}");
             return 2;
         }
     };
     if check_only {
-        print!("{}", describe(&launch));
+        print!("{}", describe_start(&start));
         return 0;
     }
-    let data = match env.get("UI_DATA_DIR") {
-        "" => cwd.join("server/ui-data"),
-        dir => PathBuf::from(dir),
-    };
-    supervise::supervise(&env, &data, &launch)
+    let data = data_dir(&env, &cwd);
+    match &start {
+        Start::Pair(launch) => supervise::supervise(&env, &data, &cwd, launch),
+        Start::FrontOnly(solo) => supervise::supervise_solo(&env, &data, &cwd, solo),
+    }
 }
