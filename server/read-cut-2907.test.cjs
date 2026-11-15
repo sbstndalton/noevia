@@ -13,6 +13,8 @@ const crypto = require('node:crypto');
 const { pairSafeEnd, clipSafe } = require('./read-cut.cjs');
 const sources = require('./document-sources.cjs');
 const skills = require('./instruction-skills.cjs');
+// The file read resolves names through dav-parse.wasm (project-file-names.cjs), as the other toolbox tests.
+const skipWasm = !fs.existsSync(process.env.DAV_PARSE_WASM || require('./dav-parse-wasm.cjs').DEFAULT_WASM) && process.env.DAV_PARSE_WASM_REQUIRED !== '1' && 'dav-parse.wasm not built';
 
 const ENV = 'NOEVIA_INAPP_CLIP_SAFE';
 function withSwitch(value, fn) {
@@ -62,7 +64,7 @@ test('a page read through an emoji: today halves it, the safe read pages it whol
   });
 });
 
-test('a file read whose 8 000-unit cut halves an emoji', async () => {
+test('a file read whose 8 000-unit cut halves an emoji', { skip: skipWasm }, async () => {
   const { executeToolCall } = require('./toolboxes.cjs').createToolboxes({ documentSources: sources, workspace: () => ({ dir: root }) });
   const files = [{ name: 'QA-cut.md', content: 'x'.repeat(7999) + '\u{1F600}y' }, { name: 'QA-fit.md', content: 'x'.repeat(7998) + '\u{1F600}' }];
   const call = (name) => executeToolCall({ id: 'qa-p', files }, 'read_project_file', JSON.stringify({ name }));
@@ -88,20 +90,20 @@ test("an instruction skill's part ends before a halved pair and names that offse
   };
   const endOf = (out) => Number(/Continue with offset (\d+)\.$/.exec(out)[1]);
   const probe = project(skillFile(null));
-  const end = endOf(skills.read(probe, probe.files[0], probe, 0, 400));
+  const end = endOf(skills.read(probe, probe.files[0], probe, 0, 500));
   assert.ok(end > head.length + 2 && end < head.length + 598, `the probe cut lands in the body (${end})`);
   const p = project(skillFile(end - 1)); // the high half is the last unit of the first part
   const f = p.files[0];
   withSwitch(undefined, () => {
-    const out = skills.read(p, f, p, 0, 400);
+    const out = skills.read(p, f, p, 0, 500);
     assert.equal(endOf(out), end);
     assert.match(out, /\ud83d\nSkill is not loaded in full/);
   });
   withSwitch('1', () => {
-    const out = skills.read(p, f, p, 0, 400);
+    const out = skills.read(p, f, p, 0, 500);
     assert.equal(endOf(out), end - 1);
     assert.doesNotMatch(out, /[\ud800-\udbff](?![\udc00-\udfff])/);
-    const next = skills.read(p, f, p, end - 1, 400);
+    const next = skills.read(p, f, p, end - 1, 500);
     assert.ok(next.includes('\n\n\u{1F600}x'), 'the next part starts with the whole pair');
   });
 });
