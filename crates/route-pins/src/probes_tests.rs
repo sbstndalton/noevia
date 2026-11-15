@@ -1380,20 +1380,30 @@ fn a_variable_with_several_values_names_each_file() {
         vec![(5, Some("server/b.cjs"))]
     );
     assert!(!e.clean());
-    // The expansion is bounded: past MAX_CANDIDATES texts the word names no file.
+    // The expansion is bounded: past MAX_CANDIDATES texts the word names no file, and it blocks on any change
+    // (#2878 item 3), also on a line that does not say "core".
     let mut many = String::new();
     for i in 0..6 {
         many.push_str(&format!("p=\"$tree/core/{i}\"\nq=\"x{i}\"\n"));
     }
-    many.push_str("grep -q 'x' \"$p/$q/$q\" # core\n");
+    many.push_str("grep -q 'x' \"$p/$q/$q\"\n");
     let p = scan("s", &many);
+    let why = format!("{TOO_MANY_FILES} ({MAX_CANDIDATES}): the file is computed at run time");
     assert_eq!(
         p.last().map(|q| q.kind.clone()),
         Some(ProbeKind::Dynamic {
             file: None,
-            why: "the file is computed at run time".into(),
+            why: why.clone(),
         })
     );
+    let e = flips(&p, &base, &after);
+    assert_eq!(
+        (e.dynamic.len(), e.unresolved.len(), e.clean()),
+        (1, 0, false)
+    );
+    assert!(report(&e).contains(&why));
+    // Nothing changed: nothing blocks.
+    assert!(flips(&p, &base, &base).clean());
 }
 
 #[test]

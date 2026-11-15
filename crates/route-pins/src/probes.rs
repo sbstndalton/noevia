@@ -436,6 +436,28 @@ fn all_assignments(script: &str) -> BTreeMap<String, Vec<Vec<Part>>> {
 /// At most this many texts per word when variables with several values are expanded.
 const MAX_CANDIDATES: usize = 32;
 
+/// What [`Ctx::candidates`] makes of a word.
+enum Expansion {
+    Texts(Vec<String>),
+    /// A part is computed at run time.
+    Unknown,
+    /// More than [`MAX_CANDIDATES`] texts.
+    TooMany,
+}
+
+/// [`Ctx::core_candidates`] went past [`MAX_CANDIDATES`].
+struct TooMany;
+
+/// The `why` of a computed probe whose file word has more than [`MAX_CANDIDATES`] expansions: it names no file but
+/// may read any, so it blocks an apply whenever any file changes (p24 review #2878 item 3), where other computed
+/// probes of no file are only listed.
+pub const TOO_MANY_FILES: &str = "the file word has more expansions than the reader follows";
+
+/// Whether a computed probe of no file blocks ([`TOO_MANY_FILES`]).
+fn blocks_without_file(why: &str) -> bool {
+    why.starts_with(TOO_MANY_FILES)
+}
+
 struct Ctx<'a> {
     vars: &'a BTreeMap<String, Option<Vec<Part>>>,
     /// Every value of each name ([`all_assignments`]): a word over a name assigned twice reads one of them.
@@ -464,9 +486,10 @@ impl Ctx<'_> {
     }
 
     /// Every text the word can have when each variable takes one of the values the script assigns it (a variable
-    /// assigned once is that value; `$tree`/`$PWD` kept). Empty when a part is never assigned, is a substitution,
-    /// or the expansion exceeds [`MAX_CANDIDATES`] (then the caller keeps its computed probe of no file).
-    fn candidates(&self, parts: &[Part], depth: usize) -> Vec<String> {
+    /// assigned once is that value; `$tree`/`$PWD` kept). [`Expansion::Unknown`] when a part is never assigned or
+    /// is a substitution (also a loop or `read` variable, see [`all_assignments`]); [`Expansion::TooMany`] when the
+    /// expansion exceeds [`MAX_CANDIDATES`].
+    fn candidates(&self, parts: &[Part], depth: usize) -> Expansion {
         let mut texts = vec![String::new()];
         for p in parts {
             let options: Vec<String> = match p {
@@ -479,18 +502,20 @@ impl Ctx<'_> {
                     let one = self.vars.get(v).and_then(Option::as_ref).map(std::slice::from_ref);
                     let values = one.or_else(|| self.all.get(v).map(Vec::as_slice));
                     for value in values.unwrap_or_default() {
-                        let sub = self.candidates(value, depth + 1);
-                        if sub.is_empty() {
-                            return Vec::new();
+                        match self.candidates(value, depth + 1) {
+                            Expansion::Texts(sub) => o.extend(sub),
+                            other => return other,
                         }
-                        o.extend(sub);
                     }
                     o
                 }
                 _ => Vec::new(),
             };
-            if options.is_empty() || texts.len() * options.len() > MAX_CANDIDATES {
-                return Vec::new();
+            if options.is_empty() {
+                return Expansion::Unknown;
+            }
+            if texts.len().saturating_mul(options.len()) > MAX_CANDIDATES {
+                return Expansion::TooMany;
             }
             texts = texts
                 .iter()
@@ -498,19 +523,25 @@ impl Ctx<'_> {
                 .collect();
         }
         texts.dedup();
-        texts
+        Expansion::Texts(texts)
     }
 
-    /// The core files a computed file word can name ([`Ctx::candidates`] that start in core), deduplicated.
-    fn core_candidates(&self, parts: &[Part]) -> BTreeSet<String> {
-        self.candidates(parts, 0)
+    /// The core files a computed file word can name ([`Ctx::candidates`] that start in core), deduplicated; Err
+    /// when the expansion is past [`MAX_CANDIDATES`].
+    fn core_candidates(&self, parts: &[Part]) -> Result<BTreeSet<String>, TooMany> {
+        let texts = match self.candidates(parts, 0) {
+            Expansion::Texts(t) => t,
+            Expansion::Unknown => Vec::new(),
+            Expansion::TooMany => return Err(TooMany),
+        };
+        Ok(texts
             .into_iter()
             .filter_map(|t| {
                 t.strip_prefix("$tree/core/")
                     .or_else(|| t.strip_prefix("$PWD/"))
                     .map(str::to_string)
             })
-            .collect()
+            .collect())
     }
 
     /// The core path a file word names: `Some(Some(path))` for core, `Some(None)` for a known non-core path,
@@ -580,7 +611,9 @@ fn dynamic(file: Option<String>, why: &str) -> Found {
 /// A file word computed at run time: one computed probe per core file it can name (a variable the script assigns
 /// several values, p22 review item 8: each blocks on an edit of its file), else one computed probe of no file.
 fn computed_file(ctx: &Ctx, parts: &[Part], why: &str) -> Found {
-    let files = ctx.core_candidates(parts);
+    let Ok(files) = ctx.core_candidates(parts) else {
+        return dynamic(None, &format!("{TOO_MANY_FILES} ({MAX_CANDIDATES}): {why}"));
+    };
     if files.is_empty() {
         return dynamic(None, why);
     }
@@ -1260,8 +1293,9 @@ fn line_probes(ctx: &Ctx, line: &str) -> Vec<ProbeKind> {
                 Found::Elsewhere => continue,
             };
             // A computed probe that names no core path at all is not one of core's (e.g. a helper's own body).
-            if let ProbeKind::Dynamic { file: None, .. } = kind {
-                if !(line.contains("$tree/core")
+            if let ProbeKind::Dynamic { file: None, why } = &kind {
+                if !blocks_without_file(why)
+                    && !(line.contains("$tree/core")
                     || line.contains("$PWD/server")
                     || line.contains("core"))
                 {
@@ -1563,10 +1597,13 @@ fn node_program_start(after: &str) -> Option<&str> {
 }
 
 /// `text` up to its line's end, with the lines a trailing `\` continues joined in (the `\` and newline dropped).
+/// As bash: only a `\` that is the line's last character and not itself escaped continues it (`\ ` at the end is
+/// an escaped blank, `\\` a literal backslash; p24 review #2878 item 5).
 fn continued(text: &str) -> String {
     let mut out = String::new();
     for line in text.split('\n') {
-        match line.trim_end_matches([' ', '\t']).strip_suffix('\\') {
+        let escapes = line.chars().rev().take_while(|c| *c == '\\').count();
+        match line.strip_suffix('\\').filter(|_| escapes % 2 == 1) {
             Some(head) => {
                 out.push_str(head);
                 out.push(' ');
@@ -2200,7 +2237,9 @@ pub struct Effect {
     pub flips: Vec<Flip>,
     /// Known probes of a changed file that could not be decided (an unsupported pattern): read them by hand.
     pub unchecked: Vec<(Probe, String)>,
-    /// Computed probes of a changed file (a pattern or flag this reader cannot decide): they block too.
+    /// Computed probes of a changed file (a pattern or flag this reader cannot decide), and computed probes of no file
+    /// whose file word has too many expansions to follow ([`TOO_MANY_FILES`], whenever any file changed): they block
+    /// too.
     pub dynamic: Vec<Probe>,
     /// Computed probes of no known file (a helper's argument, a loop over modules), listed whenever any file
     /// changed: the pairing loops the train reads by hand (not blocking: they name no file to compare).
@@ -2226,8 +2265,10 @@ pub fn flips(probes: &[Probe], before: &Tree, after: &Tree) -> Effect {
                     effect.dynamic.push(p.clone());
                 }
             }
-            ProbeKind::Dynamic { file: None, .. } => {
-                if any_change {
+            ProbeKind::Dynamic { file: None, why } => {
+                if any_change && blocks_without_file(why) {
+                    effect.dynamic.push(p.clone());
+                } else if any_change {
                     effect.unresolved.push(p.clone());
                 }
             }
