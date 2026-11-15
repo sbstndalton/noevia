@@ -330,9 +330,10 @@ impl FolderSync {
         {
             return Report::AlreadyRunning;
         }
-        let report = self.scan(host);
-        self.running.store(false, Ordering::Release);
-        report
+        // Node's `finally { running = false }`: a host step that panics must not leave every later
+        // scan answering "already running".
+        let _running = Running(&self.running);
+        self.scan(host)
     }
 
     fn scan<H: Host>(&self, host: &H) -> Report {
@@ -452,6 +453,15 @@ fn log_batch<H: Host>(host: &H, batch: &Batch, reload: Option<bool>) {
     }
 }
 
+/// Clears the one-scan-at-a-time flag when the scan ends, however it ends.
+struct Running<'a>(&'a AtomicBool);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// `String(e?.message || e)`: an Error without a message prints as `Error`.
 fn thrown(message: String) -> String {
     if message.is_empty() {
@@ -497,6 +507,47 @@ mod tests {
         assert!(list("not json").is_empty());
         assert!(list(r#"{"other":1}"#).is_empty());
         assert_eq!(list(r#"{"skip":["a",1,{"x":1},"b"]}"#), ["a", "b"]);
+    }
+
+    /// A host whose listing panics (a host bug); every other step is inert.
+    struct Panicking;
+
+    #[allow(clippy::panic)]
+    impl Host for Panicking {
+        fn list_unregistered(&self) -> Result<Vec<String>, Fault> {
+            panic!("host bug")
+        }
+        fn register(&self, _: &str) -> Result<(), Fault> {
+            Ok(())
+        }
+        fn reload_presets(&self) -> Option<bool> {
+            None
+        }
+        fn held_writes(&self) -> bool {
+            false
+        }
+        fn write_presets<T>(
+            &self,
+            write: impl FnOnce() -> T,
+            _: impl FnOnce(&T) -> bool,
+        ) -> Result<(T, Option<bool>), HoldFault<T>> {
+            Ok((write(), None))
+        }
+        fn busy(&self) -> bool {
+            false
+        }
+        fn now(&self) -> u64 {
+            1
+        }
+        fn log(&self, _: &str) {}
+    }
+
+    #[test]
+    fn a_panicking_host_does_not_wedge_later_scans() {
+        let sync = FolderSync::new(None);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sync.run(&Panicking)));
+        assert!(caught.is_err());
+        assert!(!sync.running.load(Ordering::Acquire), "the flag is cleared");
     }
 
     #[test]
