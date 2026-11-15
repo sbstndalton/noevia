@@ -1765,3 +1765,42 @@ fn group_piped_needs_the_group_to_open_at_the_command() {
     let t = tokens("grep x f; } | sort");
     assert!(!group_piped(&t, 0));
 }
+
+#[test]
+fn a_wrapper_passing_its_argument_on_is_read_at_its_calls() {
+    // #2878 item 6: the wrapper's `"$2"` reaches mm's node as `$1`, past a redirection; before, neither call below
+    // was a probe (the redirection shifted the token count, and the wrapper was not a helper).
+    let script = "mm() {\n\
+                  \x20 node -e 'require(process.argv[1])' \"$1\"\n\
+                  }\n\
+                  wrap() {\n\
+                  \x20 mm 2>/dev/null \"$2\"\n\
+                  }\n\
+                  wrap x \"$tree/core/server/w.cjs\"\n\
+                  mm >/dev/null \"$tree/core/server/v.cjs\"\n";
+    let p = scan("s", script);
+    let loads: Vec<(usize, String, String)> = p
+        .iter()
+        .filter_map(|q| match &q.kind {
+            ProbeKind::Known {
+                file,
+                test: Test::Loads { via },
+                ..
+            } => Some((q.line, file.clone(), via.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        loads,
+        vec![
+            (8, "server/v.cjs".to_string(), "mm (node)".to_string()),
+            (7, "server/w.cjs".to_string(), "wrap (node)".to_string()),
+        ]
+    );
+    // The wrapper's own body is no probe.
+    assert!(at(&p, 5).is_empty(), "{p:#?}");
+    let words = |s: &str| call_args(&tokens(s), 0).len();
+    assert_eq!(words("f 2>/dev/null a <<<\"$x\" b | c"), 2);
+    assert_eq!(positional(&[Part::Lit(String::new()), Part::Var("2".into())]), Some(2));
+    assert_eq!(positional(&[Part::Var("x".into())]), None);
+}

@@ -1690,18 +1690,8 @@ fn node_evals(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) -> Vec<
                 }
                 Tok::Word(w) => {
                     // `"$1"` reads as an empty literal then the variable.
-                    let positional = w.iter().any(|p| matches!(p, Part::Var(_)))
-                        && w.iter().all(|p| match p {
-                            Part::Lit(s) => s.is_empty(),
-                            Part::Var(v) => v.chars().all(|c| c.is_ascii_digit()),
-                            Part::Subst(_) => false,
-                        });
-                    if positional {
-                        if let [.., Part::Var(v)] = w.as_slice() {
-                            if let Ok(n) = v.parse::<usize>() {
-                                positionals.push((line_no, n));
-                            }
-                        }
+                    if let Some(n) = positional(w) {
+                        positionals.push((line_no, n));
                     } else {
                         match ctx.core_path(w) {
                             Some(Some(file)) => push_file(file, &mut kinds),
@@ -1783,9 +1773,46 @@ fn continued(text: &str) -> String {
     out
 }
 
+/// The positional parameter a word is (`"$1"`, `$2`), if it is nothing else.
+fn positional(w: &[Part]) -> Option<usize> {
+    let only = w.iter().any(|p| matches!(p, Part::Var(_)))
+        && w.iter().all(|p| match p {
+            Part::Lit(s) => s.is_empty(),
+            Part::Var(v) => v.chars().all(|c| c.is_ascii_digit()),
+            Part::Subst(_) => false,
+        });
+    match w {
+        [.., Part::Var(v)] if only => v.parse().ok(),
+        _ => None,
+    }
+}
+
+/// The argument words of the command whose name is at `toks[k]`, up to the command's end: redirections and their
+/// targets are not arguments (p24 review #2878 item 6: `f 2>/dev/null "$x"` passes `"$x"` as `$1`).
+fn call_args(toks: &[Tok], k: usize) -> Vec<&[Part]> {
+    let mut out = Vec::new();
+    let mut j = k + 1;
+    while let Some(t) = toks.get(j) {
+        if is_end(t) {
+            break;
+        }
+        match t {
+            Tok::Op(_) => j += 2,
+            Tok::Word(w) => {
+                out.push(w.as_slice());
+                j += 1;
+            }
+        }
+    }
+    out
+}
+
 /// A helper (`name() {` … `}`, not an evaluator nor `code_has`/`core_requires`) whose `node` program reads a
 /// positional argument (`node -e '…' "$1"`, line `at` in `positionals`): each call whose N-th argument names a core
 /// file is a [`Test::Loads`] probe of it at the call, a computed N-th argument a computed probe (p22 review item 4).
+/// A helper whose body passes its own `"$M"` on as such an argument reads its M-th argument the same way (p24 review
+/// #2878 item 6: before, the wrapper's calls were never read); a positional argument at a call is the caller's own
+/// body, whose callers are the probes.
 fn positional_node_helpers(
     name: &str,
     script: &str,
@@ -1794,7 +1821,8 @@ fn positional_node_helpers(
     out: &mut Vec<Probe>,
 ) {
     let lines: Vec<&str> = script.lines().collect();
-    let mut helpers: Vec<(String, BTreeSet<usize>, usize, usize)> = Vec::new();
+    // Every helper definition: name, first and last line.
+    let mut defs: Vec<(String, usize, usize)> = Vec::new();
     for (n, line) in lines.iter().enumerate() {
         let t = line.trim_start();
         let fname: String = t
@@ -1808,20 +1836,59 @@ fn positional_node_helpers(
         {
             continue;
         }
-        let last = function_end(&lines, n).unwrap_or(n);
+        defs.push((fname, n, function_end(&lines, n).unwrap_or(n)));
+    }
+    let mut helpers: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    for (fname, first, last) in &defs {
         let args: BTreeSet<usize> = positionals
             .iter()
-            .filter(|(at, _)| (n + 1..=last + 1).contains(at))
+            .filter(|(at, _)| (first + 1..=last + 1).contains(at))
             .map(|(_, a)| *a)
             .filter(|a| *a >= 1)
             .collect();
         if !args.is_empty() {
-            helpers.push((fname, args, n, last));
+            helpers.entry(fname.clone()).or_default().extend(args);
         }
     }
-    for (fname, args, first, last) in &helpers {
+    // Wrappers, to a fixed point (bounded: each round adds an argument or stops).
+    for _ in 0..16 {
+        let mut added = false;
+        for (outer, first, last) in &defs {
+            for line in lines.get(*first..=*last).unwrap_or_default() {
+                for toks in commands(line) {
+                    for (k, t) in toks.iter().enumerate() {
+                        let Some(inner) = lit(Some(t)) else { continue };
+                        let Some(args) = helpers.get(inner) else {
+                            continue;
+                        };
+                        if matches!(toks.get(k + 1), Some(Tok::Op(o)) if o == "(") {
+                            continue;
+                        }
+                        let words = call_args(&toks, k);
+                        let passed: Vec<usize> = args
+                            .iter()
+                            .filter_map(|a| words.get(a.checked_sub(1)?).copied().and_then(positional))
+                            .filter(|m| *m >= 1)
+                            .collect();
+                        for m in passed {
+                            added |= helpers.entry(outer.clone()).or_default().insert(m);
+                        }
+                    }
+                }
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    for (fname, args) in &helpers {
+        let ranges: Vec<(usize, usize)> = defs
+            .iter()
+            .filter(|(d, _, _)| d == fname)
+            .map(|(_, f, l)| (*f, *l))
+            .collect();
         for (n, line) in lines.iter().enumerate() {
-            if (*first..=*last).contains(&n) {
+            if ranges.iter().any(|(f, l)| (*f..=*l).contains(&n)) {
                 continue;
             }
             for toks in commands(line) {
@@ -1831,27 +1898,30 @@ fn positional_node_helpers(
                     {
                         continue;
                     }
+                    let words = call_args(&toks, k);
                     for a in args {
-                        let kind = match toks.get(k + a) {
-                            Some(Tok::Word(w)) if !toks.get(k + 1..=k + a).unwrap_or_default().iter().any(is_end) => {
-                                match ctx.core_path(w) {
-                                    Some(Some(file)) => ProbeKind::Known {
-                                        file,
-                                        filter: Filter::Raw,
-                                        here: false,
-                                        test: Test::Loads {
-                                            via: format!("{fname} (node)"),
-                                        },
-                                    },
-                                    Some(None) => continue,
-                                    None if line.contains("core") => ProbeKind::Dynamic {
-                                        file: None,
-                                        why: format!("{fname} runs node on an argument computed at run time"),
-                                    },
-                                    None => continue,
-                                }
-                            }
-                            _ => continue,
+                        let Some(w) = a.checked_sub(1).and_then(|i| words.get(i)) else {
+                            continue;
+                        };
+                        if positional(w).is_some() {
+                            // Another helper's body passing its own argument on: its callers are read.
+                            continue;
+                        }
+                        let kind = match ctx.core_path(w) {
+                            Some(Some(file)) => ProbeKind::Known {
+                                file,
+                                filter: Filter::Raw,
+                                here: false,
+                                test: Test::Loads {
+                                    via: format!("{fname} (node)"),
+                                },
+                            },
+                            Some(None) => continue,
+                            None if line.contains("core") => ProbeKind::Dynamic {
+                                file: None,
+                                why: format!("{fname} runs node on an argument computed at run time"),
+                            },
+                            None => continue,
                         };
                         out.push(Probe {
                             script: name.to_string(),
