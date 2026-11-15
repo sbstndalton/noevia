@@ -1081,7 +1081,7 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize, captured: bool) -> Found {
         Some(Output::Only)
     } else if numbered {
         Some(Output::Numbered)
-    } else if captured || piped_on || substituted || written {
+    } else if captured || piped_on || substituted || written || output_read(toks, k, 0) {
         Some(Output::Selected)
     } else {
         None
@@ -1123,6 +1123,93 @@ fn writes_file(op: &str, target: Option<&Tok>) -> bool {
             .is_some_and(|t| t == "-" || (!t.is_empty() && t.chars().all(|c| c.is_ascii_digit()))),
         _ => false,
     }
+}
+
+/// Whether `toks[i]` opens (`Some(true)`) or closes (`Some(false)`) a compound command: `(`/`)`, and at a command
+/// position `{`/`}`, `if`/`fi`, `while`/`until`/`for`/`select` … `done` (a `done` or `}` that is an argument is not).
+fn compound_edge(toks: &[Tok], i: usize) -> Option<bool> {
+    match toks.get(i)? {
+        Tok::Op(o) if o == "(" => Some(true),
+        Tok::Op(o) if o == ")" => Some(false),
+        Tok::Op(_) => None,
+        t @ Tok::Word(_) => {
+            let edge = match lit(Some(t))? {
+                "{" | "if" | "while" | "until" | "for" | "select" => true,
+                "}" | "fi" | "done" => false,
+                _ => return None,
+            };
+            command_position(toks, i).then_some(edge)
+        }
+    }
+}
+
+/// Whether what the command at `toks[k]` prints is read although it does not open the construct that reads it
+/// (review F2 of #2878 item 1): its innermost enclosing compound on the line is a `<(…)`/`>(…)`, or that compound
+/// (after its own redirections) is piped on or writes to a file (`diff <(code_lines F | grep x)`,
+/// `{ code_lines F | grep x; } | sort`, `( grep x F ) | sort`, `{ …; } 2>&1 | sort`, `while …; do grep x F; done >
+/// out`), or the same holds for the compound around that one. A `/dev/null` or fd redirection of the compound does not
+/// stop the walk outwards (the tokens drop fd digits, so `2>/dev/null` reads as `>/dev/null`): stricter, never
+/// fail-open. A compound opened on an earlier line is not seen.
+fn output_read(toks: &[Tok], k: usize, depth: usize) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    // The innermost compound opened before `k` and not closed before it.
+    let mut open = None;
+    let mut nested = 0usize;
+    for i in (0..k).rev() {
+        match compound_edge(toks, i) {
+            Some(false) => nested += 1,
+            Some(true) if nested == 0 => {
+                open = Some(i);
+                break;
+            }
+            Some(true) => nested -= 1,
+            None => {}
+        }
+    }
+    let Some(open) = open else {
+        return false;
+    };
+    if matches!(toks.get(open), Some(Tok::Op(o)) if o == "(")
+        && matches!(
+            open.checked_sub(1).and_then(|b| toks.get(b)),
+            Some(Tok::Op(o)) if o == "<" || o == ">"
+        )
+    {
+        return true;
+    }
+    // Its closing edge.
+    let mut close = None;
+    let mut nested = 0usize;
+    for j in open + 1..toks.len() {
+        match compound_edge(toks, j) {
+            Some(true) => nested += 1,
+            Some(false) if nested == 0 => {
+                close = Some(j);
+                break;
+            }
+            Some(false) => nested -= 1,
+            None => {}
+        }
+    }
+    let Some(mut j) = close else {
+        return false;
+    };
+    // The compound's own redirections, then a pipe.
+    while let Some(Tok::Op(o)) = toks.get(j + 1) {
+        if o == "|" {
+            return true;
+        }
+        if !["<", "<<", "<<<", ">", ">>", ">|", "&>", "&>>", ">&"].contains(&o.as_str()) {
+            break;
+        }
+        if writes_file(o, toks.get(j + 2)) {
+            return true;
+        }
+        j += 2;
+    }
+    output_read(toks, open, depth + 1)
 }
 
 /// Whether the command at `toks[k]` opens a `{ …; }` group (`{` just before it) whose closing `}` is piped on

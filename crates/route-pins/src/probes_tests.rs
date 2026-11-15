@@ -2081,3 +2081,41 @@ fn command_builtin_and_time_put_read_at_a_command_position() {
     let toks = tokens("time -p read h");
     assert!(command_position(&toks, 2));
 }
+
+#[test]
+fn a_grep_inside_a_construct_whose_output_is_read_answers_with_its_lines() {
+    // Review F2 of #2878 item 1: before, only a grep that opened the `<(`/`{` was read for its lines.
+    let script = "diff <(code_lines \"$tree/core/server/b.cjs\" | grep 'x') want\n\
+                  { code_lines \"$tree/core/server/b.cjs\" | grep 'x'; } | sort\n\
+                  ( grep 'x' \"$tree/core/server/b.cjs\" ) | sort\n\
+                  { grep 'x' \"$tree/core/server/b.cjs\" || true; } 2>&1 | sort\n\
+                  { echo a; grep 'x' \"$tree/core/server/b.cjs\"; } >\"$out\"\n\
+                  while read -r l; do grep 'x' \"$tree/core/server/b.cjs\"; done < list | sort\n\
+                  { if true; then grep 'x' \"$tree/core/server/b.cjs\"; fi; } | sort\n\
+                  { { grep 'x' \"$tree/core/server/b.cjs\"; } ; } | sort\n\
+                  { code_lines \"$tree/core/server/b.cjs\" | grep 'x'; } && echo core\n\
+                  if grep 'x' \"$tree/core/server/b.cjs\"; then echo done; fi\n\
+                  f() { grep 'x' \"$tree/core/server/b.cjs\"; }; echo } | sort\n\
+                  ( : ) | sort; grep 'x' \"$tree/core/server/b.cjs\"\n\
+                  { grep 'x' \"$tree/core/server/b.cjs\"; } >/dev/null\n";
+    let p = scan("s", script);
+    let shape = |line: usize| -> Option<Output> {
+        match known(at_probe(&p, line)).2 {
+            Test::GrepOut { out, .. } => Some(*out),
+            Test::Grep { .. } => None,
+            other => panic!("line {line}: {other:?}"),
+        }
+    };
+    for line in 1..=8 {
+        assert_eq!(shape(line), Some(Output::Selected), "line {line}");
+    }
+    for line in 9..=13 {
+        assert_eq!(shape(line), None, "line {line}");
+    }
+    assert_eq!(p.len(), 13, "{p:#?}");
+    // A `}` or `done` that is an argument is no edge.
+    let t = tokens("echo } done; {");
+    assert_eq!(compound_edge(&t, 1), None);
+    assert_eq!(compound_edge(&t, 2), None);
+    assert_eq!(compound_edge(&t, 4), Some(true));
+}
