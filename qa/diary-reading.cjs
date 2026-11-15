@@ -18,8 +18,17 @@ const {createFixture}=require('./diary-fixture.cjs');
    assert.equal(await page.getByText('Synthetic saved summary',{exact:true}).isVisible(),false);
    assert.ok(await scroll.evaluate(el=>el.scrollTop>0));
    const dock=await page.locator('.diary-composer-dock').boundingBox();
-   await scroll.hover();await page.mouse.wheel(0,-100000);
-   await page.waitForFunction(()=>document.querySelector('.diary-content-scroll').scrollTop===0);
+   await scroll.hover();
+   // A wheel that lands in the same few ms as a pin-to-bottom write for a streamed chunk can be dropped by the browser
+   // (the write cancels its scroll animation). It failed this way on a loaded runner on main's code too (run 43671104646),
+   // while the pull request's head passes it alone: a reader who sees nothing move scrolls again, so the script does.
+   const atTop=()=>document.querySelector('.diary-content-scroll').scrollTop===0;
+   let reached=false;
+   for(let i=0;i<12&&!reached;i++){
+    await page.mouse.wheel(0,-100000);
+    reached=await page.waitForFunction(atTop,null,{timeout:400}).then(()=>true,()=>false);
+   }
+   if(!reached){const state=await scroll.evaluate(el=>({top:el.scrollTop,height:el.scrollHeight,client:el.clientHeight,busy:document.querySelector('.diary-conversation').getAttribute('aria-busy')}));throw new Error('the wheel never reached the top of the reading view: '+JSON.stringify(state));}
    const current=await page.locator('.diary-conversation').innerText();
    await page.waitForFunction(previous=>document.querySelector('.diary-conversation').textContent.length>previous.length+1000,current);
    assert.equal(await scroll.evaluate(el=>el.scrollTop),0,'new tokens must not move a reader who scrolled up');
