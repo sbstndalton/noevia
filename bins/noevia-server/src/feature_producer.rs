@@ -183,18 +183,20 @@ pub fn snapshot(settings: &Settings, reader: &Reader<'_>) -> Result<Snapshot, St
     })
 }
 
-/// `crypto.randomUUID()` (no indexing: the workspace denies it).
-fn uuid_v4() -> String {
+/// `crypto.randomUUID()` (no indexing: the workspace denies it; a failed OS source is an error).
+fn uuid_v4() -> Result<String, StoreError> {
     use rand_core::RngCore;
     let mut bytes = [0u8; 16];
-    rand_core::OsRng.fill_bytes(&mut bytes);
+    rand_core::OsRng
+        .try_fill_bytes(&mut bytes)
+        .map_err(|_| unavailable())?;
     let [a0, a1, a2, a3, b0, b1, c0, c1, d0, d1, e0, e1, e2, e3, e4, e5] = bytes;
     let c0 = (c0 & 0x0f) | 0x40;
     let d0 = (d0 & 0x3f) | 0x80;
-    format!(
+    Ok(format!(
         "{a0:02x}{a1:02x}{a2:02x}{a3:02x}-{b0:02x}{b1:02x}-{c0:02x}{c1:02x}-{d0:02x}{d1:02x}-\
          {e0:02x}{e1:02x}{e2:02x}{e3:02x}{e4:02x}{e5:02x}"
-    )
+    ))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,7 +244,7 @@ impl Producer {
             controller,
             writes,
             settings,
-            boot: uuid_v4(),
+            boot: uuid_v4()?,
             facts,
             lease: Mutex::new(Lease::default()),
         })
@@ -258,7 +260,7 @@ impl Producer {
 
     fn control(cancel: &Cancellation) -> Result<Control, StoreError> {
         Ok(Control {
-            request: uuid_v4().parse().map_err(|_| unavailable())?,
+            request: uuid_v4()?.parse().map_err(|_| unavailable())?,
             deadline: Instant::now() + CALL_DEADLINE,
             cancelled: cancel.signal(),
         })
@@ -268,8 +270,7 @@ impl Producer {
         if lease.sessions >= MAX_SESSIONS {
             return Err(unavailable());
         }
-        let session = uuid_v4();
-        lease.sessions += 1;
+        let session = uuid_v4()?;
         let snapshot = writer.read(|reader| snapshot(&self.settings, reader))?;
         let cancel = Cancellation::default();
         let control = Self::control(&cancel)?;
@@ -286,17 +287,21 @@ impl Producer {
             },
             |tx| startup::initialize(tx, &facts, crate::identity::now_ms()),
         )?;
+        // Counted only once the controller has taken the session (its refusals insert nothing),
+        // so refused attempts never use up the cap.
+        lease.sessions += 1;
         if !matches!(reply, Reply::Ready(_)) {
             return Err(unavailable());
         }
-        // feature-runtime.cjs `ready()` ends with `read(() => true)`: the session must read.
-        writer.read(|reader| self.controller.view(reader).map(|_| ()))?;
+        // As feature-runtime.cjs `ready()`: the lease is ours as soon as it is acknowledged, then
+        // `read(() => true)`. A read that fails (a source changed in between) leaves the session
+        // to renew next tick, not a current session this side forgot.
         lease.active = Some(Active {
             session,
             sequence: 0,
             expires: started + LEASE,
         });
-        Ok(())
+        writer.read(|reader| self.controller.view(reader).map(|_| ()))
     }
 
     fn renew(&self, writer: &Writer, active: &mut Active) -> Result<(), StoreError> {
@@ -494,7 +499,7 @@ mod tests {
     fn ids_are_random_v4() -> Result<(), Error> {
         let mut seen = std::collections::BTreeSet::new();
         for _ in 0..64 {
-            let id = uuid_v4();
+            let id = uuid_v4()?;
             assert_eq!(id.len(), 36, "{id}");
             assert_eq!(id.chars().nth(14), Some('4'), "{id}");
             assert!(matches!(id.chars().nth(19), Some('8' | '9' | 'a' | 'b')), "{id}");
@@ -723,6 +728,7 @@ mod tests {
         // Another producer (Node's registration) is refused while this session is current.
         let other = producer(&app, &[])?;
         assert!(other.tick().is_err());
+        assert_eq!(other.lease()?.sessions, 0, "a refused registration is not counted");
         assert!(read(&app, |r| controller.view(r))?.facts == *p.facts());
 
         // A source change is seen by the next renew's snapshot.

@@ -1,7 +1,7 @@
 'use strict';
 // Test-only Node oracle for the front's own feature-runtime producer (feature_producer.rs). For every case
 // (an environment and the settings rows of a synthetic auth database) it runs core's REAL code at the checkout
-// given and records:
+// given and records (the sha256 of every core file it loaded goes in the fixture):
 //   - features.cjs createReadOnlyFeatures(...).bootFacts (env choices in catalog order, the two restart
 //     values, the browser fact, code, trustProxy), or that construction threw (an invalid env boolean);
 //   - feature-runtime.cjs collect()'s two availability facts: decision-settings.cjs unavailable('choice')
@@ -103,7 +103,10 @@ function run(plan) {
     choice, systemOne: systemOneReason };
 }
 
-const pins = Object.fromEntries(SOURCES.map((f) => [`server/${f}`,
-  crypto.createHash('sha256').update(fs.readFileSync(path.join(server, f))).digest('hex')]));
 const cases = plans.map(run);
+// Every core file that was loaded (require.cache, JSON included), plus the named ones.
+const loaded = Object.keys(require.cache).filter((f) => f.startsWith(server + path.sep) && !f.includes(`${path.sep}node_modules${path.sep}`))
+  .map((f) => path.relative(server, f));
+const pins = Object.fromEntries([...new Set([...SOURCES, ...loaded])].sort().map((f) => [`server/${f}`,
+  crypto.createHash('sha256').update(fs.readFileSync(path.join(server, f))).digest('hex')]));
 fs.writeFileSync(out, `${JSON.stringify({ version: 1, sources: pins, cases }, null, 1)}\n`);
