@@ -68,6 +68,16 @@ pub enum Test {
         whole_line: bool,
         invert: bool,
     },
+    /// grep printing a value (`-c`, `-n`, `-o`, no `-q`/`-l`/`-L`; `refuse_at="$(… | grep -nF "$x" | head -1 | cut
+    /// -d: -f1)"`): the answer is what the value is a function of ([`Answer::Lines`]), so a matching line that moves
+    /// flips the probe where a yes/no would not.
+    GrepOut {
+        syntax: Syntax,
+        pattern: String,
+        whole_line: bool,
+        invert: bool,
+        out: Output,
+    },
     /// `core_requires FILE MODULE`: a tokenized `require(<literal MODULE>)` call (yes/no/invalid).
     Requires { module: String },
     /// A script helper that evaluates the module (`lease_core_version`, `auto_roles_core_owner`, …: node reads its
@@ -88,6 +98,18 @@ pub enum Test {
     /// PATH computed at run time (the front's bridge paths, all starting with `/`) the answer is the set of every
     /// quoted literal that starts with `/` in those lines: equal sets give every such PATH the same answer.
     Serves { path: Option<String> },
+}
+
+/// What a value-printing grep ([`Test::GrepOut`]) prints, as GNU grep does with one input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Output {
+    /// `-c`: the number of selected lines (`-v`: of the lines that do not match).
+    Count,
+    /// `-n`: `N:line` for each selected line, N counted over the lines grep reads.
+    Numbered,
+    /// `-o`: the matched parts of each matching line (nothing with `-v`). Answered as the matching lines
+    /// themselves, which is stricter: an edit of a matching line that keeps the part also flips.
+    Only,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -491,6 +513,7 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
     let mut syntax = Syntax::Basic;
     let mut whole_line = false;
     let mut invert = false;
+    let (mut status, mut count, mut numbered, mut only) = (false, false, false, false);
     let mut patterns: Vec<&[Part]> = Vec::new();
     let mut explicit = false;
     let mut files: Vec<&[Part]> = Vec::new();
@@ -526,7 +549,11 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
                         let letters: Vec<char> = f.chars().skip(1).collect();
                         for (n, ch) in letters.iter().enumerate() {
                             match ch {
-                                'q' | 's' | 'n' | 'c' | 'l' | 'h' | 'H' | 'o' => {}
+                                's' | 'h' | 'H' => {}
+                                'q' | 'l' | 'L' => status = true,
+                                'c' => count = true,
+                                'n' => numbered = true,
+                                'o' => only = true,
                                 'x' => whole_line = true,
                                 'v' => invert = true,
                                 'F' => syntax = Syntax::Fixed,
@@ -571,22 +598,12 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
             Some((None, _)) => return Found::Elsewhere,
             None => return dynamic(None, "the here-string is computed at run time"),
         }
-    } else if matches!(k.checked_sub(1).and_then(|i| toks.get(i)), Some(Tok::Op(o)) if o == "|") {
-        let cmd = k.checked_sub(3).and_then(|i| toks.get(i));
-        let file = k.checked_sub(2).and_then(|i| toks.get(i));
-        let filter = match lit(cmd) {
-            Some("code_lines") => Filter::CodeLines,
-            Some("code_body") => Filter::CodeBody,
-            Some("cat") => Filter::Raw,
-            _ => return dynamic(None, "grep reads a pipe"),
-        };
-        let Some(Tok::Word(f)) = file else {
-            return dynamic(None, "grep reads a pipe");
-        };
-        match ctx.core_path(f) {
-            Some(Some(p)) => (p, filter, false),
-            Some(None) => return Found::Elsewhere,
-            None => return dynamic(None, "the piped file is computed at run time"),
+    } else if let Some(input) = pipe_source(ctx, toks, piped_at(toks, k)) {
+        // The pipe from `code_lines F |` (also into a `{ grep …; }` group); a filter between them is p22's
+        // computed probe of F, as for sed.
+        match input {
+            Ok((p, filter)) => (p, filter, false),
+            Err(found) => return found,
         }
     } else {
         return dynamic(None, "grep without an input");
@@ -599,17 +616,47 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
     let Some(pattern) = texts.filter(|t| !t.is_empty()).map(|t| t.join("\n")) else {
         return dynamic(Some(file), "the pattern is computed at run time");
     };
-    Found::Probe(ProbeKind::Known {
-        file,
-        filter,
-        here: here_input,
-        test: Test::Grep {
+    let out = if status {
+        None
+    } else if count {
+        Some(Output::Count)
+    } else if numbered {
+        Some(Output::Numbered)
+    } else if only {
+        Some(Output::Only)
+    } else {
+        None
+    };
+    let test = match out {
+        Some(out) => Test::GrepOut {
+            syntax,
+            pattern,
+            whole_line,
+            invert,
+            out,
+        },
+        None => Test::Grep {
             syntax,
             pattern,
             whole_line,
             invert,
         },
+    };
+    Found::Probe(ProbeKind::Known {
+        file,
+        filter,
+        here: here_input,
+        test,
     })
+}
+
+/// The index whose left neighbour is the pipe a command at `toks[k]` reads: `k` itself, or the `{` of a group the
+/// command opens (`code_body F | { grep -oE '…' || true; }`).
+fn piped_at(toks: &[Tok], k: usize) -> usize {
+    match k.checked_sub(1) {
+        Some(b) if lit(toks.get(b)) == Some("{") => b,
+        _ => k,
+    }
 }
 
 /// `code_has F P` / `core_requires F M` at `toks[k]`.
@@ -816,7 +863,7 @@ fn sed_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
             Some(None) => return Found::Elsewhere,
             None => return dynamic(None, "the redirected file is computed at run time"),
         },
-        [_] => match pipe_source(ctx, toks, k) {
+        [_] => match pipe_source(ctx, toks, piped_at(toks, k)) {
             Some(Ok(input)) => input,
             Some(Err(found)) => return found,
             None => return dynamic(None, "sed without an input"),
@@ -1532,14 +1579,50 @@ fn is_mod_line(l: &str) -> bool {
         .is_some_and(|r| r.starts_with([' ', '\t']))
 }
 
-fn grep_answer(
+/// The lines grep selects (`-v`: the ones that do not match), with their 1-based number among `lines`; Err when
+/// the pattern cannot be decided here.
+fn grep_selected(
     lines: &[&str],
     syntax: Syntax,
     pattern: &str,
     whole_line: bool,
     invert: bool,
+) -> Result<Vec<(usize, String)>, Answer> {
+    let hit = grep_matcher(syntax, pattern, whole_line)?;
+    Ok(lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| hit(l) != invert)
+        .map(|(n, l)| (n + 1, (*l).to_string()))
+        .collect())
+}
+
+fn grep_output(
+    lines: &[&str],
+    syntax: Syntax,
+    pattern: &str,
+    whole_line: bool,
+    invert: bool,
+    out: Output,
 ) -> Answer {
-    let hit: Box<dyn Fn(&str) -> bool> = match syntax {
+    let selected = match grep_selected(lines, syntax, pattern, whole_line, invert) {
+        Ok(s) => s,
+        Err(a) => return a,
+    };
+    Answer::Lines(match out {
+        Output::Count => vec![selected.len().to_string()],
+        Output::Numbered => selected.into_iter().map(|(n, l)| format!("{n}:{l}")).collect(),
+        // `-o -v` prints nothing at all.
+        Output::Only if invert => Vec::new(),
+        Output::Only => selected.into_iter().map(|(_, l)| l).collect(),
+    })
+}
+
+type Matcher = Box<dyn Fn(&str) -> bool>;
+
+/// grep's line test for `pattern` (one pattern per `\n`-separated part, any of them).
+fn grep_matcher(syntax: Syntax, pattern: &str, whole_line: bool) -> Result<Matcher, Answer> {
+    let m: Matcher = match syntax {
         Syntax::Fixed => {
             let pats: Vec<String> = pattern.split('\n').map(str::to_string).collect();
             Box::new(move |l: &str| {
@@ -1562,16 +1645,29 @@ fn grep_answer(
                 };
                 match r {
                     Ok(r) => res.push(r),
-                    Err(ere::Error::Unsupported(why)) => return Answer::Unchecked(why),
+                    Err(ere::Error::Unsupported(why)) => return Err(Answer::Unchecked(why)),
                     Err(ere::Error::Invalid(why)) => {
-                        return Answer::Unchecked(format!("grep would fail: {why}"))
+                        return Err(Answer::Unchecked(format!("grep would fail: {why}")))
                     }
                 }
             }
             Box::new(move |l: &str| res.iter().any(|r| r.is_match(l, whole_line)))
         }
     };
-    Answer::Match(lines.iter().any(|l| hit(l) != invert))
+    Ok(m)
+}
+
+fn grep_answer(
+    lines: &[&str],
+    syntax: Syntax,
+    pattern: &str,
+    whole_line: bool,
+    invert: bool,
+) -> Answer {
+    match grep_matcher(syntax, pattern, whole_line) {
+        Ok(hit) => Answer::Match(lines.iter().any(|l| hit(l) != invert)),
+        Err(a) => a,
+    }
 }
 
 /// `core_requires`: a `require` that is code and not a property, then `(`, one quoted literal equal to `module`
@@ -1642,6 +1738,7 @@ pub fn answer(probe: &Probe, tree: &Tree) -> Option<Answer> {
         return Some(match test {
             Test::Requires { .. } => Answer::Requires("no"),
             Test::Grep { .. }
+            | Test::GrepOut { .. }
             | Test::Evaluated { .. }
             | Test::Loads { .. }
             | Test::SedPrint { .. }
@@ -1659,6 +1756,17 @@ pub fn answer(probe: &Probe, tree: &Tree) -> Option<Answer> {
             let lines = filtered(text, *filter);
             let lines = if *here { here_lines(lines) } else { lines };
             grep_answer(&lines, *syntax, pattern, *whole_line, *invert)
+        }
+        Test::GrepOut {
+            syntax,
+            pattern,
+            whole_line,
+            invert,
+            out,
+        } => {
+            let lines = filtered(text, *filter);
+            let lines = if *here { here_lines(lines) } else { lines };
+            grep_output(&lines, *syntax, pattern, *whole_line, *invert, *out)
         }
         Test::Requires { module } => requires_answer(text, module),
         Test::Evaluated { helper } => Answer::Unchecked(format!("{helper} evaluates the module")),
