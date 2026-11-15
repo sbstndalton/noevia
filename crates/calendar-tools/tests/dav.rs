@@ -10,8 +10,8 @@
 
 use calendar_tools::dav::{
     addressbook_query, calendar_query_events, calendar_query_todos, escape, propfind_calendar_home,
-    read_multistatus, Multistatus, MAX_MULTISTATUS_BYTES, MAX_RESOURCES, NS_CALDAV,
-    NS_CALENDARSERVER, NS_CARDDAV, NS_DAV,
+    read_multistatus, Multistatus, CONTACTS_QUERY_LIMIT, MAX_MULTISTATUS_BYTES, MAX_RESOURCES,
+    NS_CALDAV, NS_CALENDARSERVER, NS_CARDDAV, NS_DAV,
 };
 use calendar_tools::href::{request_path, Home};
 use calendar_tools::summary::{
@@ -145,7 +145,7 @@ fn todo_query_skips_completed_unless_asked() {
 #[test]
 fn addressbook_query_matches_fn_or_email_and_escapes_the_query() {
     let query = "QA <one> & \"two\" 'x'";
-    let body = addressbook_query(query, MAX_CONTACTS);
+    let body = addressbook_query(query);
     assert!(body.contains("QA &lt;one&gt; &amp; &quot;two&quot; &apos;x&apos;"));
     let doc = roxmltree::Document::parse(&body).unwrap();
     let root = doc.root_element();
@@ -176,7 +176,9 @@ fn addressbook_query_matches_fn_or_email_and_escapes_the_query() {
         .find(|n| n.tag_name().name() == "nresults")
         .unwrap();
     assert_eq!(limit.tag_name().namespace(), Some(NS_CARDDAV));
-    assert_eq!(limit.text(), Some("25"));
+    // One more than an answer lists, so a cut list shows.
+    assert_eq!(CONTACTS_QUERY_LIMIT, MAX_CONTACTS + 1);
+    assert_eq!(limit.text(), Some("26"));
     let names = element_names(&body);
     assert!(has(&names, NS_CARDDAV, "address-data"));
     assert!(has(&names, NS_DAV, "getetag"));
@@ -274,6 +276,9 @@ fn calendar_home_today_s_server() {
     assert_eq!(personal.components, ["VEVENT", "VTODO"]);
     assert_eq!(personal.ctag.as_deref(), Some("qa-ctag-7"));
     assert_eq!(personal.etag, None);
+    // Another user's calendar is counted as outside; the dot-dot href is under the home.
+    assert_eq!(ms.outside, 1);
+    assert!(!ms.truncated);
     // A 404 propstat gives nothing.
     assert!(!ms.resources[3].calendar);
     assert_eq!(ms.resources[3].display_name, None);
@@ -352,6 +357,27 @@ fn home_matching_compares_decoded_segments() {
         None
     );
     assert!(Home::new("relative/path/").is_none());
+    // A home with no segment would hold every href on the server.
+    for empty in [
+        "/",
+        "//",
+        "https://qa-calendar.invalid/",
+        "https://qa-calendar.invalid",
+        "/%2F/",
+    ] {
+        assert!(Home::new(empty).is_none(), "{empty}");
+        assert_eq!(
+            read_multistatus("<d:multistatus xmlns:d=\"DAV:\"/>", empty)
+                .unwrap_err()
+                .message,
+            "The calendar home address is not usable.",
+            "{empty}"
+        );
+    }
+    assert!(home.contains("/caldav/qa%40example.test/"));
+    assert!(home.contains("https://qa-calendar.invalid/caldav/qa@example.test/def-calendar/x.ics"));
+    assert!(!home.contains("/caldav/qa-other/"));
+    assert!(!home.contains("/caldav/"));
     assert!(Home::new("ftp://qa.invalid/caldav/").is_none());
     assert!(Home::new("/caldav/%2e%2e/").is_none());
     assert_eq!(
@@ -500,6 +526,8 @@ fn events_proxied_calendar_server_with_cdata_and_missing_objects() {
         hrefs,
         ["def-calendar/qa-1on1.ics", "def-calendar/qa-gone.ics"]
     );
+    assert_eq!(ms.outside, 1);
+    assert!(ms.complete && !ms.truncated);
     assert_eq!(ms.resources[0].etag.as_deref(), Some("\"qa-b1\""));
     assert_eq!(ms.resources[1].calendar_data, None);
 
@@ -746,4 +774,117 @@ fn multistatus_is_bounded_in_responses() {
     let ms = read(&body, HOME_A);
     assert_eq!(ms.resources.len(), MAX_RESOURCES);
     assert!(!ms.complete);
+}
+
+/// A response for the request-URI itself with status 507: the server cut its answer.
+fn insufficient_storage(href: &str) -> String {
+    format!(
+        "<d:response><d:href>{href}</d:href><d:status>HTTP/1.1 507 Insufficient Storage</d:status></d:response>"
+    )
+}
+
+fn qa_cards(n: usize) -> Vec<String> {
+    (0..n)
+        .map(|i| {
+            response(
+                &format!("/carddav/{PRINCIPAL}/def-addressbook/qa-{i}.vcf"),
+                "\"c\"",
+                "card:address-data",
+                &card(&["BEGIN:VCARD", &format!("FN:QA {i}"), "END:VCARD"]),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn contacts_cut_by_the_server_are_not_complete() {
+    let home = format!("/carddav/{PRINCIPAL}/");
+    // Exactly 25 contacts and nothing more: complete.
+    let ms = read(&multistatus(&qa_cards(MAX_CONTACTS)), &home);
+    let answer = json(&contacts_answer(&ms.resources, ms.complete));
+    assert_eq!(arr(answer.get("contacts")).len(), MAX_CONTACTS);
+    assert_eq!(answer.get("complete").as_bool(), Some(true));
+
+    // 25 contacts and a 507 on the address book itself: not complete.
+    let mut responses = qa_cards(MAX_CONTACTS);
+    responses.push(insufficient_storage(&format!(
+        "/carddav/{PRINCIPAL}/def-addressbook/"
+    )));
+    let ms = read(&multistatus(&responses), &home);
+    assert!(ms.truncated && !ms.complete);
+    let answer = json(&contacts_answer(&ms.resources, ms.complete));
+    assert_eq!(arr(answer.get("contacts")).len(), MAX_CONTACTS);
+    assert_eq!(answer.get("complete").as_bool(), Some(false));
+
+    // The 26th contact the limit lets through: not complete either.
+    let ms = read(&multistatus(&qa_cards(CONTACTS_QUERY_LIMIT)), &home);
+    assert!(!ms.truncated);
+    let answer = json(&contacts_answer(&ms.resources, ms.complete));
+    assert_eq!(arr(answer.get("contacts")).len(), MAX_CONTACTS);
+    assert_eq!(answer.get("complete").as_bool(), Some(false));
+}
+
+#[test]
+fn events_and_todos_cut_by_the_server_are_not_complete() {
+    let ics = crlf(&[
+        "BEGIN:VCALENDAR",
+        "BEGIN:VEVENT",
+        "UID:qa-one",
+        "DTSTART:20261116T090000Z",
+        "SUMMARY:QA one",
+        "END:VEVENT",
+        "BEGIN:VTODO",
+        "UID:qa-todo",
+        "SUMMARY:QA todo",
+        "END:VTODO",
+        "END:VCALENDAR",
+    ]);
+    // The 507 may name the request-URI by URL; it counts wherever it points.
+    let body = multistatus(&[
+        response(
+            &format!("{HOME_A}personal/qa-one.ics"),
+            "\"e\"",
+            "cal:calendar-data",
+            &ics,
+        ),
+        insufficient_storage(
+            "https://qa-calendar.invalid/remote.php/dav/calendars/qa-user/personal/",
+        ),
+    ]);
+    let ms = read(&body, HOME_A);
+    assert!(ms.truncated && !ms.complete);
+    let events = json(&events_answer(&ms.resources, ms.complete));
+    assert_eq!(arr(events.get("events")).len(), 1);
+    assert_eq!(events.get("complete").as_bool(), Some(false));
+    let todos = json(&todos_answer(&ms.resources, false, ms.complete));
+    assert_eq!(arr(todos.get("todos")).len(), 1);
+    assert_eq!(todos.get("complete").as_bool(), Some(false));
+}
+
+#[test]
+fn an_answer_with_nothing_under_the_home_says_the_address_looks_wrong() {
+    let body = multistatus(&[
+        response(
+            "/remote.php/dav/calendars/qa-other/personal/qa.ics",
+            "\"e\"",
+            "cal:calendar-data",
+            &crlf(STANDUP_ICS),
+        ),
+        response(
+            &format!("/caldav/{PRINCIPAL}/def-calendar/qa.ics"),
+            "\"e\"",
+            "cal:calendar-data",
+            &crlf(STANDUP_ICS),
+        ),
+    ]);
+    assert_eq!(
+        read_multistatus(&body, HOME_A).unwrap_err().message,
+        calendar_tools::dav::WRONG_HOME
+    );
+    // The home itself alone is an empty, complete list (a calendar home with no calendars).
+    let home_only = format!(
+        "<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>{HOME_A}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"
+    );
+    let ms = read(&home_only, HOME_A);
+    assert!(ms.resources.is_empty() && ms.complete && ms.outside == 0);
 }

@@ -137,7 +137,8 @@ pub struct Home {
 }
 
 impl Home {
-    /// The home at `address` (an absolute path or an `http(s)` URL).
+    /// The home at `address` (an absolute path or an `http(s)` URL); `None` for a path with no
+    /// segment (`/`, `https://host/`): every href on the server would be "inside" it.
     pub fn new(address: &str) -> Option<Self> {
         let path = path_of(address)?;
         let decoded = path
@@ -145,10 +146,23 @@ impl Home {
             .filter(|s| !s.is_empty())
             .map(decode_segment)
             .collect::<Option<Vec<_>>>()?;
-        if decoded.iter().any(|s| s == "." || s == "..") {
+        if decoded.is_empty() || decoded.iter().any(|s| s == "." || s == "..") {
             return None;
         }
         Some(Self { decoded })
+    }
+
+    /// Whether a response href (absolute path or URL) is this home or under it, segments compared
+    /// decoded.
+    pub fn contains(&self, response_href: &str) -> bool {
+        let Some(path) = path_of(response_href) else {
+            return false;
+        };
+        let raw: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        raw.len() >= self.decoded.len()
+            && raw.iter().zip(&self.decoded).all(|(segment, wanted)| {
+                decode_segment(segment).as_deref() == Some(wanted.as_str())
+            })
     }
 
     /// A response href (absolute path or URL) as a href relative to this home, keeping the

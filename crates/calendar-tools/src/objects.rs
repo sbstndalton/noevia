@@ -163,12 +163,14 @@ pub fn new_todo(fields: &TodoFields, uid: &str, dtstamp: Utc) -> Result<String, 
     Ok(calendar.write())
 }
 
-/// The one master `kind` component of the object's `VCALENDAR` (the one without
-/// `RECURRENCE-ID`; overrides of single occurrences are left alone).
-fn master_mut<'a>(top: &'a mut [Component], kind: &str) -> Result<&'a mut Component, ToolError> {
-    let calendar = top
-        .iter_mut()
-        .find(|c| c.name == "VCALENDAR")
+/// Where the one master `kind` component of the object's `VCALENDAR` is (the one without
+/// `RECURRENCE-ID`; overrides of single occurrences are left alone): the `VCALENDAR`'s index
+/// among the top-level components and the master's index within it.
+fn master_index(top: &[Component], kind: &str) -> Result<(usize, usize), ToolError> {
+    let (at, calendar) = top
+        .iter()
+        .enumerate()
+        .find(|(_, c)| c.name == "VCALENDAR")
         .ok_or_else(|| ToolError::new("This is not a calendar object."))?;
     let masters: Vec<usize> = calendar
         .components
@@ -183,10 +185,7 @@ fn master_mut<'a>(top: &'a mut [Component], kind: &str) -> Result<&'a mut Compon
         ("event", "This is not an event.")
     };
     match masters.as_slice() {
-        [one] => calendar
-            .components
-            .get_mut(*one)
-            .ok_or_else(|| ToolError::new(not_one)),
+        [one] => Ok((at, *one)),
         [] => Err(ToolError::new(not_one)),
         _ => Err(ToolError::new(format!(
             "This object holds more than one {what}; nothing was changed."
@@ -194,12 +193,47 @@ fn master_mut<'a>(top: &'a mut [Component], kind: &str) -> Result<&'a mut Compon
     }
 }
 
+fn master_mut(top: &mut [Component], at: (usize, usize)) -> Result<&mut Component, ToolError> {
+    top.get_mut(at.0)
+        .and_then(|calendar| calendar.components.get_mut(at.1))
+        .ok_or_else(|| ToolError::new("This is not a calendar object."))
+}
+
+/// Whether the master at `at` repeats: it has `RRULE` or `RDATE`, or a component of its kind
+/// with its UID overrides an occurrence (`RECURRENCE-ID`).
+fn repeats_at(top: &[Component], at: (usize, usize)) -> bool {
+    let Some(calendar) = top.get(at.0) else {
+        return false;
+    };
+    let Some(master) = calendar.components.get(at.1) else {
+        return false;
+    };
+    let uid = master.text("UID");
+    repeats(master)
+        || calendar.components.iter().any(|c| {
+            c.name == master.name && c.property("RECURRENCE-ID").is_some() && c.text("UID") == uid
+        })
+}
+
+/// What changing the time of a repeating event answers.
+pub const REPEATING_EVENT_TIME: &str =
+    "This event repeats; its time can't be changed here. Nothing was changed.";
+/// What completing a repeating to-do answers.
+pub const REPEATING_TODO: &str =
+    "This to-do repeats; it can't be completed here. Nothing was changed.";
+
 /// `existing` with the named fields changed in its event, every other property and component
 /// (time zones, alarms, unknown properties, overrides) kept as it was. Changing the timing
-/// replaces `DTSTART` and `DTEND` and drops `DURATION`.
+/// replaces `DTSTART` and `DTEND` and drops `DURATION`; it is refused for a repeating event
+/// (an `RRULE` or `RDATE`, or an override of one occurrence), whose occurrences and overrides
+/// it would move or orphan. Its other fields may change.
 pub fn update_event(existing: &str, changes: &EventChanges) -> Result<String, ToolError> {
     let mut top = ical::parse(existing)?;
-    let event = master_mut(&mut top, "VEVENT")?;
+    let at = master_index(&top, "VEVENT")?;
+    if changes.timing.is_some() && repeats_at(&top, at) {
+        return Err(ToolError::new(REPEATING_EVENT_TIME));
+    }
+    let event = master_mut(&mut top, at)?;
     if let Some(summary) = &changes.summary {
         event.set(Property::text("SUMMARY", summary));
     }
@@ -212,14 +246,55 @@ pub fn update_event(existing: &str, changes: &EventChanges) -> Result<String, To
 }
 
 /// `existing` with its to-do completed at `completed` (the caller's time): `STATUS:COMPLETED`,
-/// `COMPLETED`, `PERCENT-COMPLETE:100`; everything else kept as it was.
+/// `COMPLETED`, `PERCENT-COMPLETE:100`; everything else kept as it was. A repeating to-do is
+/// refused (completing its master would complete every occurrence).
 pub fn complete_todo(existing: &str, completed: Utc) -> Result<String, ToolError> {
     let mut top = ical::parse(existing)?;
-    let todo = master_mut(&mut top, "VTODO")?;
+    let at = master_index(&top, "VTODO")?;
+    if repeats_at(&top, at) {
+        return Err(ToolError::new(REPEATING_TODO));
+    }
+    let todo = master_mut(&mut top, at)?;
     todo.set(Property::new("STATUS", "COMPLETED"));
     todo.set(Property::new("COMPLETED", completed.ical()));
     todo.set(Property::new("PERCENT-COMPLETE", "100"));
     Ok(ical::write_all(&top))
+}
+
+/// Before `calendar_delete_event` deletes an object: it must be an event, that is one
+/// `VCALENDAR` holding exactly one `VEVENT` master (overrides of its occurrences and time zones
+/// allowed) and nothing else, so a to-do, a journal entry or a contact is never deleted by it.
+///
+/// The transport slice runs this on the body of its `GET` of the object, and sends that same
+/// response's ETag in the DELETE's `If-Match`, so what was checked is what is deleted.
+pub fn check_event_for_delete(existing: &str) -> Result<(), ToolError> {
+    let not_event = || ToolError::new("This is not an event; nothing was deleted.");
+    let top = ical::parse(existing).map_err(|_| not_event())?;
+    if top.len() != 1 {
+        return Err(not_event());
+    }
+    let at = master_index(&top, "VEVENT").map_err(|error| {
+        if error.message.starts_with("This object holds more than one") {
+            ToolError::new("This object holds more than one event; nothing was deleted.")
+        } else {
+            not_event()
+        }
+    })?;
+    let uid = top
+        .get(at.0)
+        .and_then(|calendar| calendar.components.get(at.1))
+        .and_then(|master| master.text("UID"));
+    let calendar = top.get(at.0).ok_or_else(not_event)?;
+    let only_the_event = calendar.components.iter().all(|c| match c.name.as_str() {
+        "VTIMEZONE" => true,
+        "VEVENT" => c.text("UID") == uid,
+        _ => false,
+    });
+    if only_the_event {
+        Ok(())
+    } else {
+        Err(not_event())
+    }
 }
 
 /// A date or time as written in an object.

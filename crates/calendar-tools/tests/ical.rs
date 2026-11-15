@@ -11,8 +11,9 @@ use calendar_tools::ical::{
     FOLD_OCTETS,
 };
 use calendar_tools::objects::{
-    complete_todo, contact_of, events_of, new_event, new_object_href, new_todo, todos_of,
-    update_event, EventChanges, EventFields, Timing, TodoFields, PRODID,
+    check_event_for_delete, complete_todo, contact_of, events_of, new_event, new_object_href,
+    new_todo, todos_of, update_event, EventChanges, EventFields, Timing, TodoFields, PRODID,
+    REPEATING_EVENT_TIME, REPEATING_TODO,
 };
 use calendar_tools::time::{Date, Moment, Utc};
 
@@ -634,4 +635,169 @@ fn vcards_3_and_4_read() {
         calendar_tools::objects::MAX_CONTACT_VALUES
     );
     assert!(contact_of(&crlf(STANDUP)).is_err());
+}
+
+#[test]
+fn the_time_of_a_repeating_event_is_not_changed() {
+    let timing = Some(Timing::Timed {
+        start: utc("2026-11-17T08:00:00Z"),
+        end: utc("2026-11-17T08:45:00Z"),
+    });
+    let move_it = EventChanges {
+        timing,
+        ..EventChanges::default()
+    };
+    // An RRULE on the master.
+    assert_eq!(
+        update_event(&crlf(STANDUP), &move_it).unwrap_err().message,
+        REPEATING_EVENT_TIME
+    );
+    assert_eq!(
+        REPEATING_EVENT_TIME,
+        "This event repeats; its time can't be changed here. Nothing was changed."
+    );
+    // An all-day move and a move with other fields are refused the same way.
+    let all_day = EventChanges {
+        summary: Some("QA standup v2".into()),
+        timing: Some(Timing::AllDay {
+            first: Date::parse("2026-11-18").unwrap(),
+            last: Date::parse("2026-11-18").unwrap(),
+        }),
+        ..EventChanges::default()
+    };
+    assert_eq!(
+        update_event(&crlf(STANDUP), &all_day).unwrap_err().message,
+        REPEATING_EVENT_TIME
+    );
+    // An RDATE, or only an override of one occurrence, also counts.
+    let rdate = crlf(&[
+        "BEGIN:VCALENDAR",
+        "BEGIN:VEVENT",
+        "UID:qa-rdate",
+        "DTSTART:20261116T090000Z",
+        "RDATE:20261120T090000Z",
+        "END:VEVENT",
+        "END:VCALENDAR",
+    ]);
+    assert_eq!(
+        update_event(&rdate, &move_it).unwrap_err().message,
+        REPEATING_EVENT_TIME
+    );
+    let overridden = crlf(&[
+        "BEGIN:VCALENDAR",
+        "BEGIN:VEVENT",
+        "UID:qa-over",
+        "DTSTART:20261116T090000Z",
+        "END:VEVENT",
+        "BEGIN:VEVENT",
+        "UID:qa-over",
+        "RECURRENCE-ID:20261116T090000Z",
+        "DTSTART:20261116T100000Z",
+        "END:VEVENT",
+        "END:VCALENDAR",
+    ]);
+    assert_eq!(
+        update_event(&overridden, &move_it).unwrap_err().message,
+        REPEATING_EVENT_TIME
+    );
+    // The summary of a repeating event still changes.
+    let rename = EventChanges {
+        summary: Some("QA standup v2".into()),
+        ..EventChanges::default()
+    };
+    let renamed = update_event(&crlf(STANDUP), &rename).unwrap();
+    assert!(renamed.contains("\r\nSUMMARY:QA standup v2\r\n"));
+    assert!(renamed.contains("\r\nRRULE:FREQ=WEEKLY;BYDAY=MO\r\n"));
+}
+
+#[test]
+fn a_repeating_todo_is_not_completed() {
+    let repeating: Vec<&str> = TODO
+        .iter()
+        .flat_map(|l| {
+            if *l == "STATUS:NEEDS-ACTION" {
+                vec![*l, "RRULE:FREQ=WEEKLY"]
+            } else {
+                vec![*l]
+            }
+        })
+        .collect();
+    assert_eq!(
+        complete_todo(&crlf(&repeating), utc("2026-11-19T15:04:05Z"))
+            .unwrap_err()
+            .message,
+        REPEATING_TODO
+    );
+    assert!(REPEATING_TODO.starts_with("This to-do repeats; "));
+    assert!(complete_todo(&crlf(TODO), utc("2026-11-19T15:04:05Z")).is_ok());
+}
+
+#[test]
+fn only_an_event_passes_the_delete_check() {
+    let plain = crlf(&[
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "BEGIN:VEVENT",
+        "UID:qa-plain",
+        "DTSTART:20261116T090000Z",
+        "SUMMARY:QA plain",
+        "END:VEVENT",
+        "END:VCALENDAR",
+    ]);
+    assert!(check_event_for_delete(&plain).is_ok());
+    // A time zone, an alarm and overrides of its own occurrences are part of the event.
+    assert!(check_event_for_delete(&crlf(STANDUP)).is_ok());
+
+    let not_event = "This is not an event; nothing was deleted.";
+    let card = crlf(&["BEGIN:VCARD", "VERSION:4.0", "FN:QA Person", "END:VCARD"]);
+    let mixed = crlf(&[
+        "BEGIN:VCALENDAR",
+        "BEGIN:VEVENT",
+        "UID:qa-plain",
+        "END:VEVENT",
+        "BEGIN:VTODO",
+        "UID:qa-todo",
+        "END:VTODO",
+        "END:VCALENDAR",
+    ]);
+    let other_uid_override = crlf(&[
+        "BEGIN:VCALENDAR",
+        "BEGIN:VEVENT",
+        "UID:qa-plain",
+        "END:VEVENT",
+        "BEGIN:VEVENT",
+        "UID:qa-other",
+        "RECURRENCE-ID:20261116T090000Z",
+        "END:VEVENT",
+        "END:VCALENDAR",
+    ]);
+    let two_tops = format!("{plain}{plain}");
+    for body in [
+        crlf(TODO),
+        card,
+        mixed,
+        other_uid_override,
+        two_tops,
+        "not an object".to_owned(),
+    ] {
+        assert_eq!(
+            check_event_for_delete(&body).unwrap_err().message,
+            not_event,
+            "{body}"
+        );
+    }
+    let two = crlf(&[
+        "BEGIN:VCALENDAR",
+        "BEGIN:VEVENT",
+        "UID:qa-a",
+        "END:VEVENT",
+        "BEGIN:VEVENT",
+        "UID:qa-b",
+        "END:VEVENT",
+        "END:VCALENDAR",
+    ]);
+    assert_eq!(
+        check_event_for_delete(&two).unwrap_err().message,
+        "This object holds more than one event; nothing was deleted."
+    );
 }

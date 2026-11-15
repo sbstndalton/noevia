@@ -32,19 +32,29 @@ wiring, no clock and no randomness. It holds:
   `supported-calendar-component-set`, `getctag`, `getetag`), `REPORT` calendar-query for
   `VEVENT` with a UTC `time-range`, for `VTODO` (with `is-not-defined` `COMPLETED` unless
   `include_done`), and addressbook-query with `text-match` on `FN` or `EMAIL` (`anyof`) and a
-  result limit. Every value is XML-escaped;
+  result limit of 26, one more than an answer lists, so a cut list shows. Every value is
+  XML-escaped;
 * a multistatus reader (`dav::read_multistatus`, roxmltree, no DTD): at most 4 MiB, 200 000
   nodes and 1 000 responses; per response its href made relative to the home (responses outside
   the home, the home itself and hrefs the tools would refuse are skipped) and the properties of
   its `200` propstat only: `getetag`, `displayname`, `resourcetype` (collection, calendar,
-  address book), supported components, `getctag`, `calendar-data`, `address-data`;
+  address book), supported components, `getctag`, `calendar-data`, `address-data`. A response
+  whose own status is 507 (the server cut its answer) marks it `truncated` and not `complete`,
+  so no answer built from it claims to be complete. Responses outside the home are counted
+  (`outside`); an answer with some outside and none under the home is refused as "the calendar
+  address looks wrong". A home path with no segment (`/`) is refused;
 * a bounded iCalendar (RFC 5545) and vCard (3.0/4.0) reader and writer (`ical`, `objects`):
   unfolding (CRLF or LF, space or tab), names (with vCard groups), parameters (quoted values),
   TEXT escaping, writing with CRLF and 75-octet folding that never splits a UTF-8 character.
   A property read is written back exactly as read unless it was changed, so updating an event
   keeps every unknown property and component (time zones, alarms, overrides) and changes only
   the named fields; completing a to-do sets `STATUS:COMPLETED`, `COMPLETED` (the caller's
-  time) and `PERCENT-COMPLETE:100`. New objects carry `PRODID:-//noevia//calendar-tools//EN`,
+  time) and `PERCENT-COMPLETE:100`. Changing the time of a repeating event (`RRULE`, `RDATE`
+  or an override of one occurrence) and completing a repeating to-do are refused: nothing
+  here expands recurrences, so they would move or complete every occurrence. Its other fields
+  can still change. `check_event_for_delete` accepts only one `VCALENDAR` holding one `VEVENT`
+  master (its overrides and time zones allowed) and nothing else; the transport slice runs it
+  on the `GET` body whose ETag it sends in the DELETE's `If-Match`. New objects carry `PRODID:-//noevia//calendar-tools//EN`,
   `VERSION:2.0`, and the caller's UID and DTSTAMP; a new object's href is `<calendar>/<uid>.ics`;
 * model-facing summaries (`summary`, js-json): calendars, events, to-dos and contacts as small
   JSON objects with every text capped (descriptions at 500 characters), at most 50 events,

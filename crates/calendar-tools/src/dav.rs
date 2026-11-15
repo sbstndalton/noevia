@@ -92,11 +92,16 @@ pub fn calendar_query_todos(include_done: bool) -> String {
     )
 }
 
+/// The `nresults` limit an addressbook-query asks for: one more than an answer lists, so a
+/// 26th contact shows the list was cut even on a server that does not answer 507.
+pub const CONTACTS_QUERY_LIMIT: usize = crate::summary::MAX_CONTACTS + 1;
+
 /// `REPORT` addressbook-query body: contacts whose `FN` or `EMAIL` contains `query`
-/// (case-insensitive, `anyof`), at most `limit`, with `getetag` and `address-data`.
-pub fn addressbook_query(query: &str, limit: usize) -> String {
+/// (case-insensitive, `anyof`), at most [`CONTACTS_QUERY_LIMIT`], with `getetag` and
+/// `address-data`.
+pub fn addressbook_query(query: &str) -> String {
     let query = escape(query);
-    let limit = escape(&limit.to_string());
+    let limit = escape(&CONTACTS_QUERY_LIMIT.to_string());
     let matcher = |name: &str| {
         format!(
             "<card:prop-filter name=\"{name}\"><card:text-match collation=\"i;unicode-casemap\" match-type=\"contains\">{query}</card:text-match></card:prop-filter>"
@@ -131,11 +136,17 @@ pub struct Resource {
     pub address_data: Option<String>,
 }
 
-/// A multistatus answer read: its resources, and whether any were left out for the bound.
+/// A multistatus answer read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Multistatus {
     pub resources: Vec<Resource>,
+    /// False when anything was left out: past [`MAX_RESOURCES`], or `truncated`.
     pub complete: bool,
+    /// The server cut its own answer: a response's own `<status>` is 507 (RFC 4918 / RFC 6352
+    /// 8.6.1: the request-URI answered 507 Insufficient Storage when a limit was reached).
+    pub truncated: bool,
+    /// Responses whose href is not under the home (the home itself not counted).
+    pub outside: usize,
 }
 
 const UNREADABLE: &str = "The calendar server's answer could not be read.";
@@ -162,10 +173,18 @@ fn text_of(node: Node<'_, '_>) -> String {
         .collect()
 }
 
-/// `HTTP/1.1 200 OK` and the like.
-fn status_ok(node: Option<Node<'_, '_>>) -> bool {
-    node.is_some_and(|n| text_of(n).split_whitespace().nth(1) == Some("200"))
+/// The status code of a `<status>` element (`HTTP/1.1 200 OK` is `200`).
+fn status_code(node: Option<Node<'_, '_>>) -> Option<String> {
+    node.and_then(|n| text_of(n).split_whitespace().nth(1).map(str::to_owned))
 }
+
+fn status_ok(node: Option<Node<'_, '_>>) -> bool {
+    status_code(node).as_deref() == Some("200")
+}
+
+/// What an answer listing nothing under the home, but something elsewhere, says.
+pub const WRONG_HOME: &str =
+    "The calendar address looks wrong: nothing in the server's answer is under it.";
 
 fn cut_chars(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
@@ -227,7 +246,9 @@ fn read_prop(prop: Node<'_, '_>, resource: &mut Resource) {
 
 /// Read a multistatus answer to a request on (or under) `home`: the home's address, an absolute
 /// URL or an absolute path (`/remote.php/dav/calendars/qa-user/`, `/caldav/<principal>/`). The
-/// home itself is not listed.
+/// home itself is not listed. A response whose own status is 507 marks the answer `truncated`
+/// (and not `complete`), wherever its href points. An answer with responses outside the home
+/// and none under it is refused with [`WRONG_HOME`].
 pub fn read_multistatus(body: &str, home: &str) -> Result<Multistatus, ToolError> {
     if body.len() > MAX_MULTISTATUS_BYTES {
         return Err(ToolError::new("The calendar server's answer is too large."));
@@ -248,12 +269,25 @@ pub fn read_multistatus(body: &str, home: &str) -> Result<Multistatus, ToolError
     let mut out = Multistatus {
         resources: Vec::new(),
         complete: true,
+        truncated: false,
+        outside: 0,
     };
+    let mut inside = 0usize;
     for response in children(root, NS_DAV, "response") {
+        if status_code(children(response, NS_DAV, "status").next()).as_deref() == Some("507") {
+            out.truncated = true;
+            out.complete = false;
+        }
         let Some(raw) = children(response, NS_DAV, "href").next().map(text_of) else {
             continue;
         };
-        let Some(relative) = home.relative(raw.trim()) else {
+        let raw = raw.trim();
+        if !home.contains(raw) {
+            out.outside += 1;
+            continue;
+        }
+        inside += 1;
+        let Some(relative) = home.relative(raw) else {
             continue;
         };
         if out.resources.len() >= MAX_RESOURCES {
@@ -278,6 +312,9 @@ pub fn read_multistatus(body: &str, home: &str) -> Result<Multistatus, ToolError
             resource.href.push('/');
         }
         out.resources.push(resource);
+    }
+    if inside == 0 && out.outside > 0 {
+        return Err(ToolError::new(WRONG_HOME));
     }
     Ok(out)
 }
