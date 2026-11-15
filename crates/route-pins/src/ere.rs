@@ -652,6 +652,66 @@ impl Regex {
         }
         false
     }
+
+    /// The end of the longest match that starts at `chars[start]` (Some(start) for an empty one), None when no
+    /// match starts there. Anchors read the whole line's positions: `^` holds only at 0, `$` only at the end.
+    pub fn longest_at(&self, chars: &[char], start: usize) -> Option<usize> {
+        let len = chars.len();
+        let mut current: Vec<usize> = Vec::new();
+        let mut seen = vec![false; self.prog.len()];
+        self.add(&mut current, &mut seen, 0, start, len);
+        let mut best = None;
+        let mut pos = start;
+        while !current.is_empty() {
+            if current
+                .iter()
+                .any(|pc| matches!(self.prog.get(*pc), Some(Inst::Match)))
+            {
+                best = Some(pos);
+            }
+            let Some(ch) = chars.get(pos).copied() else {
+                break;
+            };
+            let mut next: Vec<usize> = Vec::new();
+            let mut seen = vec![false; self.prog.len()];
+            for pc in &current {
+                let step = match self.prog.get(*pc) {
+                    Some(Inst::Char(c)) => *c == ch,
+                    Some(Inst::Any) => true,
+                    Some(Inst::Set(s)) => self.set_has(*s, ch),
+                    _ => false,
+                };
+                if step {
+                    self.add(&mut next, &mut seen, pc + 1, pos + 1, len);
+                }
+            }
+            current = next;
+            pos += 1;
+        }
+        best
+    }
+}
+
+/// What `grep -o` prints for one line, given each pattern's longest match at a position (`longest(chars, at)`):
+/// from the left, the leftmost position where some pattern matches, the longest of them there; an empty match
+/// prints nothing and the search goes on one character later; after a match it goes on at its end (GNU grep).
+pub fn only_parts(
+    line: &str,
+    longest: impl Fn(&[char], usize) -> Option<usize>,
+) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while at <= chars.len() {
+        match longest(&chars, at) {
+            Some(end) if end > at => {
+                out.push(chars.get(at..end).unwrap_or_default().iter().collect());
+                at = end;
+            }
+            _ => at += 1,
+        }
+    }
+    out
 }
 
 #[cfg(test)]

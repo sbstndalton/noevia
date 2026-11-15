@@ -1312,7 +1312,7 @@ fn value_printing_greps_answer_with_their_lines() {
     assert_eq!(ans(3, &base), vec![lines(&["2:await importRoutes(app);"])]);
     assert_eq!(ans(2, &base), vec![lines(&[])]);
     assert_eq!(ans(6, &base), vec![lines(&["2"]), lines(&["1"])]);
-    assert_eq!(ans(5, &base), vec![lines(&["\"/internal/chat/a\" x"])]);
+    assert_eq!(ans(5, &base), vec![lines(&["\"/internal/chat/a\""])]);
     // The route moves down one line: the numbered probe flips, a yes/no one would not.
     let mut after = base.clone();
     after.insert(
@@ -1474,4 +1474,44 @@ fn node_program_start_and_continuations() {
     assert_eq!(node_program_start("-e x"), None);
     assert_eq!(continued(" a \\\n  b \\\n c\nd"), " a    b   c");
     assert_eq!(continued(" a\nb"), " a");
+}
+
+#[test]
+fn captured_and_piped_greps_and_only_parts() {
+    let script = "x=\"$(grep 'a' \"$tree/core/f\")\"\n\
+                  grep 'a' \"$tree/core/f\" | head -1\n\
+                  grep 'a' \"$tree/core/f\" >/dev/null\n\
+                  grep -on 'a.' \"$tree/core/f\"\n\
+                  grep -oF -e ab -e abc \"$tree/core/g\"\n\
+                  grep -o 'b*' \"$tree/core/g\"\n\
+                  grep -ox 'abcab' \"$tree/core/g\"\n";
+    let p = scan("s", script);
+    assert_eq!(p.len(), 7);
+    let t = tree(&[("f", "abab\nxy\nac\n"), ("g", "abcab\nb\n")]);
+    let lines = |v: &[&str]| Some(Answer::Lines(v.iter().map(|s| s.to_string()).collect()));
+    // Answers as GNU grep 3.12 prints them over the same files.
+    assert_eq!(answer(&p[0], &t), lines(&["abab", "ac"]));
+    assert_eq!(answer(&p[1], &t), lines(&["abab", "ac"]));
+    assert_eq!(answer(&p[2], &t), Some(Answer::Match(true)));
+    assert_eq!(answer(&p[3], &t), lines(&["1:ab", "1:ab", "3:ac"]));
+    assert_eq!(answer(&p[4], &t), lines(&["abc", "ab"]));
+    assert_eq!(answer(&p[5], &t), lines(&["b", "b", "b"]));
+    assert_eq!(answer(&p[6], &t), lines(&["abcab"]));
+    // An edit that keeps the -o parts does not flip them; one that changes them does.
+    let mut after = t.clone();
+    after.insert("f".into(), "abab\nxy\nac!\n".into());
+    let e = flips(&p[3..4], &t, &after);
+    assert!(e.flips.is_empty(), "{e:?}");
+    after.insert("f".into(), "abab\nxy\nad\n".into());
+    let e = flips(&p[3..4], &t, &after);
+    assert_eq!(e.flips.len(), 1);
+    let re = Regex::ere("^a|b+").unwrap();
+    assert_eq!(
+        ere::only_parts("abba", |c, at| re.longest_at(c, at)),
+        vec!["a", "bb"]
+    );
+    assert_eq!(
+        ere::only_parts("aaa", |c, at| re.longest_at(c, at)),
+        vec!["a"]
+    );
 }

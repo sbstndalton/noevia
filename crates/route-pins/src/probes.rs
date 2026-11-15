@@ -107,9 +107,13 @@ pub enum Output {
     Count,
     /// `-n`: `N:line` for each selected line, N counted over the lines grep reads.
     Numbered,
-    /// `-o`: the matched parts of each matching line (nothing with `-v`). Answered as the matching lines
-    /// themselves, which is stricter: an edit of a matching line that keeps the part also flips.
+    /// `-o`: the matched parts of each matching line, leftmost-longest and non-overlapping, empty matches skipped
+    /// (nothing with `-v`).
     Only,
+    /// `-o -n`: `N:part` for each part.
+    OnlyNumbered,
+    /// No `-c`/`-n`/`-o`/`-q`/`-l` but the output is read (piped on, or inside `$(…)`): the selected lines.
+    Selected,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -588,7 +592,7 @@ fn computed_file(ctx: &Ctx, parts: &[Part], why: &str) -> Found {
 }
 
 /// The grep command whose name is at `toks[k]`.
-fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
+fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize, captured: bool) -> Found {
     let mut syntax = Syntax::Basic;
     let mut whole_line = false;
     let mut invert = false;
@@ -599,9 +603,12 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
     let mut here: Option<&[Part]> = None;
     let mut unsupported: Option<String> = None;
     let mut options = true;
+    let mut piped_on = false;
     let mut j = k + 1;
     while let Some(t) = toks.get(j) {
         if is_end(t) {
+            // `grep … | next`: grep's lines are the next command's input.
+            piped_on = matches!(t, Tok::Op(o) if o == "|");
             break;
         }
         match t {
@@ -699,10 +706,14 @@ fn grep_at(ctx: &Ctx, toks: &[Tok], k: usize) -> Found {
         None
     } else if count {
         Some(Output::Count)
-    } else if numbered {
-        Some(Output::Numbered)
+    } else if only && numbered {
+        Some(Output::OnlyNumbered)
     } else if only {
         Some(Output::Only)
+    } else if numbered {
+        Some(Output::Numbered)
+    } else if captured || piped_on {
+        Some(Output::Selected)
     } else {
         None
     };
@@ -853,7 +864,7 @@ fn pipe_source(ctx: &Ctx, toks: &[Tok], k: usize) -> Option<Result<(String, Filt
     Some(match ctx.core_path(f) {
         Some(Some(p)) => Ok((p, filter)),
         Some(None) => Err(Found::Elsewhere),
-        None => Err(dynamic(None, "the piped file is computed at run time")),
+        None => Err(computed_file(ctx, f, "the piped file is computed at run time")),
     })
 }
 
@@ -1219,14 +1230,15 @@ fn helper_reads(name: &str, script: &str, ctx: &Ctx, out: &mut Vec<Probe>) {
 /// The probes of one line: its own command and every command inside a `$(…)` of it (`x="$(core_requires F m)"`).
 fn line_probes(ctx: &Ctx, line: &str) -> Vec<ProbeKind> {
     let mut out = Vec::new();
-    for toks in &commands(line) {
+    for (c, toks) in commands(line).iter().enumerate() {
         for (k, t) in toks.iter().enumerate() {
             // `code_has() {`: the helper's own definition, not a probe.
             if matches!(toks.get(k + 1), Some(Tok::Op(o)) if o == "(") {
                 continue;
             }
             let found = match lit(Some(t)) {
-                Some("grep") => grep_at(ctx, toks, k),
+                // Commands after the line's own (c > 0) run inside a `$(…)`: their output is a value.
+                Some("grep") => grep_at(ctx, toks, k, c > 0),
                 Some("code_has") => function_at(ctx, toks, k, false),
                 Some("core_requires") => function_at(ctx, toks, k, true),
                 Some("sed") => sed_at(ctx, toks, k),
@@ -1829,13 +1841,83 @@ fn grep_output(
         Ok(s) => s,
         Err(a) => return a,
     };
-    Answer::Lines(match out {
-        Output::Count => vec![selected.len().to_string()],
-        Output::Numbered => selected.into_iter().map(|(n, l)| format!("{n}:{l}")).collect(),
+    if invert && matches!(out, Output::Only | Output::OnlyNumbered) {
         // `-o -v` prints nothing at all.
-        Output::Only if invert => Vec::new(),
-        Output::Only => selected.into_iter().map(|(_, l)| l).collect(),
+        return Answer::Lines(Vec::new());
+    }
+    let parts = match out {
+        Output::Only | Output::OnlyNumbered => match grep_parts(syntax, pattern, whole_line) {
+            Ok(p) => Some(p),
+            Err(a) => return a,
+        },
+        _ => None,
+    };
+    Answer::Lines(match (out, parts) {
+        (Output::Count, _) => vec![selected.len().to_string()],
+        (Output::Numbered, _) => selected
+            .into_iter()
+            .map(|(n, l)| format!("{n}:{l}"))
+            .collect(),
+        (Output::Selected, _) => selected.into_iter().map(|(_, l)| l).collect(),
+        (Output::OnlyNumbered, Some(parts)) => selected
+            .iter()
+            .flat_map(|(n, l)| parts(l).into_iter().map(move |p| format!("{n}:{p}")))
+            .collect(),
+        (_, Some(parts)) => selected.iter().flat_map(|(_, l)| parts(l)).collect(),
+        (_, None) => Vec::new(),
     })
+}
+
+type Parts = Box<dyn Fn(&str) -> Vec<String>>;
+
+/// What `grep -o` prints for one line ([`ere::only_parts`]); with `-x` the whole line when it matches.
+fn grep_parts(syntax: Syntax, pattern: &str, whole_line: bool) -> Result<Parts, Answer> {
+    if whole_line {
+        let hit = grep_matcher(syntax, pattern, true)?;
+        return Ok(Box::new(move |l: &str| {
+            if !l.is_empty() && hit(l) {
+                vec![l.to_string()]
+            } else {
+                Vec::new()
+            }
+        }));
+    }
+    let parts: Parts = match syntax {
+        Syntax::Fixed => {
+            let pats: Vec<Vec<char>> = pattern.split('\n').map(|p| p.chars().collect()).collect();
+            Box::new(move |l: &str| {
+                ere::only_parts(l, |chars, at| {
+                    pats.iter()
+                        .filter(|p| chars.get(at..).is_some_and(|rest| rest.starts_with(p)))
+                        .map(|p| at + p.len())
+                        .max()
+                })
+            })
+        }
+        Syntax::Extended | Syntax::Basic => {
+            let mut res = Vec::new();
+            for p in pattern.split('\n') {
+                let r = if syntax == Syntax::Extended {
+                    Regex::ere(p)
+                } else {
+                    Regex::bre(p)
+                };
+                match r {
+                    Ok(r) => res.push(r),
+                    Err(ere::Error::Unsupported(why)) => return Err(Answer::Unchecked(why)),
+                    Err(ere::Error::Invalid(why)) => {
+                        return Err(Answer::Unchecked(format!("grep would fail: {why}")))
+                    }
+                }
+            }
+            Box::new(move |l: &str| {
+                ere::only_parts(l, |chars, at| {
+                    res.iter().filter_map(|r| r.longest_at(chars, at)).max()
+                })
+            })
+        }
+    };
+    Ok(parts)
 }
 
 type Matcher = Box<dyn Fn(&str) -> bool>;
