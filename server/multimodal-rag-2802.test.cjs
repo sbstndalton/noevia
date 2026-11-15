@@ -27,7 +27,7 @@ test('a plain asset id is read from the asset directory', () => {
 });
 
 test('an asset id that is not a plain file name is never read (#2802 item 1)', () => {
-  for (const id of ['../outside', '..', '.', 'img/../../x', 'img\\x', 'img\0x', '\ud800img']) {
+  for (const id of ['../outside', '..', '.', 'img/../../x', 'img\\x', 'img\0x', '\ud800img', 7]) {
     const { r, reads } = resolved(id);
     assert.ok(r, `${JSON.stringify(id)} still resolves (its text and name stay usable)`);
     assert.throws(() => r.bytes(), /not a file name/);
@@ -46,7 +46,7 @@ test('a refused id answers as a missing file: name only, never sent', async () =
 });
 
 test('image names are quoted with quoteName in both notes (#2802 item 2)', async () => {
-  const name = 'QA line‮evil\u0085.png';
+  const name = 'QA\u2028line\u202Eevil\u0085.png';
   const quoted = '"QA\\u2028line\\u202eevil\\u0085.png"';
   const image = { name, mime: 'image/png', text: '', bytes: () => { throw new Error('gone'); } };
   const external = await multimodal.answerImages({ images: [image], external: true, canSee: async () => true,
@@ -55,5 +55,5 @@ test('image names are quoted with quoteName in both notes (#2802 item 2)', async
   const local = await multimodal.answerImages({ images: [image, { ...image, name: 'QA-b.png' }], external: false,
     canSee: async () => false, caption: async () => null, hasVisionRole: true, frame: () => '' });
   assert.ok(local.notes[0].includes(`(${quoted}, "QA-b.png")`), local.notes[0]);
-  for (const note of [...external.notes, ...local.notes]) assert.doesNotMatch(note, /[\u0085 ‮]/);
+  for (const note of [...external.notes, ...local.notes]) assert.doesNotMatch(note, /[\u0085\u2028\u202E]/);
 });

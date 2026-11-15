@@ -141,11 +141,13 @@ function resolveHit(workspace, project, hit, { documentDir, fsImpl = fs } = {}) 
   if (meta.assetId) {
     const asset = (project.assets || []).find((a) => a && a.id === meta.assetId);
     if (!asset || `img:${file.attachment?.id}` !== hit.hash) return null;
-    const full = path.join(workspace.assetDir(project.id), asset.id);
     return { name: asset.name || baseName(file.name), file: file.name, mime: asset.mime, hash: hit.hash, assetId: asset.id, score: hit.score,
-      // #2802: an id that is not a plain file name is never joined to the asset directory; its bytes
-      // read as a missing file's (the answer falls back to the text, a caption or the name).
-      bytes: () => { if (!plainAssetName(asset.id)) throw new Error('not a file name'); return fsImpl.readFileSync(full); },
+      // #2802: an id that is not a plain file name (or not a string) is never joined to the asset directory;
+      // its bytes read as a missing file's (the answer falls back to the text, a caption or the name).
+      bytes: () => {
+        if (!plainAssetName(asset.id)) throw new Error('not a file name');
+        return fsImpl.readFileSync(path.join(workspace.assetDir(project.id), asset.id));
+      },
       text: String(file.content || '').trim() };
   }
   if (meta.figureFile && typeof documentDir === 'function') {
