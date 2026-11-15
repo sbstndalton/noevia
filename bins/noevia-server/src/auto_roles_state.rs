@@ -30,7 +30,10 @@
 //! Named differences:
 //! - core's reranker-settings fence (`RERANKER_SETTINGS_UNAVAILABLE` fails core's build) has no counterpart:
 //!   the front's installed list does not read the reranker settings;
-//! - core reuses its 2 s shared installed read and republishes every 15 s; here each GET reads now;
+//! - core reuses its 2 s shared installed read and republishes every 15 s; here each GET reads now, so with
+//!   the switch at `1` a GET waits for core's facts up to the installed list's own deadline (15 s, where core's
+//!   file was waited for at most 2 s), and each read does what `GET /api/models/installed` does (it also hands
+//!   core's remembered last-loaded model to the maintenance gate, `adopt_last_loaded`);
 //! - the installed list still asks core for the sidecar facts (`/internal/models/facts`, R11's bridge): with
 //!   no core answering, the catalogue is unknown (`null`) and the machine roles are still reported.
 use crate::auto_roles_routes::{self, Published};
@@ -175,10 +178,11 @@ fn to_j(v: &Value) -> JValue {
         Value::Number(n) => JValue::Num(n.as_f64().unwrap_or(f64::NAN)),
         Value::String(s) => JValue::Str(s.clone()),
         Value::Array(items) => JValue::Arr(items.iter().map(to_j).collect()),
-        Value::Object(map) => JValue::Obj(map.iter().map(|(k, v)| (k.clone(), to_j(v))).collect()),
+        Value::Object(map) => {
+            JValue::Obj(map.iter().map(|(k, v)| (k.clone(), to_j(v))).collect())
+        }
     }
 }
-
 
 /// One `machineModels()` row: `model`, `machine.id` and `machine.name` as read (`None`: `undefined`).
 struct ModelRow {
@@ -224,7 +228,10 @@ fn machine_models(remote: &[Remote]) -> Result<Vec<ModelRow>, ()> {
 /// core rust-auto-roles.cjs `autoRolesState` with `servedCatalogue()` answering `catalogue` (`None`: `null`)
 /// and the registry answering `target`. The state as core writes it in the snapshot (without the
 /// envelope): `{ catalogue, machineRoles, machineModels }`.
-pub fn state(catalogue: Option<&[JValue]>, target: &dyn Fn(&str) -> Answer) -> Result<JValue, Unavailable> {
+pub fn state(
+    catalogue: Option<&[JValue]>,
+    target: &dyn Fn(&str) -> Answer,
+) -> Result<JValue, Unavailable> {
     let rows = catalogue.map(|rows| {
         rows.iter()
             .filter(|m| m.truthy() && m.get("name").as_str().is_some())
@@ -258,15 +265,9 @@ pub fn state(catalogue: Option<&[JValue]>, target: &dyn Fn(&str) -> Answer) -> R
             !served.iter().any(|name| same_value_zero(name, &model))
         })
         .map(|row| {
-            let machine = JValue::Obj(vec![
-                ("id".to_owned(), read(&row.id)),
-                ("name".to_owned(), read(&row.name)),
-            ]);
-            JValue::Obj(vec![
-                ("model".to_owned(), read(&row.model)),
-                ("machine".to_owned(), machine),
-                ("roles".to_owned(), JValue::Arr(row.roles.into_iter().map(JValue::from).collect())),
-            ])
+            let machine = defined([("id", read(&row.id)), ("name", read(&row.name))]);
+            let roles = JValue::Arr(row.roles.into_iter().map(JValue::from).collect());
+            defined([("model", read(&row.model)), ("machine", machine), ("roles", roles)])
         })
         .collect();
     Ok(JValue::Obj(vec![
@@ -274,6 +275,18 @@ pub fn state(catalogue: Option<&[JValue]>, target: &dyn Fn(&str) -> Answer) -> R
         ("machineRoles".to_owned(), JValue::Arr(machine_roles)),
         ("machineModels".to_owned(), JValue::Arr(machine_models)),
     ]))
+}
+
+/// An object as `JSON.stringify` writes it and core's file is read back: an `undefined` member is left out
+/// (so the state equals what the route reads from core's file with it, and the shadow compares alike).
+fn defined<const N: usize>(pairs: [(&str, JValue); N]) -> JValue {
+    JValue::Obj(
+        pairs
+            .into_iter()
+            .filter(|(_, v)| !matches!(v, JValue::Undefined))
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect(),
+    )
 }
 
 /// `Set.prototype.has` (SameValueZero) on two primitives; objects are never the same here.
@@ -300,7 +313,12 @@ pub async fn build(app: &Arc<crate::App>) -> Option<Published> {
     let doc = match &registry {
         Ok(s) => state(catalogue.as_deref(), &registry_target(s)),
         Err(refusal) => {
-            let code = refusal.1.get("code").and_then(Value::as_str).unwrap_or_default().to_owned();
+            let code = refusal
+                .1
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
             state(catalogue.as_deref(), &move |_| Answer::Refused(code.clone()))
         }
     }

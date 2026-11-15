@@ -194,7 +194,10 @@ fn cores_answers_for_the_cases_that_decide_behaviour() {
             "machine extra fields are dropped",
             r#"{"catalogue":[],"machineRoles":["fast"],"machineModels":[{"model":"qa-a","machine":{"id":"m1","name":"Rock"},"roles":["fast"]}]}"#,
         ),
-        ("unknown roles in the targets are never asked", r#"{"catalogue":[],"machineRoles":[],"machineModels":[]}"#),
+        (
+            "unknown roles in the targets are never asked",
+            r#"{"catalogue":[],"machineRoles":[],"machineModels":[]}"#,
+        ),
     ];
     for (name, expected) in want {
         assert_eq!(text(&case(name)).as_deref(), Ok(expected), "{name}");
