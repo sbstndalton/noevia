@@ -64,7 +64,7 @@ jobs:
   qa-browser:
     name: Browser QA scripts
     runs-on: ubuntu-latest
-    timeout-minutes: 50 # EXPLORATION: back to 15
+    timeout-minutes: 15
     env:
       # Pass the manual inputs through the environment, never into a shell line.
       QA_SCRIPTS: ${{ inputs.scripts }}
@@ -133,7 +133,7 @@ jobs:
           QA_CORE_SERVER: ${{ github.workspace }}/core/server
           PLAYWRIGHT_MODULE: ${{ github.workspace }}/tools/scripts/qa-ci/node_modules/playwright
           QA_SHOTS_ROOT: ${{ github.workspace }}/qa-shots-ci
-          QA_DEADLINE_S: '2700' # EXPLORATION: back to 600
+          QA_DEADLINE_S: '660'
         run: |
           echo "app $(git -C app rev-parse HEAD), tools $(git -C tools rev-parse HEAD), noevia-core $(git -C core rev-parse HEAD)"
           node tools/scripts/qa-ci/run.cjs

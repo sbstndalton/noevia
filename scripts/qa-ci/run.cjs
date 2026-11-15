@@ -7,7 +7,8 @@
 // A script passes only if ALL of these hold; anything else is a FAIL, so a failing script cannot pass unnoticed:
 //   - it exited 0 within its time limit (a killed or timed-out script fails),
 //   - it printed no line that starts with FAIL or "not ok" (the harness prints one per failed check),
-//   - it printed at least one line that starts with PASS (a script that checks nothing is not a pass).
+//   - it printed at least one pass line: PASS ... (the harness), ok ..., "<name>: PASS", "N checks passed" or "...: passed"
+//     (a script that checks nothing, or says nothing, is not a pass).
 //
 // Environment (the workflow sets these; see the header of qa/ui-batch-harness.cjs for what the scripts read):
 //   QA_DIST            built client the scripts serve              QA_CORE_SERVER   noevia-core's server/ directory
@@ -15,7 +16,7 @@
 //   QA_APP_ROOT        the checkout under test (default: this one)
 //   QA_SCRIPTS         optional list (space/comma separated) to run instead of the default set; skip.txt is then ignored
 //   QA_SHOTS_ROOT      screenshots root (default qa-shots-ci); passing scripts' folders are removed, so only failures stay
-//   QA_JOBS            scripts at once (default 4)   QA_SCRIPT_TIMEOUT_S  per script (default 240)   QA_DEADLINE_S  whole run (default 780)
+//   QA_JOBS            scripts at once (default 6)   QA_SCRIPT_TIMEOUT_S  per script (default 240)   QA_DEADLINE_S  whole run (default 780)
 'use strict';
 const fs = require('node:fs');
 const os = require('node:os');
@@ -26,11 +27,12 @@ const ROOT = path.resolve(process.env.QA_APP_ROOT || path.join(__dirname, '../..
 const QA = path.join(ROOT, 'qa');
 const SKIP_FILE = path.join(__dirname, 'skip.txt');
 const num = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
-const JOBS = num(process.env.QA_JOBS, 4);
+const JOBS = num(process.env.QA_JOBS, 6);
 const SCRIPT_TIMEOUT_MS = num(process.env.QA_SCRIPT_TIMEOUT_S, 240) * 1000;
 const DEADLINE_MS = Date.now() + num(process.env.QA_DEADLINE_S, 780) * 1000;
 const SHOTS_ROOT = path.resolve(ROOT, process.env.QA_SHOTS_ROOT || 'qa-shots-ci');
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*\.cjs$/;
+const PASS_LINE = /^(PASS|ok)\b|: (PASS|pass|passed|ok)\b|\bchecks? passed\b|\bQA passed\b/;
 
 function die(message) { console.error(`qa-ci: ${message}`); process.exit(2); }
 
@@ -91,7 +93,7 @@ function runScript(name, slot) {
       try { process.kill(-child.pid, 'SIGKILL'); } catch { /* nothing left */ }
       const lines = output.split('\n');
       const failLine = lines.find((l) => /^\s*(FAIL\b|not ok\b)/.test(l));
-      const checks = lines.filter((l) => /^PASS\b/.test(l)).length;
+      const checks = lines.filter((l) => PASS_LINE.test(l.trim())).length;
       let reason = '';
       if (timedOut) reason = `timed out after ${SCRIPT_TIMEOUT_MS / 1000}s`;
       else if (signal) reason = `killed by ${signal}`;
