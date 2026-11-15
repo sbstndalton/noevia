@@ -13,6 +13,9 @@
 //! `/internal/…`, no routes.toml row), and the inference gate on non-GET Diary paths ([`HELD`]; every Diary route
 //! is held anyway while the cloud move runs). The stubs core calls only after its sign-in check (`pathname_arg`)
 //! are left out by `PinTable::early`: a signed-out caller gets Node's sign-in answer for those, not the refusal.
+//! Nor is any wildcard row (`{*}`, `{*?}`): a stub's `owned()` reads the concrete path and can let an exact path
+//! through to a Node handler that routes.toml has no row for (sbstndalton/noevia#2929: `POST /api/models/pull`,
+//! `GET /api/models/mtp-artifact`); `route-pins-recheck` lists core literals a remaining `{id}` pin would answer.
 //!
 //! Inert: the switch is off unless set, and the table is built on first use only. The recording is core 6809eca6's;
 //! a deployment whose core refuses differently must re-record before turning the switch on (route-pins-recheck
