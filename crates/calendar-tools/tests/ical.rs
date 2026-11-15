@@ -188,7 +188,7 @@ fn folding_never_splits_a_multibyte_character() {
         for physical in folded.split("\r\n").filter(|l| !l.is_empty()) {
             assert!(physical.len() <= FOLD_OCTETS, "{physical}");
         }
-        assert_eq!(unfold(&folded).unwrap(), [line.clone()]);
+        assert_eq!(unfold(&folded).unwrap(), std::slice::from_ref(&line));
         let objects = ical::parse(&format!("BEGIN:VEVENT\r\n{folded}END:VEVENT\r\n")).unwrap();
         assert_eq!(objects[0].properties[0].line(), line);
     }
