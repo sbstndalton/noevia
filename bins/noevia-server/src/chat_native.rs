@@ -160,6 +160,9 @@ pub trait Approvals: Send + Sync {
     ) -> Pin<Box<dyn std::future::Future<Output = String> + Send>>;
     /// Withdraws an opened question the turn will not wait for any more (S9 `cancel`: the turn stopped).
     fn cancel(&self, user: &str, id: &str);
+    /// Keeps what the open question's card shows (its `tool_pending` event), so another or a reloaded tab
+    /// of the chat can show the card again (#2936, #2490). Nothing by default.
+    fn show(&self, _user: &str, _id: &str, _event: &JValue) {}
 }
 
 /// The front's own registry (`App::approvals`) and grant contexts (server-projects chat_move).
@@ -243,6 +246,12 @@ impl Approvals for Registry {
 
     fn cancel(&self, user: &str, id: &str) {
         self.app.approvals.cancel(user, id);
+    }
+
+    fn show(&self, user: &str, id: &str, event: &JValue) {
+        if let Ok(event) = serde_json::from_str::<serde_json::Value>(&js::stringify(event)) {
+            self.app.approvals.show(user, id, &event);
+        }
     }
 }
 
@@ -502,6 +511,12 @@ async fn drive(
         lease_token: Mutex::new(None),
         approvals,
         client: engine_client(),
+        hold: tokio::sync::watch::Sender::new(false),
+        answers: p
+            .record
+            .then(|| p.title.chat_id.clone())
+            .filter(|c| !c.is_empty())
+            .map(|c| (c, p.message.clone())),
     });
     for v in &forwarded {
         host.observe(v, false);
@@ -757,6 +772,12 @@ pub(crate) struct FrontHost {
     lease_token: Mutex<Option<String>>,
     approvals: Arc<dyn Approvals>,
     client: reqwest::Client,
+    /// True while the turn waits on an open card, and then runs the call it approves, after its client
+    /// left (#2936, #2490): the turn is not "left" meanwhile. Cleared once that call ran or was refused.
+    hold: tokio::sync::watch::Sender<bool>,
+    /// The saved chat and the user message this turn answers (`None`: the turn keeps no record), which
+    /// must still be the transcript's last entry for a card answered after the client left to run.
+    answers: Option<(String, String)>,
 }
 
 /// An engine answer being read.
@@ -799,8 +820,62 @@ impl FrontHost {
     async fn core(&self, path: &str, body: &JValue, timeout: Duration) -> Option<(u16, JValue)> {
         tokio::select! {
             r = self.core_full(path, body, timeout) => r,
-            () = closed(&self.tx) => None,
+            () = self.gone() => None,
         }
+    }
+
+    /// Ends [`Self::hold`]: from now on the turn is left again if its client is gone.
+    fn end_hold(&self) {
+        if *self.hold.borrow() {
+            self.hold.send_replace(false);
+        }
+    }
+
+    /// Resolves once the client has gone and the turn holds no card answered after that ([`Self::hold`]).
+    async fn gone(&self) {
+        self.tx.closed().await;
+        let mut held = self.hold.subscribe();
+        let _ = held.wait_for(|h| !*h).await;
+    }
+
+    /// The client left while the card `id` was open (#2936, #2490): the turn waits on for the question's own
+    /// timeout, so a reloaded or another tab can answer it. Approved while this turn's user message is still
+    /// the chat's last entry, the turn runs that one call ([`Self::hold`] until then) and ends; any other
+    /// answer, silence, or a newer message in the chat ends it as stopped, without writing anything.
+    async fn wait_after_leaving(
+        &self,
+        id: &str,
+        wait: Pin<Box<dyn std::future::Future<Output = String> + Send>>,
+    ) -> String {
+        let Some((chat, message)) = self.answers.clone() else {
+            drop(wait);
+            self.approvals.cancel(&self.user, id);
+            return "aborted".into();
+        };
+        self.hold.send_replace(true);
+        let answer = wait.await;
+        if answer == "approve" {
+            let (data, user) = (self.data_dir.clone(), self.user.clone());
+            let last = tokio::task::spawn_blocking(move || {
+                server_projects::transcript::read(&data, &user, &chat).is_ok_and(|now| {
+                    let last = match &now.history {
+                        JValue::Arr(h) => h.last(),
+                        _ => None,
+                    };
+                    last.is_some_and(|last| {
+                        last.get("role").as_str() == Some("user")
+                            && last.get("content").as_str() == Some(message.as_str())
+                    })
+                })
+            })
+            .await
+            .unwrap_or(false);
+            if last {
+                return answer;
+            }
+        }
+        self.hold.send_replace(false);
+        "aborted".into()
     }
 
     /// Whether core's Node is the one current_time's recording was made with (core's native op
@@ -884,6 +959,11 @@ impl Host for FrontHost {
     fn emit(&self, event: &JValue) {
         let left = self.left();
         self.observe(event, left);
+        if event.get("type").as_str() == Some("tool_pending") {
+            if let Some(id) = event.get("id").as_str() {
+                self.approvals.show(&self.user, id, event);
+            }
+        }
         if !left {
             let _ = push(
                 &self.tx,
@@ -894,7 +974,7 @@ impl Host for FrontHost {
     }
 
     fn left(&self) -> bool {
-        self.tx.is_closed()
+        self.tx.is_closed() && !*self.hold.borrow()
     }
 
     fn now_ms(&self) -> f64 {
@@ -905,6 +985,8 @@ impl Host for FrontHost {
     }
 
     async fn lease(&self, model: &str) -> Result<Option<Vec<(String, String)>>, GateRefusal> {
+        // A card answered after the client left runs its one call, never another model round (#2936).
+        self.end_hold();
         let admission = self.app.config.research.admission();
         let cancel = model_stream::Cancel::new();
         let entered = tokio::select! {
@@ -1003,6 +1085,7 @@ impl Host for FrontHost {
         if let Some(ms) = request.timeout_ms {
             r = r.timeout(Duration::from_millis(ms));
         }
+        self.end_hold();
         let send = r.send();
         let answer = tokio::select! {
             a = send => a.map_err(|e| e.without_url().to_string())?,
@@ -1521,15 +1604,18 @@ impl Host for FrontHost {
         let id = request.get("id").as_str().unwrap_or("").to_string();
         // rust-approval-registry.cjs wait: a turn already stopped, or stopped while waiting, withdraws the
         // question (#679: a later answer finds nothing, and no grant comes of it).
-        let wait = self.approvals.wait(&self.user, request);
+        // A card asked after an earlier one was answered with the client gone is not waited for (#2936).
+        self.end_hold();
+        let mut wait = self.approvals.wait(&self.user, request);
         if self.left() {
             drop(wait);
             self.approvals.cancel(&self.user, &id);
             return "aborted".into();
         }
+        // #2936, #2490: the client leaving while the card is open no longer withdraws it at once.
         let answer = tokio::select! {
-            d = wait => d,
-            () = closed(&self.tx) => "aborted".into(),
+            d = &mut wait => d,
+            () = closed(&self.tx) => self.wait_after_leaving(&id, wait).await,
         };
         if answer == "aborted" {
             self.approvals.cancel(&self.user, &id);
@@ -1573,6 +1659,15 @@ impl Host for FrontHost {
     }
 
     async fn execute_tool(&self, run: &ToolRun) -> Ran {
+        let ran = self.run_tool(run).await;
+        // The one call a card answered after the client left was for has run: the turn now ends (#2936).
+        self.end_hold();
+        ran
+    }
+}
+
+impl FrontHost {
+    async fn run_tool(&self, run: &ToolRun) -> Ran {
         // Track R13: read_project_file answered here when NOEVIA_RUST_READ_FILE is on and the call is one
         // the port answers as core would (project_file_read.rs); core still counts it.
         if crate::project_file_read::enabled() && run.name == crate::project_file_read::NAME {
@@ -1652,7 +1747,7 @@ impl Host for FrontHost {
         tokio::pin!(call);
         let answer = tokio::select! {
             r = &mut call => r,
-            () = closed(&self.tx) => {
+            () = self.gone() => {
                 self.core_later(
                     "/internal/chat/tools/abort",
                     js::obj([
