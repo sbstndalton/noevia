@@ -90,7 +90,7 @@ import { clearTransientStatus, statusStep } from './reply-status';
 import { chatHome } from './chat-home';
 import { declinedNames, editBase, modelHistory, rerunBase } from './applied-writes';
 import { bareBlankReply, foldDeferredMerge, mergeTranscripts, savedCopyExtends, savedCopyFillsReply, type DeferredMerge } from './transcript-merge';
-import { fetchOpenApprovals, nextElsewhere, OPEN_APPROVALS_POLL_MS } from './open-approvals';
+import { fetchOpenApprovals, nextElsewhere, OPEN_APPROVALS_POLL_MS, restoredCards } from './open-approvals';
 import { entriesFor, messageFromEntry, withStoredAnswers } from './transcript-variants';
 import { answersBeforeRegenerate, branchesBeforeEdit, selectAnswer, selectBranch, type VariantSource } from './transcript-variants';
 import { skippedChatIds, withoutSkipped } from './list-save';
@@ -658,16 +658,19 @@ export default function App(): JSX.Element {
   // open in the chat (only while the last reply shows blank, or one was open) and says it waits there. Once
   // nothing is open, the saved copy is read at once and then at each ask while the reply there is still being
   // written, and the written reply replaces the blank one.
-  const [approvalElsewhere, setApprovalElsewhere] = useState<string | null>(null);
+  // #2951, #2936: a native turn saves no blank reply while its card is open, so the chat also asks while its last
+  // entry is the person's own message; and a card the server kept is shown again here (reload, or another tab).
+  const [approvalElsewhere, setApprovalElsewhere] = useState<{ chatId: string; cards: ToolCallView[] } | null>(null);
   useEffect(() => {
     if (!chatViewId) return;
     const chatId = chatViewId;
-    let alive = true, waiting = false, asking = false;
+    let alive = true, waiting = false, asking = false, shownCards = '';
     const blankReply = () => {
       const shown = entriesFor(messagesRef.current[chatId] ?? []);
-      return bareBlankReply(shown[shown.length - 1]);
+      const last = shown[shown.length - 1];
+      return bareBlankReply(last) || last?.role === 'user';
     };
-    const stop = () => { if (waiting) { waiting = false; setApprovalElsewhere(null); } };
+    const stop = () => { if (waiting) { waiting = false; shownCards = ''; setApprovalElsewhere(null); } };
     const ask = () => {
       if (!alive || asking || document.visibilityState === 'hidden') return;
       if (sendingChats.current.has(chatId)) { stop(); return; }
@@ -681,8 +684,11 @@ export default function App(): JSX.Element {
         if (sendingChats.current.has(chatId)) { stop(); return; }
         const next = nextElsewhere(waiting, open);
         if (next.waiting) fillReplyUntil.current[chatId] = Date.now() + 10 * 60_000;
-        if (next.waiting !== waiting) setApprovalElsewhere(next.waiting ? chatId : null);
+        const cards = next.waiting ? restoredCards(open) : [];
+        const key = cards.map((c) => c.approvalId).join(' ');
+        if (next.waiting !== waiting || (next.waiting && key !== shownCards)) setApprovalElsewhere(next.waiting ? { chatId, cards } : null);
         waiting = next.waiting;
+        shownCards = next.waiting ? key : '';
         if (next.reload) chatSyncNow.current?.();
       });
     };
@@ -2099,7 +2105,8 @@ export default function App(): JSX.Element {
           messages={messages}
           onEditMessage={editAndResend}
           streaming={view.kind === 'chat' ? !!streamingChats[view.chatId] : false}
-          approvalElsewhere={approvalElsewhere === view.chatId && !streamingChats[view.chatId]}
+          approvalElsewhere={approvalElsewhere?.chatId === view.chatId && !streamingChats[view.chatId]}
+          restoredApprovals={approvalElsewhere?.chatId === view.chatId && !streamingChats[view.chatId] ? approvalElsewhere.cards : undefined}
           inferenceUp={health.inferenceUp}
           onSend={sendToCurrent}
           onChooseAnswer={chooseAnswer}
