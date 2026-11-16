@@ -79,3 +79,22 @@ def test_an_empty_answer_is_still_refused_and_not_retried(sleeps):
     with pytest.raises(EmptyAnswerError):
         client.chat_stream([{"role": "user", "content": "QA"}], lambda e: None)
     assert len(calls) == 1
+
+
+def test_a_refused_model_listing_is_retried_too(sleeps):
+    """With served-model resolution on, the listing is the first request a cold engine refuses."""
+    listed = []
+
+    def handler(request):
+        if request.url.path.endswith("/models"):
+            listed.append(request)
+            if len(listed) == 1:
+                raise httpx.ConnectError("synthetic", request=request)
+            return httpx.Response(200, json={"data": [{"id": "synthetic-model"}]})
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=SSE)
+
+    client = LLMClient("http://synthetic.invalid/v1", chat_model="synthetic-model", max_retries=3,
+                       retry_backoff_s=0.5, resolve_served_model=True)
+    client._client = httpx.Client(base_url="http://synthetic.invalid/v1", transport=httpx.MockTransport(handler))
+    assert str(client.chat_stream([{"role": "user", "content": "QA"}], lambda e: None)) == "QA synthetic answer"
+    assert len(listed) == 2 and sleeps == [0.5]

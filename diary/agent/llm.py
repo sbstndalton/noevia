@@ -567,7 +567,9 @@ class LLMClient:
         for attempt in range(max(1, self.max_retries)):
             try:
                 return self._stream_completion(messages, None, temperature, max_tokens, None, alive, emit)
-            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.HTTPStatusError) as exc:
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.HTTPStatusError, EngineUnreachable) as exc:
+                # EngineUnreachable: the served-model listing could not connect (Python only; the Rust
+                # answer half sends the configured id without listing).
                 status = getattr(getattr(exc, "response", None), "status_code", 500)
                 if (status < 500 or attempt >= self.max_retries - 1
                         or getattr(alive, "abandoned", False)):
