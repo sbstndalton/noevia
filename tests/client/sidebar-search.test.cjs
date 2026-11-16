@@ -15,7 +15,7 @@ const code = ts.transpileModule(
 // same-shape object from a different vm context as unequal (different constructors).
 const exports_ = {};
 new Function('exports', 'require', code)(exports_, (m) => { throw new Error('unexpected import ' + m); });
-const { escapeRegExp, highlightSegments, buildSearchResults, matchingDestinations, searchResultKey } = exports_;
+const { escapeRegExp, highlightSegments, buildSearchResults, matchingDestinations, searchResultKey, matchingProjectFiles, FILE_RESULTS_MAX } = exports_;
 
 test('escapeRegExp neutralises every regex metacharacter', () => {
   assert.equal(escapeRegExp('a.b('), 'a\\.b\\(');
@@ -95,4 +95,17 @@ test('destination matches use the visible localized label', () => {
 
 test('searchResultKey distinguishes a chat and a project sharing the same id', () => {
   assert.notEqual(searchResultKey('chat', 'x'), searchResultKey('project', 'x'));
+});
+
+test('#2950 project files match by name, skip archived projects, and follow pages in the result order', () => {
+  const projects = [
+    { id: 'p1', name: 'QA one', files: [{ name: 'QA-File-1.md' }, { name: 'notes.txt' }] },
+    { id: 'p2', name: 'QA two', archived: true, files: [{ name: 'qa-file-2.md' }] },
+    { id: 'p3', name: 'QA three' },
+  ];
+  assert.deepEqual(matchingProjectFiles(projects, ' qa-file '), [{ id: 'p1/QA-File-1.md', projectId: 'p1', projectName: 'QA one', name: 'QA-File-1.md' }]);
+  assert.deepEqual(matchingProjectFiles(projects, '  '), []);
+  const many = [{ id: 'p', name: 'QA', files: Array.from({ length: 30 }, (_, i) => ({ name: `qa-${i}.md` })) }];
+  assert.equal(matchingProjectFiles(many, 'qa').length, FILE_RESULTS_MAX);
+  assert.deepEqual(buildSearchResults([], [], [{ id: 'p1' }], [], [{ id: 'd' }], [{ id: 's/pg' }], [{ id: 'p1/a.md' }]).map((r) => r.kind), ['destination', 'page', 'file', 'project']);
 });

@@ -39,6 +39,8 @@ export const DE_DE: Catalogue = {
   'sidebar.searchTruncated': "Die Nachrichtensuche ist möglicherweise unvollständig. Die Suche eingrenzen, um mehr Treffer zu sehen.",
   'sidebar.pages': "Seiten",
   'sidebar.pageInSpace': "{title}, in {space}",
+  'sidebar.files': "Dateien",
+  'sidebar.fileInProject': "{name}, in {project}",
   'sidebar.searchPagesTruncated': "Die Seitensuche ist möglicherweise unvollständig. Die Suche eingrenzen, um mehr Treffer zu sehen.",
   'sidebar.searchResults.one': "{count} Ergebnis",
   'sidebar.searchResults.other': "{count} Ergebnisse",

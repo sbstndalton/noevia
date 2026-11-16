@@ -44,7 +44,7 @@ export function highlightSegments(text: string, query: string): HighlightSegment
   return segments.length ? segments : [{ key: 0, text, match: false }];
 }
 
-export type SearchResultKind = 'chat' | 'project' | 'destination' | 'page';
+export type SearchResultKind = 'chat' | 'project' | 'destination' | 'page' | 'file';
 export interface SearchResultRef {
   kind: SearchResultKind;
   id: string;
@@ -61,15 +61,43 @@ export function buildSearchResults(
   recentChats: readonly { id: string }[],
   destinations: readonly { id: string }[] = [],
   pages: readonly { id: string }[] = [],
+  files: readonly { id: string }[] = [],
 ): SearchResultRef[] {
   return [
     ...destinations.map((d) => ({ kind: 'destination' as const, id: d.id })),
     ...pages.map((p) => ({ kind: 'page' as const, id: p.id })),
+    ...files.map((f) => ({ kind: 'file' as const, id: f.id })),
     ...pinnedChats.map((c) => ({ kind: 'chat' as const, id: c.id })),
     ...pinnedProjects.map((p) => ({ kind: 'project' as const, id: p.id })),
     ...unpinnedProjects.map((p) => ({ kind: 'project' as const, id: p.id })),
     ...recentChats.map((c) => ({ kind: 'chat' as const, id: c.id })),
   ];
+}
+
+/** The most project files a query lists (#2950). */
+export const FILE_RESULTS_MAX = 20;
+
+export interface ProjectFileHit { id: string; projectId: string; projectName: string; name: string }
+
+/** #2950: the project files whose name holds `text` (case-insensitive), in the projects' order, at most
+ *  FILE_RESULTS_MAX. Archived projects are skipped, as in the project lists. Names only: a file's text is not
+ *  in the workspace list, so it is not searched here. */
+export function matchingProjectFiles(
+  projects: readonly { id: string; name: string; archived?: boolean; files?: readonly { name: string }[] }[],
+  text: string,
+): ProjectFileHit[] {
+  const needle = text.trim().toLocaleLowerCase();
+  if (!needle) return [];
+  const hits: ProjectFileHit[] = [];
+  for (const p of projects) {
+    if (p.archived) continue;
+    for (const f of p.files ?? []) {
+      if (typeof f.name !== 'string' || !f.name.toLocaleLowerCase().includes(needle)) continue;
+      hits.push({ id: `${p.id}/${f.name}`, projectId: p.id, projectName: p.name, name: f.name });
+      if (hits.length >= FILE_RESULTS_MAX) return hits;
+    }
+  }
+  return hits;
 }
 
 /** Match the label the person can actually see, including the current interface locale. */
