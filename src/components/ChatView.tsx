@@ -4,7 +4,7 @@ import { ReasoningControl, thinkingLevelLabel, useReasoningSettings } from './Re
 import { ProjectIcon } from './ProjectIdentity';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { JSX, KeyboardEvent, ReactNode } from 'react';
-import type { ChatMeta, Message, MessageStats, Project, InstalledModel, RoutingDecision } from '../types';
+import type { ChatMeta, Message, MessageStats, Project, InstalledModel, RoutingDecision, ToolCallView } from '../types';
 import { wikiLinkQueryAt } from '../diary-markdown';
 import { chatLinkCandidates, insertChatLink } from '../chat-organise';
 import { failureCopy } from '../failure-copy';
@@ -63,6 +63,8 @@ interface ChatViewProps {
   streaming: boolean;
   /** #2580: this chat's reply waits for an approval in another tab or window (that tab has the card). */
   approvalElsewhere?: boolean;
+  /** #2936, #2490: the cards the server kept for this chat's waiting turn, shown again here and answerable. */
+  restoredApprovals?: ToolCallView[];
   inferenceUp?: boolean | null;
   onSend: (text: string, turn?: SendTurn) => void;
   /** The session's harness (#236) and how to change it; `newSession` forks instead of switching. */
@@ -321,6 +323,7 @@ export function ChatView({
   messages,
   streaming,
   approvalElsewhere = false,
+  restoredApprovals,
   inferenceUp = null,
   onSend,
   mode: askedMode = 'chat',
@@ -926,7 +929,9 @@ export function ChatView({
             </Fragment>
           );
         })}
-        {approvalElsewhere && <p className="msg-warning msg-elsewhere" role="status" data-testid="approval-elsewhere">{t('chat.approval.elsewhere')}</p>}
+        {approvalElsewhere && (restoredApprovals?.length
+          ? <div className="msg-restored-approval" data-testid="approval-restored"><ToolCalls calls={restoredApprovals} /></div>
+          : <p className="msg-warning msg-elsewhere" role="status" data-testid="approval-elsewhere">{t('chat.approval.elsewhere')}</p>)}
       </div>
 
       {/* #1534: the pill is not part of the scrolling transcript, which would draw it over answer and

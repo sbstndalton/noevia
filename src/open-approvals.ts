@@ -3,9 +3,12 @@
 // server (GET /api/tool-approvals?chat=, the account's own open questions in that chat: ids and kinds, no
 // card content) and says the chat is waiting there. Once nothing is open any more, the chat's saved copy is
 // read again so the result shows without a reload. Only fetchOpenApprovals touches the network.
+// #2936, #2490: a turn now waits on its open card after its tab goes away (reload, closed window), and the server
+// returns what the card shows (`card`); the chat then shows that card again here, and it can be answered here.
 import { apiFetch } from './api';
+import type { ToolCallView, ToolProvenance } from './types';
 
-export interface OpenApproval { id: string; kind: 'write' | 'route' }
+export interface OpenApproval { id: string; kind: 'write' | 'route'; card?: ToolCallView }
 
 /** How often a tab that is not running the chat's reply asks (the questions wait up to five minutes). */
 export const OPEN_APPROVALS_POLL_MS = 4000;
@@ -16,9 +19,32 @@ export function parseOpenApprovals(body: unknown): OpenApproval[] {
   if (!Array.isArray(list)) return [];
   return list.flatMap((q): OpenApproval[] => {
     if (!q || typeof q !== 'object') return [];
-    const { id, kind } = q as { id?: unknown; kind?: unknown };
-    return typeof id === 'string' && id && (kind === 'write' || kind === 'route') ? [{ id, kind }] : [];
+    const { id, kind, card } = q as { id?: unknown; kind?: unknown; card?: unknown };
+    if (typeof id !== 'string' || !id || (kind !== 'write' && kind !== 'route')) return [];
+    const shown = kind === 'write' ? parseCard(id, card) : null;
+    return [shown ? { id, kind, card: shown } : { id, kind }];
   });
+}
+
+/** A write card the server kept (the turn's `tool_pending` fields), as the pending call the chat shows; null when it
+ *  is missing or not a card for this question. */
+export function parseCard(id: string, card: unknown): ToolCallView | null {
+  if (!card || typeof card !== 'object') return null;
+  const c = card as Record<string, unknown>;
+  if (c.id !== id || typeof c.name !== 'string' || !c.name) return null;
+  const view: ToolCallView = { name: c.name, args: typeof c.args === 'string' ? c.args : '', status: 'pending', approvalId: id };
+  if (typeof c.target === 'string' && c.target) view.target = c.target;
+  if (c.targetKind === 'drive' || c.targetKind === 'drive-new') view.targetKind = c.targetKind;
+  if (typeof c.server === 'string' && c.server) view.server = c.server;
+  if (c.repeatOf === true) view.repeatOf = true;
+  if (c.once === true) view.once = true;
+  if (Array.isArray(c.provenance)) view.provenance = c.provenance.filter((p): p is ToolProvenance => !!p && typeof p === 'object');
+  return view;
+}
+
+/** The cards to show again from a read (write questions whose content the server kept). */
+export function restoredCards(open: readonly OpenApproval[] | null): ToolCallView[] {
+  return (open ?? []).flatMap((q) => (q.card ? [q.card] : []));
 }
 
 /** The account's open questions in `chatId`; null when they could not be read (offline, or a server
