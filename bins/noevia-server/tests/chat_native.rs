@@ -2013,30 +2013,31 @@ async fn approved_after_leaving(
     if call.get("result").as_str() != Some(RESULT) || call.get("status").as_str() != Some("done") {
         return Err(format!("the kept reply: {}", js::stringify(&kept)));
     }
-    let sc = script.lock().unwrap();
-    if sc.executions != ["drive_trash_file"] || !sc.errors.is_empty() || !sc.bridge.is_empty() {
-        return Err(format!(
-            "ran {:?}, errors {:?}, left over {:?}",
-            sc.executions,
-            sc.errors,
-            texts(&sc.bridge, "", (0.0, 0.0))
-        ));
-    }
-    if sc.engine_bodies.len() != 1 {
-        return Err(format!(
-            "{} model rounds: the turn asked the model again",
-            sc.engine_bodies.len()
-        ));
-    }
-    if !f
-        .approvals
-        .open_in(&f.user, chat)
-        .map_err(|e| format!("{e:?}"))?
-        .is_empty()
     {
-        return Err("the card is still listed".into());
+        let sc = script.lock().unwrap();
+        if sc.executions != ["drive_trash_file"] || !sc.errors.is_empty() || !sc.bridge.is_empty() {
+            return Err(format!(
+                "ran {:?}, errors {:?}, left over {:?}",
+                sc.executions,
+                sc.errors,
+                texts(&sc.bridge, "", (0.0, 0.0))
+            ));
+        }
+        if sc.engine_bodies.len() != 1 {
+            return Err(format!(
+                "{} model rounds: the turn asked the model again",
+                sc.engine_bodies.len()
+            ));
+        }
+        if !f
+            .approvals
+            .open_in(&f.user, chat)
+            .map_err(|e| format!("{e:?}"))?
+            .is_empty()
+        {
+            return Err("the card is still listed".into());
+        }
     }
-    drop(sc);
     if decide_card(f, id, "approve").await != 404 {
         return Err("answered twice".into());
     }
