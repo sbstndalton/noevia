@@ -344,9 +344,9 @@ mod tests {
     }
     #[test]
     fn all_four_immutable_runtime_pins_match() {
-        let expected_ref = "ARG NOEVIA_RS_REF=6e47e5970d8b49d8f1375688a86fec83c18418dc";
+        let expected_ref = "ARG NOEVIA_RS_REF=a0fbbaf3455bf7b6389ffe68ac697befec5fb2a0";
         let expected_hash =
-            "ARG NOEVIA_RS_SHA256=eff5f7f24adb946fd3688faaedb3f9bfcc677110def7c5327453c6094795ef9a";
+            "ARG NOEVIA_RS_SHA256=91f4e11f17d3c73e3fa0d09e0a1f4e451bc837ebc86602a75237eb3a08ffdb46";
         let valid = |docker: &str| {
             docker.lines().any(|l| l == expected_ref)
                 && docker.lines().any(|l| l == expected_hash)

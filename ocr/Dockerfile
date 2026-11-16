@@ -5,8 +5,8 @@
 # Python server is the test oracle at services bbed9b8, never part of this image.
 FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS native
 # Merged Rust runtime dependency; checksum verified below.
-ARG NOEVIA_RS_REF=6e47e5970d8b49d8f1375688a86fec83c18418dc
-ARG NOEVIA_RS_SHA256=eff5f7f24adb946fd3688faaedb3f9bfcc677110def7c5327453c6094795ef9a
+ARG NOEVIA_RS_REF=a0fbbaf3455bf7b6389ffe68ac697befec5fb2a0
+ARG NOEVIA_RS_SHA256=91f4e11f17d3c73e3fa0d09e0a1f4e451bc837ebc86602a75237eb3a08ffdb46
 # The source's rust-toolchain.toml names 1.99.0 plus clippy/rustfmt; pin to the image's own
 # toolchain so the build never downloads components it does not need.
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
