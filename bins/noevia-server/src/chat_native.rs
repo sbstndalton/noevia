@@ -511,7 +511,8 @@ async fn drive(
                 .await
                 .ok()
                 .flatten();
-            Some((c, p.message.clone(), at))
+            let mark = TurnMark::start(&user, &c);
+            Some((c, p.message.clone(), at, mark))
         }
         None => None,
     };
@@ -791,7 +792,9 @@ pub(crate) struct FrontHost {
     /// The saved chat, the user message this turn answers and the transcript's length when the turn
     /// started with that message as its last entry (`None`: the turn keeps no record). A card answered
     /// after the client left runs only while the transcript still has that length and ends with it.
-    answers: Option<(String, String, Option<usize>)>,
+    /// The [`TurnMark`] says whether a newer native turn started in that chat since (any retry, regenerate or
+    /// resend, whatever its text).
+    answers: Option<(String, String, Option<usize>, Arc<TurnMark>)>,
 }
 
 /// The transcript's length when its last entry is the user message `message` (#2936): a newer message, even
@@ -804,6 +807,45 @@ fn ends_with_user(data: &Path, user: &str, chat: &str, message: &str) -> Option<
     let last = h.last()?;
     (last.get("role").as_str() == Some("user") && last.get("content").as_str() == Some(message))
         .then_some(h.len())
+}
+
+/// The newest native turn per (user, chat) on this front (#2936): a card answered after its client left runs only
+/// while no newer turn started in that chat. In memory, as the open cards are; an entry lives while its turn does.
+struct TurnMark {
+    key: (String, String),
+    turn: u64,
+}
+
+static TURNS: std::sync::LazyLock<Mutex<std::collections::HashMap<(String, String), u64>>> =
+    std::sync::LazyLock::new(Mutex::default);
+static NEXT_TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+impl TurnMark {
+    fn start(user: &str, chat: &str) -> Arc<Self> {
+        let turn = NEXT_TURN.fetch_add(1, Ordering::Relaxed);
+        let key = (user.to_string(), chat.to_string());
+        if let Ok(mut turns) = TURNS.lock() {
+            turns.insert(key.clone(), turn);
+        }
+        Arc::new(Self { key, turn })
+    }
+
+    /// Whether this is still the newest turn in its chat (a poisoned map answers no).
+    fn latest(&self) -> bool {
+        TURNS
+            .lock()
+            .is_ok_and(|turns| turns.get(&self.key) == Some(&self.turn))
+    }
+}
+
+impl Drop for TurnMark {
+    fn drop(&mut self) {
+        if let Ok(mut turns) = TURNS.lock() {
+            if turns.get(&self.key) == Some(&self.turn) {
+                turns.remove(&self.key);
+            }
+        }
+    }
 }
 
 /// An engine answer being read.
@@ -873,7 +915,7 @@ impl FrontHost {
         id: &str,
         wait: Pin<Box<dyn std::future::Future<Output = String> + Send>>,
     ) -> String {
-        let Some((chat, message, at)) = self.answers.clone() else {
+        let Some((chat, message, at, mark)) = self.answers.clone() else {
             drop(wait);
             self.approvals.cancel(&self.user, id);
             return "aborted".into();
@@ -887,7 +929,7 @@ impl FrontHost {
                     .await
                     .ok()
                     .flatten();
-            let last = at.is_some() && now == at;
+            let last = at.is_some() && now == at && mark.latest();
             if last {
                 return answer;
             }
@@ -1908,6 +1950,26 @@ fn uuid_v4() -> String {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_newer_turn_in_the_chat_makes_the_older_one_stale() {
+        let old = TurnMark::start("qa-user-mark", "qa-chat-1");
+        assert!(old.latest());
+        let other_chat = TurnMark::start("qa-user-mark", "qa-chat-2");
+        let other_user = TurnMark::start("qa-user-mark-2", "qa-chat-1");
+        assert!(old.latest() && other_chat.latest() && other_user.latest());
+        // A retry, regenerate or resend in the same chat: the old turn is no longer the newest, whatever its text.
+        let newer = TurnMark::start("qa-user-mark", "qa-chat-1");
+        assert!(!old.latest() && newer.latest());
+        // The old turn ending does not take the newer one's entry with it; the newest one's end removes it.
+        drop(old);
+        assert!(newer.latest());
+        drop(newer);
+        assert!(!TURNS
+            .lock()
+            .unwrap()
+            .contains_key(&("qa-user-mark".to_string(), "qa-chat-1".to_string())));
+    }
 
     #[test]
     fn the_switch_reads_node_native_and_accounts() {
