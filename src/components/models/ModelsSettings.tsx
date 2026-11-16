@@ -4,7 +4,7 @@ import { ShellIcon } from '../ShellIcon';
 import type { JSX, KeyboardEvent } from 'react';
 import { nextTabIndex } from '../../tab-keys';
 import type { InstalledModel, Project, RouteRule } from '../../types';
-import { apiFetch, fetchAutoRoles, setAutoRoles as putAutoRoles, fetchRoutingDefault, putRoutingDefault } from '../../api';
+import { apiFetch, fetchProfile, fetchAutoRoles, setAutoRoles as putAutoRoles, fetchRoutingDefault, putRoutingDefault } from '../../api';
 import { gib as formatGib } from './mm';
 import { SegmentedControl } from '../SegmentedControl';
 import { matchesModelUse, modelChoiceLabel } from '../../model-guidance';
@@ -33,7 +33,7 @@ export type { RoutingViewState } from '../../routing-view-state';
 
 export type ModelSort = 'name' | 'size' | 'modified';
 export type ModelFilter = 'all' | 'loaded' | 'vision' | 'unconfigured';
-import { LEGACY_TABS, MODEL_SECTIONS as TABS, savedSection } from './sections';
+import { LEGACY_TABS, MODEL_SECTIONS, allowedSection, savedSection, visibleSections } from './sections';
 import type { LegacyTab, Panel, Tab } from './sections';
 export type { Tab } from './sections';
 const LIST_KEY = 'noevia-models-list';
@@ -75,6 +75,13 @@ export function ModelsSettings({ models, modelsLoaded, routes, projects, modelsE
   const [providersRev, setProvidersRev] = useState(0);
   const chatgptOn = useFeatureFlags().chatgptOAuth === true;
   const t = useT();
+  // #2937: Performance is an administrators' section (the server refuses its reads to a member); a
+  // member's address or link to it opens Models. Routing is the member's own workspace routing.
+  const [admin, setAdmin] = useState<boolean | null>(null);
+  useEffect(() => { let live = true; fetchProfile().then((p) => { if (live) setAdmin(p.user.role === 'admin'); }, () => { if (live) setAdmin(false); }); return () => { live = false; }; }, []);
+  const shown = allowedSection(tab, admin);
+  useEffect(() => { if (shown !== null && shown !== tab) setTab(shown); }, [shown, tab]);
+  const TABS = visibleSections(admin === true);
 
   // #1024: a section the person picked is a history entry (Back returns to the previous section);
   // the first address normalisation and a section named by an event replace the current entry.
@@ -187,7 +194,7 @@ export function ModelsSettings({ models, modelsLoaded, routes, projects, modelsE
       </div> : null}
     </nav>
 
-    <div role="tabpanel" className="mm-section-panels" aria-label={t(TABS.find(([id]) => id === tab)?.[1] ?? 'mm.section.models')}>
+    <div role="tabpanel" className="mm-section-panels" aria-label={t(MODEL_SECTIONS.find(([id]) => id === tab)?.[1] ?? 'mm.section.models')}>
       {tab === 'models' && <>
         {/* #1662: what each service uses comes first; the model library follows. */}
         <ServiceAssignments models={models} />
@@ -200,7 +207,7 @@ export function ModelsSettings({ models, modelsLoaded, routes, projects, modelsE
         {chatgptOn && <section className="mm-panel" data-testid="models-chatgpt"><ChatGptConnect onChanged={() => setProvidersRev((n) => n + 1)} /></section>}
         <RoutingSection models={models} modelsError={modelsError} providersRev={providersRev} />
       </>}
-      {tab === 'performance' && <>
+      {shown === 'performance' && <>
         <p className="mm-note">{t('mm.section.performanceNote')}</p>
         <Fold id="status" title={t('mm.tab.overview')} open={panels.has('status')} onToggle={togglePanel}>{() => <OverviewTab models={models} modelsLoaded={modelsLoaded} modelsError={modelsError} onOpen={openModel} onTab={goLegacy} />}</Fold>
         <InferenceBudgetSection />
