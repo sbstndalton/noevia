@@ -2050,8 +2050,8 @@ async fn approved_after_leaving(
 }
 
 /// #2936: the client left while the card was open, and the same text was then sent again in that chat (a newer
-/// turn): approving the old card from another tab answers 200 but runs nothing and writes nothing, since the
-/// transcript no longer ends where the old turn started.
+/// turn): approving the old card from another tab answers 200 but runs nothing (the old turn records its call as
+/// stopped, as for a left card), since the transcript no longer ends where the old turn started.
 async fn approved_after_resend(
     f: &Front,
     script: &Shared,
@@ -2096,13 +2096,28 @@ async fn approved_after_resend(
     {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let now =
-        server_projects::transcript::read(&f.data, &f.user, chat).map_err(|e| format!("{e:?}"))?;
-    if arr(&now.history) != history {
+    // The old turn ends as recorded for a left card (stopped, its call not run); only that record is added.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let now = loop {
+        let now = server_projects::transcript::read(&f.data, &f.user, chat)
+            .map_err(|e| format!("{e:?}"))?;
+        if arr(&now.history).len() > history.len() || tokio::time::Instant::now() >= deadline {
+            break arr(&now.history);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let call = now
+        .last()
+        .map(|kept| arr(kept.get("toolCalls")))
+        .and_then(|calls| calls.first().cloned())
+        .unwrap_or(JValue::Null);
+    if now.len() != history.len() + 1
+        || now.get(..history.len()) != Some(&history[..])
+        || call.get("status").as_str() != Some("stopped")
+    {
         return Err(format!(
             "the transcript after: {}",
-            js::stringify(&now.history)
+            js::stringify(&JValue::Arr(now))
         ));
     }
     let sc = script.lock().unwrap();
