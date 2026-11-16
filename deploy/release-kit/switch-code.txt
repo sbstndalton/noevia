@@ -13,3 +13,5 @@ NOEVIA_RUST_MODEL_WRITES rs/bins/noevia-server/src/model_writes_routes.rs pub co
 NOEVIA_RUST_MODEL_WRITES core/server/rust-model-writes.cjs const SWITCH = 'NOEVIA_RUST_MODEL_WRITES';
 NOEVIA_RUST_MODEL_MANAGER rs/bins/noevia-server/src/model_manager_routes.rs pub const SWITCH: &str = "NOEVIA_RUST_MODEL_MANAGER";
 NOEVIA_RUST_MODEL_MANAGER core/server/rust-model-manager-proxy.cjs const SWITCH = 'NOEVIA_RUST_MODEL_MANAGER';
+NOEVIA_RUST_PROJECT_WRITE rs/bins/noevia-server/src/text_write_op.rs
+NOEVIA_RUST_PROJECT_WRITE core/server/index.cjs NOEVIA_RUST_PROJECT_WRITE
