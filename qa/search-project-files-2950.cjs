@@ -5,9 +5,10 @@
 const assert = require('node:assert/strict');
 const { VIEWS, themedPage, shot, run } = require('./ui-batch-harness.cjs');
 
+const base = { goal: '', instructions: '', memories: [], chats: [], createdAt: 1, modes: ['chat'], pinned: false };
 const projects = [
-  { id: 'qa2950-p', name: 'QA 2950 project', updatedAt: 5000, archived: false, pinned: false, chats: [], files: [{ name: 'qa-file-1.md', chars: 40 }, { name: 'qa-other.txt', chars: 12 }] },
-  { id: 'qa2950-old', name: 'QA 2950 archived', updatedAt: 4000, archived: true, pinned: false, chats: [], files: [{ name: 'qa-file-1-old.md', chars: 9 }] },
+  { ...base, id: 'qa2950-p', name: 'QA 2950 project', updatedAt: 5000, archived: false, files: [{ name: 'qa-file-1.md', chars: 40 }, { name: 'qa-other.txt', chars: 12 }] },
+  { ...base, id: 'qa2950-old', name: 'QA 2950 archived', updatedAt: 4000, archived: true, files: [{ name: 'qa-file-1-old.md', chars: 9 }] },
 ];
 
 run('search-project-files-2950', Number(process.env.QA_PORT || 32950), async (check, browser, origin) => {
@@ -31,7 +32,8 @@ run('search-project-files-2950', Number(process.env.QA_PORT || 32950), async (ch
         assert.equal(await page.getByText('Files', { exact: true }).filter({ visible: true }).count(), 1);
         await shot(page, `search-project-files-2950-${view[0]}-${view[2]}`);
         await hit.click();
-        await page.waitForURL(/qa2950-p/, { timeout: 10000 });
+        await page.waitForURL(/\/p\/qa2950-p/, { timeout: 10000, waitUntil: 'commit' });
+        await page.locator('h1.project-title').waitFor({ timeout: 5000 });
       } finally { await page.close(); }
     });
   }
