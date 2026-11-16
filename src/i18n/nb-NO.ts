@@ -39,6 +39,8 @@ export const NB_NO: Catalogue = {
   'sidebar.searchTruncated': "Søket i meldingene kan være ufullstendig. Snevre inn søket for å se flere treff.",
   'sidebar.pages': "Sider",
   'sidebar.pageInSpace': "{title}, i {space}",
+  'sidebar.files': "Filer",
+  'sidebar.fileInProject': "{name}, i {project}",
   'sidebar.searchPagesTruncated': "Sidesøket kan være ufullstendig. Snevre inn søket for å se flere treff.",
   'sidebar.searchResults.one': "{count} resultat",
   'sidebar.searchResults.other': "{count} resultater",

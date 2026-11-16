@@ -39,6 +39,8 @@ export const IT_IT: Catalogue = {
   'sidebar.searchTruncated': "La ricerca nei messaggi potrebbe essere incompleta. Restringi la ricerca per vedere più risultati.",
   'sidebar.pages': "Pagine",
   'sidebar.pageInSpace': "{title}, in {space}",
+  'sidebar.files': "File",
+  'sidebar.fileInProject': "{name}, in {project}",
   'sidebar.searchPagesTruncated': "La ricerca delle pagine potrebbe essere incompleta. Restringi la ricerca per vedere più risultati.",
   'sidebar.searchResults.one': "{count} risultato",
   'sidebar.searchResults.other': "{count} risultati",

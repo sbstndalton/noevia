@@ -39,6 +39,8 @@ export const NL_NL: Catalogue = {
   'sidebar.searchTruncated': "Zoeken in berichten is mogelijk onvolledig. Verfijn de zoekopdracht om meer resultaten te zien.",
   'sidebar.pages': "Pagina’s",
   'sidebar.pageInSpace': "{title}, in {space}",
+  'sidebar.files': "Bestanden",
+  'sidebar.fileInProject': "{name}, in {project}",
   'sidebar.searchPagesTruncated': "Zoeken in pagina’s is mogelijk onvolledig. Verfijn de zoekopdracht om meer resultaten te zien.",
   'sidebar.searchResults.one': "{count} resultaat",
   'sidebar.searchResults.other': "{count} resultaten",

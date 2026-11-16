@@ -42,6 +42,8 @@ export const EN_GB = {
   'sidebar.searchTruncated': "Message search may be incomplete. Narrow the search to see more matches.",
   'sidebar.pages': "Pages",
   'sidebar.pageInSpace': "{title}, in {space}",
+  'sidebar.files': "Files",
+  'sidebar.fileInProject': "{name}, in {project}",
   'sidebar.searchPagesTruncated': "Page search may be incomplete. Narrow the search to see more matches.",
   'sidebar.searchResults.one': '{count} result',
   'sidebar.searchResults.other': '{count} results',

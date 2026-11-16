@@ -39,6 +39,8 @@ export const PT_BR: Catalogue = {
   'sidebar.searchTruncated': "A pesquisa nas mensagens pode estar incompleta. Refine a pesquisa para ver mais resultados.",
   'sidebar.pages': "Páginas",
   'sidebar.pageInSpace': "{title}, em {space}",
+  'sidebar.files': "Arquivos",
+  'sidebar.fileInProject': "{name}, em {project}",
   'sidebar.searchPagesTruncated': "A pesquisa de páginas pode estar incompleta. Refine a pesquisa para ver mais resultados.",
   'sidebar.searchResults.one': "{count} resultado",
   'sidebar.searchResults.other': "{count} resultados",

@@ -39,6 +39,8 @@ export const SV_SE: Catalogue = {
   'sidebar.searchTruncated': "Sökningen i meddelandena kan vara ofullständig. Begränsa sökningen för att se fler träffar.",
   'sidebar.pages': "Sidor",
   'sidebar.pageInSpace': "{title}, i {space}",
+  'sidebar.files': "Filer",
+  'sidebar.fileInProject': "{name}, i {project}",
   'sidebar.searchPagesTruncated': "Sidsökningen kan vara ofullständig. Begränsa sökningen för att se fler träffar.",
   'sidebar.searchResults.one': "{count} resultat",
   'sidebar.searchResults.other': "{count} resultat",

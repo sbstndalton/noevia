@@ -14,7 +14,7 @@ import { AccountMenu } from './AccountMenu';
 import { ModeSwitch } from './ModeSwitch';
 import { ContextMenu, ConfirmDialog } from './ContextMenu';
 import type { MenuItem } from './ContextMenu';
-import { SEARCH_MAX_QUERY, buildSearchResults, chatMatchesQuery, matchingDestinations, parseSidebarQuery, searchResultKey } from '../sidebar-search';
+import { SEARCH_MAX_QUERY, buildSearchResults, chatMatchesQuery, matchingDestinations, matchingProjectFiles, parseSidebarQuery, searchResultKey } from '../sidebar-search';
 import { hasTag, tagTree } from '../chat-organise';
 import type { TagNode } from '../chat-organise';
 import { chatMoveTargets } from '../chat-move';
@@ -518,7 +518,9 @@ export function Sidebar({
   // The no-results line waits for the page search to answer (or fail), so it is not announced for a query a page matches.
   const pagesPending = pageSearchOn && textQuery.length >= 2 && !queryTooLong && pageHits?.query !== textQuery;
   const pages = pageSearchOn && pageHits?.query === textQuery ? pageHits.hits.map((hit) => ({ ...hit, id: `${hit.spaceId}/${hit.pageId}` })) : [];
-  const searchResults = query ? buildSearchResults(code ? [] : pinnedChats, code ? [] : pinnedProjects, code ? [] : unpinnedProjects, code ? [] : boundedRecentChats, destinations, pages) : [];
+  // #2950: project files whose name matches (the workspace lists each project's sources by name).
+  const files = query && !code && !queryTooLong ? matchingProjectFiles(projects, textQuery) : [];
+  const searchResults = query ? buildSearchResults(code ? [] : pinnedChats, code ? [] : pinnedProjects, code ? [] : unpinnedProjects, code ? [] : boundedRecentChats, destinations, pages, files) : [];
   const searchResultIndex = new Map(searchResults.map((r, i) => [searchResultKey(r.kind, r.id), i]));
   const searchResultRefs = useRef<Map<string, HTMLElement>>(new Map());
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -577,6 +579,18 @@ export function Sidebar({
       onKeyDown={onSearchResultKeyDown('page', page.id)}
       onClick={() => { onOpenSpacePage?.(page.spaceId, page.pageId); setExpanded(false); setSearching(false); setQuery(''); }}
     ><ShellIcon name="book" size={17}/><SidebarLabel text={page.title} highlight={query}/><small className="side-page-space" title={page.spaceName}>{page.spaceName}</small></button>)}
+  </div>;
+  const fileResults = query && files.length > 0 && <div className="spaces side-scroll side-scroll-files">
+    <div className="sidebar-section-head"><span className="section-label">{t('sidebar.files')}</span></div>
+    {files.map(file => <button
+      key={file.id}
+      ref={registerSearchResult('file', file.id)}
+      className="nav-item side-destination side-page side-file"
+      data-testid="search-file"
+      aria-label={t('sidebar.fileInProject', { name: file.name, project: file.projectName })}
+      onKeyDown={onSearchResultKeyDown('file', file.id)}
+      onClick={() => { onOpenProject(file.projectId); setExpanded(false); setSearching(false); setQuery(''); }}
+    ><ShellIcon name="file" size={17}/><SidebarLabel text={file.name} highlight={textQuery}/><small className="side-page-space" title={file.projectName}>{file.projectName}</small></button>)}
   </div>;
   const manualItems = (p: Project): MenuItem[] => {
     if(order.sort!=='manual')return [];
@@ -835,6 +849,7 @@ export function Sidebar({
       </div> : <div className="sidebar-history" onKeyDown={onChatListKeyDown}>
       {destinationResults}
       {pageResults}
+      {fileResults}
       {queryTooLong && <p className="side-hint" role="status">{t('sidebar.searchTooLong', { max: SEARCH_MAX_QUERY })}</p>}
       {query && !queryTooLong && !pagesPending && searchResults.length === 0 && <p className="side-hint" role="status">{t('sidebar.noSearchResults')}</p>}
       {messageHitsTruncated && <p className="side-hint" role="status">{t('sidebar.searchTruncated')}</p>}
