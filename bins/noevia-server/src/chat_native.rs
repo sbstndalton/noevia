@@ -498,6 +498,23 @@ async fn drive(
     if let Some(body) = shadow {
         crate::chat_prepare_shadow::spawn(Arc::clone(&app), user_dir.clone(), body, frame);
     }
+    // #2936: where this turn's user message sits in the transcript when the turn starts; a card answered
+    // after the client left runs only while the transcript still ends there (same length, same entry).
+    let answers = match p
+        .record
+        .then(|| p.title.chat_id.clone())
+        .filter(|c| !c.is_empty())
+    {
+        Some(c) => {
+            let (d, u, cc, m) = (data_dir.clone(), user.clone(), c.clone(), p.message.clone());
+            let at = tokio::task::spawn_blocking(move || ends_with_user(&d, &u, &cc, &m))
+                .await
+                .ok()
+                .flatten();
+            Some((c, p.message.clone(), at))
+        }
+        None => None,
+    };
     let host = Arc::new(FrontHost {
         app: Arc::clone(&app),
         user,
@@ -512,11 +529,7 @@ async fn drive(
         approvals,
         client: engine_client(),
         hold: tokio::sync::watch::Sender::new(false),
-        answers: p
-            .record
-            .then(|| p.title.chat_id.clone())
-            .filter(|c| !c.is_empty())
-            .map(|c| (c, p.message.clone())),
+        answers,
     });
     for v in &forwarded {
         host.observe(v, false);
@@ -775,9 +788,22 @@ pub(crate) struct FrontHost {
     /// True while the turn waits on an open card, and then runs the call it approves, after its client
     /// left (#2936, #2490): the turn is not "left" meanwhile. Cleared once that call ran or was refused.
     hold: tokio::sync::watch::Sender<bool>,
-    /// The saved chat and the user message this turn answers (`None`: the turn keeps no record), which
-    /// must still be the transcript's last entry for a card answered after the client left to run.
-    answers: Option<(String, String)>,
+    /// The saved chat, the user message this turn answers and the transcript's length when the turn
+    /// started with that message as its last entry (`None`: the turn keeps no record). A card answered
+    /// after the client left runs only while the transcript still has that length and ends with it.
+    answers: Option<(String, String, Option<usize>)>,
+}
+
+/// The transcript's length when its last entry is the user message `message` (#2936): a newer message, even
+/// with the same text, makes the transcript longer.
+fn ends_with_user(data: &Path, user: &str, chat: &str, message: &str) -> Option<usize> {
+    let now = server_projects::transcript::read(data, user, chat).ok()?;
+    let JValue::Arr(h) = &now.history else {
+        return None;
+    };
+    let last = h.last()?;
+    (last.get("role").as_str() == Some("user") && last.get("content").as_str() == Some(message))
+        .then_some(h.len())
 }
 
 /// An engine answer being read.
@@ -839,15 +865,15 @@ impl FrontHost {
     }
 
     /// The client left while the card `id` was open (#2936, #2490): the turn waits on for the question's own
-    /// timeout, so a reloaded or another tab can answer it. Approved while this turn's user message is still
-    /// the chat's last entry, the turn runs that one call ([`Self::hold`] until then) and ends; any other
+    /// timeout, so a reloaded or another tab can answer it. Approved while the transcript still ends with this
+    /// turn's user message at the position it had when the turn started, the turn runs that one call ([`Self::hold`] until then) and ends; any other
     /// answer, silence, or a newer message in the chat ends it as stopped, without writing anything.
     async fn wait_after_leaving(
         &self,
         id: &str,
         wait: Pin<Box<dyn std::future::Future<Output = String> + Send>>,
     ) -> String {
-        let Some((chat, message)) = self.answers.clone() else {
+        let Some((chat, message, at)) = self.answers.clone() else {
             drop(wait);
             self.approvals.cancel(&self.user, id);
             return "aborted".into();
@@ -856,20 +882,12 @@ impl FrontHost {
         let answer = wait.await;
         if answer == "approve" {
             let (data, user) = (self.data_dir.clone(), self.user.clone());
-            let last = tokio::task::spawn_blocking(move || {
-                server_projects::transcript::read(&data, &user, &chat).is_ok_and(|now| {
-                    let last = match &now.history {
-                        JValue::Arr(h) => h.last(),
-                        _ => None,
-                    };
-                    last.is_some_and(|last| {
-                        last.get("role").as_str() == Some("user")
-                            && last.get("content").as_str() == Some(message.as_str())
-                    })
-                })
-            })
-            .await
-            .unwrap_or(false);
+            let now =
+                tokio::task::spawn_blocking(move || ends_with_user(&data, &user, &chat, &message))
+                    .await
+                    .ok()
+                    .flatten();
+            let last = at.is_some() && now == at;
             if last {
                 return answer;
             }

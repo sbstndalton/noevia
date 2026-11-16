@@ -269,6 +269,8 @@ const REGISTRY_CASES: &[(&str, &str)] = &[
     ("approval_left", "leave"),
     // #2936, #2490: approved from another tab after the client left, the one call runs and is kept.
     ("approval_left", "leave_approve"),
+    // #2936: the same text sent again in that chat after the client left: the old card's late approval runs nothing.
+    ("approval_left", "leave_resent"),
     // #2446: approve_all on the coworker page save's once card approves that call only, no grant is stored.
     ("page_save_approved", "approve_all"),
 ];
@@ -1697,6 +1699,9 @@ async fn run_case(
         if decision == "leave_approve" {
             return approved_after_leaving(&f, &script, &decided, chat_id.as_deref()).await;
         }
+        if decision == "leave_resent" {
+            return approved_after_resend(&f, &script, &decided, chat_id.as_deref()).await;
+        }
         // #2936: the card a leaving client had open is still answerable (from another tab).
         if decision == "leave" {
             for (id, _) in &decided {
@@ -2040,6 +2045,69 @@ async fn approved_after_leaving(
     }
     if decide_card(f, id, "approve").await != 404 {
         return Err("answered twice".into());
+    }
+    Ok(())
+}
+
+/// #2936: the client left while the card was open, and the same text was then sent again in that chat (a newer
+/// turn): approving the old card from another tab answers 200 but runs nothing and writes nothing, since the
+/// transcript no longer ends where the old turn started.
+async fn approved_after_resend(
+    f: &Front,
+    script: &Shared,
+    decided: &[(String, u16)],
+    chat: Option<&str>,
+) -> Result<(), String> {
+    let chat = chat.ok_or("no chat")?;
+    let [(id, _)] = decided else {
+        return Err(format!("cards: {decided:?}"));
+    };
+    let before =
+        server_projects::transcript::read(&f.data, &f.user, chat).map_err(|e| format!("{e:?}"))?;
+    let mut history = arr(&before.history);
+    let last = history.last().cloned().unwrap_or(JValue::Null);
+    if last.get("role").as_str() != Some("user") {
+        return Err(format!(
+            "the transcript before: {}",
+            js::stringify(&before.history)
+        ));
+    }
+    history.push(last.clone());
+    server_projects::transcript::write(
+        &f.data,
+        &f.user,
+        chat,
+        &history,
+        &server_projects::transcript::Base::Any,
+        None,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let status = decide_card(f, id, "approve").await;
+    if status != 200 {
+        return Err(format!("approved from another tab: {status}"));
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !f
+        .approvals
+        .open_in(&f.user, chat)
+        .map_err(|e| format!("{e:?}"))?
+        .is_empty()
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let now =
+        server_projects::transcript::read(&f.data, &f.user, chat).map_err(|e| format!("{e:?}"))?;
+    if arr(&now.history) != history {
+        return Err(format!(
+            "the transcript after: {}",
+            js::stringify(&now.history)
+        ));
+    }
+    let sc = script.lock().unwrap();
+    if !sc.executions.is_empty() || !sc.errors.is_empty() {
+        return Err(format!("ran {:?}, errors {:?}", sc.executions, sc.errors));
     }
     Ok(())
 }
