@@ -236,6 +236,9 @@ function RoutingSection({ models, modelsError, providersRev = 0 }: { models: Ins
   const [pending, setPending] = useState<{ fast?: string; smart?: string; vision?: string; code?: string; creative?: string }>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // #2948: why Save routing did not save (a role left on "pick a model", or the server's refusal), said beside the
+  // button. Kept apart from `error`, the load failure, which replaces the whole form.
+  const [saveError, setSaveError] = useState('');
   const [saved, setSaved] = useState('');
   const t = useT();
 
@@ -270,8 +273,9 @@ function RoutingSection({ models, modelsError, providersRev = 0 }: { models: Ins
 
   const save = async () => {
     const fast = valueFor('fast').trim(), smart = valueFor('smart').trim(), vision = valueFor('vision').trim(), code = valueFor('code').trim(), creative = valueFor('creative').trim();
-    if (!fast || !smart) { setError(t('mm.route.needBoth')); return; }
-    setBusy(true); setError(''); setSaved('');
+    setSaved('');
+    if (!fast || !smart) { setSaveError(t('mm.route.needBoth')); return; }
+    setBusy(true); setSaveError('');
     try {
       await putAutoRoles({ fast, smart, vision, code, creative });
       setPending({}); setInfo({ configured: true, roles: { fast, smart, ...(vision ? { vision } : {}), ...(code ? { code } : {}), ...(creative ? { creative } : {}) } });
@@ -279,7 +283,7 @@ function RoutingSection({ models, modelsError, providersRev = 0 }: { models: Ins
       // The Settings summary card (ModelsSummary.tsx) fetched Auto's roles once on mount and
       // cached them; without this it keeps showing the pre-save state until the page remounts.
       notifyModelsChanged();
-    } catch (e) { setError(e instanceof Error ? e.message : t('mm.saveError')); }
+    } catch (e) { setSaveError(e instanceof Error ? e.message : t('mm.saveError')); }
     finally { setBusy(false); }
   };
 
@@ -311,7 +315,8 @@ function RoutingSection({ models, modelsError, providersRev = 0 }: { models: Ins
         const savedInstalled = savedUnavailable && models.some((m) => m.name === saved);
         return <label key={role}>
         {t(ROUTE_ROLE[role])}
-        <select value={valueFor(role)} disabled={busy} onChange={(e) => setPending((prev) => ({ ...prev, [role]: e.target.value }))}>
+        <select value={valueFor(role)} disabled={busy} aria-invalid={!!saveError && (role === 'fast' || role === 'smart') && !valueFor(role).trim() ? true : undefined}
+          onChange={(e) => { setSaveError(''); setPending((prev) => ({ ...prev, [role]: e.target.value })); }}>
           <option value="">{role === 'vision' || role === 'code' || role === 'creative' ? t('mm.route.none') : t('mm.route.pick')}</option>
           {roleModels.map((m) => <option key={m.name} value={m.name}>{isResident(m) ? t('mm.route.loadedOption', { model: m.name }) : m.name}</option>)}
           {savedUnavailable && <option value={saved}>{t(savedInstalled ? 'mm.route.unsuitableOption' : 'mm.route.notInstalledOption', { model: saved ?? '' })}</option>}
@@ -323,7 +328,7 @@ function RoutingSection({ models, modelsError, providersRev = 0 }: { models: Ins
     <div className="mm-actions">
       <button className="modal-btn primary" disabled={busy} onClick={() => void save()}>{busy ? t('mm.saving') : t('mm.route.save')}</button>
       {saved && <span role="status" className="mm-note">{saved}</span>}
-      {error && <span role="alert" className="modal-err">{error}</span>}
+      {saveError && <span role="alert" className="modal-err" data-testid="routing-save-error">{saveError}</span>}
     </div>
     </>}
 
