@@ -15,6 +15,22 @@ export interface SectionTarget { tab: Tab; panel?: Panel; list?: ModelList }
 // holds what few people change.
 export const MODEL_SECTIONS: [Tab, MessageKey][] = [['models', 'mm.section.models'], ['routing', 'mm.section.routing'], ['performance', 'mm.section.performance'], ['advanced', 'mm.section.advanced']];
 
+/** #2937: sections for administrators only: every read behind Performance (status, memory budget, idle unload, benchmarks,
+ * hardware) is refused to a member. Routing stays: a member saves their own workspace's routing (PUT /api/auto-roles,
+ * /api/routing-default) and account routing mode there. */
+export const ADMIN_SECTIONS: ReadonlySet<Tab> = new Set<Tab>(['performance']);
+
+/** #2937: the sections this account sees: administrators all four, everyone else all but Performance. */
+export function visibleSections(admin: boolean): [Tab, MessageKey][] {
+  return admin ? MODEL_SECTIONS : MODEL_SECTIONS.filter(([id]) => !ADMIN_SECTIONS.has(id));
+}
+
+/** #2937: the section to show for a wanted one: an administrators' section is refused (Models instead) unless this account is one. `admin` null = not known yet. */
+export function allowedSection(tab: Tab, admin: boolean | null): Tab | null {
+  if (!ADMIN_SECTIONS.has(tab) || admin === true) return tab;
+  return admin === false ? 'models' : null;
+}
+
 /** Where each old tab now lives. Every setting the old tabs had is reachable from here. */
 export const LEGACY_TABS: Record<LegacyTab, SectionTarget> = {
   overview: { tab: 'performance', panel: 'status' },

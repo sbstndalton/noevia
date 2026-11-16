@@ -87,6 +87,7 @@ const SKILL_MD = '---\nname: qa-skill\ndescription: Synthetic skill for the loca
             { id: 'batch-size', key: 'batch-size', label: 'Batch size', kind: 'text', choices: [], placeholder: '', help: 'Batch.' } ] },
         ];
         const values = { 'ctx-size': '4096', threads: '8', 'batch-size': '512' }; // Common: 1 set, Runtime: 2 set
+        await page.route(/\/api\/(profile|auth\/session)$/, (r) => r.fulfill({ json: { user: { id: 'qa-admin', username: 'qa-admin', displayName: 'Synthetic admin', role: 'admin', diaryEnabled: false, onboarded: true }, passkeys: [] } })); // #2937: Performance is for administrators
         await page.route(/\/api\/(models|model-manager|auto-roles)\b/, (route) => {
           const p = new URL(route.request().url()).pathname, json = (b, status = 200) => route.fulfill({ status, json: b });
           if (p === '/api/models/capabilities') return json({ kind: 'llamacpp', admin: true, autotune: false, presets: true, download: true, runtimeOptions: false, modelManagement: true });

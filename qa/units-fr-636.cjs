@@ -77,6 +77,7 @@ const LOCALES = {
         await page.route('**/api/**', (route) => {
           const req = route.request(), url = new URL(req.url()), p = url.pathname, m = req.method();
           const json = (b, status = 200) => route.fulfill({ status, json: b });
+          if (p === '/api/profile' || p === '/api/auth/session') return json({ user: { id: 'qa-admin', username: 'qa-admin', displayName: 'Synthetic admin', role: 'admin', diaryEnabled: false, onboarded: true }, passkeys: [] }); // #2937
           if (p === '/api/models/capabilities') return json({ kind: 'llamacpp', admin: true, autotune: true, presets: true, download: true, runtimeOptions: false, modelManagement: true });
           if (p === '/api/models/installed') return json(installed);
           if (p === '/api/models/evidence') return json({ tracked: true, categories: [], external: { category: 'external_model_card', state: 'unavailable', value: null, at: null, suite: null, provenance: null, limitations: [] } });
