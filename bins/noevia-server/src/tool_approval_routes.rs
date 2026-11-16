@@ -183,8 +183,8 @@ async fn list(app: &Arc<App>, req: Request<Body>, path: String) -> Response<Body
                 "expiresInMs": u64::try_from(q.expires_in.as_millis()).unwrap_or(u64::MAX),
             });
             // #2936, #2490: what the card shows, so this tab can show it again and answer it.
-            if let Some(card) = q.card {
-                v["card"] = card;
+            if let (Some(card), Some(fields)) = (q.card, v.as_object_mut()) {
+                fields.insert("card".into(), card);
             }
             v
         })

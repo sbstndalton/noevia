@@ -1199,7 +1199,7 @@ mod tests {
         assert!(r.is_open(OWNER, "w1") && !r.is_open(OTHER, "w1"));
         let listed = r.open_in(OWNER, "c1").unwrap();
         assert_eq!(
-            listed[0].card,
+            listed.first().and_then(|q| q.card.clone()),
             Some(json!({"id": "w1", "index": 0, "name": "project_write_file",
                 "args": "{\"path\":\"qa.md\"}", "target": "qa.md"}))
         );
