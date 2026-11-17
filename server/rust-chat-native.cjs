@@ -296,11 +296,25 @@ const SIGNIN_SWITCH = 'NOEVIA_RUST_SIGNIN_TRANSPORT';
  * broker (noevia-rs signin_drive.rs) and checks the cut again (the owner, the address, the model, the account before
  * every request). The sign-in row is an external row (provider-egress.cjs), so this lifts that hold for its kind
  * only; never an Inference machine or a route target. The facts are chat.cjs's: `signin` (the front named
- * SIGNIN_CAP) and `signinSwitch` (SIGNIN_SWITCH read for this turn), both `true` only.
+ * SIGNIN_CAP) and `signinSwitch` (SIGNIN_SWITCH read for this turn), both `true` only. signinRow holds it until
+ * SIGNIN_EGRESS_AT_BRIDGE.
  */
-function signinRow(t) {
+function signinRowFacts(t) {
   return !!t && t.providers === true && t.signin === true && t.signinSwitch === true && t.chatgpt === true
     && t.providerId !== t.defaultProviderId && !t.machine && !t.routeTarget;
+}
+
+/**
+ * Whether the execute bridge (createToolBridge) applies provider-egress.cjs's per-call rules to a handed-off external
+ * row, as chat.cjs's egressToolRefusal does for a turn run here (Diary folder reads stay with this process). It does
+ * not yet, so the sign-in row is never handed off, whatever the front names or SIGNIN_SWITCH says: core's own lock,
+ * not the front's. Set it only in the change that makes the bridge run those rules.
+ */
+const SIGNIN_EGRESS_AT_BRIDGE = false;
+
+/** signinRowFacts, held while SIGNIN_EGRESS_AT_BRIDGE is false. */
+function signinRow(t) {
+  return SIGNIN_EGRESS_AT_BRIDGE && signinRowFacts(t);
 }
 
 /** Whether the turn's row is the front's (a plain provider row or the sign-in row): the frame then carries its facts. */
@@ -928,4 +942,4 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
   };
 }
 
-module.exports = { HANDOFF_HEADER, CAPS_HEADER, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, plainProviderRow, signinRow, frontRow, SIGNIN_CAP, SIGNIN_SWITCH, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };
+module.exports = { HANDOFF_HEADER, CAPS_HEADER, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, plainProviderRow, signinRowFacts, signinRow, frontRow, SIGNIN_CAP, SIGNIN_SWITCH, SIGNIN_EGRESS_AT_BRIDGE, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };
