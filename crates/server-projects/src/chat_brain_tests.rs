@@ -78,7 +78,7 @@ fn every_rule_rejects_the_whole_brain_with_a_content_free_reason() {
         (without(&good(), "entities"), "$.entities"),
         (good_with(r#"{"summary":"   "}"#), "$.summary"),
         (good_with(r#"{"summary":"bad\u0007bell"}"#), "$.summary"),
-        (good_with(r#"{"summary":"rtl‮flip"}"#), "$.summary"),
+        (good_with(r#"{"summary":"rtl\u202eflip"}"#), "$.summary"),
         (good_with(r#"{"decisions":"one"}"#), "$.decisions"),
         (good_with(r#"{"decisions":[1]}"#), "$.decisions[0]"),
         (good_with(r#"{"facts":["two\nlines"]}"#), "$.facts[0]"),
@@ -164,7 +164,7 @@ fn the_exact_messages_and_their_order() {
         "$.facts[0]: contains a control or formatting character"
     );
     assert_eq!(
-        g(r#"{"entities":[" ​ "]}"#),
+        g(r#"{"entities":[" \u200b "]}"#),
         "$.entities[0]: contains a control or formatting character"
     );
     assert_eq!(
@@ -183,12 +183,12 @@ fn the_exact_messages_and_their_order() {
         "a\tb\nc"
     );
     assert_eq!(
-        validate_brain(&good_with(r#"{"summary":"﻿a﻿"}"#))
+        validate_brain(&good_with(r#"{"summary":"\ufeffa\ufeff"}"#))
             .unwrap()
             .summary,
         "a"
     );
-    assert!(g(r#"{"summary":"a﻿b"}"#).starts_with("$.summary: contains"));
+    assert!(g(r#"{"summary":"a\ufeffb"}"#).starts_with("$.summary: contains"));
     // U+0085 is not JavaScript white space: kept, then refused as a C1 control.
     assert!(g(r#"{"summary":"\u0085a"}"#).starts_with("$.summary: contains"));
     // Lengths are UTF-16 units: 300 astral characters are 600 units.
@@ -218,7 +218,7 @@ fn an_accepted_brain_revalidates_to_itself() {
         r#"" ""#,
         r#""ok""#,
         r#""a\nb""#,
-        r#""​""#,
+        r#""\u200b""#,
         r#""</untrusted>""#,
         "{}",
         "[]",
