@@ -283,8 +283,8 @@ fn a_setup_code_hash_without_its_file_gets_a_new_code() {
         format!("{}\n", fourth.as_str())
     );
     assert!(!dir.join(".first-run-setup-code.tmp").exists());
-    // An empty or cut-short file (an older stopped write) counts as absent; a whole one never does.
-    for left in ["", "qa-cut-short"] {
+    // A file the stored hash is not for (empty, cut short, a newline alone, another code) is replaced.
+    for left in ["", "\n", "qa-cut-short", "qa-other-code-aaaaaaa\n"] {
         std::fs::write(&file, left).unwrap();
         let again = ensure(&dir, &Context::default(), &mut random)
             .unwrap()
@@ -293,6 +293,75 @@ fn a_setup_code_hash_without_its_file_gets_a_new_code() {
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
             format!("{}\n", again.as_str())
+        );
+    }
+}
+
+/// The code the stored hash is for stays, with or without its newline: the owner may already hold it.
+#[test]
+fn the_code_the_hash_is_for_is_kept() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("ui-data");
+    let file = dir.join("first-run-setup-code");
+    let mut fill = |buf: &mut [u8]| buf.fill(9);
+    let code = ensure(&dir, &Context::default(), &mut fill)
+        .unwrap()
+        .setup_code
+        .unwrap();
+    for kept in [format!("{}\n", code.as_str()), code.to_string()] {
+        std::fs::write(&file, &kept).unwrap();
+        let again = ensure(&dir, &Context::default(), &mut fill).unwrap();
+        assert!(again.setup_code.is_none(), "{kept:?} is the stored code");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), kept);
+    }
+}
+
+/// Runs that overlap never leave a file whose code the stored hash is not for: the commit and the
+/// file's publication happen under one lock.
+#[test]
+fn overlapping_runs_leave_the_file_and_the_hash_matching() {
+    for round in 0..40u8 {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("ui-data");
+        let start = std::sync::Barrier::new(4);
+        let codes: Vec<Option<String>> = std::thread::scope(|s| {
+            let runs: Vec<_> = (0..4u8)
+                .map(|run| {
+                    let (dir, start) = (&dir, &start);
+                    s.spawn(move || {
+                        let mut n = round.wrapping_mul(31).wrapping_add(run);
+                        let mut random = |buf: &mut [u8]| {
+                            for b in buf.iter_mut() {
+                                n = n.wrapping_add(53);
+                                *b = n;
+                            }
+                        };
+                        start.wait();
+                        ensure(dir, &Context::default(), &mut random)
+                            .unwrap()
+                            .setup_code
+                            .map(|c| c.to_string())
+                    })
+                })
+                .collect();
+            runs.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        let made: Vec<_> = codes.iter().flatten().collect();
+        assert_eq!(made.len(), 1, "round {round}: one run makes the code");
+        let text = std::fs::read_to_string(dir.join("first-run-setup-code")).unwrap();
+        assert_eq!(text, format!("{}\n", made[0]), "round {round}");
+        let hash: String = Connection::open(dir.join("cowork.db"))
+            .unwrap()
+            .query_row(
+                "SELECT value FROM settings WHERE key='setup_code_hash'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            hash,
+            format!("{:x}", Sha256::digest(text.trim_end().as_bytes())),
+            "round {round}: the file's code is the one the hash is for"
         );
     }
 }

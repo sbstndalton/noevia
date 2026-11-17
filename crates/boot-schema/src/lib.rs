@@ -14,7 +14,9 @@
 //! Stricter than Node's start, which ran each statement on its own: everything after the pragmas is one
 //! write transaction, so a run that fails leaves the database as it was, and the first-run setup-code file
 //! is written only after the commit (a run stopped in between leaves a hash with no file, which the next run
-//! replaces with a new code; never a file with no hash). A `directory_mcp_servers`
+//! replaces with a new code; never a file with no hash). One lock on the data directory is held from before
+//! the transaction until the file is published, so overlapping runs never commit one code and publish
+//! another. A setup-code file that does not match the stored hash is replaced. A `directory_mcp_servers`
 //! with `personal` but not `declared_json` (a Node start stopped between the pair) gets the missing
 //! column, where Node's start would fail on it.
 
@@ -176,11 +178,20 @@ pub fn ensure(
     ctx: &Context,
     random: &mut dyn FnMut(&mut [u8]),
 ) -> Result<Booted, Error> {
-    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(data_dir)?;
+    // Held until this function returns: the commit and the file's publication are one step for any other
+    // run (without it, two runs could commit codes A then B and publish A, leaving a file no hash matches).
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(data_dir.join(".boot-schema.lock"))?;
+    lock.lock()?;
     let mut conn = Connection::open(data_dir.join("cowork.db"))?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
@@ -296,13 +307,17 @@ fn steps(
     // The first-run setup code, for a database with no account yet.
     let mut booted = Booted::default();
     let users: i64 = db.query_row("SELECT count(*) AS n FROM users", [], |r| r.get(0))?;
-    // A complete file ends with its newline. A regular file that is empty or stops short is what a write
-    // stopped half way left behind (before the file was published whole): it counts as absent.
-    if users == 0
-        && std::fs::symlink_metadata(setup_file).is_ok_and(|m| m.file_type().is_file())
-        && !std::fs::read(setup_file)?.ends_with(b"\n")
-    {
-        std::fs::remove_file(setup_file)?;
+    // A regular file is kept only while it holds the code the stored hash is for (with or without its
+    // newline); anything else (empty, cut short, another code) is replaced by a new code. With no stored
+    // hash the file is kept as core's start keeps it (flag 'wx': an existing file is never touched).
+    if users == 0 && std::fs::symlink_metadata(setup_file).is_ok_and(|m| m.file_type().is_file()) {
+        if let Some(hash) = setting(db, "setup_code_hash")? {
+            let text = Zeroizing::new(std::fs::read(setup_file)?);
+            let code = text.strip_suffix(b"\n").unwrap_or(text.as_slice());
+            if format!("{:x}", Sha256::digest(code)) != hash {
+                std::fs::remove_file(setup_file)?;
+            }
+        }
     }
     if users == 0 && !setup_file.exists() {
         let mut b = Zeroizing::new([0u8; 16]);
