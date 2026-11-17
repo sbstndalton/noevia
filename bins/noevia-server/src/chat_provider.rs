@@ -124,13 +124,16 @@ pub fn caps(offer: bool) -> String {
 /// [`caps`], plus [`SIGNIN_CAPS_TOKEN`] when `signin` too (never without `offer`: core lifts the sign-in row only
 /// for a front naming both).
 pub fn front_caps(offer: bool, signin: bool) -> String {
+    front_caps_on(chat_turn::handoff::HANDOFF_CAPS, offer, signin)
+}
+
+/// [`front_caps`] on the caps the front already names (`base`: chat_native.rs's, with or without its
+/// routed-local token); the provider tokens follow it.
+pub fn front_caps_on(base: &str, offer: bool, signin: bool) -> String {
     match (offer, signin) {
-        (true, true) => format!(
-            "{},{CAPS_TOKEN},{SIGNIN_CAPS_TOKEN}",
-            chat_turn::handoff::HANDOFF_CAPS
-        ),
-        (true, false) => format!("{},{CAPS_TOKEN}", chat_turn::handoff::HANDOFF_CAPS),
-        (false, _) => chat_turn::handoff::HANDOFF_CAPS.to_string(),
+        (true, true) => format!("{base},{CAPS_TOKEN},{SIGNIN_CAPS_TOKEN}"),
+        (true, false) => format!("{base},{CAPS_TOKEN}"),
+        (false, _) => base.to_string(),
     }
 }
 
@@ -1348,6 +1351,7 @@ mod tests {
                 external: true,
                 sign_in: true,
                 route_target: false,
+                route_local: false,
                 authorized: false,
             };
             let u = member();

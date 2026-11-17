@@ -34,6 +34,7 @@ fn every_facts() -> Vec<Facts> {
                 external: bits & 2 != 0,
                 sign_in: bits & 4 != 0,
                 route_target: bits & 8 != 0,
+                route_local: false,
                 authorized: bits & 16 != 0,
             });
         }
@@ -163,6 +164,7 @@ fn the_sign_in_token_alone_keeps_nodes_recorded_answers() {
             external: f.get("external").truthy(),
             sign_in: f.get("chatgpt").truthy(),
             route_target: f.get("routeTarget").truthy(),
+            route_local: false,
             authorized: f.get("authorized").truthy(),
         };
         let want = r.get("node").as_str();

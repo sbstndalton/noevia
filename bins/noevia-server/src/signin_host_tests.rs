@@ -171,8 +171,9 @@ impl Host for FakeInner {
     ) -> Option<Vec<Skill>> {
         None
     }
+    // The round-0 scrub is answered (nothing taken out): no answer would end a project's turn (#546).
     async fn skills_scrub(&self, _p: &str, _c: Option<&str>, _m: &[JValue]) -> Option<Scrub> {
-        None
+        Some(Scrub::default())
     }
     fn prefill_sample(&self, _model: &str, _prompt: f64, _first_token_ms: f64) {
         self.log("prefill_sample");
