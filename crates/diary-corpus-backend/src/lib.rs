@@ -9,6 +9,7 @@
 //! Rust Diary process does not call it yet. Every behaviour is recorded from the Python on
 //! synthetic tenants in temporary directories (tests/generate_fixtures.py).
 
+mod beneath;
 pub mod error;
 pub mod factory;
 pub mod guard;

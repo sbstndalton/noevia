@@ -1,18 +1,24 @@
 //! `local_storage.py`: the local-folder corpus backend (legacy tenants, dedicated volumes).
 
+use crate::beneath::{is_symlink, lstat, open_dir, Walk};
 use crate::error::ignorable;
 use crate::realpath::{join, name, parent, resolve, within};
 use crate::volume::check_volume;
 use crate::{CorpusBackend, Entry, Error, Put, PutOutcome};
+use rustix::fs::{
+    fsync, mkdirat, openat, renameat, unlinkat, AtFlags, Dir, FileType, Mode, OFlags, Stat,
+};
+use rustix::io::Errno;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::hash_map::RandomState;
 use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Read, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -138,24 +144,25 @@ fn temp_name(state: &RandomState, counter: u64) -> String {
         .collect()
 }
 
-/// `tempfile.mkstemp(prefix=…, suffix=…, dir=…)`: a new file, mode 0600, never an existing one.
-fn mkstemp(dir: &[u8], prefix: &[u8], suffix: &[u8]) -> Result<(File, Vec<u8>), Error> {
+/// `tempfile.mkstemp(prefix=…, suffix=…, dir=…)` in the open directory `dir` (named `dir_path`
+/// in errors): a new file, mode 0600, never an existing one. Returns the file and its name.
+fn mkstemp(
+    dir: &OwnedFd,
+    dir_path: &[u8],
+    prefix: &[u8],
+    suffix: &[u8],
+) -> Result<(File, Vec<u8>), Error> {
     let state = RandomState::new();
     for attempt in 0..10_000u64 {
         let mut leaf = prefix.to_vec();
         leaf.extend_from_slice(temp_name(&state, attempt).as_bytes());
         leaf.extend_from_slice(suffix);
-        let path = join(dir, &leaf);
-        match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(os(&path))
-        {
-            Ok(file) => return Ok((file, path)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(Error::io(&e, &path)),
+        let flags =
+            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        match openat(dir, leaf.as_slice(), flags, Mode::RUSR | Mode::WUSR) {
+            Ok(file) => return Ok((File::from(file), leaf)),
+            Err(Errno::EXIST) => continue,
+            Err(e) => return Err(Error::io(&e.into(), &join(dir_path, &leaf))),
         }
     }
     Err(Error::Os {
@@ -163,6 +170,27 @@ fn mkstemp(dir: &[u8], prefix: &[u8], suffix: &[u8]) -> Result<(File, Vec<u8>), 
         filename: None,
         filename2: None,
     })
+}
+
+fn escape(relative: &str) -> Error {
+    Error::Value(format!(
+        "corpus path escapes configured root: {}",
+        crate::py::str_repr(relative)
+    ))
+}
+
+/// A failed walk as the error of a call on `filename`: a component that turned into a symlink
+/// is the escape refusal, a directory that could not be made names that directory.
+fn walk_error(walk: Walk, relative: &str, filename: &[u8]) -> Error {
+    match walk {
+        Walk::Escaped => escape(relative),
+        Walk::Open { err, .. } => Error::io(&err.into(), filename),
+        Walk::Create { err, at } => Error::io(&err.into(), &at),
+    }
+}
+
+fn is_kind(st: &Stat, kind: FileType) -> bool {
+    FileType::from_raw_mode(st.st_mode) == kind
 }
 
 impl LocalBackend {
@@ -212,10 +240,7 @@ impl LocalBackend {
             relative.trim_start_matches('/').as_bytes(),
         ))?;
         if !within(&self.root, &candidate) {
-            return Err(Error::Value(format!(
-                "corpus path escapes configured root: {}",
-                crate::py::str_repr(relative)
-            )));
+            return Err(escape(relative));
         }
         Ok(candidate)
     }
@@ -226,24 +251,70 @@ impl LocalBackend {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn get_at(target: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        match open_read(target) {
-            Ok(mut file) => {
-                let mut data = Vec::new();
-                file.read_to_end(&mut data).map_err(|e| Error::fd(&e))?;
-                Ok(Some(data))
-            }
+    /// Python's `open(target, "rb")` for a resolved `target`, `None` when it does not exist.
+    /// Opened from the root's descriptor without following a symlink (see `beneath`).
+    fn open_file(&self, relative: &str, target: &[u8]) -> Result<Option<File>, Error> {
+        let opened = if target == self.root.as_slice() {
+            open_read(target)
+        } else {
+            let dir = match open_dir(&self.root, &parent(target), false) {
+                Ok(dir) => dir,
+                Err(Walk::Open {
+                    err: Errno::NOENT, ..
+                }) => return Ok(None),
+                Err(walk) => return Err(walk_error(walk, relative, target)),
+            };
+            Self::open_in(&dir, &name(target), relative)?
+        };
+        match opened {
+            Ok(file) => Ok(Some(file)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(Error::io(&e, target)),
         }
     }
 
-    fn replace_file(&self, target: &[u8], data: &[u8]) -> Result<(), Error> {
-        let dir = parent(target);
+    /// `open(…, "rb")` of `leaf` in the open directory `dir`; a symlink there is an escape.
+    fn open_in(dir: &OwnedFd, leaf: &[u8], relative: &str) -> Result<io::Result<File>, Error> {
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        match openat(dir, leaf, flags, Mode::empty()) {
+            Ok(fd) => {
+                let file = File::from(fd);
+                Ok(match file.metadata() {
+                    // io.FileIO refuses a directory at open time.
+                    Ok(meta) if meta.is_dir() => Err(io::Error::from_raw_os_error(21)),
+                    Ok(_) => Ok(file),
+                    Err(e) => Err(e),
+                })
+            }
+            Err(_) if is_symlink(dir, leaf) => Err(escape(relative)),
+            Err(e) => Ok(Err(e.into())),
+        }
+    }
+
+    fn read_all(file: Option<File>) -> Result<Option<Vec<u8>>, Error> {
+        let Some(mut file) = file else {
+            return Ok(None);
+        };
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).map_err(|e| Error::fd(&e))?;
+        Ok(Some(data))
+    }
+
+    /// Write `data` to `leaf` in the open directory `dir` (path `dir_path`) through a temporary
+    /// file renamed into place; the rename replaces a symlink at `leaf`, it never follows one.
+    fn replace_file(
+        &self,
+        dir: &OwnedFd,
+        dir_path: &[u8],
+        leaf: &[u8],
+        data: &[u8],
+    ) -> Result<(), Error> {
+        let target = join(dir_path, leaf);
         let mut prefix = b".".to_vec();
-        prefix.extend_from_slice(&name(target));
+        prefix.extend_from_slice(leaf);
         prefix.push(b'.');
-        let (mut file, temp) = mkstemp(&dir, &prefix, b".tmp")?;
+        let (mut file, temp_leaf) = mkstemp(dir, dir_path, &prefix, b".tmp")?;
+        let temp = join(dir_path, &temp_leaf);
         let result = (|| {
             if let Some(uid) = self.reader_uid {
                 std::os::unix::fs::fchown(&file, Some(uid), None).map_err(|e| Error::fd(&e))?;
@@ -252,22 +323,39 @@ impl LocalBackend {
             file.flush().map_err(|e| Error::fd(&e))?;
             file.sync_all().map_err(|e| Error::fd(&e))?;
             drop(file);
-            fs::rename(os(&temp), os(target)).map_err(|e| Error::io2(&e, &temp, Some(target)))?;
-            fsync_dir(&dir)
+            renameat(dir, temp_leaf.as_slice(), dir, leaf)
+                .map_err(|e| Error::io2(&e.into(), &temp, Some(&target)))?;
+            fsync(dir).map_err(|e| Error::fd(&e.into()))
         })();
         // Python's `finally: os.unlink(temp)`: an unlink failure other than "not found"
         // replaces whatever the write raised.
-        match fs::remove_file(os(&temp)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(Error::io(&e, &temp)),
+        match unlinkat(dir, temp_leaf.as_slice(), AtFlags::empty()) {
+            Err(e) if e != Errno::NOENT => Err(Error::io(&e.into(), &temp)),
             _ => result,
         }
+    }
+
+    /// `stat` of a listed child's resolved path, reached from the root without following a
+    /// symlink. `Ok(None)`: the path is a symlink or left the root since it was resolved.
+    fn stat_resolved(&self, resolved: &[u8]) -> Result<Option<Stat>, Errno> {
+        if resolved == self.root.as_slice() {
+            return rustix::fs::stat(resolved).map(Some);
+        }
+        let dir = match open_dir(&self.root, &parent(resolved), false) {
+            Ok(dir) => dir,
+            Err(Walk::Escaped) => return Ok(None),
+            Err(Walk::Open { err, .. } | Walk::Create { err, .. }) => return Err(err),
+        };
+        let st = lstat(&dir, &name(resolved))?;
+        Ok((!is_kind(&st, FileType::Symlink)).then_some(st))
     }
 }
 
 impl CorpusBackend for LocalBackend {
     fn get(&self, path: &str) -> Result<Option<(Vec<u8>, Option<String>)>, Error> {
         let target = self.path(path)?;
-        Ok(Self::get_at(&target)?.map(|data| {
+        let file = self.open_file(path, &target)?;
+        Ok(Self::read_all(file)?.map(|data| {
             let v = version(&data);
             (data, Some(v))
         }))
@@ -283,10 +371,8 @@ impl CorpusBackend for LocalBackend {
         limit: i64,
     ) -> Result<Option<(Vec<u8>, Option<String>)>, Error> {
         let target = self.path(path)?;
-        let mut file = match open_read(&target) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(Error::io(&e, &target)),
+        let Some(mut file) = self.open_file(path, &target)? else {
+            return Ok(None);
         };
         // read(limit + 1): -1 reads everything, zero nothing, below -1 is refused by io.
         let mut data = Vec::new();
@@ -315,12 +401,43 @@ impl CorpusBackend for LocalBackend {
             return Err(Error::StoreClosed);
         }
         let target = self.path(path)?;
-        mkdir(&parent(&target), 0o777, true, true)?;
+        if target == self.root {
+            // The root itself is a directory: Python fails reading it before it writes.
+            self.get(path)?;
+            return Err(Error::Os {
+                errno: 21,
+                filename: Some(String::from_utf8_lossy(&target).into_owned()),
+                filename2: None,
+            });
+        }
+        let (dir_path, leaf) = (parent(&target), name(&target));
+        // `target.parent.mkdir(parents=True, exist_ok=True)`, each new ancestor synced.
+        let dir = match open_dir(&self.root, &dir_path, true) {
+            Ok(dir) => dir,
+            Err(Walk::Open {
+                err: Errno::NOENT,
+                last: true,
+            }) if dir_path == self.root => {
+                mkdir(&dir_path, 0o777, true, true)?;
+                open_dir(&self.root, &dir_path, true)
+                    .map_err(|walk| walk_error(walk, path, &dir_path))?
+            }
+            // mkdir() of a path that is a file: EEXIST, and it is not a directory afterwards.
+            Err(Walk::Open {
+                err: Errno::NOTDIR,
+                last: true,
+            }) => return Err(Error::io(&io::Error::from_raw_os_error(17), &dir_path)),
+            Err(walk) => return Err(walk_error(walk, path, &dir_path)),
+        };
         let _guard = self.lock();
-        let current = self.get(path)?;
-        let current_version = current.as_ref().and_then(|(_, v)| v.as_deref());
+        let current = match Self::open_in(&dir, &leaf, path)? {
+            Ok(file) => Self::read_all(Some(file))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(Error::io(&e, &target)),
+        };
+        let current_version = current.as_deref().map(version);
         if let Some(expected) = put.if_match.as_deref() {
-            if current_version != Some(expected) {
+            if current_version.as_deref() != Some(expected) {
                 return Ok(PutOutcome {
                     ok: false,
                     version: None,
@@ -334,7 +451,7 @@ impl CorpusBackend for LocalBackend {
                 status: 412,
             });
         }
-        self.replace_file(&target, data)?;
+        self.replace_file(&dir, &dir_path, &leaf, data)?;
         Ok(PutOutcome {
             ok: true,
             version: Some(version(data)),
@@ -349,34 +466,59 @@ impl CorpusBackend for LocalBackend {
     fn create_directory(&self, path: &str) -> Result<(), Error> {
         let target = self.path(path)?;
         let _guard = self.lock();
-        fs::DirBuilder::new()
-            .mode(0o755)
-            .create(os(&target))
-            .map_err(|e| Error::io(&e, &target))?;
-        fsync_dir(&parent(&target))
+        if target == self.root {
+            fs::DirBuilder::new()
+                .mode(0o755)
+                .create(os(&target))
+                .map_err(|e| Error::io(&e, &target))?;
+            return fsync_dir(&parent(&target));
+        }
+        let dir = open_dir(&self.root, &parent(&target), false)
+            .map_err(|walk| walk_error(walk, path, &target))?;
+        let mode = Mode::RWXU | Mode::RGRP | Mode::XGRP | Mode::ROTH | Mode::XOTH;
+        mkdirat(&dir, name(&target).as_slice(), mode).map_err(|e| Error::io(&e.into(), &target))?;
+        fsync(&dir).map_err(|e| Error::fd(&e.into()))
     }
 
     fn exists(&self, path: &str) -> Result<bool, Error> {
         let target = self.path(path)?;
-        Ok(stat_follow(&target)?.is_some_and(|m| m.is_file()))
+        if target == self.root {
+            return Ok(stat_follow(&target)?.is_some_and(|m| m.is_file()));
+        }
+        let dir = match open_dir(&self.root, &parent(&target), false) {
+            Ok(dir) => dir,
+            Err(Walk::Open { err, .. }) if ignorable(&io::Error::from(err)) => return Ok(false),
+            Err(walk) => return Err(walk_error(walk, path, &target)),
+        };
+        // A symlink here appeared after the path was resolved: not a file of the corpus.
+        match lstat(&dir, &name(&target)) {
+            Ok(st) => Ok(is_kind(&st, FileType::RegularFile)),
+            Err(e) if ignorable(&io::Error::from(e)) => Ok(false),
+            Err(e) => Err(Error::io(&e.into(), &target)),
+        }
     }
 
     fn list_dir(&self, path: &str) -> Result<Vec<Entry>, Error> {
         let directory = self.path(path)?;
-        let Some(meta) = stat_follow(&directory)? else {
-            return Ok(Vec::new());
+        let dir = match open_dir(&self.root, &directory, false) {
+            Ok(dir) => dir,
+            Err(Walk::Open {
+                err: Errno::NOTDIR,
+                last: true,
+            }) => return Err(Error::NotADirectory(path.to_owned())),
+            Err(Walk::Open { err, .. }) if ignorable(&io::Error::from(err)) => {
+                return Ok(Vec::new())
+            }
+            Err(walk) => return Err(walk_error(walk, path, &directory)),
         };
-        if !meta.is_dir() {
-            return Err(Error::NotADirectory(path.to_owned()));
-        }
         let mut names = Vec::new();
-        for item in fs::read_dir(os(&directory)).map_err(|e| Error::io(&e, &directory))? {
-            let item = item.map_err(|e| Error::io(&e, &directory))?;
-            let name = item
-                .file_name()
-                .into_string()
-                .map_err(|_| Error::Unencodable)?;
-            names.push(name);
+        for item in Dir::read_from(&dir).map_err(|e| Error::io(&e.into(), &directory))? {
+            let item = item.map_err(|e| Error::io(&e.into(), &directory))?;
+            let name = item.file_name().to_bytes();
+            if name == b"." || name == b".." {
+                continue;
+            }
+            names.push(String::from_utf8(name.to_vec()).map_err(|_| Error::Unencodable)?);
         }
         // sorted(key=name.lower()) is stable: equal keys keep the directory's own order.
         names.sort_by_cached_key(|n| n.to_lowercase());
@@ -388,10 +530,24 @@ impl CorpusBackend for LocalBackend {
             if !within(&self.root, &resolved) {
                 continue;
             }
-            let child_is_dir = is_dir(&child)?;
-            let st = fs::metadata(os(&child)).map_err(|e| Error::io(&e, &child))?;
-            let mtime_ns = i128::from(st.mtime()) * 1_000_000_000 + i128::from(st.mtime_nsec());
-            let lastmod = st.mtime() as f64 + st.mtime_nsec() as f64 * 1e-9;
+            // `child.stat()`, through the descriptors: a symlinked child is read at the path it
+            // resolved to, and skipped when that path changed under the listing.
+            let stat = if resolved == child {
+                lstat(&dir, child_name.as_bytes()).map(Some)
+            } else {
+                self.stat_resolved(&resolved)
+            };
+            let st = match stat {
+                Ok(Some(st)) if !is_kind(&st, FileType::Symlink) => st,
+                Ok(_) => continue,
+                Err(e) => return Err(Error::io(&e.into(), &child)),
+            };
+            let child_is_dir = is_kind(&st, FileType::Directory);
+            // The field types differ between targets.
+            #[allow(clippy::unnecessary_cast, clippy::cast_possible_wrap)]
+            let (secs, nanos) = (st.st_mtime as i64, st.st_mtime_nsec as i64);
+            let mtime_ns = i128::from(secs) * 1_000_000_000 + i128::from(nanos);
+            let lastmod = secs as f64 + nanos as f64 * 1e-9;
             let rel = [base, child_name.as_str()]
                 .iter()
                 .filter(|p| !p.is_empty())
@@ -403,7 +559,7 @@ impl CorpusBackend for LocalBackend {
                 etag: if child_is_dir {
                     None
                 } else {
-                    Some(format!("\"stat:{mtime_ns}-{}\"", st.size()))
+                    Some(format!("\"stat:{mtime_ns}-{}\"", st.st_size))
                 },
                 lastmod: serde_json::Number::from_f64(lastmod).map_or(Value::Null, Value::Number),
                 is_dir: child_is_dir,

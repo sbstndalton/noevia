@@ -948,6 +948,7 @@ dependencies = [
  "base64 0.22.1",
  "hmac",
  "roxmltree",
+ "rustix",
  "s3-sign",
  "serde",
  "serde_json",

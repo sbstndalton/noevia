@@ -110,6 +110,13 @@ fn normalize_path(path: &str) -> String {
     out.join("/")
 }
 
+/// Whether the normalised request path `path` is the normalised base or lies below it.
+fn under_base(base: &str, path: &str) -> bool {
+    let base = base.trim_end_matches('/');
+    path.strip_prefix(base)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// httpx's `quote(path, safe=SUB_DELIMS + ":/[]@")`: valid `%XX` kept, every other character
 /// outside the unreserved and safe sets percent-encoded as UTF-8.
 fn quote_path(path: &str) -> String {
@@ -250,6 +257,20 @@ impl<T: Transport> WebDavBackend<T> {
             .join("/")
     }
 
+    /// The request path of `remote`: httpx normalises dot segments of the URL it is given.
+    /// Named difference (README D12): Python sends whatever the dot segments make of the key;
+    /// a key that leaves the configured base (`../other/file`) is refused here.
+    fn contained(&self, remote: &str) -> Result<String, Error> {
+        let path = normalize_path(&format!("{}{}", self.raw_base_path, Self::rel(remote)));
+        if !under_base(&normalize_path(&self.raw_base_path), &path) {
+            return Err(Error::Value(format!(
+                "corpus path escapes configured base: {}",
+                crate::py::str_repr(remote)
+            )));
+        }
+        Ok(path)
+    }
+
     fn request(
         &self,
         method: &str,
@@ -270,14 +291,10 @@ impl<T: Transport> WebDavBackend<T> {
                 .iter()
                 .map(|(k, v)| (k.to_lowercase(), (*v).to_owned())),
         );
+        let path = self.contained(remote)?;
         let request = HttpRequest {
             method: method.into(),
-            // httpx normalises dot segments and quotes the path of the URL it is given.
-            path: quote_path(&normalize_path(&format!(
-                "{}{}",
-                self.raw_base_path,
-                Self::rel(remote)
-            ))),
+            path: quote_path(&path),
             query: Vec::new(),
             headers,
             body: body.to_vec(),
@@ -463,6 +480,8 @@ impl<T: Transport> CorpusBackend for WebDavBackend<T> {
     }
 
     fn put(&self, path: &str, data: &[u8], put: &Put) -> Result<PutOutcome, Error> {
+        // Before the parent collections are made: a prefix of an escaping key can lie inside.
+        self.contained(path)?;
         let condition = match put.if_match.as_deref() {
             Some(m) => ("If-Match", m),
             None => {

@@ -66,6 +66,13 @@ is decided on those results.
   `ValueError` ("Invalid IPv6 URL", the NFKC netloc check) is a `StorageReply` here.
 - **D11** A response header sent more than once is read joined with `", "`, as httpx's
   `headers.get` reads it (both backends); the recordings hold one value per header.
+- **D12** WebDAV: a key whose dot segments leave the configured base (`../other/file`) is refused with
+  `ValueError` before any request; Python sends whatever the normalised URL names.
+- **D13** Local folder: every access is made through descriptors opened from the root one component at a
+  time without following a symlink (`src/beneath.rs`), so a directory swapped for a symlink after the
+  containment check is refused (`ValueError`, the escape message) instead of followed; Python opens the
+  checked path by name. A put that creates nested directories syncs every parent that gained one (Python
+  syncs only the file's own directory). `tests/local_race.rs` runs the swap against live calls.
 - **D10** (finding noevia#2839) WebDAV listings keep a `;` in a file name: Python's `urlparse` cuts `;…` off the last
   segment as "params", so a file `a;b.md` is listed as `a` (and then cannot be read). The same
   rule decides the self entry: a self href `/base/d;v` listed for `d` is skipped by Python and is

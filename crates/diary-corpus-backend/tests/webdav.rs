@@ -295,3 +295,40 @@ fn space_address_rule() {
         "/remote.php/dav/files/qa/"
     ));
 }
+
+/// A key whose dot segments leave the configured base is refused before any request (README D12).
+#[test]
+fn a_key_that_leaves_the_base_is_refused_without_a_request() {
+    for base in [
+        "https://dav.qa.example.invalid/remote.php/dav/files/qa-user/Diary/",
+        "https://dav.qa.example.invalid/remote.php/dav/files/qa-user/x/../Diary/",
+    ] {
+        let cfg = WebDavConfig {
+            base_url: base.into(),
+            username: "qa-user".into(),
+            password: "qa-app-token-value".into(),
+        };
+        let backend = WebDavBackend::new(&cfg, Nothing, Box::new(|_| {})).unwrap();
+        for key in [
+            "../other/file.md",
+            "a/../../other/file.md",
+            "../Diary-other/file.md",
+            "../../../../etc/passwd",
+            "..",
+        ] {
+            let refused = |got: Result<(), Error>| match got {
+                Err(Error::Value(message)) => {
+                    assert!(
+                        message.starts_with("corpus path escapes configured base: "),
+                        "{message}"
+                    );
+                }
+                other => panic!("{base} {key}: {other:?}"),
+            };
+            refused(backend.get(key).map(|_| ()));
+            refused(backend.put(key, b"x", &Put::default()).map(|_| ()));
+            refused(backend.exists(key).map(|_| ()));
+            refused(backend.list_dir(key).map(|_| ()));
+        }
+    }
+}
