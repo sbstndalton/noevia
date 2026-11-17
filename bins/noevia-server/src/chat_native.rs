@@ -30,7 +30,8 @@
 //!   `Ask::Engine`) on every request;
 //! - core, through its loopback bridges (rust-chat-native.cjs): tool runs and Drive write targets, the
 //!   model manager's health and load, the template tools gate, the engine-busy signal, the chat title
-//!   store, usage and prefill samples;
+//!   store, usage and prefill samples (with NOEVIA_RUST_CHAT_SAVES the title store, and with
+//!   NOEVIA_RUST_USAGE_WRITES too the usage records, are this process's own: chat_saves.rs);
 //! - this process: the account's state files and partial (its workspace directory), the tool policy,
 //!   the audit log, the transcript append and the tombstones, and the approval registry (S9).
 
@@ -405,15 +406,63 @@ pub(crate) fn strip_client_header(headers: &mut axum::http::HeaderMap) {
 
 /// Adds the hand-off header to what chat_turn.rs sends core.
 /// The headers that ask core for the hand-off: the secret, and what this executor runs (core keeps a turn
-/// needing anything it does not name, such as instruction skills, in Node).
-pub(crate) fn handoff_headers(token: HeaderValue) -> [(&'static str, HeaderValue); 2] {
+/// needing anything it does not name, such as instruction skills, in Node). With [`RoutedLocal::On`] the caps
+/// also name [`ROUTED_LOCAL_CAP`].
+pub(crate) fn handoff_headers(
+    token: HeaderValue,
+    routed_local: RoutedLocal,
+) -> [(&'static str, HeaderValue); 2] {
     [
         (HANDOFF_HEADER, token),
         (
             chat_turn::handoff::HANDOFF_CAPS_HEADER,
-            HeaderValue::from_static(chat_turn::handoff::HANDOFF_CAPS),
+            HeaderValue::from_static(routed_local.caps()),
         ),
     ]
+}
+
+/// The caps token for a turn routing modes kept local (core rust-chat-native.cjs `ROUTED_LOCAL_CAP`;
+/// chat-upstream `refusal::ROUTED_LOCAL_CAP` predicts core's answer with it).
+pub const ROUTED_LOCAL_CAP: &str = "routed-local";
+
+/// [`chat_turn::handoff::HANDOFF_CAPS`] (whatever it lists) and then [`ROUTED_LOCAL_CAP`], last.
+static HANDOFF_CAPS_ROUTED_LOCAL: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("{},{ROUTED_LOCAL_CAP}", chat_turn::handoff::HANDOFF_CAPS));
+
+/// Whether the hand-off names [`ROUTED_LOCAL_CAP`] (`NOEVIA_RUST_CHAT_ROUTED_LOCAL`, config.rs; council p21-1).
+///
+/// A routing-modes (#778) Automatic turn whose router kept it local runs on the default provider row; core
+/// keeps every turn with a route target ('provider'), so today such a turn always runs in Node. Named, core
+/// hands off a local route with no cloud row (`routeTargetKept`), which this executor runs as any default-row
+/// turn: after core's cut chat.cjs reads the route only to ask whether it is a cloud route (the cloud hold, the
+/// title rule, the off-box checks), and the `routing` meta line is core's, sent before the cut. A cloud route
+/// stays in Node whatever is named. An older core does not know the token and keeps the turn, as before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RoutedLocal {
+    /// Not named (the default): a routed turn stays in Node.
+    #[default]
+    Off,
+    /// Named.
+    On,
+}
+
+impl RoutedLocal {
+    /// `NOEVIA_RUST_CHAT_ROUTED_LOCAL`: unset, empty or `0` is off; `1` is on; anything else refuses startup.
+    pub fn parse(value: Option<&str>) -> Result<RoutedLocal, String> {
+        match value.map(str::trim).unwrap_or("") {
+            "" | "0" => Ok(RoutedLocal::Off),
+            "1" => Ok(RoutedLocal::On),
+            _ => Err("NOEVIA_RUST_CHAT_ROUTED_LOCAL must be unset, 0 or 1".into()),
+        }
+    }
+
+    /// The caps header's value.
+    pub fn caps(self) -> &'static str {
+        match self {
+            RoutedLocal::Off => chat_turn::handoff::HANDOFF_CAPS,
+            RoutedLocal::On => HANDOFF_CAPS_ROUTED_LOCAL.as_str(),
+        }
+    }
 }
 
 async fn drive(
@@ -1135,6 +1184,36 @@ impl FrontHost {
         "aborted".into()
     }
 
+    /// The last check before a call is dispatched ([`Host::confirm_call`], and again in
+    /// [`Host::execute_tool`]). A card answered after the client
+    /// left was checked when its answer arrived ([`Self::wait_after_leaving`]); the gate then awaits its own
+    /// target, binding and skill checks, and a newer turn, a newer message or a deleted chat during those must
+    /// still stop the call. So the transcript's position is read again and then, with no await after it, the
+    /// newest-turn mark. False: the hold is over (the turn is left) and the call must not run. A call that is
+    /// not held (its client is there, or it needed no card) has nothing to check.
+    async fn held_call_current(&self) -> bool {
+        if !*self.hold.borrow() {
+            return true;
+        }
+        let current = match self.answers.clone() {
+            Some((chat, message, at, mark)) => {
+                let (data, user) = (self.data_dir.clone(), self.user.clone());
+                let now = tokio::task::spawn_blocking(move || {
+                    ends_with_user(&data, &user, &chat, &message)
+                })
+                .await
+                .ok()
+                .flatten();
+                at.is_some() && now == at && mark.latest()
+            }
+            None => false,
+        };
+        if !current {
+            self.hold.send_replace(false);
+        }
+        current
+    }
+
     /// Whether core's Node is the one current_time's recording was made with (core's native op
     /// `runtime`, asked until it answers 200; current_time_tool.rs).
     async fn core_runtime_recorded(&self) -> bool {
@@ -1154,8 +1233,19 @@ impl FrontHost {
     /// A built-in tool call the front answered: core counts it (recordToolUse, its native op
     /// `tool-used`) before the answer goes on, as its bridge counts a call it runs.
     async fn answered_here(&self, run: &ToolRun, text: String, failed: bool) -> Ran {
-        let counted = self
-            .core_full(
+        // council p31-1: counted here when NOEVIA_RUST_CHAT_SAVES and NOEVIA_RUST_USAGE_WRITES are on
+        // (chat_saves.rs; this process is usage.json's writer either way).
+        let counted = if self.app.config.chat_saves.usage() {
+            crate::chat_saves::answered_here(crate::chat_saves::Op::ToolUsed);
+            let (data, user, name) = (self.data_dir.clone(), self.user.clone(), run.name.clone());
+            let native = tokio::task::spawn_blocking(move || {
+                crate::chat_saves::tool_used(&data, &user, &name, |u| {
+                    crate::project_file_read::account_active(&data, u)
+                })
+            });
+            matches!(native.await, Ok(true)).then_some((204, JValue::Null))
+        } else {
+            self.core_full(
                 "/internal/chat/native/tool-used",
                 &js::obj([
                     ("user", js::s(self.user.clone())),
@@ -1163,7 +1253,8 @@ impl FrontHost {
                 ]),
                 BRIDGE_TIMEOUT,
             )
-            .await;
+            .await
+        };
         if !matches!(counted, Some((204, _))) {
             eprintln!(
                 "chat native: a {} the front answered was not counted",
@@ -1235,7 +1326,14 @@ impl Host for FrontHost {
     }
 
     fn left(&self) -> bool {
-        self.tx.is_closed() && !*self.hold.borrow()
+        // A held call (a card answered after the client left) keeps the turn only while it is still the
+        // chat's newest: a newer turn started since makes it left at once, at every check the gate makes.
+        let held = *self.hold.borrow()
+            && self
+                .answers
+                .as_ref()
+                .is_some_and(|(_, _, _, mark)| mark.latest());
+        self.tx.is_closed() && !held
     }
 
     fn now_ms(&self) -> f64 {
@@ -1561,6 +1659,26 @@ impl Host for FrontHost {
     }
 
     async fn title_auto_named(&self, list: Option<&str>, chat: &str, first_message: &str) -> bool {
+        // council p31-1: the front's own lists when NOEVIA_RUST_CHAT_SAVES is on (chat_saves.rs).
+        if self.app.config.chat_saves.titles() {
+            crate::chat_saves::answered_here(crate::chat_saves::Op::TitleAutoNamed);
+            let (data, user) = (self.data_dir.clone(), self.user.clone());
+            let (list, chat, first) = (
+                list.map(str::to_owned),
+                chat.to_owned(),
+                first_message.to_owned(),
+            );
+            let asked = tokio::task::spawn_blocking(move || {
+                crate::chat_saves::auto_named(&data, &user, list.as_deref(), &chat, &first, |u| {
+                    crate::project_file_read::account_active(&data, u)
+                })
+            });
+            // As the bridge call: the client gone, the answer is not waited for.
+            return tokio::select! {
+                r = asked => matches!(r, Ok(true)),
+                () = closed(&self.tx) => false,
+            };
+        }
         let body = js::obj([
             ("user", js::s(self.user.clone())),
             ("listId", list.map_or(JValue::Null, js::s)),
@@ -1578,6 +1696,29 @@ impl Host for FrontHost {
     }
 
     fn title_save(&self, list: Option<&str>, chat: &str, title: &str, first_message: &str) {
+        // council p31-1: saved in the front's own lists when NOEVIA_RUST_CHAT_SAVES is on (chat_saves.rs).
+        if self.app.config.chat_saves.titles() {
+            crate::chat_saves::answered_here(crate::chat_saves::Op::TitleSave);
+            let (data, user) = (self.data_dir.clone(), self.user.clone());
+            let (list, chat, title, first) = (
+                list.map(str::to_owned),
+                chat.to_owned(),
+                title.to_owned(),
+                first_message.to_owned(),
+            );
+            tokio::task::spawn_blocking(move || {
+                crate::chat_saves::save_title(
+                    &data,
+                    &user,
+                    list.as_deref(),
+                    &chat,
+                    &title,
+                    &first,
+                    |u| crate::project_file_read::account_active(&data, u),
+                )
+            });
+            return;
+        }
         self.core_later(
             "/internal/chat/native/title-save",
             js::obj([
@@ -1591,6 +1732,20 @@ impl Host for FrontHost {
     }
 
     fn record_usage(&self, model: &str, reported: &JValue) {
+        // council p31-1: recorded here when NOEVIA_RUST_CHAT_SAVES and NOEVIA_RUST_USAGE_WRITES are on.
+        if self.app.config.chat_saves.usage() {
+            crate::chat_saves::answered_here(crate::chat_saves::Op::Usage);
+            let (data, user) = (self.data_dir.clone(), self.user.clone());
+            let (model, reported) = (model.to_owned(), reported.clone());
+            tokio::task::spawn_blocking(move || {
+                if !crate::chat_saves::usage(&data, &user, &model, &reported, |u| {
+                    crate::project_file_read::account_active(&data, u)
+                }) {
+                    eprintln!("chat native: a reply's usage was not recorded");
+                }
+            });
+            return;
+        }
         self.core_later(
             "/internal/chat/usage",
             js::obj([
@@ -1861,6 +2016,10 @@ impl Host for FrontHost {
         self.approvals.open(&self.user, request)
     }
 
+    async fn confirm_call(&self) -> bool {
+        self.held_call_current().await
+    }
+
     async fn await_approval(&self, request: &JValue) -> String {
         let id = request.get("id").as_str().unwrap_or("").to_string();
         // rust-approval-registry.cjs wait: a turn already stopped, or stopped while waiting, withdraws the
@@ -1920,6 +2079,11 @@ impl Host for FrontHost {
     }
 
     async fn execute_tool(&self, run: &ToolRun) -> Ran {
+        // The gate asked [`Host::confirm_call`] just before this; a call that reaches the executor some other
+        // way while a late approval is held is checked here as well.
+        if !self.held_call_current().await {
+            return Ran::Aborted;
+        }
         let ran = self.run_tool(run).await;
         // The one call a card answered after the client left was for has run: the turn now ends (#2936).
         self.end_hold();
@@ -2151,6 +2315,46 @@ fn uuid_v4() -> String {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routed_local_reads_unset_0_and_1_and_names_the_token_only_when_on() {
+        assert_eq!(RoutedLocal::parse(None), Ok(RoutedLocal::Off));
+        assert_eq!(RoutedLocal::parse(Some("")), Ok(RoutedLocal::Off));
+        assert_eq!(RoutedLocal::parse(Some(" 0 ")), Ok(RoutedLocal::Off));
+        assert_eq!(RoutedLocal::parse(Some("1")), Ok(RoutedLocal::On));
+        for bad in ["true", "on", "yes", "2", "rust", "1,1", "routed-local"] {
+            assert!(RoutedLocal::parse(Some(bad)).is_err(), "{bad}");
+        }
+        assert_eq!(RoutedLocal::default(), RoutedLocal::Off);
+        // Off is today's header, byte for byte.
+        assert_eq!(RoutedLocal::Off.caps(), chat_turn::handoff::HANDOFF_CAPS);
+        // On is today's tokens and one more, last.
+        assert_eq!(
+            RoutedLocal::On.caps(),
+            format!("{},{ROUTED_LOCAL_CAP}", chat_turn::handoff::HANDOFF_CAPS)
+        );
+        let tokens: Vec<&str> = RoutedLocal::On.caps().split(',').collect();
+        assert_eq!(
+            tokens.iter().filter(|t| **t == ROUTED_LOCAL_CAP).count(),
+            1,
+            "named once"
+        );
+        assert!(!chat_turn::handoff::HANDOFF_CAPS
+            .split(',')
+            .any(|t| t == ROUTED_LOCAL_CAP));
+        let token = HeaderValue::from_static("qa-secret");
+        for (switch, caps) in [
+            (RoutedLocal::Off, chat_turn::handoff::HANDOFF_CAPS),
+            (RoutedLocal::On, HANDOFF_CAPS_ROUTED_LOCAL.as_str()),
+        ] {
+            let [(secret_name, secret), (caps_name, value)] =
+                handoff_headers(token.clone(), switch);
+            assert_eq!(secret_name, HANDOFF_HEADER);
+            assert_eq!(secret, token);
+            assert_eq!(caps_name, chat_turn::handoff::HANDOFF_CAPS_HEADER);
+            assert_eq!(value.to_str().unwrap(), caps);
+        }
+    }
 
     #[test]
     fn concurrent_starts_leave_the_last_installed_mark_newest() {

@@ -262,6 +262,14 @@ pub trait Host: Sync {
     /// Waits for the person's answer to an approval card: "approve", "deny", "timeout", "aborted" or
     /// "unavailable".
     fn await_approval(&self, request: &JValue) -> impl Future<Output = String> + Send;
+    /// chat.cjs `cardWait.confirm()` (#2952, #2936): the last check before an approved call is dispatched, after
+    /// every check the gate awaited. False when the call's card was answered after the client left and the
+    /// chat has moved on since (a newer turn, a newer message, the chat deleted): the turn is then stopped
+    /// and the call is not run. True for every other call (the default: a host that never waits on without
+    /// its client).
+    fn confirm_call(&self) -> impl Future<Output = bool> + Send {
+        async { true }
+    }
     /// Ends the chat's "Allow for this chat" grant (Node's `revokeChatGrant`), before the turn goes on.
     fn revoke_grant(&self, chat_id: Option<&str>) -> impl Future<Output = ()> + Send;
     /// One audit line for the signed-in user (`authService.audit(event, user, user, details)`).

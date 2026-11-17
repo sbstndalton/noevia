@@ -178,6 +178,9 @@ struct Script {
     /// Engine streams held open by a `stall` or `leave`.
     held: Vec<http_body_util::channel::Sender<Bytes, std::io::Error>>,
     leaving: Arc<Leaving>,
+    /// Run once, by the fake Core, while it answers the next target check (a change in the chat during the
+    /// gate's own awaits, after a card was approved).
+    on_target: Option<Box<dyn FnOnce() + Send>>,
     /// The chats core's revoke bridge was asked to revoke (Node's revokeChatGrant).
     revokes: Vec<String>,
     /// Set: core's revoke bridge fails, so the front revokes at its own registry instead.
@@ -218,6 +221,7 @@ impl Default for Script {
             quiet: None,
             held: Vec::new(),
             leaving: Arc::default(),
+            on_target: None,
             revokes: Vec::new(),
             revoke_fails: false,
             condense_fails: false,
@@ -279,6 +283,8 @@ const REGISTRY_CASES: &[(&str, &str)] = &[
     ("approval_left", "leave_approve"),
     // #2936: the same text sent again in that chat after the client left: the old card's late approval runs nothing.
     ("approval_left", "leave_resent"),
+    // noevia#2954: the same, but sent while the approved call's own target check is still being answered.
+    ("approval_left", "leave_raced"),
     // #2446: approve_all on the coworker page save's once card approves that call only, no grant is stored.
     ("page_save_approved", "approve_all"),
 ];
@@ -920,6 +926,9 @@ async fn core_service(
             let Some(next) = tool_bridge(&mut sc, "target", &sent) else {
                 return Ok(json(500, &js::obj([("error", js::s("unrecorded"))])));
             };
+            if let Some(change) = sc.on_target.take() {
+                change();
+            }
             let found = next.get("found");
             ok(if found.is_object() {
                 found.clone()
@@ -1265,6 +1274,29 @@ fn set_policy(data: &Path, user: &str, tool: &str, mode: &str) {
     .unwrap();
 }
 
+/// council p31-1: the next fronts start with NOEVIA_RUST_CHAT_SAVES=1 and NOEVIA_RUST_USAGE_WRITES=1, so the
+/// turn's title and usage ops are the front's own (chat_saves.rs) and core's bridges for them are never called.
+static FRONT_SAVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The four bridge calls the front makes none of with those switches on.
+/// Recorded turns the second pass leaves out: each is a first-time turn, and this process already learnt
+/// what it teaches when the first pass ran it (the memory is process-wide, as in the server).
+const SAVES_NOT_REPEATED: &[(&str, &str)] = &[
+    (
+        "model_loads",
+        "the first pass timed this model's load, so a second load here announces an expected wait",
+    ),
+    (
+        "effort_rejected",
+        "the first pass learnt that this provider rejects the effort, so a second turn sends the hint at once without the warning",
+    ),
+];
+const SAVES_BRIDGES: [&str; 4] = [
+    "POST /internal/chat/native/title-auto-named",
+    "POST /internal/chat/native/title-save",
+    "POST /internal/chat/native/tool-used",
+    "POST /internal/chat/usage",
+];
+
 struct Front {
     _dir: tempfile::TempDir,
     data: PathBuf,
@@ -1296,6 +1328,10 @@ async fn front(core: SocketAddr) -> Front {
     env.insert("NOEVIA_START_ID", START.into());
     env.insert("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into());
     env.insert("NOEVIA_CHAT_EXECUTOR", "native".into());
+    if FRONT_SAVES.load(std::sync::atomic::Ordering::SeqCst) {
+        env.insert("NOEVIA_RUST_CHAT_SAVES", "1".into());
+        env.insert("NOEVIA_RUST_USAGE_WRITES", "1".into());
+    }
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     let approvals = Arc::clone(&app.approvals);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1691,6 +1727,34 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
             }
         }
     }
+    // council p31-1: the same recorded turns with the front answering its own title and usage ops
+    // (NOEVIA_RUST_CHAT_SAVES=1 with NOEVIA_RUST_USAGE_WRITES=1): the turn is still the recorded one, core's four
+    // bridges are never called, and a recorded reply's usage is in the account's usage.json. A case whose chat
+    // was not auto-named is left out: this harness's chat is held by no list, which the front reads as unnamed.
+    FRONT_SAVES.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut with_saves = 0;
+    for case in &cases {
+        let name = case.get("name").as_str().unwrap().to_string();
+        if SKIPPED.iter().any(|(n, _)| *n == name)
+            || SAVES_NOT_REPEATED.iter().any(|(n, _)| *n == name)
+            || only.as_ref().is_some_and(|o| *o != name)
+            || case.get("input").get("titles").get("autoNamed") == &JValue::Bool(false)
+        {
+            continue;
+        }
+        with_saves += 1;
+        match run_case(&fixture, case, &current, None, false, false).await {
+            Ok(()) => ran.push(format!("{name} (front saves)")),
+            Err(e) => {
+                eprintln!("DIFFERS {name} (front saves): {e}");
+                failures.push(format!("{name} (front saves): {e}"));
+            }
+        }
+    }
+    FRONT_SAVES.store(false, std::sync::atomic::Ordering::SeqCst);
+    eprintln!(
+        "front saves: {with_saves} recorded turns ran with the front's own title and usage ops"
+    );
     if only.is_none() {
         if let Err(e) = a_client_leaving_while_core_is_quiet_ends_cores_stream(&cases[0]).await {
             failures.push(e);
@@ -1711,7 +1775,15 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
     if only.is_none() {
         assert_eq!(
             ran.len() + SKIPPED.len(),
-            cases.len() + REGISTRY_CASES.len() + REVOKE_FAILS.len() + CONDENSE_FAILS.len()
+            cases.len()
+                + REGISTRY_CASES.len()
+                + REVOKE_FAILS.len()
+                + CONDENSE_FAILS.len()
+                + with_saves
+        );
+        assert!(
+            with_saves > 100,
+            "{with_saves} turns ran with the front's saves"
         );
     }
 }
@@ -1858,6 +1930,15 @@ async fn run_case(
         }
         if decision == "leave_resent" {
             return approved_after_resend(&f, &script, &decided, chat_id.as_deref()).await;
+        }
+        if decision == "leave_raced" {
+            return approved_then_resent_during_the_check(
+                &f,
+                &script,
+                &decided,
+                chat_id.as_deref(),
+            )
+            .await;
         }
         // #2936: the card a leaving client had open is still answerable (from another tab).
         if decision == "leave" {
@@ -2024,6 +2105,30 @@ async fn run_case(
         }
     }
 
+    // council p31-1: with the front's saves on, none of core's four bridges was called, and a reply Node
+    // recorded usage for is counted in the account's own usage.json (written after the turn: waited for).
+    if FRONT_SAVES.load(std::sync::atomic::Ordering::SeqCst) {
+        if let Some(call) = sc
+            .calls
+            .iter()
+            .find(|c| SAVES_BRIDGES.contains(&c.as_str()))
+        {
+            return Err(format!("front saves: core was still asked: {call}"));
+        }
+        let counted = arr(case.get("stores"))
+            .iter()
+            .any(|s| matches!(s.get("op").as_str(), Some("recordUsage")));
+        let file = server_projects::store::user_dir(&f.data, &f.user)
+            .unwrap()
+            .join("usage.json");
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while counted && !file.exists() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if counted && !file.exists() {
+            return Err("front saves: the reply's usage is not in usage.json".into());
+        }
+    }
     // The fakes' contract checks, the approval cards, the tools run, every recorded answer asked for.
     if !sc.errors.is_empty() {
         return Err(format!("bridge contract: {:?}", sc.errors));
@@ -2243,6 +2348,109 @@ async fn approved_after_leaving(
     }
     if decide_card(f, id, "approve").await != 404 {
         return Err("answered twice".into());
+    }
+    Ok(())
+}
+
+/// noevia#2954 (review of noevia-rs#566): the client left while the card was open and another tab approves it,
+/// which is accepted (the transcript still ends where the turn started); the same text is then sent again in
+/// that chat WHILE the gate's target check for the approved call is being answered. The call must not run: the
+/// transcript's position and the newest-turn mark are read again right before dispatch. The fake Core holds no
+/// recorded execute, so a front that dispatches anyway is an error here.
+async fn approved_then_resent_during_the_check(
+    f: &Front,
+    script: &Shared,
+    decided: &[(String, u16)],
+    chat: Option<&str>,
+) -> Result<(), String> {
+    let chat = chat.ok_or("no chat")?;
+    let [(id, _)] = decided else {
+        return Err(format!("cards: {decided:?}"));
+    };
+    let before =
+        server_projects::transcript::read(&f.data, &f.user, chat).map_err(|e| format!("{e:?}"))?;
+    let mut history = arr(&before.history);
+    let last = history.last().cloned().unwrap_or(JValue::Null);
+    if last.get("role").as_str() != Some("user") {
+        return Err(format!(
+            "the transcript before: {}",
+            js::stringify(&before.history)
+        ));
+    }
+    history.push(last);
+    let raced = Arc::new(AtomicBool::new(false));
+    {
+        let mut sc = script.lock().unwrap();
+        sc.bridge.push(js::obj([
+            ("op", js::s("target")),
+            ("name", js::s("drive_trash_file")),
+            ("args", js::s("{\"fileId\":\"qa-file-14\"}")),
+            (
+                "found",
+                js::obj([
+                    ("target", js::s("QA file qa-file-14 (id qa-file-14)")),
+                    ("kind", js::s("drive")),
+                ]),
+            ),
+        ]));
+        let (data, user, chat, resent, raced) = (
+            f.data.clone(),
+            f.user.clone(),
+            chat.to_string(),
+            history.clone(),
+            Arc::clone(&raced),
+        );
+        sc.on_target = Some(Box::new(move || {
+            let written = server_projects::transcript::write(
+                &data,
+                &user,
+                &chat,
+                &resent,
+                &server_projects::transcript::Base::Any,
+                None,
+            );
+            raced.store(written.is_ok(), std::sync::atomic::Ordering::SeqCst);
+        }));
+    }
+    let status = decide_card(f, id, "approve").await;
+    if status != 200 {
+        return Err(format!("approved from another tab: {status}"));
+    }
+    // The old turn ends as recorded for a left card (stopped, its call not run); only that record is added.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let now = loop {
+        let now = server_projects::transcript::read(&f.data, &f.user, chat)
+            .map_err(|e| format!("{e:?}"))?;
+        if arr(&now.history).len() > history.len() || tokio::time::Instant::now() >= deadline {
+            break arr(&now.history);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    if !raced.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("the target check was not asked after the approval (no race happened)".into());
+    }
+    let call = now
+        .last()
+        .map(|kept| arr(kept.get("toolCalls")))
+        .and_then(|calls| calls.first().cloned())
+        .unwrap_or(JValue::Null);
+    if now.len() != history.len() + 1
+        || now.get(..history.len()) != Some(history.as_slice())
+        || call.get("status").as_str() != Some("stopped")
+    {
+        return Err(format!(
+            "the transcript after: {}",
+            js::stringify(&JValue::Arr(now))
+        ));
+    }
+    let sc = script.lock().unwrap();
+    if !sc.executions.is_empty() || !sc.errors.is_empty() || !sc.bridge.is_empty() {
+        return Err(format!(
+            "ran {:?}, errors {:?}, left over {:?}",
+            sc.executions,
+            sc.errors,
+            texts(&sc.bridge, "", (0.0, 0.0))
+        ));
     }
     Ok(())
 }
