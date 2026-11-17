@@ -275,7 +275,12 @@ mod tests {
             .try_acquire(lease::Origin::Front, None, "A model is being tuned.")
             .unwrap();
         let got = r
-            .put(&b, fence(), &json!({"model": "e", "embedding": true}), &never)
+            .put(
+                &b,
+                fence(),
+                &json!({"model": "e", "embedding": true}),
+                &never,
+            )
             .await
             .unwrap();
         assert_eq!(got.status, 503);

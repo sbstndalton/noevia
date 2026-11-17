@@ -114,8 +114,11 @@ pub trait Holds: Send + Sync + 'static {
     /// `modelManager.enterInference()`: the maintenance gate's inference count, or its refusal.
     fn enter(&self) -> Result<Leave, Fault>;
     /// `modelManager.enterInferenceWithin(waitMs, signal)`: the same, waiting at most `wait` for a held gate.
-    fn enter_within<'a>(&'a self, wait: Duration, gone: &'a Cancel)
-        -> Wait<'a, Result<Leave, Fault>>;
+    fn enter_within<'a>(
+        &'a self,
+        wait: Duration,
+        gone: &'a Cancel,
+    ) -> Wait<'a, Result<Leave, Fault>>;
     /// `modelManager.acquireLease(model, {signal, maxWaitMs})`. `None`: no gate is configured.
     fn gate<'a>(
         &'a self,
@@ -303,7 +306,11 @@ async fn admit(
             return Err(bad("Diary exchanges are not admitted here."));
         }
         let user = text(exchange.get("user"))
-            .filter(|_| !["model", "role", "machine"].iter().any(|k| o.contains_key(*k)))
+            .filter(|_| {
+                !["model", "role", "machine"]
+                    .iter()
+                    .any(|k| o.contains_key(*k))
+            })
             .ok_or_else(|| bad("A user is required."))?;
         return hold_exchange(holds, user, crate::GATE_WAIT, gone).await;
     }
@@ -505,7 +512,9 @@ impl Registry {
                 .filter(|(_, l)| epoch.as_deref() != Some(l.epoch.as_str()))
                 .map(|(id, _)| id.clone())
                 .collect();
-            ids.iter().filter_map(|id| state.latches.remove(id)).collect()
+            ids.iter()
+                .filter_map(|id| state.latches.remove(id))
+                .collect()
         };
         // In the order they were latched, as Node's table ends them.
         let mut ended = ended;
@@ -523,12 +532,12 @@ impl Registry {
             let mut cell = locked(&latch.cell);
             if cell.covering && !cell.settled {
                 cell.ended = true;
-                let (cell, settle) = (Arc::clone(&latch.cell), self.inner.settle);
+                let (shared, settle) = (Arc::clone(&latch.cell), self.inner.settle);
                 if let Ok(rt) = tokio::runtime::Handle::try_current() {
                     rt.spawn(async move {
                         tokio::time::sleep(settle).await;
                         let release = {
-                            let mut c = locked(&cell);
+                            let mut c = locked(&shared);
                             if c.settled {
                                 return;
                             }
@@ -598,7 +607,10 @@ impl Registry {
                 // Bounded metadata survives a front declining to buffer an oversized refusal body.
                 let bounded = status == 503 || status == 409;
                 let mut body = Map::new();
-                body.insert("error".into(), e.public.unwrap_or_else(|| BUSY.into()).into());
+                body.insert(
+                    "error".into(),
+                    e.public.unwrap_or_else(|| BUSY.into()).into(),
+                );
                 if let Some(code) = code.as_ref() {
                     body.insert("code".into(), code.clone().into());
                 }

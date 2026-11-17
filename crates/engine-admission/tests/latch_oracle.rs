@@ -57,7 +57,9 @@ impl Synthetic {
     /// What a thrown `Object.assign(Error(message), fields)` carried.
     fn thrown(message: &str, fields: &Value) -> Fault {
         Fault {
-            status: fields["status"].as_u64().and_then(|s| u16::try_from(s).ok()),
+            status: fields["status"]
+                .as_u64()
+                .and_then(|s| u16::try_from(s).ok()),
             message: Some(message.to_owned()),
             public: fields["publicMessage"].as_str().map(str::to_owned),
             code: fields["code"].as_str().map(str::to_owned),
@@ -140,7 +142,12 @@ impl Holds for Synthetic {
     fn machine_target(&self, _role: &str) -> Option<Target> {
         let machine = &self.spec["machine"];
         machine.is_object().then(|| Target {
-            machine: if machine["moved"] == true { "other" } else { "m1" }.to_owned(),
+            machine: if machine["moved"] == true {
+                "other"
+            } else {
+                "m1"
+            }
+            .to_owned(),
             model: "m".to_owned(),
         })
     }

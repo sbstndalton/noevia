@@ -353,7 +353,10 @@ mod tests {
         assert_eq!(t.incarnation, NATIVE_INCARNATION);
         assert!(a.covers(&t.id));
         assert_eq!(a.node_session("a", 10).unwrap().incarnation, 1);
-        assert!(a.covers(&t.id), "a Node start does not end this process's own latch");
+        assert!(
+            a.covers(&t.id),
+            "a Node start does not end this process's own latch"
+        );
         assert!(a.end(&t.id));
         assert!(!a.covers(&t.id));
     }
