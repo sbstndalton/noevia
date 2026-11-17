@@ -75,6 +75,33 @@ RUN set -eu; mkdir /out; \
     test -x target/release/code-harness-bridge; \
     cp target/release/code-harness-bridge /out/code-harness-bridge
 
+# The native image checks (noevia-rs bins/reviewed-source code-sandbox-image-check): the ports of this
+# recipe's capabilities check and of the selector's bridge preflight (SANDBOX_BRIDGE_PREFLIGHT_IMPL=rust,
+# default node). Own source pin, empty until a reviewed noevia-rs main commit is pinned here: with an empty
+# pin these two stages fetch and build nothing, the image ships an empty image-check directory, the Node
+# checks stay the only ones and the selector refuses SANDBOX_BRIDGE_PREFLIGHT_IMPL=rust.
+FROM node:22-bookworm-slim AS image-check-src
+ARG IMAGE_CHECK_RS_REF=
+ARG IMAGE_CHECK_RS_SHA256=
+RUN set -eu; mkdir /image-check-rs; \
+    if [ -z "$IMAGE_CHECK_RS_REF$IMAGE_CHECK_RS_SHA256" ]; then exit 0; fi; \
+    printf '%s\n' "$IMAGE_CHECK_RS_REF" | grep -Eq '^[0-9a-f]{40}$'; \
+    printf '%s\n' "$IMAGE_CHECK_RS_SHA256" | grep -Eq '^[0-9a-f]{64}$'; \
+    node -e 'fetch(process.argv[1]).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.arrayBuffer()}).then(b=>require("fs").writeFileSync("/image-check-rs.tgz",Buffer.from(b))).catch(e=>{console.error(e.message);process.exit(1)})' \
+      "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$IMAGE_CHECK_RS_REF"; \
+    echo "$IMAGE_CHECK_RS_SHA256  /image-check-rs.tgz" | sha256sum -c -; \
+    tar -xzf /image-check-rs.tgz --strip-components=1 -C /image-check-rs && rm /image-check-rs.tgz
+
+FROM rust:1.99-slim-bookworm AS image-check
+ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
+COPY --from=image-check-src /image-check-rs /src
+WORKDIR /src
+RUN set -eu; mkdir /out; \
+    if [ ! -f Cargo.toml ]; then exit 0; fi; \
+    cargo build --locked --release -p reviewed-source --bin code-sandbox-image-check; \
+    test -x target/release/code-sandbox-image-check; \
+    cp target/release/code-sandbox-image-check /out/code-sandbox-image-check
+
 # The verifier source pin is a canonical Git-export content digest. It is
 # independent of codeload gzip timestamps; the bounded validator checks every
 # path/type/executable bit/content before extracting any build input.
@@ -136,6 +163,11 @@ COPY --from=native-verifier --chmod=0555 /src/target/release/code-verify-native 
 # empty build leaves nothing beside the supervisor.
 COPY --from=harness-bridge --chmod=0555 /out/ /usr/local/libexec/noevia/harness-bridge/
 RUN /usr/local/libexec/noevia/code-verify-native --capabilities | node -e 'let s="";process.stdin.on("data",b=>s+=b);process.stdin.on("end",()=>{const c=JSON.parse(s);if(c.probe!=="source-capability"||c.nativeVerifier!==true||c.oneShot!==true||c.readiness!=="requires-isolated-namespace-init"||c.requestMaxBytes!==65536||!c.capabilities.includes("noevia-code-verify/1"))process.exit(1)})'
+# The native image checks, when their pin is set (else this directory is empty and nothing runs here).
+COPY --from=image-check --chmod=0555 /out/ /usr/local/libexec/noevia/image-check/
+RUN set -eu; check=/usr/local/libexec/noevia/image-check/code-sandbox-image-check; \
+    if [ ! -e "$check" ]; then exit 0; fi; \
+    /usr/local/libexec/noevia/code-verify-native --capabilities | "$check" capabilities
 COPY --chmod=0555 native-supervisor-entrypoint.sh /srv/native-supervisor-entrypoint.sh
 # The verifier's socket directory: root's, 0770, so a fresh named volume inherits that owner and
 # neither the agent (1000), git (1002) nor the test command (1003) can enter it. Web connects as
