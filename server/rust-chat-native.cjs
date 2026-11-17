@@ -49,7 +49,7 @@
 // framing reasoner would condense ('framing-reasoner'), a chat deleted meanwhile ('deleted'), a Diary turn ('diary')
 // and a recoverable Diary extras preparation ('diary-recovery'). The header is removed either way.
 //
-//   POST /internal/chat/tools/execute  {user, projectId, name, args, allowed, routes, chatKey, exchangeKey, editTarget?, grant?}
+//   POST /internal/chat/tools/execute  {user, projectId, name, args, allowed, routes, chatKey, exchangeKey, editTarget?, grant?, turnFence?}
 //        -> 200 {text, failed} | {text, failed, notRun: true} | {redeem: 'refused' | 'unavailable' | 'aborted'}
 //                                        one tool call through the toolboxes (index.cjs executeToolCall), as the
 //                                        user, counted as chat.cjs counts it (recordToolUse). `editTarget`: an
@@ -68,6 +68,12 @@
 //                                        signal was aborted (the abort bridge, or the front's call went away) by
 //                                        the time the redeem answered (chat.cjs: "exchange cancelled; tool was not
 //                                        run."). None of them runs the call; the fence is retired (started()).
+//                                        `turnFence` {chat, token} (noevia-rs#566, a card answered after its client
+//                                        left): the token the turn's prepared frame carried (turn-fence.cjs). The
+//                                        call runs only while that turn is still the chat's newest here and the
+//                                        chat is not deleted: checked as the call arrives (`aborted`, not run)
+//                                        and again at its outbound write (`notRun`), whatever the front checked
+//                                        before it sent the call.
 //   POST /internal/chat/tools/grant    {user, chat, scope, binding, exchangeKey}
 //        -> 200 {granted: false} | {granted: true, handle}   whether a chat-wide grant ("Allow for this chat")
 //                                        covers this write (chatWideApproved, asked of the front), as chat.cjs
@@ -179,6 +185,7 @@
 //   scrubbed from the next turn whichever executor runs it.
 const crypto = require('node:crypto');
 const { trustedFront } = require('./trusted-front.cjs');
+const turnFence = require('./turn-fence.cjs');
 
 const HANDOFF_HEADER = 'x-noevia-chat-handoff';
 const CAPS_HEADER = 'x-noevia-chat-handoff-caps';
@@ -300,6 +307,8 @@ function plainProviderRow(t) {
 
 /** The capability a front names when it runs the sign-in provider's row itself (noevia-rs chat_provider.rs). */
 const SIGNIN_CAP = 'signin-transport-v1';
+// noevia-rs#566: a front naming this carries the turn's token (prepared chat.turnFence) to the execute bridge.
+const TURN_FENCE_CAP = 'turn-fence';
 /** This server's switch for handing the sign-in provider's row off: `1` hands it off; unset or anything else does not. */
 const SIGNIN_SWITCH = 'NOEVIA_RUST_SIGNIN_TRANSPORT';
 
@@ -458,6 +467,8 @@ function preparedTurn(t) {
     chat: {
       id: t.chatId || null, contextId: t.contextId || null, key: t.chatKey || null,
       grantScope: t.grantScope, grantHolder: t.grantHolder, recentWrites: t.recentWrites,
+      // noevia-rs#566: this turn's token (turn-fence.cjs), only for a front naming TURN_FENCE_CAP.
+      ...(typeof t.turnFence === 'string' ? { turnFence: t.turnFence } : {}),
       title: t.providerRow === true && t.title && typeof t.title === 'object' ? { ...t.title, enabled: false } : t.title,
     },
     turn: {
@@ -891,6 +902,13 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
         if (!fields || !exchangeKey) { json(res, 400, { error: 'grant is invalid (handle, chat, scope and binding, with an exchangeKey).' }); return true; }
         asked = { handle: g.handle, ...fields };
       }
+      let held = null;
+      if (body.turnFence !== undefined && body.turnFence !== null) {
+        const t = body.turnFence;
+        const chat = plain(t) ? text(t.chat, CHAT_ID_CAP) : null;
+        if (!chat || typeof t.token !== 'string' || !turnFence.TOKEN.test(t.token)) { json(res, 400, { error: 'turnFence is invalid (chat and token).' }); return true; }
+        held = { chat: require('./chat-lists.cjs').safeChatId(chat), token: t.token };
+      }
       // A grant handle is single use: taken out before anything else, whatever happens next. One that is unknown,
       // expired or not this call's (user, chat, scope, exchange) never runs the call.
       let entry = null;
@@ -915,6 +933,13 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
           const project = projectId ? getProject(projectId) : null;
           if (projectId && !project) return null;
           let fence = null;
+          let deleted = null;
+          if (held) {
+            // noevia-rs#566: the late approval's turn, fenced up to the outbound write (a newer turn or a delete ends it).
+            const dir = (() => { try { return currentWorkspace()?.dir || null; } catch { return null; } })();
+            deleted = () => !dir || require('./chat-lists.cjs').readTombstones(dir).has(held.chat);
+            if (!turnFence.fence(user, held.chat, held.token, { deleted }).open()) return { redeem: 'aborted' };
+          }
           if (entry) {
             // chat.cjs: redeemed at the front after the final checks, with the call's final binding; the fence is
             // carried to the executor's outbound write.
@@ -927,6 +952,11 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
             if (signal.aborted) { fence.started(); return { redeem: 'aborted' }; }
             // chat.cjs's early refusal (notChecked): the answer came too late to act on.
             if (!fence.open()) { fence.started(); return { redeem: 'unavailable' }; }
+          }
+          if (held) {
+            // Checked again after the redeem's await; the grant's fence, if any, stays inside this one.
+            fence = turnFence.fence(user, held.chat, held.token, { deleted, inner: fence });
+            if (!fence.open()) { fence.started(); return { redeem: 'aborted' }; }
           }
           const outcome = { failed: false };
           let out;
@@ -955,4 +985,4 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
   };
 }
 
-module.exports = { HANDOFF_HEADER, CAPS_HEADER, ROUTED_LOCAL_CAP, routeTargetKept, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, plainProviderRow, signinRowFacts, signinRow, frontRow, SIGNIN_CAP, SIGNIN_SWITCH, SIGNIN_EGRESS_AT_BRIDGE, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };
+module.exports = { HANDOFF_HEADER, CAPS_HEADER, ROUTED_LOCAL_CAP, routeTargetKept, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, plainProviderRow, signinRowFacts, signinRow, frontRow, SIGNIN_CAP, SIGNIN_SWITCH, TURN_FENCE_CAP, SIGNIN_EGRESS_AT_BRIDGE, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };

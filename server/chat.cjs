@@ -434,6 +434,8 @@ function createChatHandler({
     // waits on for its own timeout (chat-card-wait.cjs). At any other moment the turn stops here, as before.
     const cardWait = require('./chat-card-wait.cjs').createCardWait({ turn: chatSignal });
     execution.turnMark = turnMarks.start(authn?.user?.id, typeof body.chatId === 'string' ? require('./chat-lists.cjs').safeChatId(body.chatId) : '');
+    // noevia-rs#566: the same, as a token the front carries to the execute bridge for a card answered after its client left.
+    execution.turnFence = require('./turn-fence.cjs').start(authn?.user?.id, typeof body.chatId === 'string' ? require('./chat-lists.cjs').safeChatId(body.chatId) : '');
     res.on('close', () => {
       if (!res.writableEnded) cardWait.clientLeft();
     });
@@ -1806,6 +1808,7 @@ function createChatHandler({
           managerEnabled: !!modelManager?.enabled, modelLease: typeof modelManager?.acquireLease === 'function',
           chatId, contextId: chatId || spaceId, chatKey: chatId || spaceId || null,
           grantScope: writeGrantScope, grantHolder: expectedGrantHolder, recentWrites: [...recentWriteFps],
+          turnFence: handoffCaps.has(native.TURN_FENCE_CAP) ? execution.turnFence : null,
           title: { chatId: typeof body.chatId === 'string' ? body.chatId : '', listId: body.projectId && project ? project.id : null,
             firstMessage: chatTitleLib.firstUserMessage(history, message), firstReply: chatTitleLib.firstReply(history),
             // No title for a Diary turn, as below (track R16).

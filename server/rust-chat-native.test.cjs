@@ -1685,3 +1685,109 @@ test('a turn routing modes kept local hands off only to a front naming routed-lo
   assert.deepEqual(last.tools, plain.requests[0].tools);
   assert.equal(last.auto, true);
 });
+
+// noevia-rs#566: a card answered after its client left carries its turn's token (turn-fence.cjs) to the execute
+// bridge. A newer turn in the chat, or the chat's delete, that lands WHILE the call is in flight (after every check the
+// front made, before the executor's outbound write) still stops the write: the fence is read again at that write.
+test('a late approval\'s turn fence refuses a call superseded while it is in flight', async (t) => {
+  const turnFence = require('./turn-fence.cjs');
+  const fenceLib = require('./tool-write-fence.cjs');
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-turn-fence-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let during = null;
+  const sent = [];
+  const { call } = bridge({
+    currentWorkspace: () => ({ dir, userId: 'qa-user' }),
+    // The real executor (toolboxes.cjs executeToolCall): the write is sent through the fence, after an await.
+    executeToolCall: async (_p, name, _a, _al, _s, outcome, options) => {
+      try {
+        return await fenceLib.run(options.writeFence, async () => {
+          await new Promise((r) => setImmediate(r));
+          during?.();
+          return fenceLib.send(() => { sent.push(name); return `QA ${name} written`; });
+        });
+      } catch (e) {
+        if (e?.code !== fenceLib.CODE) throw e;
+        outcome.notRun = true; outcome.failed = true;
+        return `ERROR: ${e.message}`;
+      }
+    },
+  });
+  const body = (token, chat = 'qa-chat-fence') => ({ user: 'qa-user', projectId: 'qa-project', name: 'qa_write', args: '{}', allowed: ['qa_write'], routes: [],
+    chatKey: chat, exchangeKey: 'qa-x-fence', turnFence: { chat, token } });
+
+  // Still the newest turn: the call runs.
+  let token = turnFence.start('qa-user', 'qa-chat-fence');
+  let r = await call(native.EXECUTE_PATH, body(token));
+  assert.equal(r.status, 200);
+  assert.deepEqual(sent, ['qa_write']);
+  assert.notEqual(r.body.notRun, true);
+
+  // A newer turn (a resend in another tab) starts while the call is in flight: refused at the outbound write.
+  token = turnFence.start('qa-user', 'qa-chat-fence');
+  during = () => { turnFence.start('qa-user', 'qa-chat-fence'); };
+  r = await call(native.EXECUTE_PATH, body(token));
+  assert.equal(r.status, 200);
+  assert.equal(r.body.notRun, true, JSON.stringify(r.body));
+  assert.deepEqual(sent, ['qa_write'], 'the superseded write was not sent');
+
+  // The chat is deleted while the call is in flight: refused the same way.
+  token = turnFence.start('qa-user', 'qa-chat-fence');
+  during = () => { fs.writeFileSync(path.join(dir, 'deleted-chats.json'), JSON.stringify([require('./chat-lists.cjs').safeChatId('qa-chat-fence')])); };
+  const tombstoned = () => require('./chat-lists.cjs').readTombstones(dir).has(require('./chat-lists.cjs').safeChatId('qa-chat-fence'));
+  r = await call(native.EXECUTE_PATH, body(token));
+  assert.ok(tombstoned(), 'the synthetic tombstone is the one chat-lists reads');
+  assert.equal(r.body.notRun, true, JSON.stringify(r.body));
+  assert.deepEqual(sent, ['qa_write']);
+  fs.rmSync(path.join(dir, 'deleted-chats.json'));
+  during = null;
+
+  // Superseded before it arrives (or a token from another chat, or none this process knows): not run at all.
+  const stale = turnFence.start('qa-user', 'qa-chat-fence');
+  turnFence.start('qa-user', 'qa-chat-fence');
+  r = await call(native.EXECUTE_PATH, body(stale));
+  assert.deepEqual(r.body, { redeem: 'aborted' });
+  const other = turnFence.start('qa-user', 'qa-chat-other');
+  assert.deepEqual((await call(native.EXECUTE_PATH, body(other))).body, { redeem: 'aborted' });
+  assert.deepEqual((await call(native.EXECUTE_PATH, body('0'.repeat(32)))).body, { redeem: 'aborted' });
+  assert.deepEqual(sent, ['qa_write']);
+
+  // Malformed: 400, never run.
+  for (const bad of [{ chat: 'qa-chat-fence' }, { chat: 'qa-chat-fence', token: 'QA' }, { token: stale }, 'qa', 7])
+    assert.equal((await call(native.EXECUTE_PATH, { ...body(stale), turnFence: bad })).status, 400, JSON.stringify(bad));
+  assert.deepEqual(sent, ['qa_write']);
+});
+
+test('the turn fence keeps the newest turn per account and chat, and a grant\'s fence inside it', () => {
+  const turnFence = require('./turn-fence.cjs');
+  assert.equal(turnFence.start('', 'qa-chat'), null);
+  assert.equal(turnFence.start('qa-user', ''), null);
+  const a = turnFence.start('qa-user-tf', 'qa-chat-tf');
+  assert.match(a, turnFence.TOKEN);
+  assert.equal(turnFence.latest('qa-user-tf', 'qa-chat-tf', a), true);
+  assert.equal(turnFence.latest('qa-user-tf-2', 'qa-chat-tf', a), false, 'another account');
+  const b = turnFence.start('qa-user-tf', 'qa-chat-tf');
+  assert.equal(turnFence.latest('qa-user-tf', 'qa-chat-tf', a), false);
+  assert.equal(turnFence.latest('qa-user-tf', 'qa-chat-tf', b), true);
+  let innerOpen = true, started = 0;
+  const f = turnFence.fence('qa-user-tf', 'qa-chat-tf', b, { inner: { open: () => innerOpen, started: () => { started += 1; } } });
+  assert.equal(f.open(), true);
+  innerOpen = false;
+  assert.equal(f.open(), false, 'a revoked grant closes it');
+  f.started();
+  assert.equal(started, 1);
+  assert.equal(turnFence.fence('qa-user-tf', 'qa-chat-tf', b, { deleted: () => { throw Error('QA'); } }).open(), false, 'a delete check that throws closes it');
+});
+
+test('a turn hands off its turn fence only to a front naming the capability', () => {
+  assert.equal(native.TURN_FENCE_CAP, 'turn-fence');
+  const turn = { startedAt: 1, model: 'qa-model', effort: 'default', providerId: 'qa-provider', upstreamUrl: 'http://127.0.0.1:9/v1', limitScope: 'qa',
+    messages: [], tools: [], routes: [], writes: [], public: [], automaticOnlyWrites: [], chatId: 'qa-chat', title: null, message: 'QA', streamIdleMs: 0 };
+  assert.equal('turnFence' in native.preparedTurn(turn).chat, false, 'absent without one (the earlier frame)');
+  assert.equal('turnFence' in native.preparedTurn({ ...turn, turnFence: null }).chat, false);
+  assert.equal(native.preparedTurn({ ...turn, turnFence: 'a'.repeat(32) }).chat.turnFence, 'a'.repeat(32));
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, 'chat.cjs'), 'utf8');
+  assert.match(src, /turnFence: handoffCaps\.has\(native\.TURN_FENCE_CAP\) \? execution\.turnFence : null/);
+  assert.match(src, /execution\.turnFence = require\('\.\/turn-fence\.cjs'\)\.start\(authn\?\.user\?\.id/);
+});
