@@ -59,6 +59,8 @@ struct Supervisor {
     child: Child,
     port: u16,
     banner: String,
+    /// Every stdout line after the banner.
+    later: std::sync::mpsc::Receiver<String>,
 }
 
 impl Drop for Supervisor {
@@ -100,13 +102,16 @@ fn launch(node: Option<&Path>, harness: &Path, root: &Path, extra: &[(&str, &str
     let mut child = command.spawn().unwrap();
     let stdout = child.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
+    let (later_tx, later) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut lines = BufReader::new(stdout).lines();
         if let Some(Ok(first)) = lines.next() {
             let _ = tx.send(first);
         }
         // Keep draining the log so the supervisor never blocks on a full pipe.
-        for _ in lines {}
+        for line in lines.map_while(Result::ok) {
+            let _ = later_tx.send(line);
+        }
     });
     let banner = rx
         .recv_timeout(Duration::from_secs(20))
@@ -117,6 +122,7 @@ fn launch(node: Option<&Path>, harness: &Path, root: &Path, extra: &[(&str, &str
         child,
         port,
         banner: banner.replace(&format!(":{port},"), ":PORT,"),
+        later,
     }
 }
 
@@ -439,4 +445,47 @@ fn transcripts_match_the_node_supervisor() {
         differ.join("\n")
     );
     eprintln!("node parity: {} sessions agree", expected.len());
+}
+
+/// The line a release reads in the container log to prove which supervisor is running: the native
+/// one prints it right after the shared banner, the Node one never does.
+const IMPLEMENTATION_LINE: &str = "[code-sandbox] implementation=rust";
+
+#[test]
+fn native_supervisor_names_its_implementation_after_the_banner() {
+    let l = layout();
+    let sup = launch(None, &l.harness, &l.root, &[]);
+    assert!(sup.banner.starts_with("[code-sandbox] listening on "));
+    assert!(!sup.banner.contains("implementation"));
+    assert_eq!(
+        sup.later.recv_timeout(Duration::from_secs(20)).as_deref(),
+        Ok(IMPLEMENTATION_LINE)
+    );
+}
+
+#[test]
+fn node_supervisor_never_prints_the_implementation_line() {
+    let Some(oracle) = std::env::var_os("CODE_SANDBOX_SUPERVISOR_ORACLE") else {
+        assert_ne!(
+            std::env::var("CODE_SANDBOX_SUPERVISOR_ORACLE_REQUIRED").as_deref(),
+            Ok("1"),
+            "CODE_SANDBOX_SUPERVISOR_ORACLE is required here"
+        );
+        eprintln!("SKIP node implementation line: set CODE_SANDBOX_SUPERVISOR_ORACLE");
+        return;
+    };
+    let l = layout();
+    let mut sup = launch(Some(Path::new(&oracle)), &l.harness, &l.root, &[]);
+    assert!(sup.banner.starts_with("[code-sandbox] listening on "));
+    // One served session, so the log holds whatever Node prints while it works, then its whole
+    // output up to the end of the process.
+    assert!(one(sup.port, &start(&l.work, r#"{"LANG":"exit3"}"#)).contains("bye\n"));
+    sup.child.kill().unwrap();
+    sup.child.wait().unwrap();
+    let mut lines = 0;
+    while let Ok(line) = sup.later.recv_timeout(Duration::from_secs(20)) {
+        assert!(!line.contains("implementation"), "node printed {line:?}");
+        lines += 1;
+    }
+    eprintln!("node implementation line: absent ({lines} later log lines)");
 }

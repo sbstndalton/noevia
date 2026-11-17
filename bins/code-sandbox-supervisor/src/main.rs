@@ -35,6 +35,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         address.port(),
         config.root.display()
     );
+    // The banner above is the Node supervisor's, byte for byte. This second line is the native
+    // supervisor's alone: a release finds it in the container log to prove which one is running.
+    println!("[code-sandbox] implementation=rust");
     let (tx, rx) = watch::channel(false);
     let signal = async {
         #[cfg(unix)]
