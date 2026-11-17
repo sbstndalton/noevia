@@ -8,13 +8,11 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request cancels its superseded run. Push runs (main only) share one group per
-# workflow without cancelling: the running main check always finishes (and saves the cache), and a newer
-# merge replaces any main run still waiting, so main is checked at its latest head and no minutes are spent
-# on superseded merges.
+# One group per pull request head and one per main run: nothing cancels or replaces a run of another
+# head (an older head's rerun cannot touch the current head's checks) and main runs never queue behind each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: false
 
 jobs:
   # tools/ci/changed_areas.py: on a pull request that only changes leaf crates nobody depends on
@@ -24,12 +22,17 @@ jobs:
     uses: ./.github/workflows/changed-areas.yml
 
   rust:
+    # Waits for jobs.changes only for its runner choice and runs whatever that job's result.
+    needs: changes
+    if: ${{ !cancelled() }}
     name: Rust fmt, clippy, test
-    # Heavy job: its runner comes from the repository variable CI_RUNNER_HEAVY, a JSON object from job id to
-    # runner labels, e.g. {"rust":["self-hosted","dapc"]}. A job the object does not name, and every job when
-    # the variable is unset or {}, runs on GitHub-hosted runners; so does any pull request from a fork.
-    # Steps marked github-hosted only are what a persistent runner has already.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER_HEAVY || '{}')['rust'] || 'ubuntu-latest' }}
+    # Heavy job: its runner comes from jobs.changes (changed-areas.yml, step Choose runners), which reads
+    # the repository variable CI_RUNNER_HEAVY, a JSON object from job id to runner labels, e.g.
+    # {"rust":["self-hosted","dapc"]}. A job the object does not name, every job when the variable is
+    # unset, malformed or {}, and every job of an event other than a push to main, a manual dispatch or a
+    # same-repository pull request runs GitHub-hosted. Self-hosted jobs never save caches; the steps
+    # marked github-hosted only are what a persistent runner has already.
+    runs-on: ${{ fromJSON(needs.changes.outputs.runners || '{}')['rust'] || 'ubuntu-latest' }}
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -237,8 +240,8 @@ jobs:
     # tools/contract-corpus/serve.cjs: mock model and Diary, outbound connections refused, a fresh
     # copy of an empty data dir). A Rust slice later passes the same replay to take a route over.
     name: Contract corpus replays clean against Node
-    # Heavy job: runner chosen by the repository variable CI_RUNNER_HEAVY (see ci.yml, job rust).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER_HEAVY || '{}')['corpus-replay-node'] || 'ubuntu-latest' }}
+    # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
+    runs-on: ${{ fromJSON(needs.changes.outputs.runners || '{}')['corpus-replay-node'] || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Read the pinned core ref
@@ -313,8 +316,8 @@ jobs:
     # flush per event, client abort reaching Node, X-Forwarded-For, body cap, route ownership)
     # run here by name as well as in the workspace tests.
     name: Contract corpus replays clean through the Rust front
-    # Heavy job: runner chosen by the repository variable CI_RUNNER_HEAVY (see ci.yml, job rust).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER_HEAVY || '{}')['corpus-replay-front'] || 'ubuntu-latest' }}
+    # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
+    runs-on: ${{ fromJSON(needs.changes.outputs.runners || '{}')['corpus-replay-front'] || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Read the pinned core ref
@@ -429,8 +432,8 @@ jobs:
     # refuses to write the account tables (core server/rust-auth.cjs), and the replay must still
     # show zero differences and leave the data dir a Node-only run leaves.
     name: Contract corpus replays clean with Rust owning sign-in (NOEVIA_RUST_AUTH=1)
-    # Heavy job: runner chosen by the repository variable CI_RUNNER_HEAVY (see ci.yml, job rust).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER_HEAVY || '{}')['corpus-replay-front-rust-auth'] || 'ubuntu-latest' }}
+    # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
+    runs-on: ${{ fromJSON(needs.changes.outputs.runners || '{}')['corpus-replay-front-rust-auth'] || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Read the pinned core ref
@@ -549,8 +552,8 @@ jobs:
     # projects.json and free-chats.json; Node's own project writers save through the front's
     # project store (#1264). Zero differences and the data dir a Node-only run leaves.
     name: Contract corpus replays clean with Rust owning the project routes
-    # Heavy job: runner chosen by the repository variable CI_RUNNER_HEAVY (see ci.yml, job rust).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER_HEAVY || '{}')['corpus-replay-front-rust-projects'] || 'ubuntu-latest' }}
+    # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
+    runs-on: ${{ fromJSON(needs.changes.outputs.runners || '{}')['corpus-replay-front-rust-projects'] || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Read the pinned core ref
@@ -2340,8 +2343,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Required native reasoning default contracts
-    # Heavy job: runner chosen by the repository variable CI_RUNNER_HEAVY (see ci.yml, job rust).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER_HEAVY || '{}')['reasoning-native'] || 'ubuntu-latest' }}
+    # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
+    runs-on: ${{ fromJSON(needs.changes.outputs.runners || '{}')['reasoning-native'] || 'ubuntu-latest' }}
     timeout-minutes: 25
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
