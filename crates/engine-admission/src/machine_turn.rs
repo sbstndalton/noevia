@@ -399,7 +399,7 @@ pub fn not_sent(ready: &Ready, routed_role: Option<&str>, t: &Target) -> Option<
         .unwrap_or(t.role.as_str());
     Some(NotSent {
         status: 503,
-        code: *code,
+        code,
         error: error.clone(),
         log503: if *code == "machineWrongModel" {
             "machine-wrong-model"
@@ -444,7 +444,7 @@ pub fn ready_of(
         };
     }
     if let Some(models) = facts.and_then(|f| f.models.as_ref()) {
-        if !models.iter().any(|m| *m == t.model) {
+        if !models.contains(&t.model) {
             return Ready::Refused {
                 state: "wrongModel".to_owned(),
                 code: "machineWrongModel",

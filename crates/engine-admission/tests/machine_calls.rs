@@ -36,11 +36,14 @@ enum A {
     Send(Result<Sent, FetchError>),
 }
 
+/// One logged call: method, URL, headers, body, body cap.
+type Call = (String, String, Vec<(String, String)>, Option<String>, usize);
+
 /// A scripted fetch: an answer per URL (absent: `Network`), every call logged with its method and body.
 #[derive(Default)]
 struct Script {
     answers: Mutex<HashMap<String, A>>,
-    calls: Mutex<Vec<(String, String, Vec<(String, String)>, Option<String>, usize)>>,
+    calls: Mutex<Vec<Call>>,
     /// Read while a request runs (the turn count).
     during: Mutex<Option<Arc<AtomicUsize>>>,
     seen_during: Mutex<Vec<usize>>,

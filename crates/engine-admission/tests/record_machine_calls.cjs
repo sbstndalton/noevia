@@ -177,5 +177,11 @@ async function visionForCase(c) {
   const visionFor = [];
   for (const c of VISION_FOR) visionFor.push(await visionForCase(c));
   const out = { version: 1, sources, roles: ROLES2, props, fetchJson, probes, admits, visionFor };
-  process.stdout.write(`${JSON.stringify(out, null, 1)}\n`);
+  const text = `${JSON.stringify(out, null, 1)}\n`;
+  // --check <file>: the recording must reproduce the committed fixture byte for byte (CI, at tests/oracle-core.ref).
+  const at = process.argv.indexOf('--check');
+  if (at > 0) {
+    if (fs.readFileSync(process.argv[at + 1], 'utf8') !== text) { process.stderr.write('the recording differs from the committed fixture: record it again\n'); process.exit(1); }
+    process.stderr.write('ok: recorded as committed\n');
+  } else process.stdout.write(text);
 })().catch((err) => { process.stderr.write(`${err.stack}\n`); process.exit(1); });

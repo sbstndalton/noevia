@@ -119,16 +119,23 @@ pub fn origin_of(url: &str) -> Option<String> {
         .map(|u| u.origin().ascii_serialization())
 }
 
+/// A chat role's machine whose base URL does not parse ([`classifier_machine`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BadTarget;
+
 /// Which machine a `fetchJson(url)` request counts as a turn on (#1880): the first of `targets` (the chat roles'
 /// machines in role order, [`crate::machine_turn::remote_roles`]) whose base URL has `url`'s origin. `Ok(None)`: no
-/// such machine, or `url` does not parse (the request then fails by itself). `Err(())`: a target's base URL does not
-/// parse, where Node's `new URL(t.baseUrl)` throws before any request.
-pub fn classifier_machine<'a>(url: &str, targets: &'a [Target]) -> Result<Option<&'a Target>, ()> {
+/// such machine, or `url` does not parse (the request then fails by itself). `Err(BadTarget)`: a target's base URL
+/// does not parse, where Node's `new URL(t.baseUrl)` throws before any request.
+pub fn classifier_machine<'a>(
+    url: &str,
+    targets: &'a [Target],
+) -> Result<Option<&'a Target>, BadTarget> {
     let Some(host) = origin_of(url) else {
         return Ok(None);
     };
     for t in targets {
-        let at = origin_of(&t.base_url).ok_or(())?;
+        let at = origin_of(&t.base_url).ok_or(BadTarget)?;
         if at == host {
             return Ok(Some(t));
         }
@@ -190,12 +197,12 @@ pub async fn fetch_json_once<F: Fetch>(
             MODELS_BODY_CAP,
         )
         .await?;
-    let text = match r.body {
+    let text = match &r.body {
         // readCapped throws tooLarge past the cap; any read failure lands in the same catch.
         Ok(Capped { capped: true, .. }) | Err(_) => {
             return Ok(JsonReply::TooLarge { status: r.status })
         }
-        Ok(Capped { bytes, .. }) => utf8(&bytes),
+        Ok(Capped { bytes, .. }) => utf8(bytes),
     };
     let body = wtf16::parse(&text).unwrap_or(JValue::Str(text));
     Ok(JsonReply::Read {
@@ -219,7 +226,7 @@ pub async fn fetch_json<F, G>(
 where
     F: Fetch,
 {
-    let on = classifier_machine(url, targets).map_err(|()| FetchError::Network)?;
+    let on = classifier_machine(url, targets).map_err(|BadTarget| FetchError::Network)?;
     let _turn = on.map(|t| begin(&t.machine_id));
     fetch_json_once(fetch, url, init, timeout).await
 }
@@ -516,7 +523,11 @@ mod tests {
             probe_url("http://h/v1/v1"),
             "http://h/v1/v1/chat/completions"
         );
-        assert_eq!(probe_url("http://h/xv1"), "http://h/x/v1/chat/completions");
+        // Only a whole `/v1` segment is dropped (`/\/v1$/`).
+        assert_eq!(
+            probe_url("http://h/xv1"),
+            "http://h/xv1/v1/chat/completions"
+        );
     }
 
     #[test]
