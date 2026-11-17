@@ -29,24 +29,30 @@ jobs:
     steps:
       # The one place that decides whether a caller's heavy jobs may use the self-hosted runners; each
       # heavy job reads its labels from this output and runs GitHub-hosted when its id is absent.
-      # Self-hosted only for a push to main, a manual dispatch and a pull request from a branch of this
-      # repository; any other event, and an unset, malformed or wrongly shaped CI_RUNNER_HEAVY (a JSON
-      # object from job id to a label or a non-empty list of labels, e.g. {"rust":["self-hosted","dapc"]}),
-      # gives '{}'. Fork pull requests also bring their own workflow files, so what really keeps them
-      # off those runners is the repository's fork-run approval policy (all external contributors).
+      # Self-hosted only for a pull request from a branch of this repository and a manual dispatch on a
+      # branch other than main. A job's cache token can write to its run's ref scope whether or not a
+      # cache step runs, and every pull request restores main's caches, so nothing that runs on main
+      # (pushes, dispatches) goes self-hosted; a pull request's own scope is read only by that pull
+      # request. Any other event, and a CI_RUNNER_HEAVY that is unset, malformed, not exactly one JSON
+      # object, or not shaped as job id to a label or a non-empty list of labels (e.g.
+      # {"rust":["self-hosted","dapc"]}), gives '{}'. Fork pull requests also bring their own workflow
+      # files, so what really keeps them off those runners is the repository's fork-run approval policy
+      # (all external contributors).
       - name: Choose runners
         id: runners
         env:
-          ELIGIBLE: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+          ELIGIBLE: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch) && github.ref != 'refs/heads/main') }}
           CI_RUNNER_HEAVY: ${{ vars.CI_RUNNER_HEAVY }}
         run: |
           set -uo pipefail
           runners='{}'
           if [ "$ELIGIBLE" = true ] && [ -n "$CI_RUNNER_HEAVY" ]; then
-            if checked=$(printf '%s' "$CI_RUNNER_HEAVY" | jq -ce 'if type == "object" and all(.[]; (type == "string" and length > 0) or (type == "array" and length > 0 and all(.[]; type == "string" and length > 0))) then . else error("bad shape") end' 2>/dev/null); then
+            # --slurp reads every JSON document in the value: exactly one, an object of the right shape.
+            if checked=$(printf '%s' "$CI_RUNNER_HEAVY" | jq -cse 'if length == 1 and (.[0] | type == "object" and all(.[]; (type == "string" and length > 0) or (type == "array" and length > 0 and all(.[]; type == "string" and length > 0)))) then .[0] else error("bad shape") end' 2>/dev/null) \
+              && [ "$(printf '%s\n' "$checked" | wc -l)" -eq 1 ]; then
               runners=$checked
             else
-              echo "::warning::CI_RUNNER_HEAVY is not a JSON object from job id to runner labels: every job runs GitHub-hosted."
+              echo "::warning::CI_RUNNER_HEAVY is not one JSON object from job id to runner labels: every job runs GitHub-hosted."
             fi
           fi
           echo "runners=$runners" >> "$GITHUB_OUTPUT"

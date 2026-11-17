@@ -29,9 +29,9 @@ jobs:
     # Heavy job: its runner comes from jobs.changes (changed-areas.yml, step Choose runners), which reads
     # the repository variable CI_RUNNER_HEAVY, a JSON object from job id to runner labels, e.g.
     # {"rust":["self-hosted","dapc"]}. A job the object does not name, every job when the variable is
-    # unset, malformed or {}, and every job of an event other than a push to main, a manual dispatch or a
-    # same-repository pull request runs GitHub-hosted. Self-hosted jobs never save caches; the steps
-    # marked github-hosted only are what a persistent runner has already.
+    # unset, malformed or {}, and every job of an event other than a same-repository pull request or a
+    # manual dispatch off main runs GitHub-hosted, so nothing on main runs self-hosted. Self-hosted jobs
+    # skip every cache step; the steps marked github-hosted only are what a persistent runner has already.
     runs-on: ${{ fromJSON(needs.changes.outputs.runners || '{}')['rust'] || 'ubuntu-latest' }}
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
