@@ -271,6 +271,18 @@ fn a_setup_code_hash_without_its_file_gets_a_new_code() {
     assert_eq!(hash, format!("{:x}", Sha256::digest(second.as_bytes())));
     let third = ensure(&dir, &Context::default(), &mut random).unwrap();
     assert!(third.setup_code.is_none(), "a complete pair stays");
+    // A stopped write leaves only the temporary file: the next write clears it and leaves none behind.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(dir.join(".first-run-setup-code.tmp"), "").unwrap();
+    let fourth = ensure(&dir, &Context::default(), &mut random)
+        .unwrap()
+        .setup_code
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("{}\n", fourth.as_str())
+    );
+    assert!(!dir.join(".first-run-setup-code.tmp").exists());
 }
 
 /// A directory table with `personal` but not `declared_json` (a pair half added elsewhere) is never

@@ -196,18 +196,33 @@ pub fn ensure(
     // next run makes a new code for it. The other order would leave a file without a hash, which stops
     // every later run from making one.
     if let Some(code) = &booted.setup_code {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        // create_new: never over an existing path, a link included (core's flag 'wx').
+        write_setup_file(data_dir, &setup_file, code.as_str())?;
+    }
+    Ok(booted)
+}
+
+/// The setup-code file, whole or not at all: written and synced under a temporary name, then linked to its
+/// final name. A run stopped half way leaves at most the temporary file (removed by the next write), never an
+/// empty or partial final file, which would stop every later run from making a code. The link, like core's
+/// flag 'wx', never replaces an existing path (a symbolic link included).
+fn write_setup_file(data_dir: &Path, setup_file: &Path, code: &str) -> Result<(), Error> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let temp = data_dir.join(".first-run-setup-code.tmp");
+    let _ = std::fs::remove_file(&temp);
+    let written = (|| -> std::io::Result<()> {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(&setup_file)?;
-        file.write_all(format!("{}\n", code.as_str()).as_bytes())?;
+            .open(&temp)?;
+        file.write_all(format!("{code}\n").as_bytes())?;
         file.sync_all()?;
-    }
-    Ok(booted)
+        std::fs::hard_link(&temp, setup_file)?;
+        std::fs::File::open(data_dir)?.sync_all()
+    })();
+    let _ = std::fs::remove_file(&temp);
+    Ok(written?)
 }
 
 /// The steps inside [`ensure`]'s transaction.
