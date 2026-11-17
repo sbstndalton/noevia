@@ -523,7 +523,10 @@ impl Bridge {
         let mut cwd = params.get("cwd").and_then(Value::as_str).map(str::to_owned);
         if let (Some(workspace), Some(asked)) = (&self.workspace, &cwd) {
             let inside = confine_cwd(workspace, asked).ok_or_else(|| {
-                (-32602, "That folder is outside this task's workspace".to_owned())
+                (
+                    -32602,
+                    "That folder is outside this task's workspace".to_owned(),
+                )
             })?;
             cwd = Some(inside.to_string_lossy().into_owned());
         }

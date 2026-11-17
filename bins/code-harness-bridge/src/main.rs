@@ -113,6 +113,46 @@ async fn write_all<W: AsyncWrite + Unpin>(
     let _ = w.shutdown().await;
 }
 
+/// Node's `setEncoding('utf8')`: a UTF-8 decoder across chunk boundaries, U+FFFD for bad bytes.
+#[derive(Default)]
+struct Utf8Stream {
+    pending: Vec<u8>,
+}
+
+impl Utf8Stream {
+    fn push(&mut self, bytes: &[u8]) -> String {
+        self.pending.extend_from_slice(bytes);
+        let mut out = String::new();
+        let mut rest: &[u8] = &self.pending;
+        loop {
+            match std::str::from_utf8(rest) {
+                Ok(s) => {
+                    out.push_str(s);
+                    rest = &[];
+                    break;
+                }
+                Err(e) => {
+                    let (good, bad) = rest.split_at(e.valid_up_to());
+                    out.push_str(std::str::from_utf8(good).unwrap_or(""));
+                    match e.error_len() {
+                        Some(n) => {
+                            out.push('\u{fffd}');
+                            rest = bad.get(n..).unwrap_or(&[]);
+                        }
+                        None => {
+                            rest = bad;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let tail = rest.to_vec();
+        self.pending = tail;
+        out
+    }
+}
+
 /// The harness process: one per session.
 struct Process {
     command: String,
@@ -196,7 +236,10 @@ impl Process {
 
     /// The harness's input queue's gauge, if it is full.
     fn input_full(&self) -> Option<Arc<Gauge>> {
-        self.stdin.as_ref().map(|q| Arc::clone(&q.gauge)).filter(|g| g.full())
+        self.stdin
+            .as_ref()
+            .map(|q| Arc::clone(&q.gauge))
+            .filter(|g| g.full())
     }
 }
 

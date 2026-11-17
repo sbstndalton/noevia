@@ -61,7 +61,10 @@ impl Raw {
         let mut line = String::new();
         loop {
             line.clear();
-            assert!(self.stdout.read_line(&mut line).unwrap() > 0, "no reply {id}");
+            assert!(
+                self.stdout.read_line(&mut line).unwrap() > 0,
+                "no reply {id}"
+            );
             let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
             if v.get("id") == Some(&json!(id)) && v.get("method").is_none() {
                 return v;
@@ -97,7 +100,11 @@ fn wait_file(path: &Path) -> String {
                 return text.trim().to_owned();
             }
         }
-        assert!(Instant::now() < deadline, "{} never appeared", path.display());
+        assert!(
+            Instant::now() < deadline,
+            "{} never appeared",
+            path.display()
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -132,7 +139,11 @@ exit 0
 fn open(run: &mut Raw, dir: &Path) {
     run.call(1, "initialize", json!({}));
     let reply = run.call(2, "session/new", json!({ "cwd": dir }));
-    assert_eq!(reply.pointer("/result/sessionId"), Some(&json!("pi-1")), "{reply}");
+    assert_eq!(
+        reply.pointer("/result/sessionId"),
+        Some(&json!("pi-1")),
+        "{reply}"
+    );
 }
 
 #[test]
@@ -144,8 +155,10 @@ fn a_grandchild_dies_when_the_harness_exits() {
     let (harness, grandchild) = pids.split_once(' ').unwrap();
     assert!(alive(grandchild));
     // The harness reads the prompt and exits on its own; the grandchild stays behind in its group.
-    run.send(&json!({ "jsonrpc": "2.0", "id": 3, "method": "session/prompt",
-        "params": { "sessionId": "pi-1", "prompt": [{ "type": "text", "text": "hi" }] } }));
+    run.send(
+        &json!({ "jsonrpc": "2.0", "id": 3, "method": "session/prompt",
+        "params": { "sessionId": "pi-1", "prompt": [{ "type": "text", "text": "hi" }] } }),
+    );
     wait_dead(harness, "the harness");
     wait_dead(grandchild, "the harness's grandchild");
     assert_eq!(run.exit_code(), Some(0));
@@ -214,10 +227,17 @@ fn session_folders_outside_the_workspace_are_refused() {
             "{cwd}: {reply}"
         );
     }
-    assert!(!dir.join("mark").exists(), "a refused folder started the harness");
+    assert!(
+        !dir.join("mark").exists(),
+        "a refused folder started the harness"
+    );
     // A refusal leaves the session open to a folder inside: through a symlink, made canonical.
     let reply = run.call(20, "session/new", json!({ "cwd": "inside" }));
-    assert_eq!(reply.pointer("/result/sessionId"), Some(&json!("pi-1")), "{reply}");
+    assert_eq!(
+        reply.pointer("/result/sessionId"),
+        Some(&json!("pi-1")),
+        "{reply}"
+    );
     let canonical = dir.join("sub").canonicalize().unwrap();
     assert_eq!(wait_file(&dir.join("mark")), canonical.to_string_lossy());
     run.stdin = None;
@@ -266,14 +286,22 @@ fn a_client_that_stops_reading_pauses_the_harness() {
     let dir = tempfile::tempdir().unwrap();
     let mut run = start(dir.path(), FLOODS);
     open(&mut run, dir.path());
-    run.send(&json!({ "jsonrpc": "2.0", "id": 3, "method": "session/prompt",
-        "params": { "sessionId": "pi-1", "prompt": [{ "type": "text", "text": "go" }] } }));
+    run.send(
+        &json!({ "jsonrpc": "2.0", "id": 3, "method": "session/prompt",
+        "params": { "sessionId": "pi-1", "prompt": [{ "type": "text", "text": "go" }] } }),
+    );
     // Not reading: the harness must block long before its 64 MiB are out.
     std::thread::sleep(Duration::from_secs(3));
     let mark = dir.path().join("mark");
-    assert!(!mark.exists(), "the harness wrote everything into an unread client");
+    assert!(
+        !mark.exists(),
+        "the harness wrote everything into an unread client"
+    );
     let rss = rss_kib(run.child.id());
-    assert!(rss > 0 && rss < 40 * 1024, "bridge RSS {rss} KiB while paused");
+    assert!(
+        rss > 0 && rss < 40 * 1024,
+        "bridge RSS {rss} KiB while paused"
+    );
     // Reading again lets it finish, with nothing lost.
     let mut deltas = 0usize;
     let mut line = String::new();
@@ -281,7 +309,10 @@ fn a_client_that_stops_reading_pauses_the_harness() {
     while deltas < 4000 {
         assert!(Instant::now() < deadline, "only {deltas} deltas arrived");
         line.clear();
-        assert!(run.stdout.read_line(&mut line).unwrap() > 0, "eof after {deltas}");
+        assert!(
+            run.stdout.read_line(&mut line).unwrap() > 0,
+            "eof after {deltas}"
+        );
         if line.contains("agent_message_chunk") {
             deltas += 1;
         }
