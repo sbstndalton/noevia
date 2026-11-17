@@ -1566,7 +1566,12 @@ test('a turn routing modes kept local hands off only to a front naming routed-lo
   assert.equal(handed.requests.length, 0);
   const last = handed.events[handed.events.length - 1];
   assert.equal(last.type, 'prepared');
-  assert.deepEqual(last.messages, plain.requests[0].messages);
+  // An Automatic turn routed Fast runs at Low (#1788): the engine call puts the Low hint first (reasoning-effort.cjs
+  // requestBody, after the cut), so the frame carries the effort and the wire without the hint.
+  const [hint, ...wire] = plain.requests[0].messages;
+  assert.deepEqual(hint, { role: 'system', content: require('./reasoning-effort.cjs').HINTS.low });
+  assert.equal(last.effort, 'low');
+  assert.deepEqual(last.messages, wire);
   assert.deepEqual(last.tools, plain.requests[0].tools);
   assert.equal(last.auto, true);
 });
