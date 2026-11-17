@@ -95,7 +95,11 @@ fn the_account_check_reads_cores_as_user() {
         (DISABLED, Err(NOT_ACTIVE)),
         (MISSING, Err(NOT_ACTIVE)),
     ] {
-        assert_eq!(FrontCheck::new(&app, user.to_owned()).check(), want, "{user}");
+        assert_eq!(
+            FrontCheck::new(&app, user.to_owned()).check(),
+            want,
+            "{user}"
+        );
     }
 }
 

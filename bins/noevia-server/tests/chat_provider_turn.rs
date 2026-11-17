@@ -342,6 +342,10 @@ fn provider_frame(prepared: &JValue, url: &str) -> JValue {
 async fn a_provider_row_turn_runs_on_the_provider_host_with_the_switch_on() {
     std::env::set_var(noevia_server::chat_provider::SWITCH, "1");
     std::env::remove_var("DEFAULT_PROVIDER_ID");
+    // The front's admission authority needs a Node start to issue leases under.
+    engine_admission::authority::global()
+        .node_session("qa-chat-provider-boot", 1)
+        .unwrap();
     let fixture = wtf16::parse(FIXTURE).unwrap();
     let JValue::Arr(cases) = fixture.get("cases").clone() else {
         panic!("no cases")
