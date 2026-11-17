@@ -147,6 +147,16 @@ struct Rig {
 }
 
 async fn rig(switch: bool, loader_answers: Vec<(&'static str, Answer)>, with_loader: bool) -> Rig {
+    rig_with(switch, false, loader_answers, with_loader).await
+}
+
+/// `sweep`: `NOEVIA_RUST_SWEEP_GUARD=rust` as well (the front keeps the sweep start and its guard).
+async fn rig_with(
+    switch: bool,
+    sweep: bool,
+    loader_answers: Vec<(&'static str, Answer)>,
+    with_loader: bool,
+) -> Rig {
     let d = tempfile::tempdir().unwrap();
     let _db = seed_database(d.path());
     let scan: Scan = Arc::default();
@@ -188,6 +198,9 @@ async fn rig(switch: bool, loader_answers: Vec<(&'static str, Answer)>, with_loa
     }
     if switch {
         env.push(("NOEVIA_RUST_MODEL_MANAGER".into(), "rust".into()));
+    }
+    if sweep {
+        env.push(("NOEVIA_RUST_SWEEP_GUARD".into(), "rust".into()));
     }
     let (addr, stop) = start(d.path(), &env).await;
     Rig {
@@ -1109,4 +1122,135 @@ async fn a_held_write_whose_clear_fails_is_not_sent_and_releases_the_hold() {
         engine.contains(&format!("DELETE /gate/v1/maintenance/{HOLD}")),
         "{engine:?}"
     );
+}
+
+/// Waits (at most 20 s) until `seen` holds `target`.
+async fn seen_within(seen: &Mutex<Vec<Req>>, target: &str) -> bool {
+    for _ in 0..200 {
+        if targets(seen).iter().any(|t| t == target) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+/// The gate's hold being taken and given back (renewals and router reads left out).
+fn gate_calls(r: &Rig) -> Vec<String> {
+    targets(&r.engine)
+        .into_iter()
+        .filter(|t| t.starts_with("POST /gate/") || t.starts_with("DELETE /gate/"))
+        .collect()
+}
+
+const SWEEP: &str = "/api/model-manager/benchmark/sweep";
+const SWEEP_BODY: &[u8] = br#"{"aliases":["qa-chat"]}"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_sweep_switch_alone_changes_nothing() {
+    // NOEVIA_RUST_SWEEP_GUARD without the proxy switch: every method is Node's, the sweep included.
+    let r = rig_with(false, true, vec![], true).await;
+    let (status, _, body) = call(r.addr, "POST", SWEEP, Some(ADMIN), SWEEP_BODY).await;
+    assert_eq!((status, j(&body)), (202, json!({"relayed": true})));
+    assert_eq!(relayed(&r), [format!("POST {SWEEP}")]);
+    assert!(targets(&r.loader).is_empty());
+    assert!(gate_calls(&r).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn both_switches_the_front_keeps_the_sweep_and_holds_the_gate_until_it_is_over() {
+    // The model manager accepts the sweep, says once that it still runs, then that it is over.
+    let running = r#"{"job":{"active":true,"unit":"models","total":1}}"#;
+    let over = r#"{"job":{"active":false,"unit":"models","total":1}}"#;
+    let r = rig_with(
+        true,
+        true,
+        vec![
+            (
+                "POST /api/v1/benchmark/sweep",
+                Answer::Reply(202, r#"{"started":true}"#.into()),
+            ),
+            (
+                "GET /api/v1/benchmark/progress",
+                Answer::Reply(200, running.into()),
+            ),
+            (
+                "GET /api/v1/benchmark/progress",
+                Answer::Reply(200, over.into()),
+            ),
+        ],
+        true,
+    )
+    .await;
+    let (status, _, body) = call(r.addr, "POST", SWEEP, Some(ADMIN), SWEEP_BODY).await;
+    assert_eq!(
+        (status, j(&body)),
+        (202, json!({"started": true})),
+        "{body}"
+    );
+    // Core was not asked to start it: the front took the hold and forwarded the start itself.
+    assert!(relayed(&r).is_empty(), "{:?}", relayed(&r));
+    assert_eq!(gate_calls(&r), ["POST /gate/v1/maintenance"]);
+    assert_eq!(targets(&r.loader), ["POST /api/v1/benchmark/sweep"]);
+    // A second start while the first is watched: the front's own hold is busy (core's 409).
+    let (status, _, body) = call(r.addr, "POST", SWEEP, Some(ADMIN), SWEEP_BODY).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        j(&body)["error"],
+        "Requests are in progress, or a calibration, auto-tune or settings change is running. Wait for it to finish, then start the sweep."
+    );
+    assert_eq!(targets(&r.loader), ["POST /api/v1/benchmark/sweep"]);
+    // The watch polls the model manager (5 s apart) with the loader token; a running answer keeps the
+    // hold, the terminal one gives it back.
+    let release = format!("DELETE /gate/v1/maintenance/{HOLD}");
+    assert!(seen_within(&r.loader, "GET /api/v1/benchmark/progress").await);
+    assert!(!targets(&r.engine).contains(&release));
+    assert!(
+        seen_within(&r.engine, &release).await,
+        "{:?}",
+        targets(&r.engine)
+    );
+    let polls: Vec<Req> = r
+        .loader
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|q| q.target == "/api/v1/benchmark/progress")
+        .cloned()
+        .collect();
+    assert_eq!(polls.len(), 2);
+    for q in &polls {
+        assert_eq!(
+            q.headers.get("x-model-loader-token").map(String::as_str),
+            Some(LOADER_TOKEN)
+        );
+    }
+    assert!(relayed(&r).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn both_switches_a_refused_sweep_gives_the_hold_back_at_once() {
+    let r = rig_with(
+        true,
+        true,
+        vec![(
+            "POST /api/v1/benchmark/sweep",
+            Answer::Reply(409, r#"{"detail":"qa: a job is running"}"#.into()),
+        )],
+        true,
+    )
+    .await;
+    let (status, _, body) = call(r.addr, "POST", SWEEP, Some(ADMIN), SWEEP_BODY).await;
+    assert_eq!(status, 409, "{body}");
+    assert!(relayed(&r).is_empty());
+    assert_eq!(
+        gate_calls(&r),
+        [
+            "POST /gate/v1/maintenance".to_string(),
+            format!("DELETE /gate/v1/maintenance/{HOLD}")
+        ]
+    );
+    // Not watched: no progress is asked for.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(targets(&r.loader), ["POST /api/v1/benchmark/sweep"]);
 }
