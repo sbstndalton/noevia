@@ -18,7 +18,9 @@ permissions:
 jobs:
   changes:
     name: Detect changed areas
-    runs-on: ubuntu-latest
+    # Every scoped job waits for this one, so it can be given its own runner: repository variable
+    # CI_RUNNER_DETECT (a JSON list of runner labels); unset means GitHub-hosted. Fork pull requests: always hosted.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER_DETECT || '["ubuntu-latest"]') }}
     timeout-minutes: 10
     outputs:
       full: ${{ steps.decide.outputs.full || 'true' }}
