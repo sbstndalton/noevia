@@ -74,10 +74,25 @@ test('a write question is opened (owner, chat, scope, binding) before its wait, 
 test('#2952: a write question carries what its card shows, for the front to list; a route question, a mismatched or missing card carries none', async (t) => {
   const { store, gate } = await fixture(t);
   const card = { id: 'ap-card', index: 0, name: 'synthetic_append', args: '{"name":"qa.md"}', target: 'Synthetic/qa.md' };
-  assert.equal(await gate.openApproval({ id: 'ap-card', userId: 'owner', chatId: 'chat', scope: 'project:p', binding, card }), true);
-  assert.equal(await gate.openApproval({ id: 'ap-other', userId: 'owner', chatId: 'chat', scope: 'project:p', binding, card }), true);
-  assert.equal(await gate.openApproval({ id: 'ap-none', userId: 'owner', chatId: 'chat', scope: 'project:p', binding }), true);
-  assert.equal(await gate.openRouteChoice({ id: 'rt-card', userId: 'owner', chatId: 'chat', card: { ...card, id: 'rt-card' } }), true);
+  const kept = {};
+  const told = (id) => (value) => { kept[id] = value; };
+  assert.equal(await gate.openApproval({ id: 'ap-card', userId: 'owner', chatId: 'chat', scope: 'project:p', binding, card, onCard: told('ap-card') }), true);
+  assert.equal(await gate.openApproval({ id: 'ap-other', userId: 'owner', chatId: 'chat', scope: 'project:p', binding, card, onCard: told('ap-other') }), true);
+  assert.equal(await gate.openApproval({ id: 'ap-none', userId: 'owner', chatId: 'chat', scope: 'project:p', binding, onCard: told('ap-none') }), true);
+  assert.equal(await gate.openRouteChoice({ id: 'rt-card', userId: 'owner', chatId: 'chat', card: { ...card, id: 'rt-card' }, onCard: told('rt-card') }), true);
+  assert.deepEqual(kept, { 'ap-card': true, 'ap-other': false, 'ap-none': false, 'rt-card': false }, 'kept only when the front says so for a card that was sent');
+  // A front from before #2952 ignores the field and answers plainly: opened, the card not kept.
+  const old = await startFakeApprovalStore({ keepsCards: false });
+  t.after(() => old.close());
+  const oldGate = createApprovalRegistry({ approvals: createClient({ port: old.port, token: old.token }).approvals, log: () => {} });
+  let oldKept = null;
+  assert.equal(await oldGate.openApproval({ id: 'ap-card', userId: 'owner', chatId: 'chat', scope: 'project:p', binding, card, onCard: (v) => { oldKept = v; } }), true);
+  assert.equal(oldKept, false);
+  assert.deepEqual(old.listed('owner', 'chat'), [{ id: 'ap-card', kind: 'write', once: false }], 'listed without content there');
+  // A refused open tells nothing.
+  let refused = 'untold';
+  assert.equal(await gate.openApproval({ id: 'ap-card', userId: 'owner', chatId: 'chat', scope: 'project:p', binding, card, onCard: (v) => { refused = v; } }), false);
+  assert.equal(refused, 'untold');
   const opened = Object.fromEntries(store.seen.filter((s) => s.op === 'open').map((s) => [s.body.id, s.body]));
   assert.deepEqual(opened['ap-card'].card, card);
   assert.equal('card' in opened['ap-other'], false, 'a card for another question is not sent');

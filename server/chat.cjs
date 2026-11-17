@@ -262,7 +262,7 @@ async function* withIdleLimit(iterable, ms, onIdle = null) {
 }
 
 function createChatHandler({
-  stepSupervision = null, chatMachines = null, fs, path, crypto, fetch, codeTasksFor = () => [], heuristicWantsCode = require('./auto-router.cjs').createAutoRouter({}).heuristicWantsCode, reasoningEffort, diaryExtras, createToolExchange, rag, prefill, reduceToolResult, HISTORY_CAP, DEFAULT_PROVIDER_ID, DIARY_BASE, TOOL_RESULT_CAP, authService, toolPolicy, modelManager, requestScope, currentWorkspace, json, getProject, getProvider, providerHeaders, saveChats, endpointApproved, diaryHeaders, diaryStorageRetry = (send) => send(true), autoRoles, lastLoadedModel, classifyFastOrSmart, servedCatalogue, modelsInstalled, missingRoles, staleRolesError, visionProbe, visionDescriptions, skillsIndexFor, chatSkillRouter, chatToolRouter, toolGate = null, chatFramingEnabled = () => false, freeChats = () => [], framingReasoner = null, reasoningTraces = null, brainContext = null, DEFAULT_TOOLBOXES, CONNECTOR_BOXES, connectedBoxes, allToolboxes, resolveTools, isWriteTool: injectedIsWriteTool, executeToolCall, oauthServerIds, accountReady, chatWideApproved, redeemChatGrant = null, awaitApproval, openApproval = async () => true, recordUsage, recordToolUse, chatListHolder = () => undefined, revokeChatGrant = () => {}, grantContext = (chat) => currentWorkspace().chatPermissions.context(chat),
+  stepSupervision = null, chatMachines = null, fs, path, crypto, fetch, codeTasksFor = () => [], heuristicWantsCode = require('./auto-router.cjs').createAutoRouter({}).heuristicWantsCode, reasoningEffort, diaryExtras, createToolExchange, rag, prefill, reduceToolResult, HISTORY_CAP, DEFAULT_PROVIDER_ID, DIARY_BASE, TOOL_RESULT_CAP, authService, toolPolicy, modelManager, requestScope, currentWorkspace, json, getProject, getProvider, providerHeaders, saveChats, endpointApproved, diaryHeaders, diaryStorageRetry = (send) => send(true), autoRoles, lastLoadedModel, classifyFastOrSmart, servedCatalogue, modelsInstalled, missingRoles, staleRolesError, visionProbe, visionDescriptions, skillsIndexFor, chatSkillRouter, chatToolRouter, toolGate = null, chatFramingEnabled = () => false, freeChats = () => [], framingReasoner = null, reasoningTraces = null, brainContext = null, DEFAULT_TOOLBOXES, CONNECTOR_BOXES, connectedBoxes, allToolboxes, resolveTools, isWriteTool: injectedIsWriteTool, executeToolCall, oauthServerIds, accountReady, chatWideApproved, redeemChatGrant = null, awaitApproval, openApproval = async ({ onCard } = {}) => { onCard?.(true); return true; }, recordUsage, recordToolUse, chatListHolder = () => undefined, revokeChatGrant = () => {}, grantContext = (chat) => currentWorkspace().chatPermissions.context(chat),
   // #1550: per request, whether a box Automatic may add is usable by this account (its Nextcloud connection, for one).
   automaticToolsReady = () => () => true,
   // Track R16 (R8 D19): the log-only count of what keeps turns from the native executor, names and counts only.
@@ -2587,15 +2587,18 @@ function createChatHandler({
                 ...(provenanceHits.length ? { provenance: provenanceHits } : {}),
               };
               // #2952: the registry keeps what the card shows, so the account's reloaded or second tab can show it again.
-              if (!(await openApproval({ id: approvalId, userId, chatId: grantChat, scope: writeGrantScope, binding: permissionBinding, once: specialistPageSave.neverStanding(tc.name), card: require('./chat-card-wait.cjs').cardOf(pendingCard) }))) return notAsked();
+              // Only a card the registry says it kept can be answered from there, so only such a card waits on (below).
+              let cardKept = false;
+              if (!(await openApproval({ id: approvalId, userId, chatId: grantChat, scope: writeGrantScope, binding: permissionBinding, once: specialistPageSave.neverStanding(tc.name),
+                card: require('./chat-card-wait.cjs').cardOf(pendingCard), onCard: (kept) => { cardKept = kept === true; } }))) return notAsked();
               send(pendingCard);
-              // #2952: the wait goes on after the client leaves (a turn that keeps a record only); an approval given
-              // then runs this one call if the turn is still the chat's newest and its user message is still last.
+              // #2952: the wait goes on after the client leaves (a turn that keeps a record, a card the registry kept); an
+              // approval given then runs this one call if the turn is still the chat's newest and its user message is still last.
               const keptChat = record && grantChat ? require('./chat-lists.cjs').safeChatId(body.chatId) : '';
               const turnMark = execution.turnMark;
               const decision = await cardWait.decide({
                 ask: (abortSignal) => awaitApproval({ id: approvalId, userId, chatId: grantChat, scope: writeGrantScope, binding: permissionBinding, abortSignal, once: specialistPageSave.neverStanding(tc.name) }),
-                keep: keptChat && turnMark && typeof chatWorkspace?.transcripts?.read === 'function' ? {
+                keep: cardKept && keptChat && turnMark && typeof chatWorkspace?.transcripts?.read === 'function' ? {
                   position: () => require('./chat-card-wait.cjs').endsWithUser(chatWorkspace.transcripts, keptChat, message),
                   withdrawn: () => !turnMark.latest() || require('./chat-lists.cjs').readTombstones(chatWorkspace.dir).has(keptChat),
                   waiting: () => { res.emit('noevia:card-wait'); },

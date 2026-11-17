@@ -63,15 +63,19 @@ function createApprovalRegistry({ approvals, timeoutMs = 5 * 60 * 1000, log = ()
 
   // `card` (#2952): what a write card shows (chat-card-wait.cjs cardOf: the `tool_pending` fields, capped), for the
   // front to keep on the question and list for its owner's reloaded or second tab (GET /api/tool-approvals?chat=),
-  // as it does for its own executor's cards (#2936). A front that does not read the field ignores it; that tab
-  // then says only that an approval is waiting.
-  async function open(kind, { id, userId, chatId = null, scope = null, binding = null, once = false, card = null }) {
+  // as it does for its own executor's cards (#2936). A front that keeps it says so in its answer (`card: true`),
+  // and `onCard(kept)` is told; a front that does not read the field ignores it and says nothing (kept: false),
+  // and the turn then withdraws its card when its client leaves, as before #2952.
+  async function open(kind, { id, userId, chatId = null, scope = null, binding = null, once = false, card = null, onCard = null }) {
     if (!text(id) || !text(userId)) return false;
     try {
       const shown = kind === 'write' && card && typeof card === 'object' && card.id === id ? card : null;
       const payload = { user: userId, id, kind, chat: text(chatId), scope: kind === 'write' ? text(scope) : null, binding: kind === 'write' && binding ? binding : null, ...(kind === 'write' && once === true ? { once: true } : {}), ...(shown ? { card: shown } : {}) };
       const { status, body } = await ask('open', payload);
-      if (status === 200 && body?.opened === true) return true;
+      if (status === 200 && body?.opened === true) {
+        if (typeof onCard === 'function') onCard(!!shown && body.card === true);
+        return true;
+      }
       log(`[tool-approvals] open refused: ${status}${body?.code ? ` ${body.code}` : ''}`);
     } catch (e) {
       log(`[tool-approvals] open failed: ${why(e)}`);

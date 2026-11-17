@@ -12,7 +12,9 @@
 //     turn ends as stopped and the call is not run, the same kept outcome as before.
 // Only while a card is open. A client that leaves at any other moment stops the turn at once, as before,
 // and so does one that leaves a turn which keeps no record (no chat id, a Diary-space turn): there is no
-// transcript to check a late answer against, so its card is withdrawn as before.
+// transcript to check a late answer against, so its card is withdrawn as before. The same goes for a card
+// the approval registry did not keep the content of (a front from before it read `card` on the open, or a
+// card over its caps): no other tab could show it, so waiting on would only delay the stopped turn.
 //
 // Stop pressed in the tab arrives here exactly as a closed tab does (the request is dropped), so the card
 // stays open after it as well; that tab then saves its own stopped reply past the user message, and an
@@ -85,7 +87,9 @@ function createCardWait({ turn, watchMs = WATCH_MS }) {
    * Resolves to the registry's decision, or 'aborted' when the turn stopped (nothing is run then).
    */
   async function decide({ ask, keep = null }) {
-    if (left || turn.signal.aborted) return ask(turn.signal);
+    // A card asked once the client is gone is not waited for (also one after a call approved without the client).
+    if (left) { held = false; if (!turn.signal.aborted) turn.abort(); }
+    if (turn.signal.aborted) return ask(turn.signal);
     const card = new AbortController();
     let after = false, watch = null;
     // Where the transcript stands as the card opens (read beside the wait, never before the card shows).

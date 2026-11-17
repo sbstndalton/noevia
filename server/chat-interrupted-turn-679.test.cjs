@@ -303,9 +303,9 @@ test('#2952: a client that leaves while no card is open stops the turn at once, 
 // Port contract S9: the same rules through the Rust front's approval registry (a loopback stand-in for its
 // /v1/approvals ops). Since #2952 the turn keeps its wait after the client leaves, so the front keeps the question,
 // with what the card shows, and lists it for the owner's reloaded or second tab (GET /api/tool-approvals?chat=).
-async function registryHarness(t, onLeft) {
+async function registryHarness(t, onLeft, storeOptions = {}) {
   const { startFakeApprovalStore } = require('../tests/server/fake-approval-store.cjs');
-  const fake = await startFakeApprovalStore();
+  const fake = await startFakeApprovalStore(storeOptions);
   t.after(() => fake.close());
   const client = require('./project-store-client.cjs').createClient({ port: fake.port, token: fake.token });
   const registry = require('./rust-approval-registry.cjs').createApprovalRegistry({ approvals: client.approvals });
@@ -370,6 +370,22 @@ test('S9 #2952: the registry\'s timeout after the client left: stopped, not decl
   assert.deepEqual(bare.fake.dropped, [bare.seen.id], 'the wait was dropped when the client left');
   assert.equal(bare.fake.answer('synthetic-user-a', bare.seen.id, { outcome: 'approve' }), false, 'a late Allow has nothing to approve');
   assert.equal(bare.h.state.executed.length, 0);
+});
+
+// The pairing with a front that does not keep card content yet (its /v1/approvals/open ignores `card`): no other tab
+// could show the card, so the turn behaves exactly as before #2952 (#679).
+test('S9 #2952: with a front that does not keep the card, a reload while the card is open still withdraws it: stopped, not declined', async (t) => {
+  const { h, fake, seen } = await registryHarness(t, () => {}, { keepsCards: false });
+  const events = await h.send({ message: ASK.content });
+  assert.equal(events.find((e) => e.type === 'tool_pending').id, seen.id);
+  assert.ok('card' in fake.seen.find((s) => s.op === 'open').body, 'the card was offered');
+  for (let i = 0; i < 100 && !fake.dropped.includes(seen.id); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(fake.dropped, [seen.id], 'the wait was dropped when the client left');
+  assert.equal(fake.answer('synthetic-user-a', seen.id, { outcome: 'approve' }), false, 'a late Allow has nothing to approve');
+  assert.equal(h.state.executed.length, 0, 'the pending write did not run');
+  const call = readStored(h.a, 'chat-679')[1].toolCalls[0];
+  assert.equal(call.status, 'stopped', 'shown as stopped, not declined');
+  assert.match(call.result, /stopped before synthetic_append was approved, so it was not run/);
 });
 
 test('S9: a registry that cannot be asked leaves the write not run and the card never shown', async (t) => {
