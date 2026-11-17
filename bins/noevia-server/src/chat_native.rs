@@ -506,12 +506,12 @@ async fn drive(
         .filter(|c| !c.is_empty())
     {
         Some(c) => {
+            let mark = TurnMark::start(&user, &c);
             let (d, u, cc, m) = (data_dir.clone(), user.clone(), c.clone(), p.message.clone());
             let at = tokio::task::spawn_blocking(move || ends_with_user(&d, &u, &cc, &m))
                 .await
                 .ok()
                 .flatten();
-            let mark = TurnMark::start(&user, &c);
             Some((c, p.message.clone(), at, mark))
         }
         None => None,
@@ -810,7 +810,12 @@ fn ends_with_user(data: &Path, user: &str, chat: &str, message: &str) -> Option<
 }
 
 /// The newest native turn per (user, chat) on this front (#2936): a card answered after its client left runs only
-/// while no newer turn started in that chat. In memory, as the open cards are; an entry lives while its turn does.
+/// while no newer turn started in that chat. In memory, as the open cards are (a restart clears both; one front
+/// process, no guard across instances); an entry lives while its turn does. The mark is taken as soon as core has
+/// handed the turn off (the first point the chat is known here), before the transcript is read and before any card
+/// can open; a newer turn core keeps itself, or one refused before its hand-off, takes no mark, and then only the
+/// transcript check ([`ends_with_user`]) guards. A newer turn that took a mark and ended removes its entry: the older
+/// mark stays stale (its late approvals run nothing).
 struct TurnMark {
     key: (String, String),
     turn: u64,
@@ -821,12 +826,18 @@ static TURNS: std::sync::LazyLock<Mutex<std::collections::HashMap<(String, Strin
 static NEXT_TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl TurnMark {
+    /// The id is allocated and installed under one lock, so the mark installed last is always the newest. A poisoned
+    /// map installs nothing: that mark is never the latest (its late approvals run nothing).
     fn start(user: &str, chat: &str) -> Arc<Self> {
-        let turn = NEXT_TURN.fetch_add(1, Ordering::Relaxed);
         let key = (user.to_string(), chat.to_string());
-        if let Ok(mut turns) = TURNS.lock() {
-            turns.insert(key.clone(), turn);
-        }
+        let turn = match TURNS.lock() {
+            Ok(mut turns) => {
+                let turn = NEXT_TURN.fetch_add(1, Ordering::Relaxed);
+                turns.insert(key.clone(), turn);
+                turn
+            }
+            Err(_) => 0,
+        };
         Arc::new(Self { key, turn })
     }
 
@@ -1952,6 +1963,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn concurrent_starts_leave_the_last_installed_mark_newest() {
+        let marks: Vec<Arc<TurnMark>> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..16)
+                .map(|_| s.spawn(|| TurnMark::start("qa-user-race", "qa-chat-race")))
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        // Exactly one is the latest, and it holds the highest id (allocation and insert are one step).
+        let latest: Vec<_> = marks.iter().filter(|m| m.latest()).collect();
+        let top = marks.iter().map(|m| m.turn).max().unwrap();
+        assert_eq!(latest.len(), 1);
+        assert_eq!(latest[0].turn, top);
+    }
+
+    #[test]
     fn a_newer_turn_in_the_chat_makes_the_older_one_stale() {
         let old = TurnMark::start("qa-user-mark", "qa-chat-1");
         assert!(old.latest());
@@ -1964,6 +1990,12 @@ mod tests {
         // The old turn ending does not take the newer one's entry with it; the newest one's end removes it.
         drop(old);
         assert!(newer.latest());
+        // A newer turn that ends (or aborts) first: the older mark stays stale.
+        let older = TurnMark::start("qa-user-mark", "qa-chat-1");
+        let newest = TurnMark::start("qa-user-mark", "qa-chat-1");
+        drop(newest);
+        assert!(!older.latest() && !newer.latest());
+        drop(older);
         drop(newer);
         assert!(!TURNS
             .lock()
