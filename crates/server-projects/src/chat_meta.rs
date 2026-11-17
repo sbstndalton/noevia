@@ -108,7 +108,9 @@ fn apply_once(
     change: &dyn Fn(&mut JValue) -> bool,
 ) -> Result<bool, StoreError> {
     match list {
-        List::Project(id) => store::update(dir, switch, |projects| project_change(projects, id, chat, change)),
+        List::Project(id) => store::update(dir, switch, |projects| {
+            project_change(projects, id, chat, change)
+        }),
         List::Free => store::update_free(dir, switch, |stored| {
             let mut items = free_chats::as_list(stored);
             let Some(meta) = position(&items, chat).and_then(|i| items.get_mut(i)) else {
@@ -230,7 +232,11 @@ mod tests {
         assert_eq!(items[1], JValue::Null);
         assert_eq!(items[2].get("title").as_str(), Some("New"));
         assert_eq!(items[2].get("updatedAt"), &JValue::Num(5.0));
-        assert_eq!(items[3].get("title").as_str(), Some("second"), "only the first match");
+        assert_eq!(
+            items[3].get("title").as_str(),
+            Some("second"),
+            "only the first match"
+        );
     }
 
     #[test]
@@ -239,23 +245,49 @@ mod tests {
         let (root, dir) = ws(r#"{"projects":[]}"#, Some(free));
         assert!(!apply(root.path(), USER, on(), List::Free, "nope", &retitle("New")).unwrap());
         assert!(!apply(root.path(), USER, on(), List::Free, "c1", &|_| false).unwrap());
-        assert_eq!(std::fs::read_to_string(dir.join(chats::FREE_CHATS_FILE)).unwrap(), free, "bytes untouched");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(chats::FREE_CHATS_FILE)).unwrap(),
+            free,
+            "bytes untouched"
+        );
         // No file, or a file that is not a list: core's view is [], so there is no meta.
         let (root2, dir2) = ws(r#"{"projects":[]}"#, Some("{\"id\":\"c1\"}"));
         assert!(!apply(root2.path(), USER, on(), List::Free, "c1", &retitle("New")).unwrap());
-        assert_eq!(std::fs::read_to_string(dir2.join(chats::FREE_CHATS_FILE)).unwrap(), "{\"id\":\"c1\"}");
+        assert_eq!(
+            std::fs::read_to_string(dir2.join(chats::FREE_CHATS_FILE)).unwrap(),
+            "{\"id\":\"c1\"}"
+        );
     }
 
     #[test]
     fn a_project_meta_is_changed_and_every_project_reconciled() {
         let projects = r#"{"projects":[{"id":"proj-a","chats":[{"id":"c1","title":"old"}]},{"id":"proj-b","chats":[]}]}"#;
         let (root, dir) = ws(projects, None);
-        assert!(apply(root.path(), USER, on(), List::Project("proj-a"), "c1", &retitle("New")).unwrap());
+        assert!(apply(
+            root.path(),
+            USER,
+            on(),
+            List::Project("proj-a"),
+            "c1",
+            &retitle("New")
+        )
+        .unwrap());
         let file = read(&dir, store::PROJECTS_FILE);
-        let JValue::Arr(ps) = file.get("projects") else { panic!() };
-        assert_eq!(ps[0].get("chats"), &JValue::Arr(vec![JValue::obj([("id", JValue::Str("c1".into())), ("title", JValue::Str("New".into()))])]));
+        let JValue::Arr(ps) = file.get("projects") else {
+            panic!()
+        };
+        assert_eq!(
+            ps[0].get("chats"),
+            &JValue::Arr(vec![JValue::obj([
+                ("id", JValue::Str("c1".into())),
+                ("title", JValue::Str("New".into()))
+            ])])
+        );
         for p in ps {
-            assert!(!matches!(p.get("instructionSkills"), JValue::Undefined), "saveProjects reconciled {p:?}");
+            assert!(
+                !matches!(p.get("instructionSkills"), JValue::Undefined),
+                "saveProjects reconciled {p:?}"
+            );
         }
     }
 
@@ -263,20 +295,56 @@ mod tests {
     fn an_unknown_project_or_a_null_before_it_changes_nothing() {
         let projects = r#"{"projects":[null,{"id":"proj-a","chats":[{"id":"c1","title":"old"}]}]}"#;
         let (root, dir) = ws(projects, None);
-        assert!(!apply(root.path(), USER, on(), List::Project("proj-a"), "c1", &retitle("New")).unwrap());
-        assert!(!apply(root.path(), USER, on(), List::Project("proj-z"), "c1", &retitle("New")).unwrap());
-        assert_eq!(std::fs::read_to_string(dir.join(store::PROJECTS_FILE)).unwrap(), projects);
-        assert_eq!(meta(ctx(root.path()), List::Project("proj-a"), "c1"), Err(()));
+        assert!(!apply(
+            root.path(),
+            USER,
+            on(),
+            List::Project("proj-a"),
+            "c1",
+            &retitle("New")
+        )
+        .unwrap());
+        assert!(!apply(
+            root.path(),
+            USER,
+            on(),
+            List::Project("proj-z"),
+            "c1",
+            &retitle("New")
+        )
+        .unwrap());
+        assert_eq!(
+            std::fs::read_to_string(dir.join(store::PROJECTS_FILE)).unwrap(),
+            projects
+        );
+        assert_eq!(
+            meta(ctx(root.path()), List::Project("proj-a"), "c1"),
+            Err(())
+        );
     }
 
     #[test]
     fn get_projects_heal_is_saved_even_when_the_meta_is_left_alone() {
         let projects = r#"{"projects":[{"id":"cowork-chat-context-c9","routing":"manual","chats":[{"id":"c1","title":"mine"}],"instructionSkills":{}}]}"#;
         let (root, dir) = ws(projects, None);
-        assert!(!apply(root.path(), USER, on(), List::Project("cowork-chat-context-c9"), "c1", &|_| false).unwrap());
+        assert!(!apply(
+            root.path(),
+            USER,
+            on(),
+            List::Project("cowork-chat-context-c9"),
+            "c1",
+            &|_| false
+        )
+        .unwrap());
         let file = read(&dir, store::PROJECTS_FILE);
-        let JValue::Arr(ps) = file.get("projects") else { panic!() };
-        assert_eq!(ps[0].get("routing").as_str(), Some("auto"), "getProject's heal, saved");
+        let JValue::Arr(ps) = file.get("projects") else {
+            panic!()
+        };
+        assert_eq!(
+            ps[0].get("routing").as_str(),
+            Some("auto"),
+            "getProject's heal, saved"
+        );
     }
 
     #[test]
@@ -286,16 +354,36 @@ mod tests {
         let c = || ctx(root.path());
         assert_eq!(meta(c(), List::Project("proj-a"), "c1"), Ok(None));
         assert_eq!(meta(c(), List::Project("proj-x"), "c1"), Ok(None));
-        assert_eq!(meta(c(), List::Project("proj-b"), "c2").unwrap().unwrap().get("title").as_str(), Some("t"));
-        assert_eq!(meta(c(), List::Free, "f1").unwrap().unwrap().get("title").as_str(), Some("F"));
+        assert_eq!(
+            meta(c(), List::Project("proj-b"), "c2")
+                .unwrap()
+                .unwrap()
+                .get("title")
+                .as_str(),
+            Some("t")
+        );
+        assert_eq!(
+            meta(c(), List::Free, "f1")
+                .unwrap()
+                .unwrap()
+                .get("title")
+                .as_str(),
+            Some("F")
+        );
         assert_eq!(meta(c(), List::Free, "nope"), Ok(None));
     }
 
     #[test]
     fn a_removed_account_changes_and_reads_nothing() {
         let root = tempfile::tempdir().unwrap();
-        assert!(matches!(apply(root.path(), USER, on(), List::Free, "c1", &retitle("New")), Err(StoreError::Gone)));
-        assert!(!root.path().join("users").join(USER).exists(), "the account's directory is never made");
+        assert!(matches!(
+            apply(root.path(), USER, on(), List::Free, "c1", &retitle("New")),
+            Err(StoreError::Gone)
+        ));
+        assert!(
+            !root.path().join("users").join(USER).exists(),
+            "the account's directory is never made"
+        );
         assert_eq!(meta(ctx(root.path()), List::Free, "c1"), Err(()));
     }
 }

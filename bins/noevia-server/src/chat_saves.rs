@@ -177,7 +177,9 @@ pub fn model_name(v: &str) -> bool {
 fn count(v: &JValue) -> Option<JValue> {
     match v {
         JValue::Null => Some(JValue::Null),
-        JValue::Num(n) if n.is_finite() && n.fract() == 0.0 && *n >= 0.0 && *n <= 9_007_199_254_740_991.0 => {
+        JValue::Num(n)
+            if n.is_finite() && n.fract() == 0.0 && *n >= 0.0 && *n <= 9_007_199_254_740_991.0 =>
+        {
             // -0 is a safe integer >= 0 in JS, and JSON.stringify writes it as 0.
             Some(JValue::Num(if *n == 0.0 { 0.0 } else { *n }))
         }
