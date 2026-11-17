@@ -115,6 +115,8 @@ pub struct Config {
     pub kiwix: crate::kiwix_tools::Settings,
     /// Track R11: the inference budget and idle unload PUTs (`NOEVIA_RUST_MODEL_WRITES`).
     pub model_writes: crate::model_writes_routes::Settings,
+    /// Track R11: `/api/embedding`, every method (`NOEVIA_RUST_EMBEDDING_ADMIN`).
+    pub embedding_admin: crate::embedding_admin_routes::Settings,
     /// Track R11 (S11): the public hub GET /api/models/mtp-artifact reads (always
     /// `https://huggingface.co`; only a test sets another, through `Hub::for_tests`).
     pub model_pull_hub: crate::model_pull_routes::Hub,
@@ -520,6 +522,7 @@ impl Config {
             browser: crate::browser_routes::Settings::from_lookup(&get),
             kiwix: crate::kiwix_tools::Settings::from_lookup(&get),
             model_writes: crate::model_writes_routes::Settings::from_lookup(&get),
+            embedding_admin: crate::embedding_admin_routes::Settings::from_lookup(&get),
             model_pull_hub: crate::model_pull_routes::Hub::default(),
             model_manager: crate::model_manager_routes::Settings::from_lookup(&get),
             settings_routes: get(SETTINGS_ROUTES).as_deref() == Some("1"),
