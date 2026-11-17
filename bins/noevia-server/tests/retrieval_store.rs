@@ -225,6 +225,8 @@ async fn rig_on(
         ("NOEVIA_PROJECT_STORE_TOKEN", TOKEN),
         ("NOEVIA_START_ID", START),
         ("NOEVIA_RUST_RETRIEVAL", mode),
+        // The files-context route's own switch (noevia#2844) follows the mode in these tests.
+        ("NOEVIA_RUST_FILES_CONTEXT", mode),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
@@ -556,4 +558,164 @@ const make = (token) => createClient({{ env: {{ NOEVIA_RUST_RETRIEVAL: 'on' }}, 
         "a wrong secret: the client searches itself"
     );
     assert_eq!(v["shared"], Value::Null, "the shared index: deferred");
+}
+
+/// Council p19: `POST /v1/retrieval/files-context` with `images: true` (a multimodal chat turn): the
+/// front's `filesContext` runs `searchProjectWithImages` over Node's F14 index and answers, for
+/// `onImages`, Node's recorded image hits and indexed rows of the request's own files only; the
+/// text half is placed as excerpts of the large file, in Node's order, with Node's scores.
+#[tokio::test]
+async fn files_context_images_are_nodes_recorded_rows_of_the_requests_files() {
+    let f: Value = serde_json::from_str(IMAGES).unwrap();
+    let q = f["settings"][0]["searches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["query"] == "alpha echo")
+        .unwrap();
+    let r = rig_on(
+        "on",
+        &[],
+        &f["snapshots"][q["index"].as_str().unwrap()],
+        "qa-proj-img",
+        "qa-embed-mm",
+        &q["query_vector"],
+        Vec::new(),
+        false,
+    )
+    .await;
+    let named = ["qa-twin-a.png", "qa-notes.md", "qa-photos.pdf"];
+    let files: Vec<Value> = named
+        .iter()
+        .map(|n| {
+            let content = if *n == "qa-notes.md" {
+                "qa filler line. ".repeat(200)
+            } else {
+                String::new()
+            };
+            json!({ "name": n, "content": content })
+        })
+        .collect();
+    let body = |user: Value| {
+        json!({ "user": user, "projectId": "qa-proj-img", "query": "alpha echo", "files": files,
+            "external": [false, false, false], "attached": false, "images": true, "versions": {} })
+        .to_string()
+    };
+    let post = |token: Option<&'static str>, text: String| {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/v1/retrieval/files-context")
+            .header("content-type", "application/json");
+        if let Some(t) = token {
+            req = req.header(TOKEN_HEADER, t);
+        }
+        let router = r.router.clone();
+        async move {
+            let res = router
+                .oneshot(req.body(Body::from(text)).unwrap())
+                .await
+                .unwrap();
+            let status = res.status().as_u16();
+            let bytes = res.into_body().collect().await.unwrap().to_bytes();
+            (
+                status,
+                serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+            )
+        }
+    };
+    assert_eq!(post(None, body(json!(USER))).await.0, 401);
+    let (status, got) = post(Some(TOKEN), body(json!(USER))).await;
+    assert_eq!(status, 200, "{got}");
+    let out = &q["out"];
+    let keep = |rows: &Value| -> Value {
+        Value::Array(
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .filter(|h| named.contains(&h["file"].as_str().unwrap()))
+                .cloned()
+                .collect(),
+        )
+    };
+    assert_eq!(norm(&got["images"]["hits"]), norm(&keep(&out["images"])));
+    assert_eq!(
+        norm(&got["images"]["indexed"]),
+        norm(&keep(&out["indexed"]))
+    );
+    assert!(!got["images"]["hits"].as_array().unwrap().is_empty());
+    assert!(got["images"]["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|h| h["file"] != "qa-twin-b.png"));
+    let excerpts: Vec<Value> = out["text"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|h| named.contains(&h["file"].as_str().unwrap()))
+        .map(|h| json!({ "file": h["file"], "body": h["body"], "score": h["score"], "kind": "excerpt" }))
+        .collect();
+    assert!(!excerpts.is_empty());
+    let placed: Vec<Value> = got["placed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "excerpt")
+        .cloned()
+        .collect();
+    assert_eq!(norm(&Value::Array(placed)), norm(&Value::Array(excerpts)));
+    assert_eq!(
+        r.embeds.load(Ordering::SeqCst),
+        1,
+        "one query embed for both halves"
+    );
+    // No account: the shared index is Node's.
+    let (status, got) = post(Some(TOKEN), body(Value::Null)).await;
+    assert_eq!((status, got), (200, json!({ "defer": "shared index" })));
+}
+
+/// noevia#2538: the route's own deadline. With an embedding service that takes the query and never
+/// answers (its client would wait 60 s), the route answers `{defer: "deadline"}` at
+/// `STORE_DEADLINE` (25 s), under core `rust-retrieval.cjs`'s 30 s, so Node searches itself rather
+/// than timing out. Real time: this test takes about 25 s.
+#[tokio::test]
+async fn a_stalled_embedding_service_ends_in_a_deadline_deferral() {
+    use noevia_server::native_retrieval::STORE_DEADLINE;
+    use std::time::{Duration, Instant};
+    let r = rig("on", &[]).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let taken = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&taken);
+    tokio::spawn(async move {
+        // Every connection is kept open and never answered.
+        let mut open = Vec::new();
+        while let Ok((s, _)) = listener.accept().await {
+            count.fetch_add(1, Ordering::SeqCst);
+            open.push(s);
+        }
+    });
+    // The active target moves to the stalled service; the search reads the configuration each time.
+    let config = r._dir.path().join("embedding-config.json");
+    let mut c: Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    c["active"]["baseUrl"] = json!(format!("http://{addr}"));
+    std::fs::write(&config, c.to_string()).unwrap();
+    let started = Instant::now();
+    let (status, body) = ask(&r, Some(TOKEN), &query(Value::Null)).await;
+    let took = started.elapsed();
+    assert_eq!((status, body), (200, json!({ "defer": "deadline" })));
+    assert!(
+        took >= STORE_DEADLINE && took < STORE_DEADLINE + Duration::from_secs(4),
+        "{took:?}"
+    );
+    assert_eq!(
+        taken.load(Ordering::SeqCst),
+        1,
+        "the query embed was sent once"
+    );
+    assert_eq!(
+        r.embeds.load(Ordering::SeqCst),
+        0,
+        "the answering stub was not asked"
+    );
 }
