@@ -551,7 +551,7 @@ impl<H: Host> Turn<'_, H> {
                 )
             };
             let mut answer = match self
-                .request(&body, &p.effort, cap, true, self.first_byte_ms())
+                .request(&body, &p.effort, cap, true, None, self.first_byte_ms())
                 .await
             {
                 Ok(a) => a,
@@ -580,7 +580,7 @@ impl<H: Host> Turn<'_, H> {
                     js::set(&mut body, "tools", JValue::Arr(only));
                     js::set(&mut body, "tool_choice", js::s("required"));
                     answer = match self
-                        .request(&body, &p.effort, cap, true, self.first_byte_ms())
+                        .request(&body, &p.effort, cap, true, None, self.first_byte_ms())
                         .await
                     {
                         Ok(a) => a,
@@ -611,7 +611,7 @@ impl<H: Host> Turn<'_, H> {
                 s.changed = true;
                 body = self.body(&s, &fit);
                 answer = match self
-                    .request(&body, &p.effort, cap, true, self.first_byte_ms())
+                    .request(&body, &p.effort, cap, true, None, self.first_byte_ms())
                     .await
                 {
                     Ok(a) => a,
@@ -1302,6 +1302,7 @@ impl<H: Host> Turn<'_, H> {
             &body,
             false,
             Some(title::TIMEOUT_MS),
+            None,
         );
         let Ok(answer) = host.request(&request).await else {
             return;
