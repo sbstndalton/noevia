@@ -349,10 +349,18 @@ impl LeaseRefusal {
 pub struct Lease {
     gate: Arc<Gate>,
     token: String,
+    /// The model the gate's grant names, when it names one.
+    model: Option<String>,
     released: bool,
 }
 
 impl Lease {
+    /// The one model this lease holds, in the gate's own words (its `granted` event). The gate runs no
+    /// request for another model under it (`lease_model_mismatch`).
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
     pub fn header(&self) -> (HeaderName, HeaderValue) {
         (
             HeaderName::from_static(LEASE_HEADER),
@@ -464,6 +472,11 @@ impl Gate {
                         return Ok(Some(Lease {
                             gate: Arc::clone(self),
                             token: token.to_owned(),
+                            model: data
+                                .as_ref()
+                                .and_then(|d| d.get("model"))
+                                .and_then(Value::as_str)
+                                .map(str::to_owned),
                             released: false,
                         }));
                     }

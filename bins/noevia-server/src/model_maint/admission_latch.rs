@@ -17,7 +17,16 @@
 //! - **the memory budget check before a load** (`prepareLoad` → `overBudget`): still Node's decision,
 //!   asked of it for every engine step before the queue ([`super::node_lease::NodeLeases::load_refusal`],
 //!   core model-load-refusal.cjs). Its refusal is the step's (409, Node's words and code); with no
-//!   answer from Node the step is refused (503) and nothing is held: no load is ever unchecked.
+//!   answer from Node the step is refused (503) and nothing is held: no load is ever unchecked. It is
+//!   asked a second time once the queue's lease is held (Node asks once, before the queue): what
+//!   changed while the step waited refuses it, and the lease is given back.
+//!
+//! One budget check covers every engine request of a lease, because a lease is of one model: the
+//! check is for the model the lease is asked for, the grant must name that same model (anything else
+//! is refused and given back, [`NativeHolds::gate`]), and the gate runs no request for another model
+//! under a lease (`lease_model_mismatch`, crates/inference-admission `Scheduler`; pinned from this
+//! side by bins/noevia-inference-gate tests/gate.rs). So no load of another model can
+//! happen under a lease whose model was checked.
 //!
 //! What it does not hold, because the decision is still in Node's memory (each is named in #2972's
 //! follow-ups; the switch must not be set in production before they are settled):
@@ -43,6 +52,9 @@ const MAINTENANCE_CODE: &str = "inferenceMaintenance";
 const TICK: Duration = Duration::from_millis(100);
 /// model-load-refusal.cjs: its own words when the budget could not be asked.
 const LOAD_UNCHECKED: &str = "The load could not be checked against the inference memory budget.";
+/// A grant that does not name the model it was asked for.
+const LEASE_OF_ANOTHER_MODEL: &str = "The local model's turn was granted for another model.";
+const LEASE_MODEL_MISMATCH: &str = "lease_model_mismatch";
 
 pub struct NativeHolds {
     maint: Arc<Maint>,
@@ -163,18 +175,36 @@ impl Holds for NativeHolds {
                 () = gone.cancelled() => return Err(Fault::default()),
                 l = tokio::time::timeout(max_wait, gate.lease(model)) => l,
             };
-            match asked {
+            let held = match asked {
                 // Nothing at the engine address is a gate: nothing would queue this step behind the
                 // model in use, so it does not run.
-                Ok(Ok(None)) => Err(refusal(gate::LeaseRefusal::unavailable())),
-                Ok(Ok(Some(held))) => Ok(GateLease {
-                    header: held.header().1.to_str().ok().map(str::to_owned),
-                    release: Leave::new(move || drop(held)),
-                }),
-                Ok(Err(refused)) => Err(refusal(refused)),
+                Ok(Ok(None)) => return Err(refusal(gate::LeaseRefusal::unavailable())),
+                Ok(Ok(Some(held))) => held,
+                Ok(Err(refused)) => return Err(refusal(refused)),
                 // Still queued after the longest wait: the busy refusal.
-                Err(_) => Err(Fault::default()),
+                Err(_) => return Err(Fault::default()),
+            };
+            // A lease is of one model, the one that was checked: a grant naming another, or none,
+            // is not used.
+            if held.model() != Some(model) {
+                held.release().await;
+                return Err(Fault::refusal(
+                    409,
+                    LEASE_OF_ANOTHER_MODEL,
+                    Some(LEASE_MODEL_MISMATCH),
+                ));
             }
+            // Stricter than Node, on purpose: the budget is asked again now that the lease is held,
+            // so an approval that went stale in the queue (the budget changed, the model was set
+            // aside) loads nothing.
+            if let Err(fault) = self.fits(model, gone).await {
+                held.release().await;
+                return Err(fault);
+            }
+            Ok(GateLease {
+                header: held.header().1.to_str().ok().map(str::to_owned),
+                release: Leave::new(move || drop(held)),
+            })
         }))
     }
 
@@ -485,5 +515,246 @@ mod tests {
             .unwrap();
         assert!(got.status >= 400, "{}", got.status);
         assert_eq!((r.size(), m.authority.inferences()), (0, 0));
+    }
+
+    /// What the stub gate does with a lease request.
+    #[derive(Clone, Copy)]
+    enum Grant {
+        /// Grants at once, naming this model (or none).
+        Of(Option<&'static str>),
+        /// Leaves the request waiting in its queue for good.
+        Never,
+    }
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+    const FITS: (u16, &str) = (200, r#"{"refusal":null}"#);
+
+    struct Seen {
+        checks: AtomicUsize,
+        queued: AtomicUsize,
+        released: AtomicUsize,
+    }
+
+    impl Seen {
+        fn all(&self) -> (usize, usize, usize) {
+            (
+                self.checks.load(Ordering::SeqCst),
+                self.queued.load(Ordering::SeqCst),
+                self.released.load(Ordering::SeqCst),
+            )
+        }
+    }
+
+    /// Node and a gate on one port. Node answers the budget checks with `budget` in turn (the last
+    /// one from then on); the gate answers a lease request as `grant` says and counts the releases.
+    async fn gated(budget: &'static [(u16, &'static str)], grant: Grant) -> (u16, Arc<Seen>) {
+        use axum::{
+            body::Body,
+            http::{Method, Request, Response},
+        };
+        let seen = Arc::new(Seen {
+            checks: AtomicUsize::new(0),
+            queued: AtomicUsize::new(0),
+            released: AtomicUsize::new(0),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let shared = Arc::clone(&seen);
+        let app = axum::Router::new().fallback(move |r: Request<Body>| {
+            let seen = Arc::clone(&shared);
+            async move {
+                let path = r.uri().path().to_owned();
+                if path == "/internal/model-maintenance/load-refusal" {
+                    let n = seen.checks.fetch_add(1, Ordering::SeqCst);
+                    let (status, body) = budget.get(n).or(budget.last()).copied().unwrap();
+                    return Response::builder()
+                        .status(status)
+                        .body(Body::from(body))
+                        .unwrap();
+                }
+                if path == "/gate/v1/leases" && r.method() == Method::POST {
+                    seen.queued.fetch_add(1, Ordering::SeqCst);
+                    let named = match grant {
+                        Grant::Of(named) => named,
+                        Grant::Never => std::future::pending().await,
+                    };
+                    let data = match named {
+                        Some(model) => json!({ "lease": TOKEN, "model": model }),
+                        None => json!({ "lease": TOKEN }),
+                    };
+                    return Response::builder()
+                        .status(200)
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from(format!("event: granted\ndata: {data}\n\n")))
+                        .unwrap();
+                }
+                if path == format!("/gate/v1/leases/{TOKEN}") && r.method() == Method::DELETE {
+                    seen.released.fetch_add(1, Ordering::SeqCst);
+                    return Response::builder().status(204).body(Body::empty()).unwrap();
+                }
+                Response::builder().status(404).body(Body::empty()).unwrap()
+            }
+        });
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (port, seen)
+    }
+
+    /// Waits (at most 5 s) for `check`.
+    async fn soon(mut check: impl FnMut() -> bool) -> bool {
+        for _ in 0..500 {
+            if check() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        check()
+    }
+
+    #[tokio::test]
+    async fn a_granted_lease_holds_the_checked_model_and_is_given_back() {
+        let (port, seen) = gated(&[FITS], Grant::Of(Some("qa-model"))).await;
+        let m = maint_at(Some("rust"), port);
+        let r = registry(&m);
+        let never = Cancel::new();
+        let a = "a".repeat(32);
+        let got = r.put(&a, fence(), &engine_ask(), &never).await.unwrap();
+        assert_eq!(got.status, 201);
+        assert_eq!(
+            got.body.unwrap().get("headers"),
+            Some(&json!({ "x-noevia-lease": TOKEN }))
+        );
+        // Asked before the queue and again under the lease.
+        assert_eq!(seen.all(), (2, 1, 0));
+        assert_eq!((r.size(), m.authority.inferences()), (1, 1));
+        assert_eq!(r.give_back(&a).status, 204);
+        assert_eq!((r.size(), m.authority.inferences()), (0, 0));
+        assert!(soon(|| seen.all() == (2, 1, 1)).await, "{:?}", seen.all());
+    }
+
+    #[tokio::test]
+    async fn a_budget_that_changed_in_the_queue_refuses_and_gives_the_lease_back() {
+        // Node lets the model in before the queue and refuses it once the lease is granted.
+        const FLIPS: &[(u16, &str)] = &[FITS, (200, OVER)];
+        let over = Fault::refusal(
+            409,
+            "QA model is above the inference memory budget.",
+            Some("overBudget"),
+        );
+        let never = Cancel::new();
+        let (port, seen) = gated(FLIPS, Grant::Of(Some("qa-model"))).await;
+        let m = maint_at(Some("rust"), port);
+        let holds = NativeHolds::new(Arc::clone(&m));
+        let asked = holds
+            .gate("qa-model", Duration::from_secs(5), &never)
+            .unwrap()
+            .await;
+        assert_eq!(asked.err(), Some(over));
+        assert_eq!(
+            seen.all(),
+            (2, 1, 1),
+            "asked twice, granted once, given back"
+        );
+
+        // No answer under the lease refuses as well.
+        const GOES: &[(u16, &str)] = &[FITS, (503, r#"{"error":"unchecked"}"#)];
+        let (port, seen) = gated(GOES, Grant::Of(Some("qa-model"))).await;
+        let holds = NativeHolds::new(maint_at(Some("rust"), port));
+        let asked = holds
+            .gate("qa-model", Duration::from_secs(5), &never)
+            .unwrap()
+            .await;
+        assert_eq!(asked.err(), Some(Fault::refusal(503, LOAD_UNCHECKED, None)));
+        assert_eq!(seen.all(), (2, 1, 1));
+
+        // Through the registry: Node's refusal, nothing latched, the count and the lease given back.
+        let (port, seen) = gated(FLIPS, Grant::Of(Some("qa-model"))).await;
+        let m = maint_at(Some("rust"), port);
+        let r = registry(&m);
+        let got = r
+            .put(&"a".repeat(32), fence(), &engine_ask(), &never)
+            .await
+            .unwrap();
+        assert_eq!((got.status, got.code.as_deref()), (409, Some("overBudget")));
+        assert_eq!((r.size(), m.authority.inferences()), (0, 0));
+        assert_eq!(seen.all(), (2, 1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_lease_granted_for_another_model_is_refused_and_given_back() {
+        let never = Cancel::new();
+        for named in [Some("other-model"), None] {
+            let (port, seen) = gated(&[FITS], Grant::Of(named)).await;
+            let m = maint_at(Some("rust"), port);
+            let holds = NativeHolds::new(Arc::clone(&m));
+            let asked = holds
+                .gate("qa-model", Duration::from_secs(5), &never)
+                .unwrap()
+                .await;
+            assert_eq!(
+                asked.err(),
+                Some(Fault::refusal(
+                    409,
+                    LEASE_OF_ANOTHER_MODEL,
+                    Some(LEASE_MODEL_MISMATCH)
+                )),
+                "{named:?}"
+            );
+            assert_eq!(seen.all(), (1, 1, 1), "{named:?}");
+            let r = registry(&m);
+            let got = r
+                .put(&"a".repeat(32), fence(), &engine_ask(), &never)
+                .await
+                .unwrap();
+            assert_eq!(
+                (got.status, got.code.as_deref()),
+                (409, Some(LEASE_MODEL_MISMATCH)),
+                "{named:?}"
+            );
+            assert_eq!((r.size(), m.authority.inferences()), (0, 0), "{named:?}");
+            assert_eq!(seen.all(), (2, 2, 2), "{named:?}");
+        }
+    }
+
+    /// The wait in [`NativeHolds::gate`] itself, with the registry's own longest wait: without it the
+    /// request's own limit (15 minutes) would end this as the engine not answering (502).
+    #[tokio::test]
+    async fn a_lease_never_granted_ends_at_the_longest_wait_as_busy_and_holds_nothing() {
+        let (port, seen) = gated(&[FITS], Grant::Never).await;
+        let m = maint_at(Some("rust"), port);
+        let r = registry(&m);
+        let asking = {
+            let r = r.clone();
+            tokio::spawn(async move {
+                let never = Cancel::new();
+                let started = tokio::time::Instant::now();
+                let got = r.put(&"a".repeat(32), fence(), &engine_ask(), &never).await;
+                (got, started.elapsed())
+            })
+        };
+        // Queued at the gate, and counted meanwhile.
+        assert!(soon(|| seen.all() == (1, 1, 0)).await, "{:?}", seen.all());
+        assert_eq!(m.authority.inferences(), 1);
+        tokio::time::pause();
+        let (got, waited) = asking.await.unwrap();
+        let got = got.unwrap();
+        assert_eq!((got.status, got.code.as_deref()), (503, None));
+        assert_eq!(
+            got.body.unwrap(),
+            json!({"error": "The model is busy. Try again shortly."})
+        );
+        let longest = engine_admission::latch::MAX_WAIT;
+        assert!(
+            waited >= longest - Duration::from_secs(6)
+                && waited < longest + Duration::from_secs(60),
+            "{waited:?}"
+        );
+        assert_eq!((r.size(), m.authority.inferences()), (0, 0));
+        assert_eq!(
+            seen.all(),
+            (1, 1, 0),
+            "never granted, so nothing to give back"
+        );
     }
 }
