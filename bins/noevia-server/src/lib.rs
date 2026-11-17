@@ -52,6 +52,7 @@ pub mod embedding_background;
 pub mod export_routes;
 pub mod extraction;
 pub mod feature_context;
+pub mod framing_settings_routes;
 pub mod gdrive;
 pub mod gdrive_tools;
 pub mod health;
@@ -1166,6 +1167,14 @@ async fn handle(
         if let Some(kind) = fallback {
             return residual_fallback::serve(&app, req, p.to_string(), kind).await;
         }
+    }
+    // Chat framing settings (core routes/chat-framing.cjs): with NOEVIA_RUST_FRAMING_SETTINGS=1 the
+    // front answers the exact path, every method (framing_settings_routes.rs); unset, Node's.
+    if native.is_none()
+        && app.config.framing_settings
+        && whatwg.as_deref() == Some(framing_settings_routes::PATH)
+    {
+        return framing_settings_routes::serve(&app, req).await;
     }
     // Track R11: with NOEVIA_RUST_EMBEDDING_ADMIN=rust the front answers /api/embedding, every
     // method (embedding_admin_routes.rs); unset, the path stays Node's, as the routes file says.

@@ -492,12 +492,12 @@ fn unavailable() -> Response<Body> {
     )
 }
 
-enum BodyError {
+pub(crate) enum BodyError {
     TooLarge,
     Failed,
 }
 
-async fn read_body(mut body: Body) -> Result<Vec<u8>, BodyError> {
+pub(crate) async fn read_body(mut body: Body) -> Result<Vec<u8>, BodyError> {
     let read = async {
         let mut out = Vec::new();
         while let Some(frame) = body.frame().await {
