@@ -103,6 +103,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           path: core
           persist-credentials: false
           sparse-checkout: |

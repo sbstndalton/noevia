@@ -26,14 +26,17 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           path: ws
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           path: sib/noevia-core
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           path: sib/noevia-services
       - name: Lay out the noevia-shaped workspace
         # The job default (ws/apps/web or ws/services/...) only exists after this step: since the
@@ -94,14 +97,17 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           path: ws
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           path: sib/noevia-core
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           path: sib/noevia-services
       - name: Lay out the noevia-shaped workspace
         # The job default (ws/apps/web or ws/services/...) only exists after this step: since the
@@ -149,6 +155,8 @@ jobs:
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3 (v3.12.0)
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6 (v6.19.2)
         with:
+          secrets: |
+            gh_read=${{ secrets.NOEVIA_READ_TOKEN }}
           context: ${{ env.TREE }}
           file: ws/build/web.Dockerfile
           push: false
