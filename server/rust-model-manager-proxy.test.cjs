@@ -70,3 +70,28 @@ test('routes/models.cjs skips its own adopt when the front keeps the sweep', () 
   assert.ok(line > 0);
   assert.match(routes.split('\n')[line], /!require\('\.\.\/rust-model-manager-proxy\.cjs'\)\.frontOwnsSweep\(env\)/);
 });
+
+test('routes/models.cjs: this process\'s guard adopts at start unless the front keeps the sweep (run, not read)', async () => {
+  const { createModelRoutes } = require('./routes/models.cjs');
+  const start = async (env) => {
+    const asked = [];
+    const routes = createModelRoutes({
+      json() {}, env: { MODEL_LOADER_URL: 'http://synthetic.invalid', ...env },
+      modelManager: { holdMaintenance: async () => { asked.push('hold'); throw Object.assign(Error('no'), { status: 409 }); }, maintenanceBarrier: () => { asked.push('barrier'); return () => asked.push('lift'); } },
+      service: { modelScanCache: { clear() {} } },
+      fetchJson: async (url) => { asked.push(`GET ${url}`); return { ok: true, status: 200, body: { job: null } }; },
+    });
+    const adopted = await routes.sweepAdopted;
+    routes.cancelSweepAdopt();
+    return { adopted, asked };
+  };
+  const probe = 'GET http://synthetic.invalid/api/v1/benchmark/progress';
+  // Today (no switch, either switch alone, or a value that is not exactly `rust`): the adopt asks the loader.
+  for (const env of [{}, { [SWITCH]: 'rust' }, { [SWEEP_SWITCH]: 'rust' }, { [SWITCH]: 'rust', [SWEEP_SWITCH]: '1' }]) {
+    const { adopted, asked } = await start(env);
+    assert.equal(adopted, false, JSON.stringify(env));
+    assert.ok(asked.includes(probe), JSON.stringify({ env, asked }));
+  }
+  // The front keeps the sweep: no barrier, no loader call, no hold from this process.
+  assert.deepEqual(await start({ [SWITCH]: 'rust', [SWEEP_SWITCH]: 'rust' }), { adopted: false, asked: [] });
+});
