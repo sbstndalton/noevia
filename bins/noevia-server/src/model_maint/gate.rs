@@ -334,7 +334,7 @@ pub struct LeaseRefusal {
 }
 
 impl LeaseRefusal {
-    fn unavailable() -> Self {
+    pub(super) fn unavailable() -> Self {
         LeaseRefusal {
             status: 502,
             code: "engine_unavailable".into(),

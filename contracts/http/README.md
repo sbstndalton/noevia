@@ -314,10 +314,13 @@ their settle bound), replayed step by step against the Rust registry by `tests/l
 two refusal headers, the holds taken and given back in order, latches left). What a lease holds in the front
 (bins/noevia-server `model_maint/admission_latch.rs`): the maintenance exclusion, both ways, in the maintenance
 lease authority (an inference is refused while a lease is held, and no lease is granted, to the front or to Node,
-while a front-latched inference runs), and the inference gate's lease for an engine step. Not held there yet, and
-therefore reasons not to set the switch in production: the memory budget check before a load and the auto-tuner's
-owed re-read (Node's `prepareLoad`), the backfill's pause during a Diary exchange, and Node's own view of the front's
-counts (Node's titles and background work no longer see a front turn as busy).
+while a front-latched inference runs), and the inference gate's lease for an engine step. The memory budget check
+before a load stays Node's decision: every engine step asks `/internal/model-maintenance/load-refusal` before the
+queue; Node's refusal is the step's (409, its words and code), and with no answer from Node the step is refused (503),
+so no load is unchecked. An engine address with no inference gate refuses the step (502) rather than run it unqueued,
+so the switch needs the gate deployed. Not held there yet, and therefore reasons not to set the switch in production:
+the auto-tuner's owed re-read (Node's `prepareLoad` → `flushReload`), the backfill's pause during a Diary exchange, and
+Node's own view of the front's counts (Node's titles and background work no longer see a front turn as busy).
 
 **Moved: the Diary local exchange (`/api/diary/local-exchange`, capability `rust-diary-local-exchange`).**
 #2206 kept it on Node because it holds two pieces of Node memory for the whole life of its response: the

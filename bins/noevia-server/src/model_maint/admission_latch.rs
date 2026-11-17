@@ -11,19 +11,25 @@
 //!   `inferenceMaintenance`); while it is counted no maintenance lease is granted, to this front or to
 //!   Node ([`lease::Authority::enter_inference`], [`super::Maint::acquire`]);
 //! - **the engine's one-model queue** (`modelManager.acquireLease`): the inference gate's lease
-//!   ([`gate::Gate::lease`]), its refusal in the gate's words; without a gate nothing more.
+//!   ([`gate::Gate::lease`]), its refusal in the gate's words. Where nothing at the engine address is
+//!   a gate the step is refused (502, the engine's own "not answering"): Node ran such a step with the
+//!   budget check alone, this front does not run it at all, so nothing uses the engine unqueued;
+//! - **the memory budget check before a load** (`prepareLoad` → `overBudget`): still Node's decision,
+//!   asked of it for every engine step before the queue ([`super::node_lease::NodeLeases::load_refusal`],
+//!   core model-load-refusal.cjs). Its refusal is the step's (409, Node's words and code); with no
+//!   answer from Node the step is refused (503) and nothing is held: no load is ever unchecked.
 //!
 //! What it does not hold, because the decision is still in Node's memory (each is named in #2972's
 //! follow-ups; the switch must not be set in production before they are settled):
 //!
-//! - the memory budget check before a load (`prepareLoad` → `overBudget`) and the auto-tuner's owed
-//!   re-read (`flushReload`);
+//! - the auto-tuner's owed re-read before a load (`prepareLoad` → `flushReload`);
 //! - the long-document backfill's pause for a Diary exchange (`rag.foreground()`, advisory in Node too);
 //! - a machine's turn (`chatMachines`): crates/engine-admission keeps asking Node's latch for it.
 //!
 //! Node does not see these counts: its own maintenance gate counts only what Node itself runs. Every
 //! maintenance lease is granted by this front's authority, which is where the two meet.
 
+use super::node_lease::LoadDecision;
 use super::{gate, lease, Maint};
 use engine_admission::latch::{Fault, GateLease, Holds, Leave, Target, Wait};
 use engine_admission::MAINTENANCE_MESSAGE;
@@ -35,6 +41,8 @@ use std::time::Duration;
 const MAINTENANCE_CODE: &str = "inferenceMaintenance";
 /// How often a wait for the gate looks at the local flag, which wakes nobody.
 const TICK: Duration = Duration::from_millis(100);
+/// model-load-refusal.cjs: its own words when the budget could not be asked.
+const LOAD_UNCHECKED: &str = "The load could not be checked against the inference memory budget.";
 
 pub struct NativeHolds {
     maint: Arc<Maint>,
@@ -78,6 +86,27 @@ impl NativeHolds {
             return Err(Self::closed(""));
         }
         Ok(counted)
+    }
+
+    /// `prepareLoad(model)`'s budget check, which is Node's: its 409 as `prepareLoad` threw it, and
+    /// with no decision a refusal too.
+    async fn fits(&self, model: &str, gone: &Cancel) -> Result<(), Fault> {
+        let decided = tokio::select! {
+            () = gone.cancelled() => return Err(Fault::default()),
+            d = self.maint.node.load_refusal(model) => d,
+        };
+        match decided {
+            LoadDecision::Proceed => Ok(()),
+            LoadDecision::Refused(body) => match body.get("error").and_then(|e| e.as_str()) {
+                Some(words) => Err(Fault::refusal(
+                    409,
+                    words,
+                    body.get("code").and_then(|c| c.as_str()),
+                )),
+                None => Err(Fault::refusal(503, LOAD_UNCHECKED, None)),
+            },
+            LoadDecision::Unavailable => Err(Fault::refusal(503, LOAD_UNCHECKED, None)),
+        }
     }
 }
 
@@ -125,16 +154,19 @@ impl Holds for NativeHolds {
     ) -> Option<Wait<'a, Result<GateLease, Fault>>> {
         let gate = self.maint.gate.as_ref()?;
         Some(Box::pin(async move {
+            // `acquireLease`: `prepareLoad` first, then the gate's queue.
+            self.fits(model, gone).await?;
+            if gone.is_cancelled() {
+                return Err(Fault::default());
+            }
             let asked = tokio::select! {
                 () = gone.cancelled() => return Err(Fault::default()),
                 l = tokio::time::timeout(max_wait, gate.lease(model)) => l,
             };
             match asked {
-                // Nothing at the engine address is a gate: the step runs without its lease.
-                Ok(Ok(None)) => Ok(GateLease {
-                    header: None,
-                    release: Leave::none(),
-                }),
+                // Nothing at the engine address is a gate: nothing would queue this step behind the
+                // model in use, so it does not run.
+                Ok(Ok(None)) => Err(refusal(gate::LeaseRefusal::unavailable())),
                 Ok(Ok(Some(held))) => Ok(GateLease {
                     header: held.header().1.to_str().ok().map(str::to_owned),
                     release: Leave::new(move || drop(held)),
@@ -146,9 +178,8 @@ impl Holds for NativeHolds {
         }))
     }
 
-    fn budget<'a>(&'a self, _model: &'a str, _gone: &'a Cancel) -> Wait<'a, Result<(), Fault>> {
-        // Not decided here yet (module comment): the budget check is Node's.
-        Box::pin(async { Ok(()) })
+    fn budget<'a>(&'a self, model: &'a str, gone: &'a Cancel) -> Wait<'a, Result<(), Fault>> {
+        Box::pin(self.fits(model, gone))
     }
 
     fn machine_target(&self, _role: &str) -> Option<Target> {
@@ -204,12 +235,21 @@ mod tests {
     use super::*;
     use engine_admission::latch::{Fence, Registry, Session};
     use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn maint(switch: Option<&str>) -> Arc<Maint> {
+        maint_at(switch, 9)
+    }
+
+    /// `port`: where both Node and the engine are looked for.
+    fn maint_at(switch: Option<&str>, port: u16) -> Arc<Maint> {
         let mut env = vec![
             ("MODEL_MANAGER_KIND", "llamacpp".to_owned()),
-            ("MODEL_MANAGER_BASE_URL", "http://127.0.0.1:9/v1".to_owned()),
-            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_owned()),
+            (
+                "MODEL_MANAGER_BASE_URL",
+                format!("http://127.0.0.1:{port}/v1"),
+            ),
+            ("NOEVIA_LEGACY_UPSTREAM", format!("http://127.0.0.1:{port}")),
             (
                 "NOEVIA_PROJECT_STORE_TOKEN",
                 "synthetic-store-token-0123456789abcdef".to_owned(),
@@ -312,5 +352,138 @@ mod tests {
         assert_eq!(m.authority.inferences(), 1);
         assert_eq!(r.give_back(&d).status, 204);
         assert_eq!(m.authority.inferences(), 0);
+    }
+
+    /// Node and an engine address with no gate, on one port: Node answers the budget check with
+    /// `budget` (status, body), every gate path is a plain 404. Counts the asks of each.
+    async fn stub(budget: (u16, &'static str)) -> (u16, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        use axum::{
+            body::Body,
+            http::{Request, Response},
+        };
+        let (checks, queued) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (a, b) = (Arc::clone(&checks), Arc::clone(&queued));
+        let app = axum::Router::new().fallback(move |r: Request<Body>| {
+            let (checks, queued) = (Arc::clone(&a), Arc::clone(&b));
+            async move {
+                if r.uri().path() == "/internal/model-maintenance/load-refusal" {
+                    checks.fetch_add(1, Ordering::SeqCst);
+                    Response::builder()
+                        .status(budget.0)
+                        .body(Body::from(budget.1))
+                        .unwrap()
+                } else {
+                    if r.uri().path().contains("/gate/") {
+                        queued.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Response::builder().status(404).body(Body::empty()).unwrap()
+                }
+            }
+        });
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (port, checks, queued)
+    }
+
+    const OVER: &str = r#"{"refusal":{"error":"QA model is above the inference memory budget.","code":"overBudget"}}"#;
+
+    fn engine_ask() -> serde_json::Value {
+        json!({"model": "qa-model"})
+    }
+
+    #[tokio::test]
+    async fn a_model_above_nodes_budget_is_refused_before_the_queue() {
+        let (port, checks, queued) = stub((200, OVER)).await;
+        let m = maint_at(Some("rust"), port);
+        let holds = NativeHolds::new(Arc::clone(&m));
+        let never = Cancel::new();
+        let over = Fault::refusal(
+            409,
+            "QA model is above the inference memory budget.",
+            Some("overBudget"),
+        );
+        let asked = holds
+            .gate("qa-model", Duration::from_secs(5), &never)
+            .unwrap()
+            .await;
+        assert_eq!(asked.err(), Some(over.clone()));
+        assert_eq!(holds.budget("qa-model", &never).await.err(), Some(over));
+        assert_eq!(
+            (checks.load(Ordering::SeqCst), queued.load(Ordering::SeqCst)),
+            (2, 0),
+            "Node was asked each time and the gate never"
+        );
+        // Through the registry: Node's refusal, and nothing stays held.
+        let r = registry(&m);
+        let got = r
+            .put(&"a".repeat(32), fence(), &engine_ask(), &never)
+            .await
+            .unwrap();
+        assert_eq!((got.status, got.code.as_deref()), (409, Some("overBudget")));
+        assert_eq!((r.size(), m.authority.inferences()), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn without_nodes_budget_decision_nothing_is_admitted() {
+        let never = Cancel::new();
+        let unchecked = Some(Fault::refusal(503, LOAD_UNCHECKED, None));
+        // Node is not there; Node cannot decide (503); Node answers something else.
+        let (down, _, _) = stub((503, r#"{"error":"unchecked"}"#)).await;
+        let (odd, _, queued) = stub((200, r#"{"refusal":"no"}"#)).await;
+        for port in [9, down, odd] {
+            let m = maint_at(Some("rust"), port);
+            let holds = NativeHolds::new(Arc::clone(&m));
+            let asked = holds
+                .gate("qa-model", Duration::from_secs(5), &never)
+                .unwrap()
+                .await;
+            assert_eq!(asked.err(), unchecked, "{port}");
+            assert_eq!(
+                holds.budget("qa-model", &never).await.err(),
+                unchecked,
+                "{port}"
+            );
+            let r = registry(&m);
+            let got = r
+                .put(&"a".repeat(32), fence(), &engine_ask(), &never)
+                .await
+                .unwrap();
+            assert!(got.status >= 400, "{port}: {}", got.status);
+            assert_eq!((r.size(), m.authority.inferences()), (0, 0), "{port}");
+        }
+        assert_eq!(queued.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_missing_gate_fails_closed() {
+        // The budget allows the model, but nothing at the engine address is a gate.
+        let (port, checks, queued) = stub((200, r#"{"refusal":null}"#)).await;
+        let m = maint_at(Some("rust"), port);
+        let holds = NativeHolds::new(Arc::clone(&m));
+        let never = Cancel::new();
+        assert_eq!(holds.budget("qa-model", &never).await, Ok(()));
+        let asked = holds
+            .gate("qa-model", Duration::from_secs(5), &never)
+            .unwrap()
+            .await;
+        let fault = asked.err().unwrap();
+        assert_eq!(
+            (fault.status, fault.code.as_deref()),
+            (Some(502), Some("engine_unavailable"))
+        );
+        assert_eq!(
+            (checks.load(Ordering::SeqCst), queued.load(Ordering::SeqCst)),
+            (2, 1)
+        );
+        let r = registry(&m);
+        let got = r
+            .put(&"a".repeat(32), fence(), &engine_ask(), &never)
+            .await
+            .unwrap();
+        assert!(got.status >= 400, "{}", got.status);
+        assert_eq!((r.size(), m.authority.inferences()), (0, 0));
     }
 }

@@ -56,12 +56,14 @@ impl Holds for Counted {
     fn gate<'a>(
         &'a self,
         _model: &'a str,
-        _max_wait: Duration,
+        max_wait: Duration,
         _gone: &'a Cancel,
     ) -> Option<Wait<'a, Result<GateLease, Fault>>> {
         Some(Box::pin(async move {
             if self.queue.load(Ordering::SeqCst) {
-                std::future::pending::<()>().await;
+                // Still queued after the longest wait: the busy refusal, as the server's holds give it.
+                tokio::time::sleep(max_wait).await;
+                return Err(Fault::default());
             }
             Ok(GateLease {
                 header: Some("abc123".into()),
@@ -259,6 +261,41 @@ async fn a_caller_that_leaves_while_queued_holds_nothing() {
         (rig.registry.size(), held(&rig), rig.authority.held()),
         (0, 0, 0)
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_for_the_queue_that_times_out_holds_nothing() {
+    let rig = rig(Duration::from_millis(90));
+    rig.holds.queue.store(true, Ordering::SeqCst);
+    let asking = tokio::spawn({
+        let admission = Arc::clone(&rig.admission);
+        async move {
+            admission
+                .enter(Ask::Engine { model: "m" }, &Cancel::new())
+                .await
+                .err()
+                .map(|r| r.status)
+        }
+    });
+    tokio::time::sleep(engine_admission::latch::MAX_WAIT - Duration::from_secs(1)).await;
+    assert_eq!(held(&rig), 1, "the maintenance count, while queued");
+    assert!(!asking.is_finished());
+    // The longest wait (`MAX_WAIT_MS`) passes: the busy refusal, and the count is given back.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(asking.await.unwrap(), Some(503));
+    assert_eq!(
+        (rig.registry.size(), held(&rig), rig.authority.held()),
+        (0, 0, 0)
+    );
+    // The queue is free again: the next ask is latched.
+    rig.holds.queue.store(false, Ordering::SeqCst);
+    let lease = rig
+        .admission
+        .enter(Ask::Engine { model: "m" }, &Cancel::new())
+        .await
+        .unwrap();
+    assert_eq!((rig.registry.size(), held(&rig)), (1, 2));
+    drop(lease);
 }
 
 #[tokio::test]
