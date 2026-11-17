@@ -552,7 +552,9 @@ afterNativeReady(() => {
 // ── MCP toolboxes (master step 15): curated, discovered and bound by the Rust front (mcp_manifest.rs) ─────────
 // The curation data stays here as the source the front's copy is differential-tested against (noevia-rs
 // tests/mcp-discovery-oracle.cjs) and the tests read; nothing in this process binds boxes from it any more.
-const MCP_TOOLBOX_MANIFEST = require('./mcp-toolbox-manifest.cjs').buildToolboxManifest({ diaryMcpWrite:featureConstruction.diaryMcpWrite });
+// noevia#2858: the in-app storage file tools, answered by the Rust front only (off unless both are 1).
+const STORAGE_TOOLS = process.env.NOEVIA_RUST_STORAGE_TOOLS === '1' && process.env.NOEVIA_RUST_MCP_CALLS === '1';
+const MCP_TOOLBOX_MANIFEST = require('./mcp-toolbox-manifest.cjs').buildToolboxManifest({ diaryMcpWrite:featureConstruction.diaryMcpWrite, storageTools: STORAGE_TOOLS });
 
 // MCP server list and curated-box filter: parsed in mcp-servers.cjs.
 const { parseMcpServers, parseEnabledToolboxes, createToolboxOffered } = require('./mcp-servers.cjs');
@@ -1653,6 +1655,8 @@ if (require.main === module) {
       // the project's storage folder and is re-indexed identically, rather
       // than a second kind of file that only the model can make.
       writeTextFile: writeProjectTextFile,
+      // noevia#2858: list the storage file tools (the Rust front answers them).
+      storageTools: STORAGE_TOOLS,
       // #687: the same storage check the chat loop made for the approval card, for this call's account.
       storageAccount: () => { const userId = requestScope.getStore()?.workspace?.userId; try { const c = userId ? authService.getStorage(userId, true) : null; return c && storageClient.isBrowsable(c) ? require('./project-edit-target.cjs').storageAccount(c) : null; } catch { return null; } },
     });
