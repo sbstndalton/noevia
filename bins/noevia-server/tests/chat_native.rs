@@ -1132,6 +1132,18 @@ fn set_policy(data: &Path, user: &str, tool: &str, mode: &str) {
 /// turn's title and usage ops are the front's own (chat_saves.rs) and core's bridges for them are never called.
 static FRONT_SAVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The four bridge calls the front makes none of with those switches on.
+/// Recorded turns the second pass leaves out: each is a first-time turn, and this process already learnt
+/// what it teaches when the first pass ran it (the memory is process-wide, as in the server).
+const SAVES_NOT_REPEATED: &[(&str, &str)] = &[
+    (
+        "model_loads",
+        "the first pass timed this model's load, so a second load here announces an expected wait",
+    ),
+    (
+        "effort_rejected",
+        "the first pass learnt that this provider rejects the effort, so a second turn sends the hint at once without the warning",
+    ),
+];
 const SAVES_BRIDGES: [&str; 4] = [
     "POST /internal/chat/native/title-auto-named",
     "POST /internal/chat/native/title-save",
@@ -1578,6 +1590,7 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
     for case in &cases {
         let name = case.get("name").as_str().unwrap().to_string();
         if SKIPPED.iter().any(|(n, _)| *n == name)
+            || SAVES_NOT_REPEATED.iter().any(|(n, _)| *n == name)
             || only.as_ref().is_some_and(|o| *o != name)
             || case.get("input").get("titles").get("autoNamed") == &JValue::Bool(false)
         {
