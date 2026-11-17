@@ -191,6 +191,8 @@ struct Script {
     /// Track R16: the events core's diary-journal op was fed, in order, and whether it was finished.
     journal: Vec<JValue>,
     journal_finished: bool,
+    /// noevia#2805: the chat's partial file as a `probePartial` chunk read it mid-reply (`null`: none).
+    partials: Vec<JValue>,
 }
 
 impl Default for Script {
@@ -223,6 +225,7 @@ impl Default for Script {
             traced: 0,
             journal: Vec::new(),
             journal_finished: false,
+            partials: Vec::new(),
         }
     }
 }
@@ -476,6 +479,88 @@ async fn a_client_leaving_while_core_is_quiet_ends_cores_stream(
             return Err("quiet core: the front kept core's stream after the client left".into());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok(())
+}
+
+/// noevia#2805 (follow-up of #2750): the recorded `plain` turn, its reply held still for 4.8 s after its first words.
+/// Core's saver left a partial at the cut (another text, this start); the front clears it at the turn's start and its
+/// own 4 s saver goes on, so mid-reply the chat's partial is this reply's first words, marked running under this
+/// start; after `done` it is gone (the end state is the recording's, which has no partial). If the start of the turn
+/// closed the saver again, no partial would be there mid-reply; if it did not clear core's, the old text would be.
+async fn a_reply_past_the_savers_tick_has_its_partial(
+    fixture: &JValue,
+    cases: &[JValue],
+    current: &Arc<Mutex<Option<Shared>>>,
+) -> Result<(), String> {
+    let mut case = cases
+        .iter()
+        .find(|c| c.get("name").as_str() == Some("plain"))
+        .ok_or("partial saver: no recorded plain turn")?
+        .clone();
+    let chat = case
+        .get("input")
+        .get("body")
+        .get("chatId")
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    let JValue::Obj(input) = &mut case else {
+        return Err("partial saver: the case".into());
+    };
+    let Some(JValue::Obj(fields)) = input.iter_mut().find(|(k, _)| k == "input").map(|(_, v)| v)
+    else {
+        return Err("partial saver: no input".into());
+    };
+    let Some(JValue::Arr(rounds)) = fields
+        .iter_mut()
+        .find(|(k, _)| k == "chunks")
+        .map(|(_, v)| v)
+    else {
+        return Err("partial saver: no chunks".into());
+    };
+    let Some(JValue::Arr(first)) = rounds.first_mut() else {
+        return Err("partial saver: no first round".into());
+    };
+    // After the role frame and "Hello from ".
+    first.insert(2, js::obj([("probePartial", JValue::Num(4800.0))]));
+    let stale = js::obj([
+        ("role", js::s("assistant")),
+        ("content", js::s("QA partial core left at the cut")),
+        ("interrupted", JValue::Bool(true)),
+        ("running", js::obj([("start", js::s(START))])),
+    ]);
+    let name = server_projects::partial::file_for(Path::new(""), &chat)
+        .display()
+        .to_string();
+    let mut handoff = case.get("handoff").clone();
+    let mut files = match handoff.get("files") {
+        JValue::Obj(_) => handoff.get("files").clone(),
+        _ => js::obj::<&str>([]),
+    };
+    js::set(&mut files, &name, stale);
+    js::set(&mut handoff, "files", files);
+    js::set(&mut case, "handoff", handoff);
+    run_case(fixture, &case, current, None, false, false)
+        .await
+        .map_err(|e| format!("partial saver: {e}"))?;
+    let partials = current
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|s| s.lock().unwrap().partials.clone())
+        .unwrap_or_default();
+    let [mid] = partials.as_slice() else {
+        return Err(format!("partial saver: read {} times", partials.len()));
+    };
+    if mid.get("content").as_str() != Some("Hello from ")
+        || mid.get("running").get("start").as_str() != Some(START)
+        || mid.get("interrupted") != &JValue::Bool(true)
+    {
+        return Err(format!(
+            "partial saver: mid-reply the partial is {}",
+            js::stringify(mid)
+        ));
     }
     Ok(())
 }
@@ -1050,6 +1135,30 @@ async fn engine_service(
                     return;
                 }
                 JValue::Str(_) => return,
+                // noevia#2805: the reply holds still past the 4 s saver's tick, and the chat's partial file is read.
+                _ if c.get("probePartial").as_num().is_some() => {
+                    let ms = c.get("probePartial").as_num().unwrap_or(0.0).max(0.0);
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    tokio::time::sleep(Duration::from_millis(ms as u64)).await;
+                    let mut sc = s2.lock().unwrap();
+                    let chat = sc
+                        .case
+                        .get("input")
+                        .get("body")
+                        .get("chatId")
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string();
+                    let read = server_projects::store::user_dir(&sc.data, &sc.user)
+                        .ok()
+                        .and_then(|dir| {
+                            std::fs::read_to_string(server_projects::partial::file_for(&dir, &chat))
+                                .ok()
+                        })
+                        .and_then(|t| wtf16::parse(&t).ok())
+                        .unwrap_or(JValue::Null);
+                    sc.partials.push(read);
+                }
                 // The recorder's clock moves on (a skill check is due once a second): so does this one.
                 _ if c.get("tick").as_num().is_some() => {
                     let ms = c.get("tick").as_num().unwrap_or(0.0).max(0.0);
@@ -1584,6 +1693,11 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
     }
     if only.is_none() {
         if let Err(e) = a_client_leaving_while_core_is_quiet_ends_cores_stream(&cases[0]).await {
+            failures.push(e);
+        }
+        if let Err(e) =
+            a_reply_past_the_savers_tick_has_its_partial(&fixture, &cases, &current).await
+        {
             failures.push(e);
         }
     }
