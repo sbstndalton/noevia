@@ -315,6 +315,19 @@ fn a_key_that_leaves_the_base_is_refused_without_a_request() {
             "../Diary-other/file.md",
             "../../../../etc/passwd",
             "..",
+            // Refused outright, wherever they would lead: encoded dots and separators,
+            // backslashes, control characters, empty segments.
+            "%2e%2e/file.md",
+            "a/%2E%2E/%2e%2e/file.md",
+            "a%2fb.md",
+            "a%2Fb.md",
+            "a%5cb.md",
+            "..\\other\\file.md",
+            "a\\b.md",
+            "a//file.md",
+            "a/b//",
+            "a/\u{0}b.md",
+            "a/b\n.md",
         ] {
             let refused = |got: Result<(), Error>| match got {
                 Err(Error::Value(message)) => {

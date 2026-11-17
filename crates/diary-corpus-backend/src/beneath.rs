@@ -8,6 +8,7 @@
 //! and one that appears afterwards is refused instead of followed.
 
 use crate::realpath::join;
+use crate::trace::{note, show};
 use rustix::fs::{fsync, mkdirat, open, openat, statat, AtFlags, FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
 use std::os::fd::{AsFd, OwnedFd};
@@ -68,8 +69,11 @@ fn refused(dir: &OwnedFd, name: &[u8], err: Errno, last: bool) -> Walk {
 
 /// A descriptor of the directory `dir` (a resolved path under `root`), reached from the root
 /// without following a symlink. With `create`, missing directories are made (mode 0777 before
-/// the umask, as `Path.mkdir(parents=True)` does) and each parent that gained one is synced, so
-/// a file written into a new nested directory does not vanish with its ancestors after a crash.
+/// the umask, as `Path.mkdir(parents=True)` does) and the parent of EVERY component is synced
+/// before the walk goes on, whether this call made the component or found it: another writer
+/// (another process: there is no lock across processes) may have made it a moment ago and not
+/// synced it yet, and this call cannot tell. So when a write through the returned descriptor is
+/// reported, every directory entry between the root and the file is on disk.
 pub(crate) fn open_dir(root: &[u8], dir: &[u8], create: bool) -> Result<OwnedFd, Walk> {
     let parts = components(root, dir).ok_or(Walk::Escaped)?;
     // The root is the operator's configured (and resolved) folder: its own name is trusted.
@@ -86,15 +90,13 @@ pub(crate) fn open_dir(root: &[u8], dir: &[u8], create: bool) -> Result<OwnedFd,
     let count = parts.len();
     for (index, part) in parts.into_iter().enumerate() {
         let last = index + 1 == count;
+        let above = at.clone();
         at = join(&at, part);
         let next = match openat(&fd, part, dir_flags(), Mode::empty()) {
             Ok(next) => next,
             Err(Errno::NOENT) if create => {
                 match mkdirat(&fd, part, Mode::RWXU | Mode::RWXG | Mode::RWXO) {
-                    Ok(()) => fsync(&fd).map_err(|err| Walk::Create {
-                        err,
-                        at: at.clone(),
-                    })?,
+                    Ok(()) => note(|| format!("mkdir {}", show(&at))),
                     // Made by another writer in the meantime: `exist_ok`.
                     Err(Errno::EXIST) => {}
                     Err(err) => return Err(Walk::Create { err, at }),
@@ -104,6 +106,13 @@ pub(crate) fn open_dir(root: &[u8], dir: &[u8], create: bool) -> Result<OwnedFd,
             }
             Err(err) => return Err(refused(&fd, part, err, last)),
         };
+        if create {
+            fsync(&fd).map_err(|err| Walk::Create {
+                err,
+                at: at.clone(),
+            })?;
+            note(|| format!("sync-dir {}", show(&above)));
+        }
         fd = next;
     }
     Ok(fd)

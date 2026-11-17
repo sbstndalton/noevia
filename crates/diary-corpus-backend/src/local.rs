@@ -3,6 +3,7 @@
 use crate::beneath::{is_symlink, lstat, open_dir, Walk};
 use crate::error::ignorable;
 use crate::realpath::{join, name, parent, resolve, within};
+use crate::trace::{note, show};
 use crate::volume::check_volume;
 use crate::{CorpusBackend, Entry, Error, Put, PutOutcome};
 use rustix::fs::{
@@ -80,9 +81,16 @@ fn expanduser(root: &str) -> Result<Vec<u8>, Error> {
 /// pathlib's `Path.mkdir(mode, parents, exist_ok)`, error precedence included: a missing
 /// parent is created first (with `exist_ok=True`), and any other failure is forgiven only
 /// for `exist_ok` when the path is a directory afterwards.
+///
+/// Beyond Python (README D13): the parent of every directory this call makes is synced before
+/// it returns, so a root made here (and its new ancestors) survives a crash; a directory that
+/// exists already gets the same sync, since its creator may not have reached its own yet.
 pub(crate) fn mkdir(path: &[u8], mode: u32, parents: bool, exist_ok: bool) -> Result<(), Error> {
     match fs::DirBuilder::new().mode(mode).create(os(path)) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            note(|| format!("mkdir {}", show(path)));
+            sync_parent(path, true)
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let up = parent(path);
             if !parents || up == crate::realpath::pure(path) {
@@ -95,8 +103,27 @@ pub(crate) fn mkdir(path: &[u8], mode: u32, parents: bool, exist_ok: bool) -> Re
             if !exist_ok || !is_dir(path)? {
                 return Err(Error::io(&e, path));
             }
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                sync_parent(path, false)?;
+            }
             Ok(())
         }
+    }
+}
+
+/// Sync the directory that holds `path`. `made`: this call created `path`, so the sync must
+/// succeed; otherwise a parent this user may not open (an existing root under a folder it cannot
+/// read) is left alone, as it cannot be synced by this user at all.
+fn sync_parent(path: &[u8], made: bool) -> Result<(), Error> {
+    let up = parent(path);
+    match File::open(os(&up)) {
+        Ok(dir) => {
+            dir.sync_all().map_err(|e| Error::fd(&e))?;
+            note(|| format!("sync-dir {}", show(&up)));
+            Ok(())
+        }
+        Err(e) if !made && e.kind() == io::ErrorKind::PermissionDenied => Ok(()),
+        Err(e) => Err(Error::io(&e, &up)),
     }
 }
 
@@ -322,10 +349,14 @@ impl LocalBackend {
             file.write_all(data).map_err(|e| Error::fd(&e))?;
             file.flush().map_err(|e| Error::fd(&e))?;
             file.sync_all().map_err(|e| Error::fd(&e))?;
+            note(|| "sync-file".to_owned());
             drop(file);
             renameat(dir, temp_leaf.as_slice(), dir, leaf)
                 .map_err(|e| Error::io2(&e.into(), &temp, Some(&target)))?;
-            fsync(dir).map_err(|e| Error::fd(&e.into()))
+            note(|| format!("rename {}", show(&target)));
+            fsync(dir).map_err(|e| Error::fd(&e.into()))?;
+            note(|| format!("sync-dir {}", show(dir_path)));
+            Ok(())
         })();
         // Python's `finally: os.unlink(temp)`: an unlink failure other than "not found"
         // replaces whatever the write raised.
@@ -411,7 +442,10 @@ impl CorpusBackend for LocalBackend {
             });
         }
         let (dir_path, leaf) = (parent(&target), name(&target));
-        // `target.parent.mkdir(parents=True, exist_ok=True)`, each new ancestor synced.
+        // Under the write lock from here (Python locks after its mkdir): a writer of this
+        // process never sees a directory another one is still making.
+        let _guard = self.lock();
+        // `target.parent.mkdir(parents=True, exist_ok=True)`, every ancestor's entry synced.
         let dir = match open_dir(&self.root, &dir_path, true) {
             Ok(dir) => dir,
             Err(Walk::Open {
@@ -429,7 +463,6 @@ impl CorpusBackend for LocalBackend {
             }) => return Err(Error::io(&io::Error::from_raw_os_error(17), &dir_path)),
             Err(walk) => return Err(walk_error(walk, path, &dir_path)),
         };
-        let _guard = self.lock();
         let current = match Self::open_in(&dir, &leaf, path)? {
             Ok(file) => Self::read_all(Some(file))?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -477,7 +510,10 @@ impl CorpusBackend for LocalBackend {
             .map_err(|walk| walk_error(walk, path, &target))?;
         let mode = Mode::RWXU | Mode::RGRP | Mode::XGRP | Mode::ROTH | Mode::XOTH;
         mkdirat(&dir, name(&target).as_slice(), mode).map_err(|e| Error::io(&e.into(), &target))?;
-        fsync(&dir).map_err(|e| Error::fd(&e.into()))
+        note(|| format!("mkdir {}", show(&target)));
+        fsync(&dir).map_err(|e| Error::fd(&e.into()))?;
+        note(|| format!("sync-dir {}", show(&parent(&target))));
+        Ok(())
     }
 
     fn exists(&self, path: &str) -> Result<bool, Error> {
@@ -585,6 +621,89 @@ mod tests {
         assert_eq!(expanduser("/a").unwrap(), b"/a");
         assert_eq!(expanduser("data/corpus").unwrap(), b"data/corpus");
         assert!(matches!(expanduser("~other/x"), Err(Error::Runtime(_))));
+    }
+
+    fn steps(root: &std::path::Path) -> Vec<String> {
+        let prefix = format!("{}/", root.display());
+        let whole = root.display().to_string();
+        crate::trace::take()
+            .into_iter()
+            .map(|step| step.replace(&prefix, "").replace(&whole, "<root>"))
+            .collect()
+    }
+
+    /// The order that decides what survives a crash: a directory's entry is synced into its
+    /// parent before anything is made inside it, the file's bytes before the rename, the
+    /// rename before success is reported.
+    #[test]
+    fn a_first_nested_write_syncs_every_new_entry_in_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let root = base.join("new/root");
+        let backend = LocalBackend::open(root.to_str().unwrap(), None, None).unwrap();
+        // The root and its missing ancestor, each synced into its parent as it is made.
+        assert_eq!(
+            steps(&base),
+            [
+                "mkdir new",
+                "sync-dir <root>",
+                "mkdir new/root",
+                "sync-dir new"
+            ]
+        );
+        backend.put("a/b/f.md", b"x", &Put::default()).unwrap();
+        assert_eq!(
+            steps(&root),
+            [
+                "mkdir a",
+                "sync-dir <root>",
+                "mkdir a/b",
+                "sync-dir a",
+                "sync-file",
+                "rename a/b/f.md",
+                "sync-dir a/b"
+            ]
+        );
+    }
+
+    /// A directory that already exists may have been made a moment ago by a writer that has
+    /// not synced it yet: a later write syncs every entry on its path again before it reports.
+    #[test]
+    fn a_write_into_existing_directories_still_syncs_their_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let root = base.join("root");
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        let backend = LocalBackend::open(root.to_str().unwrap(), None, None).unwrap();
+        // The root exists: its entry is synced all the same (its creator may not have).
+        assert_eq!(steps(&base), ["sync-dir <root>"]);
+        backend.put("a/b/f.md", b"x", &Put::default()).unwrap();
+        let expected = [
+            "sync-dir <root>",
+            "sync-dir a",
+            "sync-file",
+            "rename a/b/f.md",
+            "sync-dir a/b",
+        ];
+        assert_eq!(steps(&root), expected);
+        // An overwrite: the same order.
+        let again = Put {
+            if_none_match: String::new(),
+            ..Put::default()
+        };
+        backend.put("a/b/f.md", b"y", &again).unwrap();
+        assert_eq!(steps(&root), expected);
+        // A refused precondition writes and renames nothing.
+        assert!(!backend.put("a/b/f.md", b"z", &Put::default()).unwrap().ok);
+        assert_eq!(steps(&root), ["sync-dir <root>", "sync-dir a"]);
+        // A file in the root, and a new collection.
+        backend.put("top.md", b"x", &Put::default()).unwrap();
+        assert_eq!(
+            steps(&root),
+            ["sync-file", "rename top.md", "sync-dir <root>"]
+        );
+        backend.create_directory("a/c").unwrap();
+        assert_eq!(steps(&root), ["mkdir a/c", "sync-dir a"]);
     }
 
     #[test]

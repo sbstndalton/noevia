@@ -21,6 +21,7 @@ pub mod realpath;
 pub mod s3;
 pub mod snapshot;
 pub mod tenant;
+mod trace;
 pub mod volume;
 pub mod webdav;
 

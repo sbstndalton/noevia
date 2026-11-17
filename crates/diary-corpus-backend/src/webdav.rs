@@ -110,6 +110,25 @@ fn normalize_path(path: &str) -> String {
     out.join("/")
 }
 
+/// Whether a key is in the plain form the corpus uses: segments separated by single slashes.
+/// Refused outright (README D12) instead of encoded or rebased: a backslash or a control
+/// character anywhere, a percent-encoded dot, slash or backslash (`%2e`, `%2f`, `%5c`: a server
+/// that decodes twice would read a separator or a dot segment), and an empty segment (`a//b`).
+/// Leading slashes are dropped as Python's `_path` drops them (callers name keys both ways, the
+/// recordings include `/2026/11/14.md`), and one trailing slash names a collection.
+fn plain_key(key: &str) -> bool {
+    if key.chars().any(|c| c == '\\' || c.is_control()) {
+        return false;
+    }
+    let lower = key.to_ascii_lowercase();
+    if ["%2e", "%2f", "%5c"].iter().any(|seq| lower.contains(seq)) {
+        return false;
+    }
+    let key = key.trim_start_matches('/');
+    let key = key.strip_suffix('/').unwrap_or(key);
+    key.is_empty() || key.split('/').all(|segment| !segment.is_empty())
+}
+
 /// Whether the normalised request path `path` is the normalised base or lies below it.
 fn under_base(base: &str, path: &str) -> bool {
     let base = base.trim_end_matches('/');
@@ -261,12 +280,18 @@ impl<T: Transport> WebDavBackend<T> {
     /// Named difference (README D12): Python sends whatever the dot segments make of the key;
     /// a key that leaves the configured base (`../other/file`) is refused here.
     fn contained(&self, remote: &str) -> Result<String, Error> {
-        let path = normalize_path(&format!("{}{}", self.raw_base_path, Self::rel(remote)));
-        if !under_base(&normalize_path(&self.raw_base_path), &path) {
-            return Err(Error::Value(format!(
+        let refused = || {
+            Error::Value(format!(
                 "corpus path escapes configured base: {}",
                 crate::py::str_repr(remote)
-            )));
+            ))
+        };
+        if !plain_key(remote) {
+            return Err(refused());
+        }
+        let path = normalize_path(&format!("{}{}", self.raw_base_path, Self::rel(remote)));
+        if !under_base(&normalize_path(&self.raw_base_path), &path) {
+            return Err(refused());
         }
         Ok(path)
     }
@@ -537,6 +562,8 @@ impl<T: Transport> CorpusBackend for WebDavBackend<T> {
     }
 
     fn list_dir(&self, path: &str) -> Result<Vec<Entry>, Error> {
+        // The key as the caller gave it: the trimming below would hide a malformed tail.
+        self.contained(path)?;
         let target = format!("{}/", path.trim_end_matches('/'));
         let headers = [("Depth", "1"), ("Content-Type", "application/xml")];
         let response = self.request("PROPFIND", &target, &headers, PROPFIND.as_bytes(), None)?;
