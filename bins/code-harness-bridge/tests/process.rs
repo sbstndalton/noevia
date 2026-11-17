@@ -88,6 +88,8 @@ fn start(bridge: &Bridge, dir: &Path, script: &[&str], env: &[(&str, &str)]) -> 
     };
     command
         .env_clear()
+        // The supervisor starts the bridge in the task's workspace.
+        .current_dir(dir)
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", dir)
         .env("PI_COMMAND", &harness)

@@ -43,6 +43,7 @@
 //!   reference may send a lone surrogate).
 
 use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
@@ -90,6 +91,13 @@ pub trait Harness {
     fn write(&mut self, command: &Value);
     /// SIGTERM the harness's process group, SIGKILL after [`KILL_GRACE_MS`] if it is still there.
     fn kill(&mut self);
+}
+
+/// `cwd` resolved (symlinks, `..`) against `workspace`, if the result is `workspace` or inside it.
+/// `workspace` must already be canonical; a `cwd` that does not exist is refused.
+pub fn confine_cwd(workspace: &Path, cwd: &str) -> Option<PathBuf> {
+    let resolved = workspace.join(cwd).canonicalize().ok()?;
+    resolved.starts_with(workspace).then_some(resolved)
 }
 
 /// `piArgsFor(env)`: the reviewed harness arguments for a task whose private HOME is `home`.
@@ -315,6 +323,7 @@ enum Deferred {
 #[derive(Debug)]
 pub struct Bridge {
     home: Option<String>,
+    workspace: Option<PathBuf>,
     ask_timeout_ms: u64,
     next_ask: u64,
     waiting: BTreeMap<String, Ask>,
@@ -335,10 +344,19 @@ pub struct Bridge {
 }
 
 impl Bridge {
+    /// Confine `session/new`'s `cwd` to `workspace` (canonical: the directory the supervisor
+    /// started the bridge in). Unconfined bridges are for the state-machine tests only.
+    #[must_use]
+    pub fn confined_to(mut self, workspace: PathBuf) -> Self {
+        self.workspace = Some(workspace);
+        self
+    }
+
     /// A bridge for a task whose HOME is `home`, asking the client with `ask_timeout_ms`.
     pub fn new(home: Option<String>, ask_timeout_ms: u64) -> Self {
         Self {
             home,
+            workspace: None,
             ask_timeout_ms,
             next_ask: 1,
             waiting: BTreeMap::new(),
@@ -502,7 +520,13 @@ impl Bridge {
         if self.session {
             return Err((-32602, "One session per bridge".to_owned()));
         }
-        let cwd = params.get("cwd").and_then(Value::as_str).map(str::to_owned);
+        let mut cwd = params.get("cwd").and_then(Value::as_str).map(str::to_owned);
+        if let (Some(workspace), Some(asked)) = (&self.workspace, &cwd) {
+            let inside = confine_cwd(workspace, asked).ok_or_else(|| {
+                (-32602, "That folder is outside this task's workspace".to_owned())
+            })?;
+            cwd = Some(inside.to_string_lossy().into_owned());
+        }
         let args = harness_args(self.home.as_deref()).map_err(|e| (-32603, e))?;
         let spawned = h.spawn(cwd.as_deref(), &args);
         self.session = true;
