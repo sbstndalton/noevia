@@ -82,6 +82,7 @@ pub mod history;
 pub mod history_sanitize;
 pub mod import;
 pub mod in_progress;
+pub mod inapp_search;
 pub mod instruction_skills;
 pub mod journal;
 pub mod js;
