@@ -194,7 +194,10 @@ fn plain_shape_plans_every_edit_and_applies_byte_exact() {
     assert_eq!(after[INDEX], INDEX_AFTER);
     assert_eq!(after[TEST], TEST_AFTER);
     assert_eq!(after["server/connectors.cjs"], CONNECTORS);
-    assert_eq!(check_functions(&t, &after, std::slice::from_ref(&p)), Vec::new());
+    assert_eq!(
+        check_functions(&t, &after, std::slice::from_ref(&p)),
+        Vec::new()
+    );
     // Another stage: nothing changes.
     assert_eq!(apply_functions(&t, &[p], &[Stage::Plain]).unwrap(), t);
 }
