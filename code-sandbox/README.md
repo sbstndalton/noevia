@@ -159,6 +159,20 @@ build the image from reconciled pins and verify both binary permissions and
 the complete ACP, pi bridge, verifier and container isolation paths in a
 separate nonproduction qualification.
 
+## CODE_HARNESS_BRIDGE_IMPL=js|rust (native pi bridge)
+
+`bins/code-harness-bridge` in noevia-rs is the native port of `pi-acp-bridge.cjs` (same protocol,
+approvals, refusal reasons and session end; the framing and `toolCallFor` are the shared Rust
+crate, as under `SANDBOX_BRIDGE_IMPL=rust`). The Dockerfile builds it only from its own source
+pin, `CODE_HARNESS_BRIDGE_RS_REF` + `CODE_HARNESS_BRIDGE_RS_SHA256`, which are empty: until a
+reviewed noevia-rs main commit is pinned, the image holds no bridge binary. The default is `js`.
+With `rust`, the selector accepts only the image's pi bridge configuration (`CODE_HARNESS_COMMAND`
+node, `CODE_HARNESS_ARGS=/srv/pi-acp-bridge.cjs`) and replaces it with
+`/usr/local/libexec/noevia/harness-bridge/code-harness-bridge` (no arguments) under either
+supervisor. A missing, non-executable or symlinked binary refuses startup; it never falls back to
+the JS bridge. Any other value refuses too. The native supervisor accepts that path only when this
+selector chose it.
+
 ## pi (not installed by default)
 
 pi has no permission prompts of its own and speaks JSONL RPC rather than ACP. noevia pins it with

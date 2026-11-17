@@ -49,6 +49,32 @@ RUN cargo build --locked --release -p code-sandbox-supervisor --bins \
  && test -x target/release/code-sandbox-supervisor \
  && test -x target/release/code-sandbox-session-exec
 
+# The native harness bridge (noevia-rs bins/code-harness-bridge, the port of pi-acp-bridge.cjs),
+# used only with CODE_HARNESS_BRIDGE_IMPL=rust (default js). It has its own source pin, empty until a
+# reviewed noevia-rs main commit is pinned here: with an empty pin these two stages fetch and build
+# nothing, the image ships no bridge binary and the selector refuses CODE_HARNESS_BRIDGE_IMPL=rust.
+FROM node:22-bookworm-slim AS harness-bridge-src
+ARG CODE_HARNESS_BRIDGE_RS_REF=
+ARG CODE_HARNESS_BRIDGE_RS_SHA256=
+RUN set -eu; mkdir /harness-bridge-rs; \
+    if [ -z "$CODE_HARNESS_BRIDGE_RS_REF$CODE_HARNESS_BRIDGE_RS_SHA256" ]; then exit 0; fi; \
+    printf '%s\n' "$CODE_HARNESS_BRIDGE_RS_REF" | grep -Eq '^[0-9a-f]{40}$'; \
+    printf '%s\n' "$CODE_HARNESS_BRIDGE_RS_SHA256" | grep -Eq '^[0-9a-f]{64}$'; \
+    node -e 'fetch(process.argv[1]).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.arrayBuffer()}).then(b=>require("fs").writeFileSync("/harness-bridge-rs.tgz",Buffer.from(b))).catch(e=>{console.error(e.message);process.exit(1)})' \
+      "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$CODE_HARNESS_BRIDGE_RS_REF"; \
+    echo "$CODE_HARNESS_BRIDGE_RS_SHA256  /harness-bridge-rs.tgz" | sha256sum -c -; \
+    tar -xzf /harness-bridge-rs.tgz --strip-components=1 -C /harness-bridge-rs && rm /harness-bridge-rs.tgz
+
+FROM rust:1.99-slim-bookworm AS harness-bridge
+ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
+COPY --from=harness-bridge-src /harness-bridge-rs /src
+WORKDIR /src
+RUN set -eu; mkdir /out; \
+    if [ ! -f Cargo.toml ]; then exit 0; fi; \
+    cargo build --locked --release -p code-harness-bridge --bin code-harness-bridge; \
+    test -x target/release/code-harness-bridge; \
+    cp target/release/code-harness-bridge /out/code-harness-bridge
+
 # The verifier source pin is a canonical Git-export content digest. It is
 # independent of codeload gzip timestamps; the bounded validator checks every
 # path/type/executable bit/content before extracting any build input.
@@ -93,6 +119,7 @@ WORKDIR /srv
 # pi-acp-bridge.cjs: noevia's own ACP bridge for pi (routes pi's approvals to noevia). Used only
 # when the image installs pi (HARNESS_PACKAGE=@earendil-works/pi-coding-agent) and runs with
 # CODE_HARNESS_COMMAND=node CODE_HARNESS_ARGS=/srv/pi-acp-bridge.cjs and CODE_HARNESS_NAME=pi on web.
+# CODE_HARNESS_BRIDGE_IMPL=rust (default js) swaps that bridge for the native one at its fixed path.
 # The verifier is native-only. Its frozen Node reference stays in tests/oracles and
 # is never installed as a production fallback.
 COPY supervisor.cjs pi-acp-bridge.cjs ./
@@ -105,6 +132,9 @@ COPY --from=sandbox-bridge /out/sandbox-bridge.wasm ./wasm/sandbox-bridge.wasm
 COPY --from=native-supervisor --chmod=0555 /src/target/release/code-sandbox-supervisor /usr/local/libexec/noevia/code-sandbox-supervisor
 COPY --from=native-supervisor --chmod=0555 /src/target/release/code-sandbox-session-exec /usr/local/libexec/noevia/code-sandbox-session-exec
 COPY --from=native-verifier --chmod=0555 /src/target/release/code-verify-native /usr/local/libexec/noevia/code-verify-native
+# The native harness bridge, when its pin is set (else this directory is empty). Its own directory, so an
+# empty build leaves nothing beside the supervisor.
+COPY --from=harness-bridge --chmod=0555 /out/ /usr/local/libexec/noevia/harness-bridge/
 RUN /usr/local/libexec/noevia/code-verify-native --capabilities | node -e 'let s="";process.stdin.on("data",b=>s+=b);process.stdin.on("end",()=>{const c=JSON.parse(s);if(c.probe!=="source-capability"||c.nativeVerifier!==true||c.oneShot!==true||c.readiness!=="requires-isolated-namespace-init"||c.requestMaxBytes!==65536||!c.capabilities.includes("noevia-code-verify/1"))process.exit(1)})'
 COPY --chmod=0555 native-supervisor-entrypoint.sh /srv/native-supervisor-entrypoint.sh
 # The verifier's socket directory: root's, 0770, so a fresh named volume inherits that owner and
@@ -119,6 +149,7 @@ ENV PORT=8030 \
     CODE_HARNESS_COMMAND=opencode \
     CODE_HARNESS_ARGS=acp \
     CODE_SANDBOX_SUPERVISOR_IMPL=node \
+    CODE_HARNESS_BRIDGE_IMPL=js \
     HARNESS_VERSION=${HARNESS_VERSION}
 EXPOSE 8030
 
