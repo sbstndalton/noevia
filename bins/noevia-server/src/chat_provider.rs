@@ -395,7 +395,7 @@ pub enum Setup {
 pub struct SigninTurn {
     plan: SigninPlan,
     engine: crate::signin_turn::SigninEngine<crate::signin_wire::FrontAccounts>,
-    check: Box<dyn Fn() -> Result<(), &'static str> + Send + Sync>,
+    check: crate::signin_drive::FrontCheck,
 }
 
 /// A build without the sign-in transport never has a sign-in turn.
@@ -408,14 +408,11 @@ impl SigninTurn {
     /// front has no broker or backend client.
     pub fn new(app: &Arc<App>, user: &str, plan: SigninPlan) -> Result<SigninTurn, &'static str> {
         let engine = crate::signin_drive::front_engine(app, &plan)?;
-        let check = crate::signin_drive::account_check(
-            crate::signin_drive::front_live(app),
-            user.to_string(),
-        );
+        let check = crate::signin_drive::FrontCheck::new(app, user.to_string());
         Ok(SigninTurn {
             plan,
             engine,
-            check: Box::new(check),
+            check,
         })
     }
 
@@ -1336,7 +1333,7 @@ mod tests {
             const { assert!(!EXTERNAL_EGRESS_CLEARED) };
             assert!(!signin_offered());
             assert_eq!(Signin::OFF.caps, "");
-            assert!(!Signin::OFF.cleared);
+            const { assert!(!Signin::OFF.cleared) };
         }
 
         /// What core's refusal (as chat-upstream ports it) answers a sign-in row for this front's caps: lifted only

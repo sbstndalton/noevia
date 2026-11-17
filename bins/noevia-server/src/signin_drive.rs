@@ -115,6 +115,30 @@ where
     }
 }
 
+/// [`account_check`] over [`front_live`] as a named type (see [`crate::signin_host::Recheck`]).
+pub struct FrontCheck {
+    app: Arc<App>,
+    user: String,
+}
+
+impl FrontCheck {
+    pub fn new(app: &Arc<App>, user: String) -> Self {
+        FrontCheck {
+            app: Arc::clone(app),
+            user,
+        }
+    }
+}
+
+impl crate::signin_host::Recheck for FrontCheck {
+    fn check(&self) -> Result<(), &'static str> {
+        match off_the_reactor(|| read_live(&self.app, &self.user)) {
+            Ok(true) => Ok(()),
+            Ok(false) | Err(()) => Err(NOT_ACTIVE),
+        }
+    }
+}
+
 /// core `asUser` over the front's account store: a `users` row that is not disabled; `Err` when
 /// it cannot be read (the same query as edit_target_native.rs).
 ///
@@ -173,7 +197,7 @@ pub async fn run<H, A, C>(
 where
     H: Host,
     A: Accounts + Clone,
-    C: Fn() -> Result<(), &'static str> + Sync,
+    C: crate::signin_host::Recheck,
 {
     // The inner host's stores, tools and approvals are its user's: the plan's owner only.
     if engine.user != plan.owner

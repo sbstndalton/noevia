@@ -57,8 +57,24 @@ pub struct SigninBinding {
     pub expires_ms: f64,
 }
 
-/// The native turn's host for a sign-in row turn. `C` is the caller's re-check before each
-/// request (the turn's user still active and still the sign-in's owner), with the error text.
+/// The caller's re-check before each request (the turn's user still active and still the
+/// sign-in's owner), with the error text. Any `Fn() -> Result<(), &'static str>` is one. The front
+/// passes a named type instead of a boxed closure: the check lives in the spawned turn, and rustc
+/// cannot prove that task `Send` when a closure type naming `&'static str` is held across its awaits.
+pub trait Recheck: Sync {
+    fn check(&self) -> Result<(), &'static str>;
+}
+
+impl<F> Recheck for F
+where
+    F: Fn() -> Result<(), &'static str> + Sync,
+{
+    fn check(&self) -> Result<(), &'static str> {
+        self()
+    }
+}
+
+/// The native turn's host for a sign-in row turn. `C` is the caller's [`Recheck`].
 pub struct SigninHost<'a, H, A, C> {
     inner: &'a H,
     engine: SigninEngine<A>,
@@ -70,7 +86,7 @@ impl<'a, H, A, C> SigninHost<'a, H, A, C>
 where
     H: Host,
     A: Accounts + Clone,
-    C: Fn() -> Result<(), &'static str> + Sync,
+    C: Recheck,
 {
     pub fn new(inner: &'a H, engine: SigninEngine<A>, binding: SigninBinding, check: C) -> Self {
         SigninHost {
@@ -90,7 +106,7 @@ where
         {
             return Err(EXPIRED);
         }
-        (self.check)()?;
+        self.check.check()?;
         if request.url != self.binding.url {
             return Err(WRONG_ADDRESS);
         }
@@ -120,7 +136,7 @@ impl<H, A, C> Host for SigninHost<'_, H, A, C>
 where
     H: Host,
     A: Accounts + Clone,
-    C: Fn() -> Result<(), &'static str> + Sync,
+    C: Recheck,
 {
     type Body = TurnBody<HttpBody>;
 

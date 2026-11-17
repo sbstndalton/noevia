@@ -10,9 +10,9 @@
     clippy::panic
 )]
 use noevia_server::signin_drive::{
-    account_check, front_engine, front_live, SigninPlan, NOT_ACTIVE,
+    account_check, front_engine, front_live, FrontCheck, SigninPlan, NOT_ACTIVE,
 };
-use noevia_server::signin_host::SigninBinding;
+use noevia_server::signin_host::{Recheck, SigninBinding};
 use noevia_server::{config::Config, App};
 use server_store::rusqlite::Connection;
 use std::collections::HashMap;
@@ -88,6 +88,15 @@ fn the_account_check_reads_cores_as_user() {
         account_check(front_live(&app), MISSING.to_owned())(),
         Err(NOT_ACTIVE)
     );
+    // The named check the front's turn holds answers the same.
+    for (user, want) in [
+        (ACTIVE, Ok(())),
+        (ZERO_DISABLED, Ok(())),
+        (DISABLED, Err(NOT_ACTIVE)),
+        (MISSING, Err(NOT_ACTIVE)),
+    ] {
+        assert_eq!(FrontCheck::new(&app, user.to_owned()).check(), want, "{user}");
+    }
 }
 
 #[test]
