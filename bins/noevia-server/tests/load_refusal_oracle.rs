@@ -5,8 +5,8 @@
 //! key order included. The one named difference (a fence dated with a string) must be refused as
 //! damaged. Synthetic data only.
 //!
-//! Until the fixture is recorded (the N5 builder, `council/p29/opus-3-build.sh`) the replay passes with a
-//! note; `LOAD_REFUSAL_ORACLE_REQUIRED=1` makes a missing fixture fail (CI).
+//! The fixture is committed; `.github/workflows/load-refusal.yml` records it again from the pinned core
+//! (`tests/fixtures/load-refusal-oracle.core-ref`) and compares the bytes.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -16,7 +16,7 @@
 use js_json::JValue;
 use noevia_server::model_maint::load_refusal::{iso_of_ms, pending_refusal};
 
-fn fixture() -> Option<JValue> {
+fn fixture() -> JValue {
     let path = std::env::var("NOEVIA_LOAD_REFUSAL_FIXTURE").unwrap_or_else(|_| {
         concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -24,16 +24,8 @@ fn fixture() -> Option<JValue> {
         )
         .into()
     });
-    match std::fs::read_to_string(&path) {
-        Ok(text) => Some(js_json::parse(&text).unwrap()),
-        Err(_) if std::env::var("LOAD_REFUSAL_ORACLE_REQUIRED").as_deref() == Ok("1") => {
-            panic!("{path}: fixture missing and LOAD_REFUSAL_ORACLE_REQUIRED=1")
-        }
-        Err(_) => {
-            eprintln!("note: {path} not recorded yet; replay skipped");
-            None
-        }
-    }
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    js_json::parse(&text).unwrap()
 }
 
 fn list(v: &JValue) -> &[JValue] {
@@ -49,7 +41,7 @@ fn s(v: &JValue) -> &str {
 
 #[test]
 fn pending_refusal_answers_as_core() {
-    let Some(f) = fixture() else { return };
+    let f = fixture();
     assert_eq!(f.get("version"), &JValue::Num(1.0));
     let cases = list(f.get("cases"));
     assert!(cases.len() >= 600, "{} cases", cases.len());
@@ -108,7 +100,7 @@ fn pending_refusal_answers_as_core() {
 
 #[test]
 fn dates_answer_as_to_iso_string() {
-    let Some(f) = fixture() else { return };
+    let f = fixture();
     for d in list(f.get("dates")) {
         let ms = d.get("ms").as_num().unwrap();
         let want = d.get("iso").as_str();

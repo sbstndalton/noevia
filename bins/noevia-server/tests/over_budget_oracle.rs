@@ -6,8 +6,8 @@
 //! the same JSON text, key order included), pass the estimator the same effective options, and leave both maps
 //! the same size. Synthetic data only.
 //!
-//! Until the fixture is recorded (the N5 builder, `council/p32/opus-1-build.sh`) the replay passes with a note;
-//! `OVER_BUDGET_ORACLE_REQUIRED=1` makes a missing fixture fail (CI).
+//! The fixture is committed; `.github/workflows/load-refusal.yml` records it again from the pinned core
+//! (`tests/fixtures/load-refusal-oracle.core-ref`) and compares the bytes.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -20,7 +20,7 @@ use noevia_server::model_maint::load_refusal::{
 };
 use std::path::Path;
 
-fn fixture() -> Option<JValue> {
+fn fixture() -> JValue {
     let path = std::env::var("NOEVIA_OVER_BUDGET_FIXTURE").unwrap_or_else(|_| {
         concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -28,16 +28,8 @@ fn fixture() -> Option<JValue> {
         )
         .into()
     });
-    match std::fs::read_to_string(&path) {
-        Ok(text) => Some(wtf16::parse(&text).unwrap()),
-        Err(_) if std::env::var("OVER_BUDGET_ORACLE_REQUIRED").as_deref() == Ok("1") => {
-            panic!("{path}: fixture missing and OVER_BUDGET_ORACLE_REQUIRED=1")
-        }
-        Err(_) => {
-            eprintln!("note: {path} not recorded yet; replay skipped");
-            None
-        }
-    }
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    wtf16::parse(&text).unwrap()
 }
 
 fn list(v: &JValue) -> &[JValue] {
@@ -153,7 +145,7 @@ impl LoadFacts for Step<'_> {
 
 #[test]
 fn over_budget_answers_as_core() {
-    let Some(f) = fixture() else { return };
+    let f = fixture();
     assert_eq!(f.get("version"), &JValue::Num(1.0));
     assert_eq!(s(f.get("source")), "server/llamacpp-manager.cjs");
     let cases = list(f.get("cases"));
