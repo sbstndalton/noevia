@@ -3302,6 +3302,51 @@ mm_core old; mm_front; ex_try mm-no-clear
 check "model manager proxy mix: a Core whose scan cache bridge has no clear op is refused" 'refused "model manager proxy pairing: the Rust front clears Core.s folder scan cache but Core.s rust-model-manager-scan-cache.cjs has no clear op"'
 mm_core; rm -f "$ex_rs/model_manager_routes.rs"; printf '%s\n' 'pub const SWITCH: &str = "NOEVIA_RUST_MODEL_MANAGER";' > "$ex_rs/moved_proxy.rs"; ex_try mm-moved
 check "model manager proxy: a front naming NOEVIA_RUST_MODEL_MANAGER without model_manager_routes.rs is refused, not read as old" 'refused "names NOEVIA_RUST_MODEL_MANAGER but has no bins/noevia-server/src/model_manager_routes.rs"'
+# Council p19-3/p22-1: the model folder sync (NOEVIA_RUST_FOLDER_SYNC).
+rm -f "$ex_rs/moved_proxy.rs" "$ex_rs/model_manager_routes.rs"; mm_old_core
+cat > "$work/fs-front.saved" <<'RS'
+/// The switch.
+pub const SWITCH: &str = "NOEVIA_RUST_FOLDER_SYNC";
+/// Core's tuning bridge.
+pub const CORE_TUNING: &str = "/internal/models/tuning-active";
+    get(SWITCH).as_deref() == Some("rust") && get("MODEL_LOADER_URL").is_some_and(|v| !v.is_empty())
+RS
+cat > "$work/fs-bridge.saved" <<'JS'
+const PATH='/internal/models/tuning-active';
+const SWITCH='NOEVIA_RUST_FOLDER_SYNC';
+    if(String(req.url||'').split('?')[0]!==PATH||env[SWITCH]!=='rust')return false;
+JS
+fs_skip="const FOLDER_SYNC_SWITCH = 'NOEVIA_RUST_FOLDER_SYNC';
+const folderSync = process.env.MODEL_LOADER_URL && process.env[FOLDER_SYNC_SWITCH] !== 'rust' ? require('./model-folder-sync.cjs').createFolderSync({}) : null;"
+fs_mount="const folderSyncTuning = require('./rust-folder-sync-tuning.cjs').createFolderSyncTuning({});
+  if (await folderSyncTuning(req, res)) return;"
+# fs_core [skip] [bridge] [mount]: Core's index.cjs with or without the skip and the bridge mount, and the bridge file.
+fs_core() { { cat "$work/ex-index.saved"; [ "${1:-}" = skip ] && printf '%s\n' "$fs_skip"; [ "${3:-}" = mount ] && printf '%s\n' "$fs_mount"; true; } > "$w/server/index.cjs"
+  if [ "${2:-}" = bridge ]; then cp "$work/fs-bridge.saved" "$ex_core/rust-folder-sync-tuning.cjs"; else rm -f "$ex_core/rust-folder-sync-tuning.cjs"; fi; }
+fs_front() { cp "$work/fs-front.saved" "$ex_rs/folder_sync.rs"; }
+fs_core; rm -f "$ex_rs/folder_sync.rs"; ex_try fs-old-old
+check "folder sync old/old: no folder sync in the front beside a Core without the switch assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+fs_core skip bridge mount; ex_try fs-core-ahead
+check "folder sync: an old front beside a Core with the skip and the tuning bridge (a Core ahead) assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+fs_core skip bridge mount; fs_front; ex_try fs-new-new
+check "folder sync new/new: the front's sync beside Core's skip and mounted tuning bridge assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+fs_core; fs_front; ex_try fs-no-skip
+check "folder sync mix: the front's sync beside a Core that does not skip its own is refused" 'refused "folder sync pairing: the Rust front can scan the models folder .* but Core does not skip its own folder sync"'
+{ cat "$work/ex-index.saved"; printf '%s\n' "// const FOLDER_SYNC_SWITCH = 'NOEVIA_RUST_FOLDER_SYNC';" "// process.env[FOLDER_SYNC_SWITCH] !== 'rust' ? require('./model-folder-sync.cjs')"; } > "$w/server/index.cjs"; fs_front; ex_try fs-skip-in-comments
+check "folder sync mix: a Core naming the skip only in comments is refused" 'refused "folder sync pairing: the Rust front can scan the models folder .* but Core does not skip its own folder sync"'
+fs_core skip; fs_front; ex_try fs-no-bridge
+check "folder sync mix: a front asking Core's tuning bridge beside a Core without rust-folder-sync-tuning.cjs is refused" 'refused "folder sync pairing: the Rust front asks Core.s tuning bridge .* but Core has no rust-folder-sync-tuning.cjs answering it"'
+fs_core skip bridge; fs_front; ex_try fs-bridge-not-mounted
+check "folder sync mix: a Core whose tuning bridge is not mounted in index.cjs is refused" 'refused "folder sync pairing: the Rust front asks Core.s tuning bridge .* but Core has no rust-folder-sync-tuning.cjs answering it"'
+fs_core skip bridge mount; sed "s/!=='rust'/!=='native'/" "$work/fs-bridge.saved" > "$ex_core/rust-folder-sync-tuning.cjs"; fs_front; ex_try fs-bridge-switch
+check "folder sync mix: a Core whose tuning bridge reads another switch value is refused" 'refused "folder sync pairing: the Rust front asks Core.s tuning bridge .* but Core has no rust-folder-sync-tuning.cjs answering it"'
+fs_core skip; grep -v CORE_TUNING "$work/fs-front.saved" > "$ex_rs/folder_sync.rs"; ex_try fs-front-without-bridge-ask
+check "folder sync: a front that does not ask the tuning bridge needs only Core's skip" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+fs_core skip bridge mount; sed 's/Some("rust")/Some("native")/' "$work/fs-front.saved" > "$ex_rs/folder_sync.rs"; ex_try fs-front-switch
+check "folder sync mix: a front reading another switch value is refused" 'refused "folder sync pairing: the Rust front has folder_sync.rs but does not read NOEVIA_RUST_FOLDER_SYNC=rust as this guard expects"'
+fs_core skip bridge mount; rm -f "$ex_rs/folder_sync.rs"; printf '%s\n' 'pub const SWITCH: &str = "NOEVIA_RUST_FOLDER_SYNC";' > "$ex_rs/moved_sync.rs"; ex_try fs-moved
+check "folder sync: a front naming NOEVIA_RUST_FOLDER_SYNC without folder_sync.rs is refused, not read as old" 'refused "names NOEVIA_RUST_FOLDER_SYNC but has no bins/noevia-server/src/folder_sync.rs"'
+rm -f "$ex_rs/moved_sync.rs" "$ex_rs/folder_sync.rs" "$ex_core/rust-folder-sync-tuning.cjs"
 # Rust port R11 step 10: /api/embedding (NOEVIA_RUST_EMBEDDING_ADMIN).
 rm -f "$ex_rs/moved_proxy.rs" "$ex_rs/model_manager_routes.rs"; mm_old_core
 cat > "$work/ea-core.saved" <<'JS'
