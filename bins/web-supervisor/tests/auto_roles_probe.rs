@@ -14,7 +14,7 @@ use web_supervisor::FsCore;
 
 const BASE: &str = "code-net-guard rust-auth client-address-header rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store";
 const MISMATCH: &str =
-    "auto-roles write route ownership mismatch or ambiguous capability marker; update the paired image";
+    "web-supervisor: auto-roles write route ownership mismatch or ambiguous capability marker; update the paired image";
 /// The probe's own vm timeout is 2 s; a module it cannot bound would meet the 10 s process
 /// limit (PROBE_TIMEOUT) instead. Well under that means the probe itself refused it.
 const BOUNDED: Duration = Duration::from_secs(8);
