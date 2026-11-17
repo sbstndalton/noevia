@@ -61,10 +61,17 @@ fn a_file_the_manager_refuses_is_never_retried_across_restarts() {
         &dir,
     );
     assert_eq!(
-        first.calls.iter().filter(|c| c.starts_with("register:")).count(),
+        first
+            .calls
+            .iter()
+            .filter(|c| c.starts_with("register:"))
+            .count(),
         1
     );
-    assert_eq!(first.state_after.as_deref(), Some(r#"{"skip":["mtp-head"]}"#));
+    assert_eq!(
+        first.state_after.as_deref(),
+        Some(r#"{"skip":["mtp-head"]}"#)
+    );
     assert_eq!(
         first.reports[1],
         r#"{"added":[],"skipped":["mtp-head"],"failed":[],"at":1001}"#
@@ -116,7 +123,10 @@ fn a_failure_without_a_status_or_message_reads_error() {
 #[test]
 fn a_failing_scan_is_logged_and_never_throws() {
     let dir = temp_dir("offline");
-    let out = play(&json!({ "list": [{ "fail": { "message": "offline" } }] }), &dir);
+    let out = play(
+        &json!({ "list": [{ "fail": { "message": "offline" } }] }),
+        &dir,
+    );
     assert_eq!(out.reports, [r#"{"added":[],"error":"offline"}"#]);
     assert_eq!(out.logs, ["[models] folder scan failed: offline"]);
     let blank = play(&json!({ "list": [{ "fail": { "message": "" } }] }), &dir);
@@ -165,8 +175,14 @@ fn issue_872_no_write_while_tuning_and_the_next_tick_registers() {
         ]
     );
     // A busy check that throws counts as busy.
-    let failing = play(&json!({ "busy": ["throw"], "list": [{ "ok": ["x"] }] }), &dir);
-    assert_eq!(failing.reports, [r#"{"added":[],"deferred":true,"at":1000}"#]);
+    let failing = play(
+        &json!({ "busy": ["throw"], "list": [{ "ok": ["x"] }] }),
+        &dir,
+    );
+    assert_eq!(
+        failing.reports,
+        [r#"{"added":[],"deferred":true,"at":1000}"#]
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -235,7 +251,13 @@ fn a_held_batch_with_nothing_set_up_asks_no_reload() {
     );
     assert_eq!(
         out.calls,
-        ["busy", "list", "write:begin", "register:bad", "write:end:false"]
+        [
+            "busy",
+            "list",
+            "write:begin",
+            "register:bad",
+            "write:end:false"
+        ]
     );
     assert_eq!(
         out.reports,
@@ -252,8 +274,14 @@ fn a_hold_that_fails_or_a_lease_lost_after_the_write_fails_the_scan() {
         &json!({ "held": true, "list": [{ "ok": ["a"] }], "hold": [{ "fail": "engine unavailable" }] }),
         &dir,
     );
-    assert_eq!(failed.reports, [r#"{"added":[],"error":"engine unavailable"}"#]);
-    assert_eq!(failed.logs, ["[models] folder scan failed: engine unavailable"]);
+    assert_eq!(
+        failed.reports,
+        [r#"{"added":[],"error":"engine unavailable"}"#]
+    );
+    assert_eq!(
+        failed.logs,
+        ["[models] folder scan failed: engine unavailable"]
+    );
     // The registrations ran: the report and the log say what was set up, what failed, then the failure
     // (Node's rethrow dropped them: noevia#2841 item 4), and the refused one is remembered.
     let lost = play(
@@ -270,7 +298,9 @@ fn a_hold_that_fails_or_a_lease_lost_after_the_write_fails_the_scan() {
     );
     assert_eq!(
         lost.reports,
-        [r#"{"added":["a"],"failed":["c (boom)"],"error":"The maintenance lease was lost, so this change stopped."}"#]
+        [
+            r#"{"added":["a"],"failed":["c (boom)"],"error":"The maintenance lease was lost, so this change stopped."}"#
+        ]
     );
     assert_eq!(
         lost.calls,
@@ -303,7 +333,10 @@ fn a_hold_that_fails_or_a_lease_lost_after_the_write_fails_the_scan() {
         }),
         &dir,
     );
-    assert_eq!(bare.reports, [r#"{"added":[],"failed":[],"error":"Error"}"#]);
+    assert_eq!(
+        bare.reports,
+        [r#"{"added":[],"failed":[],"error":"Error"}"#]
+    );
     assert_eq!(bare.logs, ["[models] folder scan failed: Error"]);
     // The next scan does not list the models the lost scan set up: nothing is registered twice.
     let next = play(
@@ -352,7 +385,10 @@ fn only_the_managers_no_file_404_is_never_retried() {
         ]
     );
     assert_eq!(
-        out.calls.iter().filter(|c| c.starts_with("register:")).count(),
+        out.calls
+            .iter()
+            .filter(|c| c.starts_with("register:"))
+            .count(),
         2,
         "retried once, then remembered"
     );

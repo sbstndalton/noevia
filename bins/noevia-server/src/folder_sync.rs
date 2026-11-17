@@ -42,9 +42,9 @@
 //! its start, so a flip back keeps the front's never-retry list.
 use crate::model_maint::{reload::lease_lost, Maint};
 use crate::App;
+use axum::http::Method;
 use js_json::JValue;
 use model_folder_sync::{Fault, FolderSync, HoldFault, Host};
-use axum::http::Method;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::runtime::Handle;
@@ -308,7 +308,10 @@ mod tests {
         let ok = |body: &str| Some((200u16, body.as_bytes().to_vec()));
         assert_eq!(tuning_answer(ok(r#"{"active":false}"#)), Some(false));
         assert_eq!(tuning_answer(ok(r#"{"active":true}"#)), Some(true));
-        assert_eq!(tuning_answer(ok(r#"{"active":false,"extra":1}"#)), Some(false));
+        assert_eq!(
+            tuning_answer(ok(r#"{"active":false,"extra":1}"#)),
+            Some(false)
+        );
         // No answer, another status, Core's 503 and the 404 of a Core without the bridge: no answer.
         assert_eq!(tuning_answer(None), None);
         for status in [201u16, 204, 400, 404, 500, 503] {
@@ -336,9 +339,15 @@ mod tests {
         }
         // Not UTF-8, or over the cap.
         assert_eq!(tuning_answer(Some((200, vec![0xff, 0xfe]))), None);
-        let big = format!(r#"{{"active":false,"pad":"{}"}}"#, "x".repeat(CORE_TUNING_CAP));
+        let big = format!(
+            r#"{{"active":false,"pad":"{}"}}"#,
+            "x".repeat(CORE_TUNING_CAP)
+        );
         assert_eq!(tuning_answer(ok(&big)), None);
-        let fits = format!(r#"{{"active":false,"pad":"{}"}}"#, "x".repeat(CORE_TUNING_CAP - 32));
+        let fits = format!(
+            r#"{{"active":false,"pad":"{}"}}"#,
+            "x".repeat(CORE_TUNING_CAP - 32)
+        );
         assert!(fits.len() <= CORE_TUNING_CAP);
         assert_eq!(tuning_answer(ok(&fits)), Some(false));
     }

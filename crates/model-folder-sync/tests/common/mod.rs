@@ -2,7 +2,7 @@
 //! `createFolderSync` with, and the run that both sides record: every report, the host calls in order,
 //! the log lines and the state file after the last scan.
 #![allow(dead_code)]
-use model_folder_sync::{Fault, FolderSync, Host, HoldFault};
+use model_folder_sync::{Fault, FolderSync, HoldFault, Host};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -83,7 +83,10 @@ impl<'a> Scripted<'a> {
             .unwrap_or_default();
         Scripted {
             sync,
-            held: scenario.get("held").and_then(Value::as_bool).unwrap_or(false),
+            held: scenario
+                .get("held")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             busy: RefCell::new(queue(scenario, "busy")),
             list: RefCell::new(queue(scenario, "list")),
             register: RefCell::new(register),
@@ -107,21 +110,32 @@ impl<'a> Scripted<'a> {
     /// The next scripted reload answer: `true` (ok), `false` (not ok) or `null` (threw); `true` when
     /// the script is exhausted.
     fn next_reload(&self) -> Value {
-        self.reload.borrow_mut().pop_front().unwrap_or(Value::Bool(true))
+        self.reload
+            .borrow_mut()
+            .pop_front()
+            .unwrap_or(Value::Bool(true))
     }
 }
 
 impl Host for Scripted<'_> {
     fn list_unregistered(&self) -> Result<Vec<String>, Fault> {
         self.call("list");
-        let next = self.list.borrow_mut().pop_front().unwrap_or_else(|| json!({ "ok": [] }));
+        let next = self
+            .list
+            .borrow_mut()
+            .pop_front()
+            .unwrap_or_else(|| json!({ "ok": [] }));
         if let Some(fail) = next.get("fail") {
             return Err(fault(fail));
         }
         Ok(next
             .get("ok")
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(str::to_owned))
+                    .collect()
+            })
             .unwrap_or_default())
     }
 
@@ -158,7 +172,11 @@ impl Host for Scripted<'_> {
         reload_if: impl FnOnce(&T) -> bool,
     ) -> Result<(T, Option<bool>), HoldFault<T>> {
         self.call("write:begin");
-        let hold = self.hold.borrow_mut().pop_front().unwrap_or_else(|| Value::String("ok".into()));
+        let hold = self
+            .hold
+            .borrow_mut()
+            .pop_front()
+            .unwrap_or_else(|| Value::String("ok".into()));
         if hold.as_str() == Some("refused") {
             self.call("write:refused");
             return Err(HoldFault::Refused);

@@ -545,7 +545,8 @@ mod tests {
     #[test]
     fn a_panicking_host_does_not_wedge_later_scans() {
         let sync = FolderSync::new(None);
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sync.run(&Panicking)));
+        let caught =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sync.run(&Panicking)));
         assert!(caught.is_err());
         assert!(!sync.running.load(Ordering::Acquire), "the flag is cleared");
     }

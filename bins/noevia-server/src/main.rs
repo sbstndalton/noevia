@@ -407,11 +407,8 @@ async fn server_main() -> ExitCode {
         stop_rx.clone(),
     );
     // Core's model-folder-sync.cjs, in the front only with NOEVIA_RUST_FOLDER_SYNC=rust (off: None, no I/O).
-    let _folder_sync = noevia_server::folder_sync::spawn(
-        &app,
-        |k: &str| std::env::var(k).ok(),
-        stop_rx.clone(),
-    );
+    let _folder_sync =
+        noevia_server::folder_sync::spawn(&app, |k: &str| std::env::var(k).ok(), stop_rx.clone());
     let mut stop_wait = stop_rx.clone();
     let backup_stop = stop_tx.clone();
     let diary_backup = noevia_server::diary_backup::spawn(&app, stop_rx.clone());

@@ -18,8 +18,12 @@ Record on the builder (never on MS02):
 ```
 git -C ~/noevia-work/noevia-core worktree add --detach ~/noevia-work/wt/<name>-core-ref origin/main
 ~/bin/n5run --with ~/noevia-work/wt/<name>-core-ref --pull -- 'NOEVIA_CORE_CHECKOUT=/home/sebastian/noevia-work/wt/<name>-core-ref node crates/model-folder-sync/tests/record.cjs > crates/model-folder-sync/tests/fixtures/node-folder-sync.v1.json'
-~/bin/n5run -- 'MODEL_FOLDER_SYNC_ORACLE_REQUIRED=1 cargo test -p model-folder-sync'
+~/bin/n5run -- cargo test -p model-folder-sync
 ```
+
+The replay (`tests/node_replay.rs`) fails without the committed fixture. CI (`.github/workflows/model-folder-sync.yml`)
+records again from the core commit in `tests/oracle-core.ref` and compares bytes; after a core change to
+`model-folder-sync.cjs`, move that pin and the sha256 in `record.cjs`/`node_replay.rs`, and record again.
 
 ## Named differences
 

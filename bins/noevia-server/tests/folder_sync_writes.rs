@@ -146,11 +146,19 @@ async fn a_registration_reads_the_managers_answer() {
         );
         s.register.insert(
             target("qa-taken"),
-            [(409, r#"{"detail":"settings already exist for this model"}"#.to_owned())].into(),
+            [(
+                409,
+                r#"{"detail":"settings already exist for this model"}"#.to_owned(),
+            )]
+            .into(),
         );
         s.register.insert(
             target("qa-draft"),
-            [(400, r#"{"error":"draft heads are not registered on their own"}"#.to_owned())].into(),
+            [(
+                400,
+                r#"{"error":"draft heads are not registered on their own"}"#.to_owned(),
+            )]
+            .into(),
         );
         s.register.insert(
             target("qa-down"),
@@ -162,21 +170,29 @@ async fn a_registration_reads_the_managers_answer() {
     let app = app(port, dir.path());
     let h = host(&app);
     let results = tokio::task::spawn_blocking(move || {
-        ["qa-ok", "qa-gone", "qa-route", "qa-taken", "qa-draft", "qa-down"]
-            .map(|stem| (stem, h.register(stem)))
+        [
+            "qa-ok", "qa-gone", "qa-route", "qa-taken", "qa-draft", "qa-down",
+        ]
+        .map(|stem| (stem, h.register(stem)))
     })
     .await
     .unwrap();
     let by = |stem: &str| results.iter().find(|(s, _)| *s == stem).unwrap().1.clone();
     assert!(by("qa-ok").is_ok());
     let gone = by("qa-gone").unwrap_err();
-    assert!(gone.missing_file && gone.never_retry(), "the manager's own no-file 404");
+    assert!(
+        gone.missing_file && gone.never_retry(),
+        "the manager's own no-file 404"
+    );
     assert_eq!(
         (gone.status, gone.message.as_str()),
         (Some(404), "model manager HTTP 404")
     );
     let route = by("qa-route").unwrap_err();
-    assert!(!route.missing_file && !route.never_retry(), "a 404 without the answer");
+    assert!(
+        !route.missing_file && !route.never_retry(),
+        "a 404 without the answer"
+    );
     let taken = by("qa-taken").unwrap_err();
     assert!(taken.never_retry() && !taken.missing_file);
     let draft = by("qa-draft").unwrap_err();
@@ -186,7 +202,11 @@ async fn a_registration_reads_the_managers_answer() {
     assert!(!down.never_retry(), "the detail counts only on a 404");
 
     let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 6, "one request per registration, no busy question");
+    assert_eq!(
+        seen.len(),
+        6,
+        "one request per registration, no busy question"
+    );
     for (method, t, body) in seen.iter() {
         assert_eq!(method, "POST");
         assert!(t.starts_with(SECTIONS) && t.ends_with(SAFE), "{t}");
@@ -200,9 +220,11 @@ async fn a_scan_remembers_only_permanent_refusals_and_retries_the_rest() {
     let script = Arc::new(Mutex::new(Script::default()));
     {
         let mut s = script.lock().unwrap();
-        s.lists.push_back(r#"["qa-ok","qa-gone","qa-route","qa-taken"]"#.to_owned());
+        s.lists
+            .push_back(r#"["qa-ok","qa-gone","qa-route","qa-taken"]"#.to_owned());
         // qa-ok is registered now; the others are still listed at the next scan.
-        s.lists.push_back(r#"["qa-gone","qa-route","qa-taken"]"#.to_owned());
+        s.lists
+            .push_back(r#"["qa-gone","qa-route","qa-taken"]"#.to_owned());
         s.register.insert(target("qa-gone"), [no_file()].into());
         // The route answers 404 once (a restarting proxy), then registers.
         s.register.insert(
@@ -211,7 +233,11 @@ async fn a_scan_remembers_only_permanent_refusals_and_retries_the_rest() {
         );
         s.register.insert(
             target("qa-taken"),
-            [(409, r#"{"detail":"settings already exist for this model"}"#.to_owned())].into(),
+            [(
+                409,
+                r#"{"detail":"settings already exist for this model"}"#.to_owned(),
+            )]
+            .into(),
         );
     }
     let seen: Seen = Arc::default();
@@ -254,7 +280,11 @@ async fn a_scan_remembers_only_permanent_refusals_and_retries_the_rest() {
     else {
         panic!("{}", second.to_json())
     };
-    assert_eq!(added, ["qa-route"], "the 404 without the answer was retried");
+    assert_eq!(
+        added,
+        ["qa-route"],
+        "the 404 without the answer was retried"
+    );
     assert_eq!(skipped, ["qa-gone", "qa-taken"]);
     assert!(failed.is_empty());
 

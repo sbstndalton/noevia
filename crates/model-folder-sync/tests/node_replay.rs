@@ -1,7 +1,8 @@
 //! Replays `fixtures/node-folder-sync.v1.json` (written by `record.cjs` from core's
 //! server/model-folder-sync.cjs, sha256 pinned there) through the crate: every report, the host calls in
-//! order, the log lines and the state file after the last scan must be Node's. Without the fixture the
-//! test says so and passes, unless `MODEL_FOLDER_SYNC_ORACLE_REQUIRED=1` (CI and the build scripts set it).
+//! order, the log lines and the state file after the last scan must be Node's. The fixture is committed and
+//! required: a missing file fails the test. CI records it again from the core commit in
+//! `tests/oracle-core.ref` and compares bytes (.github/workflows/model-folder-sync.yml).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -20,16 +21,15 @@ const PINNED: &str = "bc22799ecf808bd92053f1c79afcbf199321618444e4ec55bb9e3bd53c
 
 #[test]
 fn every_recorded_scan_replays_byte_for_byte() {
-    let Ok(text) = std::fs::read_to_string(FIXTURE) else {
-        if std::env::var("MODEL_FOLDER_SYNC_ORACLE_REQUIRED").as_deref() == Ok("1") {
-            panic!("{FIXTURE} is missing: record it with tests/record.cjs (see README.md)");
-        }
-        eprintln!("model-folder-sync: no Node fixture recorded yet; replay skipped");
-        return;
-    };
+    let text = std::fs::read_to_string(FIXTURE).unwrap_or_else(|e| {
+        panic!("{FIXTURE} is missing ({e}): record it with tests/record.cjs (see README.md)")
+    });
     let fixture: Value = serde_json::from_str(&text).expect("the fixture parses");
     assert_eq!(fixture["version"], 1);
-    assert_eq!(fixture["source"]["sha256"], PINNED, "re-record after a core change");
+    assert_eq!(
+        fixture["source"]["sha256"], PINNED,
+        "re-record after a core change"
+    );
     let cases = fixture["cases"].as_array().expect("cases");
     assert!(cases.len() >= 300, "{} cases", cases.len());
     let dir = common::temp_dir("replay");

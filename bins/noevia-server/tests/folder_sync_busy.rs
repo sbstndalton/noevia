@@ -124,7 +124,10 @@ async fn only_core_saying_it_does_not_tune_lets_a_scan_run() {
         assert_eq!(method, "POST");
         assert_eq!(target, "/internal/models/tuning-active");
         assert!(
-            head.contains(&format!("x-noevia-store-token: {}", SECRET.to_ascii_lowercase())),
+            head.contains(&format!(
+                "x-noevia-store-token: {}",
+                SECRET.to_ascii_lowercase()
+            )),
             "the trusted front's token"
         );
         assert!(!head.contains("x-forwarded-for") && !head.contains("x-noevia-client-ip"));
@@ -132,10 +135,26 @@ async fn only_core_saying_it_does_not_tune_lets_a_scan_run() {
     }
 
     for (status, body, why) in [
-        (200, r#"{"active":true}"#, "Core's calibrator or auto-tuner runs"),
-        (503, r#"{"error":"Tuning state is unavailable."}"#, "Core cannot tell"),
-        (404, r#"{"error":"Not found"}"#, "a Core without the bridge (or the switch unset there)"),
-        (400, r#"{"error":"Invalid tuning question."}"#, "Core refuses the question"),
+        (
+            200,
+            r#"{"active":true}"#,
+            "Core's calibrator or auto-tuner runs",
+        ),
+        (
+            503,
+            r#"{"error":"Tuning state is unavailable."}"#,
+            "Core cannot tell",
+        ),
+        (
+            404,
+            r#"{"error":"Not found"}"#,
+            "a Core without the bridge (or the switch unset there)",
+        ),
+        (
+            400,
+            r#"{"error":"Invalid tuning question."}"#,
+            "Core refuses the question",
+        ),
         (200, r#"{"active":"false"}"#, "not a boolean"),
         (200, r#"{}"#, "no answer in the body"),
         (200, "not json", "not JSON"),
