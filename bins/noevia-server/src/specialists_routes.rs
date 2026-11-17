@@ -532,22 +532,63 @@ async fn known_toolboxes(_app: &Arc<App>) -> Option<Vec<String>> {
 /// the same-draft rule are all in `server_specialists::tools`. `user` is the account the chat loop
 /// already authenticated; the ids are checked against that account's own record, so another
 /// account's ids resolve to nothing (404).
-pub async fn page_save_internal(data_dir: std::path::PathBuf, raw: &[u8]) -> Response<Body> {
+///
+/// noevia-rs#566: a save carrying `writeFence` (core's lease for the call's write fence, write_fence.rs) is
+/// written only if core still holds that fence open when asked right before the write; else 409 `{fenced: true}`.
+pub async fn page_save_internal(
+    app: Option<Arc<App>>,
+    data_dir: std::path::PathBuf,
+    raw: &[u8],
+) -> Response<Body> {
+    page_save_fenced(data_dir, raw, |lease| {
+        crate::write_fence::WriteFence::of_core(app.clone(), lease)
+    })
+    .await
+}
+
+/// [`page_save_internal`] with the fence a lease names made by `fence_of` (the tests' fence).
+pub async fn page_save_fenced(
+    data_dir: std::path::PathBuf,
+    raw: &[u8],
+    fence_of: impl FnOnce(String) -> crate::write_fence::WriteFence,
+) -> Response<Body> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Call {
         user: String,
         project_id: String,
         chat_id: String,
+        #[serde(default)]
+        write_fence: Option<String>,
         #[serde(flatten)]
         page: server_specialists::tools::SavePage,
     }
     let Ok(call) = serde_json::from_slice::<Call>(raw) else {
         return invalid("invalid request");
     };
+    if call
+        .write_fence
+        .as_deref()
+        .is_some_and(|id| !crate::write_fence::is_lease(id))
+    {
+        return invalid("invalid writeFence");
+    }
+    let lease = call.write_fence.clone();
     let Ok(dir) = server_projects::store::user_dir(&data_dir, &call.user) else {
         return invalid("invalid user");
     };
+    if let Some(lease) = lease {
+        // Asked last, right before the save is handed to the store: nothing else is awaited after it.
+        if !fence_of(lease).open().await {
+            let mut res = Response::new(Body::from(r#"{"fenced":true}"#));
+            *res.status_mut() = StatusCode::CONFLICT;
+            res.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            return res;
+        }
+    }
     let store = Store::new(dir);
     run(store, move |s| {
         let saved = s.space_page_save(&call.project_id, &call.chat_id, &call.page)?;

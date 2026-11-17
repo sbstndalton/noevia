@@ -35,7 +35,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::{Request, Response};
 use js_json::{wtf16, JValue};
-use noevia_server::chat_native::Approvals;
+use noevia_server::chat_native::{Approvals, CardAnswer};
 use noevia_server::config::Config;
 use noevia_server::serve::{serve, Limits};
 use server_store::rusqlite::Connection;
@@ -1295,7 +1295,7 @@ impl Approvals for TestApprovals {
         &self,
         _user: &str,
         request: &JValue,
-    ) -> Pin<Box<dyn std::future::Future<Output = String> + Send>> {
+    ) -> Pin<Box<dyn std::future::Future<Output = CardAnswer> + Send>> {
         let s = self.script();
         let mut sc = s.lock().unwrap();
         sc.asked.push(request.clone());
@@ -1308,7 +1308,7 @@ impl Approvals for TestApprovals {
             let leaving = Arc::clone(&sc.leaving);
             return Box::pin(async move {
                 leaving.wait_gone().await;
-                "timeout".to_string()
+                CardAnswer::new("timeout", None)
             });
         }
         // A policy that changes while the card is open (`input.policy[tool]: [before, after]`).
@@ -1320,7 +1320,8 @@ impl Approvals for TestApprovals {
             }
         }
         let answer = stub.get("answer").as_str().unwrap_or("approve").to_string();
-        Box::pin(async move { answer })
+        let at = Some(noevia_server::identity::now_ms());
+        Box::pin(async move { CardAnswer::new(&answer, at) })
     }
 
     fn cancel(&self, _user: &str, _id: &str) {}

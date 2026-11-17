@@ -105,6 +105,26 @@ async fn the_loop_saves_a_page_for_the_conversations_coworker_only() {
     };
     let ok = call(A, &project, &chat, json!({}));
 
+    // noevia-rs#566: a save carrying core's write-fence lease is written only once core answers it open, asked
+    // right before the write. This store has no bridge to core, so the fence is closed: 409, nothing written; a
+    // malformed lease is refused before that.
+    let lease = "0123456789abcdef0123456789abcdef";
+    let (status, body) = post(
+        addr,
+        Some(TOKEN),
+        &call(A, &project, &chat, json!({"writeFence": lease})),
+    )
+    .await;
+    assert_eq!((status, body), (409, json!({"fenced": true})));
+    assert_eq!(mine.list_pages(&space, None, None, 0).unwrap().total, 0);
+    let (status, _) = post(
+        addr,
+        Some(TOKEN),
+        &call(A, &project, &chat, json!({"writeFence": "ABC"})),
+    )
+    .await;
+    assert_eq!(status, 400);
+
     // The secret first; the body is never looked at without it.
     assert_eq!(post(addr, None, &ok).await.0, 401);
     assert_eq!(
@@ -202,4 +222,35 @@ async fn the_loop_saves_a_page_for_the_conversations_coworker_only() {
         (status, body["code"].as_str()),
         (413, Some("page_too_large"))
     );
+    // The fence as core answers it: asked once, right before the write; closed, nothing; open, the page.
+    for open in [false, true] {
+        let before = mine.list_pages(&space, None, None, 0).unwrap().total;
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&asked);
+        let raw = call(
+            A,
+            &project,
+            &chat,
+            json!({"writeFence": lease, "title": "QA fenced"}),
+        )
+        .to_string();
+        let res = noevia_server::specialists_routes::page_save_fenced(
+            dir.path().to_path_buf(),
+            raw.as_bytes(),
+            move |id| {
+                assert_eq!(id, lease);
+                noevia_server::write_fence::WriteFence::new(move || {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Box::pin(async move { open })
+                })
+            },
+        )
+        .await;
+        let after = mine.list_pages(&space, None, None, 0).unwrap().total;
+        assert_eq!(res.status().as_u16(), if open { 200 } else { 409 });
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        if !open {
+            assert_eq!(after, before, "nothing written");
+        }
+    }
 }

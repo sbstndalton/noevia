@@ -153,18 +153,38 @@ pub trait Approvals: Send + Sync {
     fn binding(&self, user: &str, chat: &str, scope: &str, holder: &JValue) -> Option<JValue>;
     /// Opens the card's question (S9 `openApproval`) before the card is shown: false when it could not be.
     fn open(&self, user: &str, request: &JValue) -> bool;
-    /// Waits for the opened question's answer: "approve", "deny", "timeout" or "unavailable". Dropping the
-    /// future (the client left) withdraws the question, as Node's dropped long-poll does (#679).
+    /// Waits for the opened question's answer: "approve", "deny", "timeout" or "unavailable", with the time the
+    /// registry accepted it ([`CardAnswer::at`]). Dropping the future (the client left) withdraws the question, as
+    /// Node's dropped long-poll does (#679).
     fn wait(
         &self,
         user: &str,
         request: &JValue,
-    ) -> Pin<Box<dyn std::future::Future<Output = String> + Send>>;
+    ) -> Pin<Box<dyn std::future::Future<Output = CardAnswer> + Send>>;
     /// Withdraws an opened question the turn will not wait for any more (S9 `cancel`: the turn stopped).
     fn cancel(&self, user: &str, id: &str);
     /// Keeps what the open question's card shows (its `tool_pending` event), so another or a reloaded tab
     /// of the chat can show the card again (#2936, #2490). Nothing by default.
     fn show(&self, _user: &str, _id: &str, _event: &JValue) {}
+}
+
+/// A card's answer ([`Approvals::wait`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardAnswer {
+    pub outcome: String,
+    /// When the registry accepted the answer (ms since the epoch); `None` when none was (a timeout, no question).
+    /// noevia-rs#566: a held approval's `turnFence.approvedAt`, so a revoke after the acceptance ends it and a
+    /// late delivery of the answer cannot extend it.
+    pub at: Option<i64>,
+}
+
+impl CardAnswer {
+    pub fn new(outcome: &str, at: Option<i64>) -> Self {
+        Self {
+            outcome: outcome.to_string(),
+            at,
+        }
+    }
 }
 
 /// The front's own registry (`App::approvals`) and grant contexts (server-projects chat_move).
@@ -230,18 +250,18 @@ impl Approvals for Registry {
         &self,
         user: &str,
         request: &JValue,
-    ) -> Pin<Box<dyn std::future::Future<Output = String> + Send>> {
+    ) -> Pin<Box<dyn std::future::Future<Output = CardAnswer> + Send>> {
         use crate::approval_registry::Outcome;
         let app = Arc::clone(&self.app);
         let user = user.to_string();
         let id = request.get("id").as_str().unwrap_or("").to_string();
         Box::pin(async move {
-            match app.approvals.wait(&user, &id).await {
-                Ok(Outcome::Approve) => "approve".into(),
-                Ok(Outcome::Deny) => "deny".into(),
-                Ok(Outcome::Timeout) => "timeout".into(),
+            match app.approvals.wait_answered(&user, &id).await {
+                Ok((Outcome::Approve, at)) => CardAnswer::new("approve", at),
+                Ok((Outcome::Deny, at)) => CardAnswer::new("deny", at),
+                Ok((Outcome::Timeout, _)) => CardAnswer::new("timeout", None),
                 // A routing answer to a write question, or no such question: not an approval.
-                Ok(_) | Err(_) => "unavailable".into(),
+                Ok(_) | Err(_) => CardAnswer::new("unavailable", None),
             }
         })
     }
@@ -1168,7 +1188,7 @@ impl FrontHost {
     async fn wait_after_leaving(
         &self,
         id: &str,
-        wait: Pin<Box<dyn std::future::Future<Output = String> + Send>>,
+        wait: Pin<Box<dyn std::future::Future<Output = CardAnswer> + Send>>,
     ) -> String {
         let Some((chat, message, at, mark)) = self.answers.clone() else {
             drop(wait);
@@ -1176,8 +1196,13 @@ impl FrontHost {
             return "aborted".into();
         };
         self.hold.send_replace(true);
-        let answer = wait.await;
-        if answer == "approve" {
+        let CardAnswer {
+            outcome: answer,
+            at: accepted,
+        } = wait.await;
+        // noevia-rs#566: the approval's time is the registry's acceptance, never this delivery's (an answer without
+        // one approves nothing).
+        if let (true, Some(accepted)) = (answer == "approve", accepted.filter(|t| *t > 0)) {
             let (data, user) = (self.data_dir.clone(), self.user.clone());
             let now =
                 tokio::task::spawn_blocking(move || ends_with_user(&data, &user, &chat, &message))
@@ -1186,8 +1211,7 @@ impl FrontHost {
                     .flatten();
             let last = at.is_some() && now == at && mark.latest();
             if last {
-                self.approved_at
-                    .store(crate::identity::now_ms(), Ordering::SeqCst);
+                self.approved_at.store(accepted, Ordering::SeqCst);
                 return answer;
             }
         }
@@ -2046,7 +2070,7 @@ impl Host for FrontHost {
         }
         // #2936, #2490: the client leaving while the card is open no longer withdraws it at once.
         let answer = tokio::select! {
-            d = &mut wait => d,
+            d = &mut wait => d.outcome,
             () = closed(&self.tx) => self.wait_after_leaving(&id, wait).await,
         };
         if answer == "aborted" {

@@ -105,6 +105,11 @@ pub trait Backend: Send + Sync {
     fn reject(&self, user: &User, generation: &str) -> impl Future<Output = ()> + Send;
     /// One request with `Authorization: Bearer <bearer>`; `Err` when it did not complete.
     fn send(&self, req: Http, bearer: &str) -> impl Future<Output = Result<Reply, ()>> + Send;
+    /// noevia-rs#566: whether the call's write fence (core's `writeFence` lease, write_fence.rs) is still open,
+    /// asked right before each request to Drive. A call without one has nothing to check.
+    fn fence_open(&self) -> impl Future<Output = bool> + Send {
+        async { true }
+    }
 }
 
 /// A failure the model is told about: core's `publicMessage`, or none (the generic text).
@@ -293,11 +298,17 @@ fn refusal_text(r: &Refusal) -> String {
 
 /// core `request(url, init)`: an authorized request. A 401 asks the broker once more past the refused
 /// token; a second 401 drops that sign-in's cached token, and Google's answer stands.
+///
+/// noevia-rs#566: the call's write fence is checked after every token await, right before each send (the retry
+/// included): closed, nothing is sent ([`FENCE_CLOSED`]).
 async fn request<B: Backend>(b: &B, user: &User, req: Http) -> Result<Reply, Fail> {
     let token = b
         .token(user, None)
         .await
         .map_err(|r| fail(refusal_text(&r)))?;
+    if !b.fence_open().await {
+        return Err(fail(FENCE_CLOSED));
+    }
     let first = b
         .send(req.clone(), &token.access)
         .await
@@ -309,6 +320,9 @@ async fn request<B: Backend>(b: &B, user: &User, req: Http) -> Result<Reply, Fai
         .token(user, Some(&token.access))
         .await
         .map_err(|r| fail(refusal_text(&r)))?;
+    if !b.fence_open().await {
+        return Err(fail(FENCE_CLOSED));
+    }
     let again = b.send(req, &next.access).await.map_err(|()| THROWN)?;
     if again.status == 401 {
         b.reject(user, &next.generation).await;
@@ -777,9 +791,15 @@ pub async fn describe_target<B: Backend>(
 
 // ── in the running front ──
 
+/// core tool-write-fence.cjs's text for a write refused at a closed fence (the route answers 409 instead).
+const FENCE_CLOSED: &str =
+    "The permission changed before the write was sent; tool was not run. Ask again.";
+
 /// [`Backend`] over this front's Drive broker.
 struct AppBackend {
     drive: std::sync::Arc<crate::gdrive::Drive>,
+    /// The call's write fence, when core sent one.
+    fence: Option<crate::write_fence::WriteFence>,
 }
 
 impl AppBackend {
@@ -835,14 +855,19 @@ impl Backend for AppBackend {
     async fn send(&self, req: Http, bearer: &str) -> Result<Reply, ()> {
         self.drive.tool_send(req, bearer).await
     }
+    async fn fence_open(&self) -> bool {
+        crate::write_fence::open(self.fence.as_ref()).await
+    }
 }
 
-/// `POST /v1/gdrive/tool { user, admin, name, arguments, chatKey?, exchangeKey?, cap? }` -> `{ text }` and
+/// `POST /v1/gdrive/tool { user, admin, name, arguments, chatKey?, exchangeKey?, cap?, writeFence? }` -> `{ text }`
+/// (`Err(`[`crate::write_fence::FENCED`]`)` once a request was refused at the call's closed write fence) and
 /// `POST /v1/gdrive/target { user, admin, name, arguments }` -> `{ target }` (core `describeTarget`'s
 /// value: `null`, `{ target, kind }` or `{ error }`). `user` is the account id or `null`; `admin` has been
 /// checked against the users table by the caller. 404 while `NOEVIA_RUST_DRIVE_TOOLS` is off.
 pub async fn op(
     drive: std::sync::Arc<crate::gdrive::Drive>,
+    fence: Option<crate::write_fence::WriteFence>,
     op: &str,
     user: Option<User>,
     body: &JValue,
@@ -858,6 +883,7 @@ pub async fn op(
     };
     let b = AppBackend {
         drive: std::sync::Arc::clone(&drive),
+        fence: fence.clone(),
     };
     let args = body.get("arguments");
     // One call in all may take the transfer budget; then it answers itself, before Node stops waiting.
@@ -889,6 +915,12 @@ pub async fn op(
     let text = tokio::time::timeout(deadline, run)
         .await
         .unwrap_or_else(|_| TOOK_TOO_LONG.into());
+    if fence
+        .as_ref()
+        .is_some_and(crate::write_fence::WriteFence::refused)
+    {
+        return Err(crate::write_fence::FENCED);
+    }
     answer(JValue::obj([("text", JValue::Str(text))]))
 }
 
