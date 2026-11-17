@@ -25,7 +25,9 @@
 //!   [`EngineCompletion::complete`] takes the caller's [`Cancel`] and an optional deadline itself;
 //!   either one stops the request (the transport sees its cancel) and answers
 //!   [`CompletionError::Cancelled`] / [`CompletionError::Deadline`]. The deadline needs a tokio
-//!   runtime with the time driver.
+//!   runtime with the time driver. The deadline is fixed when `complete` is called, the timer
+//!   wins over a result that is ready at the same poll, and no request (the retry included) is
+//!   sent once either stop has fired.
 //! - D2 `String(provider.baseUrl)` throws for an object with an own `toString`; here that is
 //!   [`CompletionError::NoEngine`] (an error either way).
 //! - D3 a reply `JSON.parse` would accept but [`js_json::wtf16::parse`] refuses (a number beyond
@@ -40,6 +42,7 @@ use role_engine::{has_harmony_reasoning, supports_json_schema};
 pub use role_engine::{Body, Cancel, Request, Response, TransportError};
 use std::future::Future;
 use std::time::Duration;
+use tokio::time::Instant;
 
 /// The environment switch the later caller reads (unset: core keeps making the call).
 pub const SWITCH: &str = "NOEVIA_RUST_REASONER_COMPLETION";
@@ -137,7 +140,10 @@ pub trait CompletionDeps: Send + Sync {
     fn provider(&self) -> JValue;
     /// `providerHeaders(provider, base)`; `base` is `[("Content-Type", "application/json")]`.
     fn headers(&self, provider: &JValue, base: Vec<(String, String)>) -> Vec<(String, String)>;
-    /// `fetch(url, init)`: one POST. Redirects must be refused; `cancel` stops it.
+    /// `fetch(url, init)`: one POST; `cancel` stops it. Redirects are the transport's policy and
+    /// must be refused there: a 3xx it hands back is answered as [`CompletionError::Status`]
+    /// (no retry, no follow). Pinning the wired transport's redirect behaviour is
+    /// sbstndalton/noevia#3036, before any caller is wired.
     fn fetch(
         &self,
         req: Request,
@@ -264,18 +270,23 @@ impl<D: CompletionDeps> EngineCompletion<D> {
         cancel: &Cancel,
         deadline: Option<Duration>,
     ) -> Result<String, CompletionError> {
+        // The deadline starts now, before the first poll; the timer is polled before the work,
+        // and every send checks both stops first, so a rejection that is already settled cannot
+        // issue its retry past the deadline or after a cancel.
+        let at = deadline.map(|d| Instant::now() + d);
+        let stops = Stops { cancel, at };
         let inner = Cancel::new();
         let expiry = async {
-            match deadline {
-                Some(d) => tokio::time::sleep(d).await,
+            match at {
+                Some(at) => tokio::time::sleep_until(at).await,
                 None => std::future::pending().await,
             }
         };
         let out = tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(CompletionError::Cancelled),
-            r = self.run(model, messages, schema, &inner) => r,
             _ = expiry => Err(CompletionError::Deadline),
+            r = self.run(model, messages, schema, &inner, &stops) => r,
         };
         if matches!(
             out,
@@ -292,6 +303,7 @@ impl<D: CompletionDeps> EngineCompletion<D> {
         messages: &JValue,
         schema: &JValue,
         cancel: &Cancel,
+        stops: &Stops<'_>,
     ) -> Result<String, CompletionError> {
         let provider = self.deps.provider();
         let base = provider.get("baseUrl");
@@ -307,17 +319,18 @@ impl<D: CompletionDeps> EngineCompletion<D> {
                     &provider,
                     &constrained_payload(model, messages, schema),
                     cancel,
+                    stops,
                 )
                 .await;
             match first {
                 Err(CompletionError::Status(s)) if REJECTED.contains(&s) => {
-                    self.send(&url, &provider, &payload(model, messages), cancel)
+                    self.send(&url, &provider, &payload(model, messages), cancel, stops)
                         .await?
                 }
                 other => other?,
             }
         } else {
-            self.send(&url, &provider, &payload(model, messages), cancel)
+            self.send(&url, &provider, &payload(model, messages), cancel, stops)
                 .await?
         };
         content_of(&body).ok_or(CompletionError::NoContent)
@@ -329,7 +342,9 @@ impl<D: CompletionDeps> EngineCompletion<D> {
         provider: &JValue,
         payload: &JValue,
         cancel: &Cancel,
+        stops: &Stops<'_>,
     ) -> Result<JValue, CompletionError> {
+        stops.check()?;
         let headers = self.deps.headers(
             provider,
             vec![("Content-Type".into(), "application/json".into())],
@@ -356,6 +371,24 @@ impl<D: CompletionDeps> EngineCompletion<D> {
             Err(wtf16::Refusal::Invalid) => Err(CompletionError::InvalidJson),
             Err(wtf16::Refusal::Unsupported) => Err(CompletionError::Unsupported),
         }
+    }
+}
+
+/// The caller's cancel and the deadline instant, checked before every request is sent.
+struct Stops<'a> {
+    cancel: &'a Cancel,
+    at: Option<Instant>,
+}
+
+impl Stops<'_> {
+    fn check(&self) -> Result<(), CompletionError> {
+        if self.cancel.is_cancelled() {
+            return Err(CompletionError::Cancelled);
+        }
+        if self.at.is_some_and(|at| Instant::now() >= at) {
+            return Err(CompletionError::Deadline);
+        }
+        Ok(())
     }
 }
 

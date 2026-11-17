@@ -360,3 +360,125 @@ fn url_and_switch() {
     );
     assert_eq!(completions_url("http://e"), "http://e/v1/chat/completions");
 }
+
+// ── D1: a settled rejection never issues its retry past a stop ──────────────────────────────
+
+/// A json-schema engine whose every reply is a ready 400. The first fetch blocks the thread
+/// for `block` (a rejection that settles without yielding) and fires `fire` if given.
+struct Reject {
+    sent: Arc<Mutex<usize>>,
+    block: Duration,
+    fire: Option<Cancel>,
+}
+
+impl CompletionDeps for Reject {
+    type Body = Chunks;
+    fn provider(&self) -> JValue {
+        JValue::obj([
+            ("baseUrl", "http://qa-engine:8080".into()),
+            (
+                "capabilities",
+                JValue::obj([("jsonSchemaParam", JValue::Bool(true))]),
+            ),
+        ])
+    }
+    fn headers(&self, _: &JValue, base: Vec<(String, String)>) -> Vec<(String, String)> {
+        base
+    }
+    async fn fetch(
+        &self,
+        _req: Request,
+        _cancel: Cancel,
+    ) -> Result<Response<Chunks>, TransportError> {
+        *self.sent.lock().unwrap() += 1;
+        std::thread::sleep(self.block);
+        if let Some(c) = &self.fire {
+            c.cancel();
+        }
+        Ok(Response {
+            status: 400,
+            body: Chunks {
+                left: VecDeque::new(),
+                seen: Arc::new(Mutex::new(Seen::default())),
+            },
+        })
+    }
+}
+
+async fn rejected(
+    block: Duration,
+    fire: Option<Cancel>,
+    cancel: &Cancel,
+    deadline: Option<Duration>,
+) -> (Result<String, CompletionError>, usize) {
+    let sent = Arc::new(Mutex::new(0));
+    let engine = EngineCompletion::new(Reject {
+        sent: sent.clone(),
+        block,
+        fire,
+    });
+    let (messages, schema) = (
+        JValue::Arr(Vec::new()),
+        JValue::obj([("type", "object".into())]),
+    );
+    let out = engine
+        .complete("qa-r", &messages, &schema, cancel, deadline)
+        .await;
+    let n = *sent.lock().unwrap();
+    (out, n)
+}
+
+#[tokio::test]
+async fn expired_deadline_wins_over_ready_work() {
+    let (out, sent) = rejected(Duration::ZERO, None, &Cancel::new(), Some(Duration::ZERO)).await;
+    assert_eq!(out, Err(CompletionError::Deadline));
+    assert_eq!(sent, 0);
+}
+
+#[tokio::test]
+async fn no_retry_after_the_deadline() {
+    let (out, sent) = rejected(
+        Duration::from_millis(40),
+        None,
+        &Cancel::new(),
+        Some(Duration::from_millis(20)),
+    )
+    .await;
+    assert_eq!(out, Err(CompletionError::Deadline));
+    assert_eq!(sent, 1);
+}
+
+#[tokio::test]
+async fn no_retry_after_a_cancel() {
+    let cancel = Cancel::new();
+    let (out, sent) = rejected(Duration::ZERO, Some(cancel.clone()), &cancel, None).await;
+    assert_eq!(out, Err(CompletionError::Cancelled));
+    assert_eq!(sent, 1);
+}
+
+#[tokio::test]
+async fn retry_within_the_deadline_still_runs() {
+    let (out, sent) = rejected(
+        Duration::ZERO,
+        None,
+        &Cancel::new(),
+        Some(Duration::from_secs(30)),
+    )
+    .await;
+    // Both attempts are 400: the retry ran and its rejection is the answer.
+    assert_eq!(out, Err(CompletionError::Status(400)));
+    assert_eq!(sent, 2);
+}
+
+#[tokio::test]
+async fn redirect_from_the_transport_is_a_status_error() {
+    // The transport must refuse redirects (sbstndalton/noevia#3036); a 3xx it hands back is
+    // answered as an error, never followed and never retried.
+    let f = fixture();
+    let c = arr(f.get("completion"))
+        .iter()
+        .find(|c| c.get("name").as_str() == Some("redirect_status_error"))
+        .expect("recorded 302 case");
+    assert_eq!(arr(c.get("requests")).len(), 1);
+    assert_eq!(c.get("outcome").get("status").as_num(), Some(302.0));
+}
