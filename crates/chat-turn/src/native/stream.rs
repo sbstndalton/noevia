@@ -63,6 +63,14 @@ impl<H: Host> Turn<'_, H> {
             .await
     }
 
+    /// The connect and first-byte deadline of a round's request: the stream's idle limit, so an engine that
+    /// accepts and withholds its headers ends the turn as a stalled stream does (#2982). None: no limit.
+    // u64 from f64: a duration in milliseconds.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub(crate) fn first_byte_ms(&self) -> Option<u64> {
+        (self.p.stream_idle_ms > 0.0).then_some(self.p.stream_idle_ms as u64)
+    }
+
     /// `requestWithEffort`: the request, one retry when a 4xx refuses the effort or the budget, and the
     /// `meta` it reports (when `report`), sent once the answer is in, failed or not.
     pub(crate) async fn request(
@@ -195,7 +203,6 @@ impl<H: Host> Turn<'_, H> {
             .filter(|_| !built.answer_directly)
             .map(Cap::new);
         let mut lines = Lines::new();
-        let mut started = false;
         let mut current = Some(body);
         loop {
             let Some(b) = current.as_mut() else {
@@ -203,17 +210,7 @@ impl<H: Host> Turn<'_, H> {
             };
             // usize from f64: a duration in milliseconds.
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let read = self
-                .host
-                .read(
-                    b,
-                    if started {
-                        idle.map(|i| i as u64)
-                    } else {
-                        None
-                    },
-                )
-                .await;
+            let read = self.host.read(b, idle.map(|i| i as u64)).await;
             let (chunk, step) = match read {
                 Read::Aborted => return StreamEnd::Left,
                 Read::Idle => {
@@ -244,7 +241,6 @@ impl<H: Host> Turn<'_, H> {
                 if !self.feed(&mut lines, round, &c) {
                     return StreamEnd::EndTurn;
                 }
-                started = true;
                 continue;
             }
             let Some((cut, before)) = step else { continue };
@@ -269,9 +265,8 @@ impl<H: Host> Turn<'_, H> {
             if !self.feed(&mut lines, round, CUT_MARK) {
                 return StreamEnd::EndTurn;
             }
-            started = false;
             let forced = effort::forced_answer_body(&built.request, &self.p.provider);
-            match self.send(&forced, true, None).await {
+            match self.send(&forced, true, self.first_byte_ms()).await {
                 Ok(a) if (200..300).contains(&a.status) => current = Some(a.body),
                 Ok(a) => {
                     return StreamEnd::Failed(provider_error(
