@@ -21,7 +21,7 @@
 //! a deployment whose core refuses differently must re-record before turning the switch on (route-pins-recheck
 //! reports that as drift).
 
-use crate::{owned_routes, reply, routes};
+use crate::{owned_routes, reply, residual_fallback, routes};
 use axum::body::Body;
 use axum::http::{HeaderName, HeaderValue, Response, StatusCode};
 use route_pins::{PinTable, Reply};
@@ -34,13 +34,20 @@ pub const SWITCH: &str = "NOEVIA_RUST_REFUSAL_PINS";
 /// cloud move holds all Diary work (the same hold as tests/owned_routes_no_node.rs).
 pub const HELD: &[&str] = &["/api/diary", "/api/profile/diary-connectors"];
 
-/// The pin table for this binary: the recording against the front's own dispatch with every switch off
-/// ([`owned_routes::answers`]). A request the front answers natively under a switch never reaches the forward, so
+/// Whether the front answers `method pathname` before its Node forward with every switch off: the route table
+/// ([`owned_routes::answers`]) or the residual fallback, which lib.rs `handle` asks first and which owns those
+/// answers (core's residual stub only says so: `RUST_RESIDUAL_FALLBACKS_OWNED`, never the front's reply).
+pub fn front_answers(method: &str, pathname: &str) -> bool {
+    owned_routes::answers(method, pathname) || residual_fallback::classify(method, pathname).is_some()
+}
+
+/// The pin table for this binary: the recording against the front's own answers with every switch off
+/// ([`front_answers`]). A request the front answers natively under a switch never reaches the forward, so
 /// the switches-off table is the widest one that can apply. An unreadable recording pins nothing.
 pub fn table() -> &'static PinTable {
     static TABLE: OnceLock<PinTable> = OnceLock::new();
     TABLE.get_or_init(|| match route_pins::embedded() {
-        Ok(rec) => PinTable::early(&rec, &owned_routes::answers),
+        Ok(rec) => PinTable::early(&rec, &front_answers),
         Err(_) => PinTable::default(),
     })
 }
@@ -92,7 +99,7 @@ pub fn response(pin: &Reply, pathname: &str) -> Option<Response<Body>> {
 /// The front with the switch on, as route-pins asks it: answered natively, or from the pin table. A request this
 /// says yes to never reaches Node through the front.
 pub fn answers_with_pins(method: &str, pathname: &str) -> bool {
-    owned_routes::answers(method, pathname) || reply_for(method, pathname).is_some()
+    front_answers(method, pathname) || reply_for(method, pathname).is_some()
 }
 
 /// Core's refusal stubs judged against [`answers_with_pins`]: the delete list for a deployment that runs with
