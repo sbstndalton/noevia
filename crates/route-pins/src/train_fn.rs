@@ -141,14 +141,12 @@ fn declared_name(first: &str) -> Option<(&str, bool)> {
         (r, true)
     } else if let Some(r) = t.strip_prefix("function ") {
         (r, true)
-    } else if let Some(r) = t
-        .strip_prefix("const ")
-        .or_else(|| t.strip_prefix("let "))
-        .or_else(|| t.strip_prefix("var "))
-    {
-        (r, false)
     } else {
-        return None;
+        let r = t
+            .strip_prefix("const ")
+            .or_else(|| t.strip_prefix("let "))
+            .or_else(|| t.strip_prefix("var "))?;
+        (r, false)
     };
     let rest = rest.trim_start().trim_start_matches('*').trim_start();
     let end = rest
@@ -166,8 +164,13 @@ fn stmt_text(lines: &[&str], (from, to): (usize, usize)) -> String {
         .join("\n")
 }
 
+/// A half-open pair of positions (bytes or lines, as the user says).
+type Span = (usize, usize);
+/// `braced_entries`' result: the brace span's start and end, then each entry's span.
+type BracedEntries = (usize, usize, Vec<Span>);
+
 /// The entries of the first `{ … }` after `after` in `stmt`, as trimmed byte spans: `(start, end, text)`.
-fn braced_entries(stmt: &str, after: usize) -> Option<(usize, usize, Vec<(usize, usize)>)> {
+fn braced_entries(stmt: &str, after: usize) -> Option<BracedEntries> {
     let lx = lex(stmt);
     if lx.broken.is_some() {
         return None;
@@ -311,7 +314,7 @@ fn whole_statement(lines: &[&str], (_, to): (usize, usize)) -> bool {
 }
 
 /// The definition's line range (comment block above included, one surrounding blank line included) or why not.
-fn definition(stub: &Stub, function: &str) -> Result<((usize, usize), (usize, usize)), String> {
+fn definition(stub: &Stub, function: &str) -> Result<(Span, Span), String> {
     let found: Vec<(usize, usize)> = stub
         .stmts
         .iter()

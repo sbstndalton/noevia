@@ -553,7 +553,7 @@ fn core_mains_guard_block_plans_every_pinned_file_verdict_mechanically() {
     for p in &plans {
         assert!(p.mechanical(), "{p:?}");
         assert_eq!(p.index_lines.len(), 1, "{}", p.file);
-        assert_eq!(p.delete, [p.file.clone()]);
+        assert_eq!(p.delete, std::slice::from_ref(&p.file));
     }
     assert_eq!(plans.iter().filter(|p| p.stage == Stage::Plain).count(), 24);
     assert_eq!(

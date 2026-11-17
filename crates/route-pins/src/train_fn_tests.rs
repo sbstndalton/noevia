@@ -189,12 +189,12 @@ fn plain_shape_plans_every_edit_and_applies_byte_exact() {
             ("import", TEST, 4, 1, 1),
         ]
     );
-    let after = apply_functions(&t, &[p.clone()], &[Stage::EditTests]).unwrap();
+    let after = apply_functions(&t, std::slice::from_ref(&p), &[Stage::EditTests]).unwrap();
     assert_eq!(after[STUB], STUB_AFTER);
     assert_eq!(after[INDEX], INDEX_AFTER);
     assert_eq!(after[TEST], TEST_AFTER);
     assert_eq!(after["server/connectors.cjs"], CONNECTORS);
-    assert_eq!(check_functions(&t, &after, &[p.clone()]), Vec::new());
+    assert_eq!(check_functions(&t, &after, std::slice::from_ref(&p)), Vec::new());
     // Another stage: nothing changes.
     assert_eq!(apply_functions(&t, &[p], &[Stage::Plain]).unwrap(), t);
 }
@@ -238,7 +238,7 @@ fn no_test_edits_is_stage_one() {
     let p = one(&t);
     assert_eq!(p.stage, Stage::Plain);
     assert!(p.mechanical());
-    let after = apply_functions(&t, &[p.clone()], &[Stage::Plain]).unwrap();
+    let after = apply_functions(&t, std::slice::from_ref(&p), &[Stage::Plain]).unwrap();
     assert_eq!(after[STUB], STUB_AFTER);
     assert_eq!(check_functions(&t, &after, &[p]), Vec::new());
 }
@@ -252,7 +252,7 @@ fn removing_the_guard_alone_would_strand_the_stub() {
         "'use strict';\nmodule.exports = { handle() {} };\n".into(),
     );
     let p = one(&t);
-    let after = apply_functions(&t, &[p.clone()], &[Stage::EditTests]).unwrap();
+    let after = apply_functions(&t, std::slice::from_ref(&p), &[Stage::EditTests]).unwrap();
     assert!(check_functions(&t, &after, &[p]).contains(&FnProblem::Stranded { file: STUB.into() }));
 }
 
@@ -491,7 +491,7 @@ fn helpers_pull_in_their_users_and_bindings_stay_while_used() {
     t.insert(TEST.into(), text.into());
     let p = one(&t);
     assert_eq!(p.manual, Vec::<String>::new());
-    let after = apply_functions(&t, &[p.clone()], &[Stage::EditTests]).unwrap();
+    let after = apply_functions(&t, std::slice::from_ref(&p), &[Stage::EditTests]).unwrap();
     assert_eq!(
         after[TEST],
         concat!(
@@ -514,7 +514,7 @@ fn apply_refuses_stale_overlapping_and_manual_plans() {
     // Another SHA: the guard line moved.
     let mut moved = t.clone();
     moved.insert(INDEX.into(), format!("// header\n{INDEX_TEXT}"));
-    let e = apply_functions(&moved, &[p.clone()], &[Stage::EditTests]).unwrap_err();
+    let e = apply_functions(&moved, std::slice::from_ref(&p), &[Stage::EditTests]).unwrap_err();
     assert!(
         e.contains("server/index.cjs:4 does not read as planned (guard)"),
         "{e}"
