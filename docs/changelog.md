@@ -14,7 +14,11 @@ Chat-context routes (GET and POST `/api/chats/{id}/context`) are permanently Rus
 
 The release assembler (#2091, #2096) reads `routes.toml` as TOML rather than matching one spelling: an indented, tab-separated, single-quoted or trailing-comment `switch` is found, a comment that merely names a switch is not, and a route carrying any other switch is refused (deployment switches are retired, so none is expected). The idle-jobs test falls back to `shasum -a 256`. An unset `NOEVIA_FRONT` now defaults to `rust` in the web supervisor instead of the refused value `node` (#2094), and the release pins for web, core, services and rs moved to the permanent chat-context heads.
 
-## Release port batch 7 - this release (web image; noevia-rs#539, #545, #550, #559, #568, #572, #577, #578, #579, #582, #583, #586; noevia-core#397, #399, #400, #401; noevia-web#137, #138, #140; noevia-services#239, #242)
+## Release port batch 8 - this release (web image; noevia-rs#587, #588; noevia-web#141, #142, #143; noevia-services#244)
+Pins: rs e57d30d0 (was a0fbbaf3), web 2261655f (was a7b8b70c), core 64549003 (unchanged), services bb216a79 (was bc1fa10e; pin-only: the sidecar and Diary Dockerfiles at that ref pin rs e57d30d0; no service or Diary image is part of this release). The previous web release was 266dfb82.
+What changed for you: when you reload or open the chat in another tab while a reply waits for your approval of a change, the approval card shows again there and can be answered; the reply then makes that one change (only if no newer message was sent in that chat), or ends without changing anything when it is declined or left unanswered for 5 minutes (noevia-rs#587, #588, noevia-web#141). Routing settings say beside Save why a change was not saved instead of replacing the form (noevia-web#142). The sidebar search also finds project files by name (noevia-web#143). Nothing else changes in daily use.
+
+## Release port batch 7 (web image; noevia-rs#539, #545, #550, #559, #568, #572, #577, #578, #579, #582, #583, #586; noevia-core#397, #399, #400, #401; noevia-web#137, #138, #140; noevia-services#239, #242)
 
 Pins: rs a0fbbaf3 (was 6e47e597), core 64549003 (was 55e007da), services bc1fa10e (was 988b9fb8; the sidecar and Diary Dockerfiles at that ref pin rs a0fbbaf3; the Diary image is not part of this release), web a7b8b70c (was 4201c6cd). The previous web release was 02a649bc.
 
