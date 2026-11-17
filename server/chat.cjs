@@ -1739,7 +1739,9 @@ function createChatHandler({
           // executor's for a front naming `diary`: its Diary tools run through the execute bridge as here, and the frame
           // carries what differs (no record, no supervision, no title, declineEndsReply) (track R16).
           diary: diaryTurn && !handoffCaps.has('diary'), compactOnly: body.compactOnly === true,
-          providerId: provider.id, defaultProviderId: DEFAULT_PROVIDER_ID, machine: !!provider.machine, external: !!externalProvider, chatgpt: !!chatgptProvider, routeTarget: !!routeTarget,
+          providerId: provider.id, defaultProviderId: DEFAULT_PROVIDER_ID, machine: !!provider.machine, external: !!externalProvider, chatgpt: !!chatgptProvider,
+          // #778: a route kept local is the executor's for a front naming `routed-local` (native.routeTargetKept).
+          routeTarget: native.routeTargetKept(routeTarget, handoffCaps),
           authorized: !!upstreamHeaders?.Authorization,
           // Council p8-3: a front naming `providers` runs a plain provider row's turn itself (plainProviderRow).
           providers: handoffCaps.has('providers'),
