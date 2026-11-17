@@ -1973,8 +1973,7 @@ mod tests {
         // Exactly one is the latest, and it holds the highest id (allocation and insert are one step).
         let latest: Vec<_> = marks.iter().filter(|m| m.latest()).collect();
         let top = marks.iter().map(|m| m.turn).max().unwrap();
-        assert_eq!(latest.len(), 1);
-        assert_eq!(latest[0].turn, top);
+        assert_eq!(latest.iter().map(|m| m.turn).collect::<Vec<_>>(), [top]);
     }
 
     #[test]
