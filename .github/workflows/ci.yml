@@ -111,6 +111,20 @@ jobs:
             -p diary-workspace-export -p diary-workspace-import-apply \
             -p diary-entity-focus -p diary-index-transform -p diary-storage-backoff -p diary-workspace-rules -p diary-backup-format -p diary-backup-run \
             -p noevia-diary
+      # The corpus backend leaf (DIARY_CORPUS_BACKEND_IMPL, noevia-rs#581): built as soon as the pinned noevia-rs
+      # has the crate, and from then on its real-binary differential in the suite below is required (it fails
+      # instead of skipping). Before that pin there is no binary to compare with.
+      - name: Build the corpus backend leaf when the pinned noevia-rs has it
+        working-directory: ${{ runner.temp }}/noevia-rs
+        run: |
+          set -euo pipefail
+          if [ -d crates/diary-corpus-backend ]; then
+            cargo build --release --locked -p diary-corpus-backend
+            echo "DIARY_CORPUS_BACKEND_BIN=$RUNNER_TEMP/noevia-rs/target/release/diary-corpus-backend" >> "$GITHUB_ENV"
+            echo "DIARY_CORPUS_BACKEND_REQUIRED=1" >> "$GITHUB_ENV"
+          else
+            echo "::notice::the pinned noevia-rs has no diary-corpus-backend yet: its real-binary differential is skipped until the pin moves"
+          fi
       - name: Install and smoke the pinned decode-v1 binary
         run: |
           set -euo pipefail

@@ -22,6 +22,11 @@ def check_volume(root: Path, identity: str) -> None:
 
 def tenant_volume(user_id: str) -> dict | None:
     """Only operator environment can choose host paths, never a client header."""
+    from . import corpus_backend_native as native
+    if native.enabled():
+        reply = native.invoke(op="tenant_volume", volumes=os.environ.get("DIARY_LOCAL_VOLUMES"), user_id=user_id)
+        # A malformed reply is LeafUnavailable, never "no dedicated volume" (that would pick other storage).
+        return native.volume(reply)
     try:
         volumes = json.loads(os.environ.get("DIARY_LOCAL_VOLUMES") or "{}")
         if not isinstance(volumes, dict):

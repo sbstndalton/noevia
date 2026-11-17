@@ -13,15 +13,36 @@ from .dedicated_storage import check_volume
 
 class LocalCorpusBackend:
     def __init__(self, root: str, volume_identity: str | None = None, reader_uid: int | None = None):
-        self.root = Path(root).expanduser().resolve()
+        from . import corpus_backend_native as native
+        # Chosen once per backend: DIARY_CORPUS_BACKEND_IMPL=rust runs every file operation in the
+        # Rust leaf (the constructor's resolve + volume check / mkdir too).
+        self._native = native.enabled()
         self.volume_identity = volume_identity
         self.reader_uid = reader_uid
+        self._locks: Dict[Path, threading.Lock] = {}
+        self._locks_guard = threading.Lock()
+        if self._native:
+            # The leaf runs with only PATH in its environment, so "~" is expanded here, as Python would.
+            opened = native.invoke(op="open", root=str(Path(root).expanduser()), volume_identity=volume_identity,
+                                   reader_uid=reader_uid)
+            root = native.field(opened, "root", str)
+            if not Path(root).is_absolute():
+                from .leaf_native import LeafUnavailable
+                raise LeafUnavailable("Diary leaf reply is malformed")
+            self.root = Path(root)
+            # The leaf resolves every path itself, so writes share one lock (never weaker than one per path).
+            self._native_lock = threading.Lock()
+            return
+        self.root = Path(root).expanduser().resolve()
         if volume_identity:
             check_volume(self.root, volume_identity)
         else:
             self.root.mkdir(parents=True, exist_ok=True)
-        self._locks: Dict[Path, threading.Lock] = {}
-        self._locks_guard = threading.Lock()
+
+    def _leaf(self, op: str, **payload):
+        from . import corpus_backend_native as native
+        return native.invoke(op=op, root=str(self.root), volume_identity=self.volume_identity,
+                             reader_uid=self.reader_uid, **payload)
 
     def _path(self, relative: str) -> Path:
         if self.volume_identity:
@@ -40,6 +61,9 @@ class LocalCorpusBackend:
         return f'"sha256:{hashlib.sha256(data).hexdigest()}"'
 
     def get(self, path: str) -> Tuple[Optional[bytes], Optional[str]]:
+        if self._native:
+            from .corpus_backend_native import file_reply
+            return file_reply(self._leaf("get", path=path))
         target = self._path(path)
         try:
             data = target.read_bytes()
@@ -48,6 +72,9 @@ class LocalCorpusBackend:
         return data, self._version(data)
 
     def get_bounded(self, path: str, limit: int):
+        if self._native:
+            from .corpus_backend_native import file_reply
+            return file_reply(self._leaf("get_bounded", path=path, limit=limit))
         try:
             with self._path(path).open('rb') as source:
                 data = source.read(limit + 1)
@@ -73,6 +100,14 @@ class LocalCorpusBackend:
         if getattr(self, "closed", False):
             from .corpus_store import StoreClosed
             raise StoreClosed("storage is closed")
+        if self._native:
+            from .corpus_backend_native import encode, put_reply
+            with self._native_lock:
+                if getattr(self, "closed", False):  # closed while this write waited for the lock
+                    from .corpus_store import StoreClosed
+                    raise StoreClosed("storage is closed")
+                reply = self._leaf("put", path=path, b64=encode(data), if_match=if_match, if_none_match=if_none_match)
+            return put_reply(reply)
         target = self._path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         with self._lock(target):
@@ -107,6 +142,12 @@ class LocalCorpusBackend:
 
     def create_directory(self, path: str) -> None:
         """Create exactly one collection; never create missing ancestors or replace."""
+        if self._native:
+            with self._native_lock:
+                if self._leaf("create_directory", path=path) is not None:
+                    from .leaf_native import LeafUnavailable
+                    raise LeafUnavailable("Diary leaf reply is malformed")
+            return
         target = self._path(path)
         with self._lock(target):
             target.mkdir(mode=0o755, parents=False, exist_ok=False)
@@ -117,9 +158,15 @@ class LocalCorpusBackend:
                 os.close(parent_fd)
 
     def exists(self, path: str) -> bool:
+        if self._native:
+            from .corpus_backend_native import field
+            return field({"exists": self._leaf("exists", path=path)}, "exists", bool)
         return self._path(path).is_file()
 
     def list_dir(self, path: str) -> list:
+        if self._native:
+            from .corpus_backend_native import entries
+            return entries(self._leaf("list_dir", path=path))
         directory = self._path(path)
         if not directory.exists():
             return []
