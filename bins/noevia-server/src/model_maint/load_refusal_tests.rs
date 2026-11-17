@@ -1058,7 +1058,7 @@ fn an_acknowledgement_keeps_an_entry_for_the_same_obligation_and_replaces_any_ot
     assert_eq!(q.len(), 64);
 }
 
-fn lookup(env: &[(&str, String)]) -> impl Fn(&str) -> Option<String> + '_ {
+fn lookup<'a>(env: &'a [(&'a str, String)]) -> impl Fn(&str) -> Option<String> + 'a {
     move |k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone())
 }
 
