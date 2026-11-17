@@ -35,12 +35,14 @@ pub const HANDOFF_CAPS_HEADER: &str = "x-noevia-chat-handoff-caps";
 /// run through core's execute bridge, and the frame says what differs: no record, no supervision, no title, a declined
 /// write does not end the reply); `diary-journal`, a Diary extras preparation the client can recover (core holds its
 /// recovery journal under the frame's `turn.diaryJournal` handle; every event the turn sends goes to it through core's
-/// diary-journal op, and the turn's end finishes it). Without them core keeps a turn whose project has skills, that
+/// diary-journal op, and the turn's end finishes it); `turn-fence`, the frame's `chat.turnFence` token (noevia-rs#566:
+/// core's newest-turn token for the chat, which a card answered after its client left carries to the execute bridge,
+/// where core refuses the call up to its outbound write once a newer turn started or the chat was deleted). Without them core keeps a turn whose project has skills, that
 /// offers the page save, that runs with the provenance policy on, whose tools routing narrowed, that retrieved images,
 /// that runs while step supervision is on, whose tool gate decided, whose prefetch the framing reasoner would
 /// condense, whose chat was deleted meanwhile, that is a Diary turn, or that is a recoverable Diary extras preparation.
 pub const HANDOFF_CAPS: &str =
-    "skills,once,provenance,more-tools,retrieved-images,supervise,tool-gate,reasoner,deleted,diary,diary-journal";
+    "skills,once,provenance,more-tools,retrieved-images,supervise,tool-gate,reasoner,deleted,diary,diary-journal,turn-fence";
 
 /// What a chunk of core's stream gives.
 #[derive(Debug, Clone, PartialEq)]

@@ -598,6 +598,7 @@ async fn drive(
         client: engine_client(),
         hold: tokio::sync::watch::Sender::new(false),
         answers,
+        turn_fence: p.turn_fence.clone(),
     });
     for v in &forwarded {
         host.observe(v, false);
@@ -1030,6 +1031,10 @@ pub(crate) struct FrontHost {
     /// The [`TurnMark`] says whether a newer native turn started in that chat since (any retry, regenerate or
     /// resend, whatever its text).
     answers: Option<(String, String, Option<usize>, Arc<TurnMark>)>,
+    /// noevia-rs#566: core's newest-turn token for the chat (prepared `chat.turnFence`). A held call carries it to
+    /// core's execute bridge, which refuses the call, up to its outbound write, once a newer turn started in the chat
+    /// or the chat was deleted: the front's own checks ([`Self::held_call_current`]) end before the call is sent.
+    turn_fence: Option<String>,
 }
 
 /// The transcript's length when its last entry is the user message `message` (#2936): a newer message, even
@@ -1195,7 +1200,8 @@ impl FrontHost {
         if !*self.hold.borrow() {
             return true;
         }
-        let current = match self.answers.clone() {
+        // noevia-rs#566: without core's turn fence the call could not be refused in flight, so it is not run.
+        let current = match self.answers.clone().filter(|_| self.turn_fence.is_some()) {
             Some((chat, message, at, mark)) => {
                 let (data, user) = (self.data_dir.clone(), self.user.clone());
                 let now = tokio::task::spawn_blocking(move || {
@@ -2154,6 +2160,20 @@ impl FrontHost {
                 run.edit_target.clone().map_or(JValue::Null, js::s),
             ),
         ];
+        // noevia-rs#566: a call a card answered after the client left runs only inside core's turn fence, which
+        // refuses it up to its outbound write; [`Self::held_call_current`] already stopped one without a fence.
+        if *self.hold.borrow() {
+            match (&self.answers, &self.turn_fence) {
+                (Some((chat, ..)), Some(token)) => body.push((
+                    "turnFence",
+                    js::obj([
+                        ("chat", js::s(chat.clone())),
+                        ("token", js::s(token.clone())),
+                    ]),
+                )),
+                _ => return Ran::Aborted,
+            }
+        }
         if let Some(g) = &run.grant {
             body.push((
                 "grant",
