@@ -405,3 +405,41 @@ fn the_pin_lines_are_unique_in_order_and_name_only_held_free_patterns() {
         assert!((200..600).contains(&status), "{line}");
     }
 }
+
+#[test]
+fn some_pinned_probe_gets_past_the_residual_fallback_to_the_forward() {
+    let rec = rec();
+    let (mut pinned, mut shadowed) = (0usize, 0usize);
+    let mut reach: Vec<String> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for s in &rec.stubs {
+        for r in &s.refusals {
+            if !seen.insert((r.method.clone(), r.path.clone())) {
+                continue;
+            }
+            if reply_for(&r.method, &r.path).is_none() {
+                continue;
+            }
+            pinned += 1;
+            if crate::residual_fallback::classify(&r.method, &r.path).is_some() {
+                shadowed += 1;
+            } else {
+                reach.push(format!("{} {} [{}]", r.method, r.path, s.file));
+            }
+        }
+    }
+    println!(
+        "MEASURE pinned probes {pinned}, answered first by the residual fallback {shadowed}, reaching the forward {}",
+        reach.len()
+    );
+    for l in &reach {
+        println!("MEASURE REACH {l}");
+    }
+    let mut lines = Vec::new();
+    write(&mut lines).unwrap();
+    println!(
+        "MEASURE pin lines {}",
+        String::from_utf8(lines).unwrap().lines().count()
+    );
+    assert!(!reach.is_empty());
+}

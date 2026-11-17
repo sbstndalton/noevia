@@ -2,6 +2,7 @@
 //! `NOEVIA_RUST_REFUSAL_PINS` unset and once with it set to `1`, asked every recorded probe the pins answer. Off,
 //! nothing changes (what reached Node still does). On, a probe that reached Node no longer does and gets Node's
 //! recorded refusal byte for byte, and a probe the front already answered natively gets the same answer as before.
+//! The probes are sent as the signed-in owner: the front's own sign-in check answers a signed-out caller first.
 //! Synthetic data only; every wait has a deadline.
 #![allow(
     clippy::unwrap_used,
@@ -10,14 +11,14 @@
     clippy::panic
 )]
 
+#[path = "support/approval_front.rs"]
+mod fixture;
 use bytes::Bytes;
+use fixture::*;
 use http_body_util::{BodyExt, Empty};
-use noevia_server::config::Config;
 use noevia_server::refusal_pins;
-use noevia_server::serve::{serve, Limits};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
@@ -50,45 +51,22 @@ async fn recording_node() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
     (addr, hits)
 }
 
-fn scratch(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "noevia-server-refusal-pins-{tag}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("dist")).unwrap();
-    std::fs::write(dir.join("dist/index.html"), "<!doctype html>").unwrap();
-    std::fs::create_dir_all(dir.join("data")).unwrap();
-    dir
+/// The signed-in front of the shared fixture in front of `upstream`, with the pins switch set or not.
+async fn start_front(upstream: SocketAddr, pins: bool) -> Front {
+    let (_unused, node) = node().await;
+    let extra: &[(&'static str, &str)] = if pins {
+        &[(refusal_pins::SWITCH, "1")]
+    } else {
+        &[]
+    };
+    front_with_env(format!("http://{upstream}"), node, extra).await
 }
 
-async fn start_front(upstream: SocketAddr, tag: &str, pins: bool) -> SocketAddr {
-    let dir = scratch(tag);
-    let mut env: HashMap<&str, String> = HashMap::new();
-    env.insert("NOEVIA_LEGACY_UPSTREAM", format!("http://{upstream}"));
-    env.insert("UI_PORT", "1".to_string());
-    env.insert("NOEVIA_WEB_DIST", dir.join("dist").display().to_string());
-    env.insert("UI_DATA_DIR", dir.join("data").display().to_string());
-    if pins {
-        env.insert(refusal_pins::SWITCH, "1".to_string());
-    }
-    let config = Config::from_lookup(|k| env.get(k).cloned()).unwrap();
-    assert_eq!(config.refusal_pins, pins);
-    let app = noevia_server::App::new(config);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(serve(
-        listener,
-        app,
-        Limits::default(),
-        std::future::pending(),
-    ));
-    addr
-}
-
-/// `(status, headers, body)` of one plain request (no session, no body).
-async fn ask(addr: SocketAddr, method: &str, path: &str) -> (u16, Vec<(String, String)>, Vec<u8>) {
-    let stream = TcpStream::connect(addr).await.unwrap();
+/// `(status, headers, body)` of one request as the front's signed-in owner (no body). The pins sit at the front's
+/// Node forward, behind its own sign-in and CSRF checks: a signed-out caller gets the front's answer with or
+/// without them.
+async fn ask(front: &Front, method: &str, path: &str) -> (u16, Vec<(String, String)>, Vec<u8>) {
+    let stream = TcpStream::connect(front.addr).await.unwrap();
     let (mut send, conn) =
         hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
             .await
@@ -100,6 +78,9 @@ async fn ask(addr: SocketAddr, method: &str, path: &str) -> (u16, Vec<(String, S
         .method(method)
         .uri(path)
         .header("host", "front.test")
+        .header("origin", ORIGIN)
+        .header("cookie", &front.jar)
+        .header("x-csrf-token", &front.csrf)
         .body(Empty::<Bytes>::new())
         .unwrap();
     let res = tokio::time::timeout(EACH_WITHIN, send.send_request(req))
@@ -155,15 +136,17 @@ async fn sweep() {
     assert!(!probes.is_empty(), "the recording holds pinned probes");
     let (node_off, hits_off) = recording_node().await;
     let (node_on, hits_on) = recording_node().await;
-    let off = start_front(node_off, "off", false).await;
-    let on = start_front(node_on, "on", true).await;
+    let off = start_front(node_off, false).await;
+    let on = start_front(node_on, true).await;
     let mut pinned_here = 0usize;
+    // What the front without the pins answered instead of forwarding, for the failure text below.
+    let mut native: std::collections::BTreeMap<(u16, String), (usize, String)> = Default::default();
     for (method, path) in &probes {
         let before = hits_off.lock().unwrap().len();
-        let (s_off, h_off, b_off) = ask(off, method, path).await;
+        let (s_off, h_off, b_off) = ask(&off, method, path).await;
         let reached_node = hits_off.lock().unwrap().len() > before;
         let before_on = hits_on.lock().unwrap().len();
-        let (s_on, h_on, b_on) = ask(on, method, path).await;
+        let (s_on, h_on, b_on) = ask(&on, method, path).await;
         assert_eq!(
             hits_on.lock().unwrap().len(),
             before_on,
@@ -195,11 +178,22 @@ async fn sweep() {
             // The front answered before its Node forward (its own gate or a residual answer): the pins change
             // nothing there.
             assert_eq!((s_on, &b_on), (s_off, &b_off), "{method} {path}");
+            let body = String::from_utf8_lossy(&b_off).chars().take(80).collect();
+            let seen = native
+                .entry((s_off, body))
+                .or_insert_with(|| (0, format!("{method} {path}")));
+            seen.0 += 1;
         }
+    }
+    // The sweep stayed signed in on both fronts, so the answers compared above are the owner's.
+    for f in [&off, &on] {
+        let (status, _, body) = ask(f, "GET", "/api/auth/session").await;
+        assert_eq!(status, 200);
+        assert!(String::from_utf8_lossy(&body).contains(&f.csrf));
     }
     assert!(
         pinned_here > 0,
-        "no pinned probe reached Node with the pins off"
+        "no pinned probe reached Node with the pins off; the front answered: {native:#?}"
     );
     println!(
         "pinned probes: {}, answered by the pins: {pinned_here}",

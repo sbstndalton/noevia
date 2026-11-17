@@ -1887,8 +1887,7 @@ fn captured_helper_lines(lines: &[&str]) -> BTreeSet<usize> {
                         lit(Some(t)) == Some(fname.as_str())
                             && !matches!(toks.get(k + 1), Some(Tok::Op(o)) if o == "(")
                             && command_position(toks, k)
-                            && (in_read_body
-                                || call_output_read(toks, k, c, c == 0 && piped_next))
+                            && (in_read_body || call_output_read(toks, k, c, c == 0 && piped_next))
                     })
                 })
             });
