@@ -1184,6 +1184,36 @@ impl FrontHost {
         "aborted".into()
     }
 
+    /// The last check before a call is dispatched ([`Host::confirm_call`], and again in
+    /// [`Host::execute_tool`]). A card answered after the client
+    /// left was checked when its answer arrived ([`Self::wait_after_leaving`]); the gate then awaits its own
+    /// target, binding and skill checks, and a newer turn, a newer message or a deleted chat during those must
+    /// still stop the call. So the transcript's position is read again and then, with no await after it, the
+    /// newest-turn mark. False: the hold is over (the turn is left) and the call must not run. A call that is
+    /// not held (its client is there, or it needed no card) has nothing to check.
+    async fn held_call_current(&self) -> bool {
+        if !*self.hold.borrow() {
+            return true;
+        }
+        let current = match self.answers.clone() {
+            Some((chat, message, at, mark)) => {
+                let (data, user) = (self.data_dir.clone(), self.user.clone());
+                let now = tokio::task::spawn_blocking(move || {
+                    ends_with_user(&data, &user, &chat, &message)
+                })
+                .await
+                .ok()
+                .flatten();
+                at.is_some() && now == at && mark.latest()
+            }
+            None => false,
+        };
+        if !current {
+            self.hold.send_replace(false);
+        }
+        current
+    }
+
     /// Whether core's Node is the one current_time's recording was made with (core's native op
     /// `runtime`, asked until it answers 200; current_time_tool.rs).
     async fn core_runtime_recorded(&self) -> bool {
@@ -1296,7 +1326,14 @@ impl Host for FrontHost {
     }
 
     fn left(&self) -> bool {
-        self.tx.is_closed() && !*self.hold.borrow()
+        // A held call (a card answered after the client left) keeps the turn only while it is still the
+        // chat's newest: a newer turn started since makes it left at once, at every check the gate makes.
+        let held = *self.hold.borrow()
+            && self
+                .answers
+                .as_ref()
+                .is_some_and(|(_, _, _, mark)| mark.latest());
+        self.tx.is_closed() && !held
     }
 
     fn now_ms(&self) -> f64 {
@@ -1979,6 +2016,10 @@ impl Host for FrontHost {
         self.approvals.open(&self.user, request)
     }
 
+    async fn confirm_call(&self) -> bool {
+        self.held_call_current().await
+    }
+
     async fn await_approval(&self, request: &JValue) -> String {
         let id = request.get("id").as_str().unwrap_or("").to_string();
         // rust-approval-registry.cjs wait: a turn already stopped, or stopped while waiting, withdraws the
@@ -2038,6 +2079,11 @@ impl Host for FrontHost {
     }
 
     async fn execute_tool(&self, run: &ToolRun) -> Ran {
+        // The gate asked [`Host::confirm_call`] just before this; a call that reaches the executor some other
+        // way while a late approval is held is checked here as well.
+        if !self.held_call_current().await {
+            return Ran::Aborted;
+        }
         let ran = self.run_tool(run).await;
         // The one call a card answered after the client left was for has run: the turn now ends (#2936).
         self.end_hold();
