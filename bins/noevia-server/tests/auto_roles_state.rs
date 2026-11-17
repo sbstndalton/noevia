@@ -8,6 +8,7 @@
 //! - the state read through the reader of core's file gives what core's file would give;
 //! - through the real front with the switch on: the catalogue from the front's installed list, the roles on
 //!   machines from the registry row, no demand marker, no snapshot needed; and with it off, today's read.
+//!
 //! Synthetic accounts, machines and model names only.
 #![allow(
     clippy::unwrap_used,
