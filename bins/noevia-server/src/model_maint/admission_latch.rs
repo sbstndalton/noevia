@@ -26,7 +26,10 @@
 //! is refused and given back, [`NativeHolds::gate`]), and the gate runs no request for another model
 //! under a lease (`lease_model_mismatch`, crates/inference-admission `Scheduler`; pinned from this
 //! side by bins/noevia-inference-gate tests/gate.rs). So no load of another model can
-//! happen under a lease whose model was checked.
+//! happen under a lease whose model was checked. Nor can the same model be loaded again under it: a
+//! forced preset reload or a forced unload of its model ends the lease, and a lease whose model is
+//! being reloaded or unloaded or no longer holds the slot is ended when it is next used
+//! (`lease_unknown`), so the turn asks again and its next load is checked again.
 //!
 //! What it does not hold, because the decision is still in Node's memory (each is named in #2972's
 //! follow-ups; the switch must not be set in production before they are settled):

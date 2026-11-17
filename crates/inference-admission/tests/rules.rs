@@ -520,6 +520,62 @@ fn preset_maintenance_needs_an_idle_engine_unless_forced() {
 }
 
 #[test]
+fn a_forced_preset_reload_ends_every_live_lease() {
+    let mut s = with_loaded(CODE);
+    let l = lease(s.arrive(0, CODE, WaitKind::Lease, None, 1000));
+    let t = admitted(s.arrive(1, CODE, WaitKind::Request, Some(l), 1000));
+    let e = lease(s.arrive(2, EMBED, WaitKind::Lease, None, 1000));
+    assert_eq!(s.begin_maintenance(3, true), Ok(()));
+    let actions = s.poll(4);
+    for ended in [l, e] {
+        assert!(actions.contains(&Action::LeaseEnded {
+            lease: ended,
+            end: LeaseEnd::Forced
+        }));
+    }
+    s.finish(5, &t);
+    s.end_maintenance();
+    // The reload may have restarted the model: the old lease is not reused, the turn asks again.
+    assert_eq!(
+        s.arrive(6, CODE, WaitKind::Request, Some(l), 1000),
+        Arrival::Refused(Refusal::LeaseUnknown)
+    );
+    lease(s.arrive(7, CODE, WaitKind::Lease, None, 1000));
+    assert_eq!(s.status(8).counters.leases_ended, 2);
+}
+
+#[test]
+fn a_lease_whose_model_no_longer_holds_the_slot_is_ended_when_used() {
+    let mut s = with_loaded(CODE);
+    let small = |small| {
+        let mut rows = listing(&[(CODE, RowStatus::Loaded)]);
+        rows.rows.push(ModelRow {
+            id: "rerank".into(),
+            status: RowStatus::Loaded,
+            small,
+            aliases: Vec::new(),
+        });
+        rows
+    };
+    s.observe(small(true));
+    let l = lease(s.arrive(0, "rerank", WaitKind::Lease, None, 1000));
+    admitted(s.arrive(1, "rerank", WaitKind::Request, Some(l), 1000));
+    // The router now runs it as a full model while another model holds the slot: what the lease
+    // was granted against no longer holds.
+    s.observe(small(false));
+    assert_eq!(s.holder(), Some(CODE));
+    assert_eq!(
+        s.arrive(2, "rerank", WaitKind::Request, Some(l), 1000),
+        Arrival::Refused(Refusal::LeaseUnknown)
+    );
+    assert!(s.poll(3).contains(&Action::LeaseEnded {
+        lease: l,
+        end: LeaseEnd::Forced
+    }));
+    assert!(!s.release_lease(l));
+}
+
+#[test]
 fn nothing_new_is_admitted_while_a_preset_reload_runs() {
     let mut s = with_loaded(CODE);
     assert_eq!(s.begin_maintenance(0, false), Ok(()));
