@@ -7,7 +7,9 @@
 // the approval registry), and a reloaded or second tab can answer the card:
 //   - approved, while this turn is still the chat's newest and the transcript still ends with this turn's
 //     user message at the length it had when the card opened: the turn runs that ONE call and then ends as
-//     a turn its client left (the reply is kept with the call's result; the model is asked nothing more);
+//     a turn its client left (the reply is kept with the call's result; the model is asked nothing more).
+//     Both conditions are checked when the answer arrives and once more right before the call is dispatched
+//     (confirm(), after the caller's own target and permission re-checks);
 //   - declined, unanswered, the chat deleted, a newer turn in the chat, or the transcript moved on: the
 //     turn ends as stopped and the call is not run, the same kept outcome as before.
 // Only while a card is open. A client that leaves at any other moment stops the turn at once, as before,
@@ -69,6 +71,7 @@ function createCardWait({ turn, watchMs = WATCH_MS }) {
   let left = false;
   let open = null; // the card being waited for
   let held = false; // a call approved after the client left is running
+  let heldCard = null; // that call's own checks ({ at, keep }), for confirm()
 
   /** The client went away (the response closed before it ended). */
   function clientLeft() {
@@ -88,7 +91,7 @@ function createCardWait({ turn, watchMs = WATCH_MS }) {
    */
   async function decide({ ask, keep = null }) {
     // A card asked once the client is gone is not waited for (also one after a call approved without the client).
-    if (left) { held = false; if (!turn.signal.aborted) turn.abort(); }
+    if (left) { held = false; heldCard = null; if (!turn.signal.aborted) turn.abort(); }
     if (turn.signal.aborted) return ask(turn.signal);
     const card = new AbortController();
     let after = false, watch = null;
@@ -117,20 +120,44 @@ function createCardWait({ turn, watchMs = WATCH_MS }) {
         now = at === null ? null : await keep.position();
         gone = keep.withdrawn() === true;
       } catch { now = null; }
-      if (at !== null && now === at && !gone) { held = true; return 'approve'; }
+      if (at !== null && now === at && !gone) { held = true; heldCard = { at, keep }; return 'approve'; }
     }
     turn.abort();
     return 'aborted';
+  }
+
+  /**
+   * The last check before a call approved after the client left is dispatched. The approval was accepted
+   * before the caller's own awaits (target and permission re-checks), and the card's watcher ended with the
+   * answer, so a newer turn, a deleted chat or a transcript that moved on during those awaits is only seen
+   * here. True: run the call (also for every call that was not approved after leaving). False: the turn is
+   * stopped and the call must not run. The newest-turn and deleted-chat checks are the last thing done,
+   * with no await after them.
+   */
+  async function confirm() {
+    if (!held) return !turn.signal.aborted;
+    const { at, keep } = heldCard;
+    let now = null, gone = true;
+    try {
+      now = await keep.position();
+      gone = keep.withdrawn() === true;
+    } catch { now = null; }
+    if (now === at && !gone && !turn.signal.aborted) return true;
+    held = false;
+    heldCard = null;
+    turn.abort();
+    return false;
   }
 
   /** A tool call has returned: the one call approved after the client left was the turn's last act. */
   function callDone() {
     if (!held) return;
     held = false;
+    heldCard = null;
     turn.abort();
   }
 
-  return { clientLeft, decide, callDone, left: () => left, holding: () => held || (left && !!open) };
+  return { clientLeft, decide, confirm, callDone, left: () => left, holding: () => held || (left && !!open) };
 }
 
 /** What the approval registry keeps of a card (noevia-rs approval_registry.rs CARD_FIELDS, MAX_CARD_TEXT, MAX_CARD):

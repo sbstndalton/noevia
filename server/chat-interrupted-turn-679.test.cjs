@@ -38,7 +38,7 @@ const store = (ws, id, history) => fs.writeFileSync(ws.historyPath(id), JSON.str
 
 /** One handler. Each scripted model turn is a list of chunks; DISCONNECT in it closes the client
  *  connection at that point (the stream then ends the way an aborted fetch does). */
-function harness(t, { approvals = createApprovals(), onPending = null, workspaces = null, openApproval = undefined, grants = null, execute = null } = {}) {
+function harness(t, { approvals = createApprovals(), onPending = null, workspaces = null, openApproval = undefined, grants = null, execute = null, writeTarget = null } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-679-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, 'a')); fs.mkdirSync(path.join(root, 'b'));
@@ -86,7 +86,7 @@ function harness(t, { approvals = createApprovals(), onPending = null, workspace
     ...(openApproval ? { openApproval } : {}),
     ...(grants ? { chatWideApproved: grants.check, redeemChatGrant: grants.redeem, revokeChatGrant: grants.revoke } : {}),
     recordUsage() {}, recordToolUse() {},
-    writeTargetFor: async (name) => (name === 'synthetic_append' ? { target: TARGET } : null),
+    writeTargetFor: async (name) => { if (writeTarget) await writeTarget(name, state); return name === 'synthetic_append' ? { target: TARGET } : null; },
   });
   async function send(body) {
     const events = [], res = new EventEmitter();
@@ -244,6 +244,37 @@ test('#2952: an approval after the transcript moved on is stale: the call is not
     if (!later) assert.equal(history, null, `${name}: nothing is written back`);
     else if (later.at(-1) !== ASK) assert.deepEqual(history, later, `${name}: the transcript is left as it was`);
     else assert.equal(history.at(-1).toolCalls[0].status, 'stopped', `${name}: kept as stopped, never as done`);
+  }
+});
+
+// Review of noevia-core#406: the approval is accepted before the turn's own asynchronous target and permission
+// re-checks, and the card's watcher ends with the answer. Whatever happens in the chat during those awaits must
+// still stop the call: the position, the newest-turn mark and the deleted-chat list are read again right before dispatch.
+test('#2952: the chat changes after the late approval was accepted, during the target re-check: the call is not run', async (t) => {
+  const races = {
+    'a newer message is saved': (hh) => { store(hh.a, 'chat-679', [ASK, { role: 'user', content: 'Something else.' }]); },
+    'the chat is deleted': (hh) => { require('./chat-lists.cjs').addTombstone(hh.a.dir, 'chat-679'); },
+    // A retry from the reloaded tab: the transcript is unchanged, only the turn mark tells.
+    'a newer turn starts and finishes': async (hh) => { assert.equal((await hh.send({ message: ASK.content })).at(-1).type, 'done'); },
+    'nothing (control)': null,
+  };
+  for (const [name, race] of Object.entries(races)) {
+    let approved = false, raced = 0;
+    const { h, seen } = leftAtCard(t, {
+      then: (card, hh) => { approved = true; hh.approvals.pendingApprovals.get(card.id).decide('approve'); },
+      options: { writeTarget: async (tool) => {
+        if (!approved || tool !== 'synthetic_append' || raced++) return;
+        if (race) await race(h);
+      } },
+    });
+    if (race && name.startsWith('a newer turn')) h.state.turns.splice(1, 1, [say('A new answer.')]);
+    await h.send({ message: ASK.content });
+    assert.equal(seen.openAfterLeaving, true, name);
+    assert.ok(raced >= 1, `${name}: the target was re-checked after the approval`);
+    if (!race) { assert.equal(h.state.executed.length, 1, 'control: the approved call runs once'); continue; }
+    assert.equal(h.state.executed.length, 0, `${name}: the call is not run`);
+    const history = readStored(h.a, 'chat-679');
+    if (name === 'a newer message is saved') assert.equal(history.length, 2, `${name}: the transcript is left as it was`);
   }
 });
 

@@ -62,6 +62,34 @@ test('the client leaves while the card is open: the wait is kept, an approval at
   assert.equal(wait.holding(), false);
 });
 
+test('confirm: a call approved after leaving is checked again right before it runs (position, newer turn, deleted chat, stopped turn)', async () => {
+  const changes = {
+    'unchanged': [() => {}, true],
+    'the transcript moved on': [(state) => { state.at = 4; }, false],
+    'the transcript cannot be read': [(state) => { state.at = null; }, false],
+    'a newer turn or a deleted chat': [(state) => { state.gone = true; }, false],
+    'the turn was stopped': [(_state, turn) => { turn.abort(); }, false],
+  };
+  for (const [name, [change, runs]] of Object.entries(changes)) {
+    const turn = new AbortController(), wait = createCardWait({ turn }), q = question(), state = { at: 3 };
+    const got = wait.decide({ ask: q.ask, keep: keepAt(state) });
+    await later();
+    wait.clientLeft();
+    q.answer('approve');
+    assert.equal(await got, 'approve', name);
+    change(state, turn); // during the caller's own awaits, after the approval was accepted
+    assert.equal(await wait.confirm(), runs, name);
+    assert.equal(turn.signal.aborted, !runs, `${name}: a stale call stops the turn`);
+    assert.equal(wait.holding(), runs, name);
+    if (runs) { assert.equal(await wait.confirm(), true, 'asked twice is the same answer'); wait.callDone(); assert.equal(turn.signal.aborted, true); }
+  }
+  // A call that was not approved after leaving has nothing more to check; a stopped turn runs nothing.
+  const turn = new AbortController(), wait = createCardWait({ turn });
+  assert.equal(await wait.confirm(), true);
+  turn.abort();
+  assert.equal(await wait.confirm(), false);
+});
+
 test('answered after the client left with anything but an approval at the turn\'s own position: stopped, nothing to run', async () => {
   const cases = [
     ['declined', 'deny', {}],

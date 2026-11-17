@@ -2701,6 +2701,15 @@ function createChatHandler({
                 return 'ERROR: the project target changed before dispatch; tool was not run. Ask again.';
               }
             }
+            // #2952: a call approved after its client left is checked once more against a newer turn, a deleted
+            // chat and a transcript that moved on during the awaits above; stale = stopped, not run, not a decline.
+            if (!chatSignal.signal.aborted && !(await cardWait.confirm())) {
+              dispatchFence?.started();
+              result = `ERROR: the reply was stopped before ${tc.name} was approved, so it was not run. Nothing was changed.`;
+              authService.audit('tool.denied', userId, userId, { tool: tc.name, reason: 'aborted' });
+              notRunResults.add(result);
+              return result;
+            }
             if (chatSignal.signal.aborted) { dispatchFence?.started(); return 'ERROR: exchange cancelled; tool was not run.'; }
             if (policyMode(userId, tc.name) === 'block' || (permission !== 'ask' && policyMode(userId, tc.name) === 'ask') || revokedSkills()) { dispatchFence?.started(); return 'ERROR: permission changed before dispatch; tool was not run.'; }
             const options = { chatKey, exchangeKey, routes: toolRoutes, writeFence: dispatchFence, ...(editTarget !== null ? { editTarget: editTargets.targetDigest(editTarget, editAccount) } : {}) };
