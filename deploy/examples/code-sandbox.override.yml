@@ -70,6 +70,11 @@ services:
       # supervisor's start line and workspace check through the image's pinned sandbox-bridge.wasm;
       # a rust sandbox without a usable module does not start. The owner's flag to flip.
       SANDBOX_BRIDGE_IMPL: ${SANDBOX_BRIDGE_IMPL:-js}
+      # node (default) or rust: which supervisor the image's entrypoint starts. rust is the native
+      # code-sandbox-supervisor and also needs SANDBOX_BRIDGE_IMPL=rust (the entrypoint refuses the
+      # pair otherwise; no fallback). An image built before the selector ignores it. The owner's
+      # flag to flip; back to node on the same image is the rollback.
+      CODE_SANDBOX_SUPERVISOR_IMPL: ${CODE_SANDBOX_SUPERVISOR_IMPL:-node}
       PORT: "8030"
     # No `ports:`. Publishing this would let anything that reaches the host start a coding
     # agent, and there is no authentication here by design — reachability IS the control.
