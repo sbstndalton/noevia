@@ -1879,13 +1879,16 @@ fn captured_helper_lines(lines: &[&str]) -> BTreeSet<usize> {
                 if body_of.is_some_and(|(d, _, _)| !read.contains(d)) {
                     return false;
                 }
+                // In a read helper's body a plain call already prints into the value the caller reads.
+                let in_read_body = body_of.is_some();
                 let piped_next = continues_into_pipe(lines, n);
                 commands(line).iter().enumerate().any(|(c, toks)| {
                     toks.iter().enumerate().any(|(k, t)| {
                         lit(Some(t)) == Some(fname.as_str())
                             && !matches!(toks.get(k + 1), Some(Tok::Op(o)) if o == "(")
                             && command_position(toks, k)
-                            && call_output_read(toks, k, c, c == 0 && piped_next)
+                            && (in_read_body
+                                || call_output_read(toks, k, c, c == 0 && piped_next))
                     })
                 })
             });

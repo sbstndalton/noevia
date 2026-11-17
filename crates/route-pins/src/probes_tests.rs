@@ -434,7 +434,7 @@ fn grep_flags() {
         Some(Answer::Match(true))
     );
     assert_eq!(
-        answer(&one("grep -q -e 'b.c' \"$tree/core/a\""), &t),
+        answer(&one("grep -q -e 'a.c' \"$tree/core/a\""), &t),
         Some(Answer::Match(true))
     );
     assert_eq!(
