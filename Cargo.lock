@@ -2411,6 +2411,7 @@ dependencies = [
  "nix",
  "proptest",
  "serde_json",
+ "synthetic-pdfs",
  "tempfile",
  "tokio",
  "tower",
@@ -4152,6 +4153,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.6",
+]
+
+[[package]]
+name = "synthetic-pdfs"
+version = "0.1.0"
+dependencies = [
+ "docx-text",
+ "flate2",
+ "tempfile",
 ]
 
 [[package]]
