@@ -1062,11 +1062,24 @@ async fn core_service(
             }
             let fence = sent.get("turnFence").clone();
             if fence != JValue::Undefined {
-                if fence.get("token").as_str() != sc.turn_fence.as_deref() {
+                // A held call says so and carries its approval's time (core refuses it without both); no other
+                // call carries either. `fenced` keeps the held calls' fences, as chat and token.
+                let held = sent.get("held") == &JValue::Bool(true);
+                let approved = matches!(fence.get("approvedAt"), JValue::Num(n) if *n > 0.0);
+                let unheld = sent.get("held") == &JValue::Undefined
+                    && fence.get("approvedAt") == &JValue::Undefined;
+                if fence.get("token").as_str() != sc.turn_fence.as_deref()
+                    || !((held && approved) || unheld)
+                {
                     sc.errors
                         .push(format!("execute: turnFence {}", js::stringify(&fence)));
                 }
-                sc.fenced.push(fence);
+                if held {
+                    sc.fenced.push(js::obj([
+                        ("chat", fence.get("chat").clone()),
+                        ("token", fence.get("token").clone()),
+                    ]));
+                }
                 if sc.fence_closed {
                     return ok(js::obj([
                         ("text", js::s(FENCE_REFUSAL)),

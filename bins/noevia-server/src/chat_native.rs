@@ -38,7 +38,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -599,6 +599,7 @@ async fn drive(
         hold: tokio::sync::watch::Sender::new(false),
         answers,
         turn_fence: p.turn_fence.clone(),
+        approved_at: AtomicI64::new(0),
     });
     for v in &forwarded {
         host.observe(v, false);
@@ -1035,6 +1036,9 @@ pub(crate) struct FrontHost {
     /// core's execute bridge, which refuses the call, up to its outbound write, once a newer turn started in the chat
     /// or the chat was deleted: the front's own checks ([`Self::held_call_current`]) end before the call is sent.
     turn_fence: Option<String>,
+    /// noevia-rs#566: when the held card was approved (ms since the epoch, 0: none). A held call carries it to core
+    /// (`turnFence.approvedAt`), which refuses it once that approval expired or the chat's grants were revoked since.
+    approved_at: AtomicI64,
 }
 
 /// The transcript's length when its last entry is the user message `message` (#2936): a newer message, even
@@ -1182,6 +1186,8 @@ impl FrontHost {
                     .flatten();
             let last = at.is_some() && now == at && mark.latest();
             if last {
+                self.approved_at
+                    .store(crate::identity::now_ms(), Ordering::SeqCst);
                 return answer;
             }
         }
@@ -2160,19 +2166,31 @@ impl FrontHost {
                 run.edit_target.clone().map_or(JValue::Null, js::s),
             ),
         ];
-        // noevia-rs#566: a call a card answered after the client left runs only inside core's turn fence, which
-        // refuses it up to its outbound write; [`Self::held_call_current`] already stopped one without a fence.
-        if *self.hold.borrow() {
-            match (&self.answers, &self.turn_fence) {
-                (Some((chat, ..)), Some(token)) => body.push((
-                    "turnFence",
-                    js::obj([
-                        ("chat", js::s(chat.clone())),
-                        ("token", js::s(token.clone())),
-                    ]),
-                )),
-                _ => return Ran::Aborted,
+        // noevia-rs#566: every call carries core's turn fence when the turn has one (core refuses a write in a fenced
+        // chat without it, up to its outbound write). A call a card answered after the client left is `held`, with
+        // the time it was approved: core refuses it without both; [`Self::held_call_current`] already stopped one
+        // without a fence.
+        let held = *self.hold.borrow();
+        let chat = self
+            .answers
+            .as_ref()
+            .map(|(chat, ..)| chat.clone())
+            .or_else(|| run.chat_key.clone().filter(|_| !held));
+        match (chat, &self.turn_fence) {
+            (Some(chat), Some(token)) => {
+                let mut fence = vec![("chat", js::s(chat)), ("token", js::s(token.clone()))];
+                if held {
+                    let at = self.approved_at.load(Ordering::SeqCst);
+                    if at <= 0 {
+                        return Ran::Aborted;
+                    }
+                    fence.push(("approvedAt", JValue::Num(at as f64)));
+                    body.push(("held", JValue::Bool(true)));
+                }
+                body.push(("turnFence", js::obj(fence)));
             }
+            _ if held => return Ran::Aborted,
+            _ => {}
         }
         if let Some(g) = &run.grant {
             body.push((
