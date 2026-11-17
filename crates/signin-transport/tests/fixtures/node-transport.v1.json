@@ -6634,7 +6634,7 @@
      {
       "status": 200,
       "chunks": [
-       "77u/ZGF0YTogeyJ0eXBlIjoicmVzcG9uc2Uub3V0cHV0X3RleHQuZGVsdGEiLCJkZWx0YSI6ImIifQoK",
+       "77u/ZGF0YTogeyJ0eXBlIjoicmVzcG9uc2Uub3V0cHV0X3RleHQuZGVsdGEiLCJkZWx0YSI6ImJvbSJ9Cgo=",
        "ZGF0YTogeyJ0eXBlIjoicmVzcG9uc2UuY29tcGxldGVkIiwicmVzcG9uc2UiOnt9fQoK"
       ]
      }
@@ -6644,7 +6644,7 @@
     "status": 200,
     "contentType": "text/event-stream",
     "providerMessage": null,
-    "text": "data: {\"id\":\"chatcmpl-00000000-0000-4000-8000-000000000000\",\"object\":\"chat.completion.chunk\",\"created\":1800000000,\"model\":\"m-large\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-00000000-0000-4000-8000-000000000000\",\"object\":\"chat.completion.chunk\",\"created\":1800000000,\"model\":\"m-large\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"b\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-00000000-0000-4000-8000-000000000000\",\"object\":\"chat.completion.chunk\",\"created\":1800000000,\"model\":\"m-large\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+    "text": "data: {\"id\":\"chatcmpl-00000000-0000-4000-8000-000000000000\",\"object\":\"chat.completion.chunk\",\"created\":1800000000,\"model\":\"m-large\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-00000000-0000-4000-8000-000000000000\",\"object\":\"chat.completion.chunk\",\"created\":1800000000,\"model\":\"m-large\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"bom\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-00000000-0000-4000-8000-000000000000\",\"object\":\"chat.completion.chunk\",\"created\":1800000000,\"model\":\"m-large\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
     "sent": [
      {
       "url": "https://backend.invalid/api/responses",
@@ -6694,7 +6694,7 @@
       "chunks": [
        "7w==",
        "uw==",
-       "v2RhdGE6IHsidHlwZSI6InJlc3BvbnNlLm91dHB1dF90ZXh0LmRlbHRhIiwiZGVsdGEiOiJzIn0KCg==",
+       "v2RhdGE6IHsidHlwZSI6InJlc3BvbnNlLm91dHB1dF90ZXh0LmRlbHRhIiwiZGVsdGEiOiJzcGxpdCJ9Cgo=",
        "ZGF0YTogeyJ0eXBlIjoicmVzcG9uc2UuY29tcGxldGVkIiwicmVzcG9uc2UiOnt9fQoK"
       ]
      }
@@ -6704,7 +6704,7 @@
     "status": 200,
     "contentType": "application/json",
     "providerMessage": null,
-    "text": "{\"id\":\"chatcmpl-00000000-0000-4000-8000-000000000000\",\"object\":\"chat.completion\",\"created\":1800000000,\"model\":\"m-large\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"s\"},\"finish_reason\":\"stop\"}]}",
+    "text": "{\"id\":\"chatcmpl-00000000-0000-4000-8000-000000000000\",\"object\":\"chat.completion\",\"created\":1800000000,\"model\":\"m-large\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"split\"},\"finish_reason\":\"stop\"}]}",
     "sent": [
      {
       "url": "https://backend.invalid/api/responses",
