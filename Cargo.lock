@@ -4187,6 +4187,7 @@ version = "0.1.0"
 dependencies = [
  "docx-text",
  "flate2",
+ "nix",
  "tempfile",
 ]
 
