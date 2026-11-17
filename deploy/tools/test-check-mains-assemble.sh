@@ -4,6 +4,8 @@
 set -u
 here="$(cd -- "$(dirname -- "$0")" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/check-mains-test.XXXXXX")"
+# A synthetic read token: the private-repo fetches send it on stdin (lib/gh-read.sh), never as an argument.
+export NOEVIA_READ_TOKEN=qa-synthetic-read-token
 trap 'rm -rf "$work"' EXIT
 fails=0; passes=0
 check() { if eval "$2"; then passes=$((passes+1)); echo "ok - $1"; else fails=$((fails+1)); echo "FAIL - $1"; fi; }

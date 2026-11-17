@@ -6,11 +6,13 @@
 # Releases use deploy/tools/build-web-release.sh, which wraps exactly this.
 # dav-parse.wasm (#967): the Rust/WebAssembly port of core's PROPFIND listing parser, used only with
 # DAV_PARSE_IMPL=wasm. core/server/dav-parse.lock pins the noevia-rs ref, its tarball sha256 and the
-# module sha256; the tarball is checked before anything is built and the module after.
+# module sha256; the tarball is checked before anything is built and the module after. noevia-rs is
+# private: the fetch reads the BuildKit secret gh_read (deploy/tools/build-web-release.sh passes it;
+# by hand: --secret id=gh_read,src=$HOME/.config/noevia/github-read-token). Never an ARG/ENV/layer.
 FROM node:22-alpine AS dav-parse-src
 COPY core/server/dav-parse.lock /lock
-RUN set -e; eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256)=[0-9a-f]+$' /lock)"; \
-    node -e 'fetch(process.argv[1]).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.arrayBuffer()}).then(b=>require("fs").writeFileSync("/rs.tgz",Buffer.from(b))).catch(e=>{console.error(e.message);process.exit(1)})' \
+RUN --mount=type=secret,id=gh_read,required=true set -e; eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256)=[0-9a-f]+$' /lock)"; \
+    node -e 'const t=require("fs").readFileSync("/run/secrets/gh_read","utf8").trim();fetch(process.argv[1],{headers:{Authorization:"Bearer "+t}}).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.arrayBuffer()}).then(b=>require("fs").writeFileSync("/rs.tgz",Buffer.from(b))).catch(e=>{console.error(e.message);process.exit(1)})' \
       "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF"; \
     echo "$NOEVIA_RS_SHA256  /rs.tgz" | sha256sum -c -; \
     mkdir /rs && tar -xzf /rs.tgz --strip-components=1 -C /rs && rm /rs.tgz

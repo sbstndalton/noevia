@@ -28,10 +28,12 @@ jobs:
       # The harness requires ../../apps/web/server/*.cjs: lay the pinned noevia-core out at apps/web
       # (checksum-verified, never committed; the repo itself refuses apps/web).
       - name: Lay out the pinned noevia-core at apps/web
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
           ref=$(sed -n 's/^NOEVIA_CORE_REF=//p' release/versions.lock); sum=$(sed -n 's/^NOEVIA_CORE_SHA256=//p' release/versions.lock)
-          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/core.tgz" "https://codeload.github.com/sbstndalton/noevia-core/tar.gz/$ref"
+          curl -fsSL -H "Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" --proto '=https' -o "$RUNNER_TEMP/core.tgz" "https://codeload.github.com/sbstndalton/noevia-core/tar.gz/$ref"
           echo "$sum  $RUNNER_TEMP/core.tgz" | sha256sum -c -
           mkdir -p apps/web && tar -xzf "$RUNNER_TEMP/core.tgz" --strip-components=1 -C apps/web
       # Stub backends only; no model, no package installation.
@@ -42,11 +44,13 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - name: Build dav-parse.wasm at core's pinned noevia-rs ref
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
           eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' apps/web/server/dav-parse.lock)"
           [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::dav-parse.lock NOEVIA_RS_REF is not a 40-char SHA"; exit 1; }
-          curl -fsSL --proto '=https' "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
+          curl -fsSL -H "Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" --proto '=https' "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
           echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/rs.tgz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/rs" && tar -xzf "$RUNNER_TEMP/rs.tgz" --strip-components=1 -C "$RUNNER_TEMP/rs"
           mkdir -p apps/web/server/wasm

@@ -5,6 +5,9 @@ set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${NOEVIA_EGRESS_ISOLATED_QUALIFICATION:-} == 1 ]] || { echo 'isolated GitHub qualification context required' >&2; exit 2; }
 [[ $# == 2 ]] || { echo 'usage: qualify-egress-native-image.sh <reviewed-rust> <reviewed-core>' >&2; exit 2; }
 root=$(cd "$(dirname "$0")/../.." && pwd)
+# The repos are private: the source fetch and the image build read the token by key name (lib/gh-read.sh).
+. "$root/deploy/tools/lib/gh-read.sh"
+gh_secret=$(gh_read_secret_arg)
 rs=$(cd "$1" && pwd)
 core=$(cd "$2" && pwd)
 # The release's own pins: what is qualified here is what the lock ships.
@@ -33,12 +36,12 @@ cleanup() {
 }
 trap cleanup EXIT
 git -C "$rs" archive --format=tar HEAD > "$work/expected.tar"
-curl --fail --location --retry 2 --max-time 90 "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$rs_ref" -o "$work/source.tar.gz"
+gh_read_curl --fail --location --retry 2 --max-time 90 "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$rs_ref" -o "$work/source.tar.gz"
 # Compare path sets, executable modes, types, links and file contents without extracting
 # unverified input. The Dockerfile then independently checks this verified archive's hash.
 archive_sum=$(python3 "$root/deploy/tools/verify-egress-source-archive.py" "$work/expected.tar" "$work/source.tar.gz" "noevia-rs-$rs_ref")
 image="$name:native"
-docker build --target native-control --build-arg "NOEVIA_RS_REF=$rs_ref" --build-arg "NOEVIA_RS_SHA256=$archive_sum" -t "$image" "$root/deploy/egress-proxy"
+docker build --secret "$gh_secret" --target native-control --build-arg "NOEVIA_RS_REF=$rs_ref" --build-arg "NOEVIA_RS_SHA256=$archive_sum" -t "$image" "$root/deploy/egress-proxy"
 # Prepare only the new owned synthetic profile; never repair an old operator volume.
 sudo install -d -m 0750 -o 0 -g 1006 "$work/key"
 CODE_EGRESS_CONTROL_KEY_DIR="$work/key" CODE_EGRESS_KEY_UID=0 CODE_EGRESS_KEY_GID=1006 CODE_EGRESS_IMPL=rust CODE_EGRESS_PORT=8040 \

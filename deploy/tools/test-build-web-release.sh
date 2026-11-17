@@ -20,6 +20,8 @@ if [ "\$1" = run ]; then cat "$work/versionjson"; fi
 SHIM
 chmod +x "$work/bin/docker"
 export PATH="$work/bin:$PATH"
+# A synthetic read token (lib/gh-read.sh): the build gets it as a BuildKit secret, never as an argument.
+export NOEVIA_READ_TOKEN=qa-synthetic-read-token
 fails=0; passes=0
 check() { if eval "$2"; then passes=$((passes+1)); echo "ok - $1"; else fails=$((fails+1)); echo "FAIL - $1"; fi; }
 
@@ -31,6 +33,15 @@ check "enables the Dockerfile guard" 'grep -q -- "--build-arg REQUIRE_RELEASE_VE
 check "tags cowork-web:<sha>" 'grep -q -- "-t cowork-web:$sha" "$log"'
 check "builds noevia/build/web.Dockerfile with the tree as context" \
   'grep -q -- "-f $work/ctx/noevia/build/web.Dockerfile" "$log" && grep -q -- " $work/ctx\$" "$log"'
+check "passes the read token as the gh_read BuildKit secret, not its value" \
+  'grep -q -- "--secret id=gh_read,env=NOEVIA_READ_TOKEN" "$log" && ! grep -q qa-synthetic-read-token "$log"'
+: > "$log"
+NOEVIA_READ_TOKEN= NOEVIA_READ_TOKEN_FILE="$work/no-such-token" bash "$script" "$sha" "$work/ctx" >/dev/null 2>"$work/err"; rc=$?
+check "no read token fails clearly without building" \
+  '[ $rc -ne 0 ] && grep -q "no GitHub read token" "$work/err" && ! grep -q -- "--secret" "$log"'
+printf 'qa-file-token\n' > "$work/token"; : > "$log"
+NOEVIA_READ_TOKEN= NOEVIA_READ_TOKEN_FILE="$work/token" bash "$script" "$sha" "$work/ctx" >/dev/null 2>&1; rc=$?
+check "a host token file is passed by path" '[ $rc -eq 0 ] && grep -q -- "--secret id=gh_read,src=$work/token" "$log" && ! grep -q qa-file-token "$log"'
 
 printf '{"version":"0.2.0+abc"}\n' > "$work/versionjson"
 bash "$script" "$sha" "$work/ctx" >/dev/null 2>&1; rc=$?

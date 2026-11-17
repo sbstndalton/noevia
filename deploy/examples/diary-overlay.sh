@@ -367,7 +367,11 @@ FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=2
 ARG NOEVIA_RS_REF=$rs_ref
 WORKDIR /src
-ADD https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$rs_ref /tmp/noevia-rs.tar.gz
+RUN --mount=type=secret,id=gh_read,required=true apt-get update -qq \\
+ && apt-get install -y -qq --no-install-recommends curl >/dev/null \\
+ && printf 'Authorization: Bearer %s\\n' "\$(cat /run/secrets/gh_read)" \\
+  | curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -H @- -o /tmp/noevia-rs.tar.gz \\
+    "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$rs_ref"
 RUN echo "$rs_sum  /tmp/noevia-rs.tar.gz" | sha256sum -c - \\
  && tar -xzf /tmp/noevia-rs.tar.gz --strip-components=1 \\
  && rm /tmp/noevia-rs.tar.gz \\
@@ -390,7 +394,14 @@ DOCKERFILE
 fi
 # END rs-stage
 candidate_built=1
-docker build -q -t cowork-diary:$V-candidate "$ctx" >/dev/null
+if [ "$rs_stage" = 1 ]; then
+  # noevia-rs is private: the rs stage reads the BuildKit secret gh_read (the host's read-only token file, by path).
+  gh_read_file=${NOEVIA_READ_TOKEN_FILE:-$HOME/.config/noevia/github-read-token}
+  [ -s "$gh_read_file" ] || { echo "no GitHub read token at $gh_read_file (set NOEVIA_READ_TOKEN_FILE): the rs stage cannot fetch noevia-rs" >&2; exit 1; }
+  docker build -q --secret "id=gh_read,src=$gh_read_file" -t cowork-diary:$V-candidate "$ctx" >/dev/null
+else
+  docker build -q -t cowork-diary:$V-candidate "$ctx" >/dev/null
+fi
 docker run --rm --entrypoint python cowork-diary:$V-candidate -c "import agent.app, agent.workspace_files as w, agent.workspace_ops as o; assert hasattr(w,'_modified'); print('candidate imports ok')"
 # BEGIN dirs-exact (#1624, #2112: deploy/tests/test_overlay_scripts.py runs this through the whole script)
 # COPY only adds and replaces, so the Dockerfile above deletes each directory first. This proves the result: the
