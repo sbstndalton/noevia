@@ -1054,6 +1054,15 @@ async fn handle(
             native = Some(routes::Native::ReasoningSettings);
         }
     }
+    // sbstndalton/noevia#2953: with NOEVIA_PROJECT_TEXT_SEARCH=1 the front answers
+    // GET /api/workspace/search (project_routes.rs); unset, it stays an unowned path, Node's.
+    if native.is_none()
+        && app.config.project_text_search
+        && req.method() == axum::http::Method::GET
+        && whatwg.as_deref().unwrap_or(&path) == routes::PROJECT_TEXT_SEARCH
+    {
+        native = Some(routes::Native::Projects);
+    }
     // Track R12: with NOEVIA_RUST_SECRETS_ROTATE=1 the front answers POST /api/admin/secrets/rotate
     // (secrets_rotate_routes.rs, no routes-file row); unset, the rotation stays Node's.
     #[cfg(feature = "rust-storage-reads")]
