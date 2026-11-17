@@ -7,9 +7,10 @@
 // the front's own checks. In memory, as the open cards are (a restart clears both). Past CAP chats the oldest entry is
 // let go: its token is then never the newest, so its late approval runs nothing.
 // A held approval (one card's "Allow once", answered after the client left) has no grant fence of its own, so it is
-// fenced here directly as well: it lapses HELD_TTL_MS after the card was answered, a revoke of the chat's grants
-// (revoke(), the native revoke bridge) at or after the answer ends it, and so does the call's cancellation (its signal
-// aborted: the abort bridge, or the front's call gone).
+// fenced here directly as well: it lapses HELD_TTL_MS after the card was answered, a revoke of the chat's grants at or
+// after the answer ends it, and so does the call's cancellation (its signal aborted: the abort bridge, or the front's
+// call gone). Every revoke this process learns of is recorded here (revoke()): the native revoke bridge, core's own
+// revokeChatGrant and the front's acknowledged revokes (rust-approval-registry.cjs, user-wide for a project deletion).
 const crypto = require('node:crypto');
 
 const CAP = 10000;
@@ -38,12 +39,13 @@ function known(userId, chatId) {
   return named(userId) && named(chatId) && newest.has(keyOf(userId, chatId));
 }
 
-/** The chat's grants were revoked now: every held approval of the chat answered up to now lapses. */
+/** The chat's grants (`chatId` null: all the account's) were revoked now: every held approval they cover answered up to
+ *  now lapses. */
 function revoke(userId, chatId, at = Date.now()) {
-  if (!named(userId) || !named(chatId)) return;
-  const key = keyOf(userId, chatId);
+  if (!named(userId) || (chatId !== null && !named(chatId))) return;
+  const key = chatId === null ? keyOf(userId, null) : keyOf(userId, chatId);
   revokedAt.delete(key);
-  revokedAt.set(key, at);
+  revokedAt.set(key, Math.max(at, revokedAt.get(key) ?? 0));
   while (revokedAt.size > CAP) revokedAt.delete(revokedAt.keys().next().value);
 }
 
@@ -51,8 +53,8 @@ function revoke(userId, chatId, at = Date.now()) {
 function heldInForce(userId, chatId, approvedAt, now = Date.now()) {
   if (!Number.isSafeInteger(approvedAt) || approvedAt <= 0) return false;
   if (approvedAt > now + SKEW_MS || now - approvedAt > HELD_TTL_MS) return false;
-  const revoked = revokedAt.get(keyOf(userId, chatId));
-  return !(typeof revoked === 'number' && revoked >= approvedAt);
+  const covers = (key) => { const at = revokedAt.get(key); return typeof at === 'number' && at >= approvedAt; };
+  return !covers(keyOf(userId, chatId)) && !covers(keyOf(userId, null));
 }
 
 /** Whether `token` is still the newest turn's in this chat. */

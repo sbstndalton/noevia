@@ -92,6 +92,11 @@
 //        -> 200 {revoked} | 503 {error}  revokeChatGrant, as chat.cjs revokes a chat's grant after a target or
 //                                        permission check fails (Node's epoch moves first; an unconfirmed revoke is
 //                                        retried there). 503 when this process has no approval registry.
+//   POST /internal/chat/tools/fence    {id}
+//        -> 200 {open}                   whether the write fence lease `id` (tool-write-fence.cjs, sent to the front as
+//                                        `writeFence` with a Drive, page-save or MCP write) is still open: the front
+//                                        asks right before every effect of that write, each retry included, and
+//                                        performs it only on `open: true` (else it answers 409 {fenced: true})
 //   POST /internal/chat/tools/target   {user, name, args, chatKey}
 //        -> 200 {target, kind} | {error} | {}   what a write would change (writeTargetFor, #659), before its card
 //   POST /internal/chat/tools/abort    {user, exchangeKey}
@@ -202,6 +207,8 @@ const ABORT_PATH = '/internal/chat/tools/abort';
 const EDIT_TARGET_PATH = '/internal/chat/tools/edit-target';
 const GRANT_PATH = '/internal/chat/tools/grant';
 const REVOKE_PATH = '/internal/chat/tools/revoke';
+const writeFences = require('./tool-write-fence.cjs');
+const FENCE_PATH = writeFences.FENCE_PATH;
 const DIGEST = /^[0-9a-f]{64}$/;
 const GRANT_HANDLE = /^[0-9a-f]{32}$/;
 // A grant handle's life, and how many may wait to be redeemed (per account and in all).
@@ -768,7 +775,7 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
     const op = path.startsWith(NATIVE_PREFIX) ? path.slice(NATIVE_PREFIX.length) : null;
     const skill = path.startsWith(SKILLS_PREFIX) && SKILL_OPS.has(path.slice(SKILLS_PREFIX.length)) ? path.slice(SKILLS_PREFIX.length) : null;
     if (path !== EXECUTE_PATH && path !== TARGET_PATH && path !== ABORT_PATH && path !== EDIT_TARGET_PATH && path !== GRANT_PATH && path !== REVOKE_PATH
-      && path !== USAGE_PATH && path !== PREFILL_PATH && !NATIVE_OPS.has(op) && !skill) return false;
+      && path !== FENCE_PATH && path !== USAGE_PATH && path !== PREFILL_PATH && !NATIVE_OPS.has(op) && !skill) return false;
     if (!trustedFront(req, secret) || req.method !== 'POST') { json(res, 404, { error: 'Not found' }); return true; }
     let body;
     // A title bridge carries the chat's first message, which may be as long as a chat request; a skill read its tool
@@ -796,6 +803,11 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
         log(`[chat] native ${op} bridge failed: ${String(error?.message || error).slice(0, 300)}`);
         json(res, 500, { error: 'the fact could not be read' });
       }
+      return true;
+    }
+    if (path === FENCE_PATH) {
+      // Synchronous from the lease lookup to the answer: nothing awaited between the fence's check and the reply.
+      json(res, 200, { open: writeFences.leaseOpen(body?.id) });
       return true;
     }
     if (path === ABORT_PATH) {
@@ -1004,4 +1016,4 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
   };
 }
 
-module.exports = { HANDOFF_HEADER, CAPS_HEADER, ROUTED_LOCAL_CAP, routeTargetKept, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, plainProviderRow, signinRowFacts, signinRow, frontRow, SIGNIN_CAP, SIGNIN_SWITCH, TURN_FENCE_CAP, SIGNIN_EGRESS_AT_BRIDGE, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };
+module.exports = { HANDOFF_HEADER, CAPS_HEADER, ROUTED_LOCAL_CAP, routeTargetKept, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, FENCE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, plainProviderRow, signinRowFacts, signinRow, frontRow, SIGNIN_CAP, SIGNIN_SWITCH, TURN_FENCE_CAP, SIGNIN_EGRESS_AT_BRIDGE, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };
