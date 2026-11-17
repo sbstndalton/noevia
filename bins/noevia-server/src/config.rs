@@ -115,6 +115,8 @@ pub struct Config {
     pub kiwix: crate::kiwix_tools::Settings,
     /// Track R11: the inference budget and idle unload PUTs (`NOEVIA_RUST_MODEL_WRITES`).
     pub model_writes: crate::model_writes_routes::Settings,
+    /// Track R11: `/api/embedding`, every method (`NOEVIA_RUST_EMBEDDING_ADMIN`).
+    pub embedding_admin: crate::embedding_admin_routes::Settings,
     /// Track R11 (S11): the public hub GET /api/models/mtp-artifact reads (always
     /// `https://huggingface.co`; only a test sets another, through `Hub::for_tests`).
     pub model_pull_hub: crate::model_pull_routes::Hub,
@@ -148,6 +150,10 @@ pub struct Config {
     /// Track R8 P7a: which accounts' handed-off turns are also prepared natively, in shadow
     /// (`NOEVIA_CHAT_PREPARE`, chat_prepare_shadow.rs); off by default, logs only.
     pub chat_prepare: crate::chat_prepare_shadow::Switch,
+    /// Council p21-1: whether the native executor's hand-off names `routed-local`, so core hands off a
+    /// routing-modes turn its router kept local (`NOEVIA_RUST_CHAT_ROUTED_LOCAL`, chat_native.rs); off by default.
+    /// A value it cannot read refuses startup.
+    pub chat_routed_local: crate::chat_native::RoutedLocal,
     /// GET /api/providers/chatgpt (M6, sbstndalton/noevia#1373). An invalid
     /// NOEVIA_FEATURE_CHATGPT_OAUTH refuses startup (Node does not start with one either).
     pub rust_chatgpt_status: Option<ChatgptStatus>,
@@ -431,6 +437,9 @@ impl Config {
             crate::chat_native::Switch::parse(get("NOEVIA_CHAT_EXECUTOR").as_deref())?;
         let chat_prepare =
             crate::chat_prepare_shadow::Switch::parse(get("NOEVIA_CHAT_PREPARE").as_deref())?;
+        let chat_routed_local = crate::chat_native::RoutedLocal::parse(
+            get("NOEVIA_RUST_CHAT_ROUTED_LOCAL").as_deref(),
+        )?;
         let research = std::sync::Arc::new(crate::research_routes::Research::new(
             crate::research_routes::Settings::from_lookup(
                 &get,
@@ -442,6 +451,7 @@ impl Config {
         Ok(Config {
             chat_executor,
             chat_prepare,
+            chat_routed_local,
             host,
             port,
             trust_proxy: get("TRUST_PROXY").as_deref() == Some("true"),
@@ -516,6 +526,7 @@ impl Config {
             browser: crate::browser_routes::Settings::from_lookup(&get),
             kiwix: crate::kiwix_tools::Settings::from_lookup(&get),
             model_writes: crate::model_writes_routes::Settings::from_lookup(&get),
+            embedding_admin: crate::embedding_admin_routes::Settings::from_lookup(&get),
             model_pull_hub: crate::model_pull_routes::Hub::default(),
             model_manager: crate::model_manager_routes::Settings::from_lookup(&get),
             settings_routes: get(SETTINGS_ROUTES).as_deref() == Some("1"),
@@ -777,6 +788,32 @@ mod front_routes_tests {
             c.rust_export,
             c.rust_chatgpt_status.is_some(),
         ]
+    }
+
+    /// Council p21-1: `NOEVIA_RUST_CHAT_ROUTED_LOCAL` is off unless it says 1, and a value it cannot read refuses
+    /// startup; it changes no other switch.
+    #[test]
+    fn routed_local_is_off_by_default_and_a_bad_value_refuses_startup() {
+        use crate::chat_native::RoutedLocal;
+        let off = lookup(&[UP, DATA]).unwrap();
+        assert_eq!(off.chat_routed_local, RoutedLocal::Off);
+        for (v, want) in [
+            ("", RoutedLocal::Off),
+            ("0", RoutedLocal::Off),
+            ("1", RoutedLocal::On),
+        ] {
+            let c = lookup(&[UP, DATA, ("NOEVIA_RUST_CHAT_ROUTED_LOCAL", v)]).unwrap();
+            assert_eq!(c.chat_routed_local, want, "{v:?}");
+            assert_eq!(c.chat_executor, off.chat_executor, "{v:?}");
+            assert_eq!(c.switches(), off.switches(), "{v:?}");
+        }
+        for v in ["true", "on", "native"] {
+            let err = lookup(&[UP, DATA, ("NOEVIA_RUST_CHAT_ROUTED_LOCAL", v)]).unwrap_err();
+            assert!(
+                err.contains("NOEVIA_RUST_CHAT_ROUTED_LOCAL"),
+                "{v:?}: {err}"
+            );
+        }
     }
 
     #[test]
