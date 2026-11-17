@@ -469,8 +469,11 @@ pub struct PinTable {
 }
 
 impl PinTable {
-    /// Built from what the first matching stub in core's order answers for each forwarded request.
-    pub fn leaked(rec: &Recording, front: &dyn Front) -> PinTable {
+    /// Built from what the first matching stub in core's order answers for each forwarded request. For this
+    /// crate's tests only: it keeps wildcard keys (`{*}`, `{*?}`), which no table a front answers from may hold
+    /// (sbstndalton/noevia#2929). [`PinTable::early`] is the only public way to build a table.
+    #[cfg(test)]
+    pub(crate) fn leaked(rec: &Recording, front: &dyn Front) -> PinTable {
         PinTable::build(rec, front, |_| true, false)
     }
 
