@@ -10,8 +10,8 @@ FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de
 # Merged Rust runtime dependency; checksum verified below. The inference gate (noevia#2115)
 # is built from the same source in its own cargo invocation, so its dependencies' features never
 # unify into the model manager's build.
-ARG NOEVIA_RS_REF=e57d30d0475664199afdeeaa76d376974824c758
-ARG NOEVIA_RS_SHA256=657db1c30bbf820524477a78cddab4e2218b7a5e2227c4bab005380c1f122bd7
+ARG NOEVIA_RS_REF=455697889bdf8a297cdcb22639e605e12d718609
+ARG NOEVIA_RS_SHA256=92b932d19c7962f20ed6354f18d537669e199d4d715ca507ad7f5b9110c0004f
 # The source's rust-toolchain.toml names 1.99.0 plus clippy/rustfmt; pin to the image's own
 # toolchain so the build never downloads components it does not need.
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=8
