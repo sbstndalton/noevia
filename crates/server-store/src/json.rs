@@ -10,7 +10,8 @@
 //!
 //! Same directory mode, temp name, file mode (on create), truncation and rename, and the same
 //! bytes as `JSON.stringify` ([`Format::Pretty`] = `(value, null, 2)`, [`Format::Compact`] =
-//! `(value)`). Differences, all stricter: the temp file is fsynced before the rename, writers in
+//! `(value)`). Differences, all stricter: the temp file is fsynced before the rename (and, for
+//! the provider rows, its directory after it: [`write_text_durable`]), writers in
 //! this process are serialised (Node is single-threaded, threads here would share the temp
 //! name), and numbers `JSON.stringify` would print in exponent form (|x| < 1e-6 or >= 1e21) are
 //! refused rather than formatted. Object keys are written in the `serde_json::Map` order.
@@ -195,6 +196,16 @@ enum Parent {
     MustExist,
 }
 
+/// [`write_text_atomic`], then the directory fsynced: a write that returned `Ok` survives a crash.
+/// For the provider rows (they hold sealed API keys: a key reported sealed or saved must not come
+/// back as the file before it). The sync is outside the writers' lock, which only guards the
+/// shared temp name. An error from it leaves the new file in place, but its name is not yet
+/// durable: the caller is told the write failed and never reports it as done.
+fn write_text_durable(file: &Path, text: &str, parent: Parent) -> Result<(), JsonError> {
+    write_text_atomic(file, text, parent)?;
+    Ok(sync_parent(file)?)
+}
+
 fn write_text_atomic(file: &Path, text: &str, parent: Parent) -> Result<(), JsonError> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(dir) = file
@@ -230,6 +241,30 @@ fn write_text_atomic(file: &Path, text: &str, parent: Parent) -> Result<(), Json
         let _ = std::fs::remove_file(&tmp);
     }
     Ok(result?)
+}
+
+/// fsyncs the directory holding `file`, so the rename that put it there survives a crash: the
+/// file's own fsync covers its bytes, not the name that now points at them.
+fn sync_parent(file: &Path) -> std::io::Result<()> {
+    let dir = match file.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    #[cfg(test)]
+    SYNCED.with(|s| {
+        s.borrow_mut()
+            .push((dir.to_path_buf(), std::fs::read_to_string(file).ok()))
+    });
+    Ok(())
+}
+
+// Each directory [`sync_parent`] synced on this thread, with the file's text at that moment.
+#[cfg(test)]
+thread_local! {
+    static SYNCED: std::cell::RefCell<Vec<(std::path::PathBuf, Option<String>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Writes `dir/name` atomically, only when `name` is in [`crate::OWNED_JSON_FILES`] and is a
@@ -269,8 +304,14 @@ pub fn write_shared_projects(
     _switch: crate::RustProjects,
 ) -> Result<(), JsonError> {
     owned_name(crate::SHARED_PROJECT_FILES, name)?;
+    if name == USER_PROVIDER_FILE {
+        return write_text_durable(&dir.join(name), text, Parent::MustExist);
+    }
     write_text_atomic(&dir.join(name), text, Parent::MustExist)
 }
+
+/// The account's own provider rows among [`crate::SHARED_PROJECT_FILES`].
+const USER_PROVIDER_FILE: &str = "providers.json";
 
 /// A role save whose bytes and fsync are prepared before entering the commit fence.
 /// Only the atomic rename remains at publication. Unpublished files are removed on drop.
@@ -321,7 +362,7 @@ pub fn write_root_shared_providers(
     text: &str,
     _switch: crate::RustProjects,
 ) -> Result<(), JsonError> {
-    write_text_atomic(
+    write_text_durable(
         &data_dir.join(crate::ROOT_PROVIDER_FILE),
         text,
         Parent::MustExist,
@@ -462,6 +503,34 @@ mod tests {
             assert_eq!(mode(&dir.path().join("nested")), 0o700);
             assert_eq!(mode(&dir.path().join("nested/deeper")), 0o700);
         }
+    }
+
+    #[test]
+    fn a_provider_rows_write_syncs_its_directory_after_the_rename() {
+        let synced = || SYNCED.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("users").join("u");
+        std::fs::create_dir_all(&dir).unwrap();
+        let switch = crate::RustProjects::owned();
+        synced();
+        // A first write and a replacing one: each syncs the directory once, when the new text is
+        // already under the final name.
+        for text in ["one", "two"] {
+            write_shared_projects(&dir, "providers.json", text, switch).unwrap();
+            assert_eq!(synced(), vec![(dir.clone(), Some(text.to_owned()))]);
+        }
+        write_root_shared_providers(root.path(), "three", switch).unwrap();
+        assert_eq!(
+            synced(),
+            vec![(root.path().to_path_buf(), Some("three".to_owned()))]
+        );
+        // A write that never renamed has nothing to make durable.
+        let gone = root.path().join("gone");
+        assert!(write_shared_projects(&gone, "providers.json", "x", switch).is_err());
+        assert_eq!(synced(), vec![]);
+        // The other shared files keep the plain write (sbstndalton/noevia#2997).
+        write_shared_projects(&dir, "projects.json", "[]", switch).unwrap();
+        assert_eq!(synced(), vec![]);
     }
 
     #[test]
