@@ -1,0 +1,336 @@
+#!/usr/bin/env bash
+# Tests deploy/release-kit/{switch.sh,rollback-switch.sh,rollback-web.sh,stamp.sh} against fixtures in a temporary
+# directory: a fake docker/curl/up.sh/date (tests/fake/) keeps container state in files. No host, no container.
+set -u
+here="$(cd -- "$(dirname -- "$0")" && pwd)"; kit="$(dirname "$here")"
+work="$(mktemp -d "${TMPDIR:-/tmp}/release-kit-web.XXXXXX")"; trap 'rm -rf "$work"' EXIT
+fails=0; passes=0
+check() { if eval "$2"; then passes=$((passes+1)); echo "ok - $1"; else fails=$((fails+1)); echo "FAIL - $1"; printf '%s\n' "${out:-}" | sed 's/^/    | /' | tail -25; fi; }
+export PATH="$here/fake:$PATH"
+V=1111111111111111111111111111111111111111; OV=2222222222222222222222222222222222222222
+NID=sha256:$(printf 'a%.0s' {1..64}); OID=sha256:$(printf 'b%.0s' {1..64}); SECRET=qa-secret-value-never-printed
+T0=$(/usr/bin/date -u -d 2026-11-20T12:00:00Z +%s)
+
+# setup <name>: a fresh server layout under $work/<name> (appdata A, Compose dir C, flips dir F, kit copy K, FAKE state).
+setup() {
+  S=$work/$1; A=$S/appdata; C=$S/compose; F=$A/release-prep/flips; K=$S/kit; export FAKE=$S/fake
+  mkdir -p "$A/config" "$A/tools/preflight" "$A/egress-control/issuer" "$C" "$F" "$K" "$FAKE/c" "$FAKE/img" "$A/releases/$OV" "$A/releases/$V"
+  cp "$kit"/*.sh "$kit"/*.txt "$K/"; cp "$here/fake/up.sh" "$A/tools/preflight/up.sh"
+  printf 'echo check\n' >"$A/tools/preflight/check.php"; printf 'echo dmc\n' >"$A/tools/preflight/diary-models-check.sh"
+  echo "$T0" >"$FAKE/now"
+  printf 'key-bytes\n' >"$A/egress-control/current.key"; chmod 440 "$A/egress-control/current.key"; echo '{}' >"$A/egress-control/issuer/code-egress-issuer.json"
+  printf 'COWORK_VERSION=%s\nQA_TOKEN=%s\nDIARY_VERSION=qa-diary\n' "$V" "$SECRET" >"$A/config/.env"
+  cat >"$C/docker-compose.yml" <<'YML'
+services:
+  web:
+    image: cowork-web:${COWORK_VERSION}
+    environment:
+      COWORK_VERSION: ${COWORK_VERSION}
+      QA_TOKEN: ${QA_TOKEN}
+  diary:
+    environment:
+      DIARY_VERSION: ${DIARY_VERSION}
+YML
+  cat >"$C/docker-compose.override.yml" <<'YML'
+services:
+  web:
+    environment:
+      NOEVIA_RUST_STATS: ${NOEVIA_RUST_STATS:-0}
+  diary:
+    environment:
+      LLM_EMBED_BASE_URL: ${LLM_EMBED_BASE_URL:-}
+YML
+  printf '%s\n' "$NID" >"$FAKE/img/cowork-web_$V"; printf '%s\n' "$OID" >"$FAKE/img/cowork-web_$OV"
+  printf '#!/bin/bash\nexit "$(cat %s/gate_rc 2>/dev/null || echo 0)"\n' "$FAKE" >"$K/gate.sh"
+  cat >"$K/kit.conf" <<CONF
+# kit.conf of the fixture release
+APPDATA=$A
+COMPOSE_DIR=$C
+WEB_VERSION=$V
+WEB_IMAGE=$NID
+GATE=$K/gate.sh
+FLIPS_DIR=$F
+RELEASE_ID=${V:0:7}
+RELEASE_VERSION=$V
+ROLLBACK_VERSION=$OV
+ROLLBACK_IMAGE=$OID
+CONF
+  mkdir -p "$FAKE/c/cowork-egress-rs-1"; echo cowork >"$FAKE/c/cowork-egress-rs-1/Project"; echo "sha256:egress" >"$FAKE/c/cowork-egress-rs-1/Image"
+  up web
+}
+up() { (cd "$C" && bash "$A/tools/preflight/up.sh" --env-file "$A/config/.env" -f "$C/docker-compose.yml" -f "$C/docker-compose.override.yml" -- "$1") >/dev/null; }
+tick() { echo $(( $(cat "$FAKE/now") + $1 )) >"$FAKE/now"; }
+at() { /usr/bin/date -u -d "$1" +%s >"$FAKE/now"; }
+run() { out=$("$@" 2>&1); rc=$?; }
+cenv() { awk -v k="$1" 'index($0,k"=")==1{print substr($0,length(k)+2);f=1} END{if(!f)print "-"}' "$FAKE/c/cowork-web-1/Env"; }
+h() { sha256sum "$@" | cut -c1-64 | tr '\n' ' '; }
+sw() { bash "$K/switch.sh" "$@"; }
+
+# ---------------- switch.sh ----------------
+setup s1; before=$(h "$A/config/.env" "$C/docker-compose.override.yml")
+run sw NOEVIA_RUST_RETRIEVAL shadow -
+check "forward flip without a DRY run is refused" '[ $rc != 0 ] && grep -q "switch_error=dry_run_first" <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$before" ]'
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+check "DRY prints both diffs, records a digest and changes nothing" '[ $rc = 0 ] && grep -q "^> NOEVIA_RUST_RETRIEVAL=shadow" <<<"$out" && grep -qF "NOEVIA_RUST_RETRIEVAL: \${NOEVIA_RUST_RETRIEVAL:-}" <<<"$out" && [ -n "$dg" ] && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$before" ]'
+check "DRY output carries the clock time, not a typed one" 'grep -q "start 2026-11-20T12:00:00Z" <<<"$out"'
+run env CONFIRM_DRY=$dg bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "a real run chained right after its DRY is refused (#2632)" '[ $rc != 0 ] && grep -q "dry_run_too_recent_0s" <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$before" ]'
+tick 61; run env CONFIRM_DRY=000000000000 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "a wrong confirmation digest is refused" '[ $rc != 0 ] && grep -q "dry_run_digest_differs" <<<"$out"'
+run env CONFIRM_DRY=$dg bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "the confirmed run 61 s after the DRY flips and verifies" '[ $rc = 0 ] && grep -q "^switch=verified NOEVIA_RUST_RETRIEVAL=\[shadow\]" <<<"$out" && [ "$(cenv NOEVIA_RUST_RETRIEVAL)" = shadow ]'
+check "the flip wrote one .env line and one override line after the anchor" '[ "$(grep -c "^NOEVIA_RUST_RETRIEVAL=shadow$" "$A/config/.env")" = 1 ] && grep -A1 "NOEVIA_RUST_STATS:" "$C/docker-compose.override.yml" | grep -qxF "      NOEVIA_RUST_RETRIEVAL: \${NOEVIA_RUST_RETRIEVAL:-}"'
+check "no .env value but the switch's own is ever printed" '! grep -qF "$SECRET" <<<"$out" && ! grep -qF "$SECRET" "$F"/switch-*.log'
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_RETRIEVAL
+check "rollback-switch.sh reads the live value and needs no DRY" '[ $rc = 0 ] && grep -q "switch NOEVIA_RUST_RETRIEVAL: \[shadow\] -> \[-\] dry=0 rollback=1" <<<"$out" && grep -q "^switch=verified NOEVIA_RUST_RETRIEVAL=\[-\]" <<<"$out"'
+check "after the rollback both files are byte-identical to before the flip" '[ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$before" ] && [ "$(cenv NOEVIA_RUST_RETRIEVAL)" = - ]'
+tick 30; run env CONFIRM_DRY=$dg bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "a used confirmation cannot be replayed, even over the same files again" '[ $rc != 0 ] && grep -q no_dry_run_recorded <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$before" ]'
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -; dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+printf 'QA_LATER=1\n' >>"$A/config/.env"; tick 61; run env CONFIRM_DRY=$dg bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "a file changed between the DRY and the real run voids the confirmation" '[ $rc != 0 ] && grep -q dry_run_digest_differs <<<"$out" && ! grep -q NOEVIA_RUST_RETRIEVAL "$A/config/.env"'
+sed -i '/^QA_LATER=1$/d' "$A/config/.env"; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -; dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+tick 3700; run env CONFIRM_DRY=$dg KIT_DRY_MAX_AGE=999999 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "a DRY older than an hour no longer counts (and the age cannot be set from the environment)" '[ $rc != 0 ] && grep -q dry_run_too_old_3700s <<<"$out"'
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -; dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+run env CONFIRM_DRY=$dg KIT_DRY_MIN_AGE=0 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "KIT_DRY_MIN_AGE=0 in the environment does not shorten the wait" '[ $rc != 0 ] && grep -q dry_run_too_recent <<<"$out"'
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_RETRIEVAL
+check "rolling back an absent switch is refused" '[ $rc = 64 ] && grep -q "NOEVIA_RUST_RETRIEVAL_not_set" <<<"$out"'
+run sw NOEVIA_UNKNOWN_SWITCH 1 -
+check "a key outside web-switches.txt is refused" '[ $rc = 64 ] && grep -q key_refused <<<"$out"'
+run sw NOEVIA_CHAT_EXECUTOR native:a,b -
+check "a value outside the key's pattern is refused (no account lists)" '[ $rc = 64 ] && grep -q value_refused <<<"$out"'
+run sw NOEVIA_RUST_MCP_CALLS - 1
+check "a forward run never removes a key" '[ $rc = 64 ] && grep -q removal_needs_rollback <<<"$out"'
+run env ROLLBACK=1 bash "$K/switch.sh" NOEVIA_CHAT_EXECUTOR native native:qa-member-0001
+check "a rollback can never set or widen a value (it skips the DRY and the windows)" '[ $rc = 64 ] && grep -q rollback_only_removes <<<"$out"'
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_RETRIEVAL shadow
+check "rollback-switch.sh refuses a target value" '[ $rc = 64 ] && grep -q rollback_only_removes <<<"$out"'
+printf '#!/bin/bash\n/bin/sleep 20\n' >"$S/cutover.sh"; bash -o pipefail "$S/cutover.sh" & cpid=$!; bash -c 'cutover.sh 2>/dev/null; /bin/sleep 20; true' & apid=$!
+for _ in $(seq 1 100); do ps -eo args | grep -q '^bash -o pipefail .*/cutover\.sh$' && ps -eo args | grep -q '^bash -c cutover\.sh' && break; /bin/sleep 0.1; done
+stopkid() { pkill -P "$1" 2>/dev/null; kill "$1" 2>/dev/null; wait "$1" 2>/dev/null; }
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -; stopkid $cpid
+check "a running cutover.sh (bash -o pipefail cutover.sh) blocks a flip" '[ $rc != 0 ] && grep -q release_step_running <<<"$out"'
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -; stopkid $apid
+check "a process that only mentions cutover.sh in its command line does not" '[ $rc = 0 ] && grep -q "DRY recorded" <<<"$out"'
+
+setup s2; at 2026-11-20T08:30:00Z
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -
+check "forward runs refuse 08:00-09:30Z" '[ $rc != 0 ] && grep -q window_utc_0830 <<<"$out"'
+at 2026-11-20T09:10:00Z
+run env DRY=1 ROLLBACK=1 bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS - 1
+check "every step refuses inside the 04:00-04:30 New York backup window" '[ $rc != 0 ] && grep -q window_new_york_0410 <<<"$out"'
+
+# Flip, then a web image rollback onto the old release: the switch's rollback still runs (#2636's web twin).
+setup s3; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -; dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out"); tick 90
+run env CONFIRM_DRY=$dg bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -
+check "flip for the image-rollback case" '[ $rc = 0 ] && [ "$(cenv NOEVIA_RUST_MCP_CALLS)" = 1 ]'
+sed -i "s/^COWORK_VERSION=.*/COWORK_VERSION=$OV/" "$A/config/.env"; up web
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_DRIVE_TOOLS 1 -
+check "forward flips refuse on an image that is not the kit's release" '[ $rc != 0 ] && grep -q "live_image_not_1111111" <<<"$out"'
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_MCP_CALLS
+check "a switch rollback works on the old image and verifies its ready version" '[ $rc = 0 ] && grep -q "rollback on the live image" <<<"$out" && grep -q "ready=$OV" <<<"$out" && ! grep -q "^NOEVIA_RUST_MCP_CALLS=" "$A/config/.env" && ! grep -q NOEVIA_RUST_MCP_CALLS "$C/docker-compose.override.yml"'
+
+# A failed recreate after the edit puts both files back and recreates web again.
+setup s4; before=$(h "$A/config/.env" "$C/docker-compose.override.yml")
+run env DRY=1 bash "$K/switch.sh" NOEVIA_CODE_EXECUTOR rust -; dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out"); tick 70
+touch "$FAKE/up_fail"; run env CONFIRM_DRY=$dg bash "$K/switch.sh" NOEVIA_CODE_EXECUTOR rust -
+check "a failed recreate restores both files automatically" '[ $rc = 1 ] && grep -q "RESTORE reason=web_up_failed" <<<"$out" && grep -q "automatic_restore=complete" <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$before" ]'
+run env DRY=1 bash "$K/switch.sh" NOEVIA_CODE_EXECUTOR rust -; dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out"); tick 70
+echo 200 >"$FAKE/http_code"; run env CONFIRM_DRY=$dg bash "$K/switch.sh" NOEVIA_CODE_EXECUTOR rust -; rm -f "$FAKE/http_code"
+check "a failed check after the recreate restores once and reports it" '[ $rc = 1 ] && [ "$(grep -c "^RESTORE reason=auth_not_denied" <<<"$out")" = 1 ] && grep -q "automatic_restore=complete" <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$before" ] && [ "$(cenv NOEVIA_CODE_EXECUTOR)" = - ]'
+echo 3 >"$FAKE/gate_rc"; run env DRY=1 bash "$K/switch.sh" NOEVIA_CODE_EXECUTOR rust -
+check "a forward run refuses when the idle gate is not idle" '[ $rc != 0 ] && grep -q idle_gate <<<"$out"'
+rm -f "$FAKE/gate_rc"; ( exec 9>>"$F/.switch.lock"; flock 9; DRY=1 bash "$K/switch.sh" NOEVIA_CODE_EXECUTOR rust - >"$S/locked.out" 2>&1 ); out=$(cat "$S/locked.out")
+check "a second flip while one holds the lock is refused" 'grep -q switch_error=locked <<<"$out"'
+printf 'COWORK_VERSION=x\nWEB_VERSION=%s\n' "$V" >>"$K/kit.conf"; run sw NOEVIA_CODE_EXECUTOR rust -
+check "a kit.conf with a repeated or unknown key is refused" '[ $rc != 0 ] && grep -qE "conf_key_unknown:COWORK_VERSION|conf_key_repeated" <<<"$out"'
+printf 'GATE=$(id)\n' >"$K/kit2.conf"; run env KIT_CONF="$K/kit2.conf" bash "$K/switch.sh" NOEVIA_CODE_EXECUTOR rust -
+check "a kit.conf value can never carry a command" '[ $rc != 0 ] && grep -q conf_line_unreadable <<<"$out"'
+
+# #2807: a rollback never puts the switch back on; facts about other containers are compared with their values before
+# the edit and only warn, on both kinds of run.
+flipw() { run env DRY=1 bash "$K/switch.sh" "$@"; local d; d=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out"); tick 61; run env CONFIRM_DRY="$d" bash "$K/switch.sh" "$@"; }
+files() { h "$A/config/.env" "$C/docker-compose.override.yml"; }
+ups() { grep -c "^up " "$FAKE/events" 2>/dev/null || true; }
+# sandbox <hh>: a QA container of the project that is recreated (a new start time) while the checks run.
+sandbox() { mkdir -p "$FAKE/c/cowork-qa-sandbox-1"; echo cowork >"$FAKE/c/cowork-qa-sandbox-1/Project"; echo sha256:qa-sandbox >"$FAKE/c/cowork-qa-sandbox-1/Image"
+  printf 'echo 2026-01-01T%s:05:05Z >"%s/c/cowork-qa-sandbox-1/Started"\n' "$1" "$FAKE" >"$FAKE/on_sleep"; }
+setup s5; before=$(files); echo 1 >"$FAKE/c/cowork-egress-rs-1/RC"
+flipw NOEVIA_RUST_MCP_CALLS 1 -
+check "#2807: a flip with the egress RestartCount already 1 before it verifies (a delta, not a value)" '[ $rc = 0 ] && grep -q "^switch=verified NOEVIA_RUST_MCP_CALLS=\[1\].*warnings=\[\]" <<<"$out" && ! grep -q RESTORE <<<"$out" && [ "$(cat "$F"/bak/NOEVIA_RUST_MCP_CALLS-*/egress-before.txt | cut -d" " -f2)" = 1 ]'
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_MCP_CALLS
+check "#2807: its rollback with the egress count 1 removes the switch and verifies" '[ $rc = 0 ] && grep -q "^switch=verified NOEVIA_RUST_MCP_CALLS=\[-\].*warnings=\[\]" <<<"$out" && [ "$(files)" = "$before" ]'
+flipw NOEVIA_RUST_MCP_CALLS 1 -; sandbox 05; : >"$FAKE/events"
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_MCP_CALLS
+check "#2807: another project container recreated during a rollback's checks is a WARN (exit 3); the removal stays, no restore" '[ $rc = 3 ] && grep -q "^WARN other_container_changed:changed:/cowork-qa-sandbox-1" <<<"$out" && grep -q "warnings=\[other_container_changed:changed:/cowork-qa-sandbox-1 \]" <<<"$out" && ! grep -q RESTORE <<<"$out" && [ "$(ups)" = 1 ] && [ "$(files)" = "$before" ] && [ "$(cenv NOEVIA_RUST_MCP_CALLS)" = - ]'
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -; d=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out"); tick 61; sandbox 07
+run env CONFIRM_DRY="$d" bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -
+check "#2807: the same during a forward flip warns, keeps the flip and exits 3 (verified with warnings)" '[ $rc = 3 ] && grep -q "^WARN other_container_changed:changed:/cowork-qa-sandbox-1" <<<"$out" && grep -q "^switch=verified_with_warnings NOEVIA_RUST_MCP_CALLS=\[1\]" <<<"$out" && ! grep -q RESTORE <<<"$out" && [ "$(cenv NOEVIA_RUST_MCP_CALLS)" = 1 ]'
+printf 'echo 2 >"%s/c/cowork-egress-rs-1/RC"; echo 2026-01-01T06:06:06Z >"%s/c/cowork-egress-rs-1/Started"\n' "$FAKE" "$FAKE" >"$FAKE/on_sleep"
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_MCP_CALLS
+check "#2807: an egress restart during a rollback's checks is named as a delta and only warns" '[ $rc = 3 ] && grep -q "^WARN egress_changed_during_check:cowork-egress-rs-1(restarts=1->2,status=running->running)" <<<"$out" && [ "$(files)" = "$before" ]'
+flipw NOEVIA_RUST_MCP_CALLS 1 -; echo restarting >"$FAKE/c/cowork-web-1/Status"
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_DRIVE_TOOLS 1 -
+check "a forward flip still refuses while web is not running" '[ $rc != 0 ] && grep -q switch_error=web_not_running <<<"$out"'
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_MCP_CALLS
+check "#2807: a rollback runs while web is not running (a crash-restart loop) and verifies" '[ $rc = 0 ] && grep -q "rollback while web is restarting" <<<"$out" && grep -q "^switch=verified NOEVIA_RUST_MCP_CALLS=\[-\]" <<<"$out" && [ "$(files)" = "$before" ]'
+flipw NOEVIA_RUST_MCP_CALLS 1 -; echo 200 >"$FAKE/http_code"; : >"$FAKE/events"
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_MCP_CALLS; rm -f "$FAKE/http_code"
+check "#2807: a rollback whose check of web fails keeps the switch removed, says so and exits 1 (no restore, one recreate)" '[ $rc = 1 ] && grep -q "^CHECK_FAILED reason=auth_not_denied" <<<"$out" && grep -q "^rollback=committed checks_failed=auth_not_denied" <<<"$out" && ! grep -qE "RESTORE|automatic_restore" <<<"$out" && [ "$(ups)" = 1 ] && [ "$(files)" = "$before" ] && [ "$(cenv NOEVIA_RUST_MCP_CALLS)" = - ]'
+flipw NOEVIA_RUST_MCP_CALLS 1 -; touch "$FAKE/up_fail"
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_MCP_CALLS
+check "#2807: a rollback whose recreate fails keeps the files without the switch" '[ $rc = 1 ] && grep -q "^rollback=committed checks_failed=web_up_failed" <<<"$out" && ! grep -q RESTORE <<<"$out" && [ "$(files)" = "$before" ]'
+up web; echo exited >"$FAKE/c/cowork-egress-rs-1/Status"; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -
+check "a forward flip refuses when the egress is not running before the edit" '[ $rc != 0 ] && grep -q "switch_error=egress_not_running_before:cowork-egress-rs-1" <<<"$out"'
+echo running >"$FAKE/c/cowork-egress-rs-1/Status"; flipw NOEVIA_RUST_MCP_CALLS 1 -; echo exited >"$FAKE/c/cowork-egress-rs-1/Status"; run bash "$K/rollback-switch.sh" NOEVIA_RUST_MCP_CALLS
+check "a rollback with the egress not running says so and goes on" '[ $rc = 0 ] && grep -q "^NOTE cowork-egress-rs-1 is exited before the edit" <<<"$out" && grep -q "^switch=verified NOEVIA_RUST_MCP_CALLS=\[-\]" <<<"$out"'
+
+run bash -c ". '$kit/lib.sh'; kit_conf '$kit/kit.conf.example' && echo \$CONF_ROLLBACK_VERSION"
+check "kit.conf.example parses" '[ $rc = 0 ] && [ "$out" = fedcba9876543210fedcba9876543210fedcba98 ]'
+
+# ---------------- rollback-web.sh ----------------
+# cutover <name>: the state right after release V's cutover from OV (the cutover changed COWORK_VERSION only).
+cutover() {
+  setup "$1"; B=$S/backup; mkdir -p "$B" "$A/tools/preflight.bak.before-${V:0:7}"
+  cp "$A/tools/preflight/"{check.php,diary-models-check.sh} "$A/tools/preflight.bak.before-${V:0:7}/"
+  printf 'COWORK_VERSION=%s\nQA_TOKEN=%s\nDIARY_VERSION=qa-diary\nNOEVIA_RUST_RETRIEVAL=on\n' "$OV" "$SECRET" >"$B/.env"
+  cp -p "$B/.env" "$A/config/.env.bak.before-${V:0:7}"; sha256sum "$A/egress-control/current.key" | cut -d' ' -f1 >"$B/key-before.sha256"
+  (cd "$B" && sha256sum .env key-before.sha256 >SHA256SUMS)
+  sed "s/^COWORK_VERSION=.*/COWORK_VERSION=$V/" "$B/.env" >"$A/config/.env"
+  awk '{print} /NOEVIA_RUST_STATS:/{print "      NOEVIA_RUST_RETRIEVAL: ${NOEVIA_RUST_RETRIEVAL:-}"}' "$C/docker-compose.override.yml" >"$C/o" && mv "$C/o" "$C/docker-compose.override.yml"
+  printf 'echo new\n' >"$A/tools/preflight/check.php"
+  # The target release tree: its front reads retrieval and MCP calls, its Core those and Drive tools; no Code executor
+  # unless asked.
+  mkdir -p "$A/releases/$OV/rs/bins/noevia-server/src" "$A/releases/$OV/rs/crates" "$A/releases/$OV/core/server"
+  printf 'const A: &str = "NOEVIA_RUST_RETRIEVAL";\nconst B: &str = "NOEVIA_RUST_MCP_CALLS";\n' >"$A/releases/$OV/rs/bins/noevia-server/src/config.rs"
+  printf "const r = process.env.NOEVIA_RUST_RETRIEVAL;\nconst m = env.NOEVIA_RUST_MCP_CALLS === '1';\nconst d = process.env['NOEVIA_RUST_DRIVE_TOOLS'];\n" >"$A/releases/$OV/core/server/index.cjs"
+  up web; ln -sfn "$A/releases/$V" "$A/current"
+}
+later() { printf '%s=%s\n' "$1" "$2" >>"$A/config/.env"; [ "${3:-}" = web ] && awk -v l="      $1: \${$1:-}" '{print} /NOEVIA_RUST_STATS:/{print l}' "$C/docker-compose.override.yml" >"$C/o" && mv "$C/o" "$C/docker-compose.override.yml"; up web; }
+rbw() { run bash "$K/rollback-web.sh" "$@"; }
+
+cutover r1; rbw "$B"
+check "rollback with no later change: verified, old image, old ready version" '[ $rc = 0 ] && grep -q "^rollback=verified" <<<"$out" && [ "$(cat "$FAKE/c/cowork-web-1/Image")" = "$OID" ]'
+check "with no later change the .env is byte-identical to the pre-cutover backup" 'cmp -s "$A/config/.env" "$B/.env"'
+check "preflight files and current come back" '[ "$(cat "$A/tools/preflight/check.php")" = "echo check" ] && [ "$(readlink "$A/current")" = "$A/releases/$OV" ]'
+check "the rollback output carries the clock time and no .env value" 'grep -q "2026-11-20T12:00:00Z" <<<"$out" && ! grep -qF "$SECRET" <<<"$out"'
+
+cutover r2; later NOEVIA_RUST_MCP_CALLS 1 web; later DIARY_RUST_ANSWER shadow; rbw "$B"
+check "later flips survive the release rollback and are named (#2633)" '[ $rc = 0 ] && grep -qF "rollback_env_keeps_later_changes=[DIARY_RUST_ANSWER NOEVIA_RUST_MCP_CALLS ]" <<<"$out" && grep -qx "NOEVIA_RUST_MCP_CALLS=1" "$A/config/.env" && grep -qx "DIARY_RUST_ANSWER=shadow" "$A/config/.env"'
+check "only COWORK_VERSION went back" '[ "$(diff <(grep -v "^COWORK_VERSION=" "$A/config/.env.bak.before-${V:0:7}") <(grep -v "^COWORK_VERSION=" "$A/config/.env") | grep -c "^>")" = 2 ] && grep -qx "COWORK_VERSION=$OV" "$A/config/.env" && [ "$(cenv NOEVIA_RUST_MCP_CALLS)" = 1 ]'
+
+cutover r3; later NOEVIA_CODE_EXECUTOR rust web; envh=$(h "$A/config/.env" "$C/docker-compose.override.yml"); : >"$FAKE/events"; rbw "$B"
+check "a rollback onto a front without the Code executor refuses while NOEVIA_CODE_EXECUTOR=rust (#2638)" '[ $rc != 0 ] && grep -qF "target_cannot_run_switches=[NOEVIA_CODE_EXECUTOR ]" <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$envh" ] && ! grep -q "^up" "$FAKE/events"'
+DRY=1 rbw "$B" --drop-unsupported
+check "DRY with --drop-unsupported names the change and changes nothing" '[ $rc = 0 ] && grep -q "DRY: .env keys that would change: \[COWORK_VERSION NOEVIA_CODE_EXECUTOR \]; override lines removed: 1" <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$envh" ]'
+rbw "$B" --drop-unsupported
+check "--drop-unsupported removes the switch's .env and override lines, then verifies" '[ $rc = 0 ] && grep -q "dropped_switches=\[NOEVIA_CODE_EXECUTOR \]" <<<"$out" && ! grep -q NOEVIA_CODE_EXECUTOR "$A/config/.env" "$C/docker-compose.override.yml" && [ "$(cenv NOEVIA_CODE_EXECUTOR)" = - ] && grep -qx "NOEVIA_RUST_RETRIEVAL=on" "$A/config/.env"'
+
+cutover r4; later NOEVIA_CODE_EXECUTOR rust web
+printf 'fn x() { let s = Some("rust"); }\n' >"$A/releases/$OV/rs/bins/noevia-server/src/code_routes.rs"
+printf 'const s = "NOEVIA_CODE_EXECUTOR";\n' >"$A/releases/$OV/rs/bins/noevia-server/src/lib.rs"; printf "x === 'NOEVIA_CODE_EXECUTOR'\n" >"$A/releases/$OV/core/server/rust-code-executor.cjs"
+rbw "$B"
+check "a target code_routes.rs without the switch constant still refuses (#2639: exact marker)" '[ $rc != 0 ] && grep -qF "target_cannot_run_switches=[NOEVIA_CODE_EXECUTOR ]" <<<"$out"'
+printf 'pub const SWITCH: &str = "NOEVIA_CODE_EXECUTOR";\n' >"$A/releases/$OV/rs/bins/noevia-server/src/code_routes.rs"; rbw "$B"
+check "a target that runs the Code executor keeps the switch" '[ $rc = 0 ] && grep -qx "NOEVIA_CODE_EXECUTOR=rust" "$A/config/.env" && grep -qF "kept_later_keys=[NOEVIA_CODE_EXECUTOR ]" <<<"$out"'
+
+cutover r5; later NOEVIA_RUST_DRIVE_TOOLS 1 web; rbw "$B"
+check "a later switch the target's front does not name is refused too (a stale line)" '[ $rc != 0 ] && grep -qF "target_cannot_run_switches=[NOEVIA_RUST_DRIVE_TOOLS ]" <<<"$out"'
+sed -i '/^NOEVIA_RUST_DRIVE_TOOLS=/d' "$A/config/.env"; rbw "$B"
+check "an override line without its .env line is named as stale" '[ $rc = 0 ] && grep -qF "stale_override_lines=[NOEVIA_RUST_DRIVE_TOOLS ]" <<<"$out"'
+
+cutover r6; sed -i "s/^COWORK_VERSION=.*/COWORK_VERSION=$OV/" "$A/config/.env"; rbw "$B"
+check "a live .env that does not name the release is refused" '[ $rc != 0 ] && grep -q "live_env_not_release_1111111" <<<"$out"'
+cutover r7; echo tampered >>"$B/.env"; rbw "$B"
+check "a backup that fails its checksums is refused" '[ $rc != 0 ] && grep -q backup_checksums <<<"$out"'
+cutover r10; touch "$FAKE/up_fail"; rbw "$B"
+check "a rollback that fails after its commit says so and how to resume" '[ $rc != 0 ] && grep -q "rollback_error=after_commit" <<<"$out" && grep -qx "COWORK_VERSION=$OV" "$A/config/.env"'
+: >"$FAKE/events"; DRY=1 rbw "$B"
+check "DRY on an interrupted rollback says it would resume and changes nothing" '[ $rc = 0 ] && grep -q "DRY: would resume" <<<"$out" && ! grep -q "^up" "$FAKE/events" && [ -e "$F/rollback-web-${V:0:7}.committed" ]'
+echo "2026-01-01T09:09:09Z" >"$FAKE/c/cowork-egress-rs-1/Started"
+rbw "$B"
+check "the same command run again resumes and verifies" '[ $rc = 0 ] && grep -q "resuming the rollback committed earlier" <<<"$out" && grep -q "^rollback=verified" <<<"$out" && cmp -s "$A/config/.env" "$B/.env" && [ ! -e "$F/rollback-web-${V:0:7}.committed" ]'
+check "an egress restart before the resume is named, not blamed on the rollback" 'grep -q "NOTE: cowork-egress-rs-1 restarted or changed since the interrupted run" <<<"$out"'
+# (made by a read-only Compose directory: root ignores that, so this pair of cases runs only as a normal user)
+if [ "$(id -u)" != 0 ]; then
+cutover r14; later NOEVIA_CODE_EXECUTOR rust web; chmod a-w "$C"; rbw "$B" --drop-unsupported; chmod u+w "$C"
+check "an interruption between the .env and the override move reports after_commit" '[ $rc != 0 ] && grep -q "rollback_error=after_commit" <<<"$out" && ! grep -q NOEVIA_CODE_EXECUTOR "$A/config/.env" && grep -q NOEVIA_CODE_EXECUTOR "$C/docker-compose.override.yml"'
+rbw "$B"
+check "the resume finishes the override edit and reports the dropped switch" '[ $rc = 0 ] && grep -q "override edit finished" <<<"$out" && ! grep -q NOEVIA_CODE_EXECUTOR "$C/docker-compose.override.yml" && grep -qF "dropped_switches=[NOEVIA_CODE_EXECUTOR ]" <<<"$out"'
+fi
+rbw "$B"
+check "after a finished rollback a third run is refused (nothing to resume)" '[ $rc != 0 ] && grep -q live_env_not_release <<<"$out"'
+cutover r11; touch "$FAKE/up_fail"; rbw "$B"; echo QA_HAND_EDIT=1 >>"$A/config/.env"; rbw "$B"
+check "no resume over files changed after the interrupted run" '[ $rc != 0 ] && grep -q committed_env_changed_since_the_interrupted_run <<<"$out"'
+cutover r12; rm "$A/tools/preflight.bak.before-${V:0:7}/diary-models-check.sh"; envh=$(h "$A/config/.env"); rbw "$B"
+check "a missing preflight backup file is refused before anything is committed" '[ $rc != 0 ] && grep -q "missing_pf_bak:diary-models-check.sh" <<<"$out" && [ "$(h "$A/config/.env")" = "$envh" ]'
+cutover r13; later NOEVIA_RUST_DRIVE_TOOLS 1 web; printf 'const X: &str = "NOEVIA_RUST_DRIVE_TOOLSX";\n' >"$A/releases/$OV/rs/bins/noevia-server/src/edit.rs"; mkdir -p "$A/releases/$OV/rs/bins/noevia-server/src/tests"; printf 'const K: &str = "NOEVIA_RUST_DRIVE_TOOLS";\n' >"$A/releases/$OV/rs/bins/noevia-server/src/tests/t.rs"; rbw "$B"
+check "a longer key name or a test file does not count as the front reading the switch" '[ $rc != 0 ] && grep -qF "target_cannot_run_switches=[NOEVIA_RUST_DRIVE_TOOLS ]" <<<"$out"'
+# #2686: only code lines of the side web-switches.txt names count: no comment, no Rust test module, no tests.rs, no other
+# binary; a key Core alone reads is kept when the target's Core reads it.
+cutover r15; later NOEVIA_RUST_DRIVE_TOOLS 1 web; R=$A/releases/$OV/rs; mkdir -p "$R/bins/noevia-server/src/drive" "$R/bins/web-supervisor/src" "$R/crates/qa/src"
+printf '// reads "NOEVIA_RUST_DRIVE_TOOLS"\n/* "NOEVIA_RUST_DRIVE_TOOLS"\n "NOEVIA_RUST_DRIVE_TOOLS" */\nfn a() {} // "NOEVIA_RUST_DRIVE_TOOLS"\n#[cfg(test)]\nmod tests {\n    const K: &str = "NOEVIA_RUST_DRIVE_TOOLS";\n}\n' >"$R/bins/noevia-server/src/drive.rs"
+printf 'const K: &str = "NOEVIA_RUST_DRIVE_TOOLS";\n' >"$R/bins/noevia-server/src/drive/tests.rs"; printf 'const K: &str = "NOEVIA_RUST_DRIVE_TOOLS";\n' >"$R/bins/web-supervisor/src/main.rs"
+printf '//! "NOEVIA_RUST_DRIVE_TOOLS"\n' >"$R/crates/qa/src/lib.rs"; rbw "$B"
+check "#2686: comments, a trailing comment, a test module, tests.rs and another binary do not count as the front reading a key" '[ $rc != 0 ] && grep -qF "target_cannot_run_switches=[NOEVIA_RUST_DRIVE_TOOLS ]" <<<"$out"'
+printf 'pub fn on() -> bool { std::env::var("NOEVIA_RUST_DRIVE_TOOLS").is_ok() } // "x"\n' >"$R/crates/qa/src/lib.rs"; rbw "$B"
+check "#2686: a code line in a crate does count" '[ $rc = 0 ] && grep -qF "kept_later_keys=[NOEVIA_RUST_DRIVE_TOOLS ]" <<<"$out"'
+cutover r16; echo 'NOEVIA_QA_CORE_ONLY ^1$ core' >>"$K/web-switches.txt"; later NOEVIA_QA_CORE_ONLY 1 web; Q=$A/releases/$OV/core/server
+printf '// NOEVIA_QA_CORE_ONLY=1 makes the front ...\n' >>"$A/releases/$OV/rs/bins/noevia-server/src/config.rs"; printf "const q = process.env.NOEVIA_QA_CORE_ONLY === '1'; // \"NOEVIA_QA_CORE_ONLYX\"\n" >"$Q/rust-qa.cjs"; rbw "$B"
+check "#2686: a switch Core alone reads is kept when the target's Core reads it (the front names it only in a comment)" '[ $rc = 0 ] && grep -qF "kept_later_keys=[NOEVIA_QA_CORE_ONLY ]" <<<"$out" && grep -qx "NOEVIA_QA_CORE_ONLY=1" "$A/config/.env"'
+cutover r17; echo 'NOEVIA_QA_CORE_ONLY ^1$ core' >>"$K/web-switches.txt"; later NOEVIA_QA_CORE_ONLY 1 web; Q=$A/releases/$OV/core/server; mkdir -p "$Q/test"
+printf 'const q = "NOEVIA_QA_CORE_ONLY";\n' >>"$A/releases/$OV/rs/bins/noevia-server/src/config.rs"; printf "// process.env.NOEVIA_QA_CORE_ONLY\n/**\n * env.NOEVIA_QA_CORE_ONLY\n */\n" >"$Q/rust-qa.cjs"
+printf "process.env.NOEVIA_QA_CORE_ONLY\n" >"$Q/rust-qa.test.cjs"; printf "process.env.NOEVIA_QA_CORE_ONLY\n" >"$Q/test/helper.cjs"; rbw "$B"
+check "#2686: Core comments, a .test.cjs and a test/ helper do not count, and the front reading a Core-only key does not either" '[ $rc != 0 ] && grep -qF "target_cannot_run_switches=[NOEVIA_QA_CORE_ONLY ]" <<<"$out"'
+cutover r8; ( exec 9>>"$F/.switch.lock"; flock 9; bash "$K/rollback-web.sh" "$B" >"$S/locked.out" 2>&1 ); out=$(cat "$S/locked.out")
+check "rollback-web.sh waits for no flip: it refuses while a flip holds the lock" 'grep -q rollback_error=locked_by_a_flip <<<"$out"'
+cutover r9; rm -rf "$A/releases/$OV/rs"; rbw "$B"
+check "an unreadable target tree is refused" '[ $rc != 0 ] && grep -q target_tree_unreadable <<<"$out"'
+
+# ---------------- check-switch-rows.sh (#2808) ----------------
+# tree <name>: a release tree whose front reads "NOEVIA_QA_FRONT" and whose Core reads NOEVIA_QA_CORE and NOEVIA_QA_BOTH.
+tree() { S=$work/$1; R=$S/tree; mkdir -p "$R/rs/bins/noevia-server/src" "$R/rs/crates/qa/src" "$R/core/server"
+  printf 'pub const SWITCH: &str = "NOEVIA_QA_FRONT";\n' >"$R/rs/bins/noevia-server/src/qa.rs"; printf 'fn b() { let _ = std::env::var("NOEVIA_QA_BOTH"); }\n' >"$R/rs/crates/qa/src/lib.rs"
+  printf "const c = process.env.NOEVIA_QA_CORE === '1';\nconst b = env.NOEVIA_QA_BOTH;\n" >"$R/core/server/index.cjs"
+  printf 'NOEVIA_QA_FRONT ^1$ front\nNOEVIA_QA_CORE ^1$ core\nNOEVIA_QA_BOTH ^(shadow|on)$ both\n' >"$S/ws.txt"; printf '# rows\nNOEVIA_QA_FRONT rs/bins/noevia-server/src/qa.rs pub const SWITCH: &str = "NOEVIA_QA_FRONT";\n' >"$S/sc.txt"; }
+rows() { run env KIT_WEB_SWITCHES="$S/ws.txt" KIT_SWITCH_CODE="$S/sc.txt" bash "$kit/check-switch-rows.sh" "$R"; }
+tree c1; rows
+check "#2808: rows read on exactly their side pass" '[ $rc = 0 ] && grep -q "^rows=ok web_switch_rows=3 switch_code_rows=1" <<<"$out" && grep -q "^code rows ok NOEVIA_QA_FRONT" <<<"$out"'
+echo 'NOEVIA_QA_FRON ^1$ front' >>"$S/ws.txt"; rows
+check "#2808: a mistyped key is refused and named (nothing reads it)" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_QA_FRON declared=front code_reads=none" <<<"$out" && grep -q "^rows=refused" <<<"$out"'
+tree c2; sed -i "s/^NOEVIA_QA_BOTH .*/NOEVIA_QA_BOTH ^on\$ front/; s/^NOEVIA_QA_CORE .*/NOEVIA_QA_CORE ^1\$ both/" "$S/ws.txt"; rows
+check "#2808: a side that is not the code's is refused both ways" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_QA_BOTH declared=front code_reads=both" <<<"$out" && grep -q "^ROW_WRONG NOEVIA_QA_CORE declared=both code_reads=core" <<<"$out"'
+tree c3; printf 'NOEVIA_QA_LATE ^1$ front\n' >>"$S/ws.txt"; printf '// "NOEVIA_QA_LATE"\n#[cfg(test)]\nmod tests { const K: &str = "NOEVIA_QA_LATE"; }\n' >"$R/rs/bins/noevia-server/src/late.rs"; mkdir -p "$R/rs/bins/web-supervisor/src"; printf '"NOEVIA_QA_LATE"\n' >"$R/rs/bins/web-supervisor/src/main.rs"; rows
+check "#2808: a key named only in comments, a test module or another binary is read by nothing" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_QA_LATE declared=front code_reads=none" <<<"$out"'
+tree c4; printf 'NOEVIA_QA_FRONT rs/bins/noevia-server/src/qa.rs pub const SWITCH: &str = "NOEVIA_QA_FRONTX";\nNOEVIA_QA_NOPE core/server/x.cjs\n' >>"$S/sc.txt"; rows
+check "#2808: a switch-code row that does not hold, or names an unknown key, is refused" '[ $rc = 1 ] && grep -q "^CODE_ROW_FAILS NOEVIA_QA_FRONT" <<<"$out" && grep -q "^CODE_ROW_KEY_UNKNOWN NOEVIA_QA_NOPE" <<<"$out"'
+tree c5; printf 'NOEVIA_QA_FRONT ^1$\nNOEVIA_QA_CORE ^1$ core\n' >>"$S/ws.txt"; rows
+check "#2808: a row without its side, and a repeated row, are refused" '[ $rc = 1 ] && grep -q "^ROW_UNREADABLE NOEVIA_QA_FRONT" <<<"$out" && grep -q "^ROW_DUPLICATE NOEVIA_QA_CORE" <<<"$out"'
+tree c6; printf 'NOEVIA_QA_FRON ^1$ front' >>"$S/ws.txt"; rows
+check "#2808: a table whose last row has no final newline is refused (read would skip that row)" '[ $rc = 64 ] && grep -q rows_error=table_without_final_newline <<<"$out"'
+tree c7; printf 'NOEVIA_QA_DECL ^1$ front\nNOEVIA_QA_ATTR ^1$ front\nNOEVIA_QA_TMOD ^1$ front\n' >>"$S/ws.txt"; F7=$R/rs/bins/noevia-server/src
+printf '#[cfg(test)]\nmod tests;\n#[cfg(test)] mod backing_tests;\npub const K: &str = "NOEVIA_QA_DECL";\n#[cfg(test)]\n#[allow(dead_code)]\nmod more {\n    const A: &str = "NOEVIA_QA_ATTR";\n}\n' >"$F7/lib.rs"
+printf 'const T: &str = "NOEVIA_QA_TMOD";\n' >"$F7/backing_tests.rs"; mkdir -p "$R/rs/crates/qb/src"
+printf '#[cfg(test)] mod qb_tests; // test helpers\nmod real;\n#[cfg(test)] use std::fmt;\nmod inline {\n    pub const B: &str = "NOEVIA_QA_INL";\n}\n' >"$R/rs/crates/qb/src/lib.rs"; printf 'pub const R: &str = "NOEVIA_QA_REAL";\n' >"$R/rs/crates/qb/src/real.rs"
+printf 'NOEVIA_QA_REAL ^1$ front\nNOEVIA_QA_INL ^1$ front\n' >>"$S/ws.txt"; rows
+check "#2808: a declared test module (mod x;) does not end the file, its own file and an attributed test module do not count" '[ $rc = 1 ] && grep -q "^row ok NOEVIA_QA_DECL side=front" <<<"$out" && grep -q "^ROW_WRONG NOEVIA_QA_ATTR declared=front code_reads=none" <<<"$out" && grep -q "^ROW_WRONG NOEVIA_QA_TMOD declared=front code_reads=none" <<<"$out" && grep -q "^row ok NOEVIA_QA_REAL side=front" <<<"$out" && grep -q "^row ok NOEVIA_QA_INL side=front" <<<"$out"'
+run bash "$kit/check-switch-rows.sh" "$work/none"
+check "#2808: an unreadable tree is refused (exit 64)" '[ $rc = 64 ] && grep -q rows_error=tree_unreadable <<<"$out"'
+
+# ---------------- stamp.sh ----------------
+setup t1; run bash -c "echo 'body line' | bash '$K/stamp.sh' '$S/x.GATE' GATE"
+check "stamp.sh writes the clock time on the first line" '[ $rc = 0 ] && [ "$(head -1 "$S/x.GATE")" = "GATE written 2026-11-20T12:00:00Z on testhost" ] && grep -qx "body line" "$S/x.GATE"'
+run bash -c "echo again | bash '$K/stamp.sh' '$S/x.GATE' GATE"
+check "stamp.sh never overwrites a record" '[ $rc != 0 ] && grep -q stamp_error=exists <<<"$out"'
+tick 300; run bash -c "echo more | bash '$K/stamp.sh' '$S/x.GATE' AMEND1 --append"
+check "stamp.sh --append adds a clock-stamped section" '[ $rc = 0 ] && grep -qx -- "---- AMEND1 appended 2026-11-20T12:05:00Z on testhost ----" "$S/x.GATE"'
+printf 'GO from the root, 2026-11-20T04:50Z\n' >"$S/y.GO"; touch -d 2026-11-20T04:38:05Z "$S/y.GO"; run bash "$K/stamp.sh" --check "$S/y.GO"
+check "stamp.sh --check names a hand-written time 12 minutes off its write time" '[ $rc = 3 ] && grep -q "04:50Z is 715 s" <<<"$out"'
+touch -d 2026-11-20T04:50:30Z "$S/y.GO"; run bash "$K/stamp.sh" --check "$S/y.GO"
+check "stamp.sh --check passes a time within two minutes" '[ $rc = 0 ]'
+
+echo "release-kit web: $passes passed, $fails failed"
+[ "$fails" = 0 ]
