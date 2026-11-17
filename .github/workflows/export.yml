@@ -24,7 +24,18 @@ jobs:
     name: Required native conversation export contracts (#1315)
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    # Debug, release and a second featureless target dir together outgrew the hosted runner's disk
+    # ("No space left on device" linking libnoevia_server). Line tables keep panic locations while
+    # shrinking debug artifacts, and incremental state is never reused in CI.
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
+      - name: Free runner disk (preinstalled toolchains this job does not use)
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Read actual merged core pin
         id: core
@@ -74,6 +85,7 @@ jobs:
           if target/export-featureless/debug/noevia-server --features | grep -qx rust-export; then exit 1; fi
           if NOEVIA_LEGACY_UPSTREAM=http://127.0.0.1:9 UI_DATA_DIR=/tmp target/export-featureless/debug/noevia-server > "$RUNNER_TEMP/export-featureless.log" 2>&1; then exit 1; fi
           grep -q 'needs compiled rust-export' "$RUNNER_TEMP/export-featureless.log"
+          rm -rf target/export-featureless
           cargo build --locked -p replay -p noevia-server --features noevia-server/rust-export,noevia-server/rust-free-chats,noevia-server/rust-project-chats
           target/debug/noevia-server --features | grep -qx rust-export
       - run: npm ci --no-fund --no-audit

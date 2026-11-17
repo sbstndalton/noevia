@@ -965,6 +965,14 @@ impl<'a> Tools<'a> {
                 return Some(text.into());
             }
         }
+        // chat.cjs `cardWait.confirm()`: a call approved after its client left is checked once more against the
+        // chat as it is now, with no await between this and the call. Stale: stopped, not run, not a decline.
+        if !host.confirm_call().await {
+            let r = format!("ERROR: the reply was stopped before {name} was approved, so it was not run. Nothing was changed.");
+            audit_denied(host, name, "aborted");
+            self.not_run.insert(r.clone());
+            return Some(r);
+        }
         None
     }
 
