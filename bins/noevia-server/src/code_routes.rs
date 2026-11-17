@@ -455,6 +455,15 @@ fn log_code(entry: &JValue) {
 /// features.cjs `enabled(name)` for a restart-free flag: the env value, else the admin setting,
 /// else the default; an unreadable setting is off.
 pub fn feature(app: &App, feature: server_features::Feature) -> bool {
+    feature_with(app, feature, availability(app, feature))
+}
+
+/// `feature` with the runtime availability the caller knows (task_routes.rs: Browser mode's engine).
+pub(crate) fn feature_with(
+    app: &App,
+    feature: server_features::Feature,
+    availability: server_features::Availability,
+) -> bool {
     let env = server_features::Feature::ALL
         .iter()
         .position(|f| *f == feature)
@@ -471,8 +480,7 @@ pub fn feature(app: &App, feature: server_features::Feature) -> bool {
                 .map(|on| if on { "true" } else { "false" })
         })
     };
-    server_features::evaluate_with_context(feature, env, stored, availability(app, feature), None)
-        .enabled
+    server_features::evaluate_with_context(feature, env, stored, availability, None).enabled
 }
 
 /// features.cjs's runtime availability for the flags Code mode reads: the Code-sandbox ones

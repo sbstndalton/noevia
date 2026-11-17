@@ -25,6 +25,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub const FACTS_SWITCH: &str = "NOEVIA_RUST_TASK_FACTS";
 const FACTS_PATH: &str = "/internal/tasks/facts";
 const FACTS_DEADLINE: Duration = Duration::from_secs(5);
 const ACTIVE_LIMIT: usize = 100;
@@ -80,7 +81,73 @@ pub(crate) enum Facts {
     Front,
 }
 
+/// core rust-task-facts.cjs's reply, read as the reads need it. `reply` is Node's JSON, or the one `native_reply` builds.
+fn from_reply(app: &App, surface: Surface, admin: bool, reply: &JValue) -> Option<Facts> {
+    let front_owned = reply.get("owner").as_str() == Some("front")
+        && match surface {
+            Surface::Code => app.config.code.executor,
+            Surface::Browser => app.config.browser.executor,
+        };
+    match reply.get("enabled") {
+        JValue::Bool(false) => Some(Facts::Off),
+        JValue::Bool(true) if admin && front_owned => Some(Facts::Front),
+        JValue::Bool(true) if admin => reply
+            .get("facts")
+            .is_object()
+            .then(|| Facts::Admin(reply.get("facts").clone())),
+        JValue::Bool(true) => Some(Facts::Member),
+        _ => None,
+    }
+}
+
+/// What Node's `POST /internal/tasks/facts` answers when nothing it alone holds is asked: its flag, then
+/// the role, then (an administrator, the front running that surface's tasks) the front's ownership. `None`:
+/// the administrator's facts, which only the one that runs the tasks can give.
+pub(crate) fn native_reply(enabled: bool, admin: bool, front_owns: bool) -> Option<JValue> {
+    let on = |owner: bool| {
+        let mut items = vec![("enabled", JValue::Bool(true))];
+        if owner {
+            items.push(("owner", JValue::Str("front".into())));
+        }
+        JValue::obj(items)
+    };
+    if !enabled {
+        return Some(JValue::obj([("enabled", JValue::Bool(false))]));
+    }
+    if !admin {
+        return Some(on(false));
+    }
+    front_owns.then(|| on(true))
+}
+
+/// `NOEVIA_RUST_TASK_FACTS=1`: the flag as features.cjs answers it (the stored setting is read here; Browser
+/// mode's Playwright check is Node's, so there the configured external engine stands for it and without one
+/// Node is asked), and ownership as the front's own switches say. `None`: ask Node.
+fn native_facts(app: &App, surface: Surface, admin: bool) -> Option<Facts> {
+    if !app.config.task_facts {
+        return None;
+    }
+    let (feature, owns, availability) = match surface {
+        Surface::Code => (
+            server_features::Feature::CodeHarness,
+            app.config.code.executor,
+            server_features::Availability::Unknown,
+        ),
+        Surface::Browser if app.config.browser.engine.is_some() => (
+            server_features::Feature::BrowserExecutor,
+            app.config.browser.executor,
+            server_features::Availability::Available,
+        ),
+        Surface::Browser => return None,
+    };
+    let enabled = crate::code_routes::feature_with(app, feature, availability);
+    from_reply(app, surface, admin, &native_reply(enabled, admin, owns)?)
+}
+
 async fn facts(app: &App, user: &str, surface: Surface, admin: bool) -> Option<Facts> {
+    if let Some(known) = native_facts(app, surface, admin) {
+        return Some(known);
+    }
     let body = json!({ "user": user, "surface": surface.kind(), "admin": admin });
     let (status, bytes) = app
         .config
@@ -91,31 +158,7 @@ async fn facts(app: &App, user: &str, surface: Surface, admin: bool) -> Option<F
         return None;
     }
     let parsed = wtf16::parse(&String::from_utf8_lossy(&bytes)).ok()?;
-    match parsed.get("enabled") {
-        JValue::Bool(false) => Some(Facts::Off),
-        JValue::Bool(true)
-            if admin
-                && matches!(surface, Surface::Code)
-                && app.config.code.executor
-                && parsed.get("owner").as_str() == Some("front") =>
-        {
-            Some(Facts::Front)
-        }
-        JValue::Bool(true)
-            if admin
-                && matches!(surface, Surface::Browser)
-                && app.config.browser.executor
-                && parsed.get("owner").as_str() == Some("front") =>
-        {
-            Some(Facts::Front)
-        }
-        JValue::Bool(true) if admin => parsed
-            .get("facts")
-            .is_object()
-            .then(|| Facts::Admin(parsed.get("facts").clone())),
-        JValue::Bool(true) => Some(Facts::Member),
-        _ => None,
-    }
+    from_reply(app, surface, admin, &parsed)
 }
 
 /// The Browser flag and role, as the reads ask them (browser_routes.rs).
@@ -376,6 +419,42 @@ mod tests {
             ("GET", "/api/code/active/x".to_owned()),
         ] {
             assert_eq!(parse(m, &p), None, "{m} {p}");
+        }
+    }
+
+    /// The recorded replies of core's rust-task-facts.cjs (tools/gen-task-facts-oracle.cjs, pinned by
+    /// tests/fixtures/task-facts-oracle.core-ref), every surface x role x flag x ownership, replayed.
+    #[test]
+    #[allow(clippy::indexing_slicing)]
+    fn task_facts_native_reply_matches_the_recorded_node_replies() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/task-facts-node.v1.json"))
+                .unwrap();
+        let cases = fixture["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 16);
+        for c in cases {
+            let (surface, flag) = (c["surface"].as_str().unwrap(), c["flag"].as_str().unwrap());
+            let feature = match surface {
+                "code" => server_features::Feature::CodeHarness,
+                _ => server_features::Feature::BrowserExecutor,
+            };
+            assert_eq!(server_features::spec(feature).name, flag);
+            let (enabled, admin, owns) = (
+                c["enabled"].as_bool().unwrap(),
+                c["admin"].as_bool().unwrap(),
+                c["owns"].as_bool().unwrap(),
+            );
+            let recorded = &c["reply"]["body"];
+            assert_eq!(c["reply"]["status"], 200);
+            let native = native_reply(enabled, admin, owns).map(|v| {
+                serde_json::from_str::<serde_json::Value>(&wtf16::stringify(&v).unwrap()).unwrap()
+            });
+            if recorded.get("facts").is_some() {
+                // Only the one running the tasks has an administrator's facts: Node is asked.
+                assert_eq!(native, None, "{c}");
+            } else {
+                assert_eq!(native.as_ref(), Some(recorded), "{c}");
+            }
         }
     }
 }
