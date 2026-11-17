@@ -514,10 +514,13 @@ impl Host for FrontHost {
                 self.sweep = Some(ticket);
                 Ok(())
             }
-            Err(r) => Err(HoldError {
-                status: r.status,
-                code: r.code,
-            }),
+            Err(r) => {
+                let r = *r;
+                Err(HoldError {
+                    status: r.status,
+                    code: r.code,
+                })
+            }
         }
     }
     fn sweep_release(&mut self) {

@@ -156,8 +156,11 @@ impl<I: SweepIo> SweepHost<I> {
 
     /// `hold(SWEEP_PAUSE_REASON, { recovery: false })` with its refusal as thrown, for a caller that
     /// maps the refusal itself (crates/model-manager-proxy's flow does: `Host::sweep_hold`).
-    pub async fn take(&self) -> Result<Ticket<I::Held>, Refusal> {
-        self.inner.io.hold(false).await.map(|held| Ticket { held })
+    pub async fn take(&self) -> Result<Ticket<I::Held>, Box<Refusal>> {
+        match self.inner.io.hold(false).await {
+            Ok(held) => Ok(Ticket { held }),
+            Err(refusal) => Err(Box::new(refusal)),
+        }
     }
 
     /// The release `acquire` returned, called because the model manager refused the sweep.
