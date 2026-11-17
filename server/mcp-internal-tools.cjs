@@ -23,9 +23,17 @@ function requireProject(ports, ctx) {
   return project;
 }
 
+// A new file's name is a plain name. A name with a folder part used to be cut down to its last part
+// without a word (noevia#2945: `qa/dir.md` answered `Created "dir.md"`), so the model and the person
+// believed in a path that was never made. It is refused instead, naming the plain name to use.
 function cleanName(raw) {
-  const name = String(raw || '').split('/').pop().split('\\').pop().trim().slice(0, 200);
-  if (!name || name === '.' || name === '..') throw new Error('a filename is required');
+  const given = String(raw || '').trim();
+  const name = given.split('/').pop().split('\\').pop().trim().slice(0, 200);
+  const plain = name && name !== '.' && name !== '..';
+  if (/[/\\]/.test(given)) {
+    throw new Error(`a file name cannot contain a folder ("/" or "\\")${plain ? `. Use a plain name such as "${name}"` : ''}`);
+  }
+  if (!plain) throw new Error('a filename is required');
   return name;
 }
 
@@ -251,10 +259,15 @@ function createInternalTools(ports) {
         const file = plan.file;
         const addition = String(args.text == null ? '' : args.text);
         if (!addition) throw new Error('there is nothing to append');
-        const next = `${file.content || ''}${(file.content || '').endsWith('\n') || !file.content ? '' : '\n'}${addition}`;
+        // The addition starts on its own line. A text that already begins with a line break brings
+        // its own (noevia#2946: a second one was added and left out of the count); when one is added
+        // here the reply says so, since the count is the text's own length.
+        const current = file.content || '';
+        const sep = !current || current.endsWith('\n') || addition.startsWith('\n') ? '' : '\n';
+        const next = `${current}${sep}${addition}`;
         if (Buffer.byteLength(next) > MAX_TEXT_BYTES) throw new Error('that would make the file too large to write in one call');
         await writeInPlace(ports, project, plan, next);
-        return `Appended ${addition.length} chars to "${plan.target}".`;
+        return `Appended ${addition.length} chars to "${plan.target}"${sep ? ' on a new line (one line break added)' : ''}.`;
       },
     },
     project_replace_text: {

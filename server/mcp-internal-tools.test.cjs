@@ -100,11 +100,33 @@ test('create refuses to clobber, append keeps what is there', { skip: skipWasm }
   assert.equal(project.files.find((f) => f.name === 'fresh.md').content, 'hello\nworld');
 });
 
-test('a path in a filename cannot escape the project', async () => {
+test('a name with a folder or ".." in it is refused, naming the plain name to use (noevia#2945)', async () => {
+  const { tools, project, written } = harness();
+  const before = project.files.length;
+  await assert.rejects(() => tools.project_create_file.handler({ name: '../../etc/passwd', text: 'x' }, CTX),
+    { message: 'a file name cannot contain a folder ("/" or "\\"). Use a plain name such as "passwd"' });
+  await assert.rejects(() => tools.project_create_file.handler({ name: 'qa/dir.md', text: 'x' }, CTX), /Use a plain name such as "dir\.md"$/);
+  await assert.rejects(() => tools.project_create_file.handler({ name: ' qa\\dir.md ', text: 'x' }, CTX), /Use a plain name such as "dir\.md"$/);
+  await assert.rejects(() => tools.project_create_file.handler({ name: 'qa/', text: 'x' }, CTX), { message: 'a file name cannot contain a folder ("/" or "\\")' });
+  await assert.rejects(() => tools.project_create_file.handler({ name: 'qa/..', text: 'x' }, CTX), { message: 'a file name cannot contain a folder ("/" or "\\")' });
+  await assert.rejects(() => tools.project_create_file.handler({ name: '..', text: 'x' }, CTX), { message: 'a filename is required' });
+  assert.equal(project.files.length, before, 'nothing was created under a shortened name');
+  assert.deepEqual(written, []);
+  // Two dots inside a plain name are not a folder.
+  assert.equal(await tools.project_create_file.handler({ name: ' v1..2 notes.md ', text: 'x' }, CTX), 'Created "v1..2 notes.md" (1 chars).');
+});
+
+test('append says when it added a line break, and adds none before a text that starts with one (noevia#2946)', { skip: skipWasm }, async () => {
   const { tools, project } = harness();
-  await tools.project_create_file.handler({ name: '../../etc/passwd', text: 'x' }, CTX);
-  assert.ok(project.files.some((f) => f.name === 'passwd'), 'the directory part must be stripped');
-  assert.ok(!project.files.some((f) => f.name.includes('/')), 'no file name may contain a path');
+  await tools.project_create_file.handler({ name: 'qa.md', text: 'abc' }, CTX);
+  const content = () => project.files.find((f) => f.name === 'qa.md').content;
+  assert.equal(await tools.project_append_file.handler({ name: 'qa.md', text: '\nxy' }, PINNED('qa.md')), 'Appended 3 chars to "qa.md".');
+  assert.equal(content(), 'abc\nxy', 'the text brought its own line break: no second one');
+  assert.equal(await tools.project_append_file.handler({ name: 'qa.md', text: 'z' }, PINNED('qa.md')), 'Appended 1 chars to "qa.md" on a new line (one line break added).');
+  assert.equal(content(), 'abc\nxy\nz');
+  assert.equal(await tools.project_append_file.handler({ name: 'qa.md', text: '\n' }, PINNED('qa.md')), 'Appended 1 chars to "qa.md".');
+  assert.equal(await tools.project_append_file.handler({ name: 'qa.md', text: 'end' }, PINNED('qa.md')), 'Appended 3 chars to "qa.md".');
+  assert.equal(content(), 'abc\nxy\nz\nend');
 });
 
 test('a missing file names what the project does have', { skip: skipWasm }, async () => {
