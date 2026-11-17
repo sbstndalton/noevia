@@ -100,7 +100,10 @@ fn pending_refusal_answers_as_core() {
         assert_eq!(got, want, "{name}");
     }
     eprintln!("replayed: {fenced} fenced, {pending} pending, {free} free, {named} string dates");
-    assert!(fenced > 20 && pending > 20 && free > 20, "the generator must reach every answer");
+    assert!(
+        fenced > 20 && pending > 20 && free > 20,
+        "the generator must reach every answer"
+    );
 }
 
 #[test]

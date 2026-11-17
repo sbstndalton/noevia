@@ -197,7 +197,10 @@ fn over_budget_answers_as_core() {
                 };
                 *kinds.entry(kind).or_default() += 1;
                 let want: Vec<&str> = list(answer.get("estimateOptions")).iter().map(s).collect();
-                assert_eq!(facts.estimates, want, "{at}: options given to the estimator");
+                assert_eq!(
+                    facts.estimates, want,
+                    "{at}: options given to the estimator"
+                );
             }
             let sizes = answer.get("sizes");
             assert_eq!(
@@ -222,6 +225,9 @@ fn over_budget_answers_as_core() {
         "autoconfig_impl",
         "inference_budget",
     ] {
-        assert!(kinds.get(kind).copied().unwrap_or(0) >= 3, "{kind}: {kinds:?}");
+        assert!(
+            kinds.get(kind).copied().unwrap_or(0) >= 3,
+            "{kind}: {kinds:?}"
+        );
     }
 }

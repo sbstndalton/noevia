@@ -198,7 +198,13 @@ impl Quarantine {
     /// llamacpp-manager.cjs `acknowledgeQuarantine` after Core kept the obligation (not
     /// invalidated): an entry for this exact revision and budget keeps its time; any other (or none)
     /// is replaced by a fresh `quarantine(model, budgetGib)` (`at` = now, as Node's `Date.now()`).
-    pub fn acknowledge(&mut self, model: &str, revision: Option<String>, budget_gib: f64, now: f64) {
+    pub fn acknowledge(
+        &mut self,
+        model: &str,
+        revision: Option<String>,
+        budget_gib: f64,
+        now: f64,
+    ) {
         // `previous.budgetGib !== budgetGib`: a NaN budget is never the same, so it re-quarantines.
         #[allow(clippy::float_cmp)]
         let same = self
@@ -472,7 +478,8 @@ fn estimate_verdict(model: &str, budget_gib: f64, est: JValue) -> Decision {
             None => return Decision::Thrown,
         },
     };
-    let parts = ["totalGib", "modelGib", "kvGib", "cacheRamGib", "extraGib"].map(|k| interp(est.get(k)));
+    let parts =
+        ["totalGib", "modelGib", "kvGib", "cacheRamGib", "extraGib"].map(|k| interp(est.get(k)));
     let [Some(t), Some(w), Some(kv), Some(cache), Some(extra)] = parts else {
         return Decision::Thrown;
     };
@@ -564,8 +571,7 @@ fn valid_revision(r: &JValue) -> bool {
         JValue::Null => true,
         JValue::Str(s) => {
             s.len() == 64
-                && s
-                    .bytes()
+                && s.bytes()
                     .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
         }
         _ => false,
@@ -628,7 +634,9 @@ fn fence_body(
     }
     let valid = q.get("model").as_str() == Some(model)
         && valid_revision(q.get("revision"))
-        && q.get("budgetGib").as_num().is_some_and(|n| n.is_finite() && n > 0.0);
+        && q.get("budgetGib")
+            .as_num()
+            .is_some_and(|n| n.is_finite() && n > 0.0);
     if !valid {
         return Err(Read::Bad);
     }
@@ -684,7 +692,9 @@ pub fn iso_of_ms(ms: f64) -> Option<String> {
     } else {
         format!("+{y:06}")
     };
-    Some(format!("{year}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}.{milli:03}Z"))
+    Some(format!(
+        "{year}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}.{milli:03}Z"
+    ))
 }
 
 /// Days since 1970-01-01 to a proleptic Gregorian (year, month, day) (H. Hinnant's algorithm).
@@ -733,7 +743,6 @@ fn listing_of(reply: Result<super::router::RawReply, super::router::Fault>) -> R
     }
 }
 
-
 /// [`LoadFacts`] over what the front has: its own preset file (`LLAMACPP_PRESET_PATH`, read once
 /// per decision), the fence directory its memory watchdog writes (`<UI_DATA_DIR>/budget-watch-
 /// <suffix>`, core index.cjs `budgetWatchDir`), the router's listing (asked for only when an
@@ -758,9 +767,7 @@ impl<L: FnMut() -> Read2> FrontFacts<L> {
         listing: L,
         now: f64,
     ) -> Self {
-        let presets = sizing
-            .presets_path()
-            .map(crate::model_sizing::read_presets);
+        let presets = sizing.presets_path().map(crate::model_sizing::read_presets);
         FrontFacts {
             sizing,
             presets,
@@ -817,8 +824,10 @@ impl<L: FnMut() -> Read2> LoadFacts for FrontFacts<L> {
                 .map(|(k, v)| (k.clone(), JValue::Str(v.clone())))
                 .collect(),
         );
-        let (Some(opts), Some(name)) = (wtf16::stringify(&opts), wtf16::stringify(&JValue::from(model)))
-        else {
+        let (Some(opts), Some(name)) = (
+            wtf16::stringify(&opts),
+            wtf16::stringify(&JValue::from(model)),
+        ) else {
             return Err(EstimateFault::Other);
         };
         let args = format!("{{{read},\"options\":{opts},\"model\":{name}}}");
@@ -968,7 +977,14 @@ impl super::Maint {
             Some(bridge) => bridge.budget().await,
             None => None,
         };
-        decide(self, std::sync::Arc::clone(&self.loads.state), model, budget, hold).await
+        decide(
+            self,
+            std::sync::Arc::clone(&self.loads.state),
+            model,
+            budget,
+            hold,
+        )
+        .await
     }
 }
 
