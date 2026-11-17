@@ -3,8 +3,8 @@
 //! every recorded refusal, and every scenario's whole trace (each call, timer, barrier, release,
 //! log line and settle, in order) under the recorder's driver loop, copied here.
 //!
-//! Until the fixture is recorded the replay is skipped (set `SWEEP_GUARD_ORACLE_REQUIRED=1` to make
-//! a missing fixture fail); the hand-derived traces below run either way.
+//! The committed fixture is required: a missing or unreadable file fails the replay. The
+//! hand-derived traces below are a second, independent reading of the Node code.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -384,22 +384,16 @@ fn hand_lease_lost_logs_once_and_keeps_the_hold() {
     );
 }
 
-fn load() -> Option<JValue> {
-    match std::fs::read_to_string(FIXTURE) {
-        Ok(text) => Some(js_json::parse(&text).expect("the fixture parses")),
-        Err(_) if std::env::var("SWEEP_GUARD_ORACLE_REQUIRED").as_deref() == Ok("1") => {
-            panic!("{FIXTURE} is missing: record it with record_sweep_guard.cjs")
-        }
-        Err(_) => {
-            eprintln!("skipped: {FIXTURE} not recorded yet");
-            None
-        }
-    }
+fn load() -> JValue {
+    let text = std::fs::read_to_string(FIXTURE).unwrap_or_else(|e| {
+        panic!("{FIXTURE} is missing ({e}): record it with record_sweep_guard.cjs")
+    });
+    js_json::parse(&text).expect("the fixture parses")
 }
 
 #[test]
 fn node_acquire_failures() {
-    let Some(f) = load() else { return };
+    let f = load();
     let cases = items(f.get("acquire"));
     assert!(!cases.is_empty());
     for case in cases {
@@ -443,7 +437,7 @@ fn node_acquire_failures() {
 
 #[test]
 fn node_scenarios() {
-    let Some(f) = load() else { return };
+    let f = load();
     let scenarios = items(f.get("scenarios"));
     assert!(scenarios.len() > 400);
     let mut failed = Vec::new();
