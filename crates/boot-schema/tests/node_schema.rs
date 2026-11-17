@@ -283,6 +283,18 @@ fn a_setup_code_hash_without_its_file_gets_a_new_code() {
         format!("{}\n", fourth.as_str())
     );
     assert!(!dir.join(".first-run-setup-code.tmp").exists());
+    // An empty or cut-short file (an older stopped write) counts as absent; a whole one never does.
+    for left in ["", "qa-cut-short"] {
+        std::fs::write(&file, left).unwrap();
+        let again = ensure(&dir, &Context::default(), &mut random)
+            .unwrap()
+            .setup_code
+            .expect("a new code replaces the incomplete file");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            format!("{}\n", again.as_str())
+        );
+    }
 }
 
 /// A directory table with `personal` but not `declared_json` (a pair half added elsewhere) is never

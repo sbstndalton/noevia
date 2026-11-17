@@ -296,6 +296,14 @@ fn steps(
     // The first-run setup code, for a database with no account yet.
     let mut booted = Booted::default();
     let users: i64 = db.query_row("SELECT count(*) AS n FROM users", [], |r| r.get(0))?;
+    // A complete file ends with its newline. A regular file that is empty or stops short is what a write
+    // stopped half way left behind (before the file was published whole): it counts as absent.
+    if users == 0
+        && std::fs::symlink_metadata(setup_file).is_ok_and(|m| m.file_type().is_file())
+        && !std::fs::read(setup_file)?.ends_with(b"\n")
+    {
+        std::fs::remove_file(setup_file)?;
+    }
     if users == 0 && !setup_file.exists() {
         let mut b = Zeroizing::new([0u8; 16]);
         random(b.as_mut_slice());
