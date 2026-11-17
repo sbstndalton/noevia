@@ -2,8 +2,7 @@
 //! into `tests/fixtures/node-skill-select.v1.json`, replayed through
 //! [`tool_router::ChatSkillRouter`] with the same scripted embedder: per step the answer is
 //! compared as `JSON.stringify` text (loaded skills by `file`) and every embed call by its texts and
-//! kind. Until the fixture is recorded (on the build host or in CI) the test reports that it
-//! compared nothing; with `TOOL_ROUTER_ORACLE_REQUIRED=1` a missing fixture fails.
+//! kind. The fixture is committed; a missing one fails, and its counts are pinned.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use js_json::JValue;
@@ -108,16 +107,10 @@ async fn replays_core_skill_select_answers() {
         "/tests/fixtures/node-skill-select.v1.json"
     );
     let Ok(text) = std::fs::read_to_string(path) else {
-        assert!(
-            std::env::var("TOOL_ROUTER_ORACLE_REQUIRED").as_deref() != Ok("1"),
-            "TOOL_ROUTER_ORACLE_REQUIRED=1 but {path} is missing: record it with tests/record_skill_select.cjs"
-        );
-        eprintln!("COUNTS skill select oracle: fixture not recorded, 0 compared");
-        return;
+        panic!("{path} is missing: record it with tests/record_skill_select.cjs")
     };
     let fixture = js_json::parse(&text).unwrap();
     let scenarios = arr(fixture.get("scenarios"));
-    assert!(scenarios.len() >= 200, "{} scenarios", scenarios.len());
     let (mut steps_seen, mut calls_seen, mut matched_seen) = (0usize, 0usize, 0usize);
     for scenario in scenarios {
         let name = scenario.get("name").as_str().unwrap();
@@ -191,5 +184,10 @@ async fn replays_core_skill_select_answers() {
         "COUNTS skill select oracle: {} scenarios, {steps_seen} steps, {calls_seen} embed calls, {matched_seen} matched",
         scenarios.len()
     );
-    assert!(matched_seen > 0 && matched_seen < steps_seen);
+    // The recording's own numbers (tests/record_skill_select.cjs is seeded): a re-record moves them
+    // together.
+    assert_eq!(
+        (scenarios.len(), steps_seen, calls_seen, matched_seen),
+        (240, 592, 543, 150)
+    );
 }

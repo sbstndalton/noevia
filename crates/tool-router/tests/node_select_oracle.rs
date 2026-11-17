@@ -1,9 +1,8 @@
 //! core's own chat-tool-routing.cjs `select` answers, recorded by `tests/record_select.cjs` into
 //! `tests/fixtures/node-select.v1.json`, replayed through [`tool_router::ChatToolRouter`] with the
 //! same scripted embedder: per step the answer is compared as `JSON.stringify` text and every
-//! embed call by its texts and kind (so the cache hits and misses match too). Until the fixture is
-//! recorded (on the build host or in CI) the test reports that it compared nothing; with
-//! `TOOL_ROUTER_ORACLE_REQUIRED=1` a missing fixture fails.
+//! embed call by its texts and kind (so the cache hits and misses match too). The fixture is
+//! committed; a missing one fails, and its counts are pinned.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use js_json::JValue;
@@ -122,16 +121,10 @@ async fn replays_core_select_answers() {
         "/tests/fixtures/node-select.v1.json"
     );
     let Ok(text) = std::fs::read_to_string(path) else {
-        assert!(
-            std::env::var("TOOL_ROUTER_ORACLE_REQUIRED").as_deref() != Ok("1"),
-            "TOOL_ROUTER_ORACLE_REQUIRED=1 but {path} is missing: record it with tests/record_select.cjs"
-        );
-        eprintln!("COUNTS select oracle: fixture not recorded, 0 compared");
-        return;
+        panic!("{path} is missing: record it with tests/record_select.cjs")
     };
     let fixture = js_json::parse(&text).unwrap();
     let scenarios = arr(fixture.get("scenarios"));
-    assert!(scenarios.len() >= 200, "{} scenarios", scenarios.len());
     let (mut steps_seen, mut calls_seen, mut routed_seen) = (0usize, 0usize, 0usize);
     for scenario in scenarios {
         let name = scenario.get("name").as_str().unwrap();
@@ -205,5 +198,9 @@ async fn replays_core_select_answers() {
         "COUNTS select oracle: {} scenarios, {steps_seen} steps, {calls_seen} embed calls, {routed_seen} routed",
         scenarios.len()
     );
-    assert!(routed_seen > 0 && routed_seen < steps_seen);
+    // The recording's own numbers (tests/record_select.cjs is seeded): a re-record moves them together.
+    assert_eq!(
+        (scenarios.len(), steps_seen, calls_seen, routed_seen),
+        (240, 617, 344, 92)
+    );
 }

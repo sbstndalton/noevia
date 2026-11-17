@@ -1,7 +1,7 @@
 //! core's own `route` answers, recorded by `tests/record_route.cjs` into
 //! `tests/fixtures/node-route.v1.json`, replayed through [`tool_router::route`] and compared as the
-//! `JSON.stringify` text. Until the fixture is recorded (on the build host or in CI) the test reports
-//! that it compared nothing; with `TOOL_ROUTER_ORACLE_REQUIRED=1` a missing fixture fails.
+//! `JSON.stringify` text. The fixture is committed; a missing one fails, and the number of cases is
+//! pinned (re-record with `node tests/record_route.cjs <core checkout>` and move the pin with it).
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use js_json::JValue;
@@ -35,12 +35,7 @@ fn replays_core_route_answers() {
         "/tests/fixtures/node-route.v1.json"
     );
     let Ok(text) = std::fs::read_to_string(path) else {
-        assert!(
-            std::env::var("TOOL_ROUTER_ORACLE_REQUIRED").as_deref() != Ok("1"),
-            "TOOL_ROUTER_ORACLE_REQUIRED=1 but {path} is missing: record it with tests/record_route.cjs"
-        );
-        eprintln!("COUNTS tool-router oracle: 0 compared (fixture not recorded)");
-        return;
+        panic!("{path} is missing: record it with tests/record_route.cjs")
     };
     let fixture = js_json::parse(&text).unwrap();
     let JValue::Arr(cases) = fixture.get("cases") else {
@@ -99,5 +94,5 @@ fn replays_core_route_answers() {
         diffs.len()
     );
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
-    assert!(compared >= 300, "the recorder writes 300 cases");
+    assert_eq!(compared, 300, "the recorder writes 300 cases");
 }
