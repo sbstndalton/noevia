@@ -73,12 +73,13 @@ def field(value, key, kind):
 
 
 def file_reply(value):
-    """A get/get_bounded reply as (None, None) or (bytes, version str)."""
+    """A get/get_bounded reply as (None, None) or (bytes, version str). An empty version is malformed: it
+    would travel on as If-Match, be refused every time and end with the pending write quarantined."""
     try:
         data, version = value['b64'], value['version']
         if data is None and version is None:
             return None, None
-        if isinstance(data, str) and isinstance(version, str):
+        if isinstance(data, str) and isinstance(version, str) and version:
             return base64.b64decode(data, validate=True), version
     except (TypeError, KeyError, ValueError):
         pass

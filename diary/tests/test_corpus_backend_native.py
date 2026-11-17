@@ -180,6 +180,10 @@ def test_malformed_volume_reply_fails_closed(monkeypatch, reply):
 @pytest.mark.parametrize("op, reply", [
     ("get", {"value": {"b64": "eA==", "version": 7}}),
     ("get", {"value": {"b64": None, "version": '"v"'}}),
+    ("get", {"value": {"b64": "eA==", "version": ""}}),
+    ("get", {"value": {"b64": "eA==", "version": None}}),
+    ("get", {"value": {"b64": "eA=="}}),
+    ("get", {"value": None}),
     ("get", {"value": {"b64": "not base64!", "version": '"v"'}}),
     ("list_dir", {"value": [1]}),
     ("list_dir", {"value": [{"name": "a", "path": "a", "etag": None, "lastmod": None}]}),
@@ -266,6 +270,8 @@ def _scenario(root: Path, outside: Path):
 def test_real_binary_matches_python(tmp_path, monkeypatch):
     binary = os.environ.get("DIARY_CORPUS_BACKEND_BIN")
     if not binary:
+        # CI sets DIARY_CORPUS_BACKEND_REQUIRED=1 whenever the pinned noevia-rs has the leaf: no skip then.
+        assert os.environ.get("DIARY_CORPUS_BACKEND_REQUIRED") != "1", "DIARY_CORPUS_BACKEND_BIN is required and not set"
         pytest.skip("DIARY_CORPUS_BACKEND_BIN is not set")
     assert os.access(binary, os.X_OK), "required executable missing"
     monkeypatch.setattr(native, "DEFAULT_BIN", binary)
