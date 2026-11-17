@@ -6,8 +6,8 @@
 //! manager reports the job is no longer active (`watch`), and after a web restart takes the hold
 //! back for a sweep that is still running (`adopt`). Today core runs this guard and the front
 //! relays `POST /api/model-manager/benchmark/sweep` to core (bins/noevia-server
-//! model_manager_routes.rs); this module is what lets the front keep the sweep itself later.
-//! Nothing calls it yet.
+//! model_manager_routes.rs); this module is what lets the front keep the sweep itself. Its only
+//! caller is bins/noevia-server sweep_host.rs, behind `NOEVIA_RUST_SWEEP_GUARD` (off).
 //!
 //! The machine never waits, sleeps or calls out. Each method returns the [`Effect`]s Node's code
 //! would perform at that point, in Node's order; the host performs them and feeds the answers back
@@ -31,7 +31,9 @@
 //!
 //! Named difference: Node lets two `adopt()` calls run side by side (each with its own barrier);
 //! core calls it once at start. Here a second [`Guard::adopt`] while one runs settles `false`
-//! at once and raises nothing.
+//! at once and raises nothing. The host contract is one `adopt` at a time: a host checks
+//! [`Guard::adopting`] first (sweep_host.rs and the replay's driver both do), so the first
+//! adopt's settle is never mistaken for the second's.
 
 use js_json::JValue;
 
@@ -891,6 +893,29 @@ mod tests {
             g.progress_answered(Call::AdoptProbe, &ok_job(job)),
             vec![Effect::AdoptSettled(Settled::Rejected)]
         );
+    }
+
+    #[test]
+    fn a_second_adopt_while_one_runs_settles_false_and_raises_nothing() {
+        // The named difference from Node (noevia#2811 item 3).
+        let mut g = Guard::new(Options::default());
+        assert_eq!(
+            g.adopt(),
+            vec![Effect::Barrier, Effect::Progress(Call::AdoptProbe)]
+        );
+        assert!(g.adopting());
+        assert_eq!(
+            g.adopt(),
+            vec![Effect::AdoptSettled(Settled::Resolved(false))]
+        );
+        // The first adopt is untouched: it still runs and still answers its probe.
+        assert!(g.adopting());
+        let out = g.progress_answered(Call::AdoptProbe, &ok_job(JValue::Null));
+        assert_eq!(
+            out,
+            vec![Effect::Lift, Effect::AdoptSettled(Settled::Resolved(false))]
+        );
+        assert!(!g.adopting());
     }
 
     #[test]

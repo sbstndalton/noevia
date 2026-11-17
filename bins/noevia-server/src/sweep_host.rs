@@ -473,20 +473,35 @@ impl SweepIo for FrontSweepIo {
     }
 }
 
-static FRONT: std::sync::OnceLock<SweepHost<FrontSweepIo>> = std::sync::OnceLock::new();
+/// One guard per maintenance authority (core keeps one per process, and a process has one
+/// authority; tests that build several apps get one guard each, never another app's).
+type Fronts = Vec<(Arc<Maint>, SweepHost<FrontSweepIo>)>;
+static FRONTS: Mutex<Fronts> = Mutex::new(Vec::new());
 
-/// The process's one guard (core keeps one per process too). Made on first use from the app's
-/// maintenance and model manager settings, which do not change while the process runs.
-pub fn front(app: &crate::App) -> &'static SweepHost<FrontSweepIo> {
-    FRONT.get_or_init(|| {
-        SweepHost::new(
-            FrontSweepIo::new(
-                Arc::clone(&app.config.maint),
-                app.config.model_manager.clone(),
-            ),
-            FrontSweepIo::options(),
-        )
-    })
+fn fronts() -> MutexGuard<'static, Fronts> {
+    FRONTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The guard that holds `maint`'s gate, made on first use from the model manager settings (which
+/// do not change while the process runs).
+fn front_of(maint: &Arc<Maint>, settings: &Settings) -> SweepHost<FrontSweepIo> {
+    let mut all = fronts();
+    if let Some((_, host)) = all.iter().find(|(m, _)| Arc::ptr_eq(m, maint)) {
+        return host.clone();
+    }
+    let host = SweepHost::new(
+        FrontSweepIo::new(Arc::clone(maint), settings.clone()),
+        FrontSweepIo::options(),
+    );
+    all.push((Arc::clone(maint), host.clone()));
+    host
+}
+
+/// The app's one guard. Only reached with both switches set.
+pub fn front(app: &crate::App) -> SweepHost<FrontSweepIo> {
+    front_of(&app.config.maint, &app.config.model_manager)
 }
 
 /// At start (main.rs): routes/models.cjs `sweepAdopted`, only when this front keeps the sweep
@@ -510,11 +525,12 @@ pub fn start(app: &crate::App) {
 /// At shutdown (main.rs, after the stop signal): routes/models.cjs `cancelSweepAdopt`, so an adopt
 /// still waiting for the loader's progress ends (`false`) and takes no hold while the front drains its
 /// requests. Core exposes it but only its tests call it (its adopt dies with the process); the front
-/// keeps running tasks through its drain, so it ends the wait itself. Only a guard that was made (both switches, [`start`] or a
-/// sweep request) is touched; unset switches: nothing at all happens. A watched sweep is left as
-/// Node leaves it: its hold goes with the process.
+/// keeps running tasks through its drain, so it ends the wait itself. Only a guard that was made
+/// (both switches, [`start`] or a sweep request) is touched; unset switches: nothing at all
+/// happens. A watched sweep is left as Node leaves it: its hold goes with the process.
 pub fn stop() {
-    if let Some(guard) = FRONT.get() {
+    let made: Vec<SweepHost<FrontSweepIo>> = fronts().iter().map(|(_, h)| h.clone()).collect();
+    for guard in made {
         guard.cancel_adopt();
     }
 }
@@ -977,12 +993,63 @@ mod tests {
         assert_eq!(seen.iter().filter(|s| **s == Seen::Lift).count(), 1);
     }
 
-    #[test]
-    fn stop_makes_no_guard() {
-        // Unset switches: no request and no start made the process's guard, and shutdown makes none.
-        // (No test in this binary calls front(): the guard stays unmade for the whole test run.)
+    fn maint() -> Arc<Maint> {
+        let env = [
+            ("MODEL_MANAGER_KIND", "llamacpp"),
+            ("MODEL_MANAGER_BASE_URL", "http://127.0.0.1:9/v1"),
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            (
+                "NOEVIA_PROJECT_STORE_TOKEN",
+                "synthetic-store-token-0123456789abcdef",
+            ),
+        ];
+        let get = |k: &str| {
+            env.iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| (*v).to_string())
+        };
+        let engine = Arc::new(server_stats::Engine::from_lookup(&get).expect("engine"));
+        let sizing = Arc::new(crate::model_sizing::Sizing::from_lookup(
+            engine.kind(),
+            Arc::clone(&engine),
+            &get,
+        ));
+        Arc::new(Maint::from_lookup(engine.kind(), &engine, sizing, &get).expect("maint"))
+    }
+
+    /// The guards made so far for `maint` (0 or 1).
+    fn made_for(maint: &Arc<Maint>) -> usize {
+        fronts()
+            .iter()
+            .filter(|(m, _)| Arc::ptr_eq(m, maint))
+            .count()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_makes_no_guard() {
+        // Unset switches: no request and no start made this authority's guard, and shutdown makes
+        // none (it only ends the adopt of guards that exist).
+        let m = maint();
         stop();
-        assert!(FRONT.get().is_none());
+        assert_eq!(made_for(&m), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_authority_has_its_own_guard_and_keeps_it() {
+        // noevia#2830 item 5: a second app in one process (tests) never gets the first app's guard.
+        let (a, b) = (maint(), maint());
+        let settings = Settings::default();
+        let first = front_of(&a, &settings);
+        let again = front_of(&a, &settings);
+        let other = front_of(&b, &settings);
+        assert!(Arc::ptr_eq(&first.inner, &again.inner));
+        assert!(!Arc::ptr_eq(&first.inner, &other.inner));
+        assert_eq!((made_for(&a), made_for(&b)), (1, 1));
+        // Shutdown ends every made guard's adopt for good (Node's cancelAdopt): a later adopt is
+        // false at once and asks nothing.
+        stop();
+        assert!(!first.adopt().await);
+        assert!(!other.adopt().await);
     }
 
     #[tokio::test(start_paused = true)]
