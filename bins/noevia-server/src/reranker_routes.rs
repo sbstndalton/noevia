@@ -12,7 +12,11 @@ use axum::{
 };
 use serde_json::{json, Value};
 use server_store::{Reader, RustRerankerSettings, StoreError};
-use std::{sync::Arc, time::Duration};
+use sha2::Digest;
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 pub const PATH: &str = "/api/models/reranker";
 fn unavailable() -> Response<Body> {
     reply::error(
@@ -96,6 +100,66 @@ pub fn effective_env(app: &App) -> Result<std::collections::HashMap<String, Stri
             .collect())
     })
 }
+/// `NOEVIA_RUST_RERANK_READ=1`, read once. Unset, a caller keeps its Node round trip.
+pub fn enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| enabled_from(std::env::var("NOEVIA_RUST_RERANK_READ").ok().as_deref()))
+}
+fn enabled_from(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+/// The reranker configuration `/v1/reranker/settings` gives Node, read in process: the same revision,
+/// effective environment and view, without the HTTP round trip.
+#[derive(Clone)]
+pub struct Snapshot {
+    pub revision: String,
+    pub env: Environment,
+    pub view: reranker_settings::View,
+}
+impl Snapshot {
+    /// rerank-settings.cjs's fingerprint: the revision, environment, choice and source. Each read
+    /// re-reads the store; a changed fingerprint is a change (its onChange).
+    pub fn fingerprint(&self) -> String {
+        let choice = self.view.choice.as_deref().map(String::from_utf16_lossy);
+        let json = json!([self.revision, self.env, choice, self.view.source]);
+        sha2::Sha256::digest(json.to_string())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+    /// rerankTarget(effectiveEnv()) over this read.
+    pub fn rerank_target(&self) -> reranker_settings::RerankTarget {
+        reranker_settings::rerank_target(&self.env)
+    }
+}
+/// The reranker configuration, read in process. Blocking: run it on the blocking pool.
+pub fn read(app: &App, installed: Option<&[InstalledModel]>) -> Result<Snapshot, StoreError> {
+    app.identity.store_blocking()?.read(|r| {
+        let settings = load(r, app.config.reranker.0.clone())?;
+        // As `internal`: the revision and the settings come from one reader snapshot.
+        let generation = setting(r, "rerank:revision")?.unwrap_or_else(|| "0".into());
+        let generation = generation
+            .parse::<u64>()
+            .map_err(|_| StoreError::NotOwned("invalid reranker revision".into()))?;
+        Ok(Snapshot {
+            revision: format!("00000000000000000000000000000000:{generation}"),
+            env: settings
+                .effective_env()
+                .into_iter()
+                .map(|(k, v)| (k, String::from_utf16_lossy(&v)))
+                .collect(),
+            view: settings.view(installed),
+        })
+    })
+}
+/// [`read`] when `NOEVIA_RUST_RERANK_READ=1`; `None` keeps the caller's Node path.
+pub fn read_if_enabled(
+    app: &App,
+    installed: Option<&[InstalledModel]>,
+) -> Option<Result<Snapshot, StoreError>> {
+    enabled().then(|| read(app, installed))
+}
+
 pub async fn internal(app: Arc<App>, installed: Option<Vec<InstalledModel>>) -> Response<Body> {
     let result = tokio::task::spawn_blocking(move || {
         app.identity.store_blocking()?.read(|r| {
@@ -230,6 +294,14 @@ pub async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_switch_is_exactly_one() {
+        assert!(!enabled_from(None));
+        assert!(!enabled_from(Some("true")));
+        assert!(!enabled_from(Some(" 1")));
+        assert!(enabled_from(Some("1")));
+    }
+
     #[test]
     fn public_json_field_order() {
         let settings = Settings::new(
