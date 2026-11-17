@@ -22,7 +22,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Required native project-writes contracts (sbstndalton/noevia#1264)
-    runs-on: ubuntu-latest
+    # Heavy job: runner chosen by the repository variable CI_RUNNER_HEAVY (see ci.yml, job rust).
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER_HEAVY || '["ubuntu-latest"]') }}
     timeout-minutes: 40
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -61,6 +62,7 @@ jobs:
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        if: runner.environment == 'github-hosted'
         with:
           # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
           save-if: ${{ github.event_name == 'push' }}

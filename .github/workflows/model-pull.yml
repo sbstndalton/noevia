@@ -7,6 +7,10 @@ on:
     paths: ['crates/model-pull/**', '.github/workflows/model-pull.yml']
 permissions:
   contents: read
+# A newer push to a pull request cancels its superseded run; runs on main are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   model-pull-recording:
     name: Model pull recorded from core reproduces
