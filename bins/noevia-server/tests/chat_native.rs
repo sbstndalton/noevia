@@ -178,6 +178,9 @@ struct Script {
     /// Engine streams held open by a `stall` or `leave`.
     held: Vec<http_body_util::channel::Sender<Bytes, std::io::Error>>,
     leaving: Arc<Leaving>,
+    /// Run once, by the fake Core, while it answers the next target check (a change in the chat during the
+    /// gate's own awaits, after a card was approved).
+    on_target: Option<Box<dyn FnOnce() + Send>>,
     /// The chats core's revoke bridge was asked to revoke (Node's revokeChatGrant).
     revokes: Vec<String>,
     /// Set: core's revoke bridge fails, so the front revokes at its own registry instead.
@@ -216,6 +219,7 @@ impl Default for Script {
             quiet: None,
             held: Vec::new(),
             leaving: Arc::default(),
+            on_target: None,
             revokes: Vec::new(),
             revoke_fails: false,
             condense_fails: false,
@@ -276,6 +280,8 @@ const REGISTRY_CASES: &[(&str, &str)] = &[
     ("approval_left", "leave_approve"),
     // #2936: the same text sent again in that chat after the client left: the old card's late approval runs nothing.
     ("approval_left", "leave_resent"),
+    // noevia#2954: the same, but sent while the approved call's own target check is still being answered.
+    ("approval_left", "leave_raced"),
     // #2446: approve_all on the coworker page save's once card approves that call only, no grant is stored.
     ("page_save_approved", "approve_all"),
 ];
@@ -835,6 +841,9 @@ async fn core_service(
             let Some(next) = tool_bridge(&mut sc, "target", &sent) else {
                 return Ok(json(500, &js::obj([("error", js::s("unrecorded"))])));
             };
+            if let Some(change) = sc.on_target.take() {
+                change();
+            }
             let found = next.get("found");
             ok(if found.is_object() {
                 found.clone()
@@ -1734,6 +1743,15 @@ async fn run_case(
         if decision == "leave_resent" {
             return approved_after_resend(&f, &script, &decided, chat_id.as_deref()).await;
         }
+        if decision == "leave_raced" {
+            return approved_then_resent_during_the_check(
+                &f,
+                &script,
+                &decided,
+                chat_id.as_deref(),
+            )
+            .await;
+        }
         // #2936: the card a leaving client had open is still answerable (from another tab).
         if decision == "leave" {
             for (id, _) in &decided {
@@ -2118,6 +2136,109 @@ async fn approved_after_leaving(
     }
     if decide_card(f, id, "approve").await != 404 {
         return Err("answered twice".into());
+    }
+    Ok(())
+}
+
+/// noevia#2954 (review of noevia-rs#566): the client left while the card was open and another tab approves it,
+/// which is accepted (the transcript still ends where the turn started); the same text is then sent again in
+/// that chat WHILE the gate's target check for the approved call is being answered. The call must not run: the
+/// transcript's position and the newest-turn mark are read again right before dispatch. The fake Core holds no
+/// recorded execute, so a front that dispatches anyway is an error here.
+async fn approved_then_resent_during_the_check(
+    f: &Front,
+    script: &Shared,
+    decided: &[(String, u16)],
+    chat: Option<&str>,
+) -> Result<(), String> {
+    let chat = chat.ok_or("no chat")?;
+    let [(id, _)] = decided else {
+        return Err(format!("cards: {decided:?}"));
+    };
+    let before =
+        server_projects::transcript::read(&f.data, &f.user, chat).map_err(|e| format!("{e:?}"))?;
+    let mut history = arr(&before.history);
+    let last = history.last().cloned().unwrap_or(JValue::Null);
+    if last.get("role").as_str() != Some("user") {
+        return Err(format!(
+            "the transcript before: {}",
+            js::stringify(&before.history)
+        ));
+    }
+    history.push(last);
+    let raced = Arc::new(AtomicBool::new(false));
+    {
+        let mut sc = script.lock().unwrap();
+        sc.bridge.push(js::obj([
+            ("op", js::s("target")),
+            ("name", js::s("drive_trash_file")),
+            ("args", js::s("{\"fileId\":\"qa-file-14\"}")),
+            (
+                "found",
+                js::obj([
+                    ("target", js::s("QA file qa-file-14 (id qa-file-14)")),
+                    ("kind", js::s("drive")),
+                ]),
+            ),
+        ]));
+        let (data, user, chat, resent, raced) = (
+            f.data.clone(),
+            f.user.clone(),
+            chat.to_string(),
+            history.clone(),
+            Arc::clone(&raced),
+        );
+        sc.on_target = Some(Box::new(move || {
+            let written = server_projects::transcript::write(
+                &data,
+                &user,
+                &chat,
+                &resent,
+                &server_projects::transcript::Base::Any,
+                None,
+            );
+            raced.store(written.is_ok(), std::sync::atomic::Ordering::SeqCst);
+        }));
+    }
+    let status = decide_card(f, id, "approve").await;
+    if status != 200 {
+        return Err(format!("approved from another tab: {status}"));
+    }
+    // The old turn ends as recorded for a left card (stopped, its call not run); only that record is added.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let now = loop {
+        let now = server_projects::transcript::read(&f.data, &f.user, chat)
+            .map_err(|e| format!("{e:?}"))?;
+        if arr(&now.history).len() > history.len() || tokio::time::Instant::now() >= deadline {
+            break arr(&now.history);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    if !raced.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("the target check was not asked after the approval (no race happened)".into());
+    }
+    let call = now
+        .last()
+        .map(|kept| arr(kept.get("toolCalls")))
+        .and_then(|calls| calls.first().cloned())
+        .unwrap_or(JValue::Null);
+    if now.len() != history.len() + 1
+        || now.get(..history.len()) != Some(history.as_slice())
+        || call.get("status").as_str() != Some("stopped")
+    {
+        return Err(format!(
+            "the transcript after: {}",
+            js::stringify(&JValue::Arr(now))
+        ));
+    }
+    let sc = script.lock().unwrap();
+    if !sc.executions.is_empty() || !sc.errors.is_empty() || !sc.bridge.is_empty() {
+        return Err(format!(
+            "ran {:?}, errors {:?}, left over {:?}",
+            sc.executions,
+            sc.errors,
+            texts(&sc.bridge, "", (0.0, 0.0))
+        ));
     }
     Ok(())
 }
