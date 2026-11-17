@@ -35,7 +35,7 @@ fn sha256(data: &[u8]) -> String {
 /// The recorder's `vector`: deterministic, text-dependent, unit length.
 fn vector(text: &str) -> Vec<f64> {
     use sha2::Digest;
-    let mut v = vec![0.0f64; 16];
+    let mut v = [0.0f64; 16];
     for word in text.to_lowercase().split_whitespace() {
         let h = sha2::Sha256::digest(word.as_bytes());
         for (i, x) in v.iter_mut().enumerate() {
