@@ -2112,7 +2112,7 @@ async fn approved_after_resend(
         .and_then(|calls| calls.first().cloned())
         .unwrap_or(JValue::Null);
     if now.len() != history.len() + 1
-        || now.get(..history.len()) != Some(&history[..])
+        || now.get(..history.len()) != Some(history.as_slice())
         || call.get("status").as_str() != Some("stopped")
     {
         return Err(format!(
