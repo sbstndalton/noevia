@@ -3302,6 +3302,58 @@ mm_core old; mm_front; ex_try mm-no-clear
 check "model manager proxy mix: a Core whose scan cache bridge has no clear op is refused" 'refused "model manager proxy pairing: the Rust front clears Core.s folder scan cache but Core.s rust-model-manager-scan-cache.cjs has no clear op"'
 mm_core; rm -f "$ex_rs/model_manager_routes.rs"; printf '%s\n' 'pub const SWITCH: &str = "NOEVIA_RUST_MODEL_MANAGER";' > "$ex_rs/moved_proxy.rs"; ex_try mm-moved
 check "model manager proxy: a front naming NOEVIA_RUST_MODEL_MANAGER without model_manager_routes.rs is refused, not read as old" 'refused "names NOEVIA_RUST_MODEL_MANAGER but has no bins/noevia-server/src/model_manager_routes.rs"'
+# Council p17-1: the throughput sweep's guard (NOEVIA_RUST_SWEEP_GUARD, read only with NOEVIA_RUST_MODEL_MANAGER=rust).
+rm -f "$ex_rs/moved_proxy.rs"
+cat > "$work/sg-core.saved" <<'JS'
+const SWITCH = 'NOEVIA_RUST_MODEL_MANAGER';
+const SWEEP_SWITCH = 'NOEVIA_RUST_SWEEP_GUARD';
+const frontOwns = (env = process.env) => env[SWITCH] === 'rust';
+const frontOwnsSweep = (env = process.env) => frontOwns(env) && env[SWEEP_SWITCH] === 'rust';
+const owned = (method, pathname, env = process.env) => pathname.startsWith(PREFIX)
+  && (frontOwnsSweep(env) || !KEPT.includes(`${method} ${decoded(pathname)}`));
+function refuseOwned(req, res, deps) { return false; }
+module.exports = { SWITCH, SWEEP_SWITCH, frontOwns, frontOwnsSweep, owned, refuseOwned };
+JS
+cat > "$work/sg-routes.saved" <<'JS'
+  const sweepAdopted = sweepGuard && env.MODEL_LOADER_URL && !require('../rust-model-manager-proxy.cjs').frontOwnsSweep(env)
+    ? sweepGuard.adopt().catch(() => false) : Promise.resolve(false);
+JS
+cat > "$work/sg-routes-old.saved" <<'JS'
+  // not when the front keeps it: !require('../rust-model-manager-proxy.cjs').frontOwnsSweep(env)
+  const sweepAdopted = sweepGuard && env.MODEL_LOADER_URL ? sweepGuard.adopt().catch(() => false) : Promise.resolve(false);
+JS
+cat > "$work/sg-front.saved" <<'RS'
+/// The switch.
+pub const SWITCH: &str = "NOEVIA_RUST_MODEL_MANAGER";
+let on = get(SWITCH).as_deref() == Some("rust");
+sweep: on && get(crate::sweep_host::SWITCH).as_deref() == Some("rust"),
+RS
+cat > "$work/sg-host.saved" <<'RS'
+//! The throughput sweep's guard run by the front.
+pub const SWITCH: &str = "NOEVIA_RUST_SWEEP_GUARD";
+RS
+mkdir -p "$ex_core/routes"
+[ -f "$ex_core/routes/models.cjs" ] && cp "$ex_core/routes/models.cjs" "$work/sg-routes-before.saved"
+sg_core() { mm_core; cp "$work/sg-core.saved" "$ex_core/rust-model-manager-proxy.cjs"; cp "$work/sg-routes${1:-}.saved" "$ex_core/routes/models.cjs"; }
+sg_front() { cp "$work/sg-front.saved" "$ex_rs/model_manager_routes.rs"; cp "$work/sg-host.saved" "$ex_rs/sweep_host.rs"; }
+sg_core; mm_front; rm -f "$ex_rs/sweep_host.rs"; ex_try sg-old-front-new-core
+check "sweep guard: a front without the guard beside a Core that can hand the sweep over (a Core ahead) assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+sg_core; sg_front; ex_try sg-new-new
+check "sweep guard new/new: the front's guard beside Core's refusal and skipped adopt assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+mm_core; cp "$work/sg-routes-old.saved" "$ex_core/routes/models.cjs"; sg_front; ex_try sg-old-core
+check "sweep guard mix: the front's guard beside a Core that keeps the sweep is refused" 'refused "sweep guard pairing: the Rust front can keep the throughput sweep .* but Core does not refuse it and skip its own adopt"'
+sg_core -old; sg_front; ex_try sg-core-still-adopts
+check "sweep guard mix: a Core that refuses the sweep but still adopts (the skip named only in a comment) is refused" 'refused "sweep guard pairing: the Rust front can keep the throughput sweep .* but Core does not refuse it and skip its own adopt"'
+sg_core; sed "s/env\[SWEEP_SWITCH\] === 'rust'/env[SWEEP_SWITCH] === 'native'/" "$work/sg-core.saved" > "$ex_core/rust-model-manager-proxy.cjs"; sg_front; ex_try sg-switch
+check "sweep guard mix: a Core whose sweep switch value differs from the front's is refused" 'refused "sweep guard pairing: the Rust front can keep the throughput sweep .* but Core does not refuse it and skip its own adopt"'
+sg_core; sed "s/(frontOwnsSweep(env) || !KEPT/(!KEPT/" "$work/sg-core.saved" > "$ex_core/rust-model-manager-proxy.cjs"; sg_front; ex_try sg-core-no-refusal
+check "sweep guard mix: a Core that skips its adopt but does not refuse the sweep start is refused" 'refused "sweep guard pairing: the Rust front can keep the throughput sweep .* but Core does not refuse it and skip its own adopt"'
+sg_core; sg_front; sed 's/Some("rust"),$/Some("native"),/' "$work/sg-front.saved" > "$ex_rs/model_manager_routes.rs"; ex_try sg-front-value
+check "sweep guard: a front with sweep_host.rs that does not read the switch as this guard expects is refused" 'refused "sweep guard pairing: the Rust front has sweep_host.rs but does not read NOEVIA_RUST_SWEEP_GUARD=rust as this guard expects"'
+sg_core; mm_front; rm -f "$ex_rs/sweep_host.rs"; printf '%s\n' 'pub const SWITCH: &str = "NOEVIA_RUST_SWEEP_GUARD";' > "$ex_rs/moved_guard.rs"; ex_try sg-moved
+check "sweep guard: a front naming NOEVIA_RUST_SWEEP_GUARD without sweep_host.rs is refused, not read as old" 'refused "names NOEVIA_RUST_SWEEP_GUARD but has no bins/noevia-server/src/sweep_host.rs"'
+rm -f "$ex_rs/moved_guard.rs" "$ex_rs/sweep_host.rs" "$ex_core/routes/models.cjs"
+[ -f "$work/sg-routes-before.saved" ] && cp "$work/sg-routes-before.saved" "$ex_core/routes/models.cjs"
 # Rust port R11 step 10: /api/embedding (NOEVIA_RUST_EMBEDDING_ADMIN).
 rm -f "$ex_rs/moved_proxy.rs" "$ex_rs/model_manager_routes.rs"; mm_old_core
 cat > "$work/ea-core.saved" <<'JS'
