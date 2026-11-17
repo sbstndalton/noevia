@@ -5,7 +5,8 @@
 //! this process (the project store, crates/server-projects `chat_meta`; the usage writer,
 //! usage_writes.rs). Here the same checks and the same changes are made directly.
 //!
-//! Switch `NOEVIA_RUST_CHAT_SAVES=1` (unset: every call goes to core as today). The usage half
+//! Switch `NOEVIA_RUST_CHAT_SAVES=1` (unset, empty or `0`: every call goes to core as today; any other
+//! value refuses the start, config.rs). The usage half
 //! (`tool-used`, the reply's usage) also needs `NOEVIA_RUST_USAGE_WRITES=1` in this process's own
 //! environment: that switch is core's (it makes this process usage.json's only writer), and without
 //! it core writes the file itself, so this process must not. The pairing (both processes given the
@@ -23,7 +24,6 @@ use chat_turn::title::{is_derived_title, is_js_space, TITLE_MAX};
 use js_json::{wtf16, JValue};
 use server_projects::chat_meta::{self, List};
 use std::path::Path;
-use std::sync::OnceLock;
 
 pub const SWITCH: &str = "NOEVIA_RUST_CHAT_SAVES";
 /// Core's switch that makes this process usage.json's only writer (usage_writes.rs).
@@ -39,25 +39,69 @@ const MODEL_CAP: usize = 400;
 /// `chatBodyCap` as index.cjs passes it (STORED_HISTORY_BYTES), in UTF-16 units for `text()`.
 const FIRST_MESSAGE_CAP: usize = 32 * 1024 * 1024;
 
-fn on(name: &str) -> bool {
-    std::env::var(name).as_deref() == Ok("1")
+/// Both switches as config.rs read them at startup (`Config::chat_saves`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Switch {
+    saves: bool,
+    usage_writes: bool,
 }
 
-/// `NOEVIA_RUST_CHAT_SAVES=1`, read once.
-pub fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| on(SWITCH))
+impl Switch {
+    /// `NOEVIA_RUST_CHAT_SAVES`: unset, empty or `0` is off (the default) and `1` is on; anything else
+    /// refuses the start, as the other strict switches do. `NOEVIA_RUST_USAGE_WRITES` is core's switch
+    /// and is read as core reads it (exactly `1`).
+    pub fn parse(saves: Option<&str>, usage_writes: Option<&str>) -> Result<Switch, String> {
+        let saves = match saves.map(str::trim).unwrap_or("") {
+            "" | "0" => false,
+            "1" => true,
+            _ => return Err(format!("{SWITCH} must be 1 or 0 (unset: off)")),
+        };
+        Ok(Switch {
+            saves,
+            usage_writes: usage_writes == Some("1"),
+        })
+    }
+
+    /// The title half: `NOEVIA_RUST_CHAT_SAVES=1`.
+    pub fn titles(self) -> bool {
+        self.saves
+    }
+
+    /// The usage half: [`Switch::titles`] and this process is usage.json's writer.
+    pub fn usage(self) -> bool {
+        self.saves && self.usage_writes
+    }
 }
 
-/// The usage half: [`enabled`] and this process is usage.json's writer.
-pub fn usage_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| usage_on(on(SWITCH), on(USAGE_SWITCH)))
+/// One line per op and process the first time the front answers it instead of core (the flip's proof:
+/// the call sites in chat_native.rs are either/or, so an op named here made no bridge call).
+pub fn answered_here(op: Op) {
+    static SEEN: [std::sync::Once; 4] = [
+        std::sync::Once::new(),
+        std::sync::Once::new(),
+        std::sync::Once::new(),
+        std::sync::Once::new(),
+    ];
+    let (slot, name) = match op {
+        Op::TitleAutoNamed => (0, "title-auto-named"),
+        Op::TitleSave => (1, "title-save"),
+        Op::ToolUsed => (2, "tool-used"),
+        Op::Usage => (3, "usage"),
+    };
+    if let Some(once) = SEEN.get(slot) {
+        once.call_once(|| {
+            eprintln!("noevia-server: chat saves: {name} answered by the front ({SWITCH})");
+        });
+    }
 }
 
-/// Both switches, as [`usage_enabled`] reads them.
-pub fn usage_on(saves: bool, usage_writes: bool) -> bool {
-    saves && usage_writes
+/// The four ops core's bridge answered for a native turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    TitleAutoNamed,
+    TitleSave,
+    ToolUsed,
+    Usage,
 }
 
 /// `text(v, cap)`: a string of at most `cap` UTF-16 units (`Some` even when empty, as in core).
@@ -238,10 +282,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_usage_half_needs_both_switches() {
-        assert!(usage_on(true, true));
-        assert!(!usage_on(true, false));
-        assert!(!usage_on(false, true));
+    fn the_switch_is_strict_and_the_usage_half_needs_both() {
+        let off = Switch::parse(None, None).unwrap();
+        assert!(!off.titles() && !off.usage());
+        assert_eq!(off, Switch::default());
+        for v in ["", " ", "0"] {
+            assert!(
+                !Switch::parse(Some(v), Some("1")).unwrap().titles(),
+                "{v:?}"
+            );
+            assert!(!Switch::parse(Some(v), Some("1")).unwrap().usage(), "{v:?}");
+        }
+        let titles = Switch::parse(Some("1"), None).unwrap();
+        assert!(titles.titles() && !titles.usage());
+        assert!(
+            !Switch::parse(Some("1"), Some("true")).unwrap().usage(),
+            "core reads exactly 1"
+        );
+        let both = Switch::parse(Some(" 1 "), Some("1")).unwrap();
+        assert!(both.titles() && both.usage());
+        for bad in ["true", "on", "yes", "2", "native"] {
+            let e = Switch::parse(Some(bad), None).unwrap_err();
+            assert!(e.contains(SWITCH), "{e}");
+        }
     }
 
     #[test]

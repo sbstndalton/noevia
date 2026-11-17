@@ -144,6 +144,9 @@ pub struct Config {
     /// Track R8 P7a: which accounts' handed-off turns are also prepared natively, in shadow
     /// (`NOEVIA_CHAT_PREPARE`, chat_prepare_shadow.rs); off by default, logs only.
     pub chat_prepare: crate::chat_prepare_shadow::Switch,
+    /// council p31-1: the native turn's title and usage saves answered by the front
+    /// (`NOEVIA_RUST_CHAT_SAVES`, chat_saves.rs); off by default, a bad value refuses the start.
+    pub chat_saves: crate::chat_saves::Switch,
     /// GET /api/providers/chatgpt (M6, sbstndalton/noevia#1373). An invalid
     /// NOEVIA_FEATURE_CHATGPT_OAUTH refuses startup (Node does not start with one either).
     pub rust_chatgpt_status: Option<ChatgptStatus>,
@@ -427,6 +430,10 @@ impl Config {
             crate::chat_native::Switch::parse(get("NOEVIA_CHAT_EXECUTOR").as_deref())?;
         let chat_prepare =
             crate::chat_prepare_shadow::Switch::parse(get("NOEVIA_CHAT_PREPARE").as_deref())?;
+        let chat_saves = crate::chat_saves::Switch::parse(
+            get(crate::chat_saves::SWITCH).as_deref(),
+            get(crate::chat_saves::USAGE_SWITCH).as_deref(),
+        )?;
         let research = std::sync::Arc::new(crate::research_routes::Research::new(
             crate::research_routes::Settings::from_lookup(
                 &get,
@@ -438,6 +445,7 @@ impl Config {
         Ok(Config {
             chat_executor,
             chat_prepare,
+            chat_saves,
             host,
             port,
             trust_proxy: get("TRUST_PROXY").as_deref() == Some("true"),
@@ -644,6 +652,38 @@ mod tests {
         .unwrap();
         assert!(!c.trust_proxy);
         assert_eq!(c.upstream.authority(), "[::1]:9021");
+    }
+
+    /// council p31-1: NOEVIA_RUST_CHAT_SAVES is strict. Unset, empty or 0 is off; 1 is on (the usage
+    /// half only with core's NOEVIA_RUST_USAGE_WRITES=1 beside it); anything else refuses the start.
+    #[test]
+    fn chat_saves_is_off_by_default_and_a_bad_value_refuses_the_start() {
+        let up = ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9021");
+        let c = cfg(&[up, DATA]).unwrap();
+        assert!(!c.chat_saves.titles() && !c.chat_saves.usage());
+        let c = cfg(&[up, DATA, ("NOEVIA_RUST_USAGE_WRITES", "1")]).unwrap();
+        assert!(!c.chat_saves.titles() && !c.chat_saves.usage());
+        for off in ["", "0"] {
+            let c = cfg(&[up, DATA, ("NOEVIA_RUST_CHAT_SAVES", off)]).unwrap();
+            assert!(!c.chat_saves.titles(), "{off:?}");
+        }
+        let c = cfg(&[up, DATA, ("NOEVIA_RUST_CHAT_SAVES", "1")]).unwrap();
+        assert!(c.chat_saves.titles() && !c.chat_saves.usage());
+        let c = cfg(&[
+            up,
+            DATA,
+            ("NOEVIA_RUST_CHAT_SAVES", "1"),
+            ("NOEVIA_RUST_USAGE_WRITES", "1"),
+        ])
+        .unwrap();
+        assert!(c.chat_saves.titles() && c.chat_saves.usage());
+        for bad in ["true", "on", "2"] {
+            let err = cfg(&[up, DATA, ("NOEVIA_RUST_CHAT_SAVES", bad)]).unwrap_err();
+            assert!(
+                err.contains("NOEVIA_RUST_CHAT_SAVES must be"),
+                "{bad:?}: {err}"
+            );
+        }
     }
 
     /// sbstndalton/noevia#1071: Rust always owns sign-in and the account. NOEVIA_RUST_AUTH is

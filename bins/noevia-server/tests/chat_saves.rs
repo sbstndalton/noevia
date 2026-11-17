@@ -201,12 +201,10 @@ fn a_tool_call_and_a_reply_are_counted_in_usage_json() {
 }
 
 #[test]
-fn the_switches_are_off_unless_set() {
-    // This test process sets neither (cargo test inherits the environment: CI sets none of them).
-    if std::env::var(chat_saves::SWITCH).is_err() {
-        assert!(!chat_saves::enabled());
-        assert!(!chat_saves::usage_enabled());
-    }
+fn the_switch_is_off_unless_set_to_one() {
+    let off = chat_saves::Switch::parse(None, Some("1")).unwrap();
+    assert!(!off.titles() && !off.usage());
+    assert!(chat_saves::Switch::parse(Some("yes"), None).is_err());
 }
 
 // ── The Node oracle's recording ─────────────────────────────────────────────

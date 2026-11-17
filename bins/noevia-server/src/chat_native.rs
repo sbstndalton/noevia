@@ -971,7 +971,8 @@ impl FrontHost {
     async fn answered_here(&self, run: &ToolRun, text: String, failed: bool) -> Ran {
         // council p31-1: counted here when NOEVIA_RUST_CHAT_SAVES and NOEVIA_RUST_USAGE_WRITES are on
         // (chat_saves.rs; this process is usage.json's writer either way).
-        let counted = if crate::chat_saves::usage_enabled() {
+        let counted = if self.app.config.chat_saves.usage() {
+            crate::chat_saves::answered_here(crate::chat_saves::Op::ToolUsed);
             let (data, user, name) = (self.data_dir.clone(), self.user.clone(), run.name.clone());
             let native = tokio::task::spawn_blocking(move || {
                 crate::chat_saves::tool_used(&data, &user, &name, |u| {
@@ -1384,7 +1385,8 @@ impl Host for FrontHost {
 
     async fn title_auto_named(&self, list: Option<&str>, chat: &str, first_message: &str) -> bool {
         // council p31-1: the front's own lists when NOEVIA_RUST_CHAT_SAVES is on (chat_saves.rs).
-        if crate::chat_saves::enabled() {
+        if self.app.config.chat_saves.titles() {
+            crate::chat_saves::answered_here(crate::chat_saves::Op::TitleAutoNamed);
             let (data, user) = (self.data_dir.clone(), self.user.clone());
             let (list, chat, first) = (
                 list.map(str::to_owned),
@@ -1420,7 +1422,8 @@ impl Host for FrontHost {
 
     fn title_save(&self, list: Option<&str>, chat: &str, title: &str, first_message: &str) {
         // council p31-1: saved in the front's own lists when NOEVIA_RUST_CHAT_SAVES is on (chat_saves.rs).
-        if crate::chat_saves::enabled() {
+        if self.app.config.chat_saves.titles() {
+            crate::chat_saves::answered_here(crate::chat_saves::Op::TitleSave);
             let (data, user) = (self.data_dir.clone(), self.user.clone());
             let (list, chat, title, first) = (
                 list.map(str::to_owned),
@@ -1455,7 +1458,8 @@ impl Host for FrontHost {
 
     fn record_usage(&self, model: &str, reported: &JValue) {
         // council p31-1: recorded here when NOEVIA_RUST_CHAT_SAVES and NOEVIA_RUST_USAGE_WRITES are on.
-        if crate::chat_saves::usage_enabled() {
+        if self.app.config.chat_saves.usage() {
+            crate::chat_saves::answered_here(crate::chat_saves::Op::Usage);
             let (data, user) = (self.data_dir.clone(), self.user.clone());
             let (model, reported) = (model.to_owned(), reported.clone());
             tokio::task::spawn_blocking(move || {
