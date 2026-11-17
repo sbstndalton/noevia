@@ -923,10 +923,10 @@ impl Loads {
         let rust = selected(get(SWITCH).as_deref());
         let budget = if rust {
             Some(super::budget_watch::NodeBridge::new(
-                get("NOEVIA_LEGACY_UPSTREAM")
+                get(crate::node_link::BASE)
                     .filter(|v| !v.is_empty())
                     .as_deref(),
-                get("NOEVIA_PROJECT_STORE_TOKEN").as_deref(),
+                get(crate::node_link::SECRET).as_deref(),
             )?)
         } else {
             None

@@ -50,7 +50,7 @@ pub enum Transport {
     /// `front_token()` for a module's own call, or its inference admission (engine-admission).
     Bridge,
     /// model_maint's own clients: Node's leases (node_lease.rs), the budget fence's bridge
-    /// (budget_watch.rs) and the evidence recheck's admission.
+    /// (budget_watch.rs, and load_refusal.rs's copy of it) and the evidence recheck's admission.
     Maint,
     /// approval_revocation.rs's own client.
     Revoker,
@@ -117,6 +117,7 @@ pub const CLIENTS: &[Client] = &[
     row("model_maint/mod.rs", Transport::Maint, DOWN),
     row("model_maint/node_lease.rs", Transport::Maint, DOWN),
     row("model_maint/budget_watch.rs", Transport::Maint, DOWN),
+    row("model_maint/load_refusal.rs", Transport::Maint, DOWN),
     row("model_maint/calibration_worker.rs", Transport::Maint, DOWN),
     row("model_maint/evidence_recheck.rs", Transport::Maint, BUSY),
     // The rest.
@@ -139,6 +140,7 @@ pub const CONSTANT_READERS: &[&str] = &[
     "research_routes.rs",
     "model_maint/mod.rs",
     "model_maint/budget_watch.rs",
+    "model_maint/load_refusal.rs",
     "model_maint/evidence_recheck.rs",
 ];
 
@@ -305,12 +307,35 @@ mod tests {
         out
     }
 
-    /// Each file's code lines (path relative to `src/`, [`code_lines`]).
+    /// The files a `#[cfg(test)]` module is read from (`#[cfg(test)]` then `#[path = "..."]`): test code,
+    /// like an inline `mod tests`.
+    fn test_modules(all: &[PathBuf]) -> BTreeSet<PathBuf> {
+        let mut out = BTreeSet::new();
+        for p in all {
+            let text = std::fs::read_to_string(p).unwrap();
+            let lines: Vec<&str> = text.lines().map(str::trim).collect();
+            for pair in lines.windows(2) {
+                if let (["#[cfg(test)]", path], Some(dir)) = (pair, p.parent()) {
+                    if let Some(name) = path
+                        .strip_prefix("#[path = \"")
+                        .and_then(|r| r.strip_suffix("\"]"))
+                    {
+                        out.insert(dir.join(name));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Each file's code lines (path relative to `src/`, [`code_lines`]); test-only module files left out.
     fn code() -> Vec<(String, Vec<String>)> {
         let root = src();
         let mut all = Vec::new();
         files(&root, &mut all);
+        let tests = test_modules(&all);
         all.iter()
+            .filter(|p| !tests.contains(*p))
             .map(|p| {
                 let rel = p
                     .strip_prefix(&root)
