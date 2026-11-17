@@ -304,6 +304,12 @@ jobs:
   corpus-replay-front:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    # Hosted-runner disk: no debuginfo or incremental state (the link of noevia-server ran out of
+    # space), and the free-disk step below runs before anything is fetched.
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     # Full-Rust migration M1: the same corpus, replayed through bins/noevia-server in front of the
     # same Node (tools/front/replay-front.sh: Node on UI_PORT+1000, the front on UI_PORT, as the web
     # image runs them with NOEVIA_FRONT=rust). Zero response differences, and the data dir the run
@@ -313,6 +319,15 @@ jobs:
     name: Contract corpus replays clean through the Rust front
     runs-on: ubuntu-latest
     steps:
+      - name: Free runner disk (preinstalled toolchains this job does not use)
+        if: runner.environment == 'github-hosted'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift \
+            /usr/lib/jvm /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium \
+            /opt/microsoft /opt/google /opt/az /usr/local/julia* \
+            /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/go /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/Ruby
+          df -h /
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Read the pinned core ref
         id: ref
@@ -351,7 +366,9 @@ jobs:
         with:
           # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
           save-if: ${{ github.event_name == 'push' }}
-      - run: cargo build --locked -p replay -p noevia-server
+      - run: |
+          cargo build --locked -p replay -p noevia-server
+          df -h /
       # Chat port S5: tests/chat_turn.rs reads a broken chat stream with the web client's own reader
       # (noevia-web src/api.ts at contracts/http/web.ref, run by tests/web-stream-chat.cjs).
       - name: Read the pinned web ref
@@ -377,7 +394,9 @@ jobs:
         env:
           NOEVIA_WEB_API_TS: ${{ github.workspace }}/web/src/api.ts
           NOEVIA_WEB_API_TS_REQUIRED: "1"
-        run: cargo test --locked -p noevia-server
+        run: |
+          cargo test --locked -p noevia-server
+          df -h /
       - name: "Core refuses exactly the Diary methods routes.toml gives the front (#2206)"
         # tests/diary_core_pair.rs asks the paired Core's own rust-diary-routes.cjs and rust-diary.cjs
         # about every method on every Diary route in routes.toml. A missing Core or node is a failure here.
