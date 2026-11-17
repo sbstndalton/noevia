@@ -135,7 +135,10 @@ async fn the_pins_answer_what_node_only_refused_and_change_nothing_else() {
 
 async fn sweep() {
     let probes = pinned_probes();
-    assert!(!probes.is_empty(), "the recording holds refusals the route table forwards");
+    assert!(
+        !probes.is_empty(),
+        "the recording holds refusals the route table forwards"
+    );
     let (node_off, hits_off) = recording_node().await;
     let (node_on, hits_on) = recording_node().await;
     let off = start_front(node_off, false).await;

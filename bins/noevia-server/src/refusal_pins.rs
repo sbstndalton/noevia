@@ -43,7 +43,8 @@ pub const HELD: &[&str] = &["/api/diary", "/api/profile/diary-connectors"];
 /// ([`owned_routes::answers`]) or the residual fallback, which lib.rs `handle` asks first and which owns those
 /// answers (core's residual stub only says so: `RUST_RESIDUAL_FALLBACKS_OWNED`, never the front's reply).
 pub fn front_answers(method: &str, pathname: &str) -> bool {
-    owned_routes::answers(method, pathname) || residual_fallback::classify(method, pathname).is_some()
+    owned_routes::answers(method, pathname)
+        || residual_fallback::classify(method, pathname).is_some()
 }
 
 /// The pin table for this binary: the recording against the front's own answers with every switch off
