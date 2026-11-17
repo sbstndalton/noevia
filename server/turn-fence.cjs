@@ -6,9 +6,17 @@
 // the call arrives and again, synchronously, at the call's outbound write (tool-write-fence.cjs), after every await of
 // the front's own checks. In memory, as the open cards are (a restart clears both). Past CAP chats the oldest entry is
 // let go: its token is then never the newest, so its late approval runs nothing.
+// A held approval (one card's "Allow once", answered after the client left) has no grant fence of its own, so it is
+// fenced here directly as well: it lapses HELD_TTL_MS after the card was answered, a revoke of the chat's grants
+// (revoke(), the native revoke bridge) at or after the answer ends it, and so does the call's cancellation (its signal
+// aborted: the abort bridge, or the front's call gone).
 const crypto = require('node:crypto');
 
 const CAP = 10000;
+const HELD_TTL_MS = 5 * 60 * 1000;
+// How far ahead of this clock an answer's time may be (the front's clock, on the same host) before it is refused.
+const SKEW_MS = 60 * 1000;
+const revokedAt = new Map();
 const TOKEN = /^[0-9a-f]{32}$/;
 const newest = new Map();
 const keyOf = (userId, chatId) => JSON.stringify([userId, chatId]);
@@ -25,6 +33,28 @@ function start(userId, chatId) {
   return token;
 }
 
+/** Whether a turn has begun in this chat since this process started (its newest token is known here). */
+function known(userId, chatId) {
+  return named(userId) && named(chatId) && newest.has(keyOf(userId, chatId));
+}
+
+/** The chat's grants were revoked now: every held approval of the chat answered up to now lapses. */
+function revoke(userId, chatId, at = Date.now()) {
+  if (!named(userId) || !named(chatId)) return;
+  const key = keyOf(userId, chatId);
+  revokedAt.delete(key);
+  revokedAt.set(key, at);
+  while (revokedAt.size > CAP) revokedAt.delete(revokedAt.keys().next().value);
+}
+
+/** Whether a held approval answered at `approvedAt` (ms) is still in force at `now`: not expired, not revoked since. */
+function heldInForce(userId, chatId, approvedAt, now = Date.now()) {
+  if (!Number.isSafeInteger(approvedAt) || approvedAt <= 0) return false;
+  if (approvedAt > now + SKEW_MS || now - approvedAt > HELD_TTL_MS) return false;
+  const revoked = revokedAt.get(keyOf(userId, chatId));
+  return !(typeof revoked === 'number' && revoked >= approvedAt);
+}
+
 /** Whether `token` is still the newest turn's in this chat. */
 function latest(userId, chatId, token) {
   return named(userId) && named(chatId) && typeof token === 'string' && TOKEN.test(token)
@@ -32,15 +62,17 @@ function latest(userId, chatId, token) {
 }
 
 /**
- * A write fence (tool-write-fence.cjs) open while the turn is the chat's newest and `deleted()` answers false.
+ * A write fence (tool-write-fence.cjs) open while the turn is the chat's newest, `deleted()` answers false and
+ * `signal` (the call's) is not aborted. `held` {approvedAt}: a held approval, open only while heldInForce.
  * `inner`, a grant's redeemed fence, must be open as well, and is the one told the call started.
  */
-function fence(userId, chatId, token, { deleted = () => false, inner = null } = {}) {
+function fence(userId, chatId, token, { deleted = () => false, inner = null, signal = null, held = null, now = Date.now } = {}) {
   const gone = () => { try { return deleted() !== false; } catch { return true; } };
+  const lapsed = () => held !== null && !heldInForce(userId, chatId, held?.approvedAt, now());
   return {
-    open: () => latest(userId, chatId, token) && !gone() && (!inner || inner.open()),
+    open: () => latest(userId, chatId, token) && !signal?.aborted && !lapsed() && !gone() && (!inner || inner.open()),
     started: () => { inner?.started(); },
   };
 }
 
-module.exports = { start, latest, fence, TOKEN, CAP, size: () => newest.size };
+module.exports = { start, latest, known, revoke, heldInForce, fence, TOKEN, CAP, HELD_TTL_MS, size: () => newest.size };

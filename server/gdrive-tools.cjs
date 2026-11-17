@@ -153,7 +153,8 @@ function createDriveTools({ accounts, cap = 8000, now = Date.now, native = null,
 
   async function execute(user, name, args, { chatKey = null, exchangeKey = null } = {}) {
     if (nativeOn()) {
-      const r = await askNative('tool', { ...who(user), name, arguments: args ?? {}, chatKey, exchangeKey, cap });
+      // The call's write fence (tool-write-fence.cjs) is checked as the call is sent to the front.
+      const r = await require('./tool-write-fence.cjs').send(() => askNative('tool', { ...who(user), name, arguments: args ?? {}, chatKey, exchangeKey, cap }));
       if (r !== NOT_NATIVE) {
         if (r.failed) return r.failed;
         return typeof r.body.text === 'string' ? r.body.text : NATIVE_UNKNOWN;

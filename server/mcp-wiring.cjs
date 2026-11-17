@@ -591,8 +591,10 @@ function createMcpWiring({
     const stopped = () => `ERROR calling ${name}: This operation was aborted`;
     let answer;
     try {
-      answer = await nativeCalls.call(payload, { signal });
+      // The call's write fence (tool-write-fence.cjs) is checked as the call is sent to the front.
+      answer = await require('./tool-write-fence.cjs').send(() => nativeCalls.call(payload, { signal }));
     } catch (err) {
+      if (err?.code === require('./tool-write-fence.cjs').CODE) throw err;
       if ((err && err.name === 'AbortError') || (signal && signal.aborted)) return stopped();
       // The store's deadline passed: the front may have sent the call (core's own timeout said this).
       if (err && err.cause && err.cause.name === 'TimeoutError') return stopped();
