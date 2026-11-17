@@ -1606,7 +1606,9 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
         }
     }
     FRONT_SAVES.store(false, std::sync::atomic::Ordering::SeqCst);
-    eprintln!("front saves: {with_saves} recorded turns ran with the front's own title and usage ops");
+    eprintln!(
+        "front saves: {with_saves} recorded turns ran with the front's own title and usage ops"
+    );
     if only.is_none() {
         if let Err(e) = a_client_leaving_while_core_is_quiet_ends_cores_stream(&cases[0]).await {
             failures.push(e);
@@ -1628,7 +1630,10 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
                 + CONDENSE_FAILS.len()
                 + with_saves
         );
-        assert!(with_saves > 100, "{with_saves} turns ran with the front's saves");
+        assert!(
+            with_saves > 100,
+            "{with_saves} turns ran with the front's saves"
+        );
     }
 }
 
@@ -1899,7 +1904,11 @@ async fn run_case(
     // council p31-1: with the front's saves on, none of core's four bridges was called, and a reply Node
     // recorded usage for is counted in the account's own usage.json (written after the turn: waited for).
     if FRONT_SAVES.load(std::sync::atomic::Ordering::SeqCst) {
-        if let Some(call) = sc.calls.iter().find(|c| SAVES_BRIDGES.contains(&c.as_str())) {
+        if let Some(call) = sc
+            .calls
+            .iter()
+            .find(|c| SAVES_BRIDGES.contains(&c.as_str()))
+        {
             return Err(format!("front saves: core was still asked: {call}"));
         }
         let counted = arr(case.get("stores"))
