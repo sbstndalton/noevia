@@ -6,8 +6,10 @@
 //   1. opens the question (POST /v1/approvals/open) BEFORE it shows the card, so an answer can never
 //      arrive for a question the front does not know yet;
 //   2. waits for it (POST /v1/approvals/wait), a long-poll the front ends with the answer or with a
-//      timeout after 5 minutes. When the turn stops (the person left, #679) Node drops that request,
-//      and the front withdraws the question: a late answer finds nothing and nothing is "declined".
+//      timeout after 5 minutes. When the turn stops Node drops that request, and the front withdraws
+//      the question: a late answer finds nothing and nothing is "declined" (#679). Since #2952 a turn
+//      whose client left while the card was open keeps this wait (chat-card-wait.cjs), so the question
+//      stays open, and listed for its owner, until it is answered or times out.
 // chatWideApproved and revokeChatGrant ask the front too (/v1/approvals/{granted,revoke}). The front
 // also checks a grant against the chat's live grant context, so a move, a delete or a restart
 // revokes it there.
@@ -59,12 +61,21 @@ function createApprovalRegistry({ approvals, timeoutMs = 5 * 60 * 1000, log = ()
   const text = (v) => (typeof v === 'string' && v ? v : null);
   const why = (e) => e?.code || e?.name || 'error';
 
-  async function open(kind, { id, userId, chatId = null, scope = null, binding = null, once = false }) {
+  // `card` (#2952): what a write card shows (chat-card-wait.cjs cardOf: the `tool_pending` fields, capped), for the
+  // front to keep on the question and list for its owner's reloaded or second tab (GET /api/tool-approvals?chat=),
+  // as it does for its own executor's cards (#2936). A front that keeps it says so in its answer (`card: true`),
+  // and `onCard(kept)` is told; a front that does not read the field ignores it and says nothing (kept: false),
+  // and the turn then withdraws its card when its client leaves, as before #2952.
+  async function open(kind, { id, userId, chatId = null, scope = null, binding = null, once = false, card = null, onCard = null }) {
     if (!text(id) || !text(userId)) return false;
     try {
-      const payload = { user: userId, id, kind, chat: text(chatId), scope: kind === 'write' ? text(scope) : null, binding: kind === 'write' && binding ? binding : null, ...(kind === 'write' && once === true ? { once: true } : {}) };
+      const shown = kind === 'write' && card && typeof card === 'object' && card.id === id ? card : null;
+      const payload = { user: userId, id, kind, chat: text(chatId), scope: kind === 'write' ? text(scope) : null, binding: kind === 'write' && binding ? binding : null, ...(kind === 'write' && once === true ? { once: true } : {}), ...(shown ? { card: shown } : {}) };
       const { status, body } = await ask('open', payload);
-      if (status === 200 && body?.opened === true) return true;
+      if (status === 200 && body?.opened === true) {
+        if (typeof onCard === 'function') onCard(!!shown && body.card === true);
+        return true;
+      }
       log(`[tool-approvals] open refused: ${status}${body?.code ? ` ${body.code}` : ''}`);
     } catch (e) {
       log(`[tool-approvals] open failed: ${why(e)}`);

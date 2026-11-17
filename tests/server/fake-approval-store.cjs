@@ -6,7 +6,9 @@
 // consumed once. The front's own tests (noevia-rs tests/tool_approvals.rs) pin the rest.
 const http = require('node:http');
 
-async function startFakeApprovalStore({ token = 'synthetic-store-token-0123456789abcdef' } = {}) {
+// `keepsCards` (#2952): whether the front keeps the card content an open carries and says so (`card: true`), as a
+// front that reads the field does; false is a front from before it (the field ignored, the plain answer).
+async function startFakeApprovalStore({ token = 'synthetic-store-token-0123456789abcdef', keepsCards = true } = {}) {
   const questions = new Map(); // id -> { user, kind, chat, scope, binding, answer, waiter }
   const grants = new Map(); // `${user}\n${chat}` -> scope
   const seen = []; // { op, body }
@@ -33,8 +35,11 @@ async function startFakeApprovalStore({ token = 'synthetic-store-token-012345678
       switch (op) {
         case 'open':
           if (questions.has(body.id)) return reply(409, { error: 'approval already open', code: 'APPROVAL_EXISTS' });
-          questions.set(body.id, { ...body, answer: null, waiter: null });
-          return reply(200, { opened: true });
+          {
+            const kept = keepsCards && body.kind === 'write' && !!body.card && typeof body.card === 'object' && body.card.id === body.id;
+            questions.set(body.id, { ...body, card: kept ? body.card : null, answer: null, waiter: null });
+            return reply(200, kept ? { opened: true, card: true } : { opened: true });
+          }
         case 'wait':
           if (!mine || q.waiter) return reply(404, { error: 'no such pending approval' });
           if (q.answer) { questions.delete(body.id); return reply(200, q.answer); }
@@ -82,8 +87,14 @@ async function startFakeApprovalStore({ token = 'synthetic-store-token-012345678
     if (q.waiter) q.waiter(outcome); else q.answer = outcome;
     return true;
   }
+  /** The front's GET /api/tool-approvals?chat= for `user` (approval_registry.rs open_in, tool_approval_routes.rs list):
+   *  the account's own unanswered questions in that chat, with the card content the open carried (#2936, #2952). */
+  function listed(user, chat) {
+    return [...questions.entries()].filter(([, q]) => q.user === user && q.chat === chat && !q.answer)
+      .map(([id, q]) => ({ id, kind: q.kind, once: q.once === true, ...(q.card && typeof q.card === 'object' ? { card: q.card } : {}) }));
+  }
   const close = () => new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); });
-  return { port, token, seen, dropped, down, questions, grants, answer, close };
+  return { port, token, seen, dropped, down, questions, grants, answer, listed, close };
 }
 
 module.exports = { startFakeApprovalStore };

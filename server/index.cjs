@@ -194,6 +194,8 @@ const DEFAULT_PROVIDER_CAPABILITIES = require('./providers.cjs').engineCapabilit
 let projectsChangedElsewhere = () => {};
 const workspaceStore = createWorkspaceStore(DATA_DIR, { id: DEFAULT_PROVIDER_ID, label: DEFAULT_PROVIDER_LABEL, baseUrl: INFERENCE_BASE, apiKey: INFERENCE_KEY, shared: true,
   ...(DEFAULT_PROVIDER_CAPABILITIES ? { capabilities: DEFAULT_PROVIDER_CAPABILITIES } : {}) }, secretStore, { projectStore: PROJECT_STORE,
+  // The front seals a plaintext provider key itself (rust-provider-key-seal; off by default).
+  frontKeySeal: process.env.NOEVIA_RUST_PROVIDER_KEY_SEAL === '1',
   // #1264: each store save is counted against the request that caused it (holdForStoreSaves).
   onStoreSave: (promise) => { const scope = requestScope.getStore(); if (scope && scope.storeSaves) scope.storeSaves.push(promise); },
   // M4: the front saved a project or free-chat write Node's request would have followed with a
@@ -1570,6 +1572,9 @@ async function handleRequest(req,res) {
   // #1881: while a chat or Diary turn runs, the long-document backfill makes no embed request (rag.cjs foreground).
   if(inference){const fg=rag.foreground();res.once('finish',fg);res.once('close',fg);}
   // Exclusion-settle rule: the front's lease gives its count back only after the covered call has settled.
+  // #2952: a turn whose client left while its approval card is open waits on without the engine (it asks the model
+  // nothing more), so the covered call counts as settled from then: the front's ended lease gives its count back.
+  if(typeof frontAdmitted==='function')res.once('noevia:card-wait',frontAdmitted);
   try {return await handleRequestInner(req,res);}finally{if(leave && (res.writableEnded||res.destroyed))leave();if(typeof frontAdmitted==='function')frontAdmitted();}
 }
 
