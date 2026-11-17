@@ -25,12 +25,12 @@ pub mod chat_edge;
 pub mod chat_facts_native;
 pub mod chat_framing_suggest;
 pub mod chat_mirror;
-pub mod chat_vault_live;
-pub mod chat_vault_pass;
 pub mod chat_native;
 pub mod chat_prepare_shadow;
 pub mod chat_saves;
 pub mod chat_turn;
+pub mod chat_vault_live;
+pub mod chat_vault_pass;
 pub mod chat_wire;
 #[cfg(feature = "rust-chatgpt-status")]
 pub mod chatgpt_oauth_routes;

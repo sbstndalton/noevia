@@ -171,11 +171,11 @@ add('names: reserved, unicode, long, dots, odd types', { steps: [
   { dirty: [] },
 ] });
 add('dates and frames', { steps: [
-  { dirty: [], lists: lists([{ id: 'd1', title: 'no dates' }, { id: 'd2', title: 'created only', createdAt: 1700000000000 }, { id: 'd3', title: 'strings', createdAt: '2023-01-01', updatedAt: '5' },
-    { id: 'd4', title: 'huge', createdAt: 1, updatedAt: 8.64e15 }, { id: 'd5', title: 'too huge', createdAt: 1, updatedAt: 8.64e15 + 1 }, { id: 'd6', title: 'fraction', createdAt: 1.9, updatedAt: 1700000000000.7 },
+  { dirty: [], lists: lists([{ id: 'd1', title: 'no dates' }, { id: 'd2', title: 'created only', createdAt: 1700000000000 },     { id: 'd4', title: 'huge', createdAt: 1, updatedAt: 8.64e15 }, { id: 'd5', title: 'too huge', createdAt: 1, updatedAt: 8.64e15 + 1 }, { id: 'd6', title: 'fraction', createdAt: 1.9, updatedAt: 1700000000000.7 },
     { id: 'd7', title: 'array frame', createdAt: 5, frame: [1] }, { id: 'd8', title: 'null frame', createdAt: 6, frame: null }, { id: 'd9', title: 'kind number', createdAt: 7, frame: { kind: 5, tags: 'x' } },
     { id: 'd10', title: 'negative', createdAt: -5, updatedAt: -1 }]) },
 ] });
+add('string dates (one chat: ordering strings is engine-defined)', { steps: [{ dirty: [], lists: lists([{ id: 'd3', title: 'strings', createdAt: '2023-01-01', updatedAt: '5' }]) }] });
 add('a chat longer than a note can hold', { histories: { big: turns({ $repeat: ['x', 300000] }, { $repeat: ['é', 300000] }) }, steps: [
   { dirty: [], lists: lists([chat('big', 'Big QA chat', { frame: { links: ['c1'] } }), chat('c1', 'Linked')]) },
 ] });

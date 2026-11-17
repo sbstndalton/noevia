@@ -169,7 +169,10 @@ pub fn safe_name(text: &JValue, fallback: &str) -> String {
         .collect();
     let mut name = collapse(&spaced);
     let edge = |c: char| c == '.' || chat_brain::js_space(c);
-    name = name.trim_start_matches(edge).trim_end_matches(edge).to_string();
+    name = name
+        .trim_start_matches(edge)
+        .trim_end_matches(edge)
+        .to_string();
     if js_json::js_len(&name) > MAX_NAME {
         name = js_json::js_slice(&name, MAX_NAME);
         name = name.trim_end_matches(edge).to_string();
@@ -355,15 +358,17 @@ pub fn render_note(
     } else {
         &empty
     };
-    let mut body = server_export::markdown::render_as_node(chat, history)
-        .map_err(|e| format!("{e:?}"))?;
+    let mut body =
+        server_export::markdown::render_as_node(chat, history).map_err(|e| format!("{e:?}"))?;
     let budget = (MAX_NOTE_BYTES as i64 - (head.len() + links.len()) as i64 - 200).max(0) as usize;
     if body.len() > budget {
         // Keep the start (title and first turns) and say plainly that the rest is in noevia.
         let kept = body.as_bytes().get(..budget).unwrap_or_default();
         let cut = String::from_utf8_lossy(kept).into_owned();
         body = cut.trim_end_matches('\u{fffd}').to_string();
-        body.push_str("\n\n_(This chat is longer than a note can hold here; the rest is in noevia.)_\n");
+        body.push_str(
+            "\n\n_(This chat is longer than a note can hold here; the rest is in noevia.)_\n",
+        );
     }
     Ok(format!("{head}{body}{links}"))
 }
@@ -384,7 +389,10 @@ fn note_name(path: &str) -> String {
 /// letters, case after the letters themselves, lower before upper); anything else by code point.
 fn locale_compare(a: &str, b: &str) -> std::cmp::Ordering {
     use std::cmp::Ordering;
-    let plain = |s: &str| s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-');
+    let plain = |s: &str| {
+        s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+    };
     if !(plain(a) && plain(b)) {
         return a.cmp(b);
     }
@@ -428,17 +436,10 @@ fn remove(notes: &mut Notes, id: &str) {
 fn put(notes: &mut Notes, id: &str, path: &str, version: &Option<String>, meta: &str) {
     let record = JValue::obj([
         ("path", JValue::Str(path.to_string())),
-        (
-            "version",
-            version.clone().map_or(JValue::Null, JValue::Str),
-        ),
+        ("version", version.clone().map_or(JValue::Null, JValue::Str)),
         ("meta", JValue::Str(meta.to_string())),
     ]);
     wtf16::set(notes, id, record);
-}
-
-fn version_of(value: &JValue) -> Option<String> {
-    value.as_str().map(str::to_string)
 }
 
 /// A chat with the project it is listed under (`None`: a free chat).
@@ -521,7 +522,10 @@ pub async fn sync(host: &dyn Host, user: &str, dirty: &HashSet<String>) -> Resul
     let mut want: HashMap<String, String> = HashMap::new();
     for l in &live {
         let folder = folder_for(l.project.as_deref());
-        let base = format!("{folder}/{}", safe_name(l.chat.get("title"), "Untitled chat"));
+        let base = format!(
+            "{folder}/{}",
+            safe_name(l.chat.get("title"), "Untitled chat")
+        );
         let current = entry(&notes, &l.id)
             .and_then(|e| e.get("path").as_str())
             .filter(|p| !p.is_empty())
@@ -612,7 +616,11 @@ pub async fn sync(host: &dyn Host, user: &str, dirty: &HashSet<String>) -> Resul
                 ]);
                 wtf16::set(&mut notes, &format!("taken:{path}"), record);
             }
-            host.log(&format!("chat-vault-mirror: note failed {} {}", l.id, fault.text()));
+            host.log(&format!(
+                "chat-vault-mirror: note failed {} {}",
+                l.id,
+                fault.text()
+            ));
         }
     }
 
@@ -646,7 +654,10 @@ pub async fn sync(host: &dyn Host, user: &str, dirty: &HashSet<String>) -> Resul
             Ok(()) => remove(&mut notes, &id),
             Err(fault) => {
                 ok = false;
-                host.log(&format!("chat-vault-mirror: trash failed {id} {}", fault.text()));
+                host.log(&format!(
+                    "chat-vault-mirror: trash failed {id} {}",
+                    fault.text()
+                ));
             }
         }
     }
@@ -727,10 +738,14 @@ async fn note(
     let folder = target.rsplit_once('/').map_or(target, |(f, _)| f);
     ensure_folder(host, user, folder, made).await?;
     let history = host.read_history(user, &l.id).map_err(plain)?;
-    let content = render_note(&l.chat, l.project.as_deref(), &history, link_names, brain)
-        .map_err(plain)?;
+    let content =
+        render_note(&l.chat, l.project.as_deref(), &history, link_names, brain).map_err(plain)?;
     let known = before.and_then(|e| e.get("version").as_str().map(str::to_string));
-    let old = before.and_then(|e| e.get("path").as_str().filter(|p| !p.is_empty() && *p != target));
+    let old = before.and_then(|e| {
+        e.get("path")
+            .as_str()
+            .filter(|p| !p.is_empty() && *p != target)
+    });
     let at = old.unwrap_or(target).to_string();
     let mut current = read_note(host, user, &at).await?;
     if at != target {
@@ -754,7 +769,10 @@ async fn note(
             let safe = ours && current.content.is_some() && inside_mirror(&at);
             if safe && current.version != known {
                 // The old note was edited since noevia wrote it: it is no longer ours, so it stays put.
-                host.log(&format!("chat-vault-mirror: old note skipped, edited {} {at}", l.id));
+                host.log(&format!(
+                    "chat-vault-mirror: old note skipped, edited {} {at}",
+                    l.id
+                ));
             } else if safe {
                 // The destination is already this chat's own last write: the old note would be left
                 // behind unindexed, so it goes to Trash with the same guarded delete the trash pass
@@ -783,7 +801,9 @@ async fn note(
     }
     // Edited in the vault since noevia last wrote it: keep that copy in Trash before replacing it.
     // An unknown last version counts as possibly edited.
-    if current.content.is_some() && before.is_some() && (known.is_none() || current.version != known)
+    if current.content.is_some()
+        && before.is_some()
+        && (known.is_none() || current.version != known)
     {
         let op = Op::Preserve {
             path: target.to_string(),
@@ -800,7 +820,15 @@ async fn note(
 
 /// The trash pass for one tombstoned chat's note.
 async fn trash(host: &dyn Host, user: &str, path: &str) -> Result<(), Fault> {
-    let stat = match host.ops(user, Op::Stat { path: path.to_string() }).await {
+    let stat = match host
+        .ops(
+            user,
+            Op::Stat {
+                path: path.to_string(),
+            },
+        )
+        .await
+    {
         Ok(stat) => stat,
         Err(e) if e.missing() => None,
         Err(e) => return Err(e),
@@ -839,7 +867,15 @@ mod tests {
     #[test]
     fn only_notes_two_levels_down_are_inside_the_mirror() {
         assert!(inside_mirror("Chats/Inbox/a.md"));
-        for bad in ["Chats/a.md", "Chats/../a.md", "Chats/.x/a.md", "Chats/x/.a.md", "Chats/x/a.txt", "Other/x/a.md", "Chats/x/y/a.md"] {
+        for bad in [
+            "Chats/a.md",
+            "Chats/../a.md",
+            "Chats/.x/a.md",
+            "Chats/x/.a.md",
+            "Chats/x/a.txt",
+            "Other/x/a.md",
+            "Chats/x/y/a.md",
+        ] {
             assert!(!inside_mirror(bad), "{bad}");
         }
     }
@@ -847,7 +883,10 @@ mod tests {
     #[test]
     fn iso_is_the_dates_own() {
         assert_eq!(iso(1.0).unwrap(), "1970-01-01T00:00:00.001Z");
-        assert_eq!(iso(1_700_000_000_123.0).unwrap(), "2023-11-14T22:13:20.123Z");
+        assert_eq!(
+            iso(1_700_000_000_123.0).unwrap(),
+            "2023-11-14T22:13:20.123Z"
+        );
         assert!(iso(9e15).is_err());
     }
 

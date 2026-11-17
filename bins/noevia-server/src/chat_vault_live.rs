@@ -45,7 +45,11 @@ impl Live {
         body: Option<JValue>,
     ) -> BoxFut<Result<JValue, Fault>> {
         let app = Arc::clone(&self.app);
-        let (data_dir, user, endpoint) = (self.data_dir.clone(), user.to_string(), endpoint.to_string());
+        let (data_dir, user, endpoint) = (
+            self.data_dir.clone(),
+            user.to_string(),
+            endpoint.to_string(),
+        );
         let text = body.and_then(|b| wtf16::stringify(&b));
         Box::pin(async move {
             let Some(diary) = app.diary.clone() else {
@@ -124,7 +128,12 @@ impl Host for Live {
     }
 
     fn read(&self, user: &str, path: &str) -> BoxFut<Result<Read, Fault>> {
-        let call = self.call(user, Method::POST, "/file", Some(JValue::obj([("path", s(path))])));
+        let call = self.call(
+            user,
+            Method::POST,
+            "/file",
+            Some(JValue::obj([("path", s(path))])),
+        );
         Box::pin(async move {
             let reply = call.await?;
             Ok(Read {
@@ -154,7 +163,12 @@ impl Host for Live {
     }
 
     fn mkdir(&self, user: &str, path: &str) -> BoxFut<Result<(), Fault>> {
-        let call = self.call(user, Method::POST, "/directory", Some(JValue::obj([("path", s(path))])));
+        let call = self.call(
+            user,
+            Method::POST,
+            "/directory",
+            Some(JValue::obj([("path", s(path))])),
+        );
         Box::pin(async move { call.await.map(|_| ()) })
     }
 
@@ -175,14 +189,25 @@ impl Host for Live {
                 false,
             ),
             Op::Delete { path, version: v } => (
-                JValue::obj([("op", s("delete")), ("path", JValue::Str(path)), ("version", version(&v))]),
+                JValue::obj([
+                    ("op", s("delete")),
+                    ("path", JValue::Str(path)),
+                    ("version", version(&v)),
+                ]),
                 false,
             ),
             Op::Preserve { path, version: v } => (
-                JValue::obj([("op", s("preserve")), ("path", JValue::Str(path)), ("version", version(&v))]),
+                JValue::obj([
+                    ("op", s("preserve")),
+                    ("path", JValue::Str(path)),
+                    ("version", version(&v)),
+                ]),
                 false,
             ),
-            Op::Stat { path } => (JValue::obj([("op", s("stat")), ("path", JValue::Str(path))]), true),
+            Op::Stat { path } => (
+                JValue::obj([("op", s("stat")), ("path", JValue::Str(path))]),
+                true,
+            ),
         };
         let call = self.call(user, Method::POST, "/workspace-ops", Some(body));
         Box::pin(async move {

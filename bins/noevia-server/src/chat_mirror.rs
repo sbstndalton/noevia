@@ -305,8 +305,11 @@ impl MirrorExecutor for NodeWork {
         if let Some(host) = self.host.clone() {
             let user = user.to_string();
             return Box::pin(async move {
-                match tokio::time::timeout(SYNC_DEADLINE, chat_vault_pass::pass(&*host, &user, &dirty))
-                    .await
+                match tokio::time::timeout(
+                    SYNC_DEADLINE,
+                    chat_vault_pass::pass(&*host, &user, &dirty),
+                )
+                .await
                 {
                     Ok(chat_vault_pass::Outcome::Done) => MirrorOutcome::Done,
                     Ok(chat_vault_pass::Outcome::Off) => MirrorOutcome::Off,

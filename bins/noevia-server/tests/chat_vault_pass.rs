@@ -24,7 +24,6 @@ fn boom(status: u16) -> Fault {
     Fault::new(Some(status), "boom")
 }
 
-#[derive(Default)]
 struct World {
     enabled: bool,
     tombstones: Option<HashSet<String>>,
@@ -39,6 +38,26 @@ struct World {
     trash: Vec<Value>,
     trace: Vec<String>,
     logs: Vec<String>,
+}
+
+impl Default for World {
+    fn default() -> Self {
+        World {
+            enabled: false,
+            tombstones: None,
+            histories: JValue::Null,
+            brains: JValue::Null,
+            files: BTreeMap::new(),
+            dirs: BTreeSet::new(),
+            index: JValue::Null,
+            lists: None,
+            fail: JValue::Null,
+            counter: 0,
+            trash: Vec::new(),
+            trace: Vec::new(),
+            logs: Vec::new(),
+        }
+    }
 }
 
 struct Fake(Mutex<World>);
@@ -240,9 +259,11 @@ fn expand(v: &JValue) -> JValue {
     match v {
         JValue::Arr(a) => JValue::Arr(a.iter().map(expand).collect()),
         JValue::Obj(items) => match items.as_slice() {
-            [(k, JValue::Arr(r))] if k == "$repeat" => {
-                JValue::Str(r[0].as_str().unwrap().repeat(r[1].as_num().unwrap() as usize))
-            }
+            [(k, JValue::Arr(r))] if k == "$repeat" => JValue::Str(
+                r[0].as_str()
+                    .unwrap()
+                    .repeat(r[1].as_num().unwrap() as usize),
+            ),
             _ => JValue::Obj(items.iter().map(|(k, x)| (k.clone(), expand(x))).collect()),
         },
         other => other.clone(),
@@ -255,7 +276,11 @@ fn json_of(v: &JValue) -> Value {
 
 fn tombstones(v: &JValue) -> Option<HashSet<String>> {
     match v {
-        JValue::Arr(a) => Some(a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()),
+        JValue::Arr(a) => Some(
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect(),
+        ),
         _ => None,
     }
 }
@@ -306,7 +331,10 @@ async fn every_recorded_pass_comes_out_the_same() {
             }
         }
         if let JValue::Arr(dirs) = spec.get("dirs") {
-            world.dirs = dirs.iter().filter_map(|d| d.as_str().map(str::to_string)).collect();
+            world.dirs = dirs
+                .iter()
+                .filter_map(|d| d.as_str().map(str::to_string))
+                .collect();
         }
         let host = Fake(Mutex::new(world));
         let JValue::Arr(steps) = spec.get("steps") else {
@@ -353,7 +381,10 @@ async fn every_recorded_pass_comes_out_the_same() {
                 w.trash.clear();
             }
             let dirty: Vec<String> = match step.get("dirty") {
-                JValue::Arr(a) => a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+                JValue::Arr(a) => a
+                    .iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect(),
                 _ => Vec::new(),
             };
             let outcome = pass(&host, USER, &dirty).await;
@@ -368,7 +399,10 @@ async fn every_recorded_pass_comes_out_the_same() {
                 "trash": w.trash,
             });
             let want = &expected["cases"][n]["steps"][s];
-            assert_eq!(&got["outcome"], &want["outcome"], "{name} step {s}: outcome");
+            assert_eq!(
+                &got["outcome"], &want["outcome"],
+                "{name} step {s}: outcome"
+            );
             assert_eq!(&got["logs"], &want["logs"], "{name} step {s}: logs");
             assert_eq!(&got["trace"], &want["trace"], "{name} step {s}: calls");
             assert_eq!(&got["index"], &want["index"], "{name} step {s}: index");
