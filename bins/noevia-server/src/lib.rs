@@ -158,6 +158,9 @@ pub mod storage_integration_routes;
 pub mod storage_metadata_worker;
 #[cfg(feature = "rust-storage-reads")]
 pub mod storage_read_routes;
+// noevia#2858: the in-app storage file tools in the front (NOEVIA_RUST_STORAGE_TOOLS).
+#[cfg(feature = "rust-storage-browse")]
+pub mod storage_tools_call;
 pub mod task_routes;
 #[cfg(feature = "rust-storage-reads")]
 pub mod text_write_op;
