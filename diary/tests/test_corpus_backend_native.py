@@ -106,6 +106,13 @@ def test_requests_and_replies(tmp_path, monkeypatch):
     ({"type": "OSError", "errno": 2 ** 40, "filename": None, "filename2": None}, LeafUnavailable, None),
     ({"type": "OSError", "errno": 2, "filename": 5, "filename2": None}, LeafUnavailable, None),
     ("not an object", LeafUnavailable, None),
+    # A type that is not a string (unhashable ones included) must not escape as TypeError: the journal
+    # treats anything but an OSError as permanent and quarantines the pending write.
+    ({"type": [], "message": "x"}, LeafUnavailable, None),
+    ({"type": {}, "message": "x"}, LeafUnavailable, None),
+    ({"type": None, "message": "x"}, LeafUnavailable, None),
+    ({"type": 7, "message": "x"}, LeafUnavailable, None),
+    ({"message": "x"}, LeafUnavailable, None),
 ])
 def test_errors_map_to_python_exceptions(monkeypatch, error, raised, message):
     monkeypatch.setenv(native.SELECTOR, "rust")
@@ -122,12 +129,38 @@ def test_errors_map_to_python_exceptions(monkeypatch, error, raised, message):
 @pytest.mark.parametrize("reply", [
     {}, {"value": 1, "error": {}}, {"value": {"ok": "yes", "version": None, "status": 201}},
     {"value": {"ok": True, "version": None}}, [1],
+    # ok needs a version and a success status; a refusal is exactly (False, None, 412).
+    {"value": {"ok": True, "version": None, "status": 412}}, {"value": {"ok": True, "version": None, "status": 201}},
+    {"value": {"ok": True, "version": '"v"', "status": 412}}, {"value": {"ok": True, "version": '"v"', "status": 200}},
+    {"value": {"ok": True, "version": '"v"', "status": 500}}, {"value": {"ok": True, "version": "", "status": 201}},
+    {"value": {"ok": True, "version": '"v"', "status": True}}, {"value": {"ok": True, "version": '"v"', "status": 201.0}},
+    {"value": {"ok": True, "version": 7, "status": 201}}, {"value": {"ok": 1, "version": '"v"', "status": 201}},
+    {"value": {"ok": False, "version": '"v"', "status": 412}}, {"value": {"ok": False, "version": None, "status": 204}},
+    {"value": {"ok": False, "version": None, "status": 409}}, {"value": {"ok": None, "version": None, "status": 412}},
+    {"value": {"ok": True, "version": '"v"', "status": 201, "extra": 1}}, {"value": None}, {"value": "ok"},
 ])
 def test_malformed_put_replies_are_unavailable(monkeypatch, reply):
     monkeypatch.setenv(native.SELECTOR, "rust")
     monkeypatch.setattr(native, "call", FakeLeaf([{"value": {"root": "/r"}}, reply]))
     with pytest.raises(LeafUnavailable):
         LocalCorpusBackend("/r").put("x.md", b"x")
+
+
+@pytest.mark.parametrize("value, result", [
+    ({"ok": True, "version": '"v"', "status": 201}, (True, '"v"', 201)),
+    ({"ok": True, "version": '"v"', "status": 204}, (True, '"v"', 204)),
+    ({"ok": False, "version": None, "status": 412}, (False, None, 412)),
+])
+def test_well_formed_put_replies_pass(monkeypatch, value, result):
+    monkeypatch.setenv(native.SELECTOR, "rust")
+    monkeypatch.setattr(native, "call", FakeLeaf([{"value": {"root": "/r"}}, {"value": value}]))
+    assert LocalCorpusBackend("/r").put("x.md", b"x") == result
+
+
+def test_a_malformed_reply_is_retryable_for_the_journal():
+    """LeafUnavailable is an OSError, the class the journal retries instead of quarantining."""
+    from agent.corpus_store import is_transient_failure
+    assert issubclass(LeafUnavailable, OSError) and is_transient_failure(LeafUnavailable("Diary leaf reply is malformed"))
 
 
 @pytest.mark.parametrize("reply", [{"value": None}, {"value": {"volumes": None}}, {"value": {"volume": "x"}}, {},

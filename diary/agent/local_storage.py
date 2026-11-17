@@ -101,13 +101,13 @@ class LocalCorpusBackend:
             from .corpus_store import StoreClosed
             raise StoreClosed("storage is closed")
         if self._native:
-            from .corpus_backend_native import encode, field
+            from .corpus_backend_native import encode, put_reply
             with self._native_lock:
                 if getattr(self, "closed", False):  # closed while this write waited for the lock
                     from .corpus_store import StoreClosed
                     raise StoreClosed("storage is closed")
                 reply = self._leaf("put", path=path, b64=encode(data), if_match=if_match, if_none_match=if_none_match)
-            return field(reply, "ok", bool), field(reply, "version", (str, type(None))), field(reply, "status", int)
+            return put_reply(reply)
         target = self._path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         with self._lock(target):

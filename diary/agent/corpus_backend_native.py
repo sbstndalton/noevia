@@ -29,6 +29,8 @@ def _error(err):
     if not isinstance(err, dict):
         return LeafUnavailable('Diary leaf reply is malformed')
     kind, message = err.get('type'), err.get('message')
+    if not isinstance(kind, str):  # an unhashable type would raise TypeError below: permanent to the journal
+        return LeafUnavailable('Diary leaf reply is malformed')
     if kind == 'OSError':
         errno, filename, filename2 = err.get('errno'), err.get('filename'), err.get('filename2')
         if type(errno) is not int or not 0 < errno < 4096 or not all(
@@ -80,6 +82,19 @@ def file_reply(value):
             return base64.b64decode(data, validate=True), version
     except (TypeError, KeyError, ValueError):
         pass
+    raise LeafUnavailable('Diary leaf reply is malformed')
+
+
+def put_reply(value):
+    """A put reply as the (ok, version, status) the Python path returns: (True, version, 201 or 204) for a
+    write that happened, (False, None, 412) for a refused precondition. Anything else is malformed: an
+    `ok` without a version or with a status that is not a success would acknowledge a write that did not happen."""
+    if isinstance(value, dict) and set(value) == {'ok', 'version', 'status'}:
+        ok, version, status = value['ok'], value['version'], value['status']
+        if ok is True and isinstance(version, str) and version and type(status) is int and status in (201, 204):
+            return True, version, status
+        if ok is False and version is None and type(status) is int and status == 412:
+            return False, None, 412
     raise LeafUnavailable('Diary leaf reply is malformed')
 
 
