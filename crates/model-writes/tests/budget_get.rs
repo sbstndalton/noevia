@@ -145,12 +145,20 @@ fn every_case_matches_its_hand_worked_answer() {
         }
         let n = name(&c);
         let got = run(&c);
-        assert_eq!(got.startup_logs, strings(c.get("startupLogs")), "{n}: start-up logs");
+        assert_eq!(
+            got.startup_logs,
+            strings(c.get("startupLogs")),
+            "{n}: start-up logs"
+        );
         let expect = match c.get("expect") {
             JValue::Arr(e) => e.clone(),
             _ => panic!("{n}: no expect"),
         };
-        assert_eq!(got.gets.len(), expect.len(), "{n}: one answer per later read");
+        assert_eq!(
+            got.gets.len(),
+            expect.len(),
+            "{n}: one answer per later read"
+        );
         for (i, (g, e)) in got.gets.iter().zip(&expect).enumerate() {
             let (figure, logs) = g.as_ref().unwrap_or_else(|| panic!("{n} #{i}: no figure"));
             assert_eq!(show(&figure.to_json()), show(&expected(e)), "{n} #{i}");
@@ -234,7 +242,10 @@ fn the_figure_is_held_to_the_range() {
 fn core_answers_every_case_the_same() {
     let required = std::env::var("BUDGET_GET_ORACLE_REQUIRED").as_deref() == Ok("1");
     let Some(core) = std::env::var_os("NOEVIA_CORE_CHECKOUT") else {
-        assert!(!required, "BUDGET_GET_ORACLE_REQUIRED=1 but NOEVIA_CORE_CHECKOUT is unset");
+        assert!(
+            !required,
+            "BUDGET_GET_ORACLE_REQUIRED=1 but NOEVIA_CORE_CHECKOUT is unset"
+        );
         eprintln!("skipped: NOEVIA_CORE_CHECKOUT is unset");
         return;
     };
@@ -274,7 +285,11 @@ fn core_answers_every_case_the_same() {
             assert!(got.gets.iter().all(Option::is_none), "{n}");
             continue;
         }
-        assert_eq!(got.startup_logs, strings(node.get("startupLogs")), "{n}: start-up logs");
+        assert_eq!(
+            got.startup_logs,
+            strings(node.get("startupLogs")),
+            "{n}: start-up logs"
+        );
         let node_gets = match node.get("gets") {
             JValue::Arr(g) => g,
             _ => panic!("{n}: no gets"),

@@ -267,7 +267,9 @@ pub async fn serve(
     // state built here is compared off the request path.
     let mode = crate::auto_roles_state::mode();
     let state = if mode == crate::auto_roles_state::Mode::On {
-        crate::auto_roles_state::build(app).await.unwrap_or_default()
+        crate::auto_roles_state::build(app)
+            .await
+            .unwrap_or_default()
     } else {
         let published_dir = data_dir.clone();
         let state = app.demand.read(data_dir.clone(), move |now| {

@@ -18,10 +18,10 @@
 )]
 
 use noevia_server::feature_producer::{boot_facts, snapshot, Settings};
+use serde_json::Value;
 use server_account::feature_context::{BrowserFact, ChoiceReason};
 use server_features::Feature;
 use server_store::{db_path, rusqlite::Connection, RustAuth, Writer};
-use serde_json::Value;
 
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -76,7 +76,9 @@ fn producer_facts_match_core() {
     .expect("schema");
     for key in KEYS {
         let n: i64 = db
-            .query_row("SELECT count(*) FROM settings WHERE key=?1", [key], |r| r.get(0))
+            .query_row("SELECT count(*) FROM settings WHERE key=?1", [key], |r| {
+                r.get(0)
+            })
             .expect("count");
         assert_eq!(n, 0, "the schema fixture carries no {key} row");
     }
@@ -85,20 +87,20 @@ fn producer_facts_match_core() {
     let (mut errors, mut browsers) = (0, 0);
     for (index, case) in cases.iter().enumerate() {
         for key in KEYS {
-            db.execute("DELETE FROM settings WHERE key=?1", [key]).expect("delete");
+            db.execute("DELETE FROM settings WHERE key=?1", [key])
+                .expect("delete");
         }
         for row in case["rows"].as_array().expect("rows") {
             let key = row[0].as_str().expect("key");
             let value = row[1].as_str().expect("value");
-            db.execute("INSERT INTO settings(key,value) VALUES(?1,?2)", [key, value])
-                .expect("insert");
+            db.execute(
+                "INSERT INTO settings(key,value) VALUES(?1,?2)",
+                [key, value],
+            )
+            .expect("insert");
         }
         let vars = env_of(case);
-        let get = |name: &str| {
-            vars.iter()
-                .find(|(k, _)| k == name)
-                .map(|(_, v)| v.clone())
-        };
+        let get = |name: &str| vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
         let label = format!("case {index}: {}", case);
 
         // The availability facts never depend on the env choices.
@@ -147,7 +149,11 @@ fn producer_facts_match_core() {
             "restart, {label}"
         );
         assert_eq!(Value::Bool(facts.code), node["code"], "code, {label}");
-        assert_eq!(Value::Bool(facts.trust_proxy), node["trustProxy"], "trustProxy, {label}");
+        assert_eq!(
+            Value::Bool(facts.trust_proxy),
+            node["trustProxy"],
+            "trustProxy, {label}"
+        );
         if get("NOEVIA_RUST_BROWSER").as_deref() == Some("1") {
             browsers += 1;
             assert_eq!(
@@ -158,6 +164,9 @@ fn producer_facts_match_core() {
         }
     }
     // The generator covers both kinds of case.
-    assert!(errors > 0 && errors < cases.len(), "{errors} construction errors");
+    assert!(
+        errors > 0 && errors < cases.len(),
+        "{errors} construction errors"
+    );
     assert!(browsers > 0, "no front-owned browser case");
 }

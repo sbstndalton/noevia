@@ -117,7 +117,10 @@ fn the_switch_is_exactly_one_or_shadow() {
 fn cores_answers_for_the_cases_that_decide_behaviour() {
     let want = [
         ("nothing anywhere", EMPTY),
-        ("empty catalogue", r#"{"catalogue":[],"machineRoles":[],"machineModels":[]}"#),
+        (
+            "empty catalogue",
+            r#"{"catalogue":[],"machineRoles":[],"machineModels":[]}"#,
+        ),
         (
             "catalogue rows kept in order",
             r#"{"catalogue":[{"name":"alpha","missingFile":false},{"name":"beta","missingFile":false},{"name":"ghost","missingFile":true}],"machineRoles":[],"machineModels":[]}"#,
@@ -271,7 +274,10 @@ fn the_shadow_names_the_fields_that_differ_and_nothing_else() {
     let core = Published {
         catalogue: Some(vec!["qa-alpha".into()]),
         machine_roles: vec!["smart".into()],
-        machine_models: vec![wtf16::parse(r#"{"model":"qa-remote","machine":{"id":"m1","name":"Rock"},"roles":["smart"]}"#).unwrap()],
+        machine_models: vec![wtf16::parse(
+            r#"{"model":"qa-remote","machine":{"id":"m1","name":"Rock"},"roles":["smart"]}"#,
+        )
+        .unwrap()],
     };
     assert!(differences(&core, &core).is_empty());
     assert_eq!(shadow_line(Some(&core), Some(&core)), None);
@@ -287,7 +293,10 @@ fn the_shadow_names_the_fields_that_differ_and_nothing_else() {
     native.machine_models.clear();
     assert_eq!(differences(&native, &core), ["catalogue", "machineModels"]);
     let line = shadow_line(Some(&native), Some(&core)).unwrap();
-    assert_eq!(line, "auto-roles state shadow: differs in catalogue, machineModels");
+    assert_eq!(
+        line,
+        "auto-roles state shadow: differs in catalogue, machineModels"
+    );
     // Field names only: no model or machine name reaches the log.
     for private in ["qa-alpha", "qa-remote", "Rock", "m1"] {
         assert!(!line.contains(private), "{line}");
@@ -321,7 +330,11 @@ fn cores_own_build_gives_the_same_state_for_every_case() {
         Ok(out) => out,
         Err(e) => return skip(&format!("node could not be run: {e}")),
     };
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     let results = doc["results"].as_array().unwrap();
     let all = cases();
@@ -329,11 +342,16 @@ fn cores_own_build_gives_the_same_state_for_every_case() {
     for (c, node) in all.iter().zip(results) {
         assert_eq!(node["name"], c.name.as_str());
         match (text(c), node.get("state"), node.get("threw")) {
-            (Ok(mine), Some(Value::String(theirs)), None) => assert_eq!(&mine, theirs, "{}", c.name),
+            (Ok(mine), Some(Value::String(theirs)), None) => {
+                assert_eq!(&mine, theirs, "{}", c.name)
+            }
             (Err(Unavailable), None, Some(code)) => {
                 assert_eq!(code, "machinesUnavailable", "{}", c.name)
             }
-            (mine, state, threw) => panic!("{}: front {mine:?}, core state {state:?} threw {threw:?}", c.name),
+            (mine, state, threw) => panic!(
+                "{}: front {mine:?}, core state {state:?} threw {threw:?}",
+                c.name
+            ),
         }
     }
     eprintln!(
@@ -360,7 +378,11 @@ async fn rig(extra: &[(&str, String)]) -> (tempfile::TempDir, Front, Upstream, U
         [MACHINES],
     )
     .unwrap();
-    std::fs::write(dir.path().join("users").join(A).join("auto-roles.json"), ROLES).unwrap();
+    std::fs::write(
+        dir.path().join("users").join(A).join("auto-roles.json"),
+        ROLES,
+    )
+    .unwrap();
     let engine = upstream().await;
     engine.set(|request| {
         if request.path == "/models" {
@@ -411,7 +433,10 @@ async fn child_switch_on_builds_the_state_here() {
         })
     );
     // Node was not asked to publish, and no snapshot was needed.
-    assert!(!dir.path().join(noevia_server::snapshot::DEMAND_FILE).exists());
+    assert!(!dir
+        .path()
+        .join(noevia_server::snapshot::DEMAND_FILE)
+        .exists());
     assert!(!dir.path().join(auto_roles_routes::SNAPSHOT_FILE).exists());
     assert!(facts.count("/internal/models/facts") >= 1);
     // A registry change shows at the next read (no cache).
@@ -477,7 +502,8 @@ async fn child_shadow_answers_from_cores_file_and_compares() {
     assert_eq!(auto_roles_state::mode(), auto_roles_state::Mode::Shadow);
     let (dir, front, _engine, facts) = rig(&[]).await;
     // Core's file: another catalogue, the same machine roles and models as the registry gives.
-    let models = r#"[{"model":"qa-remote-smart","machine":{"id":"m1","name":"Rock"},"roles":["smart"]}]"#;
+    let models =
+        r#"[{"model":"qa-remote-smart","machine":{"id":"m1","name":"Rock"},"roles":["smart"]}]"#;
     std::fs::write(
         dir.path().join(auto_roles_routes::SNAPSHOT_FILE),
         format!(
@@ -494,7 +520,10 @@ async fn child_shadow_answers_from_cores_file_and_compares() {
         "core's file answers"
     );
     assert_eq!(body["machineModels"], j(models));
-    assert!(dir.path().join(noevia_server::snapshot::DEMAND_FILE).exists());
+    assert!(dir
+        .path()
+        .join(noevia_server::snapshot::DEMAND_FILE)
+        .exists());
     // The comparison runs off the request path: wait (bounded) for its engine read, then for its line.
     for _ in 0..100 {
         if facts.count("/internal/models/facts") >= 1 {
@@ -532,7 +561,10 @@ fn with_the_switch_at_shadow_cores_file_answers_and_the_difference_is_logged() {
         log.contains("auto-roles state shadow: differs in catalogue\n"),
         "only the catalogue differs: {log}"
     );
-    assert!(!log.contains("qa-other") && !log.contains("qa-alpha"), "{log}");
+    assert!(
+        !log.contains("qa-other") && !log.contains("qa-alpha"),
+        "{log}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -540,12 +572,21 @@ async fn with_the_switch_off_the_route_still_reads_cores_file() {
     if std::env::var_os(CHILD).is_some() {
         return;
     }
-    assert!(!auto_roles_state::enabled(), "{} is set in this environment", auto_roles_state::SWITCH);
+    assert!(
+        !auto_roles_state::enabled(),
+        "{} is set in this environment",
+        auto_roles_state::SWITCH
+    );
     let (dir, front, _engine, _facts) = rig(&[]).await;
     // No core publishes: after the wait the catalogue is unknown and nothing is on machines.
     let (status, body) = get(front.addr, auto_roles_routes::PATH, ADMIN).await;
     assert_eq!(status, 200);
     assert_eq!(body["missing"], serde_json::json!([]));
     assert!(body.get("machineModels").is_none(), "{body}");
-    assert!(dir.path().join(noevia_server::snapshot::DEMAND_FILE).exists(), "core was asked to publish");
+    assert!(
+        dir.path()
+            .join(noevia_server::snapshot::DEMAND_FILE)
+            .exists(),
+        "core was asked to publish"
+    );
 }

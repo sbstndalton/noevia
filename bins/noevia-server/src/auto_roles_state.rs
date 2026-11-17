@@ -102,7 +102,8 @@ pub fn shadow_line(native: Option<&Published>, core: Option<&Published>) -> Opti
         return Some("auto-roles state shadow: unavailable here, core's file usable".to_owned());
     };
     let fields = differences(native, core);
-    (!fields.is_empty()).then(|| format!("auto-roles state shadow: differs in {}", fields.join(", ")))
+    (!fields.is_empty())
+        .then(|| format!("auto-roles state shadow: differs in {}", fields.join(", ")))
 }
 
 /// Builds the state here and compares it with core's, off the request path (one at a time: a comparison
@@ -186,9 +187,7 @@ fn to_j(v: &Value) -> JValue {
         Value::Number(n) => JValue::Num(n.as_f64().unwrap_or(f64::NAN)),
         Value::String(s) => JValue::Str(s.clone()),
         Value::Array(items) => JValue::Arr(items.iter().map(to_j).collect()),
-        Value::Object(map) => {
-            JValue::Obj(map.iter().map(|(k, v)| (k.clone(), to_j(v))).collect())
-        }
+        Value::Object(map) => JValue::Obj(map.iter().map(|(k, v)| (k.clone(), to_j(v))).collect()),
     }
 }
 
@@ -220,7 +219,10 @@ fn machine_models(remote: &[Remote]) -> Result<Vec<ModelRow>, ()> {
             Some(m) => m,
         };
         let id = machine.get("id").cloned();
-        match out.iter_mut().find(|row| read_eq(&row.model, &model) && read_eq(&row.id, &id)) {
+        match out
+            .iter_mut()
+            .find(|row| read_eq(&row.model, &model) && read_eq(&row.id, &id))
+        {
             Some(row) => row.roles.push(r.role),
             None => out.push(ModelRow {
                 model,
@@ -275,11 +277,18 @@ pub fn state(
         .map(|row| {
             let machine = defined([("id", read(&row.id)), ("name", read(&row.name))]);
             let roles = JValue::Arr(row.roles.into_iter().map(JValue::from).collect());
-            defined([("model", read(&row.model)), ("machine", machine), ("roles", roles)])
+            defined([
+                ("model", read(&row.model)),
+                ("machine", machine),
+                ("roles", roles),
+            ])
         })
         .collect();
     Ok(JValue::Obj(vec![
-        ("catalogue".to_owned(), rows.map_or(JValue::Null, JValue::Arr)),
+        (
+            "catalogue".to_owned(),
+            rows.map_or(JValue::Null, JValue::Arr),
+        ),
         ("machineRoles".to_owned(), JValue::Arr(machine_roles)),
         ("machineModels".to_owned(), JValue::Arr(machine_models)),
     ]))
@@ -327,7 +336,9 @@ pub async fn build(app: &Arc<crate::App>) -> Option<Published> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            state(catalogue.as_deref(), &move |_| Answer::Refused(code.clone()))
+            state(catalogue.as_deref(), &move |_| {
+                Answer::Refused(code.clone())
+            })
         }
     }
     .ok()?;

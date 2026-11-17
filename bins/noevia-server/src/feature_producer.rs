@@ -44,8 +44,8 @@
 use crate::decision_settings_routes::{self, js_trim, Deployment};
 use crate::upkeep::WriterLayer;
 use server_account::feature_context::{
-    source_fingerprint, startup, BootFacts, BrowserFact, Cancellation, ChoiceReason,
-    ContextSource, Control, Controller, Registration, Reply, Snapshot,
+    source_fingerprint, startup, BootFacts, BrowserFact, Cancellation, ChoiceReason, ContextSource,
+    Control, Controller, Registration, Reply, Snapshot,
 };
 use server_features::Feature;
 use server_store::{Reader, StoreError, Writer};
@@ -394,7 +394,9 @@ pub async fn start(
         return Ok(None);
     }
     let Some(layer) = app.feature_context.as_ref() else {
-        return Err(format!("{SWITCH}=1 needs NOEVIA_START_ID (the feature runtime)"));
+        return Err(format!(
+            "{SWITCH}=1 needs NOEVIA_START_ID (the feature runtime)"
+        ));
     };
     let settings = Settings::from_lookup(get, app.config.feature_context_env);
     let controller = layer.controller();
@@ -462,9 +464,7 @@ mod tests {
     }
 
     /// A front over a synthetic cowork.db (Node's schema), as account_routes.rs's tests build it.
-    fn fixture(
-        extra: &[(&str, &str)],
-    ) -> Result<(tempfile::TempDir, Connection, Arc<App>), Error> {
+    fn fixture(extra: &[(&str, &str)]) -> Result<(tempfile::TempDir, Connection, Arc<App>), Error> {
         let dir = tempfile::tempdir()?;
         let db = Connection::open(db_path(dir.path()))?;
         db.execute_batch(include_str!(
@@ -491,7 +491,11 @@ mod tests {
             .ok_or("missing runtime")?
             .controller();
         let settings = Settings::from_lookup(&lookup(pairs), app.config.feature_context_env);
-        Ok(Producer::new(controller, Arc::clone(&app.writes), settings)?)
+        Ok(Producer::new(
+            controller,
+            Arc::clone(&app.writes),
+            settings,
+        )?)
     }
 
     fn read<T>(
@@ -508,8 +512,13 @@ mod tests {
             let id = uuid_v4()?;
             assert_eq!(id.len(), 36, "{id}");
             assert_eq!(id.chars().nth(14), Some('4'), "{id}");
-            assert!(matches!(id.chars().nth(19), Some('8' | '9' | 'a' | 'b')), "{id}");
-            assert!(id.chars().all(|c| c == '-' || c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+            assert!(
+                matches!(id.chars().nth(19), Some('8' | '9' | 'a' | 'b')),
+                "{id}"
+            );
+            assert!(id
+                .chars()
+                .all(|c| c == '-' || c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
             assert!(seen.insert(id));
         }
         // And the controller's id type takes it.
@@ -539,7 +548,10 @@ mod tests {
         assert_eq!(none.decision, Deployment::default());
         // `String(x || '').trim()` with JS whitespace (a no-break space and a BOM are blank).
         for blank in ["", " ", "\t\n", "\u{a0}", "\u{feff}", "\u{3000} "] {
-            let s = settings(&[("CODE_HARNESS_ENDPOINT", blank), ("NOEVIA_BROWSER_ENGINE", blank)]);
+            let s = settings(&[
+                ("CODE_HARNESS_ENDPOINT", blank),
+                ("NOEVIA_BROWSER_ENGINE", blank),
+            ]);
             assert!(!s.code_harness && !s.browser_engine, "{blank:?}");
         }
         let s = settings(&[
@@ -629,18 +641,25 @@ mod tests {
             [],
         )?;
         let facts = read(&app, |r| boot_facts(&settings(&[]), r))?;
-        assert!(facts.restart == [false, false], "untyped row falls to the default");
+        assert!(
+            facts.restart == [false, false],
+            "untyped row falls to the default"
+        );
 
         // An env choice wins over the row (and is the facts' env slot).
         let mut env = [None; 23];
-        *env.get_mut(index_of(Feature::DiaryMcpWrite)?).ok_or("index")? = Some(true);
+        *env.get_mut(index_of(Feature::DiaryMcpWrite)?)
+            .ok_or("index")? = Some(true);
         *env.get_mut(index_of(Feature::Kiwix)?).ok_or("index")? = Some(false);
         db.execute(
             "UPDATE settings SET value='true' WHERE key='feature:kiwix'",
             [],
         )?;
         let s = Settings::from_lookup(
-            &lookup(&[("CODE_HARNESS_ENDPOINT", "http://sandbox:9"), ("TRUST_PROXY", "true")]),
+            &lookup(&[
+                ("CODE_HARNESS_ENDPOINT", "http://sandbox:9"),
+                ("TRUST_PROXY", "true"),
+            ]),
             env,
         );
         let facts = read(&app, |r| boot_facts(&s, r))?;
@@ -734,7 +753,11 @@ mod tests {
         // Another producer (Node's registration) is refused while this session is current.
         let other = producer(&app, &[])?;
         assert!(other.tick().is_err());
-        assert_eq!(other.lease()?.sessions, 0, "a refused registration is not counted");
+        assert_eq!(
+            other.lease()?.sessions,
+            0,
+            "a refused registration is not counted"
+        );
         assert!(read(&app, |r| controller.view(r))?.facts == *p.facts());
 
         // A source change is seen by the next renew's snapshot.
@@ -742,9 +765,15 @@ mod tests {
             "INSERT INTO settings(key,value) VALUES('decision:configuration','{\"url\":\"http://10.0.0.9:8040\",\"timeoutMs\":900}')",
             [],
         )?;
-        assert!(read(&app, |r| controller.view(r).map(|_| ())).is_err(), "stale snapshot");
+        assert!(
+            read(&app, |r| controller.view(r).map(|_| ())).is_err(),
+            "stale snapshot"
+        );
         assert_eq!(p.tick()?, Step::Renewed);
-        assert!(read(&app, |r| controller.view(r))?.snapshot.choice.is_none());
+        assert!(read(&app, |r| controller.view(r))?
+            .snapshot
+            .choice
+            .is_none());
 
         // The controller drops the session (as a lost renew would leave it) while this side's lease
         // runs: the session is kept, no registration is spent; once the lease is out, a new one.
@@ -763,9 +792,15 @@ mod tests {
 
         // Facts are read once: an admin change after boot does not change this boot's facts, so a
         // later registration of the same boot is still accepted.
-        db.execute("INSERT INTO settings(key,value) VALUES('feature:kiwix','true')", [])?;
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES('feature:kiwix','true')",
+            [],
+        )?;
         p.release()?;
-        assert!(read(&app, |r| controller.view(r).map(|_| ())).is_err(), "released");
+        assert!(
+            read(&app, |r| controller.view(r).map(|_| ())).is_err(),
+            "released"
+        );
         p.release()?; // nothing left to give back
         assert_eq!(p.tick()?, Step::Registered);
         assert!(read(&app, |r| controller.view(r))?.facts.restart == [false, false]);

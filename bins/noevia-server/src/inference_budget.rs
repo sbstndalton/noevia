@@ -324,7 +324,11 @@ mod tests {
         Stored::Text(s.as_bytes().to_vec())
     }
 
-    fn reader(rows: Vec<Stored>, env: Option<&str>, meminfo: &str) -> (Reader, Arc<Mutex<Vec<String>>>, tempdir::Dir) {
+    fn reader(
+        rows: Vec<Stored>,
+        env: Option<&str>,
+        meminfo: &str,
+    ) -> (Reader, Arc<Mutex<Vec<String>>>, tempdir::Dir) {
         let dir = tempdir::Dir::new();
         let file = dir.path().join("meminfo");
         std::fs::write(&file, meminfo).unwrap();
@@ -333,10 +337,16 @@ mod tests {
         let env = env.map(str::to_owned);
         let r = Reader::new(
             Box::new(Script(Mutex::new(rows), AtomicUsize::new(0))),
-            &move |k: &str| (k == "INFERENCE_MEMORY_BUDGET_GIB").then(|| env.clone()).flatten(),
+            &move |k: &str| {
+                (k == "INFERENCE_MEMORY_BUDGET_GIB")
+                    .then(|| env.clone())
+                    .flatten()
+            },
         )
         .with_meminfo(&file)
-        .with_log(Arc::new(move |l: &str| sink.lock().unwrap().push(l.to_owned())));
+        .with_log(Arc::new(move |l: &str| {
+            sink.lock().unwrap().push(l.to_owned())
+        }));
         (r, logs, dir)
     }
 
@@ -403,7 +413,11 @@ mod tests {
 
     #[test]
     fn start_reads_once() {
-        let (r, _logs, _dir) = reader(vec![text(r#"{"budgetGib":30}"#), Stored::Missing], None, HOST_64);
+        let (r, _logs, _dir) = reader(
+            vec![text(r#"{"budgetGib":30}"#), Stored::Missing],
+            None,
+            HOST_64,
+        );
         r.start();
         r.start();
         // The start-up read took the first row; the get reads the second.
@@ -416,12 +430,19 @@ mod tests {
         let (r, _logs, dir) = reader(vec![text(r#"{"budgetGib":100}"#)], None, HOST_64);
         let r = r.with_meminfo(&dir.path().join("qa-no-such-file"));
         let f = r.get().unwrap();
-        assert_eq!((f.budget_gib, f.range.max_gib, f.range.host_ram_gib), (100.0, 1024.0, None));
+        assert_eq!(
+            (f.budget_gib, f.range.max_gib, f.range.host_ram_gib),
+            (100.0, 1024.0, None)
+        );
     }
 
     #[test]
     fn a_row_the_port_cannot_hold_is_no_figure() {
-        let (r, _logs, _dir) = reader(vec![Stored::Missing, text(r#"{"budgetGib":1e999}"#)], None, HOST_64);
+        let (r, _logs, _dir) = reader(
+            vec![Stored::Missing, text(r#"{"budgetGib":1e999}"#)],
+            None,
+            HOST_64,
+        );
         assert!(r.get().is_none());
     }
 
@@ -431,7 +452,10 @@ mod tests {
         let native = r.get().unwrap();
         let same = native.to_json();
         assert!(r.compare(Some(&same), Some(&native)).is_empty());
-        assert!(logs.lock().unwrap().is_empty(), "agreement from the start is not logged");
+        assert!(
+            logs.lock().unwrap().is_empty(),
+            "agreement from the start is not logged"
+        );
         let core = JValue::obj([
             ("budgetGib", JValue::Num(12.0)),
             ("source", JValue::from("admin")),
@@ -441,7 +465,10 @@ mod tests {
             ("hostRamGib", JValue::Num(64.0)),
             ("limited", JValue::Bool(false)),
         ]);
-        assert_eq!(r.compare(Some(&core), Some(&native)), ["budgetGib", "source"]);
+        assert_eq!(
+            r.compare(Some(&core), Some(&native)),
+            ["budgetGib", "source"]
+        );
         r.compare(Some(&core), Some(&native));
         assert!(r.compare(None, Some(&native)) == ["core"]);
         assert!(r.compare(Some(&same), None) == ["native"]);
