@@ -71,6 +71,22 @@ test('a write question is opened (owner, chat, scope, binding) before its wait, 
   assert.equal(await gate.openApproval({ id: 'odd', userId: 'owner' }), false, 'an open id is not replaced');
 });
 
+test('#2952: a write question carries what its card shows, for the front to list; a route question, a mismatched or missing card carries none', async (t) => {
+  const { store, gate } = await fixture(t);
+  const card = { id: 'ap-card', index: 0, name: 'synthetic_append', args: '{"name":"qa.md"}', target: 'Synthetic/qa.md' };
+  assert.equal(await gate.openApproval({ id: 'ap-card', userId: 'owner', chatId: 'chat', scope: 'project:p', binding, card }), true);
+  assert.equal(await gate.openApproval({ id: 'ap-other', userId: 'owner', chatId: 'chat', scope: 'project:p', binding, card }), true);
+  assert.equal(await gate.openApproval({ id: 'ap-none', userId: 'owner', chatId: 'chat', scope: 'project:p', binding }), true);
+  assert.equal(await gate.openRouteChoice({ id: 'rt-card', userId: 'owner', chatId: 'chat', card: { ...card, id: 'rt-card' } }), true);
+  const opened = Object.fromEntries(store.seen.filter((s) => s.op === 'open').map((s) => [s.body.id, s.body]));
+  assert.deepEqual(opened['ap-card'].card, card);
+  assert.equal('card' in opened['ap-other'], false, 'a card for another question is not sent');
+  assert.equal('card' in opened['ap-none'], false);
+  assert.equal('card' in opened['rt-card'], false);
+  assert.deepEqual(store.listed('owner', 'chat').find((q) => q.id === 'ap-card'), { id: 'ap-card', kind: 'write', once: false, card });
+  assert.deepEqual(store.listed('someone-else', 'chat'), []);
+});
+
 test('a routing question keeps its own choices and a strictly boolean remember', async (t) => {
   const { store, gate } = await fixture(t);
   const ctl = new AbortController();

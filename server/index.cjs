@@ -1567,6 +1567,9 @@ async function handleRequest(req,res) {
   // #1881: while a chat or Diary turn runs, the long-document backfill makes no embed request (rag.cjs foreground).
   if(inference){const fg=rag.foreground();res.once('finish',fg);res.once('close',fg);}
   // Exclusion-settle rule: the front's lease gives its count back only after the covered call has settled.
+  // #2952: a turn whose client left while its approval card is open waits on without the engine (it asks the model
+  // nothing more), so the covered call counts as settled from then: the front's ended lease gives its count back.
+  if(typeof frontAdmitted==='function')res.once('noevia:card-wait',frontAdmitted);
   try {return await handleRequestInner(req,res);}finally{if(leave && (res.writableEnded||res.destroyed))leave();if(typeof frontAdmitted==='function')frontAdmitted();}
 }
 

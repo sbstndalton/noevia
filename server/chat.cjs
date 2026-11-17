@@ -333,6 +333,8 @@ function createChatHandler({
   // Revoked Skill content in earlier turns (#546): one ledger per handler, cached in memory.
   const skillLedger = skillHistory || require('./skill-history.cjs').createSkillHistory({ fs, path });
   const writesDone = recentWrites || require('./recent-writes.cjs').createRecentWrites();
+  // #2952: the newest turn per account and chat, so a card answered after its client left runs only for that one.
+  const turnMarks = require('./chat-card-wait.cjs').createTurnMarks();
   // #1863 D2: chat turns in flight in this process, so an unused pre-load is never unloaded under another turn.
   let turnsInFlight = 0;
   async function handleChat(req, res, body, authn) {
@@ -356,6 +358,7 @@ function createChatHandler({
       // Track R16: a journal the front's native executor feeds (rust-chat-journal.cjs) is finished by its op; one held
       // for a hand-off that did not happen (any return or throw before the cut) is let go of and finished here.
       if (!execution.journalHeld) { execution.releaseJournal?.(); preparation?.finish(); }
+      execution.turnMark?.end();
       // #679: the client went away mid-reply (reload, closed tab). Keep the reply as stopped, with
       // any write that ran, after the user message the client saved as the turn started.
       let keep;
@@ -427,8 +430,12 @@ function createChatHandler({
     // (IncomingMessage 'close' is not usable here: it fires as soon as the
     // request body has been read, long before the response finishes.)
     const chatSignal = new AbortController();
+    // #2952: a client that leaves while an approval card is open no longer stops the turn at once; the card
+    // waits on for its own timeout (chat-card-wait.cjs). At any other moment the turn stops here, as before.
+    const cardWait = require('./chat-card-wait.cjs').createCardWait({ turn: chatSignal });
+    execution.turnMark = turnMarks.start(authn?.user?.id, typeof body.chatId === 'string' ? require('./chat-lists.cjs').safeChatId(body.chatId) : '');
     res.on('close', () => {
-      if (!res.writableEnded) chatSignal.abort();
+      if (!res.writableEnded) cardWait.clientLeft();
     });
     // A write to a socket the client already killed must not surface as an
     // unhandled 'error' and crash the (single) server process.
@@ -696,14 +703,14 @@ function createChatHandler({
     // before it ends. Diary exchanges have their own journal (diary-jobs.cjs) and are not touched.
     const record = typeof body.chatId === 'string' && body.chatId && !spaceId?.startsWith('diary') && !body.compactOnly && chatWorkspace
       ? require('./chat-interrupted-turn.cjs').createTurnRecord() : null;
-    if (record) Object.assign(execution, { record, workspace: chatWorkspace, aborted: () => chatSignal.signal.aborted });
+    if (record) Object.assign(execution, { record, workspace: chatWorkspace, aborted: () => chatSignal.signal.aborted || cardWait.left() });
     // #1507: the partial reply is saved every few seconds, so a reload or a restart keeps what was written.
     // (keyed by the same sanitised id the history route reads, so the two always agree.)
     const partialId = record ? require('./chat-lists.cjs').safeChatId(body.chatId) : null;
     if (partialId) execution.partials = require('./chat-partial.cjs').startPartialSaves({ dir: chatWorkspace.dir, chatId: partialId, record });
     // An error raised after the client left is the disconnect itself (an aborted compaction or
     // request), not a failed reply: the kept reply must not be dropped as failed (#679 review).
-    const send = (obj) => { preparation?.event(obj); if (!(obj?.type === 'error' && chatSignal.signal.aborted)) record?.observe(obj); if (!res.destroyed && !chatSignal.signal.aborted) res.write(eventWire.frame(obj)); };
+    const send = (obj) => { preparation?.event(obj); if (!(obj?.type === 'error' && chatSignal.signal.aborted)) record?.observe(obj); if (!res.destroyed && !chatSignal.signal.aborted && !cardWait.left()) res.write(eventWire.frame(obj)); };
 
     // One streamed journaled exchange; never retry implicitly after a disconnect.
     if (spaceId === 'diary') {
@@ -2565,8 +2572,7 @@ function createChatHandler({
                 notRunResults.add(result);
                 return result;
               };
-              if (!(await openApproval({ id: approvalId, userId, chatId: grantChat, scope: writeGrantScope, binding: permissionBinding, once: specialistPageSave.neverStanding(tc.name) }))) return notAsked();
-              send({
+              const pendingCard = {
                 type: 'tool_pending',
                 id: approvalId,
                 index: toolOffset + toolIndex, // same index the `tool` events used, so the UI updates that chip
@@ -2579,8 +2585,22 @@ function createChatHandler({
                 ...(repeat ? { repeatOf: true } : {}),
                 ...(specialistPageSave.neverStanding(tc.name) ? { once: true } : {}),
                 ...(provenanceHits.length ? { provenance: provenanceHits } : {}),
+              };
+              // #2952: the registry keeps what the card shows, so the account's reloaded or second tab can show it again.
+              if (!(await openApproval({ id: approvalId, userId, chatId: grantChat, scope: writeGrantScope, binding: permissionBinding, once: specialistPageSave.neverStanding(tc.name), card: require('./chat-card-wait.cjs').cardOf(pendingCard) }))) return notAsked();
+              send(pendingCard);
+              // #2952: the wait goes on after the client leaves (a turn that keeps a record only); an approval given
+              // then runs this one call if the turn is still the chat's newest and its user message is still last.
+              const keptChat = record && grantChat ? require('./chat-lists.cjs').safeChatId(body.chatId) : '';
+              const turnMark = execution.turnMark;
+              const decision = await cardWait.decide({
+                ask: (abortSignal) => awaitApproval({ id: approvalId, userId, chatId: grantChat, scope: writeGrantScope, binding: permissionBinding, abortSignal, once: specialistPageSave.neverStanding(tc.name) }),
+                keep: keptChat && turnMark && typeof chatWorkspace?.transcripts?.read === 'function' ? {
+                  position: () => require('./chat-card-wait.cjs').endsWithUser(chatWorkspace.transcripts, keptChat, message),
+                  withdrawn: () => !turnMark.latest() || require('./chat-lists.cjs').readTombstones(chatWorkspace.dir).has(keptChat),
+                  waiting: () => { res.emit('noevia:card-wait'); },
+                } : null,
               });
-              const decision = await awaitApproval({ id: approvalId, userId, chatId: grantChat, scope: writeGrantScope, binding: permissionBinding, abortSignal: chatSignal.signal, once: specialistPageSave.neverStanding(tc.name) });
               if (decision !== 'approve') {
                 // A refusal is a normal conversational turn: the model is told
                 // plainly so it can offer an alternative, rather than the stream
@@ -2709,6 +2729,8 @@ function createChatHandler({
             }
             return result;
           });
+          // #2952: a call approved after the client left was the turn's last act; the turn now ends as one its client left.
+          cardWait.callDone();
           // The chip gets the real result; this is the model's copy. Most
           // tools cap themselves, so this is a no-op for them — it is here so a
           // tool that does not cannot quietly spend the whole prefill budget.

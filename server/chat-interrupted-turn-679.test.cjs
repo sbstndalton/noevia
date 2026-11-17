@@ -147,15 +147,70 @@ test('a reload after an approved write keeps its applied record and the "1 chang
   assert.deepEqual(reply.paused, { reason: 'stopped', applied: 1 });
 });
 
-test('a reload while an approval card is open: the write never runs, is not "declined", and cannot be approved later', async (t) => {
-  let approvalId = null;
-  const h = harness(t, { onPending: (card, _state, disconnect) => { approvalId = card.id; setImmediate(disconnect); } });
-  store(h.a, 'chat-679', [{ role: 'user', content: 'Append it.' }]);
+// sbstndalton/noevia#2952 (the Node turn's half of #2936 / #2490): a client that leaves while an approval card is
+// open no longer withdraws the card. The turn waits on for the question's own timeout; an approval given from a
+// reloaded or second tab runs that one call if the turn's user message is still the transcript's last entry and
+// no newer turn started in the chat, and the turn then ends as one its client left. Before #2952 the card was
+// withdrawn at once (#679) and each of the "card stays" cases below failed.
+const ASK = { role: 'user', content: 'Append it.' };
+/** A turn whose client leaves as soon as its card is open; `then(card, h)` runs 20 ms later, the card still open. */
+function leftAtCard(t, { then = () => {}, options = {} } = {}) {
+  const seen = { id: null, openAfterLeaving: null, waits: 0 };
+  const h = harness(t, { ...options, onPending: (card, state, disconnect) => {
+    seen.id = card.id;
+    state.res.on('noevia:card-wait', () => { seen.waits += 1; });
+    setImmediate(() => {
+      disconnect();
+      setTimeout(() => { seen.openAfterLeaving = h.approvals.pendingApprovals?.has(card.id); then(card, h); }, 20);
+    });
+  } });
+  store(h.a, 'chat-679', [ASK]);
   h.state.turns.push([toolCall('synthetic_append', APPEND, 'call-1')], [say('never requested')]);
-  await h.send({ message: 'Append it.' });
+  return { h, seen };
+}
+const decideLater = (decision) => (card, h) => h.approvals.pendingApprovals.get(card.id).decide(decision);
+
+test('#2952: a reload while an approval card is open keeps the card; approved afterwards, the write runs exactly once and the turn ends', async (t) => {
+  const { h, seen } = leftAtCard(t, { then: decideLater('approve') });
+  const events = await h.send({ message: ASK.content });
+  assert.equal(seen.openAfterLeaving, true, 'the card is still open after the client left');
+  assert.equal(seen.waits, 1, 'the turn said once that it waits on without its client');
+  assert.equal(h.state.executed.length, 1, 'the approved write ran exactly once');
+  assert.equal(h.state.requests.length, 1, 'the model is asked nothing more after the call');
+  assert.equal(h.approvals.pendingApprovals.has(seen.id), false, 'the answer was consumed: a second one has nothing to approve');
+  assert.equal(events.some((e) => e.type === 'tool_result' || e.type === 'done'), false, 'nothing is written to the client that left');
+  const history = readStored(h.a, 'chat-679');
+  assert.equal(history.length, 2, JSON.stringify(history));
+  const call = history[1].toolCalls[0];
+  assert.deepEqual({ status: call.status, applied: call.applied, target: call.target }, { status: 'done', applied: true, target: TARGET }, 'the kept reply has the call with its result');
+  assert.match(call.result, /^Appended 10 chars/);
+  assert.deepEqual(history[1].paused, { reason: 'stopped', applied: 1 }, 'kept as a reply its client left, with the "1 change was saved" note');
+  assert.equal(history[1].interrupted, true);
+});
+
+test('#2952: declined after the client left: the write does not run and the turn ends as stopped', async (t) => {
+  const { h, seen } = leftAtCard(t, { then: decideLater('deny') });
+  await h.send({ message: ASK.content });
+  assert.equal(seen.openAfterLeaving, true);
+  assert.equal(h.state.executed.length, 0);
+  assert.equal(h.state.requests.length, 1, 'no further model round');
+  const history = readStored(h.a, 'chat-679');
+  assert.equal(history.length, 2);
+  assert.equal(history[1].toolCalls[0].status, 'stopped');
+  assert.equal(history[1].toolCalls[0].applied, undefined);
+  assert.equal(history[1].paused, undefined, 'nothing was saved, so no change note');
+  assert.equal(history[1].model, 'Stopped');
+});
+
+test('#2952: nobody answers after the client left: the card is withdrawn at the question\'s own timeout and nothing runs', async (t) => {
+  const { h, seen } = leftAtCard(t, { options: { approvals: createApprovals({ timeoutMs: 150 }) } });
+  const started = Date.now();
+  await h.send({ message: ASK.content });
+  assert.equal(seen.openAfterLeaving, true, 'still open 20 ms after the client left');
+  assert.ok(Date.now() - started >= 140, 'the turn waited for the question\'s timeout');
+  assert.equal(h.approvals.pendingApprovals.has(seen.id), false, 'the approval is gone: a late Allow has nothing to approve');
   assert.equal(h.state.executed.length, 0, 'the pending write did not run');
   assert.equal(h.state.requests.length, 1, 'no further model round after the disconnect');
-  assert.equal(h.approvals.pendingApprovals.has(approvalId), false, 'the approval is gone: a late Allow has nothing to approve');
   const history = readStored(h.a, 'chat-679');
   assert.equal(history.length, 2);
   const call = history[1].toolCalls[0];
@@ -167,35 +222,154 @@ test('a reload while an approval card is open: the write never runs, is not "dec
   assert.equal(history[1].model, 'Stopped');
 });
 
-// Port contract S9: the same rule through the Rust front's approval registry (a loopback stand-in
-// for its /v1/approvals ops). The turn's Stop drops its wait, so the front withdraws the question.
-test('S9: a reload while a registry approval card is open: stopped, not declined, and the front withdraws it', async (t) => {
+test('#2952: an approval after the transcript moved on is stale: the call is not run (a newer message, the same text sent again, or the tab\'s own stopped reply)', async (t) => {
+  const cases = {
+    'a newer user message': [ASK, { role: 'user', content: 'Something else.' }],
+    'the same text sent again': [ASK, { role: 'assistant', content: 'No.' }, ASK],
+    'the same text appended directly': [ASK, ASK],
+    // Stop pressed in the tab: its request is dropped like a closed tab's, and the tab saves its own stopped reply.
+    'Stop pressed, the tab saved its stopped reply': [ASK, { role: 'assistant', content: '', model: 'Stopped' }],
+    'the transcript is gone': null,
+  };
+  for (const [name, later] of Object.entries(cases)) {
+    const { h, seen } = leftAtCard(t, { then: (card, hh) => {
+      if (later) store(hh.a, 'chat-679', later); else fs.rmSync(hh.a.historyPath('chat-679'), { force: true });
+      hh.approvals.pendingApprovals.get(card.id).decide('approve');
+    } });
+    await h.send({ message: ASK.content });
+    assert.equal(seen.openAfterLeaving, true, name);
+    assert.equal(h.state.executed.length, 0, `${name}: the call is not run`);
+    assert.equal(h.state.requests.length, 1, `${name}: no further model round`);
+    const history = readStored(h.a, 'chat-679');
+    if (!later) assert.equal(history, null, `${name}: nothing is written back`);
+    else if (later.at(-1) !== ASK) assert.deepEqual(history, later, `${name}: the transcript is left as it was`);
+    else assert.equal(history.at(-1).toolCalls[0].status, 'stopped', `${name}: kept as stopped, never as done`);
+  }
+});
+
+test('#2952: a newer turn in the chat makes the older turn\'s card stale, whatever the transcript says', async (t) => {
+  let first = null, firstRes = null;
+  const h = harness(t, { onPending: (card, state) => { if (!first) { first = card; firstRes = state.res; } } });
+  store(h.a, 'chat-679', [ASK]);
+  h.state.turns.push([toolCall('synthetic_append', APPEND, 'call-1')]);
+  const older = h.send({ message: ASK.content });
+  for (let i = 0; i < 200 && !first; i++) await new Promise((r) => setTimeout(r, 5));
+  firstRes.emit('close'); // the tab reloads while the card is open
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(h.approvals.pendingApprovals.has(first.id), true, 'the card is still open');
+  // The reloaded tab sends again (a retry: the transcript is unchanged), and that turn finishes.
+  h.state.turns.push([say('A new answer.')]);
+  const newer = await h.send({ message: ASK.content });
+  assert.equal(newer.at(-1).type, 'done');
+  h.approvals.pendingApprovals.get(first.id).decide('approve');
+  await older;
+  assert.equal(h.state.executed.length, 0, 'the older turn\'s call is not run');
+});
+
+test('#2952: a chat deleted while its card waits without a client ends the wait; nothing runs', async (t) => {
+  const { h, seen } = leftAtCard(t, { then: (_card, hh) => { require('./chat-lists.cjs').addTombstone(hh.a.dir, 'chat-679'); } });
+  const started = Date.now();
+  await h.send({ message: ASK.content });
+  assert.ok(Date.now() - started < 10000, 'long before the question\'s five minutes');
+  assert.equal(h.approvals.pendingApprovals.has(seen.id), false, 'the card is withdrawn');
+  assert.equal(h.state.executed.length, 0);
+  assert.ok(!(readStored(h.a, 'chat-679') || []).some((e) => e && e.role === 'assistant'), 'a deleted chat is not written back');
+});
+
+test('#2952: a turn that keeps no record (no chat id) still withdraws its card the moment the client leaves', async (t) => {
+  let approvalId = null;
+  const h = harness(t, { onPending: (card, _state, disconnect) => { approvalId = card.id; setImmediate(disconnect); } });
+  h.state.turns.push([toolCall('synthetic_append', APPEND, 'call-1')], [say('never requested')]);
+  const started = Date.now();
+  await h.send({ message: ASK.content, chatId: undefined });
+  assert.ok(Date.now() - started < 2000);
+  assert.equal(h.approvals.pendingApprovals.has(approvalId), false, 'the approval is gone: a late Allow has nothing to approve');
+  assert.equal(h.state.executed.length, 0, 'the pending write did not run');
+  assert.equal(h.state.requests.length, 1);
+});
+
+test('#2952: a client that leaves while no card is open stops the turn at once, as before; a card answered in the tab is unchanged', async (t) => {
+  const h = harness(t, { onPending: (card) => { setImmediate(() => h.approvals.pendingApprovals.get(card.id).decide('approve')); } });
+  store(h.a, 'chat-679', [ASK]);
+  h.state.turns.push([toolCall('synthetic_append', APPEND, 'call-1')], [say('Done: the line'), DISCONNECT, say(' was added.')]);
+  const events = await h.send({ message: ASK.content });
+  assert.equal(h.state.executed.length, 1);
+  assert.equal(h.state.requests.length, 2, 'with the client there, the turn goes on to the next model round');
+  assert.ok(events.some((e) => e.type === 'tool_result' && e.applied === true), 'the result reached the client');
+  assert.equal(events.some((e) => e.type === 'done'), false, 'then the client left mid-text and the turn stopped');
+  assert.equal(readStored(h.a, 'chat-679')[1].content, 'Done: the line');
+});
+
+// Port contract S9: the same rules through the Rust front's approval registry (a loopback stand-in for its
+// /v1/approvals ops). Since #2952 the turn keeps its wait after the client leaves, so the front keeps the question,
+// with what the card shows, and lists it for the owner's reloaded or second tab (GET /api/tool-approvals?chat=).
+async function registryHarness(t, onLeft) {
   const { startFakeApprovalStore } = require('../tests/server/fake-approval-store.cjs');
   const fake = await startFakeApprovalStore();
   t.after(() => fake.close());
   const client = require('./project-store-client.cjs').createClient({ port: fake.port, token: fake.token });
   const registry = require('./rust-approval-registry.cjs').createApprovalRegistry({ approvals: client.approvals });
-  let approvalId = null;
+  const seen = { id: null };
   const h = harness(t, {
     approvals: registry, openApproval: registry.openApproval,
-    onPending: (card, _state, disconnect) => { approvalId = card.id; setTimeout(disconnect, 50); },
+    onPending: (card, _state, disconnect) => { seen.id = card.id; setTimeout(() => { disconnect(); setTimeout(() => onLeft(fake, card.id), 50); }, 50); },
   });
-  store(h.a, 'chat-679', [{ role: 'user', content: 'Append it.' }]);
+  store(h.a, 'chat-679', [ASK]);
   h.state.turns.push([toolCall('synthetic_append', APPEND, 'call-1')], [say('never requested')]);
-  const events = await h.send({ message: 'Append it.' });
+  return { h, fake, seen };
+}
+
+test('S9 #2952: a reload while a registry approval card is open: the wait is kept, the card is listed with its content, and Allow from another tab runs it once', async (t) => {
+  const at = {};
+  const { h, fake, seen } = await registryHarness(t, (store_, id) => {
+    at.dropped = [...store_.dropped];
+    at.listed = store_.listed('synthetic-user-a', 'chat-679');
+    at.others = store_.listed('synthetic-user-b', 'chat-679');
+    at.first = store_.answer('synthetic-user-a', id, { outcome: 'approve' });
+    at.second = store_.answer('synthetic-user-a', id, { outcome: 'approve' });
+  });
+  const events = await h.send({ message: ASK.content });
   const pending = events.find((e) => e.type === 'tool_pending');
-  assert.equal(pending.id, approvalId);
+  assert.equal(pending.id, seen.id);
   const opened = fake.seen.find((s) => s.op === 'open');
   assert.deepEqual({ id: opened.body.id, user: opened.body.user, kind: opened.body.kind, chat: opened.body.chat },
-    { id: approvalId, user: 'synthetic-user-a', kind: 'write', chat: 'chat-679' }, 'opened at the front before the card was shown');
+    { id: seen.id, user: 'synthetic-user-a', kind: 'write', chat: 'chat-679' }, 'opened at the front before the card was shown');
   assert.ok(fake.seen.indexOf(opened) < fake.seen.findIndex((s) => s.op === 'wait'));
-  for (let i = 0; i < 100 && !fake.dropped.includes(approvalId); i++) await new Promise((r) => setTimeout(r, 10));
-  assert.deepEqual(fake.dropped, [approvalId], 'the wait was dropped when the client left');
-  assert.equal(fake.answer('synthetic-user-a', approvalId, { outcome: 'approve' }), false, 'a late Allow has nothing to approve');
+  assert.deepEqual(at.dropped, [], 'the wait was not dropped when the client left');
+  // The listing a reloaded tab reads: the same shape the web client reads for the front's own turns (#2936).
+  const { type: _type, ...card } = pending;
+  assert.deepEqual(at.listed, [{ id: seen.id, kind: 'write', once: false, card }], 'listed for its owner with what the card shows');
+  assert.deepEqual({ id: card.id, name: card.name, args: card.args, target: card.target }, { id: seen.id, name: 'synthetic_append', args: JSON.stringify(APPEND), target: TARGET });
+  assert.equal(JSON.stringify(card).includes('canonicalChatId'), false, 'never the binding');
+  assert.deepEqual(at.others, [], 'never listed for another account');
+  assert.equal(at.first, true, 'Allow from the other tab is taken');
+  assert.equal(at.second, false, 'a second answer has nothing to approve');
+  assert.equal(h.state.executed.length, 1, 'the write ran exactly once');
+  assert.equal(h.state.requests.length, 1, 'no further model round');
+  assert.equal(fake.seen.some((s) => s.op === 'cancel'), false);
+  const call = readStored(h.a, 'chat-679')[1].toolCalls[0];
+  assert.deepEqual({ status: call.status, applied: call.applied }, { status: 'done', applied: true });
+});
+
+test('S9 #2952: the registry\'s timeout after the client left: stopped, not declined; and a turn without a record still drops its wait', async (t) => {
+  const { h, fake, seen } = await registryHarness(t, (store_, id) => { store_.answer('synthetic-user-a', id, { outcome: 'timeout' }); });
+  await h.send({ message: ASK.content });
+  assert.deepEqual(fake.dropped, []);
+  assert.equal(fake.listed('synthetic-user-a', 'chat-679').length, 0, 'nothing left listed');
   assert.equal(h.state.executed.length, 0, 'the pending write did not run');
   const call = readStored(h.a, 'chat-679')[1].toolCalls[0];
   assert.equal(call.status, 'stopped', 'shown as stopped, not declined');
   assert.match(call.result, /stopped before synthetic_append was approved, so it was not run/);
+  assert.ok(seen.id);
+
+  // #679, unchanged for a turn with no transcript to check a late answer against: the wait is dropped and the front withdraws the question.
+  const bare = await registryHarness(t, () => {});
+  fs.rmSync(bare.h.a.historyPath('chat-679'), { force: true });
+  await bare.h.send({ message: ASK.content, chatId: undefined });
+  for (let i = 0; i < 100 && !bare.fake.dropped.includes(bare.seen.id); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(bare.fake.dropped, [bare.seen.id], 'the wait was dropped when the client left');
+  assert.equal(bare.fake.answer('synthetic-user-a', bare.seen.id, { outcome: 'approve' }), false, 'a late Allow has nothing to approve');
+  assert.equal(bare.h.state.executed.length, 0);
 });
 
 test('S9: a registry that cannot be asked leaves the write not run and the card never shown', async (t) => {

@@ -82,8 +82,14 @@ async function startFakeApprovalStore({ token = 'synthetic-store-token-012345678
     if (q.waiter) q.waiter(outcome); else q.answer = outcome;
     return true;
   }
+  /** The front's GET /api/tool-approvals?chat= for `user` (approval_registry.rs open_in, tool_approval_routes.rs list):
+   *  the account's own unanswered questions in that chat, with the card content the open carried (#2936, #2952). */
+  function listed(user, chat) {
+    return [...questions.entries()].filter(([, q]) => q.user === user && q.chat === chat && !q.answer)
+      .map(([id, q]) => ({ id, kind: q.kind, once: q.once === true, ...(q.card && typeof q.card === 'object' ? { card: q.card } : {}) }));
+  }
   const close = () => new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); });
-  return { port, token, seen, dropped, down, questions, grants, answer, close };
+  return { port, token, seen, dropped, down, questions, grants, answer, listed, close };
 }
 
 module.exports = { startFakeApprovalStore };
