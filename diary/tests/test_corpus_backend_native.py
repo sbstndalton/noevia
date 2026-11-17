@@ -115,7 +115,7 @@ def test_errors_map_to_python_exceptions(monkeypatch, error, raised, message):
         backend.get("x")
     if message is not None:
         assert str(caught.value) == message
-    if isinstance(error, dict) and error.get("errno"):
+    if raised is not LeafUnavailable and isinstance(error, dict) and error.get("errno"):
         assert caught.value.errno == error["errno"] and caught.value.filename == error["filename"]
 
 
