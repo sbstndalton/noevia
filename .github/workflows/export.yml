@@ -23,7 +23,7 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
     name: Required native conversation export contracts (#1315)
     # Heavy job: runner chosen by the repository variable CI_RUNNER_HEAVY (see ci.yml, job rust).
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER_HEAVY || '["ubuntu-latest"]') }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER_HEAVY || '{}')['export-native'] || 'ubuntu-latest' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
