@@ -498,6 +498,24 @@ async fn drive(
     if let Some(body) = shadow {
         crate::chat_prepare_shadow::spawn(Arc::clone(&app), user_dir.clone(), body, frame);
     }
+    // #2936: where this turn's user message sits in the transcript when the turn starts; a card answered
+    // after the client left runs only while the transcript still ends there (same length, same entry).
+    let answers = match p
+        .record
+        .then(|| p.title.chat_id.clone())
+        .filter(|c| !c.is_empty())
+    {
+        Some(c) => {
+            let mark = TurnMark::start(&user, &c);
+            let (d, u, cc, m) = (data_dir.clone(), user.clone(), c.clone(), p.message.clone());
+            let at = tokio::task::spawn_blocking(move || ends_with_user(&d, &u, &cc, &m))
+                .await
+                .ok()
+                .flatten();
+            Some((c, p.message.clone(), at, mark))
+        }
+        None => None,
+    };
     let host = Arc::new(FrontHost {
         app: Arc::clone(&app),
         user,
@@ -512,11 +530,7 @@ async fn drive(
         approvals,
         client: engine_client(),
         hold: tokio::sync::watch::Sender::new(false),
-        answers: p
-            .record
-            .then(|| p.title.chat_id.clone())
-            .filter(|c| !c.is_empty())
-            .map(|c| (c, p.message.clone())),
+        answers,
     });
     for v in &forwarded {
         host.observe(v, false);
@@ -775,9 +789,74 @@ pub(crate) struct FrontHost {
     /// True while the turn waits on an open card, and then runs the call it approves, after its client
     /// left (#2936, #2490): the turn is not "left" meanwhile. Cleared once that call ran or was refused.
     hold: tokio::sync::watch::Sender<bool>,
-    /// The saved chat and the user message this turn answers (`None`: the turn keeps no record), which
-    /// must still be the transcript's last entry for a card answered after the client left to run.
-    answers: Option<(String, String)>,
+    /// The saved chat, the user message this turn answers and the transcript's length when the turn
+    /// started with that message as its last entry (`None`: the turn keeps no record). A card answered
+    /// after the client left runs only while the transcript still has that length and ends with it.
+    /// The [`TurnMark`] says whether a newer native turn started in that chat since (any retry, regenerate or
+    /// resend, whatever its text).
+    answers: Option<(String, String, Option<usize>, Arc<TurnMark>)>,
+}
+
+/// The transcript's length when its last entry is the user message `message` (#2936): a newer message, even
+/// with the same text, makes the transcript longer.
+fn ends_with_user(data: &Path, user: &str, chat: &str, message: &str) -> Option<usize> {
+    let now = server_projects::transcript::read(data, user, chat).ok()?;
+    let JValue::Arr(h) = &now.history else {
+        return None;
+    };
+    let last = h.last()?;
+    (last.get("role").as_str() == Some("user") && last.get("content").as_str() == Some(message))
+        .then_some(h.len())
+}
+
+/// The newest native turn per (user, chat) on this front (#2936): a card answered after its client left runs only
+/// while no newer turn started in that chat. In memory, as the open cards are (a restart clears both; one front
+/// process, no guard across instances); an entry lives while its turn does. The mark is taken as soon as core has
+/// handed the turn off (the first point the chat is known here), before the transcript is read and before any card
+/// can open; a newer turn core keeps itself, or one refused before its hand-off, takes no mark, and then only the
+/// transcript check ([`ends_with_user`]) guards. A newer turn that took a mark and ended removes its entry: the older
+/// mark stays stale (its late approvals run nothing).
+struct TurnMark {
+    key: (String, String),
+    turn: u64,
+}
+
+static TURNS: std::sync::LazyLock<Mutex<std::collections::HashMap<(String, String), u64>>> =
+    std::sync::LazyLock::new(Mutex::default);
+static NEXT_TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+impl TurnMark {
+    /// The id is allocated and installed under one lock, so the mark installed last is always the newest. A poisoned
+    /// map installs nothing: that mark is never the latest (its late approvals run nothing).
+    fn start(user: &str, chat: &str) -> Arc<Self> {
+        let key = (user.to_string(), chat.to_string());
+        let turn = match TURNS.lock() {
+            Ok(mut turns) => {
+                let turn = NEXT_TURN.fetch_add(1, Ordering::Relaxed);
+                turns.insert(key.clone(), turn);
+                turn
+            }
+            Err(_) => 0,
+        };
+        Arc::new(Self { key, turn })
+    }
+
+    /// Whether this is still the newest turn in its chat (a poisoned map answers no).
+    fn latest(&self) -> bool {
+        TURNS
+            .lock()
+            .is_ok_and(|turns| turns.get(&self.key) == Some(&self.turn))
+    }
+}
+
+impl Drop for TurnMark {
+    fn drop(&mut self) {
+        if let Ok(mut turns) = TURNS.lock() {
+            if turns.get(&self.key) == Some(&self.turn) {
+                turns.remove(&self.key);
+            }
+        }
+    }
 }
 
 /// An engine answer being read.
@@ -839,15 +918,15 @@ impl FrontHost {
     }
 
     /// The client left while the card `id` was open (#2936, #2490): the turn waits on for the question's own
-    /// timeout, so a reloaded or another tab can answer it. Approved while this turn's user message is still
-    /// the chat's last entry, the turn runs that one call ([`Self::hold`] until then) and ends; any other
+    /// timeout, so a reloaded or another tab can answer it. Approved while the transcript still ends with this
+    /// turn's user message at the position it had when the turn started, the turn runs that one call ([`Self::hold`] until then) and ends; any other
     /// answer, silence, or a newer message in the chat ends it as stopped, without writing anything.
     async fn wait_after_leaving(
         &self,
         id: &str,
         wait: Pin<Box<dyn std::future::Future<Output = String> + Send>>,
     ) -> String {
-        let Some((chat, message)) = self.answers.clone() else {
+        let Some((chat, message, at, mark)) = self.answers.clone() else {
             drop(wait);
             self.approvals.cancel(&self.user, id);
             return "aborted".into();
@@ -856,20 +935,12 @@ impl FrontHost {
         let answer = wait.await;
         if answer == "approve" {
             let (data, user) = (self.data_dir.clone(), self.user.clone());
-            let last = tokio::task::spawn_blocking(move || {
-                server_projects::transcript::read(&data, &user, &chat).is_ok_and(|now| {
-                    let last = match &now.history {
-                        JValue::Arr(h) => h.last(),
-                        _ => None,
-                    };
-                    last.is_some_and(|last| {
-                        last.get("role").as_str() == Some("user")
-                            && last.get("content").as_str() == Some(message.as_str())
-                    })
-                })
-            })
-            .await
-            .unwrap_or(false);
+            let now =
+                tokio::task::spawn_blocking(move || ends_with_user(&data, &user, &chat, &message))
+                    .await
+                    .ok()
+                    .flatten();
+            let last = at.is_some() && now == at && mark.latest();
             if last {
                 return answer;
             }
@@ -1890,6 +1961,46 @@ fn uuid_v4() -> String {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_starts_leave_the_last_installed_mark_newest() {
+        let marks: Vec<Arc<TurnMark>> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..16)
+                .map(|_| s.spawn(|| TurnMark::start("qa-user-race", "qa-chat-race")))
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        // Exactly one is the latest, and it holds the highest id (allocation and insert are one step).
+        let latest: Vec<_> = marks.iter().filter(|m| m.latest()).collect();
+        let top = marks.iter().map(|m| m.turn).max().unwrap();
+        assert_eq!(latest.iter().map(|m| m.turn).collect::<Vec<_>>(), [top]);
+    }
+
+    #[test]
+    fn a_newer_turn_in_the_chat_makes_the_older_one_stale() {
+        let old = TurnMark::start("qa-user-mark", "qa-chat-1");
+        assert!(old.latest());
+        let other_chat = TurnMark::start("qa-user-mark", "qa-chat-2");
+        let other_user = TurnMark::start("qa-user-mark-2", "qa-chat-1");
+        assert!(old.latest() && other_chat.latest() && other_user.latest());
+        // A retry, regenerate or resend in the same chat: the old turn is no longer the newest, whatever its text.
+        let newer = TurnMark::start("qa-user-mark", "qa-chat-1");
+        assert!(!old.latest() && newer.latest());
+        // The old turn ending does not take the newer one's entry with it; the newest one's end removes it.
+        drop(old);
+        assert!(newer.latest());
+        // A newer turn that ends (or aborts) first: the older mark stays stale.
+        let older = TurnMark::start("qa-user-mark", "qa-chat-1");
+        let newest = TurnMark::start("qa-user-mark", "qa-chat-1");
+        drop(newest);
+        assert!(!older.latest() && !newer.latest());
+        drop(older);
+        drop(newer);
+        assert!(!TURNS
+            .lock()
+            .unwrap()
+            .contains_key(&("qa-user-mark".to_string(), "qa-chat-1".to_string())));
+    }
 
     #[test]
     fn the_switch_reads_node_native_and_accounts() {
