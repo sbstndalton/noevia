@@ -757,7 +757,6 @@ mod tests {
         let mut want = Vec::new();
         noevia_server::refusal_pins::write(&mut want).unwrap();
         assert_eq!(out, want);
-        assert!(!out.is_empty());
         let mut list = Vec::new();
         assert_eq!(
             refusal_pins_cli([OsString::from("delete-list")].into_iter(), &mut list),

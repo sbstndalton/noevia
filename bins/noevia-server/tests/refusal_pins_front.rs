@@ -110,13 +110,15 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
-/// Every recorded probe the pins answer, once per (method, path).
+/// Every recorded probe the route table alone would pin, once per (method, path): the binary's own pins (which
+/// also leave out what the residual fallback answers) and the probes the front answers itself before its forward.
 fn pinned_probes() -> Vec<(String, String)> {
     let rec = route_pins::embedded().unwrap();
+    let wide = route_pins::PinTable::early(&rec, &noevia_server::owned_routes::answers);
     let mut out = BTreeSet::new();
     for s in &rec.stubs {
         for r in &s.refusals {
-            if refusal_pins::reply_for(&r.method, &r.path).is_some() {
+            if refusal_pins::reply_in(&wide, &r.method, &r.path).is_some() {
                 out.insert((r.method.clone(), r.path.clone()));
             }
         }
@@ -133,8 +135,7 @@ async fn the_pins_answer_what_node_only_refused_and_change_nothing_else() {
 
 async fn sweep() {
     let probes = pinned_probes();
-    // An empty list is a valid table (the front answers every recorded refusal itself): the sweep then only
-    // proves both fronts start and stay signed in.
+    assert!(!probes.is_empty(), "the recording holds refusals the route table forwards");
     let (node_off, hits_off) = recording_node().await;
     let (node_on, hits_on) = recording_node().await;
     let off = start_front(node_off, false).await;
@@ -145,20 +146,17 @@ async fn sweep() {
     for (method, path) in &probes {
         let before = hits_off.lock().unwrap().len();
         let (s_off, h_off, b_off) = ask(&off, method, path).await;
-        let reached_node = hits_off.lock().unwrap().len() > before;
+        let reached_off = hits_off.lock().unwrap().len() > before;
         let before_on = hits_on.lock().unwrap().len();
         let (s_on, h_on, b_on) = ask(&on, method, path).await;
-        assert_eq!(
-            hits_on.lock().unwrap().len(),
-            before_on,
-            "{method} {path} reached Node with the pins on"
-        );
-        assert!(header(&h_on, "x-upstream").is_none(), "{method} {path}");
-        if reached_node {
-            // Off: Node's answer, as today. On: the pin.
+        let reached_on = hits_on.lock().unwrap().len() > before_on;
+        if let Some(pin) = refusal_pins::reply_for(method, path) {
+            // Off: Node's answer, as today. On: the pin, and Node sees nothing.
+            assert!(reached_off, "{method} {path}");
             assert_eq!(header(&h_off, "x-upstream"), Some("1"), "{method} {path}");
+            assert!(!reached_on, "{method} {path} reached Node with the pins on");
+            assert!(header(&h_on, "x-upstream").is_none(), "{method} {path}");
             pinned_here += 1;
-            let pin = refusal_pins::reply_for(method, path).unwrap();
             assert_eq!(s_on, pin.status, "{method} {path}");
             for (k, v) in &pin.headers {
                 assert_eq!(header(&h_on, k), Some(v.as_str()), "{method} {path} {k}");
@@ -176,9 +174,18 @@ async fn sweep() {
             let want: &[u8] = if method == "HEAD" { &[] } else { &pin.body };
             assert_eq!(b_on, want, "{method} {path}");
         } else {
-            // The front answered before its Node forward (its own gate or a residual answer): the pins change
-            // nothing there.
-            assert_eq!((s_on, &b_on), (s_off, &b_off), "{method} {path}");
+            // The front answers before its Node forward (the residual fallback): the pins change nothing there,
+            // including whether that answer reads from Node.
+            assert_eq!(
+                (s_on, &b_on, reached_on),
+                (s_off, &b_off, reached_off),
+                "{method} {path}"
+            );
+            assert_eq!(
+                header(&h_on, "x-upstream"),
+                header(&h_off, "x-upstream"),
+                "{method} {path}"
+            );
             let body = String::from_utf8_lossy(&b_off).chars().take(80).collect();
             let seen = native
                 .entry((s_off, body))

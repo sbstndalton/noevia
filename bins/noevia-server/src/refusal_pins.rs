@@ -17,6 +17,11 @@
 //! through to a Node handler that routes.toml has no row for (sbstndalton/noevia#2929: `POST /api/models/pull`,
 //! `GET /api/models/mtp-artifact`); `route-pins-recheck` lists core literals a remaining `{id}` pin would answer.
 //!
+//! The front's residual fallback (residual_fallback.rs) runs before the forward and owns its answers, so nothing it
+//! answers is pinned ([`front_answers`]). With the compiled-in recording that leaves no pin at all: every refusal
+//! the route table alone would still forward is one the residual fallback answers first. The switch then changes
+//! nothing; the table refills only if a re-record finds a refusal the front neither routes nor answers.
+//!
 //! Inert: the switch is off unless set, and the table is built on first use only. The recording is core 6809eca6's;
 //! a deployment whose core refuses differently must re-record before turning the switch on (route-pins-recheck
 //! reports that as drift).
@@ -66,11 +71,16 @@ pub fn pattern_of(pathname: &str) -> Option<&'static str> {
 
 /// The pinned reply for `method pathname` (Node's WHATWG pathname, no query), if core would only refuse it.
 pub fn reply_for(method: &str, pathname: &str) -> Option<&'static Reply> {
+    reply_in(table(), method, pathname)
+}
+
+/// [`reply_for`] over a given table.
+pub fn reply_in<'t>(table: &'t PinTable, method: &str, pathname: &str) -> Option<&'t Reply> {
     let pattern = pattern_of(pathname)?;
     if held(pattern) {
         return None;
     }
-    table().answer(method, pattern, pathname)
+    table.answer(method, pattern, pathname)
 }
 
 /// The front's answer for a request it would otherwise forward to Node, when that answer is a pinned refusal.

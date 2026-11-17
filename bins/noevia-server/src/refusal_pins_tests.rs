@@ -47,17 +47,12 @@ fn body_of(res: Response<Body>) -> Vec<u8> {
 }
 
 #[test]
-fn the_table_is_not_empty_and_pins_nothing_the_front_answers() {
+fn the_table_pins_nothing_the_front_answers() {
     let rec = rec();
-    let t = table();
-    assert!(
-        !t.is_empty(),
-        "the recording holds refusals the front forwards"
-    );
     for (r, _) in first_refusals(&rec) {
         if reply_for(&r.method, &r.path).is_some() {
             assert!(
-                !owned_routes::answers(&r.method, &r.path),
+                !front_answers(&r.method, &r.path),
                 "{} {} is native and pinned",
                 r.method,
                 r.path
@@ -67,12 +62,15 @@ fn the_table_is_not_empty_and_pins_nothing_the_front_answers() {
 }
 
 /// The replay: every probe the pins answer gets the first stub's exact reply, and that stub runs before sign-in.
+/// Run over the table the route table alone gives (the binary's own leaves out the residual fallback's answers
+/// too and is empty for this recording), so the reply path stays tested.
 #[test]
 fn every_pinned_probe_gets_node_s_first_refusal_byte_for_byte() {
     let rec = rec();
+    let wide = PinTable::early(&rec, &owned_routes::answers);
     let mut answered = 0usize;
     for (r, early) in first_refusals(&rec) {
-        let Some(pin) = reply_for(&r.method, &r.path) else {
+        let Some(pin) = reply_in(&wide, &r.method, &r.path) else {
             continue;
         };
         answered += 1;
@@ -82,7 +80,7 @@ fn every_pinned_probe_gets_node_s_first_refusal_byte_for_byte() {
             r.method, r.path
         );
         assert_eq!(*pin, reply_of(r), "{} {}", r.method, r.path);
-        let res = answer(&r.method, &r.path).expect("a pinned reply is sendable");
+        let res = response(pin, &r.path).expect("a pinned reply is sendable");
         assert_eq!(res.status().as_u16(), r.status, "{} {}", r.method, r.path);
         for (k, v) in &r.headers {
             assert_eq!(
@@ -335,7 +333,7 @@ fn a_reply_http_cannot_carry_stays_node_s() {
 fn the_pins_only_shrink_what_the_front_leaks_to_node() {
     use route_pins::Verdict;
     let rec = rec();
-    let without = route_pins::classify(&rec, &owned_routes::answers);
+    let without = route_pins::classify(&rec, &front_answers);
     let with = route_pins::classify(&rec, &answers_with_pins);
     assert_eq!(without.len(), with.len());
     let mut freed = 0usize;
@@ -382,7 +380,6 @@ fn the_pin_lines_are_unique_in_order_and_name_only_held_free_patterns() {
     write(&mut out).unwrap();
     let text = String::from_utf8(out).unwrap();
     let lines: Vec<&str> = text.lines().collect();
-    assert!(!lines.is_empty());
     let mut sorted = lines.clone();
     sorted.sort_unstable();
     sorted.dedup();
