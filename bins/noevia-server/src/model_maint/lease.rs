@@ -110,6 +110,25 @@ struct State {
     generation: u64,
     node: Option<NodeStart>,
     incarnations: u64,
+    /// sbstndalton/noevia#2972: inferences this front admitted through its own admission latch
+    /// ([`Authority::enter_inference`]) that are still running. Always 0 without that latch.
+    inferences: usize,
+}
+
+/// One inference this front admitted itself (sbstndalton/noevia#2972): while it lives, no maintenance
+/// lease is granted (Node's `maintenance.enter()` count, kept where the lease is decided). Dropped, it
+/// is counted no more and waiting acquirers are woken.
+pub struct Inference {
+    authority: Authority,
+}
+
+impl Drop for Inference {
+    fn drop(&mut self) {
+        let mut state = self.authority.lock();
+        state.inferences = state.inferences.saturating_sub(1);
+        drop(state);
+        self.authority.inner.changed.notify_waiters();
+    }
 }
 
 struct Inner {
@@ -170,6 +189,7 @@ impl Authority {
                     generation: 0,
                     node: None,
                     incarnations: 0,
+                    inferences: 0,
                 }),
                 epoch: random_hex(),
                 changed: tokio::sync::Notify::new(),
@@ -308,6 +328,42 @@ impl Authority {
             .is_some_and(|n| n.incarnation == incarnation)
     }
 
+    /// sbstndalton/noevia#2972, `maintenance.enter()` for this front's own admission latch: counts
+    /// one inference unless a maintenance lease is held or a recovery is owed (`Err`: the holder's
+    /// reason, empty when there is none to show). Check and count in the one step a grant is decided
+    /// in, so a lease and an inference never both start.
+    pub fn enter_inference(&self) -> Result<Inference, String> {
+        let now = Instant::now();
+        let mut state = self.lock();
+        Self::expire(&mut state, now);
+        if let Some(holder) = state.holder.as_ref() {
+            return Err(holder.reason.clone());
+        }
+        if state.recovery_required {
+            return Err(String::new());
+        }
+        state.inferences += 1;
+        Ok(Inference {
+            authority: self.clone(),
+        })
+    }
+
+    /// Resolves at the next change of the table (a grant, a release, an inference that ended).
+    /// Enable it before checking, so a change in between is not missed.
+    pub fn changed(&self) -> tokio::sync::futures::Notified<'_> {
+        self.inner.changed.notified()
+    }
+
+    /// The reason the held lease shows, when one is held.
+    pub fn reason(&self) -> Option<String> {
+        self.lock().holder.as_ref().map(|h| h.reason.clone())
+    }
+
+    /// How many inferences this front admitted itself are running.
+    pub fn inferences(&self) -> usize {
+        self.lock().inferences
+    }
+
     /// Takes the lease now, or refuses with [`Refusal::Busy`]. Check and set in one step.
     pub fn try_acquire(
         &self,
@@ -378,7 +434,12 @@ impl Authority {
             }
         }
         Self::expire(&mut state, now);
-        if state.holder.is_some() || (state.recovery_required && !recovery) {
+        // #2972: an inference this front admitted itself is running; a recovery is not kept waiting
+        // by one (nothing new is admitted while it is owed, and what runs is ending).
+        if state.holder.is_some()
+            || (state.recovery_required && !recovery)
+            || (state.inferences > 0 && !recovery)
+        {
             return Err(Refusal::Busy);
         }
         let bound_node = state.node.as_ref().map(|n| n.incarnation);

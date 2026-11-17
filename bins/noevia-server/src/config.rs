@@ -551,6 +551,11 @@ pub const SETTINGS_ROUTES: &str = "NOEVIA_RUST_SETTINGS_ROUTES";
 /// unset or anything else keeps today's coverage rules exactly.
 pub const LEASE_COVERAGE: &str = "NOEVIA_RUST_LEASE_COVERAGE";
 
+/// sbstndalton/noevia#2972: `rust` makes this front latch its own inference admission leases
+/// (`model_maint::admission_latch`, crates/engine-admission `latch`), so a lease needs no call to Node's
+/// `/internal/inference-admission/lease`; unset or anything else keeps Node's latch exactly as it is.
+pub const ADMISSION_LATCH: &str = "NOEVIA_RUST_ADMISSION_LATCH";
+
 /// The deployment switches retired by sbstndalton/noevia#1071: the routes they moved are always
 /// the front's. A leftover value only earns a warning.
 pub const RETIRED_SWITCHES: &[&str] = &[

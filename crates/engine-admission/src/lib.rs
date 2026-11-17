@@ -24,8 +24,14 @@
 //!   this caller goes away; the call the front then sends with [`Lease::id`] is covered by the lease and enters
 //!   nothing again, so the lease is that call's one gate count.
 //!
+//! [`latch`] (sbstndalton/noevia#2972): the latch registry itself, ported. Where it is installed
+//! ([`latch::install`], the server's `NOEVIA_RUST_ADMISSION_LATCH=rust`), a lease is latched in this
+//! process and no Node call is made for it; a machine's turn is still Node's to count and is asked there.
+//! Not installed (the default), every lease is latched by Node as before.
+//!
 //! [`machines`]: which machine serves a chat role, read from the settings row Node owns.
 pub mod authority;
+pub mod latch;
 pub mod machines;
 
 pub use authority::{Authority, Ticket};
@@ -191,6 +197,11 @@ pub struct Admission {
     base: String,
     token: Option<HeaderValue>,
     authority: Authority,
+    /// This client's own latch registry (tests); the process's one ([`latch::installed`]) otherwise.
+    native: Option<latch::Registry>,
+    /// A client of the process's one authority: only such a client may use the process's latch,
+    /// whose session is that authority's.
+    global: bool,
 }
 
 impl std::fmt::Debug for Admission {
@@ -205,7 +216,28 @@ impl std::fmt::Debug for Admission {
 impl Admission {
     /// A client of this process's one authority ([`authority::global`]).
     pub fn new(base: &str, token: Option<&str>) -> Result<Admission, String> {
-        Self::with_authority(base, token, authority::global().clone())
+        let mut admission = Self::with_authority(base, token, authority::global().clone())?;
+        admission.global = true;
+        Ok(admission)
+    }
+
+    /// A client whose leases are latched by `registry` in this process (sbstndalton/noevia#2972). The
+    /// registry's session must be this client's authority's (its epoch, [`authority::NATIVE_INCARNATION`]).
+    #[must_use]
+    pub fn with_latch(mut self, registry: latch::Registry) -> Admission {
+        self.native = Some(registry);
+        self
+    }
+
+    /// The registry that latches `ask` in this process, if one does. A machine's turn (its assignment,
+    /// readiness and turn count are Node's memory, #1849/#1880) is always latched by Node.
+    fn native_for(&self, ask: &Value) -> Option<latch::Registry> {
+        if ask.get("machine").is_some() {
+            return None;
+        }
+        self.native
+            .clone()
+            .or_else(|| self.global.then(latch::installed).flatten().cloned())
     }
 
     pub fn with_authority(
@@ -230,6 +262,8 @@ impl Admission {
             base: base.trim_end_matches('/').to_owned(),
             token,
             authority,
+            native: None,
+            global: false,
         })
     }
 
@@ -307,6 +341,10 @@ impl Admission {
         timeout: Duration,
         cancel: &Cancel,
     ) -> Result<Lease, Taken> {
+        let native = self.native_for(body);
+        if let Some(registry) = native {
+            return self.take_native(registry, body, timeout, cancel).await;
+        }
         if self.token.is_none() {
             return Err(Taken::NoAnswer);
         }
@@ -314,11 +352,12 @@ impl Admission {
         // From here the ticket is a guard: every early return and every drop gives it back.
         let guard = Arc::new(Held {
             admission: Arc::clone(self),
+            native: None,
             ticket,
             released: AtomicBool::new(false),
             confirmed_until: std::sync::Mutex::new(tokio::time::Instant::now()),
         });
-        let mut pending = Pending(Some(Arc::clone(&guard)));
+        let pending = Pending(Some(Arc::clone(&guard)));
         let Some(req) = self.request(reqwest::Method::PUT, &guard.ticket, "") else {
             return Err(Taken::NoAnswer);
         };
@@ -352,6 +391,56 @@ impl Admission {
             },
         };
         let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        self.granted(guard, pending, status, &parsed, retry_after, sent)
+    }
+
+    /// The same ask of this process's own latch ([`latch`]): the same ticket discipline, deadlines and
+    /// reading of the answer as Node's, with no call to Node and no Node session needed.
+    async fn take_native(
+        self: &Arc<Self>,
+        registry: latch::Registry,
+        body: &Value,
+        timeout: Duration,
+        cancel: &Cancel,
+    ) -> Result<Lease, Taken> {
+        let guard = Arc::new(Held {
+            admission: Arc::clone(self),
+            native: Some(registry.clone()),
+            ticket: self.authority.issue_native(),
+            released: AtomicBool::new(false),
+            confirmed_until: std::sync::Mutex::new(tokio::time::Instant::now()),
+        });
+        let pending = Pending(Some(Arc::clone(&guard)));
+        let sent = tokio::time::Instant::now();
+        let incarnation = guard.ticket.incarnation.to_string();
+        let fence = latch::Fence {
+            epoch: Some(guard.ticket.epoch.as_str()),
+            incarnation: Some(incarnation.as_str()),
+        };
+        let answer = tokio::select! {
+            () = cancel.cancelled() => return Err(Taken::Cancelled),
+            a = tokio::time::timeout(timeout, registry.put(&guard.ticket.id, fence, body, cancel)) => a,
+        };
+        let answer = match answer {
+            Ok(Some(answer)) => answer,
+            Ok(None) => return Err(Taken::Cancelled),
+            Err(_) => return Err(Taken::NoAnswer),
+        };
+        let parsed = answer.body.unwrap_or(Value::Null);
+        let retry_after = answer.retry_after.map(str::to_owned);
+        self.granted(guard, pending, answer.status, &parsed, retry_after, sent)
+    }
+
+    /// Reads a latch's answer to a take: the lease, or why there is none.
+    fn granted(
+        self: &Arc<Self>,
+        guard: Arc<Held>,
+        mut pending: Pending,
+        status: u16,
+        parsed: &Value,
+        retry_after: Option<String>,
+        sent: tokio::time::Instant,
+    ) -> Result<Lease, Taken> {
         if status != 201 {
             let message = parsed.get("error").and_then(Value::as_str);
             return Err(match (status, message) {
@@ -412,7 +501,16 @@ impl Admission {
         })
     }
 
-    async fn renew_once(&self, ticket: &Ticket) -> Option<bool> {
+    async fn renew_once(&self, held: &Held) -> Option<bool> {
+        let ticket = &held.ticket;
+        if let Some(registry) = held.native.as_ref() {
+            let incarnation = ticket.incarnation.to_string();
+            let fence = latch::Fence {
+                epoch: Some(ticket.epoch.as_str()),
+                incarnation: Some(incarnation.as_str()),
+            };
+            return Some(registry.renew(&ticket.id, fence).status == 200);
+        }
         let res = self
             .request(reqwest::Method::POST, ticket, "/renew")?
             .timeout(CALL_TIMEOUT)
@@ -426,7 +524,12 @@ impl Admission {
         }
     }
 
-    async fn release_once(&self, ticket: &Ticket) {
+    async fn release_once(&self, held: &Held) {
+        let ticket = &held.ticket;
+        if let Some(registry) = held.native.as_ref() {
+            registry.give_back(&ticket.id);
+            return;
+        }
         if let Some(req) = self.request(reqwest::Method::DELETE, ticket, "") {
             let _ = req.timeout(CALL_TIMEOUT).send().await;
         }
@@ -444,6 +547,8 @@ fn cancelled() -> Refused {
 
 struct Held {
     admission: Arc<Admission>,
+    /// The registry of this process that latched it; `None`: Node's latch.
+    native: Option<latch::Registry>,
     ticket: Ticket,
     released: AtomicBool,
     /// Until when Node's latch is proven held: the send time of the last confirmed call plus the TTL.
@@ -483,7 +588,7 @@ impl Held {
         }
         self.admission.authority.end(&self.ticket.id);
         let me = Arc::clone(self);
-        Some(async move { me.admission.release_once(&me.ticket).await })
+        Some(async move { me.admission.release_once(&me).await })
     }
 
     fn give_back_detached(self: &Arc<Self>) {
@@ -540,7 +645,7 @@ async fn renew(held: Arc<Held>, ttl: Duration, lost: Cancel, sent: tokio::time::
         }
         // A renewal: raced against every way coverage can end while it is in flight.
         let started = Instant::now();
-        let call = held.admission.renew_once(&held.ticket);
+        let call = held.admission.renew_once(&held);
         tokio::pin!(call);
         let answer = loop {
             let changed = authority.changed();

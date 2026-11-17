@@ -20,6 +20,7 @@
 //! a client that goes away strands neither the work nor its hold (a [`gate::Hold`] is released by the
 //! task, has a deadline, and is given back from `Drop` if the task dies).
 
+pub mod admission_latch;
 pub mod autotune_context;
 pub mod autotune_deps;
 pub mod calibration;
@@ -210,6 +211,9 @@ pub struct Maint {
     pub(crate) node: Arc<node_lease::NodeLeases>,
     /// The maintenance lease authority (row J): the one table of who holds the engine.
     pub authority: lease::Authority,
+    /// sbstndalton/noevia#2972: this front latches its own inference admission leases
+    /// (`NOEVIA_RUST_ADMISSION_LATCH=rust`, [`admission_latch`]); false: Node's latch, as before.
+    pub admission_latch: bool,
     /// #2641: Node's lose-at-margin coverage for leases on Node's gate (`NOEVIA_RUST_LEASE_COVERAGE`).
     pub coverage: gate::Coverage,
     /// #2641: repairs the native auto-tune runner owes and runs itself (its own settle included); the
@@ -375,6 +379,7 @@ impl Maint {
             source_client,
             node,
             authority: lease::Authority::new(),
+            admission_latch: get(crate::config::ADMISSION_LATCH).as_deref() == Some("rust"),
             coverage: gate::Coverage {
                 node: get(crate::config::LEASE_COVERAGE).as_deref() == Some("node"),
                 ..gate::Coverage::default()
@@ -476,6 +481,12 @@ impl Maint {
         let Some(gate) = self.gate.as_ref() else {
             return Err(HoldRefusal::NeedsGate);
         };
+        // sbstndalton/noevia#2972: an inference this front admitted through its own latch is running
+        // (never without `NOEVIA_RUST_ADMISSION_LATCH=rust`): busy, as Node's own count made it. The
+        // local flag is already set here, so an inference entering now sees it (admission_latch.rs).
+        if !recovery && self.authority.inferences() > 0 {
+            return Err(HoldRefusal::Busy);
+        }
         match gate.hold(reason, Duration::ZERO).await {
             Ok(Some(grant)) => Ok(Hold::gated(
                 Arc::clone(&self.local),
