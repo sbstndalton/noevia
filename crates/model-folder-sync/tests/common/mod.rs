@@ -236,11 +236,13 @@ pub fn play(scenario: &Value, dir: &Path) -> Outcome {
     let runs = scenario.get("runs").and_then(Value::as_u64).unwrap_or(1);
     let reports = (0..runs).map(|_| sync.run(&host).to_json()).collect();
     let reentry = host.reentry.borrow().clone();
+    let calls = host.calls.borrow().clone();
+    let logs = host.logs.borrow().clone();
     Outcome {
         reports,
         reentry,
-        calls: host.calls.borrow().clone(),
-        logs: host.logs.borrow().clone(),
+        calls,
+        logs,
         state_after: std::fs::read_to_string(&file).ok(),
     }
 }
