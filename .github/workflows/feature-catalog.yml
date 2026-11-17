@@ -31,6 +31,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: sbstndalton/noevia-rs
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: ${{ steps.catalog.outputs.ref }}
           path: canonical-rs
       - name: Generated mirror and Rust code match canonical bytes

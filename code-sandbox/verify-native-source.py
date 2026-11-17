@@ -147,6 +147,24 @@ def extract(data, prefix, expected, destination):
     return digest
 
 
+def read_token():
+    # noevia-rs is private: the read-only token is the BuildKit secret gh_read in the image build,
+    # else NOEVIA_READ_TOKEN or the host token file. It is sent as a header, never logged.
+    token = os.environ.get('NOEVIA_READ_TOKEN', '')
+    for path in ('/run/secrets/gh_read',
+                 os.environ.get('NOEVIA_READ_TOKEN_FILE') or os.path.expanduser('~/.config/noevia/github-read-token')):
+        if token:
+            break
+        try:
+            with open(path, encoding='ascii') as stream:
+                token = stream.read().strip()
+        except OSError:
+            pass
+    if not token:
+        raise ValueError('no GitHub read token (BuildKit secret gh_read, NOEVIA_READ_TOKEN or the host token file)')
+    return token
+
+
 def main(args):
     if len(args) == 3 and args[0] == 'digest':
         with open(args[1], 'rb') as stream:
@@ -158,8 +176,9 @@ def main(args):
         ref, expected, destination = args[1:]
         if re.fullmatch('[0-9a-f]{40}', ref) is None:
             raise ValueError('invalid reviewed ref')
-        with urllib.request.urlopen(
+        with urllib.request.urlopen(urllib.request.Request(
                 'https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/' + ref,
+                headers={'Authorization': 'Bearer ' + read_token()}),
                 timeout=30) as stream:
             data = bounded(stream, MAX_ARCHIVE)
         print(extract(data, 'noevia-rs-' + ref, expected, destination))

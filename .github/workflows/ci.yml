@@ -33,6 +33,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           # #1290 immutable key-only acceptance input; not a release pin.
           # Twice-fetched archive SHA256 d969984ab011b3ed45279f7d21e3a2925ad2f4fb663a3e88cb3db294c549451c.
           ref: 8937698739754e7c6cee8067b885c5a3be4f2802
@@ -40,12 +41,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-web
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           # Immutable native-fixture guard companion; not a release pin.
           ref: adacbea40d2c0181ea9074026bfb6de34db55027
           path: sib/noevia-web
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           path: sib/noevia-services
       - name: Lay out the noevia-shaped workspace
         # The job default (ws/apps/web or ws/services/...) only exists after this step: since the
@@ -92,7 +95,8 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: Build dav-parse.wasm at the pinned noevia-rs ref
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
+          GH_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
           eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' server/dav-parse.lock)"
@@ -106,7 +110,7 @@ jobs:
           done
           echo "dav-parse NOEVIA_RS_REF $NOEVIA_RS_REF: noevia-rs main is '$status'"
           case "$status" in identical|ahead) ;; *) echo "::error::dav-parse.lock NOEVIA_RS_REF is not reachable from sbstndalton/noevia-rs main ('$status')"; exit 1 ;; esac
-          curl -fsSL "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
+          curl -fsSL -H "Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
           echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/rs.tgz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/rs" && tar -xzf "$RUNNER_TEMP/rs.tgz" --strip-components=1 -C "$RUNNER_TEMP/rs"
           cmp "$RUNNER_TEMP/rs/crates/dav-parse/tests/fixtures/dav-listing.v1.json" tests/fixtures/dav-listing.v1.json
@@ -157,12 +161,13 @@ jobs:
       # Immutable companion source input (rs225), not a release or dav-parse pin.
       - name: Build the reviewed native legacy claim helper
         env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
           CARGO_BUILD_JOBS: '2'
         run: |
           set -euo pipefail
           helper_ref=93ccb24740c3f05d8f2861d9a356c657ba13851c
           helper_sha256=05abdc23f65d4d7533db235138cc7ed2cb1f89c87d28a5dcf41338796c0cb5c1
-          curl -fsSL "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$helper_ref" -o "$RUNNER_TEMP/claim-rs.tgz"
+          curl -fsSL -H "Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$helper_ref" -o "$RUNNER_TEMP/claim-rs.tgz"
           echo "$helper_sha256  $RUNNER_TEMP/claim-rs.tgz" | sha256sum -c -
           mkdir "$RUNNER_TEMP/claim-rs"
           tar -xzf "$RUNNER_TEMP/claim-rs.tgz" --strip-components=1 -C "$RUNNER_TEMP/claim-rs"
@@ -178,6 +183,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-rs
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: e4c9f1eb5cf3d58fd55cee737bcebeaa223d4fe3
           path: native-egress-rs
           persist-credentials: false
@@ -273,14 +279,17 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           path: ws
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-web
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           path: sib/noevia-web
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           path: sib/noevia-services
       - name: Lay out the noevia-shaped workspace
         # The job default (ws/apps/web or ws/services/...) only exists after this step: since the
@@ -319,7 +328,8 @@ jobs:
       - name: Build sandbox-bridge.wasm at the pinned noevia-rs ref
         working-directory: self
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
+          GH_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
           eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|SANDBOX_BRIDGE_WASM_SHA256)=[0-9a-f]+$' code-sandbox/sandbox-bridge.lock)"
@@ -333,7 +343,7 @@ jobs:
           done
           echo "sandbox-bridge NOEVIA_RS_REF $NOEVIA_RS_REF: noevia-rs main is '$status'"
           case "$status" in identical|ahead) ;; *) echo "::error::sandbox-bridge.lock NOEVIA_RS_REF is not reachable from sbstndalton/noevia-rs main ('$status')"; exit 1 ;; esac
-          curl -fsSL "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
+          curl -fsSL -H "Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
           echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/rs.tgz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/rs" && tar -xzf "$RUNNER_TEMP/rs.tgz" --strip-components=1 -C "$RUNNER_TEMP/rs"
           cmp "$RUNNER_TEMP/rs/crates/sandbox-bridge/tests/fixtures/sandbox-bridge.v1.json" tests/fixtures/sandbox-bridge.v1.json
@@ -367,6 +377,8 @@ jobs:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6 (v6.19.2)
         with:
+          secrets: |
+            gh_read=${{ secrets.NOEVIA_READ_TOKEN }}
           context: self/code-sandbox
           file: self/code-sandbox/Dockerfile
           build-args: |
@@ -380,6 +392,8 @@ jobs:
           cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=code-sandbox' || '' }}
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6 (v6.19.2)
         with:
+          secrets: |
+            gh_read=${{ secrets.NOEVIA_READ_TOKEN }}
           context: self/code-sandbox
           file: self/code-sandbox/Dockerfile
           target: native-verifier-fixtures
@@ -390,6 +404,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 06f96d8a1ad023414a513eed3a2ba3358687bea8
           path: native-verifier-profile
       - name: Required native verifier namespace and measured-caller qualification
@@ -429,6 +444,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           # #2069 immutable image recipe retains preserved differential reference inputs.
           # Twice-fetched archive SHA256 635529d872707a36f99da68555fc637ce190aab8b962685b218b8abccafb759c.
           ref: 11b57701442c5a73debd2b7afef8e208e82b2e1e
@@ -436,10 +452,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-web
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           path: sib/noevia-web
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           path: sib/noevia-services
       - name: Lay out the noevia-shaped workspace
         # The job default (ws/apps/web or ws/services/...) only exists after this step: since the
@@ -496,6 +514,8 @@ jobs:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6 (v6.19.2)
         with:
+          secrets: |
+            gh_read=${{ secrets.NOEVIA_READ_TOKEN }}
           context: ${{ env.TREE }}
           file: ws/build/web.Dockerfile
           push: false
