@@ -430,6 +430,21 @@ fn account_role(store: &Store, user_id: &str) -> Result<Option<Role>, StoreError
 }
 
 impl Diary {
+    /// [`Diary::call_file`] for the front's own mirror pass (noevia-server chat_vault_live.rs), which
+    /// writes the account's notes through the same files client as the connector.
+    pub async fn file_call(
+        &self,
+        store: &Arc<Store>,
+        data_dir: &Path,
+        user_id: &str,
+        method: Method,
+        endpoint: &str,
+        body: Option<String>,
+    ) -> Result<JValue, Fault> {
+        self.call_file(store, data_dir, user_id, method, endpoint, body)
+            .await
+    }
+
     /// `callDiaryFile(userId, endpoint, method, body)`: one call to the sidecar as this account.
     async fn call_file(
         &self,

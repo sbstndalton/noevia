@@ -459,9 +459,18 @@ async fn server_main() -> ExitCode {
             }
         };
     // `rust-chat-mirror-v1`: the change-journal consumer and the mirror and brain schedules.
-    if let Some(mirror) = noevia_server::chat_mirror::ChatMirror::start(
+    // `NOEVIA_CHAT_MIRROR_NATIVE_PASS=1` runs the mirror pass in this process (chat_vault_live.rs);
+    // anything else leaves it Node's, over the bridge.
+    let native_pass: Option<std::sync::Arc<dyn noevia_server::chat_vault_pass::Host>> =
+        (std::env::var(noevia_server::chat_vault_live::SWITCH).as_deref() == Ok("1"))
+            .then(|| noevia_server::chat_vault_live::Live::new(std::sync::Arc::clone(&app)))
+            .flatten()
+            .map(|live| live as _);
+    if let Some(mirror) = noevia_server::chat_mirror::ChatMirror::start_native(
         std::sync::Arc::clone(&app.config.research),
         app.config.data_dir.clone(),
+        noevia_server::chat_mirror::Options::default(),
+        native_pass,
     ) {
         mirror.install_nudge_hook();
         let _ = app.chat_mirror.set(mirror);

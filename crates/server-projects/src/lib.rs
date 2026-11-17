@@ -120,6 +120,7 @@ pub mod task_store;
 pub mod text_write;
 pub mod toolbox_picker;
 pub mod transcript;
+pub mod vault_source;
 pub mod upload;
 pub mod uploads_ingest;
 pub mod workspace;

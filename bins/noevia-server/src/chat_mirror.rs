@@ -4,16 +4,19 @@
 //!
 //! This process now decides *when*: it reads each active account's journal in-process
 //! ([`server_projects::journal`]), debounces and coalesces the mirror passes, times the per-chat
-//! idle builds of the brains, and retries with backoff (crate `chat-mirror-sched`). What a mirror
-//! pass or a brain build *does* is still Node's — the Diary file writes, the note rendering, the
-//! reasoner call and its admission — and is reached over the loopback bridge with the per-start
-//! secret, exactly as the research module reaches Node:
+//! idle builds of the brains, and retries with backoff (crate `chat-mirror-sched`). What a brain
+//! build *does* is still Node's — the reasoner call and its admission — and so is, by default, what
+//! a mirror pass does (the Diary file writes, the note rendering). Both are reached over the
+//! loopback bridge with the per-start secret, exactly as the research module reaches Node. With
+//! `NOEVIA_CHAT_MIRROR_NATIVE_PASS=1` the mirror pass runs in this process instead
+//! (chat_vault_pass.rs, differentially tested against Node's; chat_vault_live.rs):
 //!
 //!   POST /internal/chat-mirror/sync  {user, chats: [id...]}   -> 200 {outcome: done|off|failed}
 //!   POST /internal/chat-mirror/brain {user, chatId}           -> 200 {reason}
 //!
 //! A failed transport does not prove Node stopped writing. Brain completion is reconciled
-//! with the same operation identity while the queue remains held. REMAINING: those two executors.
+//! with the same operation identity while the queue remains held. REMAINING: the brain executor (and
+//! the mirror pass's default).
 //!
 //! Node's own triggers (a project change, an import, its request starts) reach this schedule on
 //! the project store's loopback listener with the same secret:
@@ -22,6 +25,7 @@
 //!
 //! The front's activity record (`UI_DATA_DIR/chat-activity.json`, written by the front when it
 //! answers chat routes itself) is merged on every tick, as before.
+use crate::chat_vault_pass::{self, Host};
 use crate::research_routes::Research;
 use chat_mirror_sched::brain::{self, Brains};
 use chat_mirror_sched::journal::{
@@ -84,9 +88,20 @@ impl ChatMirror {
         data_dir: Option<PathBuf>,
         options: Options,
     ) -> Option<Arc<ChatMirror>> {
+        Self::start_native(research, data_dir, options, None)
+    }
+
+    /// [`ChatMirror::start_with`] with the mirror pass run in this process over `host` (the switch
+    /// `NOEVIA_CHAT_MIRROR_NATIVE_PASS`, chat_vault_live.rs) instead of asked of Node. `None`: Node's.
+    pub fn start_native(
+        research: Arc<Research>,
+        data_dir: Option<PathBuf>,
+        options: Options,
+        host: Option<Arc<dyn Host>>,
+    ) -> Option<Arc<ChatMirror>> {
         let data_dir = data_dir?;
         let log: Arc<dyn Log> = Arc::new(StderrLog);
-        let work = Arc::new(NodeWork { research });
+        let work = Arc::new(NodeWork { research, host });
         let mirror = Mirror::new(work.clone(), Arc::clone(&log), options.mirror);
         let built_mirror = mirror.clone();
         let brains = Brains::new(
@@ -281,10 +296,24 @@ fn parse_activity(file: &Path) -> Result<HashMap<String, f64>, ()> {
 /// The work executors: Node's, over the loopback bridge.
 struct NodeWork {
     research: Arc<Research>,
+    /// The mirror pass in this process (`NOEVIA_CHAT_MIRROR_NATIVE_PASS`); `None`: Node's, over the bridge.
+    host: Option<Arc<dyn Host>>,
 }
 
 impl MirrorExecutor for NodeWork {
     fn sync(&self, user: &str, dirty: Vec<String>) -> BoxFut<MirrorOutcome> {
+        if let Some(host) = self.host.clone() {
+            let user = user.to_string();
+            return Box::pin(async move {
+                match tokio::time::timeout(SYNC_DEADLINE, chat_vault_pass::pass(&*host, &user, &dirty))
+                    .await
+                {
+                    Ok(chat_vault_pass::Outcome::Done) => MirrorOutcome::Done,
+                    Ok(chat_vault_pass::Outcome::Off) => MirrorOutcome::Off,
+                    Ok(chat_vault_pass::Outcome::Failed) | Err(_) => MirrorOutcome::Failed,
+                }
+            });
+        }
         let research = Arc::clone(&self.research);
         let body = json!({"user": user, "chats": dirty});
         Box::pin(async move {

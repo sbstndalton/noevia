@@ -34,6 +34,11 @@ impl AccountLayer {
         }
     }
 
+    /// The account for the front's own background work (the Diary mirror pass), `None` until it can be built.
+    pub fn background_account(&self, app: &App) -> Option<Arc<Account>> {
+        self.account(app, crate::identity::now_ms())
+    }
+
     fn account(&self, app: &App, now: i64) -> Option<Arc<Account>> {
         let mut slot = self.slot.lock().ok()?;
         if let Some(a) = slot.as_ref() {

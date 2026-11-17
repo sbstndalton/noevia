@@ -73,6 +73,15 @@ fn available(acct: &Account, reader: &Reader<'_>, user: &str) -> Result<bool, St
         .is_some_and(|v| v != 0))
 }
 
+/// The mirror pass's `enabled(userId)`: the feature and the Diary add-on ([`available`]) and the
+/// account's own opt-in. Blocking (one read of the store); false when anything cannot be read.
+pub fn enabled(acct: &Account, user: &str) -> bool {
+    let Ok(dir) = files::user_dir(acct, user) else {
+        return false;
+    };
+    matches!(acct.writer.read(|r| available(acct, r, user)), Ok(true)) && read(&dir)
+}
+
 fn context_unavailable() -> Outcome {
     Reply::error(503, "Feature runtime context is unavailable.").into()
 }

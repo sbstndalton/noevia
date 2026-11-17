@@ -2546,6 +2546,7 @@ dependencies = [
  "tool-rate-limit",
  "toolboxes-permitted",
  "tower",
+ "unicode-normalization",
  "url",
  "zeroize",
 ]
