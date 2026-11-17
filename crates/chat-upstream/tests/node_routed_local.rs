@@ -3,9 +3,8 @@
 //! recorded route target, caps header and provider row, [`refusal::caps`], [`refusal::route_facts`] and
 //! [`refusal::with_caps`] must give core's answer exactly.
 //!
-//! The fixture needs a core with the routed-local lift (council p21-1's core branch), so it is recorded on the
-//! builder; until then this test says so and passes, unless `ROUTED_LOCAL_ORACLE_REQUIRED=1` (council/p21/opus-1-build.sh
-//! sets it; no CI step does yet), when a missing fixture fails. The tests below the replay need no fixture.
+//! The fixture is recorded at the core commit in `oracle-core.ref` (the first with the routed-local lift); the
+//! `Recorded chat upstream` workflow records it again there and compares. The tests below the replay need no fixture.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -23,22 +22,16 @@ fn arr(v: &JValue) -> &[JValue] {
     }
 }
 
-fn recorded() -> Option<JValue> {
+fn recorded() -> JValue {
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/node-routed-local.v1.json");
-    match std::fs::read_to_string(&file) {
-        Ok(text) => Some(js_json::parse(&text).expect("fixture")),
-        Err(_) if std::env::var("ROUTED_LOCAL_ORACLE_REQUIRED").as_deref() == Ok("1") => {
-            panic!(
-                "{} is missing: record it with record_routed_local.cjs",
-                file.display()
-            )
-        }
-        Err(_) => {
-            eprintln!("{} not recorded yet: the replay is skipped", file.display());
-            None
-        }
-    }
+    let text = std::fs::read_to_string(&file).unwrap_or_else(|e| {
+        panic!(
+            "{}: {e}; record it with record_routed_local.cjs",
+            file.display()
+        )
+    });
+    js_json::parse(&text).expect("fixture")
 }
 
 /// The facts of a recorded provider (`{}` = the default row) and route target.
@@ -69,7 +62,7 @@ fn facts(provider: &JValue, target: &JValue) -> Facts {
 
 #[test]
 fn every_recorded_routed_local_case() {
-    let Some(rec) = recorded() else { return };
+    let rec = recorded();
     let JValue::Obj(sources) = rec.get("sources") else {
         panic!("no sources")
     };

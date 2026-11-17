@@ -424,9 +424,8 @@ pub(crate) fn handoff_headers(
 pub const ROUTED_LOCAL_CAP: &str = "routed-local";
 
 /// [`chat_turn::handoff::HANDOFF_CAPS`] (whatever it lists) and then [`ROUTED_LOCAL_CAP`], last.
-static HANDOFF_CAPS_ROUTED_LOCAL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    format!("{},{ROUTED_LOCAL_CAP}", chat_turn::handoff::HANDOFF_CAPS)
-});
+static HANDOFF_CAPS_ROUTED_LOCAL: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("{},{ROUTED_LOCAL_CAP}", chat_turn::handoff::HANDOFF_CAPS));
 
 /// Whether the hand-off names [`ROUTED_LOCAL_CAP`] (`NOEVIA_RUST_CHAT_ROUTED_LOCAL`, config.rs; council p21-1).
 ///

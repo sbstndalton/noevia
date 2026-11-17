@@ -1,7 +1,7 @@
 //! Replays `fixtures/node-chat-brain.v1.json` (written by `record_chat_brain.cjs` from noevia-core's own
 //! chat-brain.cjs): every recorded brain, model output, retrieval block, linked block and clip must come out of
-//! `server_projects::chat_brain` exactly. Recorded on the builder; until then this test says so and passes,
-//! unless `CHAT_BRAIN_ORACLE_REQUIRED=1` (council/p21/opus-1-build.sh sets it; no CI step does yet), when a missing fixture fails.
+//! `server_projects::chat_brain` exactly. Recorded at the core commit in `fixtures/node-chat-brain.core-ref`; the
+//! `Recorded chat upstream` workflow records it again there and compares.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -17,22 +17,16 @@ use server_projects::chat_brain::{
     validate_brain, Entry,
 };
 
-fn recorded() -> Option<JValue> {
+fn recorded() -> JValue {
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/node-chat-brain.v1.json");
-    match std::fs::read_to_string(&file) {
-        Ok(text) => Some(js_json::parse(&text).expect("fixture")),
-        Err(_) if std::env::var("CHAT_BRAIN_ORACLE_REQUIRED").as_deref() == Ok("1") => {
-            panic!(
-                "{} is missing: record it with record_chat_brain.cjs",
-                file.display()
-            )
-        }
-        Err(_) => {
-            eprintln!("{} not recorded yet: the replay is skipped", file.display());
-            None
-        }
-    }
+    let text = std::fs::read_to_string(&file).unwrap_or_else(|e| {
+        panic!(
+            "{}: {e}; record it with record_chat_brain.cjs",
+            file.display()
+        )
+    });
+    js_json::parse(&text).expect("fixture")
 }
 
 fn arr(v: &JValue) -> &[JValue] {
@@ -63,14 +57,18 @@ fn number(v: &JValue) -> f64 {
 
 #[test]
 fn every_recorded_brain_output_block_and_clip() {
-    let Some(rec) = recorded() else { return };
+    let rec = recorded();
     let JValue::Obj(sources) = rec.get("sources") else {
         panic!("no sources")
     };
     assert_eq!(sources.len(), 2);
 
     let validate = arr(rec.get("validate"));
-    assert!(validate.len() > 600);
+    assert_eq!(validate.len(), 711);
+    assert_eq!(
+        ["parse", "context", "linked", "clip"].map(|k| arr(rec.get(k)).len()),
+        [27, 160, 120, 8]
+    );
     let (mut ok, mut refused) = (0, 0);
     for case in validate {
         let input = text(case.get("input"));
