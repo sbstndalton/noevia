@@ -274,7 +274,11 @@ async function scenario(front, mode, workerBase, fixtures, root, calls, { doclin
   }
 }
 async function main() {
-  const front = required('NOEVIA_OCR_FRONT_BIN'); const worker = required('NOEVIA_OCR_NATIVE_BIN'); const services = required('NOEVIA_OCR_FIXTURE_SOURCE');
+  const front = required('NOEVIA_OCR_FRONT_BIN'); const worker = required('NOEVIA_OCR_NATIVE_BIN');
+  // Opt-in: the native port of fixtures.py (noevia-rs `synthetic-pdfs ocr-front DIR`, parity-tested
+  // there against this script). Unset, the Python generator below runs exactly as before.
+  const fixturesBin = process.env.NOEVIA_OCR_FIXTURES_BIN || '';
+  const services = fixturesBin ? '' : required('NOEVIA_OCR_FIXTURE_SOURCE');
   for (const [engine, option] of [['tesseract', '--version'], ['gs', '--version'], ['pdftoppm', '-v'], ['pdftotext', '-v'], ['pdfinfo', '-v']]) {
     const probe = spawnSync(engine, [option], { encoding: 'utf8' });
     assert.equal(probe.status, 0, `${engine} is required; this gate cannot skip`);
@@ -286,7 +290,9 @@ async function main() {
   let native;
   try {
     const fixtures = path.join(root, 'fixtures');
-    const generated = spawnSync('python3', [path.join(__dirname, 'fixtures.py'), services, fixtures], { encoding: 'utf8' });
+    const generated = fixturesBin
+      ? spawnSync(fixturesBin, ['ocr-front', fixtures], { encoding: 'utf8' })
+      : spawnSync('python3', [path.join(__dirname, 'fixtures.py'), services, fixtures], { encoding: 'utf8' });
     assert.equal(generated.status, 0, generated.stderr);
     const textLayer = spawnSync('pdftotext', [path.join(fixtures, 'scan.pdf'), '-'], { encoding: 'utf8' });
     assert.equal(textLayer.status, 0, 'Poppler is required');
