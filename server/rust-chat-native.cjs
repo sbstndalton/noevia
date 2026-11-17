@@ -273,6 +273,19 @@ function refusals(t) {
   return out;
 }
 
+// #778 routing modes: a turn the router kept local (route 'local', no cloud row) runs on the default provider row, and
+// after the cut chat.cjs reads its route only to ask whether it is a cloud route (the cloud hold #779 F2, the title rule,
+// offBoxTurn); its `routing` meta line went out before the cut. So a front naming `routed-local` runs it, as a turn with
+// no route target. A cloud route stays here ('provider') whatever the front names.
+const ROUTED_LOCAL_CAP = 'routed-local';
+
+/** Whether the route target keeps the turn here (refusal()'s `routeTarget`): any target, except a local one for a front naming ROUTED_LOCAL_CAP. */
+function routeTargetKept(routeTarget, caps) {
+  if (!routeTarget) return false;
+  const named = !!caps && typeof caps.has === 'function' && caps.has(ROUTED_LOCAL_CAP) === true;
+  return !(named && routeTarget.route === 'local' && !routeTarget.row);
+}
+
 /**
  * Council p8-3: whether this turn is a plain provider row's for a front naming the `providers` capability (noevia-rs
  * chat_provider.rs, its switch NOEVIA_RUST_CHAT_PROVIDERS, off everywhere): a row other than the default one, which
@@ -942,4 +955,4 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
   };
 }
 
-module.exports = { HANDOFF_HEADER, CAPS_HEADER, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, plainProviderRow, signinRowFacts, signinRow, frontRow, SIGNIN_CAP, SIGNIN_SWITCH, SIGNIN_EGRESS_AT_BRIDGE, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };
+module.exports = { HANDOFF_HEADER, CAPS_HEADER, ROUTED_LOCAL_CAP, routeTargetKept, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, plainProviderRow, signinRowFacts, signinRow, frontRow, SIGNIN_CAP, SIGNIN_SWITCH, SIGNIN_EGRESS_AT_BRIDGE, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };
