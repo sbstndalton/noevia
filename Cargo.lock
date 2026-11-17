@@ -1287,6 +1287,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "embedding-migration"
+version = "0.1.0"
+dependencies = [
+ "chat-turn",
+ "embedding-admin",
+ "js-json",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "embedding-worker"
 version = "0.1.0"
 dependencies = [
@@ -2460,6 +2471,7 @@ dependencies = [
  "edit-target-lookup",
  "egress",
  "egress-issuer",
+ "embedding-migration",
  "embedding-worker",
  "engine-admission",
  "engine-facts",
