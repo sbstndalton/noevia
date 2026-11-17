@@ -120,26 +120,46 @@ pub(crate) fn native_reply(enabled: bool, admin: bool, front_owns: bool) -> Opti
     front_owns.then(|| on(true))
 }
 
+/// Which flag, ownership and availability the native answer uses, or `None` to ask Node. features.cjs lets
+/// the engine stand for Playwright only while `NOEVIA_RUST_BROWSER=1`, so Browser needs both.
+fn native_plan(
+    surface: Surface,
+    code_executor: bool,
+    browser_executor: bool,
+    engine: bool,
+) -> Option<(
+    server_features::Feature,
+    bool,
+    server_features::Availability,
+)> {
+    match surface {
+        Surface::Code => Some((
+            server_features::Feature::CodeHarness,
+            code_executor,
+            server_features::Availability::Unknown,
+        )),
+        Surface::Browser if browser_executor && engine => Some((
+            server_features::Feature::BrowserExecutor,
+            true,
+            server_features::Availability::Available,
+        )),
+        Surface::Browser => None,
+    }
+}
+
 /// `NOEVIA_RUST_TASK_FACTS=1`: the flag as features.cjs answers it (the stored setting is read here; Browser
-/// mode's Playwright check is Node's, so there the configured external engine stands for it and without one
-/// Node is asked), and ownership as the front's own switches say. `None`: ask Node.
+/// mode's Playwright check is Node's, so only with `NOEVIA_RUST_BROWSER=1` and an external engine does the
+/// engine stand for it; otherwise Node is asked), and ownership as the front's own switches say. `None`: ask Node.
 fn native_facts(app: &App, surface: Surface, admin: bool) -> Option<Facts> {
     if !app.config.task_facts {
         return None;
     }
-    let (feature, owns, availability) = match surface {
-        Surface::Code => (
-            server_features::Feature::CodeHarness,
-            app.config.code.executor,
-            server_features::Availability::Unknown,
-        ),
-        Surface::Browser if app.config.browser.engine.is_some() => (
-            server_features::Feature::BrowserExecutor,
-            app.config.browser.executor,
-            server_features::Availability::Available,
-        ),
-        Surface::Browser => return None,
-    };
+    let (feature, owns, availability) = native_plan(
+        surface,
+        app.config.code.executor,
+        app.config.browser.executor,
+        app.config.browser.engine.is_some(),
+    )?;
     let enabled = crate::code_routes::feature_with(app, feature, availability);
     from_reply(app, surface, admin, &native_reply(enabled, admin, owns)?)
 }
@@ -456,5 +476,25 @@ mod tests {
                 assert_eq!(native.as_ref(), Some(recorded), "{c}");
             }
         }
+    }
+
+    #[test]
+    fn native_plan_leaves_browser_to_node_unless_the_front_runs_it_with_an_engine() {
+        use server_features::Feature;
+        assert_eq!(
+            native_plan(Surface::Code, false, false, false).map(|p| (p.0, p.1)),
+            Some((Feature::CodeHarness, false))
+        );
+        assert_eq!(
+            native_plan(Surface::Code, true, false, false).map(|p| (p.0, p.1)),
+            Some((Feature::CodeHarness, true))
+        );
+        assert!(native_plan(Surface::Browser, false, false, false).is_none());
+        assert!(native_plan(Surface::Browser, false, false, true).is_none());
+        assert!(native_plan(Surface::Browser, false, true, false).is_none());
+        assert_eq!(
+            native_plan(Surface::Browser, false, true, true).map(|p| (p.0, p.1)),
+            Some((Feature::BrowserExecutor, true))
+        );
     }
 }
