@@ -81,7 +81,8 @@ def test_native_image_build_copy_capability_and_default_entrypoint():
     assert "COPY requirements.txt ." in legacy
     assert "COPY app ./app" not in source
     assert "qualification/restore_python_oracle.py" in legacy
-    assert "ADD --checksum=sha256:" in legacy
+    assert "RUN --mount=type=secret,id=gh_read,required=true python -c " in legacy
+    assert '  /tmp/python-oracle.tar.gz" | sha256sum -c -' in legacy
     for helper in ("gguf-meta", "model-files", "model-autoconfig"):
         assert f"COPY --from=legacy-builder /src/target/release/{helper} /usr/local/bin/{helper}" in legacy
     assert 'HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD python -c ' in legacy
