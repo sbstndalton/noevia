@@ -1627,3 +1627,61 @@ test('index.cjs hands the tool bridge the approval registry\'s own grant functio
     assert.equal(src.match(new RegExp(`(?:const|let|var|function)\\s+${fn}\\b`, 'g')), null, `${fn} is declared nowhere else`);
   }
 });
+
+test('routeTargetKept: a local route without a cloud row is the executor\'s only for a front naming routed-local (#778)', () => {
+  const named = new Set([native.ROUTED_LOCAL_CAP]);
+  assert.equal(native.ROUTED_LOCAL_CAP, 'routed-local');
+  assert.equal(native.routeTargetKept(null, named), false, 'no route target keeps nothing');
+  assert.equal(native.routeTargetKept(undefined, new Set()), false);
+  assert.equal(native.routeTargetKept({ route: 'local', reason: 'mode', row: null }, named), false);
+  assert.equal(native.routeTargetKept({ route: 'local', reason: 'sensitive-rule', detail: 'private-tools', row: null }, named), false);
+  // Without the token, any route target keeps the turn, as before.
+  assert.equal(native.routeTargetKept({ route: 'local', reason: 'mode', row: null }, new Set()), true);
+  assert.equal(native.routeTargetKept({ route: 'local', reason: 'mode', row: null }, new Set(['providers', 'skills'])), true);
+  assert.equal(native.routeTargetKept({ route: 'local', reason: 'mode', row: null }, null), true);
+  assert.equal(native.routeTargetKept({ route: 'local', reason: 'mode', row: null }, ['routed-local']), true, 'only a Set-like caps value names it');
+  // A cloud route, or a local one that still carries a row, stays whatever the front names.
+  assert.equal(native.routeTargetKept({ route: 'cloud', reason: 'mode', row: { id: 'qa-cloud' } }, named), true);
+  assert.equal(native.routeTargetKept({ route: 'cloud', reason: 'mode', row: null }, named), true);
+  assert.equal(native.routeTargetKept({ route: 'local', reason: 'mode', row: { id: 'qa-cloud' } }, named), true);
+  assert.equal(native.routeTargetKept({ reason: 'mode', row: null }, named), true);
+  // In refusal(): the lifted target answers as no target; every other provider check is unchanged.
+  const base = { chatIdNotText: false, deleted: false, diary: false, providerId: 'default', defaultProviderId: 'default', messages: [] };
+  const local = { route: 'local', reason: 'mode', row: null };
+  assert.equal(native.refusal({ ...base, routeTarget: native.routeTargetKept(local, named) }), null);
+  assert.equal(native.refusal({ ...base, routeTarget: native.routeTargetKept(local, new Set()) }), 'provider');
+  assert.equal(native.refusal({ ...base, machine: true, routeTarget: native.routeTargetKept(local, named) }), 'provider');
+  assert.equal(native.refusal({ ...base, authorized: true, routeTarget: native.routeTargetKept(local, named) }), 'provider-key');
+});
+
+test('a turn routing modes kept local hands off only to a front naming routed-local; the routing line goes out before the cut (#778)', async (t) => {
+  const deps = {
+    autoRoles: () => ({ fast: 'qa-model', smart: 'qa-model' }),
+    routingModes: { enabled: () => true, settings: () => ({ mode: 'local', whenSensitive: 'local', cloud: {} }), sensitivity: async () => ({ flagged: false }),
+      chunkChars: () => 1000, maxChunks: () => 1, log() {}, awaitChoice: async () => ({ choice: 'local' }) },
+  };
+  const project = { routing: 'auto' };
+  const plain = await runTurn(t, { frames: answer, project, deps });
+  // The caps the front sends today (crates/chat-turn HANDOFF_CAPS), with and without the token.
+  const today = ['skills', 'once', 'provenance', 'more-tools', 'retrieved-images', 'supervise', 'tool-gate', 'reasoner'];
+  const kept = await runTurn(t, { requested: true, caps: today, frames: answer, project, deps });
+  const handed = await runTurn(t, { requested: true, caps: [...today, 'routed-local'], frames: answer, project, deps });
+  const routing = (out) => out.events.find((e) => e.type === 'meta')?.routing;
+  for (const out of [plain, kept, handed]) assert.deepEqual(routing(out), { route: 'local', reason: 'mode' });
+  // Without the token the turn runs here to its end, exactly as without the request.
+  assert.equal(kept.events.some((e) => e.type === 'prepared'), false);
+  assert.ok(kept.requests.length > 0);
+  assert.deepEqual(stable(kept.events), stable(plain.events));
+  // With it the turn ends at its preparation, the engine asked nothing, the wire Node would have sent.
+  assert.equal(handed.requests.length, 0);
+  const last = handed.events[handed.events.length - 1];
+  assert.equal(last.type, 'prepared');
+  // An Automatic turn routed Fast runs at Low (#1788): the engine call puts the Low hint first (reasoning-effort.cjs
+  // requestBody, after the cut), so the frame carries the effort and the wire without the hint.
+  const [hint, ...wire] = plain.requests[0].messages;
+  assert.deepEqual(hint, { role: 'system', content: require('./reasoning-effort.cjs').HINTS.low });
+  assert.equal(last.effort, 'low');
+  assert.deepEqual(last.messages, wire);
+  assert.deepEqual(last.tools, plain.requests[0].tools);
+  assert.equal(last.auto, true);
+});
