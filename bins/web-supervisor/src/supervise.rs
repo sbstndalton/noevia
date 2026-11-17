@@ -18,6 +18,9 @@ use crate::plan::{ChildSpec, Launch};
 
 /// The front's share of Docker's default 10 s stop: Core keeps 3 s for its shutdown hooks.
 pub const FRONT_STOP_DEADLINE: Duration = Duration::from_secs(5);
+/// How long Node gets to exit after its SIGTERM before it is killed, so a stuck Node never keeps the
+/// container alive once the front is gone.
+pub const NODE_STOP_DEADLINE: Duration = Duration::from_secs(20);
 
 /// Best-effort signal to one process id.
 pub fn signal(pid: u32, sig: Signal) {
@@ -88,6 +91,15 @@ async fn stop(front: &mut Child, node: &mut Child) {
     if let (Ok(None), Some(pid)) = (node.try_wait(), pid_of(node)) {
         signal(pid, Signal::SIGTERM);
     }
+}
+
+/// Joins Node after its SIGTERM: within `deadline`, or it is killed and joined.
+async fn join_node(node: &mut Child, deadline: Duration) {
+    if tokio::time::timeout(deadline, node.wait()).await.is_err() {
+        eprintln!("web-supervisor: node stop deadline reached; killing node");
+        let _ = node.kill().await;
+    }
+    let _ = node.wait().await;
 }
 
 /// Starts Node, then the front, and supervises both. Returns the container's exit code: 0 after
@@ -205,7 +217,7 @@ async fn run_pair(env: &Env, cwd: &Path, launch: &Launch) -> i32 {
             if let Some(pid) = pid_of(&node) {
                 signal(pid, Signal::SIGTERM);
             }
-            let _ = node.wait().await;
+            join_node(&mut node, NODE_STOP_DEADLINE).await;
             return code;
         }
     };
@@ -225,7 +237,7 @@ async fn run_pair(env: &Env, cwd: &Path, launch: &Launch) -> i32 {
         eprintln!("web-supervisor: {which} exited ({code}); stopping the other");
     }
     stop(&mut front, &mut node).await;
-    let _ = node.wait().await;
+    join_node(&mut node, NODE_STOP_DEADLINE).await;
     let _ = front.wait().await;
     // A stop signal received by now counts as signalled.
     let first = if signalled_since(&mut signals).await {
@@ -330,6 +342,29 @@ mod tests {
         let err = take_pair_lock(dir.path()).unwrap_err();
         assert!(err.contains("not quiescent"), "{err}");
         assert!(dir.path().join("embedding-pair.lock").exists());
+    }
+
+    #[test]
+    fn a_node_that_ignores_sigterm_is_killed_at_the_deadline() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            // Ignored signals stay ignored across exec: one process, no orphan.
+            let mut node = tokio::process::Command::new("sh")
+                .args(["-c", "trap '' TERM; exec sleep 60"])
+                .spawn()
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            signal(pid_of(&node).unwrap(), Signal::SIGTERM);
+            let started = std::time::Instant::now();
+            join_node(&mut node, Duration::from_millis(300)).await;
+            assert!(started.elapsed() < Duration::from_secs(10));
+            use std::os::unix::process::ExitStatusExt;
+            let status = node.try_wait().unwrap().expect("node was joined");
+            assert_eq!(status.signal(), Some(9));
+        });
     }
 
     #[test]

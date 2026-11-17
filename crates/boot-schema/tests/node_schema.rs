@@ -228,6 +228,51 @@ fn a_failed_run_leaves_nothing_half_done() {
     );
 }
 
+/// A run that stopped after its commit and before writing the setup-code file leaves a hash with no file.
+/// The next run makes a new code, file and hash; a complete pair is left alone.
+#[test]
+fn a_setup_code_hash_without_its_file_gets_a_new_code() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("ui-data");
+    let file = dir.join("first-run-setup-code");
+    let mut n = 0u8;
+    let mut random = |buf: &mut [u8]| {
+        for b in buf.iter_mut() {
+            n = n.wrapping_add(37);
+            *b = n;
+        }
+    };
+    let first = ensure(&dir, &Context::default(), &mut random)
+        .unwrap()
+        .setup_code
+        .unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let second = ensure(&dir, &Context::default(), &mut random)
+        .unwrap()
+        .setup_code
+        .expect("a new code for the missing file");
+    assert_ne!(first.as_str(), second.as_str());
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("{}\n", second.as_str())
+    );
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let hash: String = Connection::open(dir.join("cowork.db"))
+        .unwrap()
+        .query_row(
+            "SELECT value FROM settings WHERE key='setup_code_hash'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(hash, format!("{:x}", Sha256::digest(second.as_bytes())));
+    let third = ensure(&dir, &Context::default(), &mut random).unwrap();
+    assert!(third.setup_code.is_none(), "a complete pair stays");
+}
+
 /// A directory table with `personal` but not `declared_json` (a pair half added elsewhere) is never
 /// passed as complete: either the column is added or the run fails.
 #[test]

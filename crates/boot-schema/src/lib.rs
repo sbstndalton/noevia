@@ -12,8 +12,9 @@
 //! A second run changes nothing. Replayed on recorded Node boots (`tests/node_schema.rs`).
 //!
 //! Stricter than Node's start, which ran each statement on its own: everything after the pragmas is one
-//! write transaction, so a run that fails leaves the database as it was, and a first-run setup-code file
-//! made by a failed run is taken away with it (its hash was never saved). A `directory_mcp_servers`
+//! write transaction, so a run that fails leaves the database as it was, and the first-run setup-code file
+//! is written only after the commit (a run stopped in between leaves a hash with no file, which the next run
+//! replaces with a new code; never a file with no hash). A `directory_mcp_servers`
 //! with `personal` but not `declared_json` (a Node start stopped between the pair) gets the missing
 //! column, where Node's start would fail on it.
 
@@ -189,18 +190,24 @@ pub fn ensure(
     // no column pair is ever half added and the next run starts again from the same place.
     let db = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let setup_file = data_dir.join("first-run-setup-code");
-    let mut made_setup_file = false;
-    let result = steps(&db, ctx, random, &setup_file, &mut made_setup_file);
-    let done = result.and_then(|booted| {
-        db.commit()?;
-        Ok(booted)
-    });
-    if done.is_err() && made_setup_file {
-        // Without its hash the code could never be used, and its file would stop the next run from
-        // making one: take it away with the rest.
-        let _ = std::fs::remove_file(&setup_file);
+    let booted = steps(&db, ctx, random, &setup_file)?;
+    db.commit()?;
+    // The file only after the commit: a run that stops in between leaves a hash without a file, and the
+    // next run makes a new code for it. The other order would leave a file without a hash, which stops
+    // every later run from making one.
+    if let Some(code) = &booted.setup_code {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        // create_new: never over an existing path, a link included (core's flag 'wx').
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&setup_file)?;
+        file.write_all(format!("{}\n", code.as_str()).as_bytes())?;
+        file.sync_all()?;
     }
-    done
+    Ok(booted)
 }
 
 /// The steps inside [`ensure`]'s transaction.
@@ -209,7 +216,6 @@ fn steps(
     ctx: &Context,
     random: &mut dyn FnMut(&mut [u8]),
     setup_file: &Path,
-    made_setup_file: &mut bool,
 ) -> Result<Booted, Error> {
     db.execute_batch(sql::AUTH)?;
     // v3
@@ -279,19 +285,7 @@ fn steps(
         let mut b = Zeroizing::new([0u8; 16]);
         random(b.as_mut_slice());
         let code = Zeroizing::new(base64url(b.as_slice()));
-        {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            // create_new: never over an existing path, a link included (core's flag 'wx').
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(setup_file)?;
-            *made_setup_file = true;
-            file.write_all(format!("{}\n", code.as_str()).as_bytes())?;
-            file.sync_all()?;
-        }
+        // Only the hash here: [`ensure`] writes the file once the transaction is committed.
         db.execute(
             "INSERT OR REPLACE INTO settings(key,value) VALUES('setup_code_hash',?)",
             [format!("{:x}", Sha256::digest(code.as_bytes()))],
