@@ -278,8 +278,8 @@ async fn every_node_route_reaches_node_and_every_rust_route_does_not() {
                 node_routes += 1;
                 // The residual fallback (residual_fallback.rs) answers Node's former refusals on
                 // these Node rows itself: every path behind the model wildcard but its two substantive handlers
-                // (checked below).
-                let residual = |_: &str| r.path == "/api/models/{*}";
+                // (checked below). /api/embedding is answered by the front, always (embedding_admin_routes.rs).
+                let residual = |_: &str| r.path == "/api/models/{*}" || r.path == "/api/embedding";
                 for method in ["GET", "POST"] {
                     let (res, _c) = call(front, method, &path, &[], b"").await;
                     if residual(method) {
