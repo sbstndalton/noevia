@@ -125,19 +125,12 @@ pub struct Config {
     pub model_pull_hub: crate::model_pull_routes::Hub,
     /// Track R11 (S9b): the `/api/model-manager/*` proxy (`NOEVIA_RUST_MODEL_MANAGER`).
     pub model_manager: crate::model_manager_routes::Settings,
-    /// Track R12, NOEVIA_RUST_SETTINGS_ROUTES=1: the front answers PUT /api/routing-default
-    /// (routing_default_routes.rs) and GET /api/reasoning-settings (reasoning_settings_routes.rs)
-    /// itself. Unset (anything but `1`): those methods stay Node's.
-    pub settings_routes: bool,
     /// NOEVIA_RUST_FRAMING_SETTINGS=1: the front answers GET and PUT /api/admin/framing-settings
     /// (framing_settings_routes.rs). Unset (anything but `1`): Node's.
     pub framing_settings: bool,
     /// The default provider row and engine variables GET /api/reasoning-settings reads, from the
     /// same environment core index.cjs and reasoning-effort.cjs read.
     pub reasoning_defaults: server_reasoning_settings::read::Defaults,
-    /// Track R12, NOEVIA_RUST_SECRETS_ROTATE=1: the front answers POST /api/admin/secrets/rotate itself
-    /// (secrets_rotate_routes.rs). Unset (anything but `1`): Node's rotation, as today.
-    pub secrets_rotate: bool,
     /// NOEVIA_START_ID: the id the web supervisor makes for this container start (32 lowercase
     /// hex) and hands Node too, which writes it into a running reply's partial file
     /// (`running: { start }`, core chat-partial.cjs; sbstndalton/noevia#1071). A partial whose
@@ -547,10 +540,8 @@ impl Config {
             embedding_admin: crate::embedding_admin_routes::Settings::from_lookup(&get),
             model_pull_hub: crate::model_pull_routes::Hub::default(),
             model_manager: crate::model_manager_routes::Settings::from_lookup(&get),
-            settings_routes: get(SETTINGS_ROUTES).as_deref() == Some("1"),
             framing_settings: get(crate::framing_settings_routes::SWITCH).as_deref() == Some("1"),
             reasoning_defaults: server_reasoning_settings::read::Defaults::from_lookup(&get),
-            secrets_rotate: get("NOEVIA_RUST_SECRETS_ROTATE").as_deref() == Some("1"),
             start_id,
             rust_chatgpt_status,
             #[cfg(feature = "rust-chatgpt-status")]
@@ -568,9 +559,6 @@ impl Config {
         })
     }
 }
-
-/// Track R12's switch for the settings routes Node still answers (see `Config::settings_routes`).
-pub const SETTINGS_ROUTES: &str = "NOEVIA_RUST_SETTINGS_ROUTES";
 
 /// sbstndalton/noevia#2641: `node` gives this front's leases on Node's gate Node's own lose-at-margin
 /// lifecycle and the settle driver (`model_maint::gate::Coverage`, read by `Maint::from_lookup`);
@@ -594,6 +582,12 @@ pub const RETIRED_SWITCHES: &[&str] = &[
     "NOEVIA_RUST_REASONING_SETTINGS",
     "NOEVIA_RUST_ROUTING_MODE",
     "NOEVIA_RUST_PROJECTS",
+    // Track R12: PUT /api/routing-default and GET /api/reasoning-settings, and POST
+    // /api/admin/secrets/rotate, are always the front's (area-ps, Node off for these routes).
+    "NOEVIA_RUST_SETTINGS_ROUTES",
+    "NOEVIA_RUST_SECRETS_ROTATE",
+    // Track R11: /api/embedding, every method, is always the front's (embedding_admin_routes.rs).
+    "NOEVIA_RUST_EMBEDDING_ADMIN",
 ];
 
 /// The cargo features the permanent front routes need, and whether this build has each. The

@@ -1,9 +1,10 @@
 //! Track R11 (S10b): `/api/embedding` answered by the front (crates/embedding-migration over this
-//! host), behind `NOEVIA_RUST_EMBEDDING_ADMIN`, which is off by default: unset, every method of the
-//! path goes to core exactly as before (its route row stays owner = "node"). With `rust`, lib.rs
-//! hands the exact WHATWG pathname to [`serve`], whatever the method, and core (told the same
-//! switch) refuses the path before authentication and re-reads `embedding-config.json` whenever
-//! the file changes, so the front's tmp + rename write is what core uses next.
+//! host), always ([`FRONT_ALWAYS_ANSWERS`]; `NOEVIA_RUST_EMBEDDING_ADMIN` is retired and core's
+//! routes/embedding.cjs is gone, area-ps). lib.rs hands the exact WHATWG pathname to [`serve`],
+//! whatever the method, and core (whose rust-embedding-admin.cjs `frontOwns` is always true) refuses
+//! the path before authentication and re-reads `embedding-config.json` whenever the file changes,
+//! so the front's tmp + rename write is what core uses next. The release assembler pairs this
+//! front only with such a core.
 //!
 //! What is outside the crate, as core index.cjs wires it:
 //! - The configuration: `embedding-config.json` read on every request (core re-reads it too), the
@@ -69,8 +70,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// The switch.
+/// The retired switch (a leftover value only warns, config.rs RETIRED_SWITCHES).
 pub const SWITCH: &str = "NOEVIA_RUST_EMBEDDING_ADMIN";
+/// Pairing marker (deploy/tools/assemble-release.sh): the front answers /api/embedding whatever
+/// the environment says, so core must refuse it and re-read the configuration unconditionally.
+pub const FRONT_ALWAYS_ANSWERS: bool = true;
 pub const PATH: &str = "/api/embedding";
 const CONFIG_FILE: &str = "embedding-config.json";
 /// http.cjs `readBody`'s default limit.
@@ -164,7 +168,7 @@ impl std::fmt::Debug for Settings {
 impl Settings {
     pub fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Settings {
         Settings {
-            on: get(SWITCH).as_deref() == Some("rust"),
+            on: FRONT_ALWAYS_ANSWERS,
             env: ENV.iter().filter_map(|k| Some((*k, get(k)?))).collect(),
             ..Settings::default()
         }
@@ -1225,20 +1229,19 @@ mod tests {
     }
 
     #[test]
-    fn the_switch_is_off_unless_named_and_covers_the_exact_path() {
+    fn the_retired_switch_changes_nothing_and_only_the_exact_path_is_answered() {
         let settings = |v: Option<&str>| {
             let v = v.map(str::to_string);
             Settings::from_lookup(&move |k: &str| (k == SWITCH).then(|| v.clone()).flatten())
         };
-        for off in [None, Some(""), Some("1"), Some("Rust"), Some("on")] {
-            assert!(!settings(off).answers(Some(PATH)), "{off:?}");
+        for value in [None, Some(""), Some("1"), Some("node"), Some("rust")] {
+            let s = settings(value);
+            assert!(s.answers(Some(PATH)), "{value:?}");
+            for other in ["/api/embedding/", "/api/embeddings", "/api/embedding/x"] {
+                assert!(!s.answers(Some(other)), "{other}");
+            }
+            assert!(!s.answers(None));
         }
-        let on = settings(Some("rust"));
-        assert!(on.answers(Some(PATH)));
-        for other in ["/api/embedding/", "/api/embeddings", "/api/embedding/x"] {
-            assert!(!on.answers(Some(other)), "{other}");
-        }
-        assert!(!on.answers(None));
     }
 
     #[test]

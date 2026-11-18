@@ -244,8 +244,15 @@ async fn native_put_identity_csrf_admin_audit_caps_and_retired_selector() {
         "x".repeat(server_reasoning_settings::BODY_LIMIT)
     );
     assert_eq!(call(addr, "PUT", p, admin, &trusted, &over).await.0, 400);
-    for method in ["GET", "HEAD", "POST", "PATCH", "DELETE", "OPTIONS"] {
-        assert_eq!(call(addr, method, p, admin, &trusted, "").await.0, 502);
+    // GET is native too (NOEVIA_RUST_SETTINGS_ROUTES retired); every other method is Node's
+    // recorded 405 from the front's residual, never the dead upstream.
+    assert_eq!(call(addr, "GET", p, admin, &trusted, "").await.0, 200);
+    for method in ["HEAD", "POST", "PATCH", "DELETE", "OPTIONS"] {
+        assert_eq!(
+            call(addr, method, p, admin, &trusted, "").await.0,
+            405,
+            "{method}"
+        );
     }
     db.execute("UPDATE sessions SET expires_at=0 WHERE user_id=?1", [B])
         .unwrap();

@@ -1,9 +1,9 @@
 //! M6 native reasoning default PUT only; identity and CSRF precede method/body policy.
 //!
-//! Track R12: with NOEVIA_RUST_SETTINGS_ROUTES=1 the dispatch (lib.rs) also hands GET here, answered as
+//! Track R12: GET is handled here too (NOEVIA_RUST_SETTINGS_ROUTES is retired), answered as
 //! core routes/reasoning-settings.cjs does (server-reasoning-settings `read`): the account default
 //! (the settings row, `|| 'default'`), the project's resolved effort (`?projectId`, 404 for none) and
-//! the provider mode. Unset, the GET is proxied to Node as before.
+//! the provider mode. Every other method is the front's residual 405.
 use crate::{identity, reply, App};
 use axum::{
     body::Body,
@@ -64,7 +64,7 @@ pub async fn serve(
         Ok(Err(r)) => return r.into_response(),
         Err(_) => return identity::Rejection::Unavailable.into_response(),
     };
-    if parts.method == axum::http::Method::GET && app.config.settings_routes {
+    if parts.method == axum::http::Method::GET {
         return get(app, &parts, id, now, permit).await;
     }
     if id.user.role != server_auth::Role::Admin {
