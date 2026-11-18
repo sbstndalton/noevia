@@ -46,6 +46,20 @@ test('#2516: the front facade reads the run\'s state and asks the front for the 
   assert.deepEqual(f.asked.at(-1), ['flush', {}]);
 });
 
+test('the facade keeps no timer: it asks again only when read, at most once per interval', async () => {
+  const f = fakeFront({ state: { status: 200, body: { running: true } } });
+  const facade = createFrontAutotune({ client: f.client, intervalMs: 50 });
+  facade.start();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(f.asked.length, 1, 'one ask at start');
+  assert.equal(facade.tuningActive(), true);
+  assert.equal(f.asked.length, 1, 'a read inside the interval asks nothing');
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(f.asked.length, 1, 'nothing is asked while nobody reads');
+  facade.tuningActive();
+  assert.equal(f.asked.length, 2, 'a read after the interval asks again');
+});
+
 test('#2516: a front that cannot re-read, or cannot be reached, refuses the load with the runner\'s sentence', async () => {
   const says = 'The model server has not re-read the restored settings yet. Try again shortly.';
   const refused = createFrontAutotune({ client: fakeFront({ flush: { status: 503, body: { error: says } }, state: new Error('down') }).client, log: () => {} });
