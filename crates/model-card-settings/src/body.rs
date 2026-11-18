@@ -219,7 +219,7 @@ pub(crate) fn scan(
                     .get(1)
                     .and_then(|d| tokens(d.as_str(), c.get(2).is_some()));
                 match v {
-                    Some(v) if v.is_finite() && v >= 1.0 && v <= 16_777_216.0 => {
+                    Some(v) if (1.0..=16_777_216.0).contains(&v) => {
                         let f = Field {
                             value: v as u64,
                             provenance: p(),
