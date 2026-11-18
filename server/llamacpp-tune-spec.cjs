@@ -1,5 +1,5 @@
 'use strict';
-// Fixed inputs the full auto-tuner (llamacpp-full-autotune.cjs) measures with: the three short
+// Fixed inputs an inference-machine measurement (tests/reference/machine-tune.node.cjs) measures with: the three short
 // deterministic workloads, the speculative-decoding profiles it tries, and the geometric mean it
 // scores generation speed by.
 
