@@ -11,6 +11,10 @@ type LimitationKey = { id: string; params?: Record<string, number | string> };
 type Row = { category: string; state: string; value: { ctx?: number; rate?: number } | null; at: number | null; suite: { name: string; version: number } | null; limitations: string[]; limitationKeys?: (LimitationKey | null)[] };
 type CardValue = { license?: string | null; pipelineTag?: string | null; libraryName?: string | null; tags?: string[]; evaluationClaims?: { task: string | null; dataset: string | null; metric: string | null; value: string | null }[]; cardExcerpt?: string | null };
 type External = { category: string; state: string; value: CardValue | null; at: number | null; suite: { name: string; version: number } | null; provenance: { sourceUrl: string; retrievedAt: number } | null; limitations: string[]; limitationKeys?: (LimitationKey | null)[] };
+/** The settings a model's source recommends (noevia#3068), as the server parsed them from the card files at a pinned revision. Reference only. */
+type CardSettings = { status: string; reason: string | null; revision: string | null; recommended: { reasoning?: boolean; maxOutputTokens?: number | null; nativeRequestFields?: Record<string, number> } | null; settings: { native_context?: { value?: number } | null } | null };
+/** The engine's own request field names, shown as they are sent. */
+const CARD_FIELDS = ['temperature', 'top_p', 'top_k', 'min_p', 'presence_penalty', 'repeat_penalty'];
 const LABEL: Record<string, MessageKey> = { context_capacity: 'mm.evidence.label.context', vision: 'mm.evidence.label.vision', mtp_acceptance: 'mm.evidence.label.mtp', throughput: 'mm.evidence.label.throughput' };
 const STATE: Record<string, MessageKey> = {
   verified: 'mm.evidence.state.verified', failed: 'mm.evidence.state.failed', stale: 'mm.evidence.state.stale',
@@ -30,6 +34,7 @@ const EXTERNAL_STATE: Record<string, MessageKey> = {
 export function EvidenceList({ model }: { model: string }): JSX.Element | null {
   const [rows, setRows] = useState<Row[] | null>(null), [error, setError] = useState(''), [checking, setChecking] = useState(false), [note, setNote] = useState('');
   const [external, setExternal] = useState<External | null>(null), [importing, setImporting] = useState(false), [importNote, setImportNote] = useState('');
+  const [card, setCard] = useState<CardSettings | null>(null);
   const t = useT();
   const tRef = useRef(t); tRef.current = t;
   // A limitation with a known id is translated; anything else (or a server that sends no ids) keeps the recorded sentence.
@@ -44,9 +49,9 @@ export function EvidenceList({ model }: { model: string }): JSX.Element | null {
   useEffect(() => {
     let live = true;
     apiFetch(`/api/models/evidence?model=${encodeURIComponent(model)}`).then(async (r) => {
-      if (r.status === 404) { if (live) { setRows([]); setExternal(null); } return; }
+      if (r.status === 404) { if (live) { setRows([]); setExternal(null); setCard(null); } return; }
       const v = await r.json(); if (!r.ok) throw Error(v.error || tRef.current('mm.evidence.unavailable'));
-      if (live) { setRows(v.tracked ? v.categories : []); setExternal(v.external || null); }
+      if (live) { setRows(v.tracked ? v.categories : []); setExternal(v.external || null); setCard(v.cardSettings || null); }
     }).catch((e) => { if (live) setError(e instanceof Error ? e.message : tRef.current('mm.evidence.unavailable')); });
     return () => { live = false; };
   }, [model]);
@@ -67,13 +72,15 @@ export function EvidenceList({ model }: { model: string }): JSX.Element | null {
     try {
       const r = await apiFetch('/api/models/evidence/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model }) });
       const v = await r.json().catch(() => ({})); if (!r.ok) throw Error(v.error || t('mm.evidence.importFailed'));
-      setExternal(v.external || null);
+      setExternal(v.external || null); setCard(v.cardSettings || null);
       setImportNote(v.external?.state === 'reported' ? t('mm.evidence.updated') : t('mm.evidence.noSource'));
     } catch (e) { setImportNote(e instanceof Error ? e.message : t('mm.evidence.importFailed')); } finally { setImporting(false); }
   };
   if (error) return <p className="mm-note" role="status">{error}</p>;
   const hasExternal = external && external.state !== 'unavailable';
-  if (!rows?.length && !hasExternal) return null;
+  const cardFields = CARD_FIELDS.flatMap((k) => { const v = card?.recommended?.nativeRequestFields?.[k]; return typeof v === 'number' ? [`${k} ${num(v)}`] : []; });
+  const cardContext = card?.settings?.native_context?.value, cardOutput = card?.recommended?.maxOutputTokens;
+  if (!rows?.length && !hasExternal && !card) return null;
   return <>
     {rows && rows.length > 0 && <section className="mm-evidence" aria-label={t('mm.evidence.qualificationFor', { model })}>
       <h4>{t('mm.evidence.qualification')}</h4>
@@ -98,6 +105,18 @@ export function EvidenceList({ model }: { model: string }): JSX.Element | null {
       </li></ul>
       <button type="button" className="modal-btn secondary" disabled={importing} onClick={() => void importEvidence()}>{importing ? t('mm.evidence.fetching') : t('mm.evidence.fetch')}</button>
       {importNote && <p className="mm-note" role="status">{importNote}</p>}
+    </section>}
+    {card && <section className="mm-evidence mm-evidence-card" aria-label={t('mm.evidence.card.for', { model })}>
+      <h4>{t('mm.evidence.card.title')} <span className="mm-evidence-badge" title={t('mm.evidence.badgeTitle')}>{t('mm.evidence.badge')}</span></h4>
+      <ul><li data-state={card.status === 'ok' ? 'reported' : 'unavailable'}>
+        {card.status === 'ok' ? <>
+          {cardFields.length > 0 && <span>{cardFields.join(' · ')}</span>}
+          <span>{[typeof card.recommended?.reasoning === 'boolean' ? t(card.recommended.reasoning ? 'mm.evidence.card.thinkingOn' : 'mm.evidence.card.thinkingOff') : '',
+            typeof cardContext === 'number' ? t('mm.evidence.card.context', { tokens: num(cardContext, 0) }) : '',
+            typeof cardOutput === 'number' ? t('mm.evidence.card.maxOutput', { tokens: num(cardOutput, 0) }) : ''].filter(Boolean).join(' · ')}</span>
+          <small>{[card.revision ? t('mm.evidence.card.revision', { revision: card.revision.slice(0, 12) }) : '', t('mm.evidence.card.notApplied')].filter(Boolean).join(' · ')}</small>
+        </> : <span>{t('mm.evidence.card.unavailable', { reason: card.reason || card.status })}</span>}
+      </li></ul>
     </section>}
   </>;
 }
