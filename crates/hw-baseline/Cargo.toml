@@ -1,0 +1,18 @@
+[package]
+name = "hw-baseline"
+version = "0.1.0"
+description = "Deterministic hardware baseline for a downloaded model (noevia#3068 part 2): detected hardware facts + gguf-meta facts (+ the model hub card's context hints) -> offload, KV placement and type, batch, flash attention, MTP head, context size and threads, each with a reason; KV sizing reused from llamacpp-autoconfig; no probing"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+llamacpp-autoconfig = { path = "../llamacpp-autoconfig" }
+prompt-framing = { path = "../prompt-framing" }
+
+[dev-dependencies]
+proptest = "1"
