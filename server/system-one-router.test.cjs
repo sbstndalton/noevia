@@ -7,7 +7,7 @@ const { createFeatures } = require('../tests/server/oracles/features-legacy.cjs'
 function harness(decide = async () => ({ selected: 'smart', scores: { smart: 1 } })) {
   let on = false, calls = 0, legacy = 0;
   const router = createSystemOneRouter({ enabled: () => on, roles: () => ({ fast: 'a', smart: 'b' }),
-    fallback: async () => { legacy++; return 'fast'; }, deadlineMs: 10, log: () => {},
+    fallback: async () => { legacy++; return 'fast'; }, env: { NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS: '50' }, log: () => {},
     backend: { supports: () => true, locality: 'local', decide: async (...args) => { calls++; return decide(...args); } } });
   return { router, enable: value => { on = value; }, counts: () => [calls, legacy] };
 }
@@ -69,7 +69,7 @@ test('role labels name concrete examples of each role (measured on Laya)', async
 test('each decision logs role, margin and fallback but never the message', async () => {
   const lines = [];
   const router = createSystemOneRouter({ enabled: () => true, roles: () => ({ fast: 'a', smart: 'b' }),
-    fallback: async () => 'fast', deadlineMs: 50, log: e => lines.push(e),
+    fallback: async () => 'fast', log: e => lines.push(e),
     backend: { supports: () => true, locality: 'local', decide: async () => ({ selected: 'smart', scores: { fast: 0.3, smart: 0.7 } }) } });
   await router.classify('secret synthetic text');
   assert.equal(lines[0].selected, 'smart'); assert.equal(lines[0].margin, 0.4); assert.equal(lines[0].fellBack, null);
@@ -161,7 +161,7 @@ test('#1901: the compact wording gets route labels that name short simple tasks 
 const { routeSource, decisionDeadlineMs, DECISION_DEADLINE_CAP_MS, ROUTE_SOURCES } = require('./system-one-router.cjs');
 function sourceOf(over, backendDecide, extra = {}) {
   const router = createSystemOneRouter({ enabled: () => true, roles: () => ({ fast: 'a', smart: 'b' }), fallback: async () => 'fast',
-    deadlineMs: 20, log: () => {}, precheck: false, backend: { supports: () => true, locality: 'local', decide: backendDecide }, ...extra });
+    env: { NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS: '50' }, log: () => {}, precheck: false, backend: { supports: () => true, locality: 'local', decide: backendDecide }, ...extra });
   return router.classifyWithDetails('Explain why the sky is blue in detail').then((classification) => ({ classification, source: routeSource({ wantsAuto: true, classification, effectiveRole: classification.role, ...over }) }));
 }
 test('route.source: the decision model answered', async () => {
@@ -191,16 +191,22 @@ test('route.source: manual, role pin, pre-check, legacy classifier and a later r
   assert.equal(routeSource({ wantsAuto: true, classification: { role: 'fast', routingDecision: { status: 'fallback', fallbackReason: 'low-confidence' } }, effectiveRole: 'fast' }), 'default');
   for (const s of ['decision_model', 'decision_model_unavailable', 'decision_model_timeout', 'manual', 'role_pin', 'default']) assert.ok(ROUTE_SOURCES.includes(s));
 });
-test('the decision deadline is sealed at 300 ms: settings only lower it', () => {
-  assert.equal(DECISION_DEADLINE_CAP_MS, 300);
-  assert.equal(decisionDeadlineMs(1500), 300);
-  assert.equal(decisionDeadlineMs(100), 100);
-  for (const bad of [0, -5, NaN, undefined, null, 'x', Infinity]) assert.equal(decisionDeadlineMs(bad), 300);
+test('the decision deadline: 250 ms by default, the env moves it only inside 50..2000, anything else refuses startup', () => {
+  const { decisionDeadlineFromEnv: f, DECISION_DEADLINE_DEFAULT_MS: d } = require('./system-one-router.cjs');
+  assert.equal(d, 250);
+  assert.equal(f({}), 250);
+  assert.equal(f({ NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS: '50' }), 50);
+  assert.equal(f({ NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS: '2000' }), 2000);
+  for (const bad of ['', '49', '2001', '1.5', '-5', 'x', '0x80', ' 100', '1e3', '100ms']) {
+    assert.throws(() => f({ NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS: bad }), /refusing to start/, bad);
+    assert.throws(() => createSystemOneRouter({ enabled: () => true, roles: () => ({}), fallback: async () => 'fast', env: { NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS: bad } }), /refusing to start/);
+  }
 });
-test('the router hands the decision call at most the sealed deadline', async () => {
-  let seen = null;
-  const router = createSystemOneRouter({ enabled: () => true, roles: () => ({ fast: 'a', smart: 'b' }), fallback: async () => 'fast',
-    getDeadlineMs: () => 1500, log: () => {}, precheck: false, backend: { supports: () => true, locality: 'local', decide: async (req) => { seen = req.constraints.deadlineMs; return { selected: 'fast', scores: { fast: 1 } }; } } });
-  await router.classify('Explain why the sky is blue in detail');
-  assert.equal(seen, 300);
+test('the router hands the decision call the sealed deadline, whatever the settings say', async () => {
+  const seen = [];
+  const mk = (env) => createSystemOneRouter({ enabled: () => true, roles: () => ({ fast: 'a', smart: 'b' }), fallback: async () => 'fast', env,
+    getDeadlineMs: () => 1500, log: () => {}, precheck: false, backend: { supports: () => true, locality: 'local', decide: async (req) => { seen.push(req.constraints.deadlineMs); return { selected: 'fast', scores: { fast: 1 } }; } } });
+  await mk({}).classify('Explain why the sky is blue in detail');
+  await mk({ NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS: '700' }).classify('Explain why the sky is blue in detail');
+  assert.deepEqual(seen, [250, 700]);
 });

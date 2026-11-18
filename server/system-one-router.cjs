@@ -30,10 +30,23 @@ const ROUTE_LABELS = Object.freeze({
 // Conservative: anything that also asks to explain, compare, plan, reason or touch code is left to the model.
 const SIMPLE_TASK_RE = /^\s*(please\s+)?(can you\s+|could you\s+)?(count\b|list\b|spell\b|tell me (a|another) (short )?joke\b|(write|give me|make|compose) (me )?(a|an|another)\s+(short\s+|quick\s+|funny\s+|little\s+|tiny\s+|\d{1,2}[- ]line\s+|\d{2,3}[- ]word\s+)*(poem|haiku|limerick|rhyme|joke|story|riddle)\b)/i;
 const NOT_SIMPLE_RE = /\b(explain|why|how|compare|plan|analy[sz]e|reason|prove|derive|step[- ]by[- ]step|in detail|detailed|essay|code|function|script|program|regex|sql|debug|bug)\b|```/i;
-// The decision call's deadline: the owner's cap, 300 ms (order 2026-11-18 06:24Z: "the decision model's p95 or <= 300 ms").
-// Sealed: the configured timeout can only lower it, no request can raise it. To be tightened to the measured p95 after
-// live proof (the per-turn latency is logged by chat.cjs, milliseconds only).
-const DECISION_DEADLINE_CAP_MS = 300;
+// The decision call's deadline (owner-delegated 2026-11-18 06:47Z): a sealed constant, 250 ms by default. Only the
+// env NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS, read once at startup, moves it (50..2000); no request and no setting can.
+// To be set from the measured p95 after the live proof (chat.cjs logs the per-turn latency, milliseconds only).
+const DECISION_DEADLINE_DEFAULT_MS = 250;
+const DECISION_DEADLINE_MIN_MS = 50;
+const DECISION_DEADLINE_MAX_MS = 2000;
+const DECISION_DEADLINE_ENV = 'NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS';
+/** The deadline for this process: the default, or the env value when it is a plain integer in range. Anything else throws (startup refuses). */
+function decisionDeadlineFromEnv(env = process.env) {
+  const raw = env[DECISION_DEADLINE_ENV];
+  if (raw === undefined) return DECISION_DEADLINE_DEFAULT_MS;
+  const n = /^[0-9]{1,5}$/.test(String(raw)) ? Number(raw) : NaN;
+  if (!Number.isInteger(n) || n < DECISION_DEADLINE_MIN_MS || n > DECISION_DEADLINE_MAX_MS) {
+    throw new Error(`${DECISION_DEADLINE_ENV} must be an integer from ${DECISION_DEADLINE_MIN_MS} to ${DECISION_DEADLINE_MAX_MS}; refusing to start`);
+  }
+  return n;
+}
 const ROUTE_SOURCES = Object.freeze(['decision_model', 'decision_model_unavailable', 'decision_model_timeout', 'manual', 'role_pin', 'default']);
 /**
  * Who chose this turn's role, for the prepared frame's `route.source` (the native front reads it; text-free):
@@ -58,8 +71,9 @@ function clearlySimple(message) {
   return !words || Number(words[1]) <= 400;
 }
 
-function createSystemOneRouter({ enabled, roles, fallback, env = process.env, backend, getBackend = null, getDeadlineMs = null, deadlineMs = 1500, precheck = true,
+function createSystemOneRouter({ enabled, roles, fallback, env = process.env, backend, getBackend = null, precheck = true,
   log = (entry) => console.info('[system-one] route', JSON.stringify(entry)) }) {
+  const decisionDeadlineMs = decisionDeadlineFromEnv(env);
   const config = configuration(env);
   const candidate = backend || (config.baseUrl ? llamaLogitBackend({ baseUrl: config.baseUrl,
     fetchImpl: (url, init) => serviceFetch(url, { ...init, redirect: 'error' }) }) : null);
@@ -92,7 +106,7 @@ function createSystemOneRouter({ enabled, roles, fallback, env = process.env, ba
     const result = await routing.decisions.decide({ kind: 'choice', purpose: 'model.route',
       question: 'Which configured model role should answer this user message?',
       context: { cloud: 'forbidden', stateText: String(message).slice(0, 1000) }, options,
-      constraints: { deadlineMs: decisionDeadlineMs(getDeadlineMs ? getDeadlineMs() : deadlineMs) }, fallback: { selected: null, scores: {} } });
+      constraints: { deadlineMs: decisionDeadlineMs }, fallback: { selected: null, scores: {} } });
     const accepted = result.source !== 'fallback' && options.some(o => o.id === result.selected);
     const scores = accepted ? Object.fromEntries(options.filter(o => Number.isFinite(result.scores?.[o.id]))
       .map(o => [o.id, result.scores[o.id]])) : {};
@@ -118,9 +132,4 @@ function createSystemOneRouter({ enabled, roles, fallback, env = process.env, ba
     async classify(message) { return (await classifyWithDetails(message)).role; },
   };
 }
-/** The configured deadline, never above the sealed cap (an unreadable or non-positive value is the cap). */
-function decisionDeadlineMs(configured) {
-  const n = Number(configured);
-  return Number.isFinite(n) && n > 0 ? Math.min(n, DECISION_DEADLINE_CAP_MS) : DECISION_DEADLINE_CAP_MS;
-}
-module.exports = { DECISION_DEADLINE_CAP_MS, ROUTE_SOURCES, routeSource, decisionDeadlineMs, configuration, createSystemOneRouter, clearlySimple, ROUTE_LABELS };
+module.exports = { DECISION_DEADLINE_DEFAULT_MS, decisionDeadlineFromEnv, ROUTE_SOURCES, routeSource, configuration, createSystemOneRouter, clearlySimple, ROUTE_LABELS };

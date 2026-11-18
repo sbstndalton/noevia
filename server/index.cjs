@@ -869,13 +869,14 @@ const autoRouter = require('./auto-router.cjs').createAutoRouter({
 const { heuristicWantsSmart, heuristicWantsCode, classifierVerdict, CLASSIFIER_MAX_TOKENS } = autoRouter;
 // Text-free decision record in the state directory: docker logs do not survive a deploy.
 const recordDecision = require('./decision-log.cjs').createDecisionLog({ dir: DATA_DIR });
-const systemOneRouter = require('./system-one-router.cjs').createSystemOneRouter({
+let systemOneRouter;
+try { systemOneRouter = require('./system-one-router.cjs').createSystemOneRouter({
   log: (entry) => recordDecision('route', entry),
-  getBackend: decisionSettings.backend, getDeadlineMs:()=>decisionSettings.get().timeoutMs,
+  getBackend: decisionSettings.backend,
   enabled: () => features.enabled('systemOneRouting'),
   roles: () => autoRoles(),
   fallback: message => autoRouter.classify(message),
-});
+}); } catch (e) { console.error(`[system-one] ${e.message}`); process.exit(1); }
 const classifyFastOrSmart = (message) => systemOneRouter.classifyWithDetails(message);
 // Tool gate (features.toolGate): rules first, then the same decision service as System-One.
 // One decision layer per configured backend, so its deadline benching survives between chats.
