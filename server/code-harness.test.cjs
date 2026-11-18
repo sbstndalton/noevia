@@ -533,7 +533,20 @@ test('checkpoints carry the base commit and the head commit the agent actually l
   assert.equal(r.workspaces.headSha(r.taskId), null);
 });
 
-test('a task on a repository with no commits yet checkpoints base and head as null, not a thrown error', { skip: skipWasm }, async () => {
+// Does this git make a worktree on an unborn branch (2.42+)? Probed as the Rust port's replay test does.
+function gitMakesWorktreeOnUnbornBranch() {
+  const dir = temp('noevia-unborn-probe-');
+  const repo = path.join(dir, 'repo');
+  fs.mkdirSync(repo);
+  const env = { PATH: process.env.PATH, HOME: '/nonexistent', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+  execFileSync('git', ['init', '-q', '--template=', '-b', 'main'], { cwd: repo, env, stdio: 'ignore' });
+  try {
+    execFileSync('git', ['worktree', 'add', '-B', 'qa-probe', path.join(dir, 'wt')], { cwd: repo, env, stdio: 'ignore' });
+    return true;
+  } catch { return false; }
+}
+
+test('a task on a repository with no commits yet checkpoints base and head as null, or is git\u2019s own refusal', { skip: skipWasm }, async () => {
   ran++;
   const dir = temp('noevia-hjobs-');
   const jobs = createJobs({ dir });
@@ -544,10 +557,19 @@ test('a task on a repository with no commits yet checkpoints base and head as nu
     jobs, workspaces, engine: () => ({ baseUrl: 'http://engine.test/v1', model: 'synthetic-coder', apiKey: null, contextTokens: 8192 }),
     askApproval: async () => 'deny',
   });
-  const started = await harness.start({
+  const task = {
     repoPath: emptyRepo, prompt: 'fix the bug',
     connect: async () => ({ agent: {}, prompt: async () => ({ stopReason: 'end_turn' }) }),
-  });
+  };
+  // Before git 2.42 `worktree add` refuses an unborn branch (web image and N5 builder: 2.39): the
+  // start is then git's own refusal and nothing stays claimed, as code-workspace.test.cjs and the
+  // Rust port's replay test assert (noevia#3101).
+  if (!gitMakesWorktreeOnUnbornBranch()) {
+    await assert.rejects(harness.start(task), (e) => /^Command failed: git worktree add -B noevia\/task-/.test(e.message));
+    assert.deepEqual(workspaces.list().filter((r) => r.status !== 'released'), []);
+    return;
+  }
+  const started = await harness.start(task);
   for (let i = 0; i < 200 && !['completed', 'failed', 'cancelled'].includes(jobs.get(started.taskId)?.status); i++) {
     await new Promise((res) => setTimeout(res, 5));
   }
