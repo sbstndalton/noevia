@@ -1,4 +1,9 @@
 'use strict';
+// Needs dav-parse.wasm (index.cjs checks the auth tokens with it). Skipped without it unless DAV_PARSE_WASM_REQUIRED=1.
+if (!require('node:fs').existsSync(process.env.DAV_PARSE_WASM || require('./dav-parse-wasm.cjs').DEFAULT_WASM) && process.env.DAV_PARSE_WASM_REQUIRED !== '1') {
+  require('node:test').test('needs dav-parse.wasm (not built)', { skip: 'dav-parse.wasm not built' }, () => {});
+  return;
+}
 // noevia-rs#566 / noevia-core#413: the turn fence's write test (`isWriteTool`) is index.cjs's, handed to the tool
 // bridge. Driven through index.cjs handleRequest as the front calls the execute bridge (loopback, the per-start
 // secret), so the bridge under test is the one index.cjs wires, not a test double. In a chat whose turns this process
