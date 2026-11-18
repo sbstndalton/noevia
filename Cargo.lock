@@ -504,6 +504,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "chat-graph-pages"
+version = "0.1.0"
+
+[[package]]
 name = "chat-mirror-sched"
 version = "0.1.0"
 dependencies = [
