@@ -663,6 +663,8 @@ methods = ["GET"]
 # model_maint/evidence_live.rs). #2286 also moves the recheck POST to the front:
 # model_maint/evidence_recheck.rs owns the probe and evidence write, using Node's authenticated
 # inference admission lease for the shared budget and memory-watchdog quarantine.
+# noevia#3068: with NOEVIA_RUST_MODEL_CARD=1 (off by default) the GET answer gains a `cardSettings`
+# block (model_maint/card_fetch.rs); unset, the answer is byte for byte the recorded one.
 [[route]]
 path = "/api/models/evidence"
 owner = "rust"

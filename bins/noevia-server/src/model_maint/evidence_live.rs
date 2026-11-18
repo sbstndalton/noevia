@@ -431,7 +431,8 @@ impl Maint {
         let samp_lims = samp.map_or(JValue::Arr(Vec::new()), |r| {
             or_empty_list(r.get("limitations"))
         });
-        let body = JValue::obj([
+        let card_settings = self.card_settings_block(model).await;
+        let mut body = JValue::obj([
             ("model", JValue::Str(model.into())),
             ("tracked", JValue::Bool(self.evidence.is_some())),
             (
@@ -482,6 +483,10 @@ impl Maint {
             ),
             ("samplingPlan", plan_view(&plan)),
         ]);
+        // Only with NOEVIA_RUST_MODEL_CARD=1; without it the answer is what it always was.
+        if let (Some(block), JValue::Obj(items)) = (card_settings, &mut body) {
+            items.push(("cardSettings".into(), block));
+        }
         stringify(&body).ok_or_else(Failure::internal)
     }
 
@@ -520,14 +525,24 @@ impl Maint {
         if !self.card_url_allowed(&url) {
             return Ok(());
         }
-        let Some(body) = self.fetch_source(&url, 1024 * 1024).await.filter(|r| r.ok) else {
-            return Ok(());
+        let body = match self.fetch_source(&url, 1024 * 1024).await {
+            Some(r) if r.ok => r.body,
+            reply => {
+                let why = if reply.is_some() {
+                    "hub-status"
+                } else {
+                    "hub-unreachable"
+                };
+                self.card_unavailable(model, &repo, why).await;
+                return Ok(());
+            }
         };
-        let body = body.body;
         if body.get("private").truthy() {
+            self.card_unavailable(model, &repo, "private").await;
             return Ok(());
         }
         let Some(value) = normalize_card(&repo, &body) else {
+            self.card_unavailable(model, &repo, "no-card").await;
             return Ok(());
         };
         let artifact_hash = ev::artifact_identity_hash(&artifact);
@@ -545,6 +560,9 @@ impl Maint {
         let revision = coalesce(value.get("revision"));
         let sampling = self
             .fetch_sampling(model, &repo, &revision, &artifact_hash, now)
+            .await;
+        // noevia#3068: the card's recommended settings, only with NOEVIA_RUST_MODEL_CARD=1.
+        self.import_card_settings(model, &repo, &revision, &body)
             .await;
         let model_owned = model.to_owned();
         let at = now;

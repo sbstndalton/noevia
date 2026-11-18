@@ -25,6 +25,7 @@ pub mod autotune_deps;
 pub mod calibration;
 pub mod calibration_facts;
 pub mod calibration_worker;
+pub mod card_fetch;
 pub mod evidence;
 pub mod evidence_live;
 pub mod evidence_recheck;
@@ -208,6 +209,9 @@ pub struct Maint {
     /// The model-card source: `https://huggingface.co`, or the QA source.
     pub(crate) card_base: String,
     pub(crate) source_client: reqwest::Client,
+    /// The card settings store (card_fetch.rs): only with `NOEVIA_RUST_MODEL_CARD=1` and an
+    /// evidence store; otherwise nothing is fetched, stored or shown.
+    pub(crate) card: Option<Arc<card_fetch::CardFetch>>,
     /// Node's own maintenance gate: the arbiter when the inference gate gives no hold.
     pub(crate) node: Arc<node_lease::NodeLeases>,
     /// The maintenance lease authority (row J): the one table of who holds the engine.
@@ -348,7 +352,17 @@ impl Maint {
             .map(|d| evidence_live::inbox_path(d, &suffix));
         // NOEVIA_QA_MODEL_CARD_SOURCE: the model-card source for synthetic runs (tests, the contract
         // replay), so they never reach the Internet. Production leaves it unset.
-        let card_base = first(get, &["NOEVIA_QA_MODEL_CARD_SOURCE"])
+        let qa_source = first(get, &["NOEVIA_QA_MODEL_CARD_SOURCE"]);
+        let card = data_dir
+            .as_ref()
+            .filter(|_| llama && get(card_fetch::SWITCH).as_deref() == Some("1"))
+            .map(|d| {
+                Arc::new(card_fetch::CardFetch::new(
+                    card_fetch::store_path(d, &suffix),
+                    qa_source.is_some(),
+                ))
+            });
+        let card_base = qa_source
             .map(|u| u.trim_end_matches('/').to_owned())
             .unwrap_or_else(|| "https://huggingface.co".into());
         let source_client = reqwest::Client::builder()
@@ -377,6 +391,7 @@ impl Maint {
             last_loaded: model_state::LastLoaded::default(),
             card_base,
             source_client,
+            card,
             node,
             authority: lease::Authority::new(),
             coverage: gate::Coverage {

@@ -54,6 +54,8 @@ rust-project-writes = []
 
 [dependencies]
 autotune-plan = { path = "../../crates/autotune-plan" }
+# noevia#3068 part 4: the card settings parser behind NOEVIA_RUST_MODEL_CARD (model_maint/card_fetch.rs).
+model-card-settings = { path = "../../crates/model-card-settings" }
 autotune-runner = { path = "../../crates/autotune-runner" }
 chat-mirror-sched = { path = "../../crates/chat-mirror-sched" }
 embedding-worker = { path = "../../crates/embedding-worker" }
