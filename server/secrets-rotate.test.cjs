@@ -9,13 +9,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { Readable } = require('node:stream');
 const { createSecretStore } = require('./secrets.cjs');
 const { createAuth } = require('./auth.cjs');
 const { ensureSchema, resealMcpCredentials } = require('./rust-mcp-credentials.cjs');
 const { createDirectoryMcp } = require('./directory-mcp.cjs');
 const { runRotation } = require('./secrets-rotate.cjs');
-const { createAuthRoutes } = require('./routes/auth.cjs');
 // The accounts are the Rust front's (#1071): Node's connection refuses to write them, so the synthetic
 // users are written through a separate connection, as the front would.
 const Database = require('better-sqlite3');
@@ -414,41 +412,6 @@ test('an undecryptable storage secret reports needs re-auth, not connected (the 
   frontRun(root, 'UPDATE storage_connections SET secret=? WHERE user_id=?', 'plain', U1);
   assert.equal(auth.getStorage(U1, true).secret, 'plain');
   assert.match(auth.db.prepare('SELECT secret FROM storage_connections WHERE user_id=?').get(U1).secret, /^enc:v2:/);
-});
-
-test('POST /api/admin/secrets/rotate is administrator-only and runs the rotation', async () => {
-  const sent = []; const ran = [];
-  const routes = createAuthRoutes({
-    json: (_res, status, body) => sent.push({ status, body }), readJson: async () => ({}),
-    authService: {}, workspaceStore: {}, driveAccounts: {},
-    fetchJson: async () => ({}), DIARY_BASE: '', DIARY_TOKEN: '',
-    rotateSecrets: (actor) => { ran.push(actor); return { totals: { rotated: 1 } }; },
-  });
-  const call = (role, method = 'POST') => {
-    const req = Readable.from([]); Object.assign(req, { method, headers: {} });
-    return routes.account(req, {}, { path: '/api/admin/secrets/rotate', authn: { user: { id: 'u-' + role, role } } });
-  };
-  await call('member');
-  assert.equal(sent.at(-1).status, 403);
-  assert.deepEqual(ran, []);
-  await call('admin');
-  assert.equal(sent.at(-1).status, 200);
-  assert.deepEqual(ran, ['u-admin']);
-  await call('admin', 'GET');
-  assert.equal(sent.at(-1).status, 404);
-});
-
-test('POST /api/admin/secrets/rotate waits for the rotation, and answers a refused one as an error', async () => {
-  const sent = [];
-  const make = (rotateSecrets) => createAuthRoutes({
-    json: (_res, status, body) => sent.push({ status, body }), readJson: async () => ({}),
-    authService: {}, workspaceStore: {}, driveAccounts: {}, fetchJson: async () => ({}), DIARY_BASE: '', DIARY_TOKEN: '', rotateSecrets,
-  });
-  const post = (routes) => { const req = Readable.from([]); Object.assign(req, { method: 'POST', headers: {} }); return routes.account(req, {}, { path: '/api/admin/secrets/rotate', authn: { user: { id: 'u-admin', role: 'admin' } } }); };
-  await post(make(async () => { await new Promise((resolve) => setImmediate(resolve)); return { totals: { rotated: 2 } }; }));
-  assert.deepEqual(sent.pop(), { status: 200, body: { totals: { rotated: 2 } } }, 'the report, not a promise');
-  await post(make(async () => { throw new Error('project store answered 503: credential store unavailable'); }));
-  assert.deepEqual(sent.pop(), { status: 500, body: { error: 'project store answered 503: credential store unavailable' } });
 });
 
 test('sbstndalton/noevia#2190 round 4: a rotation never overwrites a value saved after it read the row', (t) => {

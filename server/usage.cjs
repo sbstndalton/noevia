@@ -2,8 +2,8 @@
 // Usage accounting: what a day's replies and tool calls cost, per tenant.
 //
 // Lifted out of index.cjs unchanged (2026-09-21). It was never entangled with the request
-// handler — it reads and writes one file per workspace — and the routes that report it live in
-// routes/usage.cjs, the way every other area of the server is arranged.
+// handler — it reads and writes one file per workspace. The routes that report it are the Rust front's
+// (noevia-rs crates/server-usage); this module only records.
 const fs = require('node:fs');
 const { atomicJson } = require('./workspace.cjs');
 
