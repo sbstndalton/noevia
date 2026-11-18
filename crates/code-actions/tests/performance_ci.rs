@@ -26,10 +26,15 @@ fn rust_job(workflow: &str) -> Result<&str, String> {
 
 fn check(workflow: &str) -> Result<(), String> {
     let rust = rust_job(workflow)?;
-    let (prefix, steps) = rust
+    let (_, steps) = rust
         .split_once("    steps:\n")
         .ok_or("Rust job has no steps")?;
-    for line in prefix.lines().map(str::trim_start) {
+    // Job-level keys sit at four spaces wherever they are, before or after the step list.
+    let job_keys = rust
+        .lines()
+        .filter(|line| line.starts_with("    ") && !line.starts_with("     "))
+        .map(str::trim_start);
+    for line in job_keys {
         let skippable = line.starts_with("if:") && line != ROUTING_ONLY_IF;
         if skippable || line.starts_with("continue-on-error:") {
             return Err(format!(
@@ -46,11 +51,12 @@ fn check(workflow: &str) -> Result<(), String> {
         .position(|line| *line == STEP_NAME)
         .ok_or("mandatory optimized phase missing")?;
     // The step is exactly its name and run lines: no if:, continue-on-error or other key can follow.
+    // It ends at the next step or a less-indented key; comments of any indent are not boundaries.
     let body: Vec<&str> = lines
         .iter()
         .skip(start + 1)
-        .take_while(|line| line.starts_with("        ") || line.trim().is_empty())
-        .filter(|line| !line.trim().is_empty())
+        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+        .take_while(|line| line.starts_with("        "))
         .copied()
         .collect();
     if body != [STEP_RUN] {
@@ -102,6 +108,27 @@ fn guard_rejects_conditions_that_can_skip_qualification() {
         assert!(problem.contains("must be unconditional"), "{problem}");
         let workflow = WORKFLOW.replacen(&step, &format!("{STEP_NAME}\n{extra}{STEP_RUN}\n"), 1);
         rejected(&workflow, extra);
+    }
+    // A comment between the run line and a condition does not end the step.
+    for comment in [
+        "      # less indented\n",
+        "  # far less indented\n",
+        "        # as indented\n",
+    ] {
+        let workflow = WORKFLOW.replacen(
+            &step,
+            &format!("{step}{comment}        if: github.event_name == 'push'\n"),
+            1,
+        );
+        let problem = rejected(&workflow, comment);
+        assert!(problem.contains("must be unconditional"), "{problem}");
+    }
+    // A job-level key after the step list is still a job-level key.
+    let job = rust_job(WORKFLOW).unwrap_or_else(|problem| panic!("{problem}"));
+    for trailing in ["    if: false\n", "    continue-on-error: true\n"] {
+        let workflow = WORKFLOW.replacen(job, &format!("{job}{trailing}"), 1);
+        let problem = rejected(&workflow, trailing);
+        assert!(problem.contains("cannot condition away"), "{problem}");
     }
     let missing = WORKFLOW.replacen(&step, "", 1);
     rejected(&missing, "missing phase");
