@@ -412,8 +412,9 @@ struct Opts {
     facts: Option<&'static str>,
     /// The registry puts the Code role on an inference machine.
     code_machine: bool,
-    /// `NOEVIA_FEATURE_CODE_HARNESS=true` (the chat edge reads it for a Cowork start).
-    harness: bool,
+    /// `NOEVIA_FEATURE_CODE_HARNESS=false` (on otherwise: the front reads the Code flag itself, area cw;
+    /// the chat edge reads it for a Cowork start).
+    harness_off: bool,
 }
 
 struct Rig {
@@ -538,8 +539,9 @@ async fn rig(o: Opts) -> Rig {
     if o.review {
         env.insert("NOEVIA_FEATURE_PLANNER_REVIEW", "true".into());
     }
-    if o.harness {
-        env.insert("NOEVIA_FEATURE_CODE_HARNESS", "true".into());
+    if !o.pipeline {
+        let on = if o.harness_off { "false" } else { "true" };
+        env.insert("NOEVIA_FEATURE_CODE_HARNESS", on.into());
     }
     if let Some(mode) = o.facts {
         env.insert("NOEVIA_RUST_ENGINE_FACTS", mode.into());
@@ -759,13 +761,13 @@ const GREET: &str = "QA: add the greeting.";
 // ── 1. the front is the only Code executor ──────────────────────────────────────────────────
 
 /// No switch is read any more: with `NOEVIA_CODE_EXECUTOR` unset or `node` the actions are still
-/// the front's, never relayed to core (core has no Code routes). A core that says it still runs
-/// Code tasks itself (no `owner: 'front'`) gets the front's 503, never a second writer.
+/// the front's, never relayed to core (core has no Code routes), and core is not even asked who
+/// owns Code (the flag is the front's own, area cw) even when it would say it runs Code itself.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_actions_are_never_relayed_to_core() {
     within(async {
         let task = "0123abcd-0123-4abc-8def-0123456789ab";
-        let start = json!({"repository": "qa-repo", "prompt": RUN});
+        let start = json!({"repository": "qa-none", "prompt": RUN});
         let decide = json!({"decision": "approve", "approvalId": "qa-card"});
         for retired in [None, Some("node")] {
             let r = rig(Opts {
@@ -774,21 +776,25 @@ async fn the_actions_are_never_relayed_to_core() {
             })
             .await;
             r.core.lock().unwrap().node_owns = true;
-            for (path, body) in [
-                (r.code(""), Some(start.clone())),
-                (r.code(&format!("/{task}/approve")), Some(decide.clone())),
-                (r.code(&format!("/{task}/cancel")), None),
+            for (path, body, want) in [
+                (r.code(""), Some(start.clone()), 400),
+                (
+                    r.code(&format!("/{task}/approve")),
+                    Some(decide.clone()),
+                    404,
+                ),
+                (r.code(&format!("/{task}/cancel")), None, 404),
             ] {
                 let (status, answer) = r.call(OWNER, "POST", &path, body.clone()).await;
-                assert_eq!(status, 503, "{retired:?} {path}: {answer}");
+                assert_eq!(status, want, "{retired:?} {path}: {answer}");
                 let seen = r.core_seen.lock().unwrap().clone();
                 assert!(
-                    seen.iter().all(|(_, p, _)| *p != path),
-                    "{retired:?} {path}: relayed {seen:?}"
+                    seen.iter()
+                        .all(|(_, p, _)| *p != path && p != "/internal/tasks/facts"),
+                    "{retired:?} {path}: core asked {seen:?}"
                 );
             }
             assert_eq!(r.sandbox.lock().unwrap().prompts, 0);
-            assert!(!r.data.join("users").join(OWNER).join("jobs").exists());
         }
     })
     .await;
@@ -1319,11 +1325,7 @@ impl Rig {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cowork_start_from_chat_is_the_front_s_task_with_node_s_answers() {
     within(async {
-        let r = rig(Opts {
-            harness: true,
-            ..Opts::default()
-        })
-        .await;
+        let r = rig(Opts { ..Opts::default() }).await;
         *r.agent.lock().unwrap() = Agent::Ask;
         let recorded = &fixture(SERVICE)["scenarios"];
         let refusals = &recorded["refusals"]["answers"];
@@ -1440,36 +1442,25 @@ async fn a_cowork_start_from_chat_is_the_front_s_task_with_node_s_answers() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_cowork_start_goes_to_core_only_when_core_says_it_runs_code() {
+async fn a_cowork_start_is_the_front_s_and_never_asks_core_who_owns_code() {
     within(async {
         let body = cowork(PROJECT, json!("qa-repo"), json!(RUN));
-        // Core still runs Code tasks (no `owner: 'front'`): never a second writer, core answers.
-        let node = rig(Opts {
-            harness: true,
-            ..Opts::default()
-        })
-        .await;
+        // A core that would say it runs Code tasks itself is not asked (area cw: the flag is the front's).
+        let node = rig(Opts::default()).await;
         node.core.lock().unwrap().node_owns = true;
-        {
-            let (what, r) = ("core owns Code", &node);
-            assert_eq!(
-                r.chat(body.clone()).await,
-                (202, json!({"relayed": "/internal/chat/cowork"})),
-                "{what}"
-            );
-            assert_eq!(r.asked("/internal/chat/cowork"), vec![body.clone()], "{what}");
-            assert_eq!(r.engine_asked(), 0, "{what}");
-            assert_eq!(r.sandbox.lock().unwrap().prompts, 0, "{what}");
-            assert!(
-                !r.data.join("users").join(OWNER).join("jobs").exists(),
-                "{what}: no journal"
-            );
-            r.quiet().await;
-        }
+        *node.agent.lock().unwrap() = Agent::Ask;
+        let (status, answer) = node.chat(body.clone()).await;
+        assert_eq!(status, 202, "{answer}");
+        assert_eq!(answer["mode"], json!("cowork"), "{answer}");
+        assert!(node.asked("/internal/chat/cowork").is_empty());
+        assert!(node.asked("/internal/tasks/facts").is_empty());
+        let task = node.only_journal(OWNER).await;
+        node.cancel_and_quiet(&task).await;
         // The edge's refusals stay the edge's, whoever owns Code: a member, the harness off.
         let (status, member) = node.call(MEMBER, "POST", "/api/chat", Some(body.clone())).await;
         assert_eq!(status, 403, "{member}");
         let off = rig(Opts {
+            harness_off: true,
             ..Opts::default()
         })
         .await;
@@ -1540,10 +1531,7 @@ impl Rig {
 }
 
 fn cowork_rig() -> Opts {
-    Opts {
-        harness: true,
-        ..Opts::default()
-    }
+    Opts { ..Opts::default() }
 }
 
 /// noevia#2701 item 2: the chat gate's lease is given back before the client reads the 202, while

@@ -111,6 +111,9 @@ pub struct Config {
     pub code: crate::code_routes::Settings,
     /// Browser tasks in the front (browser_routes.rs, `NOEVIA_RUST_BROWSER=1`).
     pub browser: crate::browser_routes::Settings,
+    /// Task facts answered here instead of on Node's loopback bridge (task_routes.rs,
+    /// `NOEVIA_RUST_TASK_FACTS=1`); unset, every facts question goes to Node.
+    pub task_facts: bool,
     /// The Offline Wikipedia tools in the front (kiwix_tools.rs, `NOEVIA_RUST_KIWIX_TOOLS=1`).
     pub kiwix: crate::kiwix_tools::Settings,
     /// Track R11: the inference budget and idle unload PUTs (`NOEVIA_RUST_MODEL_WRITES`).
@@ -538,6 +541,7 @@ impl Config {
             code_egress: crate::code_egress::Settings::from_lookup(&get)?,
             code: crate::code_routes::Settings::from_lookup(&get),
             browser: crate::browser_routes::Settings::from_lookup(&get),
+            task_facts: get(crate::task_routes::FACTS_SWITCH).as_deref() == Some("1"),
             kiwix: crate::kiwix_tools::Settings::from_lookup(&get),
             model_writes: crate::model_writes_routes::Settings::from_lookup(&get),
             embedding_admin: crate::embedding_admin_routes::Settings::from_lookup(&get),
