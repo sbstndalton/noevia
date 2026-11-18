@@ -1229,20 +1229,19 @@ mod tests {
     }
 
     #[test]
-    fn the_switch_is_off_unless_named_and_covers_the_exact_path() {
+    fn the_retired_switch_changes_nothing_and_only_the_exact_path_is_answered() {
         let settings = |v: Option<&str>| {
             let v = v.map(str::to_string);
             Settings::from_lookup(&move |k: &str| (k == SWITCH).then(|| v.clone()).flatten())
         };
-        for off in [None, Some(""), Some("1"), Some("Rust"), Some("on")] {
-            assert!(!settings(off).answers(Some(PATH)), "{off:?}");
+        for value in [None, Some(""), Some("1"), Some("node"), Some("rust")] {
+            let s = settings(value);
+            assert!(s.answers(Some(PATH)), "{value:?}");
+            for other in ["/api/embedding/", "/api/embeddings", "/api/embedding/x"] {
+                assert!(!s.answers(Some(other)), "{other}");
+            }
+            assert!(!s.answers(None));
         }
-        let on = settings(Some("rust"));
-        assert!(on.answers(Some(PATH)));
-        for other in ["/api/embedding/", "/api/embeddings", "/api/embedding/x"] {
-            assert!(!on.answers(Some(other)), "{other}");
-        }
-        assert!(!on.answers(None));
     }
 
     #[test]

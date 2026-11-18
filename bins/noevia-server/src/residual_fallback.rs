@@ -367,14 +367,16 @@ mod tests {
 
     #[test]
     fn unrouted_requests_of_the_settings_families_get_node_s_answer_kind() {
-        let kind = |p: &str| classify_unrouted(p).map(|k| match k {
-            Kind::Public => "public",
-            Kind::WebAddress => "web-address",
-            Kind::LowerMethod => "405",
-            Kind::Method => "405 capital",
-            Kind::Missing => "404",
-            _ => "other",
-        });
+        let kind = |p: &str| {
+            classify_unrouted(p).map(|k| match k {
+                Kind::Public => "public",
+                Kind::WebAddress => "web-address",
+                Kind::LowerMethod => "405",
+                Kind::Method => "405 capital",
+                Kind::Missing => "404",
+                _ => "other",
+            })
+        };
         assert_eq!(kind("/api/auth/login/password"), Some("public"));
         assert_eq!(kind("/api/setup/status"), Some("public"));
         assert_eq!(kind("/api/auth/session"), Some("404"));

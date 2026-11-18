@@ -449,7 +449,10 @@ fn admin(w: &World) -> (&'static str, SocketAddr) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unset_or_a_leftover_switch_value_every_method_is_still_the_front_s() {
     // NOEVIA_RUST_EMBEDDING_ADMIN is retired: unset, or any leftover value, nothing is relayed.
-    for extra in [&[][..], &[("NOEVIA_RUST_EMBEDDING_ADMIN", "node".to_owned())][..]] {
+    for extra in [
+        &[][..],
+        &[("NOEVIA_RUST_EMBEDDING_ADMIN", "node".to_owned())][..],
+    ] {
         let w = world(false, extra).await;
         for method in ["GET", "POST", "DELETE"] {
             let a = call(
