@@ -799,9 +799,10 @@ async fn resolve(
     native: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<Resolved, Fail> {
     let down = || fail(503, UNAVAILABLE);
-    let facts = crate::code_facts::native(&app, &user, &record, || core_facts(&app, &user, &project))
-        .await
-        .map_err(|_| down())?;
+    let facts =
+        crate::code_facts::native(&app, &user, &record, || core_facts(&app, &user, &project))
+            .await
+            .map_err(|_| down())?;
     if facts.get("machine").as_bool() == Some(true) {
         return Err(fail(409, ON_A_MACHINE));
     }

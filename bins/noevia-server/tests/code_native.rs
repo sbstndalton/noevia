@@ -768,7 +768,11 @@ async fn the_actions_are_never_relayed_to_core() {
         let start = json!({"repository": "qa-repo", "prompt": RUN});
         let decide = json!({"decision": "approve", "approvalId": "qa-card"});
         for retired in [None, Some("node")] {
-            let r = rig(Opts { retired, ..Opts::default() }).await;
+            let r = rig(Opts {
+                retired,
+                ..Opts::default()
+            })
+            .await;
             r.core.lock().unwrap().node_owns = true;
             for (path, body) in [
                 (r.code(""), Some(start.clone())),
@@ -795,10 +799,7 @@ async fn the_actions_are_never_relayed_to_core() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_direct_task_runs_cancels_and_stays_in_its_tenant() {
     within(async {
-        let r = rig(Opts {
-            ..Opts::default()
-        })
-        .await;
+        let r = rig(Opts { ..Opts::default() }).await;
         *r.agent.lock().unwrap() = Agent::Ask;
         let recorded = &fixture(SERVICE)["scenarios"]["cancel-while-waiting"];
         let answers = recorded["answers"].as_array().unwrap();
@@ -1233,7 +1234,11 @@ async fn the_front_s_engine_facts_ask_core_only_for_the_tune_state_whatever_the_
                 refused.to_string().contains("inference machine"),
                 "{refused}"
             );
-            assert_eq!(r.engine_asked(), 0, "{mode:?}: no engine facts asked of core");
+            assert_eq!(
+                r.engine_asked(),
+                0,
+                "{mode:?}: no engine facts asked of core"
+            );
         }
 
         // The Code role here (unset, `rust`, the old `shadow`): core is asked once (the tune state)

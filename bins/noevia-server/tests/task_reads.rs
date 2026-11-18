@@ -448,13 +448,9 @@ async fn no_usable_answer_from_node_is_a_503_never_a_list_without_its_approvals(
 }
 
 #[tokio::test]
-async fn the_task_writes_stay_with_node() {
+async fn the_browser_writes_stay_with_node_and_the_code_actions_are_the_front_s() {
     let f = front(false).await;
     for (m, p) in [
-        ("POST", "/api/projects/p1/code".to_owned()),
-        ("POST", format!("/api/projects/p1/code/{TASK}/approve")),
-        ("POST", format!("/api/projects/p1/code/{TASK}/cancel")),
-        ("GET", format!("/api/projects/p1/code/{TASK}/approve")),
         ("POST", "/api/projects/p1/browser".to_owned()),
         ("POST", format!("/api/projects/p1/browser/{TASK}/act")),
     ] {
@@ -463,5 +459,14 @@ async fn the_task_writes_stay_with_node() {
             502,
             "{m} {p}: goes to Node, absent here"
         );
+    }
+    // Area cw: core has no Code routes; the front answers every Code action itself.
+    for (m, p) in [
+        ("POST", "/api/projects/p1/code".to_owned()),
+        ("POST", format!("/api/projects/p1/code/{TASK}/approve")),
+        ("POST", format!("/api/projects/p1/code/{TASK}/cancel")),
+        ("GET", format!("/api/projects/p1/code/{TASK}/approve")),
+    ] {
+        assert_ne!(f.call(m, &p).await.0, 502, "{m} {p}: the front's");
     }
 }

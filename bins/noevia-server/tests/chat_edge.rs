@@ -576,12 +576,15 @@ async fn replay_step(f: &Front, id: &str, step: &Value) {
                 body.len(),
                 "{id}: the body reaches Core whole"
             );
-            // The gate was taken first, and the turn carried its lease (its one gate count).
-            assert_eq!(
-                hits,
-                [HOLD.to_owned(), format!("POST /internal/chat/{at}")],
-                "{id}"
-            );
+            // The gate was taken first, and the turn carried its lease (its one gate count). A Cowork
+            // start first asks core whether the front owns Code (area cw: no switch to skip that);
+            // this core does not say so, so the start goes on to core.
+            let mut want = vec![HOLD.to_owned()];
+            if at == "cowork" {
+                want.push("POST /internal/tasks/facts".to_owned());
+            }
+            want.push(format!("POST /internal/chat/{at}"));
+            assert_eq!(hits, want, "{id}");
             assert_eq!(echo["lease"], f.last_lease(), "{id}");
         }
         Some("diary") => {

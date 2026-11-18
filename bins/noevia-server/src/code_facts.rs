@@ -192,10 +192,6 @@ where
 mod tests {
     use super::*;
 
-    fn j(text: &str) -> JValue {
-        wtf16::parse(text).unwrap_or(JValue::Undefined)
-    }
-
     #[test]
     fn the_marker_is_added_only_for_the_front_s_own_success() {
         use axum::response::IntoResponse;
