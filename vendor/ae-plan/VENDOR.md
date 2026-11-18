@@ -16,5 +16,5 @@ image build checks it before compiling.
 
 Excluded from the workspace (root Cargo.toml `exclude`) and built with its own `Cargo.lock`: its `serde_json`
 `preserve_order` feature must not reach the workspace's crates. The web image builds it
-(`cargo build --release --locked --manifest-path vendor/ae-plan/Cargo.toml`) and installs the binary as
-`/usr/local/bin/ae-plan` and `share/` as `/usr/local/share/autoengine/`.
+in its own stage (`cargo build --release --locked --manifest-path vendor/ae-plan/Cargo.toml`) and installs the
+binary as `/opt/autoengine/ae-plan` and `share/` as `/opt/autoengine/share/`.

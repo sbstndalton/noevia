@@ -72,14 +72,14 @@ fn shared(name: &str) -> Option<PathBuf> {
 }
 
 /// Where the web image installs the planner's data files.
-pub const SHARE_DIR: &str = "/usr/local/share/autoengine";
+pub const SHARE_DIR: &str = "/opt/autoengine/share";
 
 impl Settings {
     pub fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Settings {
         let path = |k: &str| get(k).filter(|v| !v.is_empty()).map(PathBuf::from);
         Settings {
             bin: path("NOEVIA_RUST_AUTOENGINE_PLAN")
-                .unwrap_or_else(|| PathBuf::from("/usr/local/bin/ae-plan")),
+                .unwrap_or_else(|| PathBuf::from("/opt/autoengine/ae-plan")),
             hw: path("NOEVIA_RUST_AUTOENGINE_HW").or_else(|| shared("ms02-hw-gpu0.json")),
             rules: path("NOEVIA_RUST_AUTOENGINE_RULES").or_else(|| shared("rules.json")),
             images: get("NOEVIA_RUST_AUTOENGINE_IMAGES")
