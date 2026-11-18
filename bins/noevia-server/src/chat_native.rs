@@ -1593,8 +1593,9 @@ impl Host for FrontHost {
             return None;
         }
         let cancel = framing_reasoner::Cancel::new();
+        let logs = framing::Logs::default();
         let run = async {
-            let reasoner = framing::FrontReasoner::new(Arc::clone(&self.app)).await;
+            let reasoner = framing::FrontReasoner::new(Arc::clone(&self.app), logs.clone()).await;
             framing::condense(&reasoner, kind, message, tool, result_text, model, &cancel).await
         };
         let budget = Duration::from_millis(framing::CONDENSE_BUDGET_MS);
@@ -1603,6 +1604,7 @@ impl Host for FrontHost {
             () = self.gone() => None,
         };
         cancel.cancel();
+        logs.flush(self.app.config.data_dir.clone());
         out
     }
 
@@ -1626,7 +1628,7 @@ impl Host for FrontHost {
         let write = tokio::task::spawn_blocking(move || {
             let _slot = slot;
             crate::project_file_read::account_active(&data, &user)
-                && framing::reasoner_trace(&dir, &trace, answer_chars, answer_ms)
+                && framing::reasoner_trace(&data, &dir, &trace, answer_chars, answer_ms)
         });
         let _ = tokio::time::timeout(TRACE_WAIT, write).await;
     }

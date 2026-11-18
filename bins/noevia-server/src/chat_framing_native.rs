@@ -26,6 +26,8 @@
 //! - D2 the decision log has two writers (core for its own turns, this process for native ones), each
 //!   appending whole lines; a rotation racing the other writer's append may put that one line in the
 //!   rotated file.
+//! - D4 a packet the validator refuses for its schema is logged with its reason only, not core's `detail`
+//!   (`path: rule`, whose path names keys the model wrote).
 //! - D3 the load guard is [`crate::model_maint`]'s `load_decision` (core's own guard over its bridge
 //!   unless `NOEVIA_RUST_LOAD_REFUSAL` makes it native): "unavailable" refuses, as a throw does in core.
 
@@ -144,13 +146,16 @@ fn file_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Opens without following a symlink in the last component (a planted link is refused, not written through).
+/// Opens without following a symlink in the last component (a planted link is refused, not written through)
+/// and without blocking on a special file (a planted FIFO answers at once and is then refused as not regular).
 fn no_follow(options: &mut std::fs::OpenOptions) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
         #[allow(clippy::cast_possible_wrap)]
-        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+        options.custom_flags(
+            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+        );
     }
     #[cfg(not(unix))]
     let _ = options;
@@ -170,6 +175,26 @@ fn append_0600(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
         return Err(std::io::Error::other("not a regular file"));
     }
     (&f).write_all(bytes)
+}
+
+/// Whether `dir` lies under `root` with no symlink and nothing but directories between them (`root` is this
+/// process's own configured data directory, trusted). A planted link in the account's folder is refused.
+pub fn under_root(root: &Path, dir: &Path) -> bool {
+    let Ok(rest) = dir.strip_prefix(root) else {
+        return false;
+    };
+    let mut at = root.to_path_buf();
+    for part in rest.components() {
+        match part {
+            std::path::Component::Normal(name) => at.push(name),
+            _ => return false,
+        }
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// The largest preference file read (core's is a few dozen bytes); a larger one reads as not opted in.
@@ -458,7 +483,9 @@ pub async fn condense<P: ReasonerPorts>(
     let parsed = match packet::parse(&js::to_units(&output)) {
         Ok(p) => p,
         Err(packet::Refusal::InvalidJson(e)) => return skip("invalid-json", Some(e.to_string())),
-        Err(packet::Refusal::Schema(e)) => return skip("schema", Some(js::from_units(&e))),
+        // D4: core logs the validator's `path: rule`; a path names keys the model wrote (which can echo user
+        // text), so only the reason is logged here.
+        Err(packet::Refusal::Schema(_)) => return skip("schema", None),
     };
     let Ok(packet_value) = wtf16::parse(&String::from_utf8_lossy(&packet::packet_json(&parsed)))
     else {
@@ -629,15 +656,60 @@ pub struct FrontReasoner {
     pub app: std::sync::Arc<App>,
     pub gathered: Gathered,
     pub engine: Option<EngineCompletion<FrontEngine>>,
+    /// The `chat-reasoner` lines, kept in memory during the condense and written afterwards off the async
+    /// threads by the caller ([`Logs::flush`]): no file I/O inside the timed condense.
+    pub logs: Logs,
+}
+
+/// Decision-log lines held for a later write.
+#[derive(Clone, Default)]
+pub struct Logs(std::sync::Arc<std::sync::Mutex<Vec<JValue>>>);
+
+impl Logs {
+    fn push(&self, e: JValue) {
+        if let Ok(mut v) = self.0.lock() {
+            if v.len() < 8 {
+                v.push(e);
+            }
+        }
+    }
+
+    /// Writes the held lines as one bounded side write (dropped when none is free: a log only).
+    pub fn flush(&self, data_dir: Option<std::path::PathBuf>) {
+        let lines = self
+            .0
+            .lock()
+            .map(|mut v| std::mem::take(&mut *v))
+            .unwrap_or_default();
+        let (Some(dir), false) = (data_dir, lines.is_empty()) else {
+            return;
+        };
+        let Some(slot) = SideWrite::take() else {
+            return;
+        };
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            for l in &lines {
+                decision_log(&dir, "chat-reasoner", l);
+            }
+        });
+    }
 }
 
 impl FrontReasoner {
-    /// Reads the features, the reasoner model and the keep list off the async threads.
-    pub async fn new(app: std::sync::Arc<App>) -> Self {
+    /// Reads the features, the reasoner model and the keep list off the async threads, as one of the bounded
+    /// side jobs ([`SideWrite`]); none free: nothing is read and the reasoner reads as off (the raw result goes on).
+    pub async fn new(app: std::sync::Arc<App>, logs: Logs) -> Self {
         let a = std::sync::Arc::clone(&app);
-        let gathered = tokio::task::spawn_blocking(move || Self::gather(&a))
+        let gathered = match SideWrite::take() {
+            Some(slot) => tokio::task::spawn_blocking(move || {
+                let _slot = slot;
+                Self::gather(&a)
+            })
             .await
-            .unwrap_or_default();
+            .unwrap_or_default(),
+            None => Gathered::default(),
+        };
         let engine = client()
             .and_then(|c| FrontEngine::new(&app.config.framing, c))
             .map(EngineCompletion::new);
@@ -645,6 +717,7 @@ impl FrontReasoner {
             app,
             gathered,
             engine,
+            logs,
         }
     }
 
@@ -751,9 +824,7 @@ impl ReasonerPorts for FrontReasoner {
     }
 
     fn log(&self, entry: JValue) {
-        if let Some(dir) = self.app.config.data_dir.as_deref() {
-            decision_log(dir, "chat-reasoner", &entry);
-        }
+        self.logs.push(entry);
     }
 }
 
@@ -867,8 +938,15 @@ pub fn append_trace_with(
 
 /// core's `reasoner-trace` op for the turn's own account: the trace kept in the person's workspace
 /// `dir` when they opted in. Never changes the reply.
-pub fn reasoner_trace(dir: &Path, trace: &JValue, answer_chars: f64, answer_ms: f64) -> bool {
-    if !trace_valid(trace, answer_chars, answer_ms) || !keeps_traces(dir) {
+pub fn reasoner_trace(
+    root: &Path,
+    dir: &Path,
+    trace: &JValue,
+    answer_chars: f64,
+    answer_ms: f64,
+) -> bool {
+    if !trace_valid(trace, answer_chars, answer_ms) || !under_root(root, dir) || !keeps_traces(dir)
+    {
         return false;
     }
     let mut timings = match trace.get("timings") {

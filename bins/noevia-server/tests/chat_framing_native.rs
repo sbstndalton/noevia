@@ -173,7 +173,23 @@ async fn every_recorded_condense_replays_byte_for_byte() {
         let JValue::Arr(want) = row.get("logs") else {
             panic!("logs")
         };
-        let want: Vec<String> = want.iter().map(|e| js(&without_ms(e))).collect();
+        // D4: a schema refusal is logged with its reason only (core adds the validator's `path: rule`).
+        let want: Vec<String> = want
+            .iter()
+            .map(|e| {
+                let e = without_ms(e);
+                match (&e, e.get("reason").as_str()) {
+                    (JValue::Obj(items), Some("schema")) => js(&JValue::Obj(
+                        items
+                            .iter()
+                            .filter(|(k, _)| k != "detail")
+                            .cloned()
+                            .collect(),
+                    )),
+                    _ => js(&e),
+                }
+            })
+            .collect();
         assert_eq!(logs, want, "{name}");
     }
 }
@@ -394,12 +410,30 @@ fn the_trace_is_kept_only_when_the_person_opted_in_with_cores_line() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join(fx::TRACE_FILE);
     // Not opted in (no file, or false): nothing written.
-    assert!(!fx::reasoner_trace(dir.path(), &trace(), 42.0, 7.0));
+    assert!(!fx::reasoner_trace(
+        dir.path(),
+        dir.path(),
+        &trace(),
+        42.0,
+        7.0
+    ));
     opt_in(dir.path(), false);
-    assert!(!fx::reasoner_trace(dir.path(), &trace(), 42.0, 7.0));
+    assert!(!fx::reasoner_trace(
+        dir.path(),
+        dir.path(),
+        &trace(),
+        42.0,
+        7.0
+    ));
     assert!(!file.exists());
     opt_in(dir.path(), true);
-    assert!(fx::reasoner_trace(dir.path(), &trace(), 42.0, 7.0));
+    assert!(fx::reasoner_trace(
+        dir.path(),
+        dir.path(),
+        &trace(),
+        42.0,
+        7.0
+    ));
     let line = std::fs::read_to_string(&file).unwrap();
     let mut got = wtf16::parse(line.trim_end()).unwrap();
     if let JValue::Obj(items) = &mut got {
@@ -454,7 +488,11 @@ fn a_refused_trace_writes_nothing() {
         (trace(), 1.5, 7.0),
         (trace(), 42.0, f64::NAN),
     ] {
-        assert!(!fx::reasoner_trace(dir.path(), &t, chars, ms), "{}", js(&t));
+        assert!(
+            !fx::reasoner_trace(dir.path(), dir.path(), &t, chars, ms),
+            "{}",
+            js(&t)
+        );
     }
     assert!(!dir.path().join(fx::TRACE_FILE).exists());
 }
@@ -574,14 +612,26 @@ fn a_planted_symlink_is_never_read_or_written_through() {
     )
     .unwrap();
     assert!(!fx::keeps_traces(dir.path()));
-    assert!(!fx::reasoner_trace(dir.path(), &trace(), 42.0, 7.0));
+    assert!(!fx::reasoner_trace(
+        dir.path(),
+        dir.path(),
+        &trace(),
+        42.0,
+        7.0
+    ));
     // The trace file a link out of the workspace: the append is refused, the target untouched.
     let dir2 = tempfile::tempdir().unwrap();
     opt_in(dir2.path(), true);
     let target = outside.path().join("victim.txt");
     std::fs::write(&target, "QA original").unwrap();
     std::os::unix::fs::symlink(&target, dir2.path().join(fx::TRACE_FILE)).unwrap();
-    assert!(!fx::reasoner_trace(dir2.path(), &trace(), 42.0, 7.0));
+    assert!(!fx::reasoner_trace(
+        dir2.path(),
+        dir2.path(),
+        &trace(),
+        42.0,
+        7.0
+    ));
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "QA original");
     // The same for the decision log.
     std::os::unix::fs::symlink(&target, dir2.path().join(fx::DECISION_FILE)).unwrap();
@@ -620,4 +670,46 @@ fn input_checks_are_public_and_strict() {
     ));
     assert!(fx::gate_input_ok("gate.miss", "qa_read"));
     assert!(!fx::gate_input_ok("gate.other", "qa_read"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_between_the_data_dir_and_the_workspace_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    opt_in(outside.path(), true);
+    std::fs::create_dir(root.path().join("users")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.path().join("users").join("qa")).unwrap();
+    let dir = root.path().join("users").join("qa");
+    assert!(!fx::under_root(root.path(), &dir));
+    assert!(!fx::reasoner_trace(root.path(), &dir, &trace(), 42.0, 7.0));
+    assert!(!outside.path().join(fx::TRACE_FILE).exists());
+    let real = root.path().join("users").join("qb");
+    std::fs::create_dir(&real).unwrap();
+    assert!(fx::under_root(root.path(), &real));
+    assert!(!fx::under_root(root.path(), outside.path()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_planted_fifo_never_blocks_a_read_or_a_write() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["chat-framing.json", fx::TRACE_FILE] {
+        let st = std::process::Command::new("mkfifo")
+            .arg(dir.path().join(name))
+            .status()
+            .unwrap();
+        assert!(st.success());
+    }
+    let d = dir.path().to_path_buf();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let kept = fx::keeps_traces(&d);
+        let wrote = fx::append_trace(&d, &trace(), 0.0).unwrap_or(false);
+        let _ = tx.send((kept, wrote));
+    });
+    let (kept, wrote) = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("no open blocked");
+    assert!(!kept && !wrote);
 }
