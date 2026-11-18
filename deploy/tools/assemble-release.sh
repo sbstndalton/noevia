@@ -2018,7 +2018,9 @@ if [ -f "$ex_rs_src/code_routes.rs" ]; then
       && code_has "$ex_core/rust-code-executor.cjs" "NOEVIA_CODE_EXECUTOR[[:space:]]*===[[:space:]]*'rust'" \
       || die "Code executor pairing: the Rust front's NOEVIA_CODE_EXECUTOR=rust and Core's frontOwnsCode do not read the same switch value (Code tasks would run in both, or in neither)"
   else
-    code_has "$ex_core/rust-code-executor.cjs" '^function frontOwnsCode[(][)] [{] return true; [}]$' \
+    # Ungated means the front reads the switch nowhere (a changed comparison is not "ungated", noevia#3100).
+    ! grep -qE 'get[(]SWITCH[)]|get[(]"NOEVIA_CODE_EXECUTOR"[)]|var[(]"NOEVIA_CODE_EXECUTOR"[)]' <<<"$ec_front" \
+      && code_has "$ex_core/rust-code-executor.cjs" '^function frontOwnsCode[(][)] [{] return true; [}]$' \
       && ! code_has "$ex_core/rust-code-executor.cjs" "NOEVIA_CODE_EXECUTOR[[:space:]]*===" \
       || die "Code executor pairing: the Rust front's NOEVIA_CODE_EXECUTOR=rust and Core's frontOwnsCode do not read the same switch value (Code tasks would run in both, or in neither)"
   fi
