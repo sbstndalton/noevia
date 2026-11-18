@@ -552,7 +552,10 @@ impl super::Maint {
             return None;
         }
         let info: Value = serde_json::from_slice(&bytes).ok()?;
-        if info.get("private").is_some_and(|p| p != &Value::Bool(false)) {
+        if info
+            .get("private")
+            .is_some_and(|p| p != &Value::Bool(false))
+        {
             return None;
         }
         info.get("sha")
@@ -655,7 +658,9 @@ mod tests {
                                 .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
                                 .await;
                             for part in body.chunks(16 * 1024) {
-                                let _ = s.write_all(format!("{:x}\r\n", part.len()).as_bytes()).await;
+                                let _ = s
+                                    .write_all(format!("{:x}\r\n", part.len()).as_bytes())
+                                    .await;
                                 let _ = s.write_all(part).await;
                                 if s.write_all(b"\r\n").await.is_err() {
                                     return;
@@ -721,7 +726,10 @@ mod tests {
         );
         table.insert(
             path("qa/synthetic", BASE_REV, "generation_config.json"),
-            Reply::Body(200, br#"{"do_sample":true,"temperature":0.6,"top_p":0.95,"top_k":20}"#.to_vec()),
+            Reply::Body(
+                200,
+                br#"{"do_sample":true,"temperature":0.6,"top_p":0.95,"top_k":20}"#.to_vec(),
+            ),
         );
         table.insert(
             path("qa/synthetic", BASE_REV, "config.json"),
@@ -738,10 +746,20 @@ mod tests {
         assert_eq!(state_of(&got, SourceKind::GenerationConfig), FileState::Ok);
         assert_eq!(state_of(&got, SourceKind::Config), FileState::Ok);
         // 404 for one file leaves the others in place.
-        assert_eq!(state_of(&got, SourceKind::TokenizerConfig), FileState::Missing);
+        assert_eq!(
+            state_of(&got, SourceKind::TokenizerConfig),
+            FileState::Missing
+        );
         assert_eq!(state_of(&got, SourceKind::ChatTemplate), FileState::Missing);
 
-        let rec = record_of("qa/synthetic-GGUF:Q4_K_M", "qa/synthetic-GGUF", REV, pair, &got, 7);
+        let rec = record_of(
+            "qa/synthetic-GGUF:Q4_K_M",
+            "qa/synthetic-GGUF",
+            REV,
+            pair,
+            &got,
+            7,
+        );
         assert_eq!(rec["status"], "ok");
         assert_eq!(rec["revision"], REV);
         assert_eq!(rec["baseRevision"], BASE_REV);
@@ -768,16 +786,28 @@ mod tests {
         assert_eq!(rec["files"][4]["state"], "missing");
         // The record carries no card text.
         let text = rec.to_string();
-        assert!(!text.contains("Synthetic card") && !text.contains("Quant notes"), "{text}");
+        assert!(
+            !text.contains("Synthetic card") && !text.contains("Quant notes"),
+            "{text}"
+        );
 
         // Only the six pinned addresses were asked for, and no request carried a credential.
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), MAX_FILES);
         for (target, names) in seen.iter() {
-            assert!(target.starts_with("/api/resolve-cache/models/qa/synthetic"), "{target}");
-            assert!(target.contains(REV) || target.contains(BASE_REV), "{target}");
+            assert!(
+                target.starts_with("/api/resolve-cache/models/qa/synthetic"),
+                "{target}"
+            );
+            assert!(
+                target.contains(REV) || target.contains(BASE_REV),
+                "{target}"
+            );
             for forbidden in ["authorization", "cookie", "proxy-authorization"] {
-                assert!(!names.iter().any(|n| n == forbidden), "{forbidden} sent to {target}");
+                assert!(
+                    !names.iter().any(|n| n == forbidden),
+                    "{forbidden} sent to {target}"
+                );
             }
         }
     }
@@ -800,10 +830,23 @@ mod tests {
         );
         let (base, _) = hub(table).await;
         let deadline = Instant::now() + quick().total;
-        let got = fetch_files(&client(), &base, plan("qa/synthetic", REV, None), quick(), deadline).await;
-        assert_eq!(state_of(&got, SourceKind::GenerationConfig), FileState::TooLarge);
+        let got = fetch_files(
+            &client(),
+            &base,
+            plan("qa/synthetic", REV, None),
+            quick(),
+            deadline,
+        )
+        .await;
+        assert_eq!(
+            state_of(&got, SourceKind::GenerationConfig),
+            FileState::TooLarge
+        );
         assert_eq!(state_of(&got, SourceKind::Config), FileState::TooLarge);
-        assert!(got.iter().filter(|g| g.state != FileState::Ok).all(|g| g.bytes.is_empty()));
+        assert!(got
+            .iter()
+            .filter(|g| g.state != FileState::Ok)
+            .all(|g| g.bytes.is_empty()));
         // The card that fits is still used.
         let rec = record_of("m", "qa/synthetic", REV, None, &got, 1);
         assert_eq!(rec["status"], "ok");
@@ -815,7 +858,13 @@ mod tests {
     #[tokio::test]
     async fn a_slow_body_ends_at_the_request_limit_and_the_fetch_at_its_deadline() {
         let mut table = HashMap::new();
-        for file in ["README.md", "generation_config.json", "config.json", "tokenizer_config.json", "chat_template.jinja"] {
+        for file in [
+            "README.md",
+            "generation_config.json",
+            "config.json",
+            "tokenizer_config.json",
+            "chat_template.jinja",
+        ] {
             table.insert(path("qa/synthetic", REV, file), Reply::Stall);
         }
         let (base, seen) = hub(table).await;
@@ -824,11 +873,28 @@ mod tests {
             total: Duration::from_millis(500),
         };
         let started = Instant::now();
-        let got = fetch_files(&client(), &base, plan("qa/synthetic", REV, None), limits, started + limits.total).await;
-        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
-        assert!(got.iter().all(|g| g.state == FileState::Timeout && g.bytes.is_empty()));
+        let got = fetch_files(
+            &client(),
+            &base,
+            plan("qa/synthetic", REV, None),
+            limits,
+            started + limits.total,
+        )
+        .await;
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(got
+            .iter()
+            .all(|g| g.state == FileState::Timeout && g.bytes.is_empty()));
         // After the deadline nothing more is requested.
-        assert!(seen.lock().unwrap().len() < 5, "{}", seen.lock().unwrap().len());
+        assert!(
+            seen.lock().unwrap().len() < 5,
+            "{}",
+            seen.lock().unwrap().len()
+        );
         let rec = record_of("m", "qa/synthetic", REV, None, &got, 1);
         assert_eq!(rec["status"], "unavailable");
         assert_eq!(rec["reason"], "timeout");
@@ -853,12 +919,30 @@ mod tests {
         );
         let (base, seen) = hub(table).await;
         let deadline = Instant::now() + quick().total;
-        let got = fetch_files(&client(), &base, plan("qa/synthetic", REV, None), quick(), deadline).await;
-        assert_eq!(state_of(&got, SourceKind::GenerationConfig), FileState::Redirect);
+        let got = fetch_files(
+            &client(),
+            &base,
+            plan("qa/synthetic", REV, None),
+            quick(),
+            deadline,
+        )
+        .await;
+        assert_eq!(
+            state_of(&got, SourceKind::GenerationConfig),
+            FileState::Redirect
+        );
         assert_eq!(state_of(&got, SourceKind::Config), FileState::Redirect);
-        assert!(other_seen.lock().unwrap().is_empty(), "the other host was contacted");
+        assert!(
+            other_seen.lock().unwrap().is_empty(),
+            "the other host was contacted"
+        );
         // README.md was asked for once (the plan's own request), not a second time by the redirect.
-        let readmes = seen.lock().unwrap().iter().filter(|(t, _)| t.ends_with("/README.md")).count();
+        let readmes = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(t, _)| t.ends_with("/README.md"))
+            .count();
         assert_eq!(readmes, 1);
         let rec = record_of("m", "qa/synthetic", REV, None, &got, 1);
         assert_eq!(rec["status"], "unavailable");
@@ -872,13 +956,20 @@ mod tests {
             ("qa/synthetic", "main"),
             ("qa/synthetic", "0123456"),
             ("qa/synthetic", "0123456789abcdef0123456789abcdef0123456z"),
-            ("qa/synthetic", "0123456789abcdef0123456789abcdef01234567/../x"),
+            (
+                "qa/synthetic",
+                "0123456789abcdef0123456789abcdef01234567/../x",
+            ),
             ("qa/../synthetic", REV),
             ("qa/synthetic/extra", REV),
             ("qa/synthetic?x=1", REV),
             ("qa/synthetic:Q4", REV),
         ] {
-            assert_eq!(file_url(&base, repo, rev, SourceKind::Readme), None, "{repo} {rev}");
+            assert_eq!(
+                file_url(&base, repo, rev, SourceKind::Readme),
+                None,
+                "{repo} {rev}"
+            );
             let deadline = Instant::now() + quick().total;
             let got = fetch_files(&client(), &base, plan(repo, rev, None), quick(), deadline).await;
             assert!(got.iter().all(|g| g.state == FileState::Status));
@@ -887,8 +978,17 @@ mod tests {
         // An unreachable source is its own state.
         let dead = "http://127.0.0.1:9";
         let deadline = Instant::now() + quick().total;
-        let got = fetch_files(&client(), dead, plan("qa/synthetic", REV, None), quick(), deadline).await;
-        assert!(got.iter().all(|g| matches!(g.state, FileState::Unreachable | FileState::Timeout)));
+        let got = fetch_files(
+            &client(),
+            dead,
+            plan("qa/synthetic", REV, None),
+            quick(),
+            deadline,
+        )
+        .await;
+        assert!(got
+            .iter()
+            .all(|g| matches!(g.state, FileState::Unreachable | FileState::Timeout)));
     }
 
     #[test]
@@ -898,17 +998,30 @@ mod tests {
         assert!(base_allowed("http://127.0.0.1:1", true));
         assert!(!base_allowed("ftp://127.0.0.1:1", true));
         assert!(!base_allowed("file:///etc", true));
-        let info = |v: &str| js_json::parse(&format!(r#"{{"cardData":{{"base_model":{v}}}}}"#)).unwrap();
-        assert_eq!(base_repo("qa/q", &info(r#""qa/base""#)), Some("qa/base".into()));
-        assert_eq!(base_repo("qa/q", &info(r#"["qa/base","qa/other"]"#)), Some("qa/base".into()));
+        let info =
+            |v: &str| js_json::parse(&format!(r#"{{"cardData":{{"base_model":{v}}}}}"#)).unwrap();
+        assert_eq!(
+            base_repo("qa/q", &info(r#""qa/base""#)),
+            Some("qa/base".into())
+        );
+        assert_eq!(
+            base_repo("qa/q", &info(r#"["qa/base","qa/other"]"#)),
+            Some("qa/base".into())
+        );
         assert_eq!(base_repo("qa/q", &info(r#""qa/q""#)), None);
-        assert_eq!(base_repo("qa/q", &info(r#""https://example.test/qa/base""#)), None);
+        assert_eq!(
+            base_repo("qa/q", &info(r#""https://example.test/qa/base""#)),
+            None
+        );
         assert_eq!(base_repo("qa/q", &info(r#""../base""#)), None);
         assert_eq!(base_repo("qa/q", &info("7")), None);
         assert_eq!(base_repo("qa/q", &js_json::parse("{}").unwrap()), None);
         // The plan never grows past its fixed list.
         assert_eq!(plan("qa/q", REV, None).len(), 5);
-        assert_eq!(plan("qa/q", REV, Some(("qa/base", BASE_REV))).len(), MAX_FILES);
+        assert_eq!(
+            plan("qa/q", REV, Some(("qa/base", BASE_REV))).len(),
+            MAX_FILES
+        );
     }
 
     #[test]
@@ -925,15 +1038,20 @@ mod tests {
         assert!(!card.current("m", BASE_REV));
         assert!(!card.current("other", REV));
         // A later failure does not replace it.
-        card.write("m", &unavailable("m", "qa/q", None, "hub-unreachable", 2)).unwrap();
+        card.write("m", &unavailable("m", "qa/q", None, "hub-unreachable", 2))
+            .unwrap();
         assert_eq!(card.read("m").unwrap()["status"], "ok");
         // A failure with nothing stored is recorded with its reason.
-        card.write("n", &unavailable("n", "qa/q", None, "hub-unreachable", 2)).unwrap();
+        card.write("n", &unavailable("n", "qa/q", None, "hub-unreachable", 2))
+            .unwrap();
         assert_eq!(card.read("n").unwrap()["reason"], "hub-unreachable");
         // Private files, hashed names, no temporary file left.
         use std::os::unix::fs::PermissionsExt;
         let dir = store_path(d.path(), "sfx");
-        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
         let names: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()
             .flatten()
@@ -942,7 +1060,10 @@ mod tests {
         assert_eq!(names.len(), 2);
         for n in &names {
             assert!(n.len() == 69 && n.ends_with(".json"), "{n}");
-            assert_eq!(std::fs::metadata(dir.join(n)).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(dir.join(n)).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
         // A credential-shaped record is not stored as it is.
         let mut leak = ok.clone();
@@ -955,9 +1076,14 @@ mod tests {
         // A link in place of a record is not followed; a record of another model's name is not read.
         let secret = d.path().join("secret.json");
         std::fs::write(&secret, ok.to_string()).unwrap();
-        std::os::unix::fs::symlink(&secret, dir.join(format!("{}.json", ev::sha(b"linked")))).unwrap();
+        std::os::unix::fs::symlink(&secret, dir.join(format!("{}.json", ev::sha(b"linked"))))
+            .unwrap();
         assert!(card.read("linked").is_none());
-        std::fs::write(dir.join(format!("{}.json", ev::sha(b"swapped"))), ok.to_string()).unwrap();
+        std::fs::write(
+            dir.join(format!("{}.json", ev::sha(b"swapped"))),
+            ok.to_string(),
+        )
+        .unwrap();
         assert!(card.read("swapped").is_none());
     }
 }

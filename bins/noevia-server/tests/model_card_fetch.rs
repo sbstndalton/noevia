@@ -146,7 +146,11 @@ async fn evidence(addr: std::net::SocketAddr) -> (u16, String) {
 }
 
 fn targets(hub: &Arc<Mutex<Vec<Req>>>) -> Vec<String> {
-    hub.lock().unwrap().iter().map(|r| r.target.clone()).collect()
+    hub.lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.target.clone())
+        .collect()
 }
 
 #[tokio::test]
@@ -179,7 +183,10 @@ async fn switched_on_a_finished_download_stores_and_shows_the_card_settings() {
     assert_eq!(native["min_p"], 0.05);
     assert_eq!(native["repeat_penalty"], 1.05);
     let flags = card["recommended"]["serverFlags"].to_string();
-    assert!(flags.contains("--top-k") && flags.contains("--min-p"), "{flags}");
+    assert!(
+        flags.contains("--top-k") && flags.contains("--min-p"),
+        "{flags}"
+    );
     assert_eq!(card["settings"]["native_context"]["value"], 32768);
     let states: Vec<(&str, &str)> = card["files"]
         .as_array()
@@ -213,12 +220,16 @@ async fn switched_on_a_finished_download_stores_and_shows_the_card_settings() {
         .filter(|t| t.starts_with("/api/resolve-cache/models/"))
         .collect();
     assert_eq!(files.len(), 7, "{seen:?}");
-    assert!(seen
-        .iter()
-        .all(|t| t.starts_with("/api/resolve-cache/models/qa/") || t.starts_with("/api/models/qa/")));
+    assert!(seen.iter().all(
+        |t| t.starts_with("/api/resolve-cache/models/qa/") || t.starts_with("/api/models/qa/")
+    ));
     for r in s.hub.lock().unwrap().iter() {
         for forbidden in ["authorization", "cookie", "proxy-authorization"] {
-            assert!(!r.headers.contains_key(forbidden), "{forbidden}: {}", r.target);
+            assert!(
+                !r.headers.contains_key(forbidden),
+                "{forbidden}: {}",
+                r.target
+            );
         }
     }
     // One private record file, named by a hash.
@@ -306,6 +317,9 @@ async fn the_route_is_as_guarded_as_before_with_the_switch_on() {
     )
     .await;
     assert_eq!(code, 403);
-    assert!(targets(&s.hub).is_empty(), "a refused request fetched nothing");
+    assert!(
+        targets(&s.hub).is_empty(),
+        "a refused request fetched nothing"
+    );
     let _ = s.stop.send(());
 }
