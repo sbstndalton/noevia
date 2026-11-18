@@ -2,7 +2,8 @@
 with the fake engine each case describes, and prints what Python answered.
 
 Usage: python3 -I driver.py <family> <services docling dir>   (cases as one JSON array on stdin)
-Families: extract (a case with "target": "raw" runs engine_raw.raw instead), convert, env, chars, request. No engine, model or network is touched: every engine call
+Families: extract (a case with "target": "raw" runs engine.raw from the case's "engine_dir" instead, then
+engine.picture for every picture), convert, env, chars, request. No engine, model or network is touched: every engine call
 is a fake (extract.py injects them itself; _convert gets a fake converter).
 """
 import base64
@@ -86,9 +87,12 @@ def run_extract(case):
 
     pages = tuple(case["pages"]) if case["pages"] else None
     target = ex.extract
+    engine = None
     if case.get("target") == "raw":
-        import engine_raw
-        target = engine_raw.raw
+        if case["engine_dir"] not in sys.path:
+            sys.path.insert(0, case["engine_dir"])
+        import engine
+        target = engine.raw
     try:
         result = target(case["path"], case["name"], convert=convert, pages_from=pages_from,
                         native_text=native_text, figures=case["figures"], pictures_from=pictures_from,
@@ -97,6 +101,15 @@ def run_extract(case):
         return {"result": None, "error": "engine", "calls": calls}
     except ValueError as err:
         return {"result": None, "error": str(err), "calls": calls}
+    if engine is not None:
+        pngs = []
+        for index in range(len(result["pictures"] or [])):
+            try:
+                pngs.append(engine.picture(index))
+            except ValueError:
+                pngs.append({"png": None})
+        engine.picture(None)
+        return {"result": result, "error": None, "pngs": pngs}
     return {"result": result, "error": None, "calls": calls, "dumps": json.dumps({"ok": result})}
 
 

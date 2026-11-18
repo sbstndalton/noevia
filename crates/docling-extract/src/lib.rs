@@ -466,10 +466,9 @@ fn figures_of<G: Engine>(
     }
     let known: BTreeSet<i64> = results.iter().map(|p| p.number).collect();
     let pictures = engine.pictures_from(document).unwrap_or_default();
-    let mut found = Vec::new();
-    let mut spent = 0usize;
+    let mut selector = FigureSelector::default();
     for (index, picture) in pictures.into_iter().enumerate() {
-        if found.len() >= FIGURE_CAP {
+        if selector.is_full() {
             break;
         }
         let Some(image) = picture.image.as_ref() else {
@@ -479,26 +478,57 @@ fn figures_of<G: Engine>(
             continue;
         }
         let data = match engine.encode_png(image) {
-            Ok(Some(data)) if !data.is_empty() => data,
+            Ok(Some(data)) => data,
             _ => continue,
         };
-        let encoded = base64::engine::general_purpose::STANDARD.encode(data);
-        if spent + encoded.len() > FIGURE_TOTAL_CAP {
-            continue;
+        selector.offer(index, picture.page, &picture.caption, &picture.text, &data);
+    }
+    selector.finish()
+}
+
+/// The figure loop of extract.py `_figures` after a picture's image is known: at most [`FIGURE_CAP`]
+/// figures, a picture whose PNG is empty is skipped, and one whose base64 would pass
+/// [`FIGURE_TOTAL_CAP`] is skipped (later, smaller ones may still fit). Shared by [`extract`] and the
+/// staged raw path (crate::raw), where each PNG is a separate engine call.
+#[derive(Debug, Default)]
+pub struct FigureSelector {
+    found: Vec<Figure>,
+    spent: usize,
+}
+
+impl FigureSelector {
+    /// Nothing more is taken: the loop stops here (extract.py's `break`).
+    pub fn is_full(&self) -> bool {
+        self.found.len() >= FIGURE_CAP
+    }
+
+    /// One encoded picture, in document order (`index` among all the engine's pictures). Returns
+    /// whether it was kept.
+    pub fn offer(&mut self, index: usize, page: i64, caption: &str, text: &str, png: &[u8]) -> bool {
+        if self.is_full() || png.is_empty() {
+            return false;
         }
-        spent += encoded.len();
-        let caption = pystr::strip(&picture.caption);
-        let text = pystr::strip(&picture.text);
-        found.push(Figure {
-            page: picture.page,
+        let encoded = base64::engine::general_purpose::STANDARD.encode(png);
+        if self.spent + encoded.len() > FIGURE_TOTAL_CAP {
+            return false;
+        }
+        self.spent += encoded.len();
+        let caption = pystr::strip(caption);
+        let text = pystr::strip(text);
+        self.found.push(Figure {
+            page,
             index,
             mime: "image/png",
             data: encoded,
             caption: (!caption.is_empty()).then(|| pystr::head(caption, CAPTION_CAP).to_owned()),
             text: (!text.is_empty()).then(|| pystr::head(text, FIGURE_TEXT_CAP).to_owned()),
         });
+        true
     }
-    found
+
+    pub fn finish(self) -> Vec<Figure> {
+        self.found
+    }
 }
 
 /// extract.py `_clean_native`: CRLF and CR to LF, trailing whitespace off every line, runs of blank

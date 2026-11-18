@@ -74,6 +74,9 @@ pub fn prepare(source: &Path, target: &Path) -> Result<Vec<String>, Error> {
     }
     let list = serde_json::to_string(&formats)?;
     std::fs::write(target.join("extract.py"),format!("from fake_converter import extract as fake\nSUPPORTED=set({list})\ndef extract(path,name,**options):\n result=fake(path,name,**options)\n result.pop('pid',None)\n return result\n"))?;
+    // The same stand-in engine for the native policy: its pages as the engine's raw results (one piece
+    // per page with text, the input's own count, an empty text layer for PDFs, no pictures).
+    std::fs::write(target.join("engine.py"), "from fake_converter import extract as fake\ndef raw(path,name,figures=False,pages=None):\n options={}\n if figures:options['figures']=True\n if pages:options['pages']=tuple(pages)\n result=fake(path,name,**options)\n return {'page_count':result['total'],'converted_pages':[],'grouped':{str(p['number']):[p['text']] for p in result['pages'] if p['text'].strip()},'grouped_last':None,'native':{} if str(name).lower().endswith('.pdf') else None,'pictures':[] if figures else None}\ndef picture(index):\n if index is not None:raise ValueError('no pictures')\n")?;
     Ok(formats)
 }
 // Fixed loader only: imports the pinned HTTP owner, binds before reporting ready,

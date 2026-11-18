@@ -370,9 +370,11 @@ fn image_inputs_have_no_figures_and_ocr_by_text() {
 
 #[test]
 fn json_text_is_the_python_workers() {
+    // isolated_worker.py writes `json.dumps(payload)`: ensure_ascii, so every non-ASCII character is a
+    // `\uXXXX` escape and an astral one a lower-case surrogate pair (noevia#2992).
     let mut doc = Doc {
         converted: vec![1],
-        grouped: pages(&[(1, &["Grüße"])]),
+        grouped: pages(&[(1, &["Grüße \u{1F4C4}"])]),
         ..Doc::default()
     };
     let out = run(&mut doc, "a.docx", false, None);
@@ -380,7 +382,7 @@ fn json_text_is_the_python_workers() {
     let text = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         text,
-        r#"{"ok": {"pages": [{"number": 1, "text": "Grüße", "status": "native", "method": "docling", "truncated": false}], "total": 1, "truncatedPages": false}}"#
+        r#"{"ok": {"pages": [{"number": 1, "text": "Gr\u00fc\u00dfe \ud83d\udcc4", "status": "native", "method": "docling", "truncated": false}], "total": 1, "truncatedPages": false}}"#
     );
     assert_eq!(
         u32::from_be_bytes(frame[..4].try_into().unwrap()) as usize,

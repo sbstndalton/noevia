@@ -6,6 +6,17 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 mod oracle;
 #[tokio::test]
 async fn actual_python_http_goldens_through_native_real_worker() {
+    goldens(docling_service::Policy::Python).await;
+}
+
+/// The production path: the same recorded Python HTTP answers, with the stand-in engine behind
+/// engine.py's raw protocol and crates/docling-extract applying the policy.
+#[tokio::test]
+async fn actual_python_http_goldens_through_the_native_policy() {
+    goldens(docling_service::Policy::Rust).await;
+}
+
+async fn goldens(policy: docling_service::Policy) {
     let source = PathBuf::from(
         std::env::var("NOEVIA_DOCLING_REFERENCE")
             .expect("required pinned Docling source; see README"),
@@ -13,6 +24,7 @@ async fn actual_python_http_goldens_through_native_real_worker() {
     let directory = tempfile::tempdir().unwrap();
     oracle::prepare(&source, directory.path()).unwrap();
     let mut config = docling_service::Config::production(directory.path().to_owned());
+    config.policy = policy;
     config.python = "python3".into();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -82,7 +94,7 @@ async fn actual_python_http_goldens_through_native_real_worker() {
         assert_eq!(
             serde_json::json!({"status":status,"type":content_type,"body":body}),
             case["expected"],
-            "case {count}"
+            "case {count} ({policy:?})"
         );
         count += 1;
     }
@@ -116,6 +128,8 @@ def extract(path,name):
  return {{'text':'synthetic'}}
 "#)).unwrap();
     let mut config = docling_service::Config::production(directory.path().to_owned());
+    // The retired Python server's extract target: these cases compare transports, not policies.
+    config.policy = docling_service::Policy::Python;
     config.python = "python3".into();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -195,10 +209,9 @@ async fn unsupported_methods_and_head_match_production_python312() {
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = tokio::spawn(docling_service::serve(
-        listener,
-        docling_service::Config::production(directory.path().to_owned()),
-    ));
+    let mut config = docling_service::Config::production(directory.path().to_owned());
+    config.policy = docling_service::Policy::Python;
+    let server = tokio::spawn(docling_service::serve(listener, config));
     for method in ["PUT", "DELETE", "HEAD"] {
         let expected =
             oracle::exchange(reference.port, method, "/extract", None, None, b"").unwrap();
@@ -255,6 +268,8 @@ async fn real_worker_maximum_unicode_text_and_page_envelope_fit_frame_cap() {
     .unwrap();
     std::fs::write(root.path().join("extract.py"),"def extract(path,name):\n return {'pages':[{'number':n,'text':'\\U0001f4c4'*200000 if n<=10 else '', 'status':'native','method':'docling','truncated':False} for n in range(1,301)],'total':300,'truncatedPages':False}\n").unwrap();
     let mut config = docling_service::Config::production(root.path().to_owned());
+    // The retired Python server's extract target: these cases compare transports, not policies.
+    config.policy = docling_service::Policy::Python;
     config.python = "python3".into();
     let path = root.path().join("input.docx");
     std::fs::write(&path, "synthetic").unwrap();

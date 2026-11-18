@@ -623,9 +623,8 @@ fn worker_frames_match_python() {
     assert_eq!(got, want);
 }
 
-/// The raw reply a worker keeping only the engine would send for the same fake engine.
-fn raw_of(case: &Value) -> RawConversion {
-    use base64::Engine as _;
+/// The raw reply engine.py would send for the same fake engine, and each picture's PNG answer.
+fn raw_of(case: &Value) -> (RawConversion, Vec<Option<Vec<u8>>>) {
     let convert = &case["convert"];
     let texts = |map: &serde_json::Map<String, Value>| -> BTreeMap<i64, String> {
         map.iter()
@@ -633,24 +632,42 @@ fn raw_of(case: &Value) -> RawConversion {
             .collect()
     };
     let native = case["native"].as_object().unwrap();
-    let pictures = case["pictures"].as_array().map(|pictures| {
+    let pngs: Vec<Option<Vec<u8>>> = case["pictures"].as_array().map_or_else(Vec::new, |pictures| {
         pictures
             .iter()
-            .map(|p| RawPicture {
-                page: p["page"].as_i64().unwrap(),
-                png: p["image"]
+            .map(|p| {
+                p["image"]
                     .as_str()
                     .and_then(|token| case["png"].get(token))
                     .filter(|spec| spec.get("raise").is_none())
                     .map(png_bytes)
                     .filter(|bytes| !bytes.is_empty())
-                    .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes)),
+            })
+            .collect()
+    });
+    let pictures = case["pictures"].as_array().map(|pictures| {
+        pictures
+            .iter()
+            .map(|p| RawPicture {
+                page: p["page"].as_i64().unwrap(),
+                image: p["image"].is_string(),
                 caption: spec_text(&p["caption"]),
                 text: spec_text(&p["text"]),
             })
             .collect()
     });
-    RawConversion {
+    let grouped: BTreeMap<i64, Vec<String>> = case["grouped"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(n, pieces)| {
+            (
+                n.parse().unwrap(),
+                pieces.as_array().unwrap().iter().map(spec_text).collect(),
+            )
+        })
+        .collect();
+    let raw = RawConversion {
         page_count: if convert.get("bare").is_some() {
             None
         } else {
@@ -661,20 +678,12 @@ fn raw_of(case: &Value) -> RawConversion {
             .map_or_else(Vec::new, |pages| {
                 pages.iter().map(|n| n.as_i64().unwrap()).collect()
             }),
-        grouped: case["grouped"]
-            .as_object()
-            .unwrap()
-            .iter()
-            .map(|(n, pieces)| {
-                (
-                    n.parse().unwrap(),
-                    pieces.as_array().unwrap().iter().map(spec_text).collect(),
-                )
-            })
-            .collect(),
+        grouped_last: grouped.keys().next_back().copied(),
+        grouped,
         native: (!native.contains_key("raise")).then(|| texts(native)),
         pictures,
-    }
+    };
+    (raw, pngs)
 }
 
 /// No Python needed: the policy over a raw reply answers exactly what it answers over the engine calls
@@ -702,13 +711,15 @@ fn raw_replies_give_the_same_answer() {
         let pages = case["pages"]
             .as_array()
             .map(|p| (p[0].as_i64().unwrap(), p[1].as_i64().unwrap()));
+        let (raw, pngs) = raw_of(case);
         let raw = extract_raw(
-            raw_of(case),
+            raw,
             &settings,
             case["path"].as_str().unwrap(),
             case["name"].as_str().unwrap(),
             case["figures"].as_bool().unwrap(),
             pages,
+            |i| pngs.get(i).cloned().flatten(),
         )
         .unwrap();
         assert_eq!(
@@ -722,20 +733,24 @@ fn raw_replies_give_the_same_answer() {
     eprintln!("{compared} raw replies give the engine-call answer");
 }
 
-/// The whole chain: services docling/engine_raw.py's `raw` (engine results only) read by `extract_raw`
-/// answers what extract.py's `extract` answers for the same fake engine, text of the frame included.
-/// Needs an oracle directory that has engine_raw.py (services branch council/p25-4-docling-engine-raw).
+/// The engine half under the native server: noevia-services docling/engine.py (DOCLING_ENGINE_DIR, its
+/// `docling/` directory; required with DOCLING_EXTRACT_ORACLE_REQUIRED=1). Its `raw` reply and each
+/// `picture(index)` answer, read by `extract_raw`, give what the retired extract.py's `extract` answers
+/// for the same fake engine, the frame's text included.
 #[test]
-fn python_raw_target_matches_python_extract() {
+fn python_engine_target_matches_python_extract() {
     let Some(dir) = oracle() else { return };
-    if !std::path::Path::new(&dir).join("engine_raw.py").exists() {
-        assert!(
-            std::env::var("DOCLING_EXTRACT_ORACLE_REQUIRED").as_deref() != Ok("1"),
-            "{dir} has no engine_raw.py"
-        );
-        eprintln!("skipped: {dir} has no engine_raw.py");
-        return;
-    }
+    let engine = match std::env::var("DOCLING_ENGINE_DIR") {
+        Ok(engine) if std::path::Path::new(&engine).join("engine.py").exists() => engine,
+        _ => {
+            assert!(
+                std::env::var("DOCLING_EXTRACT_ORACLE_REQUIRED").as_deref() != Ok("1"),
+                "DOCLING_ENGINE_DIR is not a directory with engine.py"
+            );
+            eprintln!("skipped: DOCLING_ENGINE_DIR has no engine.py");
+            return;
+        }
+    };
     let mut rng = Rng(0x51_7cc1_b727_220a);
     let mut cases: Vec<Value> = (0..600).map(|_| extract_case(&mut rng)).collect();
     cases.extend(cap_cases());
@@ -745,6 +760,7 @@ fn python_raw_target_matches_python_extract() {
         .map(|case| {
             let mut case = case.clone();
             case["target"] = json!("raw");
+            case["engine_dir"] = json!(engine);
             case
         })
         .collect();
@@ -762,6 +778,20 @@ fn python_raw_target_matches_python_extract() {
             continue;
         }
         let parsed: RawConversion = serde_json::from_value(reply["result"].clone()).unwrap();
+        // Each picture's answer: {"png": base64 | null} or the engine's error.
+        let pngs: Vec<Option<Vec<u8>>> = reply["pngs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|answer| {
+                use base64::Engine as _;
+                answer["png"].as_str().map(|data| {
+                    base64::engine::general_purpose::STANDARD
+                        .decode(data)
+                        .unwrap()
+                })
+            })
+            .collect();
         let settings = Settings {
             native_fallback_min_chars: case["min_chars"].as_i64().unwrap(),
             ..Settings::default()
@@ -776,6 +806,7 @@ fn python_raw_target_matches_python_extract() {
             case["name"].as_str().unwrap(),
             case["figures"].as_bool().unwrap(),
             pages,
+            |i| pngs.get(i).cloned().flatten(),
         )
         .unwrap();
         assert_eq!(
@@ -792,5 +823,5 @@ fn python_raw_target_matches_python_extract() {
         compared += 1;
     }
     assert!(compared > 100, "only {compared} cases compared");
-    eprintln!("{compared} engine_raw.py replies through extract_raw equal to extract.py");
+    eprintln!("{compared} engine.py replies through extract_raw equal to extract.py");
 }

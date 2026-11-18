@@ -33,27 +33,22 @@ pub const FORMATS: &[&str] = &[
 ];
 
 /// Who applies the extraction policy (page statuses, caps, the native-text fallback, OCR marks, figure
-/// caps). `NOEVIA_DOCLING_POLICY` unset, empty, `python` or anything else: the worker runs extract.py's
-/// `extract` and its reply is the answer (today). `rust`: the worker runs engine_raw.py's `raw` (the
-/// engine's results only) and crates/docling-extract applies the same policy here. `rust` needs an
-/// image that ships engine_raw.py; without it the worker cannot start and requests get 503.
+/// caps). Production is always [`Policy::Rust`]: the worker runs services docling/engine.py's `raw`
+/// (the engine's results only, one picture per later call) and crates/docling-extract applies the
+/// policy here. [`Policy::Python`] (the retired extract.py's `extract`, whose reply was the answer) is
+/// kept only so the transport tests can still drive the pinned Python reference; nothing in the
+/// environment selects it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Policy {
     Python,
     Rust,
 }
 impl Policy {
-    pub fn from_value(value: Option<&str>) -> Self {
-        match value {
-            Some("rust") => Self::Rust,
-            _ => Self::Python,
-        }
-    }
     /// The worker's `module:function`.
     pub fn target(self) -> &'static str {
         match self {
             Self::Python => "extract:extract",
-            Self::Rust => "engine_raw:raw",
+            Self::Rust => "engine:raw",
         }
     }
 }
@@ -69,9 +64,10 @@ pub struct Config {
     pub header_timeout: Duration,
     /// #1867: the largest body of a ranged request.
     pub ranged_body_cap: usize,
-    /// NOEVIA_DOCLING_POLICY (off = Python).
+    /// Always [`Policy::Rust`] in production.
     pub policy: Policy,
-    /// The two values extract.py reads from the environment, for the Rust policy.
+    /// The two values the policy reads from the environment (DOCLING_NATIVE_FALLBACK_MIN_CHARS,
+    /// DOCLING_RANGED_MAX_BYTES), as extract.py read them.
     pub extract_settings: docling_extract::Settings,
 }
 impl Config {
@@ -89,7 +85,7 @@ impl Config {
                 .and_then(|v| v.trim().parse::<usize>().ok())
                 .filter(|v| *v > 0)
                 .unwrap_or(RANGED_BODY_CAP),
-            policy: Policy::from_value(std::env::var("NOEVIA_DOCLING_POLICY").ok().as_deref()),
+            policy: Policy::Rust,
             extract_settings: docling_extract::Settings::from_env(),
         }
     }
@@ -250,7 +246,20 @@ impl Worker {
                 object.insert("pages".into(), json!([first, last]));
             }
         }
-        let request = serde_json::to_vec(&request).map_err(|_| Failure::Conversion)?;
+        let value = match self.exchange(&request, deadline).await? {
+            Reply::Ok(value) => value,
+            Reply::Error => return Err(Failure::Conversion),
+        };
+        match self.config.policy {
+            Policy::Python => Ok(value),
+            Policy::Rust => self.apply_policy(value, path, name, figures, pages, deadline).await,
+        }
+    }
+
+    /// One request line, one reply frame. `{"ok": value}` and `{"error": true}` keep the warm worker;
+    /// anything else (or a broken pipe, a bad frame, the deadline) stops it.
+    async fn exchange(&mut self, request: &Value, deadline: Instant) -> Result<Reply, Failure> {
+        let request = serde_json::to_vec(request).map_err(|_| Failure::Conversion)?;
         if request.len() > 4096 {
             return Err(Failure::Conversion);
         }
@@ -279,13 +288,9 @@ impl Worker {
             .and_then(|v| v);
         match reply {
             Ok(Value::Object(mut object)) if object.len() == 1 && object.contains_key("ok") => {
-                let value = object.remove("ok").ok_or(Failure::Conversion)?;
-                match self.config.policy {
-                    Policy::Python => Ok(value),
-                    Policy::Rust => self.apply_policy(value, path, name, figures, pages),
-                }
+                Ok(Reply::Ok(object.remove("ok").ok_or(Failure::Conversion)?))
             }
-            Ok(value) if value == json!({"error":true}) => Err(Failure::Conversion),
+            Ok(value) if value == json!({"error":true}) => Ok(Reply::Error),
             Ok(_) => {
                 self.stop().await;
                 Err(Failure::Conversion)
@@ -298,17 +303,25 @@ impl Worker {
     }
 }
 
+enum Reply {
+    Ok(Value),
+    Error,
+}
+
 impl Worker {
-    /// NOEVIA_DOCLING_POLICY=rust: the engine's raw results through docling-extract, giving the value
-    /// extract.py's `extract` would have answered. A reply that is not the raw shape is a conversion
-    /// failure (the warm worker is kept, as for `{"error": true}`).
-    fn apply_policy(
-        &self,
+    /// The engine's raw results through docling-extract, giving the value extract.py's `extract` would
+    /// have answered. Figures: each picture the policy would encode is one `{"picture": index}` call
+    /// (`{"png": base64 | null}`), in order, until the figure caps are reached; `{"picture": null}`
+    /// then drops the document's pictures in the worker. A reply that is not the raw shape is a
+    /// conversion failure (the warm worker is kept, as for `{"error": true}`).
+    async fn apply_policy(
+        &mut self,
         value: Value,
         path: &std::path::Path,
         name: &str,
         figures: bool,
         pages: Option<(u64, u64)>,
+        deadline: Instant,
     ) -> Result<Value, Failure> {
         let raw: docling_extract::raw::RawConversion =
             serde_json::from_value(value).map_err(|_| Failure::Conversion)?;
@@ -320,10 +333,67 @@ impl Worker {
             None => None,
         };
         let path = path.to_str().ok_or(Failure::Conversion)?;
-        let settings = &self.config.extract_settings;
-        let out = docling_extract::raw::extract_raw(raw, settings, path, name, figures, pages)
-            .map_err(|_| Failure::Conversion)?;
-        serde_json::to_value(&out).map_err(|_| Failure::Conversion)
+        let staged = docling_extract::raw::stage(
+            raw,
+            &self.config.extract_settings,
+            path,
+            name,
+            figures,
+            pages,
+        )
+        .map_err(|_| Failure::Conversion)?;
+        let mut selector = docling_extract::FigureSelector::default();
+        if figures {
+            for candidate in staged.candidates() {
+                if selector.is_full() {
+                    break;
+                }
+                let png = match self
+                    .exchange(&json!({"picture": candidate.index}), deadline)
+                    .await?
+                {
+                    Reply::Ok(value) => picture_png(value)?,
+                    // An encoding that raised: extract.py skips the picture.
+                    Reply::Error => None,
+                };
+                if let Some(png) = png {
+                    selector.offer(
+                        candidate.index,
+                        candidate.page,
+                        &candidate.caption,
+                        &candidate.text,
+                        &png,
+                    );
+                }
+            }
+            match self.exchange(&json!({"picture": null}), deadline).await? {
+                Reply::Ok(Value::Null) => {}
+                _ => {
+                    self.stop().await;
+                    return Err(Failure::Conversion);
+                }
+            }
+        }
+        serde_json::to_value(staged.complete(selector)).map_err(|_| Failure::Conversion)
+    }
+}
+
+/// `{"png": base64 | null}`: the PNG bytes, `None` for a picture extract.py would skip.
+fn picture_png(value: Value) -> Result<Option<Vec<u8>>, Failure> {
+    use base64::Engine as _;
+    let Value::Object(object) = value else {
+        return Err(Failure::Conversion);
+    };
+    if object.len() != 1 {
+        return Err(Failure::Conversion);
+    }
+    match object.get("png") {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(data)) => base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map(Some)
+            .map_err(|_| Failure::Conversion),
+        _ => Err(Failure::Conversion),
     }
 }
 
