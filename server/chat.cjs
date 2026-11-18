@@ -1096,6 +1096,7 @@ function createChatHandler({
     let model = (project && project.model) || null;
     let routedRole = null;
     let routingDecision = null;
+    let classified = null; // the Automatic classification, for the frame's route.source
     let routePreload = null; // #1863
     if (wantsAuto) {
       const savedRoles = autoRoles();
@@ -1134,6 +1135,7 @@ function createChatHandler({
       }
       const classification = await classifyFastOrSmart(message); // fail-open inside
       routedRole = typeof classification === 'string' ? classification : classification.role;
+      classified = classification;
       routingDecision = typeof classification === 'string' ? null : classification.routingDecision;
       // A verdict with no model behind it falls back to smart rather than sending an
       // empty model name upstream.
@@ -1148,6 +1150,9 @@ function createChatHandler({
       model = routeTarget?.row ? require('./routing-modes.cjs').cloudModel(routeTarget.cloud, routedRole) : roles[routedRole];
       if (routingDecision) routingDecision = { ...routingDecision, effectiveRole: routedRole };
       recordResend(body.resend, { auto: true, role: routedRole, status: routingDecision?.status || null });
+      // The decision model's time per Automatic turn (milliseconds and the source only: no content), so the live proof can
+      // measure its p95 for tightening the deadline.
+      console.log(`[route] source=${require('./system-one-router.cjs').routeSource({ wantsAuto, routeTarget, classification: classified, effectiveRole: routedRole })} decisionMs=${Number.isFinite(routingDecision?.latencyMs) ? Math.round(routingDecision.latencyMs) : 'none'}`);
       // #1863: a wrong guess (Code, or another model) stops waiting on the pre-load now, so the swap is not held up.
       if (routePreload && routePreload.model !== model) { if (!chatSignal.signal.aborted) routePreload.use(); routePreload.cancel(); } // the gate switches once it is idle
     } else if (!model && provider.id === DEFAULT_PROVIDER_ID && modelManager.enabled) {
@@ -1795,7 +1800,8 @@ function createChatHandler({
         const providerRow = native.frontRow(refusalInput);
         frame = native.preparedTurn({
           providerRow, runtimeLimit: providerRow ? require('./chat-context.cjs').hostedLimit(provider) : null,
-          startedAt: exchangeStartedAt, model, role: routedRole, auto: wantsAuto, effort, thinkingOff: fastThinkingOff, sampling: sampling.params,
+          startedAt: exchangeStartedAt, model, role: routedRole, auto: wantsAuto,
+          routeSource: require('./system-one-router.cjs').routeSource({ wantsAuto, routeTarget, classification: classified, effectiveRole: routedRole }), effort, thinkingOff: fastThinkingOff, sampling: sampling.params,
           providerId: provider.id, providerLabel: provider.label, upstreamUrl,
           // reasoning-effort.cjs reads these of the row (modeFor, budgetFieldFor, nativeThinking); never the key.
           providerLocalEngine: typeof reasoningEffort.localEngine === 'function' && reasoningEffort.localEngine(provider) === true,

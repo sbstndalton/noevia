@@ -156,3 +156,51 @@ test('#1901: the compact wording gets route labels that name short simple tasks 
   assert.match(ROUTE_LABELS.compact.fast, /short poem/);
   assert.deepEqual(Object.keys(ROUTE_LABELS), ['standard', 'compact']);
 });
+
+// Row 53: route.source and the sealed decision deadline.
+const { routeSource, decisionDeadlineMs, DECISION_DEADLINE_CAP_MS, ROUTE_SOURCES } = require('./system-one-router.cjs');
+function sourceOf(over, backendDecide, extra = {}) {
+  const router = createSystemOneRouter({ enabled: () => true, roles: () => ({ fast: 'a', smart: 'b' }), fallback: async () => 'fast',
+    deadlineMs: 20, log: () => {}, precheck: false, backend: { supports: () => true, locality: 'local', decide: backendDecide }, ...extra });
+  return router.classifyWithDetails('Explain why the sky is blue in detail').then((classification) => ({ classification, source: routeSource({ wantsAuto: true, classification, effectiveRole: classification.role, ...over }) }));
+}
+test('route.source: the decision model answered', async () => {
+  assert.equal((await sourceOf({}, async () => ({ selected: 'smart', scores: { smart: 1, fast: 0 } }))).source, 'decision_model');
+});
+test('route.source: not configured, no roles, or no backend', async () => {
+  const off = createSystemOneRouter({ enabled: () => false, roles: () => ({ fast: 'a', smart: 'b' }), fallback: async () => 'fast', log: () => {} });
+  const c = await off.classifyWithDetails('hi there');
+  assert.equal(routeSource({ wantsAuto: true, classification: c, effectiveRole: c.role }), 'decision_model_unavailable');
+  const none = createSystemOneRouter({ enabled: () => true, roles: () => ({ fast: 'a' }), fallback: async () => 'fast', log: () => {}, backend: { supports: () => true, locality: 'local', decide: async () => ({}) } });
+  const c2 = await none.classifyWithDetails('hi there');
+  assert.equal(routeSource({ wantsAuto: true, classification: c2, effectiveRole: c2.role }), 'decision_model_unavailable');
+});
+test('route.source: the decision model missed the deadline', async () => {
+  const slow = await sourceOf({}, () => new Promise((r) => setTimeout(() => r({ selected: 'smart', scores: { smart: 1 } }), 500)));
+  assert.equal(slow.classification.routingDecision.status, 'fallback');
+  assert.equal(slow.source, 'decision_model_timeout');
+});
+test('route.source: manual, role pin, pre-check, legacy classifier and a later role move are never the decision model', () => {
+  assert.equal(routeSource({ wantsAuto: false }), 'manual');
+  assert.equal(routeSource({ wantsAuto: true, routeTarget: { row: { id: 'x' } }, classification: 'fast' }), 'role_pin');
+  assert.equal(routeSource({ wantsAuto: true, classification: 'smart', effectiveRole: 'smart' }), 'default');
+  const d = { status: 'accepted', backend: 'legacy' };
+  assert.equal(routeSource({ wantsAuto: true, classification: { role: 'fast', routingDecision: d }, effectiveRole: 'fast' }), 'default');
+  const ok = { status: 'accepted', backend: 'llama-logit' };
+  assert.equal(routeSource({ wantsAuto: true, classification: { role: 'smart', routingDecision: ok }, effectiveRole: 'creative' }), 'default');
+  assert.equal(routeSource({ wantsAuto: true, classification: { role: 'fast', routingDecision: { status: 'fallback', fallbackReason: 'low-confidence' } }, effectiveRole: 'fast' }), 'default');
+  for (const s of ['decision_model', 'decision_model_unavailable', 'decision_model_timeout', 'manual', 'role_pin', 'default']) assert.ok(ROUTE_SOURCES.includes(s));
+});
+test('the decision deadline is sealed at 300 ms: settings only lower it', () => {
+  assert.equal(DECISION_DEADLINE_CAP_MS, 300);
+  assert.equal(decisionDeadlineMs(1500), 300);
+  assert.equal(decisionDeadlineMs(100), 100);
+  for (const bad of [0, -5, NaN, undefined, null, 'x', Infinity]) assert.equal(decisionDeadlineMs(bad), 300);
+});
+test('the router hands the decision call at most the sealed deadline', async () => {
+  let seen = null;
+  const router = createSystemOneRouter({ enabled: () => true, roles: () => ({ fast: 'a', smart: 'b' }), fallback: async () => 'fast',
+    getDeadlineMs: () => 1500, log: () => {}, precheck: false, backend: { supports: () => true, locality: 'local', decide: async (req) => { seen = req.constraints.deadlineMs; return { selected: 'fast', scores: { fast: 1 } }; } } });
+  await router.classify('Explain why the sky is blue in detail');
+  assert.equal(seen, 300);
+});

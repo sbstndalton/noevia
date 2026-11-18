@@ -1791,3 +1791,9 @@ test('a turn hands off its turn fence only to a front naming the capability', ()
   assert.match(src, /turnFence: handoffCaps\.has\(native\.TURN_FENCE_CAP\) \? execution\.turnFence : null/);
   assert.match(src, /execution\.turnFence = require\('\.\/turn-fence\.cjs'\)\.start\(authn\?\.user\?\.id/);
 });
+
+test('row 53: the prepared frame carries route.source, and an unknown one reads as default', () => {
+  const f = (routeSource) => native.preparedTurn({ ...turn, routeSource }).route;
+  for (const s of ['decision_model', 'decision_model_unavailable', 'decision_model_timeout', 'manual', 'role_pin', 'default']) assert.deepEqual(f(s), { source: s });
+  for (const bad of [undefined, 'x', 7, null]) assert.deepEqual(f(bad), { source: 'default' });
+});
