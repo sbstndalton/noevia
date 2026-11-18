@@ -66,7 +66,8 @@ The retired Python HTTP server survives only as this test oracle: the pinned ser
 below, never a runtime path. Set `NOEVIA_DOCLING_REFERENCE` to `docling/` from actual merged services
 `bbed9b8a5af9f66ea3133fd8ee5495013d11d6c7` (sbstndalton/noevia#1867 page ranges), archive SHA-256
 `d35a0351a98514411a0e87f112d041e53096b1cda6d3e3b409a4765f9601d9bb`.
-Tests fail when the reference is missing; no silent skip. Source hashes are checked
+Tests fail when the reference is missing; no silent skip. `tools/service-oracles.sh <dir>` fetches and checks it (and the Laya
+reference) and prints both variables; the build hosts load them from `/cache/oracles/env`. Source hashes are checked
 by the Rust-owned test harness before the actual server/isolation/worker modules are copied to synthetic state.
 Only the extraction collaborator is replaced. The Rust example owns source verification, preparation, cases, HTTP exchange and ordered
 serialization. Fixed minimal Python glue loads the actual server and synthetic engine;
