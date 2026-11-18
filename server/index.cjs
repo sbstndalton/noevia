@@ -1006,9 +1006,9 @@ const chatStepSupervision = require('./step-supervision.cjs').createStepSupervis
   getDeadlineMs:()=>decisionSettings.get().timeoutMs,
   provider: {decide:(...args)=>{const backend=decisionSettings.backend();if(!backend)throw Error('Decision service unavailable');return backend.supervise(...args);}}, deadlineMs:1500,
 });
-const chatNativeTools = require('./rust-chat-native.cjs').createToolBridge({ secret: FRONT_SECRET, json, readJson, asUser: chatNativeAsUser, skillLedger: chatSkillLedger, stepSupervision: chatStepSupervision, toolGate,
-  // chat.cjs's write test: the coworker page save is always a write there (#2446).
-  framingReasoner, reasoningTraces, isWriteTool: (name) => require('./specialist-page-save.cjs').neverStanding(name) || isWriteTool(name),
+// The framing reasoner, the reasoning trace and the tool gate's log of a native turn are the front's (noevia-rs
+// chat_framing_native.rs); the reasoner here runs only for the turns this process runs itself.
+const chatNativeTools = require('./rust-chat-native.cjs').createToolBridge({ secret: FRONT_SECRET, json, readJson, asUser: chatNativeAsUser, skillLedger: chatSkillLedger, stepSupervision: chatStepSupervision,
   getProject: (id) => getProject(id), executeToolCall: (...args) => executeToolCall(...args), writeTargetFor: chatWriteTargetFor, editStorageAccount: chatEditStorageAccount,
   recordToolUse: (...args) => recordToolUse(...args), currentWorkspace: () => currentWorkspace(), currentUser: () => requestScope.getStore()?.authn?.user || null,
   recordUsage: (...args) => recordUsage(...args), recordSample: (...args) => prefill.recordSample(...args),
