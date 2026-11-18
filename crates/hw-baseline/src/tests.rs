@@ -61,9 +61,9 @@ fn one_big_gpu() -> HardwareFacts {
     h
 }
 
-fn qwen35(file_bytes: u64, layers: u32, emb: u64, heads: u32, kv: u32) -> ModelFacts {
+fn hybrid(file_bytes: u64, layers: u32, emb: u64, heads: u32, kv: u32) -> ModelFacts {
     ModelFacts {
-        arch: "qwen35".into(),
+        arch: "test-hybrid".into(),
         quant: "Q8_0".into(),
         file_bytes,
         context_length: 262144,
@@ -79,35 +79,35 @@ fn qwen35(file_bytes: u64, layers: u32, emb: u64, heads: u32, kv: u32) -> ModelF
     }
 }
 
-/// Qwen3.5 9B UD-Q8_K_XL, 12.97 GB.
+/// Ladder row 7: 9B hybrid-attention model, 8-bit, 12.97 GB, one MTP layer.
 fn dense_9b() -> ModelFacts {
-    qwen35(12_970_000_000, 32, 4096, 16, 4)
+    hybrid(12_970_000_000, 32, 4096, 16, 4)
 }
 
-/// Qwen3.8 27B UD-Q4_K_XL, 17.66 GB.
+/// Ladder row 15: 27B dense hybrid-attention model, 4-bit, 17.66 GB.
 fn dense_27b_q4() -> ModelFacts {
-    qwen35(17_660_000_000, 64, 5120, 24, 4)
+    hybrid(17_660_000_000, 64, 5120, 24, 4)
 }
 
-/// Qwen3.8 27B UD-Q6_K_XL, 25.30 GB.
+/// Ladder row 15: the same 27B model, 6-bit, 25.30 GB.
 fn dense_27b_q6() -> ModelFacts {
-    qwen35(25_300_000_000, 64, 5120, 24, 4)
+    hybrid(25_300_000_000, 64, 5120, 24, 4)
 }
 
-/// Qwen3.6 35B A3B UD-Q4_K_XL, 22.36 GB, 256 experts.
+/// Ladder row 17: 35B mixture-of-experts model (3B active), 4-bit, 22.36 GB, 256 experts.
 fn moe_35b() -> ModelFacts {
     ModelFacts {
-        arch: "qwen35moe".into(),
+        arch: "test-hybrid-moe".into(),
         expert_count: 256,
         expert_used_count: 8,
-        ..qwen35(22_360_000_000, 40, 2048, 16, 2)
+        ..hybrid(22_360_000_000, 40, 2048, 16, 2)
     }
 }
 
-/// A small plain-attention model without MTP tensors (LFM3 1.7B Q8_0 size).
+/// A small plain-attention model without MTP tensors (ladder row 1 size: 1.7B, 8-bit, 1.85 GB).
 fn small_no_mtp(native: u64) -> ModelFacts {
     ModelFacts {
-        arch: "llama".into(),
+        arch: "test-plain".into(),
         quant: "Q8_0".into(),
         file_bytes: 1_850_000_000,
         context_length: native,
