@@ -2,8 +2,10 @@
 with the fake engine each case describes, and prints what Python answered.
 
 Usage: python3 -I driver.py <family> <services docling dir>   (cases as one JSON array on stdin)
-Families: extract (a case with "target": "raw" runs engine.raw from the case's "engine_dir" instead, then
-engine.picture for every picture), convert, env, chars, request. No engine, model or network is touched: every engine call
+Families: extract, session (a long-lived exchange on stdin/stdout lines: {"case": ...} runs engine.raw, from
+the case's "engine_dir", with the case's fake engine and answers {"result", "error"}; any other line is a
+follow-up request for engine.follow and is answered {"ok": ...} or {"error": true}), convert, env, chars,
+request. No engine, model or network is touched: every engine call
 is a fake (extract.py injects them itself; _convert gets a fake converter).
 """
 import base64
@@ -34,7 +36,7 @@ def png(spec):
     return (period * (n // 256 + 1))[:n]
 
 
-def run_extract(case):
+def run_extract(case, target=None):
     calls = []
     ex.NATIVE_FALLBACK_MIN_CHARS = case["min_chars"]
     conv = case["convert"]
@@ -86,31 +88,36 @@ def run_extract(case):
         return png(spec)
 
     pages = tuple(case["pages"]) if case["pages"] else None
-    target = ex.extract
-    engine = None
-    if case.get("target") == "raw":
-        if case["engine_dir"] not in sys.path:
-            sys.path.insert(0, case["engine_dir"])
-        import engine
-        target = engine.raw
     try:
-        result = target(case["path"], case["name"], convert=convert, pages_from=pages_from,
+        result = (target or ex.extract)(case["path"], case["name"], convert=convert, pages_from=pages_from,
                         native_text=native_text, figures=case["figures"], pictures_from=pictures_from,
                         encode_png=encode_png, pages=pages)
     except Engine:
         return {"result": None, "error": "engine", "calls": calls}
     except ValueError as err:
         return {"result": None, "error": str(err), "calls": calls}
-    if engine is not None:
-        pngs = []
-        for index in range(len(result["pictures"] or [])):
-            try:
-                pngs.append(engine.picture(index))
-            except ValueError:
-                pngs.append({"png": None})
-        engine.picture(None)
-        return {"result": result, "error": None, "pngs": pngs}
     return {"result": result, "error": None, "calls": calls, "dumps": json.dumps({"ok": result})}
+
+
+def run_session():
+    """engine.raw for each {"case": ...} line and engine.follow for every other line, one reply line each."""
+    engine = None
+    for line in sys.stdin:
+        request = json.loads(line)
+        if "case" in request:
+            if engine is None:
+                if request["case"]["engine_dir"] not in sys.path:
+                    sys.path.insert(0, request["case"]["engine_dir"])
+                import engine
+            answer = run_extract(request["case"], engine.raw)
+            answer = {"result": answer["result"], "error": answer["error"]}
+        else:
+            try:
+                answer = {"ok": engine.follow(request)}
+            except Exception:
+                answer = {"error": True}
+        sys.stdout.write(json.dumps(answer, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
 
 
 def run_convert(case):
@@ -185,6 +192,9 @@ def run_request(lines):
     return base64.b64encode(done.stdout).decode()
 
 
+if family == "session":
+    run_session()
+    raise SystemExit(0)
 cases = json.load(sys.stdin)
 if family == "extract":
     answer = [run_extract(case) for case in cases]

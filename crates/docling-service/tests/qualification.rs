@@ -22,7 +22,12 @@ async fn goldens(policy: docling_service::Policy) {
             .expect("required pinned Docling source; see README"),
     );
     let directory = tempfile::tempdir().unwrap();
-    oracle::prepare(&source, directory.path()).unwrap();
+    // The native policy drives engine.py's follow-up calls, which the pinned worker cannot carry.
+    if policy == docling_service::Policy::Rust {
+        oracle::prepare_native(&source, directory.path()).unwrap();
+    } else {
+        oracle::prepare(&source, directory.path()).unwrap();
+    }
     let mut config = docling_service::Config::production(directory.path().to_owned());
     config.policy = policy;
     config.python = "python3".into();

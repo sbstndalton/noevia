@@ -9,12 +9,12 @@
     clippy::indexing_slicing
 )]
 
-use docling_extract::raw::{extract_raw, RawConversion, RawPicture};
+use docling_extract::raw::{extract_raw, Ask, NativeSize, PageSize, RawConversion};
 use docling_extract::{extract, pystr, worker, ConvertCall, Converted, Engine, Picture, Settings};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::process::{Command, Stdio};
 
 fn oracle() -> Option<String> {
@@ -623,41 +623,72 @@ fn worker_frames_match_python() {
     assert_eq!(got, want);
 }
 
-/// The raw reply engine.py would send for the same fake engine, and each picture's PNG answer.
-fn raw_of(case: &Value) -> (RawConversion, Vec<Option<Vec<u8>>>) {
+/// One picture of a fake case, as engine.py's cache holds it.
+struct CasePicture {
+    page: i64,
+    image: bool,
+    caption: String,
+    text: String,
+    /// What the encoder gives (`None`: nothing, or it raised).
+    png: Option<Vec<u8>>,
+}
+
+/// engine.py's `follow` over one fake case, in Rust: the joined page texts of the range, the raw text
+/// layers and the pictures `raw` cached.
+struct CaseWorker {
+    texts: BTreeMap<i64, String>,
+    native: BTreeMap<i64, String>,
+    pictures: Vec<CasePicture>,
+}
+
+impl CaseWorker {
+    /// The worker's `ok` value for one ask.
+    fn answer(&self, ask: &Ask) -> Option<Value> {
+        match ask {
+            Ask::Text { page, chars } => {
+                let text: String = self.texts[page].chars().take(*chars).collect();
+                Some(json!({ "text": text }))
+            }
+            Ask::Native { page, visible } => {
+                let text = &self.native[page];
+                let mut seen = 0;
+                let mut end = text.len();
+                for (at, c) in text.char_indices() {
+                    if !pystr::is_space(c) {
+                        seen += 1;
+                        if seen >= *visible {
+                            end = at + c.len_utf8();
+                            break;
+                        }
+                    }
+                }
+                let whole = end == text.len();
+                Some(json!({"text": &text[..end], "whole": whole}))
+            }
+            Ask::Picture { index } => {
+                let p = &self.pictures[*index];
+                Some(
+                    json!({"page": p.page, "image": p.image, "caption": p.caption, "text": p.text}),
+                )
+            }
+            Ask::Png { index } => {
+                use base64::Engine as _;
+                let png = self.pictures[*index]
+                    .png
+                    .as_ref()
+                    .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes));
+                Some(json!({ "png": png }))
+            }
+            Ask::Release => Some(Value::Null),
+        }
+    }
+}
+
+/// The raw reply engine.py would send for the same fake engine, and the worker that answers its follow-ups.
+fn raw_and_worker(case: &Value) -> (RawConversion, CaseWorker) {
     let convert = &case["convert"];
-    let texts = |map: &serde_json::Map<String, Value>| -> BTreeMap<i64, String> {
-        map.iter()
-            .map(|(n, spec)| (n.parse().unwrap(), spec_text(spec)))
-            .collect()
-    };
-    let native = case["native"].as_object().unwrap();
-    let pngs: Vec<Option<Vec<u8>>> =
-        case["pictures"]
-            .as_array()
-            .map_or_else(Vec::new, |pictures| {
-                pictures
-                    .iter()
-                    .map(|p| {
-                        p["image"]
-                            .as_str()
-                            .and_then(|token| case["png"].get(token))
-                            .filter(|spec| spec.get("raise").is_none())
-                            .map(png_bytes)
-                            .filter(|bytes| !bytes.is_empty())
-                    })
-                    .collect()
-            });
-    let pictures = case["pictures"].as_array().map(|pictures| {
-        pictures
-            .iter()
-            .map(|p| RawPicture {
-                page: p["page"].as_i64().unwrap(),
-                image: p["image"].is_string(),
-                caption: spec_text(&p["caption"]),
-                text: spec_text(&p["text"]),
-            })
-            .collect()
+    let (first, last) = case["pages"].as_array().map_or((1, 300), |p| {
+        (p[0].as_i64().unwrap(), p[1].as_i64().unwrap())
     });
     let grouped: BTreeMap<i64, Vec<String>> = case["grouped"]
         .as_object()
@@ -670,6 +701,41 @@ fn raw_of(case: &Value) -> (RawConversion, Vec<Option<Vec<u8>>>) {
             )
         })
         .collect();
+    // Only the range's pages, joined as one string per page.
+    let texts: BTreeMap<i64, String> = grouped
+        .iter()
+        .filter(|(n, _)| (first..=last).contains(*n))
+        .map(|(n, pieces)| (*n, pieces.join("\n\n")))
+        .collect();
+    let native_case = case["native"].as_object().unwrap();
+    let native: BTreeMap<i64, String> = if native_case.contains_key("raise") {
+        BTreeMap::new()
+    } else {
+        native_case
+            .iter()
+            .map(|(n, spec)| (n.parse().unwrap(), spec_text(spec)))
+            .collect()
+    };
+    let pictures: Vec<CasePicture> =
+        case["pictures"]
+            .as_array()
+            .map_or_else(Vec::new, |pictures| {
+                pictures
+                    .iter()
+                    .map(|p| CasePicture {
+                        page: p["page"].as_i64().unwrap(),
+                        image: p["image"].is_string(),
+                        caption: spec_text(&p["caption"]),
+                        text: spec_text(&p["text"]),
+                        png: p["image"]
+                            .as_str()
+                            .and_then(|token| case["png"].get(token))
+                            .filter(|spec| spec.get("raise").is_none())
+                            .map(png_bytes)
+                            .filter(|bytes| !bytes.is_empty()),
+                    })
+                    .collect()
+            });
     let raw = RawConversion {
         page_count: if convert.get("bare").is_some() {
             None
@@ -682,15 +748,46 @@ fn raw_of(case: &Value) -> (RawConversion, Vec<Option<Vec<u8>>>) {
                 pages.iter().map(|n| n.as_i64().unwrap()).collect()
             }),
         grouped_last: grouped.keys().next_back().copied(),
-        grouped,
-        native: (!native.contains_key("raise")).then(|| texts(native)),
-        pictures,
+        pages: texts
+            .iter()
+            .map(|(n, text)| {
+                (
+                    *n,
+                    PageSize {
+                        length: pystr::len(text),
+                        visible: pystr::visible(text),
+                    },
+                )
+            })
+            .collect(),
+        native: (!native_case.contains_key("raise")).then(|| {
+            native
+                .iter()
+                .map(|(n, text)| {
+                    (
+                        *n,
+                        NativeSize {
+                            visible: pystr::visible(text),
+                        },
+                    )
+                })
+                .collect()
+        }),
+        pictures: case["pictures"].as_array().map(Vec::len),
     };
-    (raw, pngs)
+    (
+        raw,
+        CaseWorker {
+            texts,
+            native,
+            pictures,
+        },
+    )
 }
 
-/// No Python needed: the policy over a raw reply answers exactly what it answers over the engine calls
-/// (cases whose fake answers pages it was not asked for are left out: a real text layer never does).
+/// No Python needed: the policy over a raw reply and its follow-ups answers exactly what it answers over
+/// the engine calls (cases whose fake answers pages it was not asked for are left out: a real text layer
+/// never does).
 #[test]
 fn raw_replies_give_the_same_answer() {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
@@ -714,19 +811,18 @@ fn raw_replies_give_the_same_answer() {
         let pages = case["pages"]
             .as_array()
             .map(|p| (p[0].as_i64().unwrap(), p[1].as_i64().unwrap()));
-        let (raw, pngs) = raw_of(case);
-        let raw = extract_raw(
+        let (raw, worker) = raw_and_worker(case);
+        let got = extract_raw(
             raw,
             &settings,
-            case["path"].as_str().unwrap(),
             case["name"].as_str().unwrap(),
             case["figures"].as_bool().unwrap(),
             pages,
-            |i| pngs.get(i).cloned().flatten(),
+            |ask| worker.answer(ask),
         )
         .unwrap();
         assert_eq!(
-            serde_json::to_value(&raw).unwrap(),
+            serde_json::to_value(&got).unwrap(),
             direct["result"],
             "case {i}: {case}"
         );
@@ -736,10 +832,53 @@ fn raw_replies_give_the_same_answer() {
     eprintln!("{compared} raw replies give the engine-call answer");
 }
 
+/// One long-lived `driver.py session` process: engine.py's `raw` for a case, then its `follow` for each
+/// request line, one reply line each (the real worker's alternation, without the framing).
+struct Session {
+    child: std::process::Child,
+    input: std::process::ChildStdin,
+    output: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl Session {
+    fn start(dir: &str) -> Self {
+        let driver = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/oracle/driver.py");
+        let mut child = Command::new("python3")
+            .args(["-I", driver, "session", dir])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("python3");
+        let input = child.stdin.take().unwrap();
+        let output = std::io::BufReader::new(child.stdout.take().unwrap());
+        Self {
+            child,
+            input,
+            output,
+        }
+    }
+
+    /// One request line in, one reply line out.
+    fn call(&mut self, request: &Value) -> Value {
+        writeln!(self.input, "{request}").unwrap();
+        self.input.flush().unwrap();
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        assert!(!line.is_empty(), "driver session ended");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    fn finish(self) {
+        drop(self.input);
+        let mut child = self.child;
+        assert!(child.wait().unwrap().success(), "driver session failed");
+    }
+}
+
 /// The engine half under the native server: noevia-services docling/engine.py (DOCLING_ENGINE_DIR, its
-/// `docling/` directory; required with DOCLING_EXTRACT_ORACLE_REQUIRED=1). Its `raw` reply and each
-/// `picture(index)` answer, read by `extract_raw`, give what the retired extract.py's `extract` answers
-/// for the same fake engine, the frame's text included.
+/// `docling/` directory; required with DOCLING_EXTRACT_ORACLE_REQUIRED=1). Its `raw` reply, and its
+/// `follow` answers to exactly the requests the plan makes, give what the retired extract.py's `extract`
+/// answers for the same fake engine, the frame's text included.
 #[test]
 fn python_engine_target_matches_python_extract() {
     let Some(dir) = oracle() else { return };
@@ -758,43 +897,19 @@ fn python_engine_target_matches_python_extract() {
     let mut cases: Vec<Value> = (0..600).map(|_| extract_case(&mut rng)).collect();
     cases.extend(cap_cases());
     cases.retain(|case| case["native_all"].as_bool() != Some(true));
-    let raw_cases: Vec<Value> = cases
-        .iter()
-        .map(|case| {
-            let mut case = case.clone();
-            case["target"] = json!("raw");
-            case["engine_dir"] = json!(engine);
-            case
-        })
-        .collect();
     let direct = python(&dir, "extract", &Value::Array(cases.clone()));
-    let raw = python(&dir, "extract", &Value::Array(raw_cases));
+    let mut session = Session::start(&dir);
     let mut compared = 0;
-    for (i, ((case, want), reply)) in cases
-        .iter()
-        .zip(direct.as_array().unwrap())
-        .zip(raw.as_array().unwrap())
-        .enumerate()
-    {
+    let mut longest = 0;
+    for (i, (case, want)) in cases.iter().zip(direct.as_array().unwrap()).enumerate() {
+        let mut engine_case = case.clone();
+        engine_case["engine_dir"] = json!(engine);
+        let reply = session.call(&json!({ "case": engine_case }));
         assert_eq!(reply["error"], want["error"], "case {i}: {case}");
         if !want["error"].is_null() {
             continue;
         }
         let parsed: RawConversion = serde_json::from_value(reply["result"].clone()).unwrap();
-        // Each picture's answer: {"png": base64 | null} or the engine's error.
-        let pngs: Vec<Option<Vec<u8>>> = reply["pngs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|answer| {
-                use base64::Engine as _;
-                answer["png"].as_str().map(|data| {
-                    base64::engine::general_purpose::STANDARD
-                        .decode(data)
-                        .unwrap()
-                })
-            })
-            .collect();
         let settings = Settings {
             native_fallback_min_chars: case["min_chars"].as_i64().unwrap(),
             ..Settings::default()
@@ -805,11 +920,25 @@ fn python_engine_target_matches_python_extract() {
         let got = extract_raw(
             parsed,
             &settings,
-            case["path"].as_str().unwrap(),
             case["name"].as_str().unwrap(),
             case["figures"].as_bool().unwrap(),
             pages,
-            |i| pngs.get(i).cloned().flatten(),
+            |ask| {
+                let request = ask.request();
+                // Request lines stay small: the worker's reply carries the data, never the request.
+                assert!(request.to_string().len() <= 4096, "{request}");
+                let reply = session.call(&request);
+                if !matches!(ask, Ask::Png { .. }) {
+                    longest = longest.max(reply.to_string().len());
+                }
+                match reply.get("ok") {
+                    Some(value) => Some(value.clone()),
+                    None => {
+                        assert_eq!(reply, json!({"error": true}), "case {i}: {request}");
+                        None
+                    }
+                }
+            },
         )
         .unwrap();
         assert_eq!(
@@ -825,6 +954,12 @@ fn python_engine_target_matches_python_extract() {
         );
         compared += 1;
     }
+    session.finish();
     assert!(compared > 100, "only {compared} cases compared");
-    eprintln!("{compared} engine.py replies through extract_raw equal to extract.py");
+    // No text reply is larger than a page cap (and a character costs at most six bytes escaped).
+    assert!(
+        longest <= 6 * (docling_extract::PAGE_TEXT_CAP + 1) + 64,
+        "a follow-up reply of {longest} bytes"
+    );
+    eprintln!("{compared} engine.py raw+follow exchanges through extract_raw equal to extract.py");
 }
