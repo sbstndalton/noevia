@@ -6,7 +6,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const src = fs.readFileSync(path.join(__dirname, '../../src/components/models/EvidenceList.tsx'), 'utf8');
-const locales = fs.readdirSync(path.join(__dirname, '../../src/i18n/models')).filter((f) => f.endsWith('.ts')).map((f) => f.slice(0, -3));
+const locales = fs.readdirSync(path.join(__dirname, '../../src/i18n/models'))
+  // The nine full catalogues; fields-*.ts, index.ts and the en-US spelling overlay are not.
+  .filter((f) => /^[a-z]{2}-[A-Z]{2}\.ts$/.test(f) && f !== 'en-US.ts').map((f) => f.slice(0, -3));
 const cat = (loc) => fs.readFileSync(path.join(__dirname, '../../src/i18n/models', `${loc}.ts`), 'utf8');
 const KEYS = ['title', 'for', 'unavailable', 'revision', 'context', 'maxOutput', 'thinkingOn', 'thinkingOff', 'notApplied'];
 
