@@ -21,7 +21,14 @@ permissions:
 jobs:
   changes:
     name: Detect changed areas
-    runs-on: ubuntu-latest
+    # This job's own runner. The hosted queue held it for hours, and every heavy job waits on it, so it
+    # runs on the self-hosted PC runners under the same rule as the heavy jobs (Choose runners below):
+    # a pull request from a branch of this repository or a manual dispatch on a branch other than main,
+    # and only when the repository variable CI_CHANGES_RUNNER is exactly dapc. An expression cannot catch
+    # a fromJSON error, so the variable is a fixed name, never labels parsed here; any other value, unset
+    # included, and every other event run GitHub-hosted. The job reads no secrets, saves and restores
+    # no caches, and leaves no token on the runner (persist-credentials: false).
+    runs-on: ${{ (((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch) && github.ref != 'refs/heads/main')) && vars.CI_CHANGES_RUNNER == 'dapc') && fromJSON('["self-hosted","Linux","X64","dapc"]') || 'ubuntu-latest' }}
     timeout-minutes: 10
     outputs:
       full: ${{ steps.decide.outputs.full || 'true' }}
@@ -61,6 +68,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 2
+          persist-credentials: false
       - name: Decide
         id: decide
         run: |
