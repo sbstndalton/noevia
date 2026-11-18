@@ -185,12 +185,10 @@ struct Script {
     revokes: Vec<String>,
     /// Set: core's revoke bridge fails, so the front revokes at its own registry instead.
     revoke_fails: bool,
-    /// Set: core's condense op answers 500, so the front hands on the raw result (#740).
+    /// Set: the reasoner's engine call answers 500, so the front hands on the raw result (#740).
     condense_fails: bool,
-    /// The traces of the packets core's condense op handed on, not yet sent back by reasoner-trace.
-    condensed: Vec<JValue>,
-    /// The reasoner-trace calls (#740).
-    traced: usize,
+    /// The framing reasoner's engine calls (#740; the front's own reasoner, chat_framing_native.rs).
+    reasoned: usize,
     /// Track R16: the events core's diary-journal op was fed, in order, and whether it was finished.
     journal: Vec<JValue>,
     journal_finished: bool,
@@ -223,8 +221,7 @@ impl Default for Script {
             revokes: Vec::new(),
             revoke_fails: false,
             condense_fails: false,
-            condensed: Vec::new(),
-            traced: 0,
+            reasoned: 0,
             journal: Vec::new(),
             journal_finished: false,
         }
@@ -726,85 +723,12 @@ async fn core_service(
             ok(js::obj([("allowed", JValue::Bool(allowed))]))
         }
         // Track R15: core's step supervisor, answered from the recorded decide (its question checked).
-        // Track R15 (#740): core's framing reasoner, answered from the recorded condense (its question checked).
-        "/internal/chat/native/condense" => {
-            let Some(rec) = sc.stub("condense") else {
-                sc.errors.push("condense: not asked in Node".into());
-                return ok(js::obj([("rendered", JValue::Null)]));
-            };
-            if sc.condense_fails {
-                return Ok(json(
-                    500,
-                    &js::obj([("error", js::s("QA condense failed"))]),
-                ));
-            }
-            for k in ["kind", "message", "tool", "resultText", "model"] {
-                if js::stringify(sent.get(k)) != js::stringify(rec.get(k)) {
-                    sc.errors.push(format!(
-                        "condense: {k} {} (Node {})",
-                        js::stringify(sent.get(k)),
-                        js::stringify(rec.get(k))
-                    ));
-                }
-            }
-            if sc.case.get("input").get("reasoner").get("leave") == &JValue::Bool(true) {
-                // noevia#2663: the client leaves while core condenses (its question checked above); the
-                // answer comes once it has gone.
-                let leaving = Arc::clone(&sc.leaving);
-                let answer = rec.get("answer").clone();
-                drop(sc);
-                let (mut tx, b) = http_body_util::channel::Channel::<Bytes, std::io::Error>::new(1);
-                tokio::spawn(async move {
-                    leaving.leave.notify_one();
-                    leaving.wait_gone().await;
-                    let _ = tx.send_data(Bytes::from(js::stringify(&answer))).await;
-                });
-                return Ok(Response::builder()
-                    .status(200)
-                    .header("content-type", "application/json")
-                    .body(b.boxed())
-                    .unwrap());
-            }
-            match rec.get("answer") {
-                a @ JValue::Obj(_) => {
-                    sc.condensed.push(a.get("trace").clone());
-                    ok(a.clone())
-                }
-                _ => ok(js::obj([("rendered", JValue::Null)])),
-            }
-        }
-        // #740: the trace sent back is the one condense handed on, with the answer's length as Node counts it.
-        "/internal/chat/native/reasoner-trace" => {
-            sc.traced += 1;
-            if sc.condensed.is_empty() {
-                sc.errors
-                    .push("reasoner-trace: no packet was handed on".into());
-            } else {
-                let want = sc.condensed.remove(0);
-                if js::stringify(sent.get("trace")) != js::stringify(&want) {
-                    sc.errors.push(format!(
-                        "reasoner-trace: trace {} (condense {})",
-                        js::stringify(sent.get("trace")),
-                        js::stringify(&want)
-                    ));
-                }
-            }
-            let chars = sent.get("answerChars").as_num();
-            let recorded = arr(sc.case.get("stores"))
-                .into_iter()
-                .find(|s| s.get("op").as_str() == Some("reasoningTraces.append"))
-                .map(|s| s.get("entry").get("answerChars").clone());
-            if chars.is_none_or(|c| c < 0.0 || c.fract() != 0.0)
-                || recorded.is_some_and(|r| r.as_num() != chars)
-                || !sent.get("answerMs").as_num().is_some_and(|m| m >= 0.0)
-            {
-                sc.errors.push(format!(
-                    "reasoner-trace: answerChars {} answerMs {}",
-                    js::stringify(sent.get("answerChars")),
-                    js::stringify(sent.get("answerMs"))
-                ));
-            }
-            Ok(empty(204))
+        // #740: the framing reasoner, its trace and the tool gate's log are the front's own now; core has no such ops.
+        "/internal/chat/native/condense"
+        | "/internal/chat/native/reasoner-trace"
+        | "/internal/chat/native/gate-record" => {
+            sc.errors.push(format!("core asked for {path}, which core no longer answers"));
+            Ok(empty(404))
         }
         "/internal/chat/native/supervise" => {
             let Some(rec) = sc.stub("supervise") else {
@@ -1001,10 +925,70 @@ async fn core_service(
         "/internal/chat/usage"
         | "/internal/chat/prefill"
         | "/internal/chat/native/title-save"
-        | "/internal/chat/native/tools-unsupported"
-        | "/internal/chat/native/gate-record" => Ok(empty(204)),
+        | "/internal/chat/native/tools-unsupported" => Ok(empty(204)),
         _ => Ok(json(404, &js::obj([("error", js::s("not found"))]))),
     }
+}
+
+/// The framing reasoner's engine call (#740): the front's own reasoner (chat_framing_native.rs) asks the
+/// deployment's default engine, which this fake is in a reasoner case. Its question must be the one core's
+/// reasoner asked in the recording (the condense stub's message, tool and reduced result); it answers with the
+/// recorded engine output (`input.reasoner.output`). With the client leaving inside it (noevia#2663) the
+/// answer comes once the client has gone; with `condense_fails`, a 500 (the raw result goes on).
+async fn reasoner_service(s: &Shared, body: &str) -> Result<Response<UpBody>, std::io::Error> {
+    let (leave, output, fails, leaving) = {
+        let mut sc = s.lock().unwrap();
+        sc.reasoned += 1;
+        let sent = wtf16::parse(body).unwrap_or(JValue::Null);
+        match sc.stub("condense") {
+            Some(rec) => {
+                let want = noevia_server::chat_framing_native::reasoner_messages(
+                    rec.get("message").as_str().unwrap_or(""),
+                    rec.get("tool").as_str().unwrap_or(""),
+                    rec.get("resultText").as_str().unwrap_or(""),
+                );
+                if js::stringify(sent.get("messages")) != js::stringify(&want) {
+                    sc.errors.push(format!(
+                        "reasoner: messages {} (Node {})",
+                        js::stringify(sent.get("messages")),
+                        js::stringify(&want)
+                    ));
+                }
+            }
+            None => sc.errors.push("reasoner: not asked in Node".into()),
+        }
+        let r = sc.case.get("input").get("reasoner").clone();
+        (
+            r.get("leave") == &JValue::Bool(true),
+            r.get("output").as_str().unwrap_or("").to_string(),
+            sc.condense_fails,
+            Arc::clone(&sc.leaving),
+        )
+    };
+    if fails {
+        return Ok(full(500, "application/json", r#"{"error":"QA reasoner failed"}"#.into()));
+    }
+    let answer = js::stringify(&js::obj([(
+        "choices",
+        JValue::Arr(vec![js::obj([(
+            "message",
+            js::obj([("content", js::s(output))]),
+        )])]),
+    )]));
+    if leave {
+        let (mut tx, b) = http_body_util::channel::Channel::<Bytes, std::io::Error>::new(1);
+        tokio::spawn(async move {
+            leaving.leave.notify_one();
+            leaving.wait_gone().await;
+            let _ = tx.send_data(Bytes::from(answer)).await;
+        });
+        return Ok(Response::builder()
+            .status(200)
+            .header("content-type", "application/json")
+            .body(b.boxed())
+            .unwrap());
+    }
+    Ok(full(200, "application/json", answer))
 }
 
 async fn engine_service(
@@ -1012,6 +996,9 @@ async fn engine_service(
     req: Request<Incoming>,
 ) -> Result<Response<UpBody>, std::io::Error> {
     let (_, _, headers, body) = read_req(req).await;
+    if body.contains(r#""stream":false"#) && body.contains("You condense a tool result") {
+        return reasoner_service(&s, &body).await;
+    }
     let (round, chunks) = {
         let mut sc = s.lock().unwrap();
         sc.engine_bodies.push(body);
@@ -1200,6 +1187,11 @@ struct Front {
 }
 
 async fn front(core: SocketAddr) -> Front {
+    front_with(core, &[]).await
+}
+
+/// [`front`] with more of the deployment's environment.
+async fn front_with(core: SocketAddr, extra: &[(&'static str, String)]) -> Front {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().to_path_buf();
     let c = Connection::open(server_store::db_path(&data)).unwrap();
@@ -1219,6 +1211,9 @@ async fn front(core: SocketAddr) -> Front {
     env.insert("NOEVIA_START_ID", START.into());
     env.insert("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into());
     env.insert("NOEVIA_CHAT_EXECUTOR", "native".into());
+    for (k, v) in extra {
+        env.insert(k, v.clone());
+    }
     if FRONT_SAVES.load(std::sync::atomic::Ordering::SeqCst) {
         env.insert("NOEVIA_RUST_CHAT_SAVES", "1".into());
         env.insert("NOEVIA_RUST_USAGE_WRITES", "1".into());
@@ -1691,6 +1686,13 @@ async fn run_case(
             decide.is_none()
                 || !matches!(s.get("op").as_str(), Some("openApproval" | "awaitApproval"))
         })
+        // #740: a reasoner switched off or refused its budget skips before any engine call, here as in Node (its
+        // recorded condense question was the bridge's, which is gone).
+        .filter(|s| {
+            let r = input.get("reasoner");
+            !(s.get("op").as_str() == Some("condense")
+                && (r.get("enabled") == &JValue::Bool(false) || r.get("refused").as_str().is_some()))
+        })
         .collect();
     let script: Shared = Arc::new(Mutex::new(Script {
         case: case.clone(),
@@ -1708,11 +1710,56 @@ async fn run_case(
     let core = listen(move |r| core_service(Arc::clone(&s), r)).await;
     let s = Arc::clone(&script);
     let engine = listen(move |r| engine_service(Arc::clone(&s), r)).await;
-    let f = front(core).await;
+    // #740: a reasoner case's framing reasoner is the front's own: its features as the recording had them, the
+    // deployment's default engine at the fake engine, the reasoner model in the store (the turn's own model, so it
+    // is admitted without a load, or another one with nothing kept beside the chat model for a refused budget) and
+    // the person's trace preference in their workspace.
+    let reasoner = input.get("reasoner").clone();
+    let extra: Vec<(&'static str, String)> = if reasoner.is_object() {
+        let on = if reasoner.get("enabled") == &JValue::Bool(false) { "0" } else { "1" };
+        vec![
+            ("INFERENCE_BASE_URL", format!("http://{engine}/v1")),
+            ("NOEVIA_FEATURE_CHAT_FRAMING", "1".into()),
+            ("NOEVIA_FEATURE_FRAMING_REASONER", on.into()),
+        ]
+    } else {
+        Vec::new()
+    };
+    let f = front_with(core, &extra).await;
+    if reasoner.is_object() {
+        let model = match reasoner.get("refused").as_str() {
+            Some(_) => "qa-reasoner".to_string(),
+            None => arr(case.get("stubs"))
+                .iter()
+                .find(|s| s.get("op").as_str() == Some("condense"))
+                .and_then(|s| s.get("model").as_str().map(str::to_string))
+                .unwrap_or_else(|| "qa-model".into()),
+        };
+        let roles = js::stringify(&js::obj([
+            ("framingRouterModel", js::s("")),
+            ("framingReasonerModel", js::s(model)),
+            ("brainContextChars", js::n(2000.0)),
+        ]));
+        Connection::open(server_store::db_path(&f.data))
+            .unwrap()
+            .execute(
+                "INSERT OR REPLACE INTO settings VALUES('framing:roles', ?1)",
+                [roles],
+            )
+            .unwrap();
+    }
 
     // The account as core's preparation leaves it: its directory, its tool policies, the turn's user
     // message last in the transcript (unless the case records a store that does not have it).
     server_projects::store::ensure_user_dir(&f.data, &f.user).unwrap();
+    if reasoner.get("traces") == &JValue::Bool(true) {
+        let dir = server_projects::store::user_dir(&f.data, &f.user).unwrap();
+        std::fs::write(
+            dir.join("chat-framing.json"),
+            r#"{"autoAccept":false,"keepReasoningTraces":true}"#,
+        )
+        .unwrap();
+    }
     // What core's preparation wrote before the cut (a pinned skill's ledger record), as core leaves it.
     if let JValue::Obj(files) = case.get("handoff").get("files") {
         let dir = server_projects::store::user_dir(&f.data, &f.user).unwrap();
@@ -2026,16 +2073,37 @@ async fn run_case(
         .filter(|s| s.get("op").as_str() == Some("revokeChatGrant"))
         .map(|s| s.get("chatId").as_str().unwrap_or("").to_string())
         .collect();
-    // #740: every trace Node appended was sent back once (a person without traces: the op still asked).
-    let appends = arr(case.get("stores"))
-        .iter()
+    // #740: every trace Node appended is in the person's trace file, with Node's kind, tool, packet and answer
+    // length (its timings are clock readings: their names only), and none other.
+    let appends: Vec<JValue> = arr(case.get("stores"))
+        .into_iter()
         .filter(|s| s.get("op").as_str() == Some("reasoningTraces.append"))
-        .count();
-    if appends > 0 && sc.traced != appends {
-        return Err(format!(
-            "reasoner traces: front {} node {appends}",
-            sc.traced
-        ));
+        .map(|s| s.get("entry").clone())
+        .collect();
+    let kept: Vec<JValue> = server_projects::store::user_dir(&sc.data, &sc.user)
+        .ok()
+        .and_then(|d| std::fs::read_to_string(d.join("reasoning-traces.jsonl")).ok())
+        .unwrap_or_default()
+        .lines()
+        .map(|l| wtf16::parse(l).unwrap_or(JValue::Null))
+        .collect();
+    let shape = |e: &JValue| {
+        let timings = match e.get("timings") {
+            JValue::Obj(t) => t.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>().join(","),
+            _ => String::new(),
+        };
+        format!(
+            "{} {} {} {} [{timings}]",
+            js::stringify(e.get("kind")),
+            js::stringify(e.get("tool")),
+            js::stringify(e.get("packet")),
+            js::stringify(e.get("answerChars"))
+        )
+    };
+    let (kept, appends): (Vec<String>, Vec<String>) =
+        (kept.iter().map(shape).collect(), appends.iter().map(shape).collect());
+    if kept != appends {
+        return Err(format!("reasoner traces: front {kept:?} node {appends:?}"));
     }
     if sc.revokes != want_revokes {
         return Err(format!(

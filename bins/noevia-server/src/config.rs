@@ -73,6 +73,9 @@ pub struct Config {
     /// COWORK_DECISION_URL, the view's fallback.
     pub reranker: crate::reranker_settings::Deployment,
     pub decision: crate::decision_settings_routes::Deployment,
+    /// The native turn's framing reasoner (chat_framing_native.rs): the default engine row and the
+    /// embedding keys `keepAlongside()` reads.
+    pub framing: crate::chat_framing_native::Deployment,
     /// The MCP credential broker (sbstndalton/noevia#2202): NOEVIA_QA_ALLOW_LOOPBACK_MCP.
     #[cfg(feature = "rust-storage-reads")]
     pub mcp: crate::mcp_broker::Settings,
@@ -523,6 +526,7 @@ impl Config {
             .filter_map(|k| get(k).map(|v| (k.to_owned(), v)))
             .collect(),
             decision: crate::decision_settings_routes::Deployment::from_lookup(&get),
+            framing: crate::chat_framing_native::Deployment::from_lookup(&get),
             #[cfg(feature = "rust-storage-reads")]
             mcp: crate::mcp_broker::Settings::from_lookup(&get),
             storage_qa_ca: get("NOEVIA_QA_STORAGE_CA")

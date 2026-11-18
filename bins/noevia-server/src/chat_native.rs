@@ -34,7 +34,8 @@
 //!   store, usage and prefill samples (with NOEVIA_RUST_CHAT_SAVES the title store, and with
 //!   NOEVIA_RUST_USAGE_WRITES too the usage records, are this process's own: chat_saves.rs);
 //! - this process: the account's state files and partial (its workspace directory), the tool policy,
-//!   the audit log, the transcript append and the tombstones, and the approval registry (S9).
+//!   the audit log, the transcript append and the tombstones, and the approval registry (S9); the framing
+//!   reasoner, the reasoning trace and the tool gate's log (chat_framing_native.rs).
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -77,9 +78,6 @@ const FORWARD_QUEUE: usize = 1024 * 1024;
 const BRIDGE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Core's step supervisor answers within its own deadline (step-supervision.cjs: at most 2 s); later is `continue`.
 const SUPERVISE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Core's framing reasoner answers within its own deadline (framing-reasoner.cjs: the decision timeout, 6 s by
-/// default) after its budget check; later is a skip (the raw result goes on, as on any skip).
-const CONDENSE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Core's grant check for a native turn's write (rust-chat-native.cjs GRANT_PATH; D17).
 const GRANT_PATH: &str = "/internal/chat/tools/grant";
 /// Core's revoke of the chat's grant (rust-chat-native.cjs REVOKE_PATH; Node's revokeChatGrant).
@@ -1550,15 +1548,13 @@ impl Host for FrontHost {
     }
 
     fn gate_record(&self, event: &str, tool: &str) {
-        // Track R15: the tool gate's log stays core's (tool-gate.cjs record).
-        self.core_later(
-            "/internal/chat/native/gate-record",
-            js::obj([
-                ("user", js::s(self.user.clone())),
-                ("event", js::s(event)),
-                ("tool", js::s(tool)),
-            ]),
-        );
+        // tool-gate.cjs record, in this process's decision log (chat_framing_native.rs).
+        if let Some(dir) = self.app.config.data_dir.clone() {
+            let (event, tool) = (event.to_owned(), tool.to_owned());
+            tokio::task::spawn_blocking(move || {
+                crate::chat_framing_native::gate_record(&dir, &event, &tool)
+            });
+        }
     }
 
     async fn engine_busy(&self) -> bool {
@@ -1583,58 +1579,42 @@ impl Host for FrontHost {
         result_text: &str,
         model: &str,
     ) -> Option<(String, JValue)> {
-        // Track R15 (#740): core's framing reasoner through the condense op; no answer, or one not understood, is
-        // a skip (the raw framed result goes on).
-        let body = js::obj([
-            ("user", js::s(self.user.clone())),
-            ("kind", js::s(kind)),
-            ("message", js::s(message)),
-            ("tool", js::s(tool)),
-            ("resultText", js::s(result_text)),
-            ("model", js::s(model)),
-        ]);
-        match self
-            .core("/internal/chat/native/condense", &body, CONDENSE_TIMEOUT)
-            .await
-        {
-            Some((200, v)) => match (v.get("rendered").as_str(), v.get("trace")) {
-                (Some(rendered), trace @ JValue::Obj(_)) => {
-                    Some((rendered.to_string(), trace.clone()))
-                }
-                _ => None,
-            },
-            Some((status, _)) => {
-                eprintln!("chat native: the framing reasoner answered {status}; the prefetched result goes on as read");
+        // #740: the framing reasoner on the gate's prefetched read, run here (chat_framing_native.rs); any skip
+        // keeps the framed raw result. The client gone, the completion stops (chat.cjs: the turn's signal).
+        let reasoner = crate::chat_framing_native::FrontReasoner::new(Arc::clone(&self.app)).await;
+        let cancel = framing_reasoner::Cancel::new();
+        let run = crate::chat_framing_native::condense(
+            &reasoner,
+            kind,
+            message,
+            tool,
+            result_text,
+            model,
+            &cancel,
+        );
+        tokio::select! {
+            r = run => r,
+            () = self.gone() => {
+                cancel.cancel();
                 None
             }
-            None => None,
         }
     }
 
     async fn reasoner_trace(&self, trace: &JValue, answer_chars: f64, answer_ms: f64) {
-        // Track R15 (#740): the opt-in trace stays core's (the person's preference and their workspace's file),
-        // written before `done` as chat.cjs writes it; a trace never changes the reply.
-        let body = js::obj([
-            ("user", js::s(self.user.clone())),
-            ("trace", trace.clone()),
-            ("answerChars", js::n(answer_chars)),
-            ("answerMs", js::n(answer_ms)),
-        ]);
-        match self
-            .core(
-                "/internal/chat/native/reasoner-trace",
-                &body,
-                BRIDGE_TIMEOUT,
-            )
-            .await
-        {
-            Some((204, _)) | None => {}
-            Some((status, _)) => {
-                eprintln!(
-                    "chat native: core answered {status} to the reasoning trace; it is not kept"
-                );
-            }
-        }
+        // #740: the person's opt-in trace, in their workspace (chat_framing_native.rs), written before `done` as
+        // chat.cjs writes it; a trace never changes the reply. Only for an account that still stands.
+        let (dir, data, user, trace) = (
+            self.user_dir.clone(),
+            self.data_dir.clone(),
+            self.user.clone(),
+            trace.clone(),
+        );
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::project_file_read::account_active(&data, &user)
+                && crate::chat_framing_native::reasoner_trace(&dir, &trace, answer_chars, answer_ms)
+        })
+        .await;
     }
 
     async fn supervise(&self, round: i32, outputs: &[JValue], goal: &str, wrote: bool) -> String {
