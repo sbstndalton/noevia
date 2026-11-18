@@ -1662,18 +1662,18 @@ fi
 at_engine_rs=node
 code_lines "$tree/rs/bins/noevia-server/src/lib.rs" 2>/dev/null | grep -qxF 'pub mod autoengine_tune;' && at_engine_rs=rust
 at_engine_core=node
-[ -f "$tree/core/server/llamacpp-manager.cjs" ] && [ ! -f "$tree/core/server/llamacpp-full-autotune.cjs" ] && at_engine_core=rust
+code_has "$tree/core/server/rust-autotune-runner.cjs" "env[?][.]\\[IMPL_ENV\\][[:space:]]*!==[[:space:]]*'node'" && at_engine_core=rust
 [ "$at_engine_rs" = "$at_engine_core" ] \
-  || die "autoengine auto-tune pairing: the Rust front's autoengine tuner ($at_engine_rs) and Core's deleted auto-tuner ($at_engine_core) must move together"
+  || die "autoengine auto-tune pairing: the Rust front's autoengine tuner ($at_engine_rs) and Core's hand-over of auto-tune unless AUTOTUNE_RUNNER_IMPL=node ($at_engine_core) must move together"
 if [ "$at_engine_rs" = rust ]; then
+  [ ! -f "$tree/core/server/llamacpp-full-autotune.cjs" ] \
+    || die "autoengine auto-tune pairing: Core hands auto-tune to the front but still carries llamacpp-full-autotune.cjs"
   for at_gone in rust-autotune-read-bridge.cjs rust-autotune-cancel-bridge.cjs rust-autotune-clear-bridge.cjs \
     rust-autotune-resume-bridge.cjs rust-autotune-settings-bridge.cjs rust-autotune-untuned-facts.cjs; do
     [ ! -f "$tree/core/server/$at_gone" ] || die "autoengine auto-tune pairing: Core still carries $at_gone (nothing asks it any more)"
   done
   ! code_lines "$tree/core/server/index.cjs" | grep -qE 'autotune(Read|Cancel|Clear|Resume|Settings)Bridge[(]req, res[)]|autotuneUntunedFacts[(]req, res[)]' \
     || die "autoengine auto-tune pairing: Core's index.cjs still mounts an auto-tune bridge"
-  code_has "$tree/core/server/rust-autotune-runner.cjs" "env[?][.]\\[IMPL_ENV\\][[:space:]]*!==[[:space:]]*'node'" \
-    || die "autoengine auto-tune pairing: Core's rust-autotune-runner.cjs must hand auto-tune to the front unless AUTOTUNE_RUNNER_IMPL=node"
   code_has "$tree/rs/bins/noevia-server/src/autoengine_tune.rs" '^pub fn selected' \
     || die "autoengine auto-tune pairing: the front's autoengine_tune.rs carries no selection"
 fi
