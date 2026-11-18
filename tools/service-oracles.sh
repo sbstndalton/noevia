@@ -9,7 +9,9 @@
 #   <cache dir>/<name>-<commit>/; an existing extraction is reused. Build hosts keep the output as
 #   /cache/oracles/env, which their login profile loads for variables that are not already set:
 #     tools/service-oracles.sh /cache/oracles > /cache/oracles/env.new && mv /cache/oracles/env.new /cache/oracles/env
-# Network: codeload.github.com only. No credentials are read.
+# Network: codeload.github.com only. The repositories are private: the read-only token comes from
+# $NOEVIA_READ_TOKEN or the file ${NOEVIA_READ_TOKEN_FILE:-$HOME/.config/noevia/github-read-token} (mode 600),
+# as noevia deploy/tools/lib/gh-read.sh reads it, and reaches curl on stdin (never argv, a URL or a log).
 set -euo pipefail
 
 # name commit archive-sha256 subdirectory variable
@@ -22,14 +24,27 @@ ORACLES=(
 mkdir -p "$1"
 cache=$(cd "$1" && pwd -P)
 
+# read_token: sets gh_read_tok or exits with the reason; only called when an archive must be fetched.
+read_token() {
+  local f="${NOEVIA_READ_TOKEN_FILE:-$HOME/.config/noevia/github-read-token}"
+  gh_read_tok="${NOEVIA_READ_TOKEN:-}"
+  if [ -z "$gh_read_tok" ] && [ -r "$f" ]; then IFS= read -r gh_read_tok <"$f" || true; fi
+  gh_read_tok="${gh_read_tok%$'\r'}"
+  [ -n "$gh_read_tok" ] && return 0
+  echo "error: no GitHub read token for the private noevia repos: set NOEVIA_READ_TOKEN or create $f (mode 600)" >&2
+  exit 1
+}
+gh_read_tok=""
+
 for entry in "${ORACLES[@]}"; do
   read -r name commit sha dir var <<<"$entry"
   dest="$cache/$name-$commit"
   if [ ! -d "$dest/$dir" ]; then
+    [ -n "$gh_read_tok" ] || read_token
     work=$(mktemp -d "$cache/.fetch-$name.XXXXXX")
     trap 'rm -rf "$work"' EXIT
-    curl -fsSL --max-time 300 --max-filesize 104857600 -o "$work/source.tgz" \
-      "https://codeload.github.com/sbstndalton/noevia-services/tar.gz/$commit"
+    curl -fsSL -H @- --max-time 300 --max-filesize 104857600 -o "$work/source.tgz" \
+      "https://codeload.github.com/sbstndalton/noevia-services/tar.gz/$commit" <<<"Authorization: Bearer $gh_read_tok"
     echo "$sha  $work/source.tgz" | sha256sum -c --quiet - >&2
     mkdir "$work/tree"
     tar -xzf "$work/source.tgz" -C "$work/tree" --strip-components=1 --no-same-owner --no-same-permissions
