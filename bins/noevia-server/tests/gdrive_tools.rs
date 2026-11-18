@@ -242,6 +242,105 @@ async fn a_fenced_update_is_sent_only_while_core_holds_its_fence_open() {
     assert_eq!(st, 400);
 }
 
+/// noevia-rs#566 (review: bind the fence to transport dispatch): a write asks the fence as its body is written, so
+/// after DNS and the connection; a revoke landing while it connects still stops it. The read before it (open)
+/// is checked before its send; the PATCH's ask finds its connection already accepted, and Drive never gets a
+/// whole PATCH. An empty body is chunked, so it too is never complete without the ask.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_revoke_while_the_write_connects_sends_no_whole_write() {
+    let core = upstream().await;
+    let google: Arc<std::sync::Mutex<Option<Upstream>>> = Arc::default();
+    let asks: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
+    let closed_from = Arc::new(AtomicUsize::new(2));
+    let (g, log, from) = (
+        Arc::clone(&google),
+        Arc::clone(&asks),
+        Arc::clone(&closed_from),
+    );
+    core.set(move |s| match (s.method.as_str(), s.path.as_str()) {
+        ("POST", "/internal/chat/tools/fence") if s.body.contains(LEASE) => {
+            // Whether a Drive connection is up that has not yet carried a whole request.
+            let connected = g
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|up| up.accepted() > up.seen().len());
+            let mut log = log.lock().unwrap();
+            log.push(connected);
+            let open = log.len() < from.load(Ordering::SeqCst);
+            reply("200 OK", &format!(r#"{{"open":{open}}}"#))
+        }
+        _ => reply("404 Not Found", "{}"),
+    });
+    let (_d, up, f) = connected_front_with(
+        true,
+        &[
+            ("NOEVIA_LEGACY_UPSTREAM", core.base()),
+            ("NOEVIA_PROJECT_STORE_TOKEN", "qa-bridge-token".to_string()),
+        ],
+    )
+    .await;
+    *google.lock().unwrap() = Some(up.clone());
+    for content in ["qa connect", ""] {
+        // Read first (the read-before-update gate), each time: the update before moved the version on.
+        let (_, body) = store(
+            f.store,
+            "gdrive/tool",
+            STORE_TOKEN,
+            &tool("drive_read_file", r#"{"fileId":"f1"}"#, "ex-c"),
+        )
+        .await;
+        assert_eq!(body["text"], "QA f1.txt:\nqa ok");
+        let whole_patches = || {
+            up.seen()
+                .iter()
+                .filter(|s| s.method == "PATCH" && s.complete)
+                .count()
+        };
+        let before = whole_patches();
+        asks.lock().unwrap().clear();
+        closed_from.store(2, Ordering::SeqCst);
+        let fenced = format!(
+            r#"{{"user":"{A}","admin":false,"name":"drive_update_file","arguments":{{"fileId":"f1","content":"{content}"}},"exchangeKey":"ex-c","cap":8000,"writeFence":"{LEASE}"}}"#
+        );
+        let (st, body) = store(f.store, "gdrive/tool", STORE_TOKEN, &fenced).await;
+        assert_eq!(
+            (st, body.clone()),
+            (409, j(r#"{"fenced":true}"#)),
+            "{content:?} {body}"
+        );
+        assert_eq!(
+            *asks.lock().unwrap(),
+            vec![false, true],
+            "{content:?}: the read asked before connecting, the write once connected"
+        );
+        assert_eq!(
+            whole_patches(),
+            before,
+            "{content:?}: Drive never got a whole PATCH"
+        );
+        // Open, the same write arrives whole.
+        asks.lock().unwrap().clear();
+        closed_from.store(usize::MAX, Ordering::SeqCst);
+        let (st, body) = store(f.store, "gdrive/tool", STORE_TOKEN, &fenced).await;
+        assert_eq!(st, 200, "{content:?} {body}");
+        let whole = up
+            .seen()
+            .into_iter()
+            .filter(|s| s.method == "PATCH" && s.complete)
+            .collect::<Vec<_>>();
+        assert_eq!(whole.last().map(|s| s.body.contains(content)), Some(true));
+        assert_eq!(asks.lock().unwrap().len(), 2, "{content:?}: read + write");
+    }
+    assert_eq!(
+        up.seen()
+            .iter()
+            .filter(|s| s.method == "PATCH" && s.complete)
+            .count(),
+        2
+    );
+}
+
 /// Without a bridge to core, a fenced write is never sent.
 #[tokio::test]
 async fn a_fenced_update_without_core_is_not_sent() {

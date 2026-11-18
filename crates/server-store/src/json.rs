@@ -35,6 +35,8 @@ pub enum JsonError {
     NotOwned(String),
     /// A number `JSON.stringify` would write in exponent form.
     Unsupported,
+    /// A checked write's check, asked holding the writer lock, said no: nothing written.
+    Refused,
     Io(std::io::Error),
 }
 
@@ -43,6 +45,7 @@ impl std::fmt::Display for JsonError {
         match self {
             JsonError::NotOwned(n) => write!(f, "Rust does not own {n}"),
             JsonError::Unsupported => write!(f, "number out of the supported range"),
+            JsonError::Refused => write!(f, "write refused"),
             JsonError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -57,6 +60,12 @@ impl From<std::io::Error> for JsonError {
 }
 
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Holds the writer lock every owned write takes, so a test can queue a write behind it.
+#[cfg(feature = "test-hooks")]
+pub fn hold_write_lock() -> std::sync::MutexGuard<'static, ()> {
+    WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
 
 /// `JSON.stringify` of `value`, see the module docs.
 pub fn stringify(value: &Value, format: Format) -> Result<String, JsonError> {
@@ -182,7 +191,7 @@ fn quote(s: &str) -> String {
 /// The write itself; callers outside this crate go through [`write_owned`].
 pub(crate) fn write_atomic(file: &Path, value: &Value, format: Format) -> Result<(), JsonError> {
     let text = stringify(value, format)?;
-    write_text_atomic(file, &text, Parent::Create)
+    write_text_atomic(file, &text, Parent::Create, || true)
 }
 
 /// Whether a write may create the directory it writes into.
@@ -195,8 +204,18 @@ enum Parent {
     MustExist,
 }
 
-fn write_text_atomic(file: &Path, text: &str, parent: Parent) -> Result<(), JsonError> {
+/// The write, after `check` (asked holding the writer lock, so nothing it allowed is overtaken
+/// while queued there) said yes; no is [`JsonError::Refused`] with nothing written.
+fn write_text_atomic(
+    file: &Path,
+    text: &str,
+    parent: Parent,
+    check: impl FnOnce() -> bool,
+) -> Result<(), JsonError> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    if !check() {
+        return Err(JsonError::Refused);
+    }
     if let Some(dir) = file
         .parent()
         .filter(|d| !d.as_os_str().is_empty() && parent == Parent::Create)
@@ -250,10 +269,22 @@ pub fn write_owned_text(
     dir: &Path,
     name: &str,
     text: &str,
+    switch: crate::RustAuth,
+) -> Result<(), JsonError> {
+    write_owned_text_checked(dir, name, text, switch, || true)
+}
+
+/// [`write_owned_text`] that asks `check` holding the writer lock, right before writing: `false`
+/// is [`JsonError::Refused`], nothing written.
+pub fn write_owned_text_checked(
+    dir: &Path,
+    name: &str,
+    text: &str,
     _switch: crate::RustAuth,
+    check: impl FnOnce() -> bool,
 ) -> Result<(), JsonError> {
     owned_name(crate::OWNED_JSON_FILES, name)?;
-    write_text_atomic(&dir.join(name), text, Parent::Create)
+    write_text_atomic(&dir.join(name), text, Parent::Create, check)
 }
 
 /// Writes `dir/name` (a [`crate::SHARED_PROJECT_FILES`] name) atomically with text the caller
@@ -269,7 +300,7 @@ pub fn write_shared_projects(
     _switch: crate::RustProjects,
 ) -> Result<(), JsonError> {
     owned_name(crate::SHARED_PROJECT_FILES, name)?;
-    write_text_atomic(&dir.join(name), text, Parent::MustExist)
+    write_text_atomic(&dir.join(name), text, Parent::MustExist, || true)
 }
 
 /// A role save whose bytes and fsync are prepared before entering the commit fence.
@@ -325,6 +356,7 @@ pub fn write_root_shared_providers(
         &data_dir.join(crate::ROOT_PROVIDER_FILE),
         text,
         Parent::MustExist,
+        || true,
     )
 }
 
@@ -347,12 +379,24 @@ pub fn write_owned_page(
     dir: &Path,
     name: &str,
     text: &str,
+    switch: crate::RustAuth,
+) -> Result<(), JsonError> {
+    write_owned_page_checked(dir, name, text, switch, || true)
+}
+
+/// [`write_owned_page`] that asks `check` holding the writer lock, right before writing: `false`
+/// is [`JsonError::Refused`], nothing written.
+pub fn write_owned_page_checked(
+    dir: &Path,
+    name: &str,
+    text: &str,
     _switch: crate::RustAuth,
+    check: impl FnOnce() -> bool,
 ) -> Result<(), JsonError> {
     if !page_file_name(name) {
         return Err(JsonError::NotOwned(name.chars().take(64).collect()));
     }
-    write_text_atomic(&dir.join(name), text, Parent::Create)
+    write_text_atomic(&dir.join(name), text, Parent::Create, check)
 }
 
 /// `fs.rmSync(dir/<uuid>.md, { force: true })`: a missing page is not an error.

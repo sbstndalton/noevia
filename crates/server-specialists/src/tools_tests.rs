@@ -418,3 +418,71 @@ fn a_save_queued_on_the_lock_sees_a_revoke_made_meanwhile() {
     assert_eq!((again.created, again.page_id), (false, s.page_id));
     assert_eq!(r.pages(&r.notes), 1);
 }
+
+#[test]
+fn a_save_queued_on_the_writer_lock_sees_a_revoke_made_meanwhile() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let r = rig();
+    let (p, c) = (
+        r.who.project_id.clone().unwrap(),
+        r.who.chat_id.clone().unwrap(),
+    );
+    let (revoked, released, asked) = (
+        AtomicBool::new(false),
+        AtomicBool::new(false),
+        AtomicUsize::new(0),
+    );
+    // Past the account's lock, the save queues on the store's writer lock (server-store json.rs):
+    // the fence is asked once that is taken, so a revoke made while queued there still refuses.
+    let writer = server_store::json::hold_write_lock();
+    let fenced = std::thread::scope(|scope| {
+        let saver = scope.spawn(|| {
+            r.store
+                .space_page_save_checked(&p, &c, &draft(None, "QA writer", "body"), || {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    assert!(
+                        released.load(Ordering::SeqCst),
+                        "asked before the writer lock"
+                    );
+                    !revoked.load(Ordering::SeqCst)
+                })
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        revoked.store(true, Ordering::SeqCst);
+        released.store(true, Ordering::SeqCst);
+        drop(writer);
+        saver.join().unwrap()
+    });
+    assert!(matches!(fenced, Err(Error::Fenced)), "{fenced:?}");
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(r.pages(&r.notes), 0, "nothing written");
+}
+
+#[test]
+fn a_save_after_a_crash_before_the_ledger_asks_the_fence_before_the_ledger_write() {
+    let r = rig();
+    let (p, c) = (
+        r.who.project_id.clone().unwrap(),
+        r.who.chat_id.clone().unwrap(),
+    );
+    let s = r
+        .store
+        .space_page_save_checked(&p, &c, &draft(None, "QA crash", "body"), || true)
+        .unwrap();
+    // The crash: the page is written, the ledger is not.
+    std::fs::remove_file(r.store.dir().join("page-saves.json")).unwrap();
+    let fenced = r
+        .store
+        .space_page_save_checked(&p, &c, &draft(None, "QA crash", "body"), || false);
+    assert!(matches!(fenced, Err(Error::Fenced)), "{fenced:?}");
+    assert!(
+        !r.store.dir().join("page-saves.json").exists(),
+        "ledger not written"
+    );
+    let again = r
+        .store
+        .space_page_save_checked(&p, &c, &draft(None, "QA crash", "body"), || true)
+        .unwrap();
+    assert_eq!((again.created, again.page_id), (false, s.page_id));
+    assert_eq!(r.pages(&r.notes), 1);
+}

@@ -104,9 +104,11 @@ pub trait Backend: Send + Sync {
     ) -> impl Future<Output = Result<Session, Refusal>> + Send;
     fn reject(&self, user: &User, generation: &str) -> impl Future<Output = ()> + Send;
     /// One request with `Authorization: Bearer <bearer>`; `Err` when it did not complete.
+    /// noevia-rs#566: a request with a body is sent only if the call's write fence answers open as that body is
+    /// written (after the connection is acquired); closed, it fails with nothing Drive could run.
     fn send(&self, req: Http, bearer: &str) -> impl Future<Output = Result<Reply, ()>> + Send;
     /// noevia-rs#566: whether the call's write fence (core's `writeFence` lease, write_fence.rs) is still open,
-    /// asked right before each request to Drive. A call without one has nothing to check.
+    /// asked right before each body-less request (a read) to Drive. A call without one has nothing to check.
     fn fence_open(&self) -> impl Future<Output = bool> + Send {
         async { true }
     }
@@ -299,14 +301,16 @@ fn refusal_text(r: &Refusal) -> String {
 /// core `request(url, init)`: an authorized request. A 401 asks the broker once more past the refused
 /// token; a second 401 drops that sign-in's cached token, and Google's answer stands.
 ///
-/// noevia-rs#566: the call's write fence is checked after every token await, right before each send (the retry
-/// included): closed, nothing is sent ([`FENCE_CLOSED`]).
+/// noevia-rs#566: the call's write fence is asked on every send (the retry included). A request with a body (every
+/// write) is gated by the transport as its body is written, after the connection is acquired
+/// ([`Backend::send`]); a read is checked after the token await, right before its send. Closed, nothing is
+/// sent ([`FENCE_CLOSED`]).
 async fn request<B: Backend>(b: &B, user: &User, req: Http) -> Result<Reply, Fail> {
     let token = b
         .token(user, None)
         .await
         .map_err(|r| fail(refusal_text(&r)))?;
-    if !b.fence_open().await {
+    if req.body.is_none() && !b.fence_open().await {
         return Err(fail(FENCE_CLOSED));
     }
     let first = b
@@ -320,7 +324,7 @@ async fn request<B: Backend>(b: &B, user: &User, req: Http) -> Result<Reply, Fai
         .token(user, Some(&token.access))
         .await
         .map_err(|r| fail(refusal_text(&r)))?;
-    if !b.fence_open().await {
+    if req.body.is_none() && !b.fence_open().await {
         return Err(fail(FENCE_CLOSED));
     }
     let again = b.send(req, &next.access).await.map_err(|()| THROWN)?;
@@ -853,7 +857,7 @@ impl Backend for AppBackend {
         }
     }
     async fn send(&self, req: Http, bearer: &str) -> Result<Reply, ()> {
-        self.drive.tool_send(req, bearer).await
+        self.drive.tool_send(req, bearer, self.fence.as_ref()).await
     }
     async fn fence_open(&self) -> bool {
         crate::write_fence::open(self.fence.as_ref()).await

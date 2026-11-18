@@ -556,6 +556,9 @@ pub async fn page_save_internal(
     .await
 }
 
+/// The longest a page save waits under the writer lock for core's fence answer (its own check gives up at 5 s).
+const UNDER_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
+
 /// [`page_save_internal`] with the fence a lease names made by `fence_of` (the tests' fence).
 pub async fn page_save_fenced(
     data_dir: std::path::PathBuf,
@@ -591,10 +594,21 @@ pub async fn page_save_fenced(
     let runtime = tokio::runtime::Handle::current();
     let store = Store::new(dir);
     run(store, move |s| {
-        // Review B1: asked on the blocking thread holding the account's lock, right before the write, so a
-        // save queued behind another (or behind the lock) cannot land after a revoke.
+        // Review B1: asked on the blocking thread holding the account's lock and the store's writer lock, right
+        // before the write, so a save queued behind another (or behind either lock) cannot land after a revoke.
+        // The writer lock is the process's: the ask runs on the runtime and is waited for with a deadline that
+        // needs no runtime (workers queued on that lock cannot stall it); no answer by then is closed.
         let may_write = || match &fence {
-            Some(fence) => runtime.block_on(fence.open()),
+            Some(fence) => {
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                let fence = fence.clone();
+                let ask = runtime.spawn(async move {
+                    let _ = tx.send(fence.open().await);
+                });
+                let open = rx.recv_timeout(UNDER_LOCK_WAIT).unwrap_or(false);
+                ask.abort();
+                open
+            }
             None => true,
         };
         let saved =

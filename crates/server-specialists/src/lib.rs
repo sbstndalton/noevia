@@ -134,6 +134,7 @@ impl From<server_store::json::JsonError> for Error {
     fn from(e: server_store::json::JsonError) -> Self {
         match e {
             server_store::json::JsonError::Io(e) => Error::Io(e),
+            server_store::json::JsonError::Refused => Error::Fenced,
             other => Error::Io(std::io::Error::other(other.to_string())),
         }
     }
@@ -260,9 +261,27 @@ impl Store {
         name: &str,
         value: &T,
     ) -> Result<(), Error> {
+        self.write_checked(dir, name, value, || true)
+    }
+
+    /// [`Store::write`] that asks `may_write` holding the store's writer lock, right before
+    /// writing: `false` is [`Error::Fenced`], nothing written.
+    pub(crate) fn write_checked<T: serde::Serialize>(
+        &self,
+        dir: &Path,
+        name: &str,
+        value: &T,
+        may_write: impl FnOnce() -> bool,
+    ) -> Result<(), Error> {
         let text =
             serde_json::to_string_pretty(value).map_err(|_| Error::Corrupt(name.to_owned()))?;
-        server_store::json::write_owned_text(dir, name, &text, server_store::RustAuth::owned())?;
+        server_store::json::write_owned_text_checked(
+            dir,
+            name,
+            &text,
+            server_store::RustAuth::owned(),
+            may_write,
+        )?;
         Ok(())
     }
 

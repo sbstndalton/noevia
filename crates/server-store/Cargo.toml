@@ -15,5 +15,9 @@ rusqlite = { version = "0.40", features = ["bundled", "hooks"] }
 server-features = { path = "../server-features" }
 serde_json = "1"
 
+[features]
+# hold_write_lock, for tests in other crates.
+test-hooks = []
+
 [dev-dependencies]
 tempfile = "3"

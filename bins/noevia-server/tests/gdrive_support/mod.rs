@@ -144,6 +144,9 @@ pub struct Seen {
     pub headers: String,
     pub body: String,
     pub bytes: Vec<u8>,
+    /// Whether the whole body arrived (its declared length, or a chunked body's last chunk): a request
+    /// that ended short is one no server would run.
+    pub complete: bool,
 }
 
 pub type Handler = Arc<dyn Fn(&Seen) -> (Duration, Vec<u8>) + Send + Sync>;
@@ -154,6 +157,7 @@ pub struct Upstream {
     seen: Arc<Mutex<Vec<Seen>>>,
     handler: Arc<Mutex<Handler>>,
     hit: Arc<tokio::sync::Notify>,
+    accepted: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Upstream {
@@ -184,6 +188,10 @@ impl Upstream {
             .filter(|s| s.path.starts_with(path))
             .count()
     }
+    /// Connections accepted so far (each request has its own: every reply closes).
+    pub fn accepted(&self) -> usize {
+        self.accepted.load(std::sync::atomic::Ordering::SeqCst)
+    }
     pub fn base(&self) -> String {
         format!("http://{}", self.addr)
     }
@@ -210,17 +218,20 @@ pub async fn upstream() -> Upstream {
         seen: Arc::new(Mutex::new(Vec::new())),
         handler: Arc::new(Mutex::new(Arc::new(|_: &Seen| reply("500 Oops", "")))),
         hit: Arc::new(tokio::sync::Notify::new()),
+        accepted: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     };
-    let (seen, handler, hit) = (
+    let (seen, handler, hit, accepted) = (
         Arc::clone(&up.seen),
         Arc::clone(&up.handler),
         Arc::clone(&up.hit),
+        Arc::clone(&up.accepted),
     );
     tokio::spawn(async move {
         loop {
             let Ok((mut s, _)) = l.accept().await else {
                 return;
             };
+            accepted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let (seen, handler, hit) = (Arc::clone(&seen), Arc::clone(&handler), Arc::clone(&hit));
             tokio::spawn(async move {
                 let mut buf = Vec::new();
@@ -246,7 +257,14 @@ pub async fn upstream() -> Upstream {
                             .map(|v| v.trim().parse::<usize>().unwrap_or(0))
                     })
                     .unwrap_or(0);
-                while buf.len() < head_end + len {
+                let chunked = head
+                    .to_ascii_lowercase()
+                    .contains("transfer-encoding: chunked");
+                let done = |buf: &[u8]| match chunked {
+                    true => buf[head_end..].ends_with(b"0\r\n\r\n"),
+                    false => buf.len() >= head_end + len,
+                };
+                while !done(&buf) {
                     let Ok(n) = s.read(&mut chunk).await else {
                         return;
                     };
@@ -255,6 +273,7 @@ pub async fn upstream() -> Upstream {
                     }
                     buf.extend_from_slice(&chunk[..n]);
                 }
+                let complete = done(&buf);
                 let mut first = head.lines().next().unwrap_or("").split_whitespace();
                 let request = Seen {
                     method: first.next().unwrap_or("").into(),
@@ -262,6 +281,7 @@ pub async fn upstream() -> Upstream {
                     headers: head.to_ascii_lowercase(),
                     body: String::from_utf8_lossy(&buf[head_end..]).to_string(),
                     bytes: buf[head_end..].to_vec(),
+                    complete,
                 };
                 seen.lock().unwrap().push(request.clone());
                 hit.notify_waiters();

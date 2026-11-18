@@ -112,8 +112,9 @@ impl Store {
     }
 
     /// [`Store::space_page_save`] that asks `may_write` (noevia-rs#566: core's write fence) holding the
-    /// account's lock, right before the first thing it writes: `false` is [`Error::Fenced`], nothing
-    /// written. A save that finds its page already made writes nothing and does not ask.
+    /// account's lock and the store's writer lock, right before the first thing it writes: `false` is
+    /// [`Error::Fenced`], nothing written. A save that finds its page already made writes nothing and
+    /// does not ask.
     pub fn space_page_save_checked(
         &self,
         project_id: &str,
@@ -129,11 +130,6 @@ impl Store {
             return Err(Error::PageTooLarge);
         }
         self.locked(|| {
-            let mut may_write = Some(may_write);
-            let mut fence = || match may_write.take().is_some_and(|f| f()) {
-                true => Ok(()),
-                false => Err(Error::Fenced),
-            };
             let who = self
                 .resolve_conversation_held(project_id, chat_id)?
                 .ok_or(Error::NotFound)?;
@@ -167,8 +163,7 @@ impl Store {
                 .find(|p| p.saved_by == who.id && p.title == title && p.version == version)
             {
                 let (page, row) = (row.id.clone(), row.clone());
-                fence()?;
-                remember(self, &mut ledger, key, space, &page)?;
+                remember(self, &mut ledger, key, space, &page, may_write)?;
                 return Ok(saved(&row, space, false));
             }
             let put = crate::PagePut {
@@ -177,9 +172,8 @@ impl Store {
                 version: None,
             };
             let page = crate::new_id();
-            fence()?;
-            let written = self.put_page_held(space, &page, put, Some(title), &who.id)?;
-            remember(self, &mut ledger, key, space, &written.page.id)?;
+            let written = self.put_page_held(space, &page, put, Some(title), &who.id, may_write)?;
+            remember(self, &mut ledger, key, space, &written.page.id, || true)?;
             Ok(saved(&written.page, space, true))
         })
     }
@@ -208,6 +202,7 @@ fn remember(
     key: String,
     space: &str,
     page: &str,
+    may_write: impl FnOnce() -> bool,
 ) -> Result<(), Error> {
     ledger
         .saves
@@ -221,5 +216,5 @@ fn remember(
         let extra = ledger.saves.len() - MAX_LEDGER;
         ledger.saves.drain(..extra);
     }
-    store.write(store.dir(), LEDGER, &*ledger)
+    store.write_checked(store.dir(), LEDGER, &*ledger, may_write)
 }
