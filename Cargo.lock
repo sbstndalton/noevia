@@ -1744,6 +1744,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
+name = "hw-baseline"
+version = "0.1.0"
+dependencies = [
+ "llamacpp-autoconfig",
+ "prompt-framing",
+ "proptest",
+]
+
+[[package]]
 name = "hyper"
 version = "1.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
