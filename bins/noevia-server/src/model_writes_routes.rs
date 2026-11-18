@@ -305,6 +305,14 @@ async fn preset(
 /// and logs when it is not the saved one: a core that reads the row only at its start (older than
 /// track R11) keeps the old figure until it restarts, which the switch must not be paired with.
 async fn core_sees(app: &Arc<App>, n: f64) {
+    // NOEVIA_RUST_INFERENCE_BUDGET=native: this front reads the figure it enforces itself
+    // (crate::inference_budget); there may be no core to ask.
+    if matches!(
+        crate::inference_budget::shared(),
+        Some((crate::inference_budget::Mode::Native, _))
+    ) {
+        return;
+    }
     let asked = app
         .config
         .research

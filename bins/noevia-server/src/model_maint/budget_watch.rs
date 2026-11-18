@@ -34,6 +34,7 @@
 pub(super) mod journal;
 
 use super::{gate::Gate, router::Router, Maint};
+use crate::inference_budget::Mode as BudgetMode;
 use crate::project_store::TOKEN_HEADER;
 use js_json::JValue;
 use reqwest::header::{HeaderName, HeaderValue};
@@ -698,6 +699,9 @@ pub struct NodeBridge {
     client: reqwest::Client,
     base: String,
     token: Option<HeaderValue>,
+    /// The budget read by this front as well (shadow) or instead (native): `crate::inference_budget`'s
+    /// switch. `None`: core's answer only (today).
+    native: Option<(BudgetMode, Arc<crate::inference_budget::Reader>)>,
 }
 
 impl std::fmt::Debug for NodeBridge {
@@ -705,6 +709,7 @@ impl std::fmt::Debug for NodeBridge {
         f.debug_struct("NodeBridge")
             .field("base", &self.base)
             .field("token", &self.token.is_some())
+            .field("native", &self.native.as_ref().map(|(mode, _)| *mode))
             .finish_non_exhaustive()
     }
 }
@@ -727,7 +732,32 @@ impl NodeBridge {
             client,
             base: base.unwrap_or("").trim_end_matches('/').to_owned(),
             token,
+            native: None,
         })
+    }
+
+    /// With `NOEVIA_RUST_INFERENCE_BUDGET` set (`crate::inference_budget::source`), the budget is read
+    /// here too. `None` leaves the bridge as it is.
+    pub fn with_budget_source(
+        mut self,
+        source: Option<(BudgetMode, Arc<crate::inference_budget::Reader>)>,
+    ) -> NodeBridge {
+        self.native = source;
+        self
+    }
+
+    /// No core to ask: no address or no secret (a front started alone: p9-4's `node_link::lookup`
+    /// hands this bridge neither).
+    pub fn alone(&self) -> bool {
+        self.base.is_empty() || self.token.is_none()
+    }
+
+    /// A front alone that reads its own budget: `native` and no core address at all. Then there is no
+    /// core process: nothing core holds, no load of core's to guard. See [`NodeBridge::held`] and
+    /// [`NodeBridge::quarantine`]. An address without the secret is a misconfigured pair, not a front
+    /// alone: a core may be running there, so its hold stays unknown (no baseline) as today.
+    pub fn owns_budget_alone(&self) -> bool {
+        self.base.is_empty() && matches!(self.native, Some((BudgetMode::Native, _)))
     }
 
     /// A 200 answer's object, or `None`.
@@ -759,24 +789,47 @@ impl NodeBridge {
         }
     }
 
-    /// `inferenceBudget.budgetGib()`, as Core enforces it.
+    /// `inferenceBudget.budgetGib()`, as Core enforces it. With the switch at `native`, this front's own
+    /// `get()` (the same row core reads on every use); at `shadow`, core's, with the native figure compared
+    /// in the background.
     pub async fn budget(&self) -> Option<f64> {
-        let o = self
-            .call(FACTS_PATH, &serde_json::json!({ "want": "budget" }))
-            .await?;
-        Some(js_number(field(o.get("budget"), "budgetGib")))
+        let core = match &self.native {
+            Some((BudgetMode::Native, reader)) => return reader.budget_gib().await,
+            Some((_, reader)) => {
+                let o = self.core_budget().await;
+                reader.shadow(o.as_ref().and_then(|o| o.get("budget")).map(to_jvalue));
+                o
+            }
+            None => self.core_budget().await,
+        };
+        Some(js_number(field(core?.get("budget"), "budgetGib")))
     }
 
-    /// `modelManager.maintenanceHeld()`.
+    async fn core_budget(&self) -> Option<serde_json::Map<String, Value>> {
+        self.call(FACTS_PATH, &serde_json::json!({ "want": "budget" }))
+            .await
+    }
+
+    /// `modelManager.maintenanceHeld()`. In a front alone that owns its budget there is no core to hold the
+    /// engine: `false` (this front's own holds are `Maint::local_held`, which the watch asks first).
     pub async fn held(&self) -> Option<bool> {
+        if self.owns_budget_alone() {
+            return Some(false);
+        }
         let o = self
             .call(BRIDGE_PATH, &serde_json::json!({ "want": "held" }))
             .await?;
         o.get("held").and_then(Value::as_bool)
     }
 
-    /// `modelManager.quarantine(model, budgetGib)`. True when Core recorded it.
+    /// `modelManager.quarantine(model, budgetGib)`: `Some(invalidated)` when Core recorded it. In a front
+    /// alone that owns its budget there is no core load guard to tell: the quarantine is the journal's
+    /// fence, which this front's own loads read (`Router::request_with`) and which a revision or budget
+    /// change clears (`retry_pending`, admission). `Some(false)`: recorded here, not invalidated.
     pub async fn quarantine(&self, entry: &journal::Entry) -> Option<bool> {
+        if self.owns_budget_alone() {
+            return Some(false);
+        }
         self.call(
             BRIDGE_PATH,
             &serde_json::json!({ "want": "quarantine", "model": entry.model, "budgetGib": entry.budget_gib, "revision": entry.revision }),
@@ -851,7 +904,8 @@ impl NativeIo {
                 .filter(|v| !v.is_empty())
                 .as_deref(),
             get("NOEVIA_PROJECT_STORE_TOKEN").as_deref(),
-        )?;
+        )?
+        .with_budget_source(crate::inference_budget::source(get));
         Ok(Some(NativeIo {
             gate: maint.gate.clone(),
             maint: Arc::clone(&maint),
@@ -1159,3 +1213,5 @@ pub fn spawn(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod alone_tests;
