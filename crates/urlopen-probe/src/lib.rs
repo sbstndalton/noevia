@@ -109,7 +109,11 @@ fn parse(url: &str) -> Result<Target, Unhealthy> {
         }
     };
     // http.client encodes the request line as ASCII: a non-ASCII path raises (noevia#2901 item 3).
-    if host.is_empty() || path.chars().any(|c| !c.is_ascii() || c.is_ascii_control() || c == ' ') {
+    if host.is_empty()
+        || path
+            .chars()
+            .any(|c| !c.is_ascii() || c.is_ascii_control() || c == ' ')
+    {
         return Err(bad());
     }
     Ok(Target { host, port, path })
