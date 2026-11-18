@@ -108,8 +108,16 @@ async fn read(app: &Arc<App>, user: &str) -> Read {
             .maint
             .last_loaded()
             .map_or(JValue::Null, JValue::Str),
-        role_wanted: crate::code_routes::feature(app, Feature::CodePipeline)
-            || crate::code_routes::feature(app, Feature::PlannerReview),
+        // The stored settings are read on the blocking pool (SQLite behind the store's lock).
+        role_wanted: {
+            let app = Arc::clone(app);
+            tokio::task::spawn_blocking(move || {
+                crate::code_routes::feature(&app, Feature::CodePipeline)
+                    || crate::code_routes::feature(&app, Feature::PlannerReview)
+            })
+            .await
+            .unwrap_or(false)
+        },
     }
 }
 

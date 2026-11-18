@@ -168,8 +168,17 @@ fn native_facts(app: &App, surface: Surface, admin: bool) -> Option<Facts> {
     from_reply(app, surface, admin, &native_reply(enabled, admin, owns)?)
 }
 
-async fn facts(app: &App, user: &str, surface: Surface, admin: bool) -> Option<Facts> {
-    if let Some(known) = native_facts(app, surface, admin) {
+async fn facts(app: &Arc<App>, user: &str, surface: Surface, admin: bool) -> Option<Facts> {
+    // The native answer reads the stored feature setting (SQLite behind the shared store's lock), so it
+    // runs on the blocking pool, never on an async worker.
+    let native = {
+        let app = Arc::clone(app);
+        tokio::task::spawn_blocking(move || native_facts(&app, surface, admin))
+            .await
+            .ok()
+            .flatten()
+    };
+    if let Some(known) = native {
         return Some(known);
     }
     let body = json!({ "user": user, "surface": surface.kind(), "admin": admin });
@@ -186,12 +195,12 @@ async fn facts(app: &App, user: &str, surface: Surface, admin: bool) -> Option<F
 }
 
 /// The Browser flag and role, as the reads ask them (browser_routes.rs).
-pub(crate) async fn browser_flag(app: &App, user: &str, admin: bool) -> Option<Facts> {
+pub(crate) async fn browser_flag(app: &Arc<App>, user: &str, admin: bool) -> Option<Facts> {
     facts(app, user, Surface::Browser, admin).await
 }
 
 /// The Code flag and role, as the reads ask them (code_routes.rs).
-pub(crate) async fn code_flag(app: &App, user: &str, admin: bool) -> Option<Facts> {
+pub(crate) async fn code_flag(app: &Arc<App>, user: &str, admin: bool) -> Option<Facts> {
     facts(app, user, Surface::Code, admin).await
 }
 
