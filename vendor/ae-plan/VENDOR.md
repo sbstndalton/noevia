@@ -11,6 +11,9 @@ with the tarball's `rust/ae-plan/` and the bundle's `rules.json` / `ms02-hw-gpu0
 | share/rules.json | b69784e7e09f44ad49ed62be10c831a64435d4d2933865d52f97a1d6f07b655a | the planner's `--rules` |
 | share/ms02-hw-gpu0.json | 1535d15e91684b726a574c9671683615a256d27563dd22ba3ec02513dd35e945 | the planner's `--hw` for the production engine (GPU0 only) |
 
+`SHA256SUMS` lists every vendored file (generated from the bundle after `sha256sum -c` of B50's SHA256SUMS); the web
+image build checks it before compiling.
+
 Excluded from the workspace (root Cargo.toml `exclude`) and built with its own `Cargo.lock`: its `serde_json`
 `preserve_order` feature must not reach the workspace's crates. The web image builds it
 (`cargo build --release --locked --manifest-path vendor/ae-plan/Cargo.toml`) and installs the binary as
