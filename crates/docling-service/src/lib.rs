@@ -1,5 +1,10 @@
 #![forbid(unsafe_code)]
 //! Bounded Docling engine transport. HTTP ownership lives in this crate, not Python.
+
+/// The image health probe (the HEALTHCHECK's python urllib one-liner in Rust).
+pub mod health;
+/// Synthetic PDFs for the extraction tests (services docling/synthetic_pdfs.py in Rust).
+pub mod synthetic;
 use serde_json::{json, Value};
 use std::{path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
@@ -27,6 +32,27 @@ pub const FORMATS: &[&str] = &[
     ".pdf", ".png", ".pptx", ".tif", ".tiff", ".xlsx",
 ];
 
+/// Who applies the extraction policy (page statuses, caps, the native-text fallback, OCR marks, figure
+/// caps). Production is always [`Policy::Rust`]: the worker runs services docling/engine.py's `raw`
+/// (the engine's sizes only; its text comes in capped slices, one per later call) and crates/docling-extract applies the
+/// policy here. [`Policy::Python`] (the retired extract.py's `extract`, whose reply was the answer) is
+/// kept only so the transport tests can still drive the pinned Python reference; nothing in the
+/// environment selects it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Policy {
+    Python,
+    Rust,
+}
+impl Policy {
+    /// The worker's `module:function`.
+    pub fn target(self) -> &'static str {
+        match self {
+            Self::Python => "extract:extract",
+            Self::Rust => "engine:raw",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub python: PathBuf,
@@ -38,6 +64,11 @@ pub struct Config {
     pub header_timeout: Duration,
     /// #1867: the largest body of a ranged request.
     pub ranged_body_cap: usize,
+    /// Always [`Policy::Rust`] in production.
+    pub policy: Policy,
+    /// The two values the policy reads from the environment (DOCLING_NATIVE_FALLBACK_MIN_CHARS,
+    /// DOCLING_RANGED_MAX_BYTES), as extract.py read them.
+    pub extract_settings: docling_extract::Settings,
 }
 impl Config {
     pub fn production(directory: PathBuf) -> Self {
@@ -54,6 +85,8 @@ impl Config {
                 .and_then(|v| v.trim().parse::<usize>().ok())
                 .filter(|v| *v > 0)
                 .unwrap_or(RANGED_BODY_CAP),
+            policy: Policy::Rust,
+            extract_settings: docling_extract::Settings::from_env(),
         }
     }
 }
@@ -111,7 +144,7 @@ impl Worker {
     async fn start(&mut self, deadline: Instant) -> Result<(), Failure> {
         let mut child = Command::new(&self.config.python)
             .arg(self.config.directory.join("isolated_worker.py"))
-            .args(["--stdout-replies", "extract:extract"])
+            .args(["--stdout-replies", self.config.policy.target()])
             .current_dir(&self.config.directory)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -213,7 +246,31 @@ impl Worker {
                 object.insert("pages".into(), json!([first, last]));
             }
         }
-        let request = serde_json::to_vec(&request).map_err(|_| Failure::Conversion)?;
+        let value = match self.exchange(&request, deadline).await? {
+            Reply::Ok(value) => value,
+            Reply::Error => return Err(Failure::Conversion),
+        };
+        match self.config.policy {
+            Policy::Python => Ok(value),
+            Policy::Rust => {
+                let result = self
+                    .apply_policy(value, name, figures, pages, deadline)
+                    .await;
+                // A plan that failed after the raw reply may leave that document cached in the worker
+                // (no release was sent): stop it, so nothing of a failed document outlives the request
+                // (noevia#3103). The next request starts a fresh worker.
+                if result.is_err() {
+                    self.stop().await;
+                }
+                result
+            }
+        }
+    }
+
+    /// One request line, one reply frame. `{"ok": value}` and `{"error": true}` keep the warm worker;
+    /// anything else (or a broken pipe, a bad frame, the deadline) stops it.
+    async fn exchange(&mut self, request: &Value, deadline: Instant) -> Result<Reply, Failure> {
+        let request = serde_json::to_vec(request).map_err(|_| Failure::Conversion)?;
         if request.len() > 4096 {
             return Err(Failure::Conversion);
         }
@@ -242,9 +299,9 @@ impl Worker {
             .and_then(|v| v);
         match reply {
             Ok(Value::Object(mut object)) if object.len() == 1 && object.contains_key("ok") => {
-                object.remove("ok").ok_or(Failure::Conversion)
+                Ok(Reply::Ok(object.remove("ok").ok_or(Failure::Conversion)?))
             }
-            Ok(value) if value == json!({"error":true}) => Err(Failure::Conversion),
+            Ok(value) if value == json!({"error":true}) => Ok(Reply::Error),
             Ok(_) => {
                 self.stop().await;
                 Err(Failure::Conversion)
@@ -252,6 +309,61 @@ impl Worker {
             Err(error) => {
                 self.stop().await;
                 Err(error)
+            }
+        }
+    }
+}
+
+enum Reply {
+    Ok(Value),
+    Error,
+}
+
+impl Worker {
+    /// The engine's raw results through docling-extract, giving the value extract.py's `extract` would
+    /// have answered. The raw reply holds sizes only; the text comes in slices, one request line and one
+    /// reply frame each, in the order the policy ([`docling_extract::raw::Plan`]) asks for them: at most
+    /// one page cap of a page, then the pictures the figure caps still allow (`{"picture": i}` and, for
+    /// those it would encode, `{"png": i}`), and last `{"release": true}`, which drops the conversion's
+    /// cache in the worker. Every step is under the request's deadline. A reply that is not the shape
+    /// asked for is a conversion failure (the warm worker is kept, as for `{"error": true}`), except that
+    /// `{"error": true}` to a `png` request only skips that picture, as extract.py does.
+    async fn apply_policy(
+        &mut self,
+        value: Value,
+        name: &str,
+        figures: bool,
+        pages: Option<(u64, u64)>,
+        deadline: Instant,
+    ) -> Result<Value, Failure> {
+        use docling_extract::raw::{Ask, Plan, RawConversion, Step};
+        let raw: RawConversion = serde_json::from_value(value).map_err(|_| Failure::Conversion)?;
+        let pages = match pages {
+            Some((first, last)) => Some((
+                i64::try_from(first).map_err(|_| Failure::Conversion)?,
+                i64::try_from(last).map_err(|_| Failure::Conversion)?,
+            )),
+            None => None,
+        };
+        let mut plan = Plan::new(raw, &self.config.extract_settings, name, figures, pages)
+            .map_err(|_| Failure::Conversion)?;
+        loop {
+            let ask = match plan.step() {
+                Step::Done(extracted) => {
+                    return serde_json::to_value(extracted).map_err(|_| Failure::Conversion)
+                }
+                Step::Need(ask) => ask,
+            };
+            let answered = match self.exchange(&ask.request(), deadline).await? {
+                Reply::Ok(value) => plan.answer(value),
+                Reply::Error => plan.fail(),
+            };
+            if answered.is_err() {
+                if ask == Ask::Release {
+                    // The worker did not acknowledge the drop: its cache state is unknown.
+                    self.stop().await;
+                }
+                return Err(Failure::Conversion);
             }
         }
     }

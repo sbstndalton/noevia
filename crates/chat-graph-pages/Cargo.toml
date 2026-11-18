@@ -1,0 +1,13 @@
+[package]
+name = "chat-graph-pages"
+version = "0.1.0"
+description = "Renders a user's chats and projects as an outliner graph in the plain-markdown page/journal file format: pure, bounded, deterministic; the only I/O is through a passed-in writer trait"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

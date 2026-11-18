@@ -100,7 +100,8 @@ impl std::fmt::Debug for Settings {
 impl Settings {
     pub fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Settings {
         Settings {
-            on: get(SWITCH).as_deref() == Some("rust"),
+            // On unless set to exactly `node` (the rollback value while Core still carries its half).
+            on: get(SWITCH).as_deref() != Some("node"),
             loader_url: get("MODEL_LOADER_URL"),
             loader_token: get("MODEL_LOADER_TOKEN").filter(|t| !t.is_empty()),
         }
@@ -664,8 +665,9 @@ mod tests {
             let v = v.map(str::to_string);
             Settings::from_lookup(&move |k: &str| (k == SWITCH).then(|| v.clone()).flatten())
         };
-        for off in [None, Some(""), Some("on"), Some("Rust")] {
-            assert!(!settings(off).answers(&Method::POST, "/api/model-manager/x"));
+        assert!(!settings(Some("node")).answers(&Method::POST, "/api/model-manager/x"));
+        for on in [None, Some(""), Some("rust")] {
+            assert!(settings(on).answers(&Method::POST, "/api/model-manager/x"));
         }
         let on = settings(Some("rust"));
         assert!(on.answers(&Method::POST, "/api/model-manager/benchmark/start"));

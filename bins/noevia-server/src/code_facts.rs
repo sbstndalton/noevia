@@ -1,18 +1,13 @@
-//! Track R11: the front answers for itself what core says on `POST /internal/code/engine` for one
-//! Code start (crates/engine-facts, recorded from core), behind `NOEVIA_RUST_ENGINE_FACTS`, which is
-//! off by default:
-//!
-//! - unset (or any other value): core's answer, exactly as before;
-//! - `shadow`: core's answer is used; the front also builds its own from the same start and logs
-//!   one `[code]` line saying whether they agree and, if not, which fields differ (field names
-//!   only: an engine key is never logged);
-//! - `rust`: the front's answer is used. Two inputs are still core's, read from its answer on the
-//!   same bridge, asked only when the Code role is on this machine (core unreachable is the same 503
-//!   as today): the tune state (`paused`, core's `modelManager.tuningActive()`: the maintenance
-//!   hold, calibration and auto-tune) until the auto-tune runner's track publishes it in the front,
-//!   and, when the account's roles name neither a Code nor a Smart model, the last loaded model
-//!   (core's `lastLoadedModel()`, which core also adopts on its own installed reads, so the front's
-//!   copy can lag it) until the chat path is the front's.
+//! Track R11: the front answers for itself what core used to say on `POST /internal/code/engine`
+//! for one Code start (crates/engine-facts, recorded from core). This is the only source now (area
+//! cw): `NOEVIA_RUST_ENGINE_FACTS` is no longer read ([`SWITCH`] is kept as the retired key's name
+//! for the release kit). Two inputs are still core's, read from its answer on the same bridge,
+//! asked only when the Code role is on this machine (core unreachable is the same 503 as before):
+//! the tune state (`paused`, core's `modelManager.tuningActive()`: the maintenance hold,
+//! calibration and auto-tune) until the model engine's track publishes it in the front, and, when
+//! the account's roles name neither a Code nor a Smart model, the last loaded model (core's
+//! `lastLoadedModel()`, which core also adopts on its own installed reads, so the front's copy can
+//! lag it) until the chat path is the front's.
 //!
 //! What the front reads for its answer: the deployment's default provider row from the environment
 //! (it always leads the provider view, so no provider file is read), the account's
@@ -27,39 +22,33 @@ use engine_facts::provider;
 use js_json::{wtf16, JValue};
 use std::sync::Arc;
 
-/// The switch.
-pub const SWITCH: &str = "NOEVIA_RUST_ENGINE_FACTS";
+/// The success marker header (name, value).
+pub const MARKER: (&str, &str) = ("x-noevia-native", "engine-facts");
 
-/// Where one start's engine facts come from.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Mode {
-    /// core's bridge, as before.
-    #[default]
-    Core,
-    /// core's bridge, compared with the front's own answer.
-    Shadow,
-    /// the front's own answer (the tune state still core's).
-    Rust,
+/// Adds the marker to a start's success answer when the front's own facts produced it.
+pub fn mark(mut response: axum::response::Response, native: bool) -> axum::response::Response {
+    if native {
+        response.headers_mut().insert(
+            axum::http::HeaderName::from_static(MARKER.0),
+            axum::http::HeaderValue::from_static(MARKER.1),
+        );
+    }
+    response
 }
 
-/// The switch and what the front's answer reads of the environment (read once, as core reads it
-/// at its start).
+/// The retired switch's name (any value, or none, is the front's own answer).
+pub const SWITCH: &str = "NOEVIA_RUST_ENGINE_FACTS";
+
+/// What the front's answer reads of the environment (read once, as core reads it at its start).
 #[derive(Clone, Debug, Default)]
 pub struct Settings {
-    pub mode: Mode,
     pub deployment: Option<Deployment>,
     pub env: CodeEnv,
 }
 
 impl Settings {
     pub fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Settings {
-        let mode = match get(SWITCH).as_deref() {
-            Some("shadow") => Mode::Shadow,
-            Some("rust") => Mode::Rust,
-            _ => Mode::Core,
-        };
         Settings {
-            mode,
             deployment: Some(Deployment::from_lookup(get)),
             env: CodeEnv::from_lookup(get),
         }
@@ -109,9 +98,18 @@ struct Read {
     role_wanted: bool,
 }
 
-async fn read(app: &Arc<App>, user: &str) -> Read {
+/// `None`: the stored settings could not be read in time (task_routes.rs `bounded_read`), a 503.
+async fn read(app: &Arc<App>, user: &str) -> Option<Read> {
     use server_features::Feature;
-    Read {
+    let role_wanted = {
+        let app = Arc::clone(app);
+        crate::task_routes::bounded_read(move || {
+            crate::code_routes::feature(&app, Feature::CodePipeline)
+                || crate::code_routes::feature(&app, Feature::PlannerReview)
+        })
+        .await?
+    };
+    Some(Read {
         machines: machine_service::read(app).await.ok(),
         roles: roles(app, user).await,
         last_loaded: app
@@ -119,9 +117,8 @@ async fn read(app: &Arc<App>, user: &str) -> Read {
             .maint
             .last_loaded()
             .map_or(JValue::Null, JValue::Str),
-        role_wanted: crate::code_routes::feature(app, Feature::CodePipeline)
-            || crate::code_routes::feature(app, Feature::PlannerReview),
-    }
+        role_wanted,
+    })
 }
 
 impl Read {
@@ -151,63 +148,6 @@ impl Read {
     }
 }
 
-fn log(entry: &JValue) {
-    println!("[code] {}", wtf16::stringify(entry).unwrap_or_default());
-}
-
-/// The names of the fields where two answers differ (`engine.model`, `context`, ...), never their
-/// values.
-pub fn differing(core: &JValue, front: &JValue) -> Vec<String> {
-    let keys = |v: &JValue| -> Vec<String> {
-        match v {
-            JValue::Obj(items) => items.iter().map(|(k, _)| k.clone()).collect(),
-            _ => Vec::new(),
-        }
-    };
-    let mut names = keys(core);
-    for k in keys(front) {
-        if !names.contains(&k) {
-            names.push(k);
-        }
-    }
-    let mut out = Vec::new();
-    for k in names {
-        let (a, b) = (core.get(&k), front.get(&k));
-        if a == b {
-            continue;
-        }
-        match (a, b) {
-            (JValue::Obj(_), JValue::Obj(_)) => {
-                out.extend(differing(a, b).into_iter().map(|f| format!("{k}.{f}")));
-            }
-            _ => out.push(k),
-        }
-    }
-    out
-}
-
-/// `shadow`: builds the front's answer for the start core has just answered and logs whether they
-/// agree. Core's tune state is taken as it is (the front does not read it).
-pub async fn shadow(app: &Arc<App>, user: &str, record: &JValue, core: &JValue) {
-    let settings = &app.config.code.facts;
-    let r = read(app, user).await;
-    let front = match r.answer(settings, record, core.get("paused").clone()) {
-        Answer::Facts(f) => f,
-        Answer::NotFound => JValue::from("notFound"),
-        Answer::Unavailable(reason) => JValue::from(format!("unavailable:{reason}")),
-    };
-    let fields = differing(core, &front);
-    log(&JValue::obj([
-        ("event", JValue::from("code.engine_facts")),
-        ("mode", JValue::from("shadow")),
-        ("same", JValue::Bool(fields.is_empty())),
-        (
-            "differs",
-            JValue::Arr(fields.into_iter().map(JValue::Str).collect()),
-        ),
-    ]));
-}
-
 /// Why the front's own answer could not be given (the start answers core's 503).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failed {
@@ -217,7 +157,7 @@ pub enum Failed {
     Unavailable,
 }
 
-/// `rust`: the front's answer. `core` asks core's bridge for its whole answer, which gives the tune
+/// The front's answer. `core` asks core's bridge for its whole answer, which gives the tune
 /// state and (when no Code or Smart role is set) the last loaded model; it is asked only when the
 /// Code role is on this machine.
 pub async fn native<F, Fut>(
@@ -231,7 +171,7 @@ where
     Fut: std::future::Future<Output = Option<JValue>>,
 {
     let settings = &app.config.code.facts;
-    let mut r = read(app, user).await;
+    let mut r = read(app, user).await.ok_or(Failed::Unavailable)?;
     let paused = match r.remote() {
         Ok(false) => {
             let answer = core().await.ok_or(Failed::Core)?;
@@ -260,40 +200,15 @@ where
 mod tests {
     use super::*;
 
-    fn j(text: &str) -> JValue {
-        wtf16::parse(text).unwrap_or(JValue::Undefined)
-    }
-
     #[test]
-    fn the_switch_is_off_unless_named() {
-        let mode = |v: Option<&str>| {
-            let v = v.map(str::to_string);
-            Settings::from_lookup(&move |k: &str| (k == SWITCH).then(|| v.clone()).flatten()).mode
-        };
-        assert_eq!(mode(None), Mode::Core);
-        assert_eq!(mode(Some("")), Mode::Core);
-        assert_eq!(mode(Some("on")), Mode::Core);
-        assert_eq!(mode(Some("Rust")), Mode::Core);
-        assert_eq!(mode(Some("shadow")), Mode::Shadow);
-        assert_eq!(mode(Some("rust")), Mode::Rust);
-    }
-
-    #[test]
-    fn differences_are_named_by_field_never_by_value() {
-        let core = j(
-            r#"{"engine":{"baseUrl":"http://qa.invalid/v1","apiKey":"qa-secret-a","model":"qa-a","contextTokens":null},"machine":false,"paused":false,"context":""}"#,
-        );
-        let front = j(
-            r#"{"engine":{"baseUrl":"http://qa.invalid/v1","apiKey":"qa-secret-b","model":"qa-b","contextTokens":null},"machine":false,"paused":false,"context":"x","role":null}"#,
-        );
-        let d = differing(&core, &front);
-        assert_eq!(d, ["engine.apiKey", "engine.model", "context", "role"]);
-        assert!(d.iter().all(|f| !f.contains("qa-secret")));
-        assert!(differing(&core, &core).is_empty());
-        assert_eq!(
-            differing(&core, &JValue::from("unavailable:TypeError")).len(),
-            4
-        );
+    fn the_marker_is_added_only_for_the_front_s_own_success() {
+        use axum::response::IntoResponse;
+        let on = mark("{}".into_response(), true);
+        assert_eq!(on.headers()[MARKER.0], MARKER.1);
+        assert!(mark("{}".into_response(), false)
+            .headers()
+            .get(MARKER.0)
+            .is_none());
     }
 
     #[test]

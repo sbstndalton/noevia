@@ -32,7 +32,8 @@ pub async fn serve(
     req: Request<Body>,
     path: String,
 ) -> Response<Body> {
-    let native_start = req.method() == Method::POST && app.config.autotune.is_some();
+    let native_start = req.method() == Method::POST
+        && (app.config.autotune.is_some() || app.config.autoengine.is_some());
     if path != PATH || (req.method() != Method::GET && !native_start) {
         return app.proxy.forward(conn.peer, req).await;
     }
@@ -111,9 +112,9 @@ pub async fn serve(
 /// routes/models.cjs `POST /api/models/autotune` with the native runner: the body (`readJson`, an
 /// empty one is `{}`), then the start, answered `no-store`.
 async fn start(app: &Arc<App>, body: Body) -> Response<Body> {
-    let Some(native) = app.config.autotune.as_ref() else {
+    if app.config.autotune.is_none() && app.config.autoengine.is_none() {
         return reply::error(StatusCode::NOT_FOUND, "Auto-tune is unavailable", true);
-    };
+    }
     let bytes = match axum::body::to_bytes(body, 1024 * 1024).await {
         Ok(b) => b,
         Err(_) => {
@@ -135,7 +136,11 @@ async fn start(app: &Arc<App>, body: Body) -> Response<Body> {
             None => return reply::error(StatusCode::BAD_REQUEST, "invalid JSON", true),
         }
     };
-    let (status, answer) = native.start(&ask).await;
+    let (status, answer) = match (app.config.autoengine.as_ref(), app.config.autotune.as_ref()) {
+        (Some(tuner), _) => tuner.start(&ask).await,
+        (None, Some(native)) => native.start(&ask).await,
+        (None, None) => return unavailable(),
+    };
     let Some(text) = wtf16::stringify(&answer) else {
         return unavailable();
     };

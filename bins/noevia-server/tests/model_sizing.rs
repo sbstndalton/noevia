@@ -440,7 +440,9 @@ async fn nothing_is_written_and_signed_out_device_and_disabled_kinds_answer_like
     // No model manager (the `none` kind): routes/models.cjs's 404s; the admin check comes first.
     let d = tempfile::tempdir().unwrap();
     let _db = seed_database(d.path(), None);
-    let (addr, stop) = start(d.path(), &[], None).await;
+    // The budget PUT below is Node's (502, dead upstream) only under the explicit rollback.
+    let node_writes = [("NOEVIA_RUST_MODEL_WRITES".to_string(), "node".to_string())];
+    let (addr, stop) = start(d.path(), &node_writes, None).await;
     for (p, body) in [
         (
             "/api/models/estimate?model=good",

@@ -88,6 +88,68 @@ async fn featureless_build_refuses_before_any_child_for_every_selector_value() {
     }
 }
 
+/// A copy of noevia-services docling/isolated_worker.py (protocol v2: a request without a path goes to the
+/// target module's `follow`), without its docstring. The pinned reference worker predates v2 and cannot
+/// carry the follow-up requests of the native policy; the reference server keeps running the pinned one.
+#[cfg(feature = "native-docling")]
+const WORKER_V2: &str = r#"import importlib
+import json
+import os
+import struct
+import sys
+
+
+def main(argv):
+    target = argv[2]
+    if argv[1] == "--stdout-replies":
+        # The native parent cannot pass arbitrary inherited descriptors without unsafe
+        # platform glue. Preserve the original stdout pipe for framing, then replace
+        # fd 1 itself before importing the engine: C and Python prints both go nowhere.
+        reply_fd = os.dup(1)
+        with open(os.devnull, "wb") as null:
+            os.dup2(null.fileno(), 1)
+    else:
+        reply_fd = int(argv[1])
+    module_name, function_name = target.split(":", 1)
+    module = importlib.import_module(module_name)
+    function = getattr(module, function_name)
+    follow = getattr(module, "follow", None)
+    # Buffered, and flushed after every frame: BufferedWriter loops until the whole frame is
+    # written, whereas an unbuffered write to a pipe may be partial and truncate it.
+    reply = os.fdopen(reply_fd, "wb")
+
+    def send(payload):
+        data = json.dumps(payload).encode()
+        reply.write(struct.pack(">I", len(data)) + data)
+        reply.flush()
+
+    send({"ready": True})
+    for line in sys.stdin.buffer:
+        try:
+            request = json.loads(line)
+            if not isinstance(request, dict) or "path" not in request:
+                if follow is None:
+                    raise LookupError("no follow function")
+                payload = {"ok": follow(request)}
+            else:
+                extra = {"figures": True} if request.get("figures") is True else {}
+                # #1864: a page range, two positive integers, first <= last.
+                pages = request.get("pages")
+                if isinstance(pages, list) and len(pages) == 2 and all(type(n) is int and n >= 1 for n in pages) and pages[0] <= pages[1]:
+                    extra["pages"] = (pages[0], pages[1])
+                payload = {"ok": function(request["path"], request["name"], **extra)}
+        except BaseException:
+            payload = {"error": True}
+        try:
+            send(payload)
+        except (TypeError, ValueError):
+            send({"error": True})
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
+"#;
 #[cfg(feature = "native-docling")]
 struct Running(tokio::process::Child);
 #[cfg(feature = "native-docling")]
@@ -104,24 +166,31 @@ impl Drop for Running {
 #[cfg(feature = "native-docling")]
 #[tokio::test]
 async fn native_binary_real_worker_and_graceful_shutdown() {
-    use std::{path::PathBuf, process::Stdio, time::Duration};
+    use std::{process::Stdio, time::Duration};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
-    let source = PathBuf::from(
-        std::env::var("NOEVIA_DOCLING_REFERENCE").expect("required pinned worker source"),
-    );
     // No selector (the default now), the old native value, and an older .env's `python`: all
     // three get the native server; only the leftover `python` earns the warning first.
     for selector in [None, Some("rust"), Some("python")] {
         let root = tempfile::tempdir().unwrap();
         let path = planted(root.path());
-        std::fs::copy(
-            source.join("isolated_worker.py"),
-            root.path().join("isolated_worker.py"),
-        )
-        .unwrap();
+        std::fs::write(root.path().join("isolated_worker.py"), WORKER_V2).unwrap();
+        // The engine half the binary asks for (engine:raw, protocol v2: sizes, then the text slices the
+        // policy asks for); the worker's PID travels in the page text.
         std::fs::write(
-            root.path().join("extract.py"),
-            "import os\ndef extract(path,name):\n return {'text':'synthetic','pid':os.getpid()}\n",
+            root.path().join("engine.py"),
+            r#"import os
+_text = ''
+def raw(path, name):
+    global _text
+    _text = 'synthetic pid=%d' % os.getpid()
+    return {'page_count': 1, 'pages': {'1': {'length': len(_text), 'visible': len(_text.replace(' ', ''))}}}
+def follow(request):
+    if request == {'release': True}:
+        return None
+    if set(request) == {'text', 'chars'} and request['text'] == 1:
+        return {'text': _text[:request['chars']]}
+    raise ValueError('no such request')
+"#,
         )
         .unwrap();
         let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -173,8 +242,13 @@ async fn native_binary_real_worker_and_graceful_shutdown() {
         assert!(bytes.starts_with(b"HTTP/1.0 200"), "{selector:?}");
         let split = bytes.windows(4).position(|v| v == b"\r\n\r\n").unwrap();
         let result: serde_json::Value = serde_json::from_slice(&bytes[split + 4..]).unwrap();
-        assert_eq!(result["text"], "synthetic");
-        let worker = i32::try_from(result["pid"].as_i64().unwrap()).unwrap();
+        assert_eq!(result["total"], 1, "{result}");
+        let text = result["pages"][0]["text"].as_str().unwrap();
+        let worker: i32 = text
+            .strip_prefix("synthetic pid=")
+            .unwrap()
+            .parse()
+            .unwrap();
         nix::sys::signal::kill(
             nix::unistd::Pid::from_raw(i32::try_from(child.0.id().unwrap()).unwrap()),
             nix::sys::signal::Signal::SIGTERM,

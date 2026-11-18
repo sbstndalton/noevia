@@ -550,6 +550,8 @@ fn hostile_generated_corpus_matches_retired_python_http() {
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
     let mut config = docling_service::Config::production(native_dir.path().to_owned());
+    // The retired Python server's extract target: these cases compare transports, not policies.
+    config.policy = docling_service::Policy::Python;
     config.python = "python3".into();
     let server = runtime.spawn(async move {
         let listener = tokio::net::TcpListener::from_std(listener).unwrap();

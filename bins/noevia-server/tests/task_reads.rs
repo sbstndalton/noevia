@@ -125,6 +125,8 @@ async fn front(with_node: bool) -> Front {
     env.insert("NOEVIA_FEATURE_NATIVE_CLIENT_AUTH", "true".into());
     env.insert("TRUST_PROXY", "true".into());
     env.insert("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into());
+    // Area cw: the Code flag is the front's own (features.codeHarness, read here); Node is not asked.
+    env.insert("NOEVIA_FEATURE_CODE_HARNESS", "true".into());
     let mut app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     Arc::get_mut(&mut app).unwrap().storage_child =
         Some(env!("CARGO_BIN_EXE_noevia-server").into());
@@ -241,34 +243,19 @@ async fn call(addr: SocketAddr, method: &str, path: &str, jar: &str, csrf: &str)
 }
 
 #[tokio::test]
-async fn the_active_list_is_the_accounts_live_visible_tasks_with_their_waiting_action() {
+async fn the_active_list_is_the_front_s_own_and_node_is_not_asked() {
+    // Area cw: the front runs every Code task, so the list is its own service's: the waiting task a
+    // previous process left is recovered as interrupted (as Node's recovery did), so nothing is live.
     let f = front(true).await;
     let (s, v) = f.call("GET", "/api/code/active").await;
-    assert_eq!(s, 200, "{v}");
-    assert_eq!(
-        v["total"], 1,
-        "a finished task and an internal project's are left out: {v}"
-    );
-    let row = &v["tasks"][0];
-    assert_eq!(row["id"], TASK);
-    assert_eq!(row["projectId"], "p1");
-    assert_eq!(row["projectName"], "Alpha");
-    assert_eq!(row["title"], "Synthetic task");
-    assert_eq!(row["status"], "waiting_approval");
-    assert_eq!(row["approvalAction"], "edit_file");
-    assert_eq!(row["updatedAt"], 1003);
-    // The right question was put to Node, with its secret.
-    let asked = f.node.seen.lock().unwrap().last().unwrap().clone();
-    assert!(asked.starts_with("post /internal/tasks/facts "), "{asked}");
-    assert!(asked.contains(&format!("x-noevia-store-token: {STORE_TOKEN}")));
-    assert!(asked.contains(&format!("\"user\":\"{}\"", f.user)));
-    assert!(asked.contains("\"surface\":\"code\"") && asked.contains("\"admin\":true"));
+    assert_eq!((s, &v), (200, &json!({"tasks": [], "total": 0})));
+    assert!(f.node.seen.lock().unwrap().is_empty(), "Node asked");
     // Other methods: core's 405, past the flag and the role.
     assert_eq!(f.call("POST", "/api/code/active").await.0, 405);
 }
 
 #[tokio::test]
-async fn a_projects_state_and_task_answer_as_node_did_and_keep_tenant_scope() {
+async fn a_projects_state_and_task_are_the_front_s_and_keep_tenant_scope() {
     let f = front(true).await;
     let (s, v) = f.call("GET", "/api/projects/p1/code").await;
     assert_eq!(s, 200, "{v}");
@@ -285,19 +272,17 @@ async fn a_projects_state_and_task_answer_as_node_did_and_keep_tenant_scope() {
     ] {
         assert!(v.get(key).is_some(), "{key}: {v}");
     }
-    assert!(
-        v.get("approvals").is_none(),
-        "the card map stays on the bridge"
-    );
-    assert_eq!(v["networkState"], "unavailable");
+    assert!(v.get("approvals").is_none(), "no card map in the answer");
+    assert_eq!(v["networkState"], "unconfigured", "no egress proxy here");
     assert_eq!(v["tasks"].as_array().unwrap().len(), 1);
-    assert_eq!(v["tasks"][0]["approval"]["id"], "card-1");
+    assert_eq!(v["tasks"][0]["status"], "interrupted", "{v}");
+    assert_eq!(v["tasks"][0]["approval"], Value::Null);
     let (s, v) = f
         .call("GET", &format!("/api/projects/p1/code/{TASK}"))
         .await;
     assert_eq!(s, 200, "{v}");
-    assert_eq!(v["approval"]["action"], "edit_file");
     assert_eq!(v["task"], "Synthetic task");
+    assert_eq!(v["status"], "interrupted");
     // Another project's task, a missing one and a missing project.
     let (s, v) = f
         .call("GET", &format!("/api/projects/p2/code/{TASK}"))
@@ -312,46 +297,19 @@ async fn a_projects_state_and_task_answer_as_node_did_and_keep_tenant_scope() {
     assert_eq!((s, v["error"].as_str()), (404, Some("Task not found")));
     let (s, v) = f.call("GET", "/api/projects/nope/code").await;
     assert_eq!((s, v["error"].as_str()), (404, Some("project not found")));
+    // A malformed project id is the 500 Node's decodeURIComponent gave.
+    assert_eq!(f.call("GET", "/api/projects/%ZZ/code").await.0, 500);
+    // None of it asked Node.
+    assert!(f.node.seen.lock().unwrap().is_empty(), "Node asked");
+    // A browser read (Node's facts, as before) does not show a code task, nor a missing project.
     let (s, v) = f
         .call("GET", &format!("/api/projects/nope/browser/{TASK}"))
         .await;
     assert_eq!((s, v["error"].as_str()), (404, Some("project not found")));
-    // A malformed project id is the 500 Node's decodeURIComponent gave.
-    assert_eq!(f.call("GET", "/api/projects/%ZZ/code").await.0, 500);
-    // A browser read does not show a code task.
     let (s, v) = f
         .call("GET", &format!("/api/projects/p1/browser/{TASK}"))
         .await;
     assert_eq!((s, v["error"].as_str()), (404, Some("Task not found")));
-    // An unreadable task on a get: Node's 409, and the list keeps going.
-    std::fs::write(
-        f.data
-            .join("users")
-            .join(&f.user)
-            .join("jobs")
-            .join(format!("{TASK}.jsonl")),
-        "bad\nbad\n",
-    )
-    .unwrap();
-    let (s, v) = f
-        .call("GET", &format!("/api/projects/p1/code/{TASK}"))
-        .await;
-    assert_eq!(
-        (s, v["error"].as_str()),
-        (409, Some("Unreadable job journal; review required"))
-    );
-    let (s, v) = f.call("GET", "/api/projects/p1/code").await;
-    assert_eq!(s, 200);
-    // The whole stub, as core's `view()` gives a list entry that is only `{id, status}`: the keys it
-    // reads from a checkpoint are null, the ones it reads from the job itself (stage, error, dates,
-    // capabilities, steps, plan, output) are absent, and the pending approval is still attached (#2270).
-    assert_eq!(
-        v["tasks"][0],
-        json!({"id": TASK, "status": "unreadable", "task": null, "branch": null, "baseSha": null,
-               "headSha": null, "meta": null, "identityHash": null, "result": null,
-               "approval": {"id": "card-1", "action": "edit_file", "taskId": TASK}})
-    );
-    assert_eq!(v["tasks"].as_array().unwrap().len(), 1, "{v}");
 }
 
 #[tokio::test]
@@ -391,14 +349,10 @@ async fn the_flag_comes_first_then_the_role_and_a_signed_out_read_never_reaches_
         401
     );
     assert_eq!(f.node.seen.lock().unwrap().len(), before);
-    // A member: Node's flag answer, then 403, and the question says it is not an administrator.
+    // A member: 403. Code's flag is the front's own (Node not asked); Browser's is Node's answer, and
+    // the question says it is not an administrator.
     f.set_role("member");
-    f.set_node(200, json!({"enabled": true}));
-    for path in [
-        "/api/code/active",
-        "/api/projects/p1/code",
-        "/api/projects/p1/browser",
-    ] {
+    for path in ["/api/code/active", "/api/projects/p1/code"] {
         let (s, v) = f.call("GET", path).await;
         assert_eq!(
             (s, v["error"].as_str()),
@@ -406,6 +360,17 @@ async fn the_flag_comes_first_then_the_role_and_a_signed_out_read_never_reaches_
             "{path}"
         );
     }
+    assert_eq!(
+        f.node.seen.lock().unwrap().len(),
+        before,
+        "Node asked for Code"
+    );
+    f.set_node(200, json!({"enabled": true}));
+    let (s, v) = f.call("GET", "/api/projects/p1/browser").await;
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (403, Some("Administrator required"))
+    );
     assert!(f
         .node
         .seen
@@ -414,13 +379,8 @@ async fn the_flag_comes_first_then_the_role_and_a_signed_out_read_never_reaches_
         .last()
         .unwrap()
         .contains("\"admin\":false"));
-    // Off: 404 for everyone, in each surface's words.
+    // Browser off: 404 for everyone, in its words.
     f.set_node(200, json!({"enabled": false}));
-    let (s, v) = f.call("GET", "/api/code/active").await;
-    assert_eq!(
-        (s, v["error"].as_str()),
-        (404, Some("Code mode is not enabled on this server."))
-    );
     let (s, v) = f.call("GET", "/api/projects/nope/browser").await;
     assert_eq!(
         (s, v["error"].as_str()),
@@ -430,6 +390,7 @@ async fn the_flag_comes_first_then_the_role_and_a_signed_out_read_never_reaches_
 
 #[tokio::test]
 async fn no_usable_answer_from_node_is_a_503_never_a_list_without_its_approvals() {
+    // Browser reads still take Node's facts (its approval cards live there).
     let f = front(true).await;
     for (status, body) in [
         (404, json!({"error": "Not found"})),
@@ -438,23 +399,23 @@ async fn no_usable_answer_from_node_is_a_503_never_a_list_without_its_approvals(
         (200, json!({"nothing": 1})),
     ] {
         f.set_node(status, body.clone());
-        let (s, _) = f.call("GET", "/api/projects/p1/code").await;
+        let (s, _) = f.call("GET", "/api/projects/p1/browser").await;
         assert_eq!(s, 503, "{status} {body}");
     }
+    // Area cw: with no Node at all, the Code reads still answer (the front's own).
     let absent = front(false).await;
     let (s, v) = absent.call("GET", "/api/code/active").await;
+    assert_eq!((s, &v), (200, &json!({"tasks": [], "total": 0})));
+    assert_eq!(absent.call("GET", "/api/projects/p1/code").await.0, 200);
+    let (s, v) = absent.call("GET", "/api/projects/p1/browser").await;
     assert_eq!(s, 503);
     assert!(v["error"].as_str().unwrap().contains("unavailable"));
 }
 
 #[tokio::test]
-async fn the_task_writes_stay_with_node() {
+async fn the_browser_writes_stay_with_node_and_the_code_actions_are_the_front_s() {
     let f = front(false).await;
     for (m, p) in [
-        ("POST", "/api/projects/p1/code".to_owned()),
-        ("POST", format!("/api/projects/p1/code/{TASK}/approve")),
-        ("POST", format!("/api/projects/p1/code/{TASK}/cancel")),
-        ("GET", format!("/api/projects/p1/code/{TASK}/approve")),
         ("POST", "/api/projects/p1/browser".to_owned()),
         ("POST", format!("/api/projects/p1/browser/{TASK}/act")),
     ] {
@@ -463,5 +424,14 @@ async fn the_task_writes_stay_with_node() {
             502,
             "{m} {p}: goes to Node, absent here"
         );
+    }
+    // Area cw: core has no Code routes; the front answers every Code action itself.
+    for (m, p) in [
+        ("POST", "/api/projects/p1/code".to_owned()),
+        ("POST", format!("/api/projects/p1/code/{TASK}/approve")),
+        ("POST", format!("/api/projects/p1/code/{TASK}/cancel")),
+        ("GET", format!("/api/projects/p1/code/{TASK}/approve")),
+    ] {
+        assert_ne!(f.call(m, &p).await.0, 502, "{m} {p}: the front's");
     }
 }

@@ -1,9 +1,10 @@
 #![cfg(feature = "rust-routing-default")]
-//! Track R12: `PUT /api/routing-default` through the real HTTP front with NOEVIA_RUST_SETTINGS_ROUTES=1,
+//! Track R12: `PUT /api/routing-default` through the real HTTP front (always native; the retired
+//! NOEVIA_RUST_SETTINGS_ROUTES is left set in the replay to show a leftover value changes nothing),
 //! replayed on the cases recorded from core's own models.cjs route
 //! (crates/server-routing-default/tests/fixtures/node-routing-default-put.v1.json): the reply, preferences.json
 //! byte for byte and projects.json as Node saved it. A dead legacy upstream makes any proxied request answer
-//! 502, so with the switch unset the PUT must reach it.
+//! 502, so no PUT may reach it.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -219,15 +220,17 @@ async fn recorded_node_cases_through_the_front() {
 }
 
 #[tokio::test]
-async fn switch_unset_leaves_the_put_to_node_and_the_gate_comes_first() {
+async fn the_put_is_always_the_fronts_and_the_gate_comes_first() {
     let user = "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa";
     let d = tempfile::tempdir().unwrap();
     seed_database(d.path(), user);
     let body = br#"{"routing":"manual","applyToExisting":true}"#;
-    // Unset (and any value but 1): the dead upstream answers, nothing is written here.
+    // NOEVIA_RUST_SETTINGS_ROUTES is retired: unset or a leftover value, the gate is the front's
+    // and nothing reaches the dead upstream.
     for extra in [&[][..], &[("NOEVIA_RUST_SETTINGS_ROUTES", "true")][..]] {
         let (addr, stop) = start(d.path(), extra).await;
-        assert_eq!(put(addr, MEMBER, true, body).await.0, 502);
+        assert_eq!(put(addr, "", false, body).await.0, 401);
+        assert_eq!(put(addr, MEMBER, false, body).await.0, 403);
         let _ = stop.send(());
     }
     assert!(!d

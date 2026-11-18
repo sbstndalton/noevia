@@ -37,6 +37,100 @@ fn string(s: impl Into<String>) -> JValue {
 fn optional(s: Option<&str>) -> JValue {
     s.map(string).unwrap_or(JValue::Null)
 }
+/// The stand-in engine behind `engine:raw`.
+const ENGINE: &str = r#"from fake_converter import extract as fake
+_texts = {}
+def raw(path, name, figures=False, pages=None):
+    options = {}
+    if figures:
+        options['figures'] = True
+    if pages:
+        options['pages'] = tuple(pages)
+    result = fake(path, name, **options)
+    _texts.clear()
+    _texts.update({p['number']: p['text'] for p in result['pages'] if p['text'].strip()})
+    return {'page_count': result['total'], 'converted_pages': [], 'grouped_last': None,
+            'pages': {str(n): {'length': len(t), 'visible': sum(1 for c in t if not c.isspace())}
+                      for n, t in _texts.items()},
+            'native': {} if str(name).lower().endswith('.pdf') else None,
+            'pictures': 0 if figures else None}
+def follow(request):
+    if request == {'release': True}:
+        _texts.clear()
+        return None
+    if set(request) == {'text', 'chars'} and request['text'] in _texts:
+        return {'text': _texts[request['text']][:request['chars']]}
+    raise ValueError('no such request')
+"#;
+/// A copy of noevia-services docling/isolated_worker.py (protocol v2: a request without a path goes to the
+/// target module's `follow`), without its docstring. The pinned reference worker predates v2 and cannot
+/// carry the follow-up requests of the native policy; the reference server keeps running the pinned one.
+const WORKER_V2: &str = r#"import importlib
+import json
+import os
+import struct
+import sys
+
+
+def main(argv):
+    target = argv[2]
+    if argv[1] == "--stdout-replies":
+        # The native parent cannot pass arbitrary inherited descriptors without unsafe
+        # platform glue. Preserve the original stdout pipe for framing, then replace
+        # fd 1 itself before importing the engine: C and Python prints both go nowhere.
+        reply_fd = os.dup(1)
+        with open(os.devnull, "wb") as null:
+            os.dup2(null.fileno(), 1)
+    else:
+        reply_fd = int(argv[1])
+    module_name, function_name = target.split(":", 1)
+    module = importlib.import_module(module_name)
+    function = getattr(module, function_name)
+    follow = getattr(module, "follow", None)
+    # Buffered, and flushed after every frame: BufferedWriter loops until the whole frame is
+    # written, whereas an unbuffered write to a pipe may be partial and truncate it.
+    reply = os.fdopen(reply_fd, "wb")
+
+    def send(payload):
+        data = json.dumps(payload).encode()
+        reply.write(struct.pack(">I", len(data)) + data)
+        reply.flush()
+
+    send({"ready": True})
+    for line in sys.stdin.buffer:
+        try:
+            request = json.loads(line)
+            if not isinstance(request, dict) or "path" not in request:
+                if follow is None:
+                    raise LookupError("no follow function")
+                payload = {"ok": follow(request)}
+            else:
+                extra = {"figures": True} if request.get("figures") is True else {}
+                # #1864: a page range, two positive integers, first <= last.
+                pages = request.get("pages")
+                if isinstance(pages, list) and len(pages) == 2 and all(type(n) is int and n >= 1 for n in pages) and pages[0] <= pages[1]:
+                    extra["pages"] = (pages[0], pages[1])
+                payload = {"ok": function(request["path"], request["name"], **extra)}
+        except BaseException:
+            payload = {"error": True}
+        try:
+            send(payload)
+        except (TypeError, ValueError):
+            send({"error": True})
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
+"#;
+/// [`prepare`], then the protocol v2 worker in place of the pinned one: for the native server's
+/// `engine:raw` target (the reference HTTP server keeps the pinned worker, so call [`prepare`] for it).
+#[allow(dead_code)] // used by the native-policy qualification tests only
+pub fn prepare_native(source: &Path, target: &Path) -> Result<Vec<String>, Error> {
+    let formats = prepare(source, target)?;
+    std::fs::write(target.join("isolated_worker.py"), WORKER_V2)?;
+    Ok(formats)
+}
 pub fn prepare(source: &Path, target: &Path) -> Result<Vec<String>, Error> {
     for (name, expected) in HASHES {
         let bytes = std::fs::read(source.join(name))?;
@@ -74,6 +168,10 @@ pub fn prepare(source: &Path, target: &Path) -> Result<Vec<String>, Error> {
     }
     let list = serde_json::to_string(&formats)?;
     std::fs::write(target.join("extract.py"),format!("from fake_converter import extract as fake\nSUPPORTED=set({list})\ndef extract(path,name,**options):\n result=fake(path,name,**options)\n result.pop('pid',None)\n return result\n"))?;
+    // The same stand-in engine for the native policy (engine.py's protocol v2): its pages as the engine's
+    // sizes (only pages with text, the input's own count, an empty text layer for PDFs, no pictures), and
+    // `follow` answering the text slices the policy asks for.
+    std::fs::write(target.join("engine.py"), ENGINE)?;
     Ok(formats)
 }
 // Fixed loader only: imports the pinned HTTP owner, binds before reporting ready,

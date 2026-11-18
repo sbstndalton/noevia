@@ -270,16 +270,32 @@ async fn without_the_gate_the_old_admission_cuts_the_stream() {
     )
     .await;
     let url = router.url();
+    // The unload goes in only once the answer is streaming: the first chunk reaching the client
+    // is the signal (the router counts the stream as running before it sends any chunk), not a
+    // fixed delay that a loaded runner can outrun. The answer is far longer than the busy unload,
+    // so it cannot finish before the cut on a slow runner either.
+    let (streaming_tx, streaming) = tokio::sync::oneshot::channel();
     let a = tokio::spawn(async move {
-        let r = client()
+        let mut r = client()
             .post(format!("{url}/v1/chat/completions"))
-            .body(chat_body(CODE, 10, 50))
+            .body(chat_body(CODE, 200, 50))
             .send()
             .await
             .unwrap();
-        r.text().await.unwrap_or_default()
+        let mut body = String::new();
+        let mut streaming_tx = Some(streaming_tx);
+        while let Ok(Some(chunk)) = r.chunk().await {
+            body.push_str(&String::from_utf8_lossy(&chunk));
+            if let Some(tx) = streaming_tx.take() {
+                let _ = tx.send(());
+            }
+        }
+        body
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::timeout(Duration::from_secs(10), streaming)
+        .await
+        .expect("the answer started streaming")
+        .unwrap();
     let r = client()
         .post(format!("{}/models/unload", router.url()))
         .body(r#"{"model":"route-code"}"#)
@@ -289,5 +305,13 @@ async fn without_the_gate_the_old_admission_cuts_the_stream() {
     assert_eq!(r.status().as_u16(), 200);
     let body = a.await.unwrap();
     assert!(!body.contains("[DONE]"), "the answer was cut");
+    assert!(
+        router.events().contains(&Event::Unload {
+            model: CODE.into(),
+            busy: true
+        }),
+        "the unload hit the busy model: {:?}",
+        router.events()
+    );
     assert!(router.events().contains(&Event::StreamCut(CODE.into())));
 }

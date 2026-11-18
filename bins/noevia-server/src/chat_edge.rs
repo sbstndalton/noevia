@@ -357,6 +357,42 @@ pub async fn forward_node(app: &Arc<App>, conn: Conn, mut req: Request<Body>) ->
 mod tests {
     use super::*;
 
+    /// noevia#2675 item 2: with the harness setting unread (unreadable), the edge lets a Cowork start
+    /// through without its project check and leaves the decision to Core; read as on, the same
+    /// start is refused 409 outside a project. So chat_turn.rs gives a start to the front's own
+    /// Code service only when the flag was read as on.
+    #[test]
+    fn an_unread_harness_leaves_the_project_check_to_core() {
+        let admin = Account {
+            admin: true,
+            diary: false,
+        };
+        for body in [
+            r#"{"mode":"cowork","projectId":""}"#,
+            r#"{"mode":"cowork","projectId":null}"#,
+            r#"{"mode":"cowork","projectId":7}"#,
+            r#"{"mode":"cowork"}"#,
+        ] {
+            assert!(
+                matches!(check(body.as_bytes(), admin, || None), Verdict::Cowork),
+                "{body}"
+            );
+            assert!(
+                matches!(
+                    check(body.as_bytes(), admin, || Some(true)),
+                    Verdict::Refuse(StatusCode::CONFLICT, _)
+                ),
+                "{body}"
+            );
+        }
+        let body = br#"{"mode":"cowork","projectId":"qa-project"}"#;
+        assert!(matches!(check(body, admin, || Some(true)), Verdict::Cowork));
+        assert!(matches!(
+            check(body, admin, || Some(false)),
+            Verdict::Refuse(StatusCode::CONFLICT, _)
+        ));
+    }
+
     /// Review P2-1: a call Node's gate refused is never counted, so the window opens with the first
     /// call the gate let in. Limit 1: refused at t=0 (no charge: the front never reaches the budget),
     /// let in at t=30 (opens the window to t=90), so t=61 is over the budget and t=90 opens anew.

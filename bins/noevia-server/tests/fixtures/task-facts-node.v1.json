@@ -1,0 +1,273 @@
+{
+  "source": "core server/rust-task-facts.cjs",
+  "cases": [
+    {
+      "surface": "code",
+      "admin": false,
+      "enabled": false,
+      "owns": false,
+      "reply": {
+        "status": 200,
+        "body": {
+          "enabled": false
+        }
+      },
+      "flag": "codeHarness",
+      "asked": [
+        "codeHarness"
+      ]
+    },
+    {
+      "surface": "code",
+      "admin": false,
+      "enabled": false,
+      "owns": true,
+      "reply": {
+        "status": 200,
+        "body": {
+          "enabled": false
+        }
+      },
+      "flag": "codeHarness",
+      "asked": [
+        "codeHarness"
+      ]
+    },
+    {
+      "surface": "code",
+      "admin": false,
+      "enabled": true,
+      "owns": false,
+      "reply": {
+        "status": 200,
+        "body": {
+          "enabled": true
+        }
+      },
+      "flag": "codeHarness",
+      "asked": [
+        "codeHarness"
+      ]
+    },
+    {
+      "surface": "code",
+      "admin": false,
+      "enabled": true,
+      "owns": true,
+      "reply": {
+        "status": 200,
+        "body": {
+          "enabled": true
+        }
+      },
+      "flag": "codeHarness",
+      "asked": [
+        "codeHarness"
+      ]
+    },
+    {
+      "surface": "code",
+      "admin": true,
+      "enabled": false,
+      "owns": false,
+      "reply": {
+        "status": 200,
+        "body": {
+          "enabled": false
+        }
+      },
+      "flag": "codeHarness",
+      "asked": [
+        "codeHarness"
+      ]
+    },
+    {
+      "surface": "code",
+      "admin": true,
+      "enabled": false,
+      "owns": true,
+      "reply": {
+        "status": 200,
+        "body": {
+          "enabled": false
+        }
+      },
+      "flag": "codeHarness",
+      "asked": [
+        "codeHarness"
+      ]
+    },
+    {
+      "surface": "code",
+      "admin": true,
+      "enabled": true,
+      "owns": false,
+      "reply": {
+        "status": 200,
+        "body": {
+          "enabled": true,
+          "facts": {
+            "approvals": {},
+            "qa": true
+          }
+        }
+      },
+      "flag": "codeHarness",
+      "asked": [
+        "codeHarness",
+        "qa-user"
+      ]
+    },
+    {
+      "surface": "code",
+      "admin": true,
+      "enabled": true,
+      "owns": true,
+      "reply": {
+        "status": 200,
+        "body": {
+          "enabled": true,
+          "owner": "front"
+        }
+      },
+      "flag": "codeHarness",
+      "asked": [
+        "codeHarness"
+      ]
+    },
+    {
+      "surface": "browser",
+      "admin": false,
+      "enabled": false,
+      "owns": false,
+      "reply": {
+        "status": 200,
+        "body": {
+          "enabled": false
+        }
+      },
+      "flag": "browserExecutor",
+      "asked": [
+        "browserExecutor"
+      ]
+    },
+    {
+      "surface": "browser",
+      "admin": false,
+      "enabled": false,
+      "owns": true,
+      "reply": {
+        "status": 200,
+        "body": {
+          "enabled": false
+        }
+      },
+      "flag": "browserExecutor",
+      "asked": [
+        "browserExecutor"
+      ]
+    },
+    {
+      "surface": "browser",
+      "admin": false,
+      "enabled": true,
+      "owns": false,
+      "reply": {
+        "status": 200,
+        "body": {
+          "enabled": true
+        }
+      },
+      "flag": "browserExecutor",
+      "asked": [
+        "browserExecutor"
+      ]
+    },
+    {
+      "surface": "browser",
+      "admin": false,
+      "enabled": true,
+      "owns": true,
+      "reply": {
+        "status": 200,
+        "body": {
+          "enabled": true
+        }
+      },
+      "flag": "browserExecutor",
+      "asked": [
+        "browserExecutor"
+      ]
+    },
+    {
+      "surface": "browser",
+      "admin": true,
+      "enabled": false,
+      "owns": false,
+      "reply": {
+        "status": 200,
+        "body": {
+          "enabled": false
+        }
+      },
+      "flag": "browserExecutor",
+      "asked": [
+        "browserExecutor"
+      ]
+    },
+    {
+      "surface": "browser",
+      "admin": true,
+      "enabled": false,
+      "owns": true,
+      "reply": {
+        "status": 200,
+        "body": {
+          "enabled": false
+        }
+      },
+      "flag": "browserExecutor",
+      "asked": [
+        "browserExecutor"
+      ]
+    },
+    {
+      "surface": "browser",
+      "admin": true,
+      "enabled": true,
+      "owns": false,
+      "reply": {
+        "status": 200,
+        "body": {
+          "enabled": true,
+          "facts": {
+            "approvals": {},
+            "qa": true
+          }
+        }
+      },
+      "flag": "browserExecutor",
+      "asked": [
+        "browserExecutor",
+        "qa-user"
+      ]
+    },
+    {
+      "surface": "browser",
+      "admin": true,
+      "enabled": true,
+      "owns": true,
+      "reply": {
+        "status": 200,
+        "body": {
+          "enabled": true,
+          "owner": "front"
+        }
+      },
+      "flag": "browserExecutor",
+      "asked": [
+        "browserExecutor"
+      ]
+    }
+  ]
+}

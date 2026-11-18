@@ -55,6 +55,9 @@ rust-project-writes = []
 [dependencies]
 autotune-plan = { path = "../../crates/autotune-plan" }
 autotune-runner = { path = "../../crates/autotune-runner" }
+autoengine-link = { path = "../../crates/autoengine-link" }
+autotune-start = { path = "../../crates/autotune-start" }
+model-card-settings = { path = "../../crates/model-card-settings" }
 chat-mirror-sched = { path = "../../crates/chat-mirror-sched" }
 embedding-worker = { path = "../../crates/embedding-worker" }
 embedding-migration = { path = "../../crates/embedding-migration" }
@@ -63,6 +66,8 @@ current-time = { path = "../../crates/current-time" }
 chat-turn = { path = "../../crates/chat-turn" }
 # Track R8 P7a: the native preparation in shadow (chat_prepare_shadow.rs; workspace crate).
 chat-prepare = { path = "../../crates/chat-prepare" }
+# The model decider beside core's pick, observed only (model_decider.rs, NOEVIA_RUST_MODEL_DECIDER; workspace crate).
+model-decider = { path = "../../crates/model-decider" }
 edit-target-lookup = { path = "../../crates/edit-target-lookup" }
 # noevia#2858: the in-app storage file tools (src/storage_tools_call.rs, NOEVIA_RUST_STORAGE_TOOLS).
 storage-tools = { path = "../../crates/storage-tools", optional = true }
@@ -133,6 +138,8 @@ kiwix-tools = { path = "../../crates/kiwix-tools" }
 code-harness = { path = "../../crates/code-harness" }
 # Track R11: the Code engine facts the front can answer for itself (code_facts.rs).
 engine-facts = { path = "../../crates/engine-facts" }
+# area-ct: the framing reasoner of the native turn (chat_framing_native.rs).
+framing-reasoner = { path = "../../crates/framing-reasoner" }
 # Track R11: the inference budget and idle unload PUTs (model_writes_routes.rs).
 model-writes = { path = "../../crates/model-writes" }
 model-pull = { path = "../../crates/model-pull" }
