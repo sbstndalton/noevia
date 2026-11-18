@@ -20,9 +20,17 @@
 //! with (its native size counts) and whether a projector is loaded. Core's verdict is passed as the
 //! decision model's hint, which the rules use only for a message they cannot read.
 //!
-//! Switch: `NOEVIA_RUST_MODEL_DECIDER` (config.rs): unset, empty or `0` is off (the default); `1`
-//! observes. Anything else refuses startup. It only matters for turns `NOEVIA_CHAT_EXECUTOR` sends
-//! to the native executor.
+//! Row 53: the decider's pick is USED, not only observed, when core says the decision model did not
+//! choose: the prepared frame's `route.source` is `decision_model_unavailable` (not configured, not
+//! loaded, unreachable) or `decision_model_timeout` (it missed core's sealed deadline). A manual pick
+//! or a role pin (`manual`, `role_pin`) and every other source keep core's role; `decision_model`
+//! keeps it too, with the verdict passed as the hint (as before). No table, no roles or no pick:
+//! core's role stands. One line says what was chosen and why (`model decider: use|keep ...`, no text).
+//!
+//! Switch: `NOEVIA_RUST_MODEL_DECIDER` (config.rs): unset or `1` is on (the default); `0` is off
+//! (core's pick runs, nothing is read or logged). Any other value, an empty one too, fails closed to
+//! off with one log line that does not repeat the value. It only matters for turns
+//! `NOEVIA_CHAT_EXECUTOR` sends to the native executor.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -41,21 +49,61 @@ pub const SWITCH: &str = "NOEVIA_RUST_MODEL_DECIDER";
 pub const MAX_RUNNING: usize = 2;
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
 
-/// Whether handed-off Automatic turns are read by the decider.
+/// Whether handed-off Automatic turns are read by the decider, and its pick used when core's decision model did not choose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Switch {
-    #[default]
     Off,
-    Observe,
+    #[default]
+    On,
 }
 
 impl Switch {
-    /// `NOEVIA_RUST_MODEL_DECIDER`: unset, empty or `0` is off; `1` observes; anything else refuses startup.
-    pub fn parse(value: Option<&str>) -> Result<Switch, String> {
-        match value.map(str::trim).unwrap_or("") {
-            "" | "0" => Ok(Switch::Off),
-            "1" => Ok(Switch::Observe),
-            _ => Err(format!("{SWITCH} must be unset, 0 or 1")),
+    /// `NOEVIA_RUST_MODEL_DECIDER`: unset or `1` is on, `0` is off. Anything else is off, and `false` says the value
+    /// was not one of those (the caller logs one line; the value itself is never logged).
+    pub fn parse(value: Option<&str>) -> (Switch, bool) {
+        match value {
+            None | Some("1") => (Switch::On, true),
+            Some("0") => (Switch::Off, true),
+            Some(_) => (Switch::Off, false),
+        }
+    }
+}
+
+/// Who chose the role of a turn (`route.source` of core's prepared frame, system-one-router.cjs `routeSource`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    DecisionModel,
+    Unavailable,
+    Timeout,
+    Manual,
+    RolePin,
+    /// Anything else, a frame without the field included (core's role stands).
+    Default,
+}
+
+impl Source {
+    fn of(frame: &JValue) -> Source {
+        match frame.get("route").get("source").as_str() {
+            Some("decision_model") => Source::DecisionModel,
+            Some("decision_model_unavailable") => Source::Unavailable,
+            Some("decision_model_timeout") => Source::Timeout,
+            Some("manual") => Source::Manual,
+            Some("role_pin") => Source::RolePin,
+            _ => Source::Default,
+        }
+    }
+    /// Only these two hand the choice to the decider.
+    fn falls_back(self) -> bool {
+        matches!(self, Source::Unavailable | Source::Timeout)
+    }
+    fn code(self) -> &'static str {
+        match self {
+            Source::DecisionModel => "decision_model",
+            Source::Unavailable => "decision_model_unavailable",
+            Source::Timeout => "decision_model_timeout",
+            Source::Manual => "manual",
+            Source::RolePin => "role_pin",
+            Source::Default => "default",
         }
     }
 }
@@ -91,6 +139,8 @@ pub struct Seen {
     needs_tools: bool,
     /// The UTF-8 length of every text in `messages`.
     prompt_bytes: usize,
+    /// Who chose core's role.
+    source: Source,
 }
 
 /// How deep [`text_bytes`] looks into a message (a content part's nested fields).
@@ -142,28 +192,28 @@ impl Seen {
             has_images,
             needs_tools: frame.get("gate").get("tool").as_str().is_some(),
             prompt_bytes: text_bytes(messages, TEXT_DEPTH),
+            source: Source::of(frame),
         }
     }
 }
 
-/// The line for one handed-off turn (without the `model decider: ` prefix). `roles` is the
-/// account's `auto-roles.json` as core reads it (`null` when none), `last_loaded` the model the
-/// front last saw loaded.
-pub fn read(
+/// The decision for one handed-off turn, or why none is read. `roles` is the account's `auto-roles.json` as core
+/// reads it (`null` when none), `last_loaded` the model the front last saw loaded.
+fn evaluate(
     seen: &Seen,
     roles: &JValue,
     last_loaded: Option<&str>,
     table: TableState<'_>,
-) -> String {
+) -> Result<model_decider::Decision, &'static str> {
     if !seen.auto {
-        return "skip manual".into();
+        return Err("skip manual");
     }
     if seen.compact_only {
-        return "skip compact".into();
+        return Err("skip compact");
     }
     // Only this machine's engine: a cloud route keeps its own model, and its rules are core's.
     if !seen.local_engine {
-        return "skip provider".into();
+        return Err("skip provider");
     }
     let models: Vec<(&str, RoleHint, [&str; 1])> = ROLES
         .iter()
@@ -176,7 +226,7 @@ pub fn read(
         })
         .collect();
     if models.is_empty() {
-        return "skip roles".into();
+        return Err("skip roles");
     }
     let candidates: Vec<Candidate<'_>> = models
         .iter()
@@ -210,7 +260,20 @@ pub fn read(
         pinned: None,
         memory_budget_mb: None,
     };
-    let d = decide(table, &request, &candidates);
+    Ok(decide(table, &request, &candidates))
+}
+
+/// The line for one handed-off turn (without the `model decider: ` prefix).
+pub fn read(
+    seen: &Seen,
+    roles: &JValue,
+    last_loaded: Option<&str>,
+    table: TableState<'_>,
+) -> String {
+    let d = match evaluate(seen, roles, last_loaded, table) {
+        Ok(d) => d,
+        Err(skip) => return skip.into(),
+    };
     let core = seen.core.unwrap_or("-");
     let agree = match d.pick.as_deref() {
         Some(pick) if pick == core => "1",
@@ -220,9 +283,87 @@ pub fn read(
     format!("{} core={core} agree={agree}", d.line())
 }
 
+/// What the decider chooses for a turn whose decision model did not choose: the role and its model, and the line.
+/// `None` for the role keeps core's (a manual pick, a role pin, the decision model's own verdict, no table, no
+/// roles, no pick, or the pick is core's role already).
+pub fn choose(
+    seen: &Seen,
+    roles: &JValue,
+    last_loaded: Option<&str>,
+    table: TableState<'_>,
+) -> (Option<(&'static str, String)>, String) {
+    let src = seen.source.code();
+    if !seen.source.falls_back() {
+        return (None, format!("keep source={src}"));
+    }
+    let d = match evaluate(seen, roles, last_loaded, table) {
+        Ok(d) => d,
+        Err(skip) => return (None, format!("keep source={src} {skip}")),
+    };
+    let core = seen.core.unwrap_or("-");
+    let line = d.line();
+    let picked = d.pick.as_deref().and_then(|pick| {
+        ROLES
+            .iter()
+            .map(|(role, _)| *role)
+            .find(|role| *role == pick)
+            .and_then(|role| {
+                roles
+                    .get(role)
+                    .as_str()
+                    .filter(|m| !m.is_empty())
+                    .map(|m| (role, m.to_string()))
+            })
+    });
+    match picked {
+        Some((role, model)) if Some(role) != seen.core => (
+            Some((role, model)),
+            format!("use source={src} core={core} {line}"),
+        ),
+        _ => (None, format!("keep source={src} core={core} {line}")),
+    }
+}
+
+/// Row 53: when core's decision model did not choose this turn, the decider's pick replaces core's role and model in
+/// the prepared turn. Logs one line. Reads the account's roles file on a blocking thread; returns the turn unchanged
+/// when the switch is off or nothing is picked.
+pub(crate) async fn apply(
+    app: &Arc<App>,
+    user_dir: PathBuf,
+    frame: &JValue,
+    p: &mut chat_turn::prepared::Prepared,
+) {
+    if app.config.model_decider != Switch::On {
+        return;
+    }
+    let seen = Seen::of(frame);
+    if !seen.source.falls_back() {
+        return;
+    }
+    let last_loaded = app.config.maint.last_loaded();
+    let done = tokio::task::spawn_blocking(move || {
+        let roles = crate::auto_roles_routes::read_roles(&user_dir);
+        let state = match table() {
+            Ok(t) => TableState::Ready(t),
+            Err(e) => TableState::Malformed(*e),
+        };
+        choose(&seen, &roles, last_loaded.as_deref(), state)
+    })
+    .await;
+    let Ok((picked, line)) = done else {
+        eprintln!("model decider: keep source=? failed");
+        return;
+    };
+    eprintln!("model decider: {line}");
+    if let Some((role, model)) = picked {
+        p.role = Some(role.to_string());
+        p.model = model;
+    }
+}
+
 /// Reads the turn beside core's pick and logs the line, on a blocking thread; returns at once.
 pub(crate) fn spawn(app: &Arc<App>, user_dir: PathBuf, frame: &JValue) {
-    if app.config.model_decider != Switch::Observe {
+    if app.config.model_decider != Switch::On || Source::of(frame).falls_back() {
         return;
     }
     /// One running reading, counted until it is dropped (also when the blocking task never runs).
@@ -298,14 +439,75 @@ mod tests {
     }
 
     #[test]
-    fn the_switch_is_off_unless_it_says_one() {
-        assert_eq!(Switch::parse(None), Ok(Switch::Off));
-        assert_eq!(Switch::parse(Some("")), Ok(Switch::Off));
-        assert_eq!(Switch::parse(Some("0")), Ok(Switch::Off));
-        assert_eq!(Switch::parse(Some(" 1 ")), Ok(Switch::Observe));
-        for bad in ["true", "on", "shadow", "2"] {
-            assert!(Switch::parse(Some(bad)).unwrap_err().contains(SWITCH));
+    fn the_switch_is_on_when_unset_or_one_off_for_zero_and_off_for_anything_else() {
+        assert_eq!(Switch::parse(None), (Switch::On, true));
+        assert_eq!(Switch::parse(Some("1")), (Switch::On, true));
+        assert_eq!(Switch::parse(Some("0")), (Switch::Off, true));
+        for bad in ["", " 1 ", "true", "on", "shadow", "2"] {
+            assert_eq!(Switch::parse(Some(bad)), (Switch::Off, false), "{bad:?}");
         }
+    }
+
+    fn with_source(mut f: JValue, source: &str) -> JValue {
+        if let JValue::Obj(fields) = &mut f {
+            fields.push((
+                "route".to_string(),
+                JValue::obj([("source", JValue::from(source))]),
+            ));
+        }
+        f
+    }
+
+    fn choice(f: &JValue, roles: &JValue, state: TableState<'_>) -> (Option<(&'static str, String)>, String) {
+        choose(&Seen::of(f), roles, Some(FAST), state)
+    }
+
+    const HARD: &str = "Prove that zebracanary sums are even and derive the general rule step by step.";
+
+    #[test]
+    fn the_pick_is_used_when_the_decision_model_is_unavailable_or_late() {
+        let table = table().as_ref().unwrap();
+        for src in ["decision_model_unavailable", "decision_model_timeout"] {
+            let f = with_source(frame(HARD, "fast", true, true), src);
+            let (picked, line) = choice(&f, &roles(), TableState::Ready(table));
+            assert_eq!(picked, Some(("smart", SMART.to_string())), "{src}");
+            assert!(line.starts_with(&format!("use source={src} core=fast pick=smart ")), "{line}");
+            assert!(!line.contains("zebracanary") && !line.contains("Prove"), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_decision_models_verdict_a_manual_pick_and_a_role_pin_keep_core_s_role() {
+        let table = table().as_ref().unwrap();
+        for src in ["decision_model", "manual", "role_pin", "default", "nonsense"] {
+            let f = with_source(frame(HARD, "fast", true, true), src);
+            let (picked, line) = choice(&f, &roles(), TableState::Ready(table));
+            assert_eq!(picked, None, "{src}");
+            assert!(line.starts_with("keep source="), "{line}");
+        }
+        // A frame without the field is core's, too.
+        let (picked, _) = choice(&frame(HARD, "fast", true, true), &roles(), TableState::Ready(table));
+        assert_eq!(picked, None);
+    }
+
+    #[test]
+    fn no_table_no_roles_no_local_engine_or_the_same_role_keep_core_s_role() {
+        let table = table().as_ref().unwrap();
+        let src = "decision_model_unavailable";
+        let hard = with_source(frame(HARD, "fast", true, true), src);
+        let (picked, line) = choice(&hard, &roles(), TableState::Malformed(TableError::NotJson));
+        assert_eq!(picked, None);
+        assert!(line.starts_with("keep source=decision_model_unavailable core=fast pick=-"), "{line}");
+        let (picked, line) = choice(&hard, &JValue::Null, TableState::Ready(table));
+        assert_eq!((picked, line.as_str()), (None, "keep source=decision_model_unavailable skip roles"));
+        let cloud = with_source(frame(HARD, "fast", true, false), src);
+        assert_eq!(choice(&cloud, &roles(), TableState::Ready(table)).0, None);
+        let easy = with_source(frame("Hi, how are you?", "fast", true, true), src);
+        let (picked, line) = choice(&easy, &roles(), TableState::Ready(table));
+        assert_eq!(picked, None, "{line}");
+        assert!(line.starts_with("keep source="), "{line}");
+        let manual_turn = with_source(frame(HARD, "fast", false, true), src);
+        assert_eq!(choice(&manual_turn, &roles(), TableState::Ready(table)).0, None);
     }
 
     #[test]

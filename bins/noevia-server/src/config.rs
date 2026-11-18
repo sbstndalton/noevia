@@ -150,8 +150,8 @@ pub struct Config {
     /// (`NOEVIA_CHAT_PREPARE`, chat_prepare_shadow.rs); off by default, logs only.
     pub chat_prepare: crate::chat_prepare_shadow::Switch,
     /// Whether a handed-off Automatic turn is also read by the model decider, beside core's pick
-    /// (`NOEVIA_RUST_MODEL_DECIDER`, model_decider.rs); off by default, logs only. A value it cannot read
-    /// refuses startup.
+    /// (`NOEVIA_RUST_MODEL_DECIDER`, model_decider.rs); on unless `0`, and its pick is used when core's decision
+    /// model did not choose. A value it cannot read turns it off with one log line.
     pub model_decider: crate::model_decider::Switch,
     /// council p31-1: the native turn's title and usage saves answered by the front
     /// (`NOEVIA_RUST_CHAT_SAVES`, chat_saves.rs); off by default, a bad value refuses the start.
@@ -443,8 +443,720 @@ impl Config {
             crate::chat_native::Switch::parse(get("NOEVIA_CHAT_EXECUTOR").as_deref())?;
         let chat_prepare =
             crate::chat_prepare_shadow::Switch::parse(get("NOEVIA_CHAT_PREPARE").as_deref())?;
-        let model_decider =
-            crate::model_decider::Switch::parse(get(crate::model_decider::SWITCH).as_deref())?;
+        let (model_decider, readable) =
+            crate::model_decider::Switch::parse(get(crate::model_decider::SWITCH).as_deref());
+        if !readable {
+            // Fail closed to off; the value is not repeated.
+            eprintln!("model decider: the switch is not unset, 0 or 1; the decider is off");
+        }
+        let chat_saves = crate::chat_saves::Switch::parse(
+            get(crate::chat_saves::SWITCH).as_deref(),
+            get(crate::chat_saves::USAGE_SWITCH).as_deref(),
+        )?;
+        let chat_routed_local = crate::chat_native::RoutedLocal::parse(
+            get("NOEVIA_RUST_CHAT_ROUTED_LOCAL").as_deref(),
+        )?;
+        let research = std::sync::Arc::new(crate::research_routes::Research::new(
+            crate::research_routes::Settings::from_lookup(
+                &get,
+                format!("http://{}", upstream.authority()),
+            )?,
+        )?);
+        // #2516: off unless AUTOTUNE_RUNNER_IMPL=rust (Core then builds no auto-tuner).
+        let autotune = crate::autotune_runner::build(&maint, &research, &get);
+        Ok(Config {
+            chat_executor,
+            chat_prepare,
+            model_decider,
+            chat_saves,
+            chat_routed_local,
+            host,
+            port,
+            trust_proxy: get("TRUST_PROXY").as_deref() == Some("true"),
+            retrieval: std::sync::Arc::new(crate::native_retrieval::Retrieval::from_lookup(&get)?),
+            research,
+            approval_revocation: crate::approval_revocation::Revoker::new(
+                format!("http://{}", upstream.authority()),
+                get("NOEVIA_PROJECT_STORE_TOKEN"),
+            ),
+            upstream,
+            dist: get("NOEVIA_WEB_DIST")
+                .filter(|d| !d.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("dist")),
+            stamp_version: get("STAMP_VERSION").filter(|v| !v.is_empty()),
+            code_net: crate::code_net::CodeNetSpec::parse(
+                &get("COWORK_CODE_NET_ADDR").unwrap_or_default(),
+            )?,
+            data_dir: get("UI_DATA_DIR")
+                .filter(|d| !d.is_empty())
+                .map(PathBuf::from),
+            account: get("UI_DATA_DIR")
+                .filter(|d| !d.is_empty())
+                .map(|d| server_account::Settings::from_lookup(&get, PathBuf::from(d))),
+            auth,
+            rust_auth,
+            rust_projects,
+            rust_usage,
+            rust_storage_reads,
+            rust_storage_browse,
+            rust_sampling_settings,
+            rust_reasoning_settings,
+            rust_routing_mode,
+            routing_feature_env,
+            feature_context_env,
+            rust_routing_default,
+            rust_stats,
+            models,
+            plugin_directory: crate::plugin_directory_routes::Sources::from_lookup(&get),
+            reranker: [
+                "RERANK_BACKEND",
+                "RERANK_BASE_URL",
+                "RERANK_MODEL",
+                "RERANK_API_KEY",
+                "RERANK_TEI_MODEL",
+                "RERANK_TEI_BASE_URL",
+                "RERANK_LLAMACPP_BASE_URL",
+                "RERANK_SHARED_ENGINE",
+                "NOEVIA_FEATURE_RAG_RERANK",
+                "INFERENCE_BASE_URL",
+                "MODEL_MANAGER_BASE_URL",
+                "LEMONADE_BASE_URL",
+            ]
+            .into_iter()
+            .filter_map(|k| get(k).map(|v| (k.to_owned(), v)))
+            .collect(),
+            decision: crate::decision_settings_routes::Deployment::from_lookup(&get),
+            #[cfg(feature = "rust-storage-reads")]
+            mcp: crate::mcp_broker::Settings::from_lookup(&get),
+            storage_qa_ca: get("NOEVIA_QA_STORAGE_CA")
+                .filter(|p| !p.is_empty())
+                .and_then(|p| std::fs::read(p).ok()),
+            sizing,
+            model_manager_scan: crate::model_manager_scan::Loader::from_lookup(&get)?,
+            maint,
+            calibration,
+            autotune,
+            rust_export,
+            project_store,
+            code_egress: crate::code_egress::Settings::from_lookup(&get)?,
+            code: crate::code_routes::Settings::from_lookup(&get),
+            browser: crate::browser_routes::Settings::from_lookup(&get),
+            kiwix: crate::kiwix_tools::Settings::from_lookup(&get),
+            model_writes: crate::model_writes_routes::Settings::from_lookup(&get),
+            embedding_admin: crate::embedding_admin_routes::Settings::from_lookup(&get),
+            model_pull_hub: crate::model_pull_routes::Hub::default(),
+            model_manager: crate::model_manager_routes::Settings::from_lookup(&get),
+            settings_routes: get(SETTINGS_ROUTES).as_deref() == Some("1"),
+            framing_settings: get(crate::framing_settings_routes::SWITCH).as_deref() == Some("1"),
+            reasoning_defaults: server_reasoning_settings::read::Defaults::from_lookup(&get),
+            secrets_rotate: get("NOEVIA_RUST_SECRETS_ROTATE").as_deref() == Some("1"),
+            start_id,
+            rust_chatgpt_status,
+            #[cfg(feature = "rust-chatgpt-status")]
+            chatgpt_oauth: Some(crate::chatgpt_oauth_routes::Settings::from_lookup(
+                &get, None,
+            )),
+            diary: server_diary::DiaryConfig::from_lookup(&get)?,
+            chat_edge: crate::chat_edge::Settings::from_lookup(&get)?,
+            google: crate::gdrive::Settings::from_lookup(&get),
+            offsite: get("UI_DATA_DIR").filter(|d| !d.is_empty()).map(|d| {
+                crate::offsite_settings::Settings::from_lookup(&get, std::path::PathBuf::from(d))
+            }),
+            usage_clock: server_usage::summary::Clock::system(&get),
+            retired,
+        })
+    }
+}
+
+/// Track R12's switch for the settings routes Node still answers (see `Config::settings_routes`).
+pub const SETTINGS_ROUTES: &str = "NOEVIA_RUST_SETTINGS_ROUTES";
+
+/// sbstndalton/noevia#2641: `node` gives this front's leases on Node's gate Node's own lose-at-margin
+/// lifecycle and the settle driver (`model_maint::gate::Coverage`, read by `Maint::from_lookup`);
+/// unset or anything else keeps today's coverage rules exactly.
+pub const LEASE_COVERAGE: &str = "NOEVIA_RUST_LEASE_COVERAGE";
+
+/// The deployment switches retired by sbstndalton/noevia#1071: the routes they moved are always
+/// the front's. A leftover value only earns a warning.
+pub const RETIRED_SWITCHES: &[&str] = &[
+    "NOEVIA_RUST_PROJECT_WRITES",
+    "NOEVIA_RUST_PROJECT_WRITES_CONFIRMED",
+    "NOEVIA_RUST_AUTH",
+    "NOEVIA_RUST_CHATGPT_STATUS",
+    "NOEVIA_RUST_STORAGE_READS",
+    "NOEVIA_RUST_STORAGE_BROWSE",
+    "NOEVIA_RUST_EXPORT",
+    "NOEVIA_RUST_USAGE",
+    "NOEVIA_RUST_STATS",
+    "NOEVIA_RUST_ROUTING_DEFAULT",
+    "NOEVIA_RUST_SAMPLING_SETTINGS",
+    "NOEVIA_RUST_REASONING_SETTINGS",
+    "NOEVIA_RUST_ROUTING_MODE",
+    "NOEVIA_RUST_PROJECTS",
+];
+
+/// The cargo features the permanent front routes need, and whether this build has each. The
+/// web supervisor checks the same names in `--features` before starting either process.
+pub const FRONT_ROUTE_FEATURES: &[(&str, bool)] = &[
+    ("rust-project-writes", cfg!(feature = "rust-project-writes")),
+    ("rust-chatgpt-status", cfg!(feature = "rust-chatgpt-status")),
+    ("rust-storage-reads", cfg!(feature = "rust-storage-reads")),
+    ("rust-storage-browse", cfg!(feature = "rust-storage-browse")),
+    ("rust-export", cfg!(feature = "rust-export")),
+    ("rust-free-chats", cfg!(feature = "rust-free-chats")),
+    // The M4 project chat list (#1071): Node no longer answers it either.
+    ("rust-project-chats", cfg!(feature = "rust-project-chats")),
+    (
+        "rust-routing-default",
+        cfg!(feature = "rust-routing-default"),
+    ),
+    ("rust-stats", cfg!(feature = "rust-stats")),
+    (
+        "rust-reasoning-settings",
+        cfg!(feature = "rust-reasoning-settings"),
+    ),
+    ("rust-routing-mode", cfg!(feature = "rust-routing-mode")),
+];
+
+fn retired_flags(get: &impl Fn(&str) -> Option<String>) -> Vec<&'static str> {
+    RETIRED_SWITCHES
+        .iter()
+        .copied()
+        .filter(|k| get(k).is_some())
+        .collect()
+}
+
+fn is_loopback_or_any(host: &str) -> bool {
+    match host.parse::<IpAddr>() {
+        Ok(ip) => ip.is_loopback() || ip.is_unspecified(),
+        Err(_) => host == "localhost",
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn cfg(pairs: &[(&str, &str)]) -> Result<Config, String> {
+        let m: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        Config::from_lookup(|k| m.get(k).cloned())
+    }
+
+    const DATA: (&str, &str) = ("UI_DATA_DIR", "/data");
+
+    #[test]
+    fn node_defaults_and_names() {
+        let c = cfg(&[("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9021"), DATA]).unwrap();
+        assert_eq!(
+            (c.host.as_str(), c.port, c.trust_proxy),
+            ("0.0.0.0", 8021, false)
+        );
+        let c = cfg(&[
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9021/"),
+            ("UI_HOST", "127.0.0.1"),
+            ("UI_PORT", "18021"),
+            ("TRUST_PROXY", "true"),
+            DATA,
+        ])
+        .unwrap();
+        assert_eq!(
+            (c.host.as_str(), c.port, c.trust_proxy),
+            ("127.0.0.1", 18021, true)
+        );
+        // Only the exact string "true" turns it on, as in Node.
+        let c = cfg(&[
+            ("NOEVIA_LEGACY_UPSTREAM", "http://[::1]:9021"),
+            ("TRUST_PROXY", "TRUE"),
+            DATA,
+        ])
+        .unwrap();
+        assert!(!c.trust_proxy);
+        assert_eq!(c.upstream.authority(), "[::1]:9021");
+    }
+
+    /// council p31-1: NOEVIA_RUST_CHAT_SAVES is strict. Unset, empty or 0 is off; 1 is on (the usage
+    /// half only with core's NOEVIA_RUST_USAGE_WRITES=1 beside it); anything else refuses the start.
+    #[test]
+    fn chat_saves_is_off_by_default_and_a_bad_value_refuses_the_start() {
+        let up = ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9021");
+        let c = cfg(&[up, DATA]).unwrap();
+        assert!(!c.chat_saves.titles() && !c.chat_saves.usage());
+        let c = cfg(&[up, DATA, ("NOEVIA_RUST_USAGE_WRITES", "1")]).unwrap();
+        assert!(!c.chat_saves.titles() && !c.chat_saves.usage());
+        for off in ["", "0"] {
+            let c = cfg(&[up, DATA, ("NOEVIA_RUST_CHAT_SAVES", off)]).unwrap();
+            assert!(!c.chat_saves.titles(), "{off:?}");
+        }
+        let c = cfg(&[up, DATA, ("NOEVIA_RUST_CHAT_SAVES", "1")]).unwrap();
+        assert!(c.chat_saves.titles() && !c.chat_saves.usage());
+        let c = cfg(&[
+            up,
+            DATA,
+            ("NOEVIA_RUST_CHAT_SAVES", "1"),
+            ("NOEVIA_RUST_USAGE_WRITES", "1"),
+        ])
+        .unwrap();
+        assert!(c.chat_saves.titles() && c.chat_saves.usage());
+        for bad in ["true", "on", "2"] {
+            let err = cfg(&[up, DATA, ("NOEVIA_RUST_CHAT_SAVES", bad)]).unwrap_err();
+            assert!(
+                err.contains("NOEVIA_RUST_CHAT_SAVES must be"),
+                "{bad:?}: {err}"
+            );
+        }
+    }
+
+    /// sbstndalton/noevia#1071: Rust always owns sign-in and the account. NOEVIA_RUST_AUTH is
+    /// retired: whatever it says (or when it is unset) the ownership is the same, and a leftover
+    /// value is only reported.
+    #[test]
+    fn rust_auth_is_unconditional_and_its_old_switch_is_retired() {
+        for v in [None, Some("1"), Some("0"), Some(""), Some("true")] {
+            let mut pairs = vec![("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9021"), DATA];
+            if let Some(v) = v {
+                pairs.push(("NOEVIA_RUST_AUTH", v));
+            }
+            let c = cfg(&pairs).unwrap();
+            assert_eq!(c.rust_auth, server_store::RustAuth::owned(), "{v:?}");
+            assert!(c.auth.is_ok());
+            assert_eq!(
+                c.retired.contains(&"NOEVIA_RUST_AUTH"),
+                v.is_some(),
+                "{v:?}"
+            );
+            assert!(crate::FEATURES.contains(&"rust-auth"));
+        }
+    }
+
+    #[test]
+    fn rust_auth_refuses_to_start_without_a_data_dir_or_valid_auth() {
+        let up = ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9021");
+        for pairs in [
+            vec![up],
+            vec![up, ("UI_DATA_DIR", "")],
+            vec![up, ("NOEVIA_RUST_AUTH", "1")],
+        ] {
+            let err = cfg(&pairs).unwrap_err();
+            assert!(err.contains("UI_DATA_DIR is required"), "{err}");
+        }
+        let err = cfg(&[up, DATA, ("NOEVIA_FEATURE_NATIVE_CLIENT_AUTH", "maybe")]).unwrap_err();
+        assert!(err.contains("invalid native auth environment"), "{err}");
+    }
+
+    /// sbstndalton/noevia#1071: Rust always owns the M4 project routes, the export and the
+    /// project files. NOEVIA_RUST_PROJECTS is retired: whatever it says (or when it is unset) the
+    /// ownership is the same, the front starts, and a leftover value is only reported.
+    #[test]
+    fn rust_projects_is_unconditional_and_its_old_switch_is_retired() {
+        let up = ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9021");
+        for v in [None, Some("1"), Some("0"), Some(""), Some("true")] {
+            let mut pairs = vec![up, DATA];
+            if let Some(v) = v {
+                pairs.push(("NOEVIA_RUST_PROJECTS", v));
+            }
+            let c = cfg(&pairs).unwrap();
+            assert_eq!(
+                c.rust_projects,
+                server_store::RustProjects::owned(),
+                "{v:?}"
+            );
+            assert!(c.rust_export, "{v:?}");
+            assert_eq!(c.switches(), crate::routes::Switches::default(), "{v:?}");
+            assert_eq!(
+                c.retired.contains(&"NOEVIA_RUST_PROJECTS"),
+                v.is_some(),
+                "{v:?}"
+            );
+            assert!(crate::FEATURES.contains(&"rust-projects"));
+        }
+    }
+
+    #[test]
+    fn refuses_bad_upstreams() {
+        for bad in [
+            "http://10.0.0.5:9021",
+            "https://127.0.0.1:9021",
+            "http://localhost:9021",
+            "http://127.0.0.1",
+            "http://127.0.0.1:0",
+            "127.0.0.1:9021",
+        ] {
+            assert!(
+                cfg(&[("NOEVIA_LEGACY_UPSTREAM", bad), DATA]).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(cfg(&[DATA]).is_err());
+        assert!(cfg(&[("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:8021"), DATA]).is_err());
+        assert!(cfg(&[
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9021"),
+            ("UI_PORT", "x"),
+            DATA
+        ])
+        .is_err());
+    }
+}
+
+/// sbstndalton/noevia#1071: the front read routes and the export have no switch of their own.
+/// They are always the front's, and everything they need is a startup requirement.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod front_routes_tests {
+    use super::*;
+
+    fn lookup(pairs: &[(&str, &str)]) -> Result<Config, String> {
+        let pairs: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        Config::from_lookup(|k| pairs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()))
+    }
+
+    const UP: (&str, &str) = ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9");
+    const DATA: (&str, &str) = ("UI_DATA_DIR", "/data");
+
+    fn all_compiled() -> bool {
+        FRONT_ROUTE_FEATURES.iter().all(|(_, on)| *on)
+    }
+
+    fn owned(c: &Config) -> [bool; 10] {
+        [
+            c.rust_usage,
+            c.rust_storage_reads,
+            c.rust_storage_browse,
+            c.rust_sampling_settings.is_some(),
+            c.rust_reasoning_settings.is_some(),
+            c.rust_routing_mode.is_some(),
+            c.rust_routing_default,
+            c.rust_stats.is_some(),
+            c.rust_export,
+            c.rust_chatgpt_status.is_some(),
+        ]
+    }
+
+    /// `NOEVIA_RUST_MODEL_DECIDER` is on when unset or 1, off for 0, and a value it cannot read (an empty one too)
+    /// fails closed to off without refusing startup; it changes no other switch.
+    #[test]
+    fn model_decider_is_on_by_default_and_a_bad_value_fails_closed_to_off() {
+        use crate::model_decider::Switch;
+        let unset = lookup(&[UP, DATA]).unwrap();
+        assert_eq!(unset.model_decider, Switch::On);
+        for (v, want) in [
+            ("1", Switch::On),
+            ("0", Switch::Off),
+            ("", Switch::Off),
+            ("true", Switch::Off),
+            ("on", Switch::Off),
+            (" 1", Switch::Off),
+            ("2", Switch::Off),
+        ] {
+            let c = lookup(&[UP, DATA, ("NOEVIA_RUST_MODEL_DECIDER", v)]).unwrap();
+            assert_eq!(c.model_decider, want, "{v:?}");
+            assert_eq!(c.chat_executor, unset.chat_executor, "{v:?}");
+            assert_eq!(c.chat_prepare, unset.chat_prepare, "{v:?}");
+            assert_eq!(c.switches(), unset.switches(), "{v:?}");
+        }
+    }
+
+    /// Council p21-1: whether the native executor's hand-off names `routed-local`, so core hands off a
+    /// routing-modes turn its router kept local (`NOEVIA_RUST_CHAT_ROUTED_LOCAL`, chat_native.rs); off by default.
+    /// A value it cannot read refuses startup.
+    pub chat_routed_local: crate::chat_native::RoutedLocal,
+    /// GET /api/providers/chatgpt (M6, sbstndalton/noevia#1373). An invalid
+    /// NOEVIA_FEATURE_CHATGPT_OAUTH refuses startup (Node does not start with one either).
+    pub rust_chatgpt_status: Option<ChatgptStatus>,
+    /// Sign in with ChatGPT's broker settings (sbstndalton/noevia#2190 round 5): Node's hosts, or
+    /// a loopback QA server (NOEVIA_QA_CHATGPT_ISSUER / NOEVIA_QA_CHATGPT_CODEX_BASE), and
+    /// NOEVIA_CHATGPT_CODEX_VERSION.
+    #[cfg(feature = "rust-chatgpt-status")]
+    pub chatgpt_oauth: Option<crate::chatgpt_oauth_routes::Settings>,
+    /// Google OAuth for Drive (sbstndalton/noevia#2190 round 7): the client registration and, for a QA
+    /// run, loopback endpoints.
+    pub google: crate::gdrive::Settings,
+    /// The off-site backup's deployment settings; `None` without UI_DATA_DIR.
+    pub offsite: Option<crate::offsite_settings::Settings>,
+    pub rust_sampling_settings: Option<server_store::RustSamplingSettings>,
+    pub usage_clock: Result<server_usage::summary::Clock, server_usage::Fault>,
+    /// Retired deployment switches still set in the environment (#1071): reported at startup,
+    /// never read for ownership.
+    pub retired: Vec<&'static str>,
+    /// What the account routes read (PUBLIC_ORIGIN, WEBAUTHN_RP_ID, TRUST_PROXY, COWORK_DAV_PORT,
+    /// UI_DATA_DIR); `None` without UI_DATA_DIR.
+    pub account: Option<server_account::Settings>,
+    /// The Diary sidecar the front speaks to for its Diary routes (sbstndalton/noevia#2185):
+    /// DIARY_BASE_URL, DIARY_AUTH_TOKEN, DIARY_TENANT_KEY, DIARY_SOURCE as core index.cjs reads
+    /// them. A DIARY_SOURCE other than `sidecar` stops startup, as it stops Node's.
+    pub diary: server_diary::DiaryConfig,
+    /// The chat edge's environment (chat port S6): LLM_RATE_LIMIT and NOEVIA_FEATURE_CODE_HARNESS, as
+    /// core index.cjs and features.cjs read them.
+    pub chat_edge: crate::chat_edge::Settings,
+}
+
+/// The native ChatGPT status's startup inputs (#1373). Read once, as Node reads them once.
+#[derive(Debug, Clone)]
+pub struct ChatgptStatus {
+    /// NOEVIA_FEATURE_CHATGPT_OAUTH, parsed as core features.cjs `parseEnv` (it overrides the
+    /// admin setting while set).
+    pub feature_env: Option<bool>,
+    /// SECRETS_KEY_PREVIOUS (secrets.key.previous takes precedence), for the startup key snapshot.
+    pub previous_key_env: RedactedEnv,
+}
+
+/// An environment value that may be key material: cloned with the config, never printed.
+#[derive(Clone, Default)]
+pub struct RedactedEnv(pub Option<String>);
+
+impl std::fmt::Debug for RedactedEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "RedactedEnv(set)"
+        } else {
+            "RedactedEnv(unset)"
+        })
+    }
+}
+
+/// Where Node listens. Only `http://<loopback ip>:<port>` is accepted: the proxy forwards session
+/// cookies and CSRF tokens, which must never leave the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upstream {
+    pub ip: IpAddr,
+    pub port: u16,
+}
+
+impl Upstream {
+    pub fn authority(&self) -> String {
+        match self.ip {
+            IpAddr::V4(v4) => format!("{v4}:{}", self.port),
+            IpAddr::V6(v6) => format!("[{v6}]:{}", self.port),
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let rest = raw
+            .trim()
+            .strip_prefix("http://")
+            .ok_or("NOEVIA_LEGACY_UPSTREAM must be http://<loopback ip>:<port>")?;
+        let rest = rest.strip_suffix('/').unwrap_or(rest);
+        let (host, port) = rest
+            .rsplit_once(':')
+            .ok_or("NOEVIA_LEGACY_UPSTREAM needs a port")?;
+        let host = host
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .unwrap_or(host);
+        let ip: IpAddr = host
+            .parse()
+            .map_err(|_| "NOEVIA_LEGACY_UPSTREAM host must be a loopback IP address".to_string())?;
+        if !ip.is_loopback() {
+            return Err("NOEVIA_LEGACY_UPSTREAM must be a loopback address".into());
+        }
+        let port: u16 = port
+            .parse()
+            .ok()
+            .filter(|p| *p != 0)
+            .ok_or("NOEVIA_LEGACY_UPSTREAM port must be 1-65535")?;
+        Ok(Upstream { ip, port })
+    }
+}
+
+fn port_from(raw: Option<String>) -> Result<u16, String> {
+    match raw.as_deref().map(str::trim) {
+        // Node: Number(process.env.UI_PORT || 8021); an empty value means the default.
+        None | Some("") => Ok(8021),
+        Some(v) => v
+            .parse::<u16>()
+            .map_err(|_| format!("UI_PORT {v:?} is not a port number")),
+    }
+}
+
+#[derive(Clone)]
+pub struct ProjectStoreConfig {
+    pub port: u16,
+    pub token: String,
+}
+
+impl std::fmt::Debug for ProjectStoreConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProjectStoreConfig")
+            .field("port", &self.port)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Config {
+    /// The boot recovery of a calibration a restart interrupted (#2303; Core's boot `recover()` is
+    /// off): it takes the worker's launch slot before this returns, so call it before the routes
+    /// serve. `None` without a worker, or when the slot is already taken.
+    pub fn spawn_calibration_recovery(
+        &self,
+    ) -> Option<tokio::task::JoinHandle<Option<Option<bool>>>> {
+        self.calibration.as_ref()?.spawn_recover()
+    }
+}
+
+impl Config {
+    /// The deployment switches that are on.
+    pub fn switches(&self) -> crate::routes::Switches {
+        crate::routes::Switches::default()
+    }
+
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let host = get("UI_HOST")
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| "0.0.0.0".into());
+        let port = port_from(get("UI_PORT"))?;
+        let upstream = Upstream::parse(
+            &get("NOEVIA_LEGACY_UPSTREAM").ok_or("NOEVIA_LEGACY_UPSTREAM is required")?,
+        )?;
+        if (upstream.port == port) && is_loopback_or_any(&host) {
+            return Err("NOEVIA_LEGACY_UPSTREAM must not be this server's own port".into());
+        }
+        // sbstndalton/noevia#1071: sign-in, the account and the front read routes are permanent.
+        // The front always owns them (Node no longer has them), so everything they need is a
+        // startup requirement: a build without one of them, or an environment they cannot serve
+        // from, refuses to start instead of leaving the route unanswered.
+        let rust_auth = server_store::RustAuth::owned();
+        let rust_projects = server_store::RustProjects::owned();
+        let retired = retired_flags(&get);
+        let rust_usage = true;
+        let rust_storage_reads = true;
+        let rust_storage_browse = true;
+        let rust_sampling_settings =
+            server_store::RustSamplingSettings::from_env_value(Some("1"), rust_auth);
+        let rust_reasoning_settings =
+            server_store::RustReasoningSettings::from_env_value(Some("1"), rust_auth);
+        let rust_routing_mode = server_store::RustRoutingMode::from_env_value(Some("1"), rust_auth);
+        let rust_routing_default = true;
+        let engine =
+            server_stats::Engine::from_lookup(&get).map_err(|e| format!("GET /api/stats: {e}"))?;
+        if engine.kind() == server_stats::Kind::Lemonade {
+            return Err("GET /api/stats is not available with the Lemonade model manager (its MTP last-response fallback was recorded in Node)".into());
+        }
+        let models = crate::model_routes::ModelReads::from_lookup(engine.kind(), &get);
+        let engine = std::sync::Arc::new(engine);
+        let sizing = std::sync::Arc::new(crate::model_sizing::Sizing::from_lookup(
+            engine.kind(),
+            std::sync::Arc::clone(&engine),
+            &get,
+        ));
+        let maint = std::sync::Arc::new(
+            crate::model_maint::Maint::from_lookup(
+                engine.kind(),
+                &engine,
+                std::sync::Arc::clone(&sizing),
+                &get,
+            )
+            .map_err(|e| format!("model maintenance: {e}"))?,
+        );
+        let calibration = (maint.kind == server_stats::Kind::LlamaCpp
+            && maint.ini.is_some()
+            && maint.router.is_some())
+        .then(|| {
+            // index.cjs: `Number(LLAMACPP_CALIBRATION_MEMORY_FLOOR_GIB) || 2`.
+            let floor = get("LLAMACPP_CALIBRATION_MEMORY_FLOOR_GIB")
+                .map(|v| {
+                    llamacpp_autoconfig::string_to_number(&v.encode_utf16().collect::<Vec<_>>())
+                        .unwrap_or(f64::NAN)
+                })
+                .filter(|n| *n != 0.0 && !n.is_nan())
+                .unwrap_or(2.0);
+            crate::model_maint::calibration_worker::Worker::new(
+                std::sync::Arc::clone(&maint),
+                std::sync::Arc::new(crate::model_maint::calibration_worker::read_mem_available_gib),
+                floor,
+                crate::model_maint::calibration_worker::Limits::default(),
+            )
+        });
+        let rust_stats = Some(engine);
+        // GET /api/export/conversations reads the free-chat list from disk, which Rust alone
+        // writes (the owner's 2026-10-12 condition): always the front's (#1071).
+        let rust_export = true;
+        let project_store = if get("NOEVIA_PROJECT_STORE_PORT").is_some_and(|p| !p.is_empty()) {
+            if get("UI_DATA_DIR").filter(|d| !d.is_empty()).is_none() {
+                return Err(
+                    "NOEVIA_PROJECT_STORE_PORT (the project store) needs UI_DATA_DIR".into(),
+                );
+            }
+            let port = get("NOEVIA_PROJECT_STORE_PORT")
+                .and_then(|p| p.parse::<u16>().ok())
+                .filter(|p| *p > 0)
+                .ok_or("the project store needs NOEVIA_PROJECT_STORE_PORT (1-65535)")?;
+            let token = get("NOEVIA_PROJECT_STORE_TOKEN")
+                .filter(|t| t.len() >= crate::project_store::TOKEN_MIN && t.bytes().all(|b| b.is_ascii_graphic()))
+                .ok_or("the project store needs NOEVIA_PROJECT_STORE_TOKEN (at least 32 visible ASCII characters)")?;
+            Some(ProjectStoreConfig { port, token })
+        } else {
+            None
+        };
+        let start_id = match get("NOEVIA_START_ID").filter(|v| !v.is_empty()) {
+            Some(id) if server_projects::partial::valid_start_id(&id) => Some(id),
+            Some(_) => {
+                return Err(
+                    "NOEVIA_START_ID must be 32 lowercase hex characters (the web supervisor makes it)"
+                        .into(),
+                )
+            }
+            None if project_store.is_some() => {
+                return Err("NOEVIA_START_ID is required beside Node (the web supervisor makes one per container start, sbstndalton/noevia#1071)".into())
+            }
+            None => None,
+        };
+        // Checked after the project switches so their own refusals come first.
+        let missing: Vec<String> = FRONT_ROUTE_FEATURES
+            .iter()
+            .filter(|(_, compiled)| !compiled)
+            .map(|(name, _)| format!("the front needs compiled {name}"))
+            .collect();
+        if !missing.is_empty() {
+            return Err(missing.join("\n"));
+        }
+        if get("UI_DATA_DIR").is_none_or(|v| v.is_empty()) {
+            return Err("UI_DATA_DIR is required: the front owns sign-in, the account and the front read routes (#1071)".into());
+        }
+        let auth = server_auth::AuthConfig::from_lookup(&get);
+        if let Err(e) = &auth {
+            return Err(format!(
+                "invalid native auth environment (the front owns sign-in, #1071): {e}"
+            ));
+        }
+        let chatgpt = server_features::spec(server_features::Feature::ChatgptOAuth);
+        let feature_env = server_features::parse_env(get(chatgpt.env).as_deref())
+            .map_err(|e| format!("{}: {e}", chatgpt.env))?;
+        let rust_chatgpt_status = Some(ChatgptStatus {
+            feature_env,
+            previous_key_env: RedactedEnv(get("SECRETS_KEY_PREVIOUS")),
+        });
+        let routing_feature_env = if rust_routing_mode.is_some() {
+            let routing = server_features::spec(server_features::Feature::RoutingModes);
+            server_features::parse_env(get(routing.env).as_deref()).map_err(str::to_owned)?
+        } else {
+            None
+        };
+        let mut feature_context_env = [None; 23];
+        for (feature, slot) in server_features::Feature::ALL
+            .into_iter()
+            .zip(&mut feature_context_env)
+        {
+            *slot = server_features::parse_env(get(server_features::spec(feature).env).as_deref())
+                .map_err(str::to_owned)?;
+        }
+        let chat_executor =
+            crate::chat_native::Switch::parse(get("NOEVIA_CHAT_EXECUTOR").as_deref())?;
+        let chat_prepare =
+            crate::chat_prepare_shadow::Switch::parse(get("NOEVIA_CHAT_PREPARE").as_deref())?;
+        let (model_decider, readable) =
+            crate::model_decider::Switch::parse(get(crate::model_decider::SWITCH).as_deref());
+        if !readable {
+            // Fail closed to off; the value is not repeated.
+            eprintln!("model decider: the switch is not unset, 0 or 1; the decider is off");
+        }
         let chat_saves = crate::chat_saves::Switch::parse(
             get(crate::chat_saves::SWITCH).as_deref(),
             get(crate::chat_saves::USAGE_SWITCH).as_deref(),
