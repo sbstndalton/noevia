@@ -281,7 +281,15 @@ function createCodeWorkspaces({ dir, treeRoot = null, owner = null, run = defaul
     // a nested git repo onto the task's branch.
     const home = path.join(trees, '.harness-home', id);
     makeDirs(home);
-    if (mode === 'clone') {
+    // A source with no commit yet cannot get a worktree on git before 2.42 (`worktree add` needs a
+    // commit there; the web image ships 2.39), so such a task gets a clone, which git takes from an
+    // empty repository. Its release fetches the branch back like any clone (noevia#3101).
+    let born = true;
+    if (mode !== 'clone') {
+      try { run([...HOSTILE_OFF, 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], repo, gitEnv()); } catch { born = false; }
+    }
+    const taskMode = born ? mode : 'clone';
+    if (taskMode === 'clone') {
       // --shared: the clone reads the source's objects instead of copying them, so this costs
       // kilobytes. The source must therefore outlive the task, which it does.
       run(['clone', '--quiet', '--shared', repo, tree], undefined, gitEnv());
@@ -300,8 +308,8 @@ function createCodeWorkspaces({ dir, treeRoot = null, owner = null, run = defaul
     // from the SOURCE repository, which is noevia's own; a detached HEAD records `null`.
     let baseBranch = null;
     try { baseBranch = run([...HOSTILE_OFF, 'symbolic-ref', '--quiet', '--short', 'HEAD'], repo, gitEnv()) || null; } catch { /* detached */ }
-    const pins = prepareTree({ repo, tree, home, pinned });
-    return write({ taskId: id, repo, branch: name, path: fs.realpathSync(tree), home, status: 'held', mode, baseSha,
+    const pins = prepareTree({ repo, tree, home, pinned, mode: taskMode });
+    return write({ taskId: id, repo, branch: name, path: fs.realpathSync(tree), home, status: 'held', mode: taskMode, baseSha,
       ...(baseBranch && BRANCH_NAME_OK(baseBranch) ? { baseBranch } : {}),
       // Who to hand the clone BACK to before reading from it: git refuses to read a repository
       // owned by someone else ("dubious ownership"), and that check ignores `-c` and the
@@ -329,9 +337,9 @@ function createCodeWorkspaces({ dir, treeRoot = null, owner = null, run = defaul
    * repository tracks them, the harness's leavings excluded from git, and the tree handed to the
    * harness user. Anything that fails takes the half-made workspace with it. Returns the pins.
    */
-  function prepareTree({ repo, tree, home, pinned }) {
+  function prepareTree({ repo, tree, home, pinned, mode: treeMode }) {
     const undo = () => {
-      if (mode === 'clone') { try { rm(tree); } catch { /* the refusal is what matters */ } }
+      if (treeMode === 'clone') { try { rm(tree); } catch { /* the refusal is what matters */ } }
       else {
         try { run([...HOSTILE_OFF, 'worktree', 'remove', '--force', tree], repo, gitEnv()); } catch { try { rm(tree); } catch { /* likewise */ } }
         try { run([...HOSTILE_OFF, 'worktree', 'prune'], repo, gitEnv()); } catch { /* best effort */ }
@@ -686,7 +694,7 @@ function createCodeWorkspaces({ dir, treeRoot = null, owner = null, run = defaul
       // No -B: the branch exists and carries the earlier rounds' work; resetting it would lose it.
       run(['worktree', 'add', tree, record.branch], record.repo, gitEnv());
     }
-    const pins = prepareTree({ repo: record.repo, tree, home, pinned });
+    const pins = prepareTree({ repo: record.repo, tree, home, pinned, mode: record.mode || 'worktree' });
     const { releasedAt: _r, headSha: _h, error: _e, ...kept } = record;
     return write({ ...kept, path: fs.realpathSync(tree), home, status: 'held', pinned: pins, epoch, claimedAt: now(),
       rounds: (Number.isInteger(record.rounds) ? record.rounds : 1) + 1 });

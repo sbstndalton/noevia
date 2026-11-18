@@ -670,6 +670,25 @@ test('claim on an empty repository (no commits yet) records base and head as nul
   assert.equal(ws.headSha(ids(1)), null);
 });
 
+// noevia#3101: before git 2.42 `worktree add` needs a commit in the source, so an empty
+// repository is claimed as a clone on every git version, and the task's work still reaches it.
+test('a task on an empty repository works in a clone and its work reaches the repository on release', () => {
+  const repo = temp('noevia-empty-repo-');
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, stdio: 'ignore' });
+  const { ws } = workspaces();
+  const claim = ws.claim({ taskId: ids(1), repoPath: repo });
+  assert.equal(claim.mode, 'clone');
+  fs.writeFileSync(path.join(claim.path, 'first.txt'), 'first\n');
+  const released = ws.release({ taskId: ids(1) });
+  assert.equal(released.status, 'released', released.error);
+  assert.equal(fs.existsSync(claim.path), false);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  assert.equal(git('show', `${claim.branch}:first.txt`), 'first');
+  // A repository with a commit keeps the worktree mode.
+  const born = repoWith();
+  assert.equal(ws.claim({ taskId: ids(2), repoPath: born }).mode, 'worktree');
+});
+
 test('headSha never trusts or reads an owner-held tree live, and the trust file is left untouched', () => {
   // Trusting an agent-owned tree here would lift git's "dubious ownership" refusal for a tree
   // the harness fully controls: an agent could point .git/HEAD at a ref that is a symlink to a
