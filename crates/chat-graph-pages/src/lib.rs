@@ -135,7 +135,8 @@ fn prop_value(s: &str) -> String {
 fn page(
     title: &str,
     props: &[(&str, String)],
-    blocks: impl Iterator<Item = String>,
+    total: usize,
+    mut blocks: impl Iterator<Item = String>,
 ) -> (String, bool) {
     let mut out = format!("title:: {title}\n");
     for (k, v) in props {
@@ -143,21 +144,24 @@ fn page(
             out.push_str(&format!("{k}:: {v}\n"));
         }
     }
-    let blocks: Vec<String> = blocks.collect();
-    if blocks.is_empty() {
+    if total == 0 {
         return (out, false);
     }
     out.push('\n');
-    let total = blocks.len();
-    for (i, b) in blocks.iter().enumerate() {
-        if out.len() + b.len() + OMIT_RESERVE > MAX_PAGE_BYTES && i < total {
+    // Lazy: a block is only formatted while the page still has room, so omitted
+    // entries are never rendered.
+    for i in 0..total {
+        let Some(b) = blocks.next() else {
+            break;
+        };
+        if out.len() + b.len() + OMIT_RESERVE > MAX_PAGE_BYTES {
             out.push_str(&format!(
                 "- *[{} further entries omitted: page size limit]*\n",
                 total - i
             ));
             return (out, true);
         }
-        out.push_str(b);
+        out.push_str(&b);
     }
     (out, false)
 }
@@ -302,7 +306,7 @@ pub fn render(input: &GraphInput) -> GraphOutput {
             .messages
             .iter()
             .map(|m| text::message_block(&text::role_label(&m.role), &m.text));
-        let (body, cut) = page(&r.name, &props, blocks);
+        let (body, cut) = page(&r.name, &props, c.messages.len(), blocks);
         out.truncated_pages += usize::from(cut);
         put("pages", &r.name, body, false, &mut files);
     }
@@ -330,14 +334,14 @@ pub fn render(input: &GraphInput) -> GraphOutput {
             .sort_by(|a, b| (a.chat.created_ms, &a.chat.id).cmp(&(b.chat.created_ms, &b.chat.id)));
         let props = [("type", "project".to_string())];
         let blocks = members.iter().map(|m| format!("- [[{}]]\n", m.name));
-        let (body, cut) = page(name, &props, blocks);
+        let (body, cut) = page(name, &props, members.len(), blocks);
         out.truncated_pages += usize::from(cut);
         put("pages", name, body, false, &mut files);
     }
 
     // Topic stubs.
     for t in &topic_pages {
-        let (body, _) = page(t, &[("type", "topic".to_string())], std::iter::empty());
+        let (body, _) = page(t, &[("type", "topic".to_string())], 0, std::iter::empty());
         put("pages", t, body, true, &mut files);
     }
 
@@ -421,4 +425,26 @@ pub fn write_graph(store: &mut dyn GraphStore, graph: &GraphOutput) -> WriteRepo
         }
     }
     r
+}
+
+#[cfg(test)]
+mod lazy_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn omitted_messages_are_never_formatted() {
+        let formatted = Cell::new(0usize);
+        let total = 100;
+        let blocks = (0..total).map(|_| {
+            formatted.set(formatted.get() + 1);
+            format!("- {}\n", "x".repeat(MAX_PAGE_BYTES / 4))
+        });
+        let (body, cut) = page("t", &[], total, blocks);
+        assert!(cut);
+        assert!(body.len() <= MAX_PAGE_BYTES);
+        assert!(body.contains("further entries omitted"));
+        // Only the blocks that fit plus the first one that overflowed are formatted.
+        assert!(formatted.get() <= 4, "formatted {}", formatted.get());
+    }
 }
