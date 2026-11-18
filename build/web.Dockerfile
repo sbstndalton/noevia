@@ -51,6 +51,7 @@ RUN set -e; mkdir -p /out /share/autoengine; \
       cp target/release/noevia-server /out/noevia-server; \
       /out/noevia-server 2>&1 | grep -q NOEVIA_LEGACY_UPSTREAM; \
       if [ -f vendor/ae-plan/Cargo.toml ]; then \
+        (cd vendor/ae-plan && sha256sum -c --quiet SHA256SUMS); \
         cargo build --release --locked --manifest-path vendor/ae-plan/Cargo.toml; \
         cp vendor/ae-plan/target/release/ae-plan /out/ae-plan; \
         cp vendor/ae-plan/share/rules.json vendor/ae-plan/share/ms02-hw-gpu0.json /share/autoengine/; \
