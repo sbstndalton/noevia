@@ -11,6 +11,7 @@ pub mod autotune_cancel_routes;
 pub mod autotune_clear_routes;
 pub mod autotune_read_routes;
 pub mod autotune_resume_routes;
+pub mod autoengine_tune;
 pub mod autotune_runner;
 pub mod autotune_settings_routes;
 pub mod autotune_untuned_routes;
@@ -1049,7 +1050,7 @@ async fn handle(
                 autotune_read_routes::start_is_nodes(
                     req.method().as_str(),
                     p,
-                    app.config.autotune.is_some(),
+                    app.config.autotune.is_some() || app.config.autoengine.is_some(),
                 )
             })
     {

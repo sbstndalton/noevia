@@ -391,6 +391,14 @@ pub async fn call(
     body: &Value,
     timeout: Duration,
 ) -> Option<(u16, Vec<u8>)> {
+    if let Some(tuner) = app.config.autoengine.as_ref() {
+        let ask = wtf16::parse(&body.to_string()).unwrap_or(JValue::Null);
+        let (status, answer) = tuner.bridge(path, &ask).await;
+        return Some((
+            status,
+            wtf16::stringify(&answer).unwrap_or_default().into_bytes(),
+        ));
+    }
     let Some(native) = app.config.autotune.as_ref() else {
         return app.config.research.node_call(path, body, timeout).await;
     };
@@ -413,17 +421,18 @@ pub async fn call(
 pub fn core_routes(
     store: crate::project_store::Store,
     native: Option<Arc<Native>>,
+    tuner: Option<Arc<crate::autoengine_tune::Tuner>>,
 ) -> axum::Router {
     use axum::routing::post;
     let mut router = axum::Router::new();
     for op in ["flush", "state"] {
-        let (store, native) = (store.clone(), native.clone());
+        let (store, native, tuner) = (store.clone(), native.clone(), tuner.clone());
         router = router.route(
             &format!("/v1/autotune/{op}"),
             post(
                 move |headers: axum::http::HeaderMap, raw: axum::body::Bytes| {
-                    let (store, native) = (store.clone(), native.clone());
-                    async move { core_call(store, native, headers, raw, op).await }
+                    let (store, native, tuner) = (store.clone(), native.clone(), tuner.clone());
+                    async move { core_call(store, native, tuner, headers, raw, op).await }
                 },
             ),
         );
@@ -434,6 +443,7 @@ pub fn core_routes(
 async fn core_call(
     store: crate::project_store::Store,
     native: Option<Arc<Native>>,
+    tuner: Option<Arc<crate::autoengine_tune::Tuner>>,
     headers: axum::http::HeaderMap,
     raw: axum::body::Bytes,
     op: &'static str,
@@ -460,10 +470,13 @@ async fn core_call(
                 JValue::obj([("error", JValue::from("invalid JSON"))]),
             );
         }
+        // The autoengine tuner leaves nothing to re-read before a load (its save re-reads), but it
+        // is "tuning" while it runs.
+        let running = tuner.as_ref().is_some_and(|t| t.running());
         return answer(
             StatusCode::OK,
             if op == "state" {
-                JValue::obj([("running", JValue::Bool(false))])
+                JValue::obj([("running", JValue::Bool(running))])
             } else {
                 JValue::obj([("flushed", JValue::Bool(true))])
             },
