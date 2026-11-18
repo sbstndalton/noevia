@@ -292,8 +292,9 @@ def test_raw_native_text_covers_first_to_stop_and_stringifies():
 
     out, _ = run_raw({1: ["a"]}, count=3, doc_pages=[1, 2, 3], native_text=native)
     assert calls == [("/unused", [1, 2, 3])]
-    assert out["native"] == {"1": {"visible": 3}, "2": {"visible": 0}, "3": {"visible": 5}}
-    assert engine.follow({"native": 3, "visible": 100}) == {"text": "three", "whole": True}
+    assert out["native"] == {"1": {"length": 3, "visible": 3}, "2": {"length": 0, "visible": 0},
+                             "3": {"length": 5, "visible": 5}}
+    assert engine.follow({"native": 3, "from": 0, "chars": 100}) == {"text": "three", "whole": True}
 
 
 def test_raw_native_text_never_reads_past_the_range_or_the_known_total():
@@ -312,7 +313,7 @@ def test_raw_native_is_none_when_native_text_raises_and_the_rest_survives():
     assert out["native"] is None
     assert out["pages"] == {"1": {"length": 1, "visible": 1}}
     with pytest.raises(ValueError):
-        engine.follow({"native": 1, "visible": 1})
+        engine.follow({"native": 1, "from": 0, "chars": 1})
 
 
 def test_raw_pictures_are_none_without_figures_and_for_image_inputs():
@@ -344,6 +345,15 @@ def test_raw_pictures_is_a_count_and_picture_entries_carry_no_image_bytes():
     assert "PNG" not in json.dumps(out)
 
 
+def test_picture_caption_and_text_come_back_stripped_and_cut():
+    found = [(1, FakeImage(), "  " + "c" * 1000 + "  ", "\n" + "t " * 5000), (1, FakeImage(), " \t ", None)]
+    run_raw({1: ["a"]}, figures=True, pictures_from=lambda _d: found)
+    first = engine.follow({"picture": 0})
+    assert first["caption"] == "c" * 300
+    assert first["text"] == ("t " * 5000).strip()[:4000] and len(first["text"]) == 4000
+    assert engine.follow({"picture": 1}) == {"page": 1, "image": True, "caption": "", "text": ""}
+
+
 # ── follow() ──────────────────────────────────────────────────────────────────────────────────────
 def test_follow_text_slices_the_joined_page_text_by_characters():
     run_raw({1: ["äb😀", "cd"], 2: []})
@@ -361,26 +371,36 @@ def test_follow_text_rejects_bad_pages_and_counts():
             engine.follow(bad)
 
 
-def test_follow_native_is_the_shortest_prefix_with_that_many_visible_characters():
-    run_raw({1: ["a"]}, count=2, doc_pages=[1, 2], native_text=lambda p, n: {1: "  ab \n cd  ", 2: "   "})
-    assert engine.follow({"native": 1, "visible": 1}) == {"text": "  a", "whole": False}
-    assert engine.follow({"native": 1, "visible": 3}) == {"text": "  ab \n c", "whole": False}
-    assert engine.follow({"native": 1, "visible": 4}) == {"text": "  ab \n cd", "whole": False}
-    assert engine.follow({"native": 1, "visible": 5}) == {"text": "  ab \n cd  ", "whole": True}
-    assert engine.follow({"native": 1, "visible": 0}) == {"text": "", "whole": False}
-    assert engine.follow({"native": 2, "visible": 1}) == {"text": "   ", "whole": True}
-    assert engine.follow({"native": 2, "visible": 0}) == {"text": "", "whole": False}
+def test_follow_native_is_a_raw_slice_of_the_layer_and_says_when_it_reaches_the_end():
+    run_raw({1: ["a"]}, count=2, doc_pages=[1, 2], native_text=lambda p, n: {1: "  ab \n cd  ", 2: ""})
+    assert engine.follow({"native": 1, "from": 0, "chars": 3}) == {"text": "  a", "whole": False}
+    assert engine.follow({"native": 1, "from": 3, "chars": 5}) == {"text": "b \n cd", "whole": False}
+    assert engine.follow({"native": 1, "from": 8, "chars": 3}) == {"text": "  ", "whole": True}
+    assert engine.follow({"native": 1, "from": 0, "chars": 11}) == {"text": "  ab \n cd  ", "whole": True}
+    assert engine.follow({"native": 1, "from": 20, "chars": 3}) == {"text": "", "whole": True}
+    assert engine.follow({"native": 2, "from": 0, "chars": 4}) == {"text": "", "whole": True}
+    for bad in [{"native": 1, "from": -1, "chars": 1}, {"native": 1, "from": 0, "chars": -1},
+                {"native": 1, "from": True, "chars": 1}, {"native": 3, "from": 0, "chars": 1},
+                {"native": 1, "visible": 1}, {"native": 1, "from": 0}]:
+        with pytest.raises(ValueError):
+            engine.follow(bad)
 
 
-def test_follow_native_whole_when_the_last_visible_character_is_the_end():
-    run_raw({1: ["a"]}, native_text=lambda p, n: {1: "ab"})
-    assert engine.follow({"native": 1, "visible": 2}) == {"text": "ab", "whole": True}
+def test_raw_native_reports_length_and_visible_characters():
+    out, _ = run_raw({1: ["a"]}, native_text=lambda p, n: {1: "  ab \n cd  "})
+    assert out["native"] == {"1": {"length": 11, "visible": 4}}
+
+
+def test_follow_native_slice_is_at_most_the_asked_chunk():
+    run_raw({1: ["a"]}, native_text=lambda p, n: {1: " " * 1_000_000})
+    reply = engine.follow({"native": 1, "from": 10, "chars": 262_144})
+    assert len(reply["text"]) == 262_144 and reply["whole"] is False
 
 
 def test_follow_native_without_a_layer_raises():
     run_raw({1: ["a"]}, name="memo.docx")
     with pytest.raises(ValueError):
-        engine.follow({"native": 1, "visible": 1})
+        engine.follow({"native": 1, "from": 0, "chars": 1})
 
 
 def test_a_large_page_is_never_sent_whole():

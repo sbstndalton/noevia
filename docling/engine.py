@@ -12,15 +12,17 @@ crates/docling-extract/src/raw.rs). Python only measures and slices, Rust decide
     {"page_count", "converted_pages", "grouped_last",
      "pages": {"<n>": {"length", "visible"}}   (the range's pages: characters of the joined text, and
                                                  how many of them are not whitespace),
-     "native": {"<n>": {"visible"}} | null     (PDFs: the text layer's visible characters; null = failed),
+     "native": {"<n>": {"length", "visible"}} | null   (PDFs: the text layer's characters and visible
+                                                 characters; null = failed),
      "pictures": count | null}.
     The joined page texts, the raw text layers, the pictures and the encoder stay cached for `follow`.
   * `follow(request)`, any number of times until the next `raw`: one slice of that cache, at most about a
     page cap (or one picture) per reply:
       {"text": n, "chars": k}      -> {"text": the first k characters of page n's joined text}
-      {"native": n, "visible": k}  -> {"text": the shortest prefix of page n's text layer with k visible
-                                       characters (all of it when it has fewer), "whole": bool}
-      {"picture": i}               -> {"page", "image", "caption", "text"} (no image bytes)
+      {"native": n, "from": o, "chars": c}
+                                   -> {"text": page n's raw text layer [o:o+c], "whole": o + c reaches its end}
+      {"picture": i}               -> {"page", "image", "caption", "text"} (no image bytes; caption and text
+                                       already stripped and cut to 300 / 4000 characters)
       {"png": i}                   -> {"png": base64 | null}
       {"release": true}            -> null, drops the cache
     The native server asks only for what its caps still allow, so no reply is larger than one page cap.
@@ -271,7 +273,8 @@ def raw(path, name, figures=False, pages=None, convert=_convert, pages_from=_pag
         try:
             layer = native_text(path, list(range(first, stop + 1))) or {}
             cache["native"] = {int(n): str(text or "") for n, text in layer.items()}
-            out["native"] = {str(n): {"visible": _visible(text)} for n, text in cache["native"].items()}
+            out["native"] = {str(n): {"length": len(text), "visible": _visible(text)}
+                             for n, text in cache["native"].items()}
         except Exception:
             pass
     if figures and suffix not in IMAGE_SUFFIXES:
@@ -310,27 +313,20 @@ def follow(request):
         if chars < 0 or page not in _cache["texts"]:
             raise ValueError("no such page")
         return {"text": _cache["texts"][page][:chars]}
-    if keys == {"native", "visible"}:
-        page, wanted = _index(request["native"]), _index(request["visible"])
-        if wanted < 0 or page not in _cache["native"]:
+    if keys == {"native", "from", "chars"}:
+        page, start, chars = _index(request["native"]), _index(request["from"]), _index(request["chars"])
+        if start < 0 or chars < 0 or page not in _cache["native"]:
             raise ValueError("no such page")
         text = _cache["native"][page]
-        end, seen = (0, 0) if wanted == 0 else (len(text), 0)
-        if wanted > 0:
-            for position, ch in enumerate(text):
-                if not ch.isspace():
-                    seen += 1
-                    if seen >= wanted:
-                        end = position + 1
-                        break
-        return {"text": text[:end], "whole": end == len(text)}
+        return {"text": text[start:start + chars], "whole": start + chars >= len(text)}
     if keys == {"picture"}:
         index = _index(request["picture"])
         if not 0 <= index < len(_cache["pictures"]):
             raise ValueError("no such picture")
         page, image, caption, text = _cache["pictures"][index]
-        return {"page": page, "image": image is not None, "caption": str(caption or ""),
-                "text": str(text or "")}
+        # The form extract.py returns: stripped, then cut (the policy keeps them as they are).
+        return {"page": page, "image": image is not None, "caption": str(caption or "").strip()[:300],
+                "text": str(text or "").strip()[:4000]}
     if keys == {"png"}:
         index = _index(request["png"])
         if not 0 <= index < len(_cache["pictures"]) or _cache["pictures"][index][1] is None:
