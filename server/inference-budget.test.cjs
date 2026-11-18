@@ -417,19 +417,7 @@ test('other engine callers admit their model first and stop cleanly when refused
   const probe = createVisionProbe({ fetchImpl: async () => { probed++; return { ok: true }; }, admit: async () => { throw refusal; } });
   assert.deepEqual(await probe('http://llama:8080', {}, 'big'), { supported: false, reason: 'big needs about 30 GiB to load' });
   assert.equal(probed, 0);
-  // Planner review
-  const { createEngineReviewer } = require('./code-review.cjs');
-  let reviewed = 0;
-  const reviewer = createEngineReviewer({ engine: () => ({ baseUrl: 'http://llama:8080/v1', model: 'big' }), fetch: async () => { reviewed++; return { ok: true, json: async () => ({}) }; }, admit: async () => { throw refusal; } });
-  await assert.rejects(reviewer.review({ instructions: 'x', context: 'y', schema: {} }), /over/);
-  assert.equal(reviewed, 0);
-  // Planner plan
-  const { createPlannerPlan } = require('./planner-plan.cjs');
-  let planned = 0;
-  const planner = createPlannerPlan({ enabled: () => true, engine: () => ({ baseUrl: 'http://llama:8080/v1', model: 'big' }), fetch: async () => { planned++; return { ok: false, status: 500 }; }, admit: async () => { throw refusal; } });
-  const plan = await planner.generate({ state: { taskId: 'task-1', tenantId: 'tenant-a', request: 'Summarise three synthetic notes.', projectInstructions: 'Keep answers short.', capabilities: [{ name: 'read' }] } });
-  assert.equal(planned, 0);
-  assert.deepEqual(plan, { ok: false, code: 'over_budget', reason: 'big needs about 30 GiB to load' });
+  // Removed with the Node Code executor (the Rust front's crates replay these): the Planner review and Planner plan admission checks (createEngineReviewer / createPlannerPlan).
 });
 
 test('the embed parity check samples many strings and requires cosine and top-5 retrieval agreement', async () => {

@@ -1,12 +1,13 @@
 'use strict';
-// Rust port track R7: with NOEVIA_CODE_EXECUTOR=rust the Rust front runs Code tasks (start, approve, cancel, the
-// harness, the job store) and this process runs none. Unset (the default), nothing here changes anything.
+// Rust port track R7: the Rust front runs every Code task (start, approve, cancel, the harness, the pipeline, the review
+// gate, the job store); this process runs none and has no Code service or routes any more (area cw). The retired
+// switch NOEVIA_CODE_EXECUTOR is no longer read: the front owns Code whatever it says.
 //
-// When the front owns Code mode:
-//   - code-service.cjs never recovers a tenant's code journals or worktrees (the front's own live tasks would be
-//     marked interrupted) and refuses start, decide and cancel with REFUSED; reading a task list still works;
-//   - the task facts bridge (rust-task-facts.cjs) answers the flag only, and the front adds its own facts;
-//   - this bridge answers what only this process knows for one start:
+// What follows from that:
+//   - the task facts bridge (rust-task-facts.cjs) answers the Code flag only, and the front adds its own facts;
+//   - a Cowork start from chat that the front leaves here is refused with REFUSED (409);
+//   - this bridge answers what only this process still knows for one start (the front builds the rest itself,
+//     noevia-rs code_facts.rs: it reads `paused` and, with no Code or Smart role set, the engine's model from here):
 //
 //   POST /internal/code/engine {user, projectId}
 //     -> {engine: {baseUrl, apiKey, model, contextTokens}|null, machine, paused, context}
@@ -26,8 +27,10 @@ const { trustedFront } = require('./trusted-front.cjs');
 const PATH = '/internal/code/engine';
 const REFUSED = 'Code tasks run in the native executor on this server.';
 
-/** Whether the Rust front owns Code tasks (NOEVIA_CODE_EXECUTOR=rust). */
-function frontOwnsCode(env = process.env) { return env.NOEVIA_CODE_EXECUTOR === 'rust'; }
+/** The retired switch's name, kept for the release kit's switch inventory (deploy/release-kit/switch-code.txt). */
+const SWITCH = 'NOEVIA_CODE_EXECUTOR';
+/** Whether the Rust front owns Code tasks: always, whatever the retired switch says. */
+function frontOwnsCode() { return true; }
 
 /** The role engine's endpoint, without the provider record itself (only its JSON-schema capability). */
 function roleFacts(endpoint) {
@@ -68,4 +71,4 @@ function createCodeEngineBridge({ secret, json, readJson, asUser, getProject, en
   };
 }
 
-module.exports = { PATH, REFUSED, frontOwnsCode, createCodeEngineBridge };
+module.exports = { PATH, REFUSED, SWITCH, frontOwnsCode, createCodeEngineBridge };

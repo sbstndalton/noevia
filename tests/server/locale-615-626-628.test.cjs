@@ -133,9 +133,7 @@ test('#627 the Code tab’s architect options and their reasons have catalogue k
   for (const id of ['direct', 'local', 'frontier']) for (const part of ['label', 'reason']) for (const locale of LOCALES) assert.ok(core.translate(locale, `code.prep.${id}.${part}`) !== `code.prep.${id}.${part}`, `${locale} code.prep.${id}.${part}`);
   assert.equal(tFor('de-DE')('code.prep.local.label'), 'Lokaler Architekt');
   assert.equal(tFor('fr-FR')('code.prep.frontier.label'), 'Architecte frontière');
-  // Those are the server's own labels; the catalogue is keyed by their ids.
-  const service = read('server/code-service.cjs');
-  for (const [id, label] of [['local', 'Local architect'], ['frontier', 'Frontier architect']]) assert.ok(service.includes(`id: '${id}', label: '${label}'`), id);
+  // Those are the server's own labels (now the Rust front's, noevia-rs crates/code-harness); the catalogue is keyed by their ids.
   assert.equal(EN['code.prep.local.label'], 'Local architect');
   assert.equal(EN['code.prep.frontier.label'], 'Frontier architect');
 });
