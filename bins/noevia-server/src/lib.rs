@@ -43,9 +43,11 @@ pub mod connector_routes;
 // Track R5: the chat's get_current_time in the front (NOEVIA_RUST_CURRENT_TIME).
 pub mod current_time_tool;
 pub mod decision_settings_routes;
+pub mod decision_state;
 pub mod delete_model;
 pub mod diary_backup;
 pub mod diary_routes;
+pub mod document_workers;
 pub mod edit_target_native;
 pub mod embedding_admin_routes;
 pub mod embedding_background;
