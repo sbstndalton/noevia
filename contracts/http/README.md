@@ -317,8 +317,9 @@ lease authority (an inference is refused while a lease is held, and no lease is 
 while a front-latched inference runs), and the inference gate's lease for an engine step. The memory budget check
 before a load stays Node's decision: every engine step asks `/internal/model-maintenance/load-refusal` before the
 queue; Node's refusal is the step's (409, its words and code), and with no answer from Node the step is refused (503),
-so no load is unchecked. An engine address with no inference gate refuses the step (502) rather than run it unqueued,
-so the switch needs the gate deployed. Not held there yet, and therefore reasons not to set the switch in production:
+so no load is unchecked. An engine address with no inference gate (its lease path answers 404, as the live engine
+stack's router does) runs the step as Node does: on that budget check, with no queue lease, the router's own queue
+deciding; any other answer from the lease path refuses the step (502). Not held there yet, and therefore reasons not to set the switch in production:
 the auto-tuner's owed re-read (Node's `prepareLoad` → `flushReload`), the backfill's pause during a Diary exchange, and
 Node's own view of the front's counts (Node's titles and background work no longer see a front turn as busy).
 

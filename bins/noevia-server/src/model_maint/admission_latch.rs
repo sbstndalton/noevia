@@ -12,8 +12,9 @@
 //!   Node ([`lease::Authority::enter_inference`], [`super::Maint::acquire`]);
 //! - **the engine's one-model queue** (`modelManager.acquireLease`): the inference gate's lease
 //!   ([`gate::Gate::lease`]), its refusal in the gate's words. Where nothing at the engine address is
-//!   a gate the step is refused (502, the engine's own "not answering"): Node ran such a step with the
-//!   budget check alone, this front does not run it at all, so nothing uses the engine unqueued;
+//!   a gate (a router without one answers its lease path 404, as the live engine stack does) the step
+//!   runs as in Node: with the budget check below and no queue lease, the router's own queue deciding
+//!   (inference-gate-client.cjs `acquire` → null). Any other answer from the lease path refuses it;
 //! - **the memory budget check before a load** (`prepareLoad` → `overBudget`): still Node's decision,
 //!   asked of it for every engine step before the queue ([`super::node_lease::NodeLeases::load_refusal`],
 //!   core model-load-refusal.cjs). Its refusal is the step's (409, Node's words and code); with no
@@ -29,7 +30,8 @@
 //! happen under a lease whose model was checked. Nor can the same model be loaded again under it: a
 //! forced preset reload or a forced unload of its model ends the lease, and a lease whose model is
 //! being reloaded or unloaded or no longer holds the slot is ended when it is next used
-//! (`lease_unknown`), so the turn asks again and its next load is checked again.
+//! (`lease_unknown`), so the turn asks again and its next load is checked again. Without a gate
+//! there is no queue lease to end: each engine step is checked on its own, as in Node.
 //!
 //! What it does not hold, because the decision is still in Node's memory (each is named in #2972's
 //! follow-ups; the switch must not be set in production before they are settled):
@@ -179,9 +181,14 @@ impl Holds for NativeHolds {
                 l = tokio::time::timeout(max_wait, gate.lease(model)) => l,
             };
             let held = match asked {
-                // Nothing at the engine address is a gate: nothing would queue this step behind the
-                // model in use, so it does not run.
-                Ok(Ok(None)) => return Err(refusal(gate::LeaseRefusal::unavailable())),
+                // Nothing at the engine address is a gate (404 without a gate refusal): as in Node,
+                // the step runs on the budget check above, the router's own queue deciding.
+                Ok(Ok(None)) => {
+                    return Ok(GateLease {
+                        header: None,
+                        release: Leave::none(),
+                    })
+                }
                 Ok(Ok(Some(held))) => held,
                 Ok(Err(refused)) => return Err(refusal(refused)),
                 // Still queued after the longest wait: the busy refusal.
@@ -388,8 +395,17 @@ mod tests {
     }
 
     /// Node and an engine address with no gate, on one port: Node answers the budget check with
-    /// `budget` (status, body), every gate path is a plain 404. Counts the asks of each.
+    /// `budget` (status, body), every gate path 404 as the sandbox's stub router does
+    /// (agents/sandbox qa-sandbox.sh: `{"error":"no gate here"}`). Counts the asks of each.
     async fn stub(budget: (u16, &'static str)) -> (u16, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        stub_gate(budget, 404).await
+    }
+
+    /// [`stub`] whose gate paths answer `gate_status` (with the same body, which is no gate's).
+    async fn stub_gate(
+        budget: (u16, &'static str),
+        gate_status: u16,
+    ) -> (u16, Arc<AtomicUsize>, Arc<AtomicUsize>) {
         use axum::{
             body::Body,
             http::{Request, Response},
@@ -407,10 +423,14 @@ mod tests {
                         .status(budget.0)
                         .body(Body::from(budget.1))
                         .unwrap()
+                } else if r.uri().path().contains("/gate/") {
+                    queued.fetch_add(1, Ordering::SeqCst);
+                    Response::builder()
+                        .status(gate_status)
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"error":"no gate here"}"#))
+                        .unwrap()
                 } else {
-                    if r.uri().path().contains("/gate/") {
-                        queued.fetch_add(1, Ordering::SeqCst);
-                    }
                     Response::builder().status(404).body(Body::empty()).unwrap()
                 }
             }
@@ -490,14 +510,58 @@ mod tests {
         assert_eq!(queued.load(Ordering::SeqCst), 0);
     }
 
+    /// The sandbox's stub-engine chat turn with the switch on (gate-b FINDINGS on rs#609 @ff8d3d3d):
+    /// the engine address is a router without a gate, as the live engine stack is. Two turns, each a
+    /// chat lease then the engine step's own lease, are admitted on Node's budget check alone, hold
+    /// no queue lease and give everything back, as Node's latch does (`acquire` → null).
     #[tokio::test]
-    async fn a_missing_gate_fails_closed() {
-        // The budget allows the model, but nothing at the engine address is a gate.
-        let (port, checks, queued) = stub((200, r#"{"refusal":null}"#)).await;
+    async fn a_router_without_a_gate_runs_the_turn_on_the_budget_check() {
+        let (port, checks, queued) = stub(FITS).await;
         let m = maint_at(Some("rust"), port);
         let holds = NativeHolds::new(Arc::clone(&m));
         let never = Cancel::new();
-        assert_eq!(holds.budget("qa-model", &never).await, Ok(()));
+        let got = holds
+            .gate("qa-model", Duration::from_secs(5), &never)
+            .unwrap()
+            .await
+            .unwrap();
+        assert_eq!(got.header, None);
+        drop(got.release);
+        assert_eq!(
+            (checks.load(Ordering::SeqCst), queued.load(Ordering::SeqCst)),
+            (1, 1),
+            "the budget asked once, before the queue that is not there"
+        );
+        let r = registry(&m);
+        for turn in ["a", "b"] {
+            let (chat, step) = (turn.repeat(32), format!("{turn}1").repeat(16));
+            let got = r
+                .put(&chat, fence(), &json!({"gate": "chat"}), &never)
+                .await
+                .unwrap();
+            assert_eq!(got.status, 201, "{turn}: chat");
+            let got = r.put(&step, fence(), &engine_ask(), &never).await.unwrap();
+            assert_eq!((got.status, got.code), (201, None), "{turn}: engine step");
+            assert_eq!(got.body.unwrap().get("headers"), None, "{turn}: no queue lease");
+            assert_eq!((r.size(), m.authority.inferences()), (2, 2), "{turn}");
+            assert_eq!(r.give_back(&step).status, 204);
+            assert_eq!(r.give_back(&chat).status, 204);
+            assert_eq!((r.size(), m.authority.inferences()), (0, 0), "{turn}");
+        }
+        assert_eq!(
+            (checks.load(Ordering::SeqCst), queued.load(Ordering::SeqCst)),
+            (3, 3),
+            "every engine step was checked against the budget"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lease_path_that_answers_neither_a_grant_nor_404_fails_closed() {
+        // The budget allows the model, but the lease path answers 503 with no gate refusal.
+        let (port, checks, queued) = stub_gate(FITS, 503).await;
+        let m = maint_at(Some("rust"), port);
+        let holds = NativeHolds::new(Arc::clone(&m));
+        let never = Cancel::new();
         let asked = holds
             .gate("qa-model", Duration::from_secs(5), &never)
             .unwrap()
@@ -509,7 +573,7 @@ mod tests {
         );
         assert_eq!(
             (checks.load(Ordering::SeqCst), queued.load(Ordering::SeqCst)),
-            (2, 1)
+            (1, 1)
         );
         let r = registry(&m);
         let got = r
