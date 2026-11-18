@@ -31,14 +31,16 @@ impl Card {
     }
 
     pub fn parse_at(&self, rev: &str) -> CardSettings {
-        let s = |b: &Option<Vec<u8>>| b.as_deref().map(|bytes| Source { bytes, revision: rev });
+        fn s<'a>(b: &'a Option<Vec<u8>>, rev: &'a str) -> Option<Source<'a>> {
+            b.as_deref().map(|bytes| Source { bytes, revision: rev })
+        }
         parse(&Inputs {
-            readme: s(&self.readme),
-            generation_config: s(&self.generation_config),
-            config: s(&self.config),
-            tokenizer_config: s(&self.tokenizer_config),
-            chat_template: s(&self.chat_template),
-            quant_readme: s(&self.quant_readme),
+            readme: s(&self.readme, rev),
+            generation_config: s(&self.generation_config, rev),
+            config: s(&self.config, rev),
+            tokenizer_config: s(&self.tokenizer_config, rev),
+            chat_template: s(&self.chat_template, rev),
+            quant_readme: s(&self.quant_readme, rev),
         })
     }
 

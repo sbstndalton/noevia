@@ -403,6 +403,8 @@ pub struct Skip {
 /// Everything read from a card.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct CardSettings {
+    /// Serialized keyed by [`Mode::name`] (`thinking/general`).
+    #[serde(serialize_with = "modes_by_name")]
     pub modes: BTreeMap<Mode, ModeSettings>,
     pub thinking_toggle: Option<Field<ThinkingToggle>>,
     pub thinking_default: Option<Field<ThinkingDefault>>,
@@ -421,6 +423,10 @@ pub struct CardSettings {
     pub skipped: Vec<Skip>,
     /// A record list or the mode map hit [`MAX_RECORDS`].
     pub truncated: bool,
+}
+
+fn modes_by_name<S: serde::Serializer>(modes: &BTreeMap<Mode, ModeSettings>, ser: S) -> Result<S::Ok, S::Error> {
+    ser.collect_map(modes.iter().map(|(m, v)| (m.name(), v)))
 }
 
 /// A value that can be shown in a conflict record (typed, never card text).
