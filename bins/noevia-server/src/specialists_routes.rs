@@ -566,8 +566,93 @@ pub async fn page_save_internal(
 /// The longest a page save waits under the writer lock for core's fence answer (its own check gives up at 5 s).
 const UNDER_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
 
+/// Page saves in flight at once, over all accounts and for one account. Sealed: no request or setting raises them.
+const PAGE_SAVES: usize = 32;
+const PAGE_SAVES_PER_ACCOUNT: usize = 4;
+
+/// noevia-rs#566 review: the page saves admitted to the blocking pool. A save may wait there for its account's
+/// lock, its file's lock and core's fence answer, so it takes a place here first, without waiting: none free for
+/// its account or at all is 503 at once, nothing queued. One account can fill only its own places, so its slow
+/// saves never hold up another account's.
+#[derive(Debug)]
+pub struct PageSaveAdmission {
+    all: usize,
+    per_account: usize,
+    held: std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, usize>>,
+}
+
+/// One admitted save's place, given back when the blocking work ends (dropped there, not with the request).
+#[derive(Debug)]
+struct PageSavePlace {
+    of: Arc<PageSaveAdmission>,
+    account: std::path::PathBuf,
+}
+
+impl PageSaveAdmission {
+    pub fn new(all: usize, per_account: usize) -> Arc<Self> {
+        Arc::new(Self {
+            all,
+            per_account,
+            held: std::sync::Mutex::default(),
+        })
+    }
+
+    fn held(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<std::path::PathBuf, usize>> {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The saves holding a place now.
+    pub fn in_flight(&self) -> usize {
+        self.held().values().sum()
+    }
+
+    fn admit(self: &Arc<Self>, account: &std::path::Path) -> Option<PageSavePlace> {
+        let mut held = self.held();
+        let mine = held.get(account).copied().unwrap_or(0);
+        if mine >= self.per_account || held.values().sum::<usize>() >= self.all {
+            return None;
+        }
+        held.insert(account.to_path_buf(), mine + 1);
+        Some(PageSavePlace {
+            of: Arc::clone(self),
+            account: account.to_path_buf(),
+        })
+    }
+}
+
+impl Drop for PageSavePlace {
+    fn drop(&mut self) {
+        let mut held = self.of.held();
+        match held.get_mut(&self.account) {
+            Some(n) if *n > 1 => *n -= 1,
+            _ => {
+                held.remove(&self.account);
+            }
+        }
+    }
+}
+
+fn page_saves() -> &'static Arc<PageSaveAdmission> {
+    static ALL: std::sync::OnceLock<Arc<PageSaveAdmission>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| PageSaveAdmission::new(PAGE_SAVES, PAGE_SAVES_PER_ACCOUNT))
+}
+
 /// [`page_save_internal`] with the fence a lease names made by `fence_of` (the tests' fence).
 pub async fn page_save_fenced(
+    data_dir: std::path::PathBuf,
+    raw: &[u8],
+    fence_of: impl FnOnce(String) -> crate::write_fence::WriteFence,
+) -> Response<Body> {
+    page_save_admitted(page_saves(), data_dir, raw, fence_of).await
+}
+
+/// [`page_save_fenced`] admitted by `admission` (the server's own, or a test's).
+pub async fn page_save_admitted(
+    admission: &Arc<PageSaveAdmission>,
     data_dir: std::path::PathBuf,
     raw: &[u8],
     fence_of: impl FnOnce(String) -> crate::write_fence::WriteFence,
@@ -597,10 +682,15 @@ pub async fn page_save_fenced(
     let Ok(dir) = server_projects::store::user_dir(&data_dir, &call.user) else {
         return invalid("invalid user");
     };
+    // Before the blocking pool and before the fence is made: no place, no work.
+    let Some(place) = admission.admit(&dir) else {
+        return answer(&Error::Busy);
+    };
     let fence = lease.map(fence_of);
     let runtime = tokio::runtime::Handle::current();
     let store = Store::new(dir);
     run(store, move |s| {
+        let _place = place;
         // Review B1: asked on the blocking thread holding the account's lock and the destination file's writer
         // lock, right before the write, so a save queued behind another (or behind either lock) cannot land after
         // a revoke. Only that account and that file are held over the ask, and every wait for them is bounded
@@ -720,6 +810,27 @@ mod tests {
             res.headers().get(header::RETRY_AFTER),
             Some(&HeaderValue::from_static("1"))
         );
+    }
+
+    #[test]
+    fn a_page_save_takes_a_place_or_is_turned_away() {
+        let all = PageSaveAdmission::new(3, 2);
+        let (a, b, c) = (
+            std::path::Path::new("a"),
+            std::path::Path::new("b"),
+            std::path::Path::new("c"),
+        );
+        let (first, second) = (all.admit(a), all.admit(a));
+        assert!(first.is_some() && second.is_some());
+        assert!(all.admit(a).is_none(), "the account's places are taken");
+        let other = all.admit(b);
+        assert!(other.is_some());
+        assert!(all.admit(c).is_none(), "every place is taken");
+        assert_eq!(all.in_flight(), 3);
+        drop(first);
+        assert_eq!(all.in_flight(), 2);
+        assert!(all.admit(c).is_some());
+        assert_eq!(all.in_flight(), 2, "a place dropped is given back");
     }
 
     #[test]
