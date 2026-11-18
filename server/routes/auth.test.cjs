@@ -1,6 +1,6 @@
 'use strict';
 // The account mount over a fake auth service: the administrator gate on
-// /api/admin/* and the secrets rotation. Everything else that was here is the Rust front's (#1071), and
+// /api/admin/*. The secrets rotation is the front's (noevia-rs secrets_rotate_routes.rs). Everything else that was here is the Rust front's (#1071), and
 // since #2190/#2191 round 9 so is deleting an account (rust-admin-users.cjs). The session and CSRF checks before the mount are the router's.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -12,7 +12,6 @@ function fixture() {
   const routes = createAuthRoutes({
     json: (res, status, body) => { sent.push({ status, body }); },
     readJson: async (req) => { let s = ''; for await (const c of req) s += c; return s ? JSON.parse(s) : {}; },
-    rotateSecrets: (actorId) => { calls.push(['rotate', actorId]); return { rotated: 0 }; },
   });
   const call = (mount, method, path, body, { role = 'member', legacy = false, session } = {}) => {
     const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]);
@@ -56,9 +55,9 @@ test('the admin routes Node still answers refuse members first', async () => {
   assert.deepEqual(f.calls, []);
   await f.call('account', 'GET', '/api/admin/nothing', undefined, { role: 'admin' });
   assert.deepEqual(f.sent.pop(), { status: 404, body: { error: 'not found' } });
+  // The secrets rotation is the front's: this mount has no handler for it either.
   await f.call('account', 'POST', '/api/admin/secrets/rotate', undefined, { role: 'admin' });
-  assert.deepEqual(f.sent.pop(), { status: 200, body: { rotated: 0 } });
-  assert.deepEqual(f.calls.pop(), ['rotate', 'u1']);
+  assert.deepEqual(f.sent.pop(), { status: 404, body: { error: 'not found' } });
   // Deleting an account is the Rust front's (rust-admin-users.cjs refuses it first): this mount has no handler.
   await f.call('account', 'DELETE', '/api/admin/users/u2', { username: 'two' }, { role: 'admin' });
   assert.deepEqual(f.sent.pop(), { status: 404, body: { error: 'not found' } });

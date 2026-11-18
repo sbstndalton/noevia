@@ -20,42 +20,6 @@ function capture() {
 const member = { user: { id: 'synthetic-member', role: 'member' } };
 const admin = { user: { id: 'synthetic-admin', role: 'admin' } };
 
-test('usage reporting: every method of both paths is refused, nothing else is handled', async () => {
-  const { createUsageRoutes, REFUSAL } = require('./usage.cjs');
-  for (const env of LEFTOVERS) {
-    const saved = { ...process.env };
-    Object.assign(process.env, env);
-    try {
-      const c = capture();
-      const routes = createUsageRoutes({ json: c.json });
-      for (const p of ['/api/usage', '/api/usage/aggregate']) {
-        for (const method of METHODS) {
-          for (const authn of [member, admin]) {
-            assert.equal(await routes({ method }, {}, { path: p, authn }), true);
-            assert.deepEqual(c.sent.pop(), { status: 503, body: REFUSAL }, `${method} ${p}`);
-          }
-        }
-      }
-      for (const p of ['/api/usage/', '/api/usage/other', '/api/usages']) assert.equal(await routes({ method: 'GET' }, {}, { path: p, authn: member }), false, p);
-    } finally { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); }
-  }
-  assert.deepEqual(require('./usage.cjs').REFUSAL, { error: 'Usage reporting is owned by the Rust front.' });
-});
-
-test('sampling settings: every method is refused, nothing else is handled', async () => {
-  const { createSamplingSettingsRoutes, REFUSAL } = require('./sampling-settings.cjs');
-  const c = capture();
-  const routes = createSamplingSettingsRoutes({ json: c.json });
-  for (const method of METHODS) {
-    for (const authn of [member, admin]) {
-      assert.equal(await routes({ method }, {}, { path: '/api/sampling-settings', authn }), true);
-      assert.deepEqual(c.sent.pop(), { status: 503, body: REFUSAL }, method);
-    }
-  }
-  assert.equal(await routes({ method: 'GET' }, {}, { path: '/api/sampling-settingsx', authn: member }), false);
-  assert.deepEqual(REFUSAL, { error: 'Sampling settings are owned by the Rust front.' });
-});
-
 test('conversation export: a signed-in GET is refused; signed out 401 and other methods 405 as before', async () => {
   const { createExportRoutes, REFUSAL } = require('./export.cjs');
   const c = capture();

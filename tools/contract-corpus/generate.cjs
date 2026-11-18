@@ -219,9 +219,9 @@ async function main() {
     if (addressRead.json?.code !== 'RUST_WEB_ADDRESS_READ_OWNED') throw new Error('Expected the Rust web-address read ownership refusal.');
     const memberId = seeded.member.id;
 
-    // The reasoning default's PUT and the routing configuration are the Rust front's since #1071
-    // (their exchanges stay in the noevia-rs corpus recorded at its core.ref); the GET is Node's.
-    await step(admin, 'GET', '/api/reasoning-settings', undefined, [200]);
+    // The reasoning settings (GET and PUT) and the routing configuration are the Rust front's (#1071,
+    // area-ps): their exchanges stay in the noevia-rs corpus recorded at its core.ref; Node has no
+    // mount for them, so the probe below records only its static 404.
 
     // Read probes for the rest of the client's paths.
     const fill = { projectId, providerId: 'default', chatId: chatId || 'missing-chat' };
