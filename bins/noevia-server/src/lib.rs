@@ -1157,7 +1157,11 @@ async fn handle(
         if let Some(kind) = fallback {
             return residual_fallback::serve(&app, req, p.to_string(), kind).await;
         }
-        if native.is_none() {
+        // The account deletion handler answers every shape it is dispatched (its own 404 for a
+        // trailing slash, before the gate), so it is never second-guessed here.
+        let taken = matches!(native, Some(routes::Native::AdminUsers))
+            || (native.is_some() && routes::takes_exactly(req.method().as_str(), p));
+        if !taken && !server_account::features::owns(p) {
             if let Some(kind) = residual_fallback::classify_unrouted(p) {
                 return residual_fallback::serve(&app, req, p.to_string(), kind).await;
             }

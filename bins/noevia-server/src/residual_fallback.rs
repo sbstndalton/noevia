@@ -75,6 +75,17 @@ pub(crate) fn classify_unrouted(path: &str) -> Option<Kind> {
     if !family {
         return None;
     }
+    // core routes/web-address.cjs still answers these trailing-slash shapes with data or its own
+    // validation (it also serves /.well-known/webauthn); they stay Node's.
+    if [
+        "/api/admin/web-address/",
+        "/api/admin/web-address/remove/",
+        "/api/instance/",
+    ]
+    .contains(&path)
+    {
+        return None;
+    }
     Some(match path {
         p if PUBLIC_PATHS.contains(&p) => Kind::Public,
         "/api/admin/web-address" | "/api/admin/web-address/remove" => Kind::WebAddress,
@@ -352,7 +363,44 @@ fn credential_bypass() -> Response<Body> {
 
 #[cfg(test)]
 mod tests {
-    use super::classify;
+    use super::{classify, classify_unrouted, Kind};
+
+    #[test]
+    fn unrouted_requests_of_the_settings_families_get_node_s_answer_kind() {
+        let kind = |p: &str| classify_unrouted(p).map(|k| match k {
+            Kind::Public => "public",
+            Kind::WebAddress => "web-address",
+            Kind::LowerMethod => "405",
+            Kind::Method => "405 capital",
+            Kind::Missing => "404",
+            _ => "other",
+        });
+        assert_eq!(kind("/api/auth/login/password"), Some("public"));
+        assert_eq!(kind("/api/setup/status"), Some("public"));
+        assert_eq!(kind("/api/auth/session"), Some("404"));
+        assert_eq!(kind("/api/admin/web-address"), Some("web-address"));
+        assert_eq!(kind("/api/account/retention"), Some("405"));
+        assert_eq!(kind("/api/routing-default"), Some("405"));
+        assert_eq!(kind("/api/stats"), Some("405 capital"));
+        assert_eq!(kind("/api/reasoning-settings"), Some("405 capital"));
+        assert_eq!(kind("/api/profile/"), Some("404"));
+        assert_eq!(kind("/api/usage/aggregate/x"), Some("404"));
+        // Node's web-address.cjs still answers these trailing-slash shapes; outside the families
+        // (a prefix that only looks alike, other areas) nothing is decided here.
+        for p in [
+            "/api/instance/",
+            "/api/admin/web-address/",
+            "/api/admin/web-address/remove/",
+            "/api/accounts",
+            "/api/statsx",
+            "/api/models/x",
+            "/api/projects/p/code",
+            "/api/admin/framing-settings",
+            "/api/embedding",
+        ] {
+            assert_eq!(kind(p), None, "{p}");
+        }
+    }
 
     #[test]
     fn substantive_model_wildcard_handlers_keep_their_owner() {
