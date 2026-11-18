@@ -17,7 +17,7 @@ const AUTOCONFIG = path.join(__dirname, 'llamacpp-autoconfig.cjs');
 const CALIBRATION = path.join(__dirname, 'llamacpp-calibration.cjs');
 const HOST = path.join(__dirname, 'llamacpp-autoconfig-host.cjs');
 // 30 since #2303 moved calibration public validation to Rust; 31 since #2189 moved the suggestion and the estimate to the Rust front (noevia-rs model_sizing.rs).
-const EXPECTED_RAN = 30;
+const EXPECTED_RAN = 25; // five auto-tune cases left with the deleted Node auto-tuner
 
 let ran = 0;
 test.after(() => { assert.equal(ran, skipWasm ? 0 : EXPECTED_RAN, 'every guarded body must have run'); });

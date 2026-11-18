@@ -94,9 +94,14 @@ test('a member who has not finished onboarding gets no administrator or global m
   const download = await request('/api/models/download', { method: 'POST', headers: headers(member), body: '{}' });
   assert.equal(download.status, 503, '/api/models/download');
   assert.equal(JSON.parse(download.text).code, 'RUST_RESIDUAL_FALLBACKS_OWNED');
+  // The model manager proxy is the Rust front's by default (NOEVIA_RUST_MODEL_MANAGER unless node): Node refuses it
+  // before authentication, whoever asks. The member's 403 is the front's (noevia-rs tests/model_manager_proxy.rs);
+  // the node rollback value leaves it to routes/models.cjs (rust-model-manager-proxy.test.cjs).
   for (const url of ['/api/model-manager/sections', '/api/model-manager/backends/cowork-llama-1/logs']) {
     const method = url.endsWith('/logs') ? 'GET' : 'POST';
-    assert.equal((await request(url, { method, headers: headers(member), body: method === 'POST' ? '{}' : '' })).status, 403, url);
+    const res = await request(url, { method, headers: headers(member), body: method === 'POST' ? '{}' : '' });
+    assert.equal(res.status, 503, url);
+    assert.equal(JSON.parse(res.text).code, 'RUST_MODEL_MANAGER_OWNED', url);
   }
   // Connecting a shared provider is the Rust front's (#2190 round 6; its 403 for a member is asserted in noevia-rs tests/providers.rs): Node refuses it.
   assert.equal((await request('/api/providers', { method: 'POST', headers: headers(member), body: JSON.stringify({ label: 'Forbidden shared', baseUrl: 'https://example.test', shared: true }) })).status, 503);
