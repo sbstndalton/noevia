@@ -7,6 +7,8 @@ guard="$here/../preflight/diary-image-guard.sh"
 up="$here/../preflight/up.sh"
 build="$here/build-web-release.sh"
 work="$(mktemp -d "${TMPDIR:-/tmp}/diary-image-guard-test.XXXXXX")"
+# A synthetic read token: build-web-release.sh hands it to the build as a BuildKit secret (lib/gh-read.sh).
+export NOEVIA_READ_TOKEN=qa-synthetic-read-token
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin" "$work/ctx"
 log="$work/calls"
