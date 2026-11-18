@@ -362,9 +362,20 @@ async fn a_row_without_model_args_is_found_through_its_models_ini_section() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_models_ini_change_during_the_plan_saves_nothing() {
-    let (d, f, up, _e) = rig(Some("sleep 1; cat '$PLAN'"), &[]).await;
+    // The fake planner marks that it runs (the tuner has read models.ini's revision by then), then
+    // waits before answering.
+    let (d, f, up, _e) = rig(
+        Some("touch \"$(dirname \"$0\")/planning\"; sleep 2; cat '$PLAN'"),
+        &[],
+    )
+    .await;
     let (s, _) = write(f.addr, "POST", PATH, ADMIN, &start_body()).await;
     assert_eq!(s, 202);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !d.path().join("planning").exists() {
+        assert!(Instant::now() < deadline, "the planner never started");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     // Someone edits models.ini while the planner runs.
     let ini = d.path().join("models.ini");
     let edited = format!(
