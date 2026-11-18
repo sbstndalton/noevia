@@ -294,8 +294,8 @@ const autoconfigBudget = (() => {
 
 // Row J: the Rust front is the one maintenance lease authority; this process's gate asks it.
 const maintenanceAuthority = require('./model-maintenance-lease.cjs').createNativeLeaseClient({ port: Number(process.env.NOEVIA_PROJECT_STORE_PORT), token: FRONT_SECRET });
-// #2516: AUTOTUNE_RUNNER_IMPL=rust: the front runs auto-tune; this process only asks it what prepareLoad and
-// tuningActive need (rust-autotune-runner.cjs).
+// The front runs auto-tune (the autoengine planner, or the trial runner with AUTOTUNE_RUNNER_IMPL=rust); this
+// process only asks it what prepareLoad and tuningActive need (rust-autotune-runner.cjs).
 const frontAutotune = require('./rust-autotune-runner.cjs').frontOwnsRunner(process.env) && PROJECT_STORE
   ? require('./rust-autotune-runner.cjs').createFrontAutotune({ client: PROJECT_STORE }) : null;
 frontAutotune?.start();
@@ -321,9 +321,6 @@ const modelManager = createModelManager({
   budgetWatchDir: path.join(DATA_DIR,'budget-watch-'+require('node:crypto').createHash('sha256').update(MODEL_MANAGER_BASE).digest('hex').slice(0,16)),
   evidenceDir: path.join(DATA_DIR,'evidence-'+require('node:crypto').createHash('sha256').update(MODEL_MANAGER_BASE).digest('hex').slice(0,16)),
   calibrationStatePath: path.join(DATA_DIR,'native-calibration-'+require('node:crypto').createHash('sha256').update(MODEL_MANAGER_BASE).digest('hex').slice(0,16)+'.json'),
-  // #2516: with AUTOTUNE_RUNNER_IMPL=rust the front owns the auto-tune job and file; no Node auto-tuner is built.
-  autotuneStatePath: require('./rust-autotune-runner.cjs').frontOwnsRunner(process.env) ? null
-    : path.join(DATA_DIR,'native-autotune-'+require('node:crypto').createHash('sha256').update(MODEL_MANAGER_BASE).digest('hex').slice(0,16)+'.json'),
   // #1012: the models.ini text the router last read after a reload noevia made.
   // noevia-rs model_maint/reload.rs: the front holds that baseline when it serves it (preset-reload.cjs).
   presetBaselineClient: PROJECT_STORE,
@@ -1163,10 +1160,6 @@ require('./diary-connectors.cjs').ensureTable(authService.db);
 // No Diary route stays in this process: the Diary proxies (files, file, the trash, the history, the operator
 // import folders and the entry edit) and the backup loop are the front's (rust-diary.cjs), as is the local
 // exchange (rust-diary-local-exchange.cjs), which takes this process's throttle and gate by lease.
-// #2287: the Rust front owns settings policy; the live tune script retains the state-file writer.
-const autotuneSettingsBridge = require('./rust-autotune-settings-bridge.cjs').createAutotuneSettingsBridge({
-  secret: FRONT_SECRET, json, readJson, tuner: () => modelManager.autotune,
-});
 // The router's list of the paths a signed-out browser may call. Their sign-in methods are the Rust
 // front's (#1071, refused above by rust-auth.cjs); any other method passes the gate as before.
 const publicAuthRoutes = new Set([
@@ -1206,14 +1199,6 @@ const modelDownloadsFacts = require('./rust-model-downloads-read-facts.cjs').cre
 const presetReadBridge = require('./rust-preset-read-bridge.cjs').createPresetReadBridge({
   secret: FRONT_SECRET, json, readJson, manager: () => modelManager,
 });
-const autotuneReadBridge = require('./rust-autotune-read-bridge.cjs').createAutotuneReadBridge({
-  secret: FRONT_SECRET, json, readJson, autotune: () => modelManager.autotune,
-});
-const autotuneResumeBridge = require('./rust-autotune-resume-bridge.cjs').createAutotuneResumeBridge({
-  secret: FRONT_SECRET, json, readJson, autotune: () => modelManager.autotune, invalidate: () => modelService.modelScanCache.clear(),
-});
-const autotuneClearBridge = require('./rust-autotune-clear-bridge.cjs').createAutotuneClearBridge({ secret: FRONT_SECRET, json, readJson, autotune: () => modelManager.autotune });
-const autotuneUntunedFacts = require('./rust-autotune-untuned-facts.cjs').createAutotuneUntunedFacts({ secret: FRONT_SECRET, json, readJson, autotune: () => modelManager.autotune });
 // The workspace view, free-chat metas, context meters and transcripts (routes/chat-lists.cjs).
 // The native workspace owns the hourly old-chat sweep.
 const chatListRoutes = require('./routes/chat-lists.cjs').createChatListRoutes({
@@ -1256,9 +1241,6 @@ const calibrationRoutesBridge = require('./rust-calibration-routes-bridge.cjs').
 // #2292: public cancellation policy is native; only the live controller stays in Node.
 const calibrationCancelBridge = require('./rust-calibration-cancel-bridge.cjs').createCalibrationCancelBridge({
   secret: FRONT_SECRET, json, readJson, calibration: () => modelManager.calibration,
-});
-const autotuneCancelBridge = require('./rust-autotune-cancel-bridge.cjs').createAutotuneCancelBridge({
-  secret: FRONT_SECRET, json, readJson, autotune: () => modelManager.autotune,
 });
 
 // Row J: a lease of the front's authority pauses this process's chat through this latch (a local-only hold).
@@ -1310,13 +1292,9 @@ async function handleRequestInner(req, res) {
   if (embeddingOwner.handle(req, res, json)) return;
   if (require('./rust-preset-read.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (await presetReadBridge(req, res)) return;
-  if (await autotuneReadBridge(req, res)) return;
   if (require('./rust-autotune-resume.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
-  if (await autotuneResumeBridge(req, res)) return;
   if (require('./rust-autotune-clear.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
-  if (await autotuneClearBridge(req, res)) return;
   if (require('./rust-autotune-untuned.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
-  if (await autotuneUntunedFacts(req, res)) return;
   // The Rust front's maintenance lease on this process's gate (#2210): before everything, and only the front's.
   if (await maintenanceLeases.handle(req, res)) return;
   // ... and the load decision its calibration asks before each load (#2303).
@@ -1347,7 +1325,6 @@ async function handleRequestInner(req, res) {
   if (require('./rust-models.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (require('./rust-model-state-reads.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (require('./rust-autotune-settings.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
-  if (await autotuneSettingsBridge(req, res)) return;
   // And a project source's stored text and originals (#2191): GET sources/text, documents/original, uploads/original.
   if (require('./rust-project-reads.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   // And a project's create and delete (#2191 round 2): POST /api/projects, DELETE /api/projects/{id}.
@@ -1409,7 +1386,6 @@ async function handleRequestInner(req, res) {
   if (require('./rust-model-manager-scan.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (await modelManagerScanCache(req, res)) return;
   if (require('./rust-autotune-cancel.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
-  if (await autotuneCancelBridge(req, res)) return;
   if (require('./rust-calibration-cancel.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (await calibrationCancelBridge(req, res)) return;
   if (require('./rust-connectors.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
@@ -1676,7 +1652,6 @@ if (require.main === module) {
     // #2303: a calibration interrupted by a restart is the Rust front's to recover (it owns the job and
     // its state file); recovering it here too would interrupt a job the front is still running.
     // #2516: so is an auto-tune run when the front owns the runner (no Node auto-tuner is built then).
-    modelManager.autotune?.recover().catch(() => undefined);
     // A GGUF that appears in the models folder becomes usable without anyone opening a page.
     folderSync?.start();
   });

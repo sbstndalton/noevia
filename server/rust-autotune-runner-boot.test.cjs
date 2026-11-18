@@ -71,12 +71,12 @@ test('#2516 the boot with AUTOTUNE_RUNNER_IMPL=rust builds no auto-tuner and lea
   assert.equal(result.ini, INI);
 });
 
-test('#2516 without the variable the boot builds the auto-tuner as before', { skip: skipWasm }, async (t) => {
+test('without the variable the boot builds no auto-tuner either and leaves a run on file alone', { skip: skipWasm }, async (t) => {
   const result = await boot(t, {});
   const manager = result.records.find((r) => r.manager === 'llamacpp');
   assert.ok(manager, JSON.stringify(result.records));
-  assert.equal(manager.autotuneStatePath, 'set');
-  assert.equal(manager.frontAutotune, null);
-  // Node owns the run, so its boot recovery marks the running job interrupted.
-  assert.match(result.state, /"interrupted"/);
+  assert.equal(manager.autotuneStatePath, null);
+  assert.equal(manager.frontAutotune, 'set');
+  assert.equal(result.state, RUNNING);
+  assert.equal(result.ini, INI);
 });
