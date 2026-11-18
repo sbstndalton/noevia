@@ -59,7 +59,7 @@ Two things are deliberately **not** installed:
   `granite-vision-3.3-2b-chart2csv`, a 2B vision model — a different order of
   cost from the 669 MB layout/table pair, and it would contend for VRAM. It is
   a separate decision, and enabling it means revisiting `_build_converter` in
-  `extract.py`, the memory limit in the compose overlay, and where the job
+  `engine.py`, the memory limit in the compose overlay, and where the job
   queues.
 
 ## Verified on DaServer, 2026-09-20
@@ -93,7 +93,7 @@ The client timeout in `apps/web/server/docling.cjs` was also raised: at 610 s it
 covered under a fifth of the 300-page worst case it claimed to survive.
 
     docker compose -f compose.yaml -f compose.docling.yaml run --rm \
-      --entrypoint python docling selftest.py /path/to/sample.pdf
+      docling noevia-docling selftest /path/to/sample.pdf
 
 It prints per-page timings, peak RSS, page statuses, and the first lines of
 each page, so reading order and table structure can be checked by eye. Run it
@@ -137,7 +137,8 @@ a page can come back empty. The fallback touches only pages that would
 otherwise lose their text, whatever the cause. A page with no text layer
 (a scan, handwriting) still has nothing to fall back to and stays `blank`.
 
-Tests build synthetic PDFs at run time (`synthetic_pdfs.py`): text over a
+Tests build synthetic PDFs at run time (`noevia-docling synthetic-pdfs DIR`, the
+native port of the retired `synthetic_pdfs.py`, byte-equal to it): text over a
 full-page image, text only, a blank page, and an image with no text.
 
 Shipping it takes a docling image release (`DOCLING_VERSION`), and it goes
@@ -148,7 +149,7 @@ its next sync, and a re-extraction against the old image would cache the old
 real document:
 
     docker compose -f compose.yaml -f compose.docling.yaml run --rm --entrypoint sh \
-      docling -c 'cd /tmp && python /app/synthetic_pdfs.py && python /app/selftest.py synthetic-picture-text.pdf'
+      docling -c 'cd /tmp && noevia-docling synthetic-pdfs . && cd /app && noevia-docling selftest /tmp/synthetic-picture-text.pdf'
 
 A page reported `degraded` or `native` with the widget-audit text is a pass;
 `blank` is the #700 bug.
@@ -251,8 +252,14 @@ survive only as the test oracle, the merged copy at services `bbed9b8` that the
 noevia-rs differential and recorded goldens run against. `NOEVIA_DOCLING_IMPL`
 is retired: the images fix it to `rust`, which the pinned binary still reads,
 and a binary built after the retirement ignores it, warning once about any
-other value. The Python extraction engine (`extract.py`, `isolated_worker.py`)
-remains the same. Missing native capability refuses before binding or spawning
+other value. Only the engine is Python: `engine.py` (Docling's calls, nothing
+else) under `isolated_worker.py`. The extraction policy (page statuses, text caps,
+the #700 fallback, the #1726 OCR marks and figure caps) is noevia-rs
+`crates/docling-extract`, applied by the native server to the engine's raw results;
+each figure is a separate `{"picture": index}` call, so no reply carries more than
+one image. `extract.py`, `selftest.py` and `synthetic_pdfs.py` are retired
+(`noevia-docling selftest FILE` and `synthetic-pdfs DIR` replace the last two), and
+both HEALTHCHECKs are `noevia-docling healthcheck`. Missing native capability refuses before binding or spawning
 a worker.
 
 The existing engine/dependency/model-download layers are unchanged. Ordinary
