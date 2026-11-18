@@ -2560,6 +2560,7 @@ dependencies = [
  "long-profile",
  "mcp-frame",
  "mcp-servers",
+ "model-card-settings",
  "model-decider",
  "model-manager-proxy",
  "model-pull",
