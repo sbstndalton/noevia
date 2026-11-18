@@ -30,6 +30,8 @@ pub const MAX_PLAN_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_CANDIDATES: usize = 16;
 /// The default deadline of one planner run.
 pub const PLAN_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long the stdout reader is waited for after the planner (and its group) ended.
+const READER_GRACE: Duration = Duration::from_secs(2);
 /// The largest context a candidate may ask for (2^21 tokens); larger is a malformed plan.
 pub const MAX_CTX: u64 = 1 << 21;
 /// Speculative types the preset may carry, as the planner names them.
@@ -186,7 +188,8 @@ pub fn run_plan(
     };
     let overflow = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let over = std::sync::Arc::clone(&overflow);
-    let reader = std::thread::spawn(move || {
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         let r = (&mut out)
             .take(MAX_PLAN_BYTES as u64 + 1)
@@ -194,7 +197,7 @@ pub fn run_plan(
         if buf.len() > MAX_PLAN_BYTES {
             over.store(true, std::sync::atomic::Ordering::SeqCst);
         }
-        (r.is_ok(), buf)
+        let _ = done_tx.send((r.is_ok(), buf));
     });
     let start = Instant::now();
     let outcome: Result<std::process::ExitStatus, RunError> = loop {
@@ -221,7 +224,10 @@ pub fn run_plan(
         // The leader exited; anything it left in the group goes too.
         let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
     }
-    let (read_ok, buf) = reader.join().unwrap_or((false, Vec::new()));
+    // Bounded: a process that left the group could hold the pipe open; it is not waited for.
+    let (read_ok, buf) = done_rx
+        .recv_timeout(READER_GRACE)
+        .unwrap_or((false, Vec::new()));
     let status = outcome?;
     if buf.len() > MAX_PLAN_BYTES {
         return Err(RunError::TooLarge);

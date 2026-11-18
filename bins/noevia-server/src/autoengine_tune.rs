@@ -122,6 +122,26 @@ struct State {
     starting: bool,
 }
 
+/// A start's claim on the tuner (`starting`), released when the start ends or is dropped.
+struct Reservation<'a>(&'a Tuner);
+
+impl<'a> Reservation<'a> {
+    fn take(t: &'a Tuner) -> Option<Self> {
+        let mut st = t.st();
+        if st.starting || st.job.get("status").as_str() == Some("running") {
+            return None;
+        }
+        st.starting = true;
+        Some(Reservation(t))
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.0.st().starting = false;
+    }
+}
+
 pub struct Tuner {
     maint: Arc<Maint>,
     research: Arc<crate::research_routes::Research>,
@@ -152,6 +172,15 @@ fn set(v: &mut JValue, key: &str, value: JValue) {
     if let JValue::Obj(items) = v {
         wtf16::set(items, key, value);
     }
+}
+
+/// `name-00001-of-00003.gguf` -> (`name`, 3); at most 256 shards.
+fn split_shards(rel: &str) -> Option<(String, u32)> {
+    let base = rel.strip_suffix(".gguf")?;
+    let (stem, total) = base.rsplit_once("-of-")?;
+    let (stem, first) = stem.rsplit_once('-')?;
+    let total: u32 = (total.len() == 5).then(|| total.parse().ok()).flatten()?;
+    (first == "00001" && (1..=256).contains(&total)).then(|| (stem.to_owned(), total))
 }
 
 /// A history entry without the model file path (kept only to tell a tuned file from a new one).
@@ -379,6 +408,35 @@ impl Tuner {
             .is_some_and(|e| e.get("file").as_str() == Some(path))
     }
 
+    /// The planner's model argument for a router path, after checking what the planner will open:
+    /// a regular file (not a symlink) inside this host's model mount, and every shard of a split
+    /// model the same (the vendored planner follows links and parses headers unbounded, so it is
+    /// only ever handed files proven to be ours).
+    fn contained_gguf(&self, path: &str) -> Result<String, String> {
+        let refused = || autoengine_link::RunError::BadModel.message().to_owned();
+        let rel = self.gguf_arg(path);
+        let root = self.settings.models_root.as_ref().ok_or_else(refused)?;
+        let root = std::fs::canonicalize(root).map_err(|_| refused())?;
+        if Path::new(&rel).is_absolute() || rel.split('/').any(|c| c == ".." || c.is_empty()) {
+            return Err(refused());
+        }
+        let mut files = vec![rel.clone()];
+        if let Some((stem, total)) = split_shards(&rel) {
+            files = (1..=total)
+                .map(|i| format!("{stem}-{i:05}-of-{total:05}.gguf"))
+                .collect();
+        }
+        for f in &files {
+            let full = root.join(f);
+            let meta = std::fs::symlink_metadata(&full).map_err(|_| refused())?;
+            let inside = std::fs::canonicalize(&full).is_ok_and(|c| c.starts_with(&root));
+            if !meta.is_file() || meta.len() == 0 || !inside {
+                return Err(refused());
+            }
+        }
+        Ok(rel)
+    }
+
     /// The planner's model argument for a router path.
     fn gguf_arg(&self, path: &str) -> String {
         match &self.settings.models_prefix {
@@ -415,13 +473,11 @@ impl Tuner {
         if !bulk && (model.is_empty() || model.len() > 512) {
             return (400, error_body("Choose a configured chat model."));
         }
-        {
-            let mut st = self.st();
-            if st.starting {
-                return (409, error_body("Auto-tune is already running."));
-            }
-            st.starting = true;
-        }
+        // One locked check and reservation: a start that passed admission cannot replace a job
+        // another start began meanwhile, and a dropped start releases its reservation.
+        let Some(reservation) = Reservation::take(self) else {
+            return (409, error_body("Auto-tune is already running."));
+        };
         let picked = self.listed_models().await;
         let queue: Result<Vec<(String, String)>, (u16, &str)> = match picked {
             Err(m) => Err((503, m)),
@@ -448,13 +504,9 @@ impl Tuner {
         };
         let queue = match queue {
             Ok(q) => q,
-            Err((status, message)) => {
-                self.st().starting = false;
-                return (status, error_body(message));
-            }
+            Err((status, message)) => return (status, error_body(message)),
         };
         if !self.settings.bin.is_file() || !self.settings.hw.as_deref().is_some_and(Path::is_file) {
-            self.st().starting = false;
             return (
                 503,
                 error_body(&format!(
@@ -500,9 +552,9 @@ impl Tuner {
             let mut st = self.st();
             st.job = job.clone();
             st.generation += 1;
-            st.starting = false;
             self.persist(&st);
         }
+        drop(reservation);
         let me = Arc::clone(self);
         tokio::spawn(async move { me.run(queue).await });
         (202, job)
@@ -645,9 +697,23 @@ impl Tuner {
     }
 
     async fn tune_one(&self, model: &str, path: &str) -> Result<JValue, String> {
+        // The models.ini revision the plan is made on (checked again under the save's hold).
+        let revision = match self.maint.ini.as_ref().map(|i| i.file().to_path_buf()) {
+            Some(file) => tokio::task::spawn_blocking(move || {
+                crate::model_sizing::read_presets(&file)
+                    .ok()
+                    .map(|p| p.revision.clone())
+            })
+            .await
+            .ok()
+            .flatten(),
+            None => None,
+        }
+        .ok_or_else(|| "The model settings could not be read.".to_owned())?;
+        let gguf = self.contained_gguf(path)?;
         let cmd = PlanCommand {
             bin: self.settings.bin.clone(),
-            gguf: self.gguf_arg(path),
+            gguf,
             hw: self.settings.hw.clone(),
             rules: self.settings.rules.clone(),
             images: self.settings.images.clone(),
@@ -678,7 +744,11 @@ impl Tuner {
         let research = Arc::clone(&self.research);
         let answer = self
             .maint
-            .apply_tuned_preset(model, &options, move || async move {
+            .apply_tuned_preset(
+                model,
+                &crate::model_maint::preset::Planned { file: path.to_owned(), revision },
+                &options,
+                move || async move {
                 crate::model_state_routes::sizing_budget_via(&research).await
             })
             .await;

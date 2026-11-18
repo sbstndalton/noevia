@@ -261,3 +261,16 @@ fn deadline_kills_the_whole_group() {
     assert!(!marker.exists(), "a grandchild outlived the group kill");
     std::fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn a_descendant_that_leaves_the_group_cannot_hold_the_run() {
+    // setsid puts a sleeper (4 s, so nothing outlives the test long) in its own session, holding
+    // stdout open past the group kill.
+    let d = scratch("setsid");
+    let bin = fake(&d, "setsid sleep 4 &\nsleep 30");
+    let t = Instant::now();
+    let r = run_plan(&cmd(bin), Duration::from_millis(300), &|| false);
+    assert_eq!(r, Err(RunError::Timeout));
+    assert!(t.elapsed() < Duration::from_secs(6), "{:?}", t.elapsed());
+    let _ = std::fs::remove_dir_all(d);
+}

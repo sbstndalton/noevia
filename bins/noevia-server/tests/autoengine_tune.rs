@@ -359,3 +359,44 @@ async fn a_row_without_model_args_is_found_through_its_models_ini_section() {
     assert!(cal::ini(d.path()).contains("spec-type = draft-mtp"));
     no_bridge(&up);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_models_ini_change_during_the_plan_saves_nothing() {
+    let (d, f, up, _e) = rig(Some("sleep 1; cat '$PLAN'"), &[]).await;
+    let (s, _) = write(f.addr, "POST", PATH, ADMIN, &start_body()).await;
+    assert_eq!(s, 202);
+    // Someone edits models.ini while the planner runs.
+    let ini = d.path().join("models.ini");
+    let edited = format!(
+        "{}\n; edited by hand\n",
+        std::fs::read_to_string(&ini).unwrap()
+    );
+    std::fs::write(&ini, &edited).unwrap();
+    let v = settled(&f).await;
+    assert_eq!(v["job"]["status"], "failed", "{v}");
+    assert!(
+        v["job"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("changed while it was being tuned"),
+        "{v}"
+    );
+    assert_eq!(std::fs::read_to_string(&ini).unwrap(), edited);
+    no_bridge(&up);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_symlinked_model_file_is_never_handed_to_the_planner() {
+    let (d, f, up, _e) = rig(Some("touch \"$(dirname \"$0\")/ran\"; cat '$PLAN'"), &[]).await;
+    let file = d.path().join("models").join(cal::FILE);
+    let elsewhere = d.path().join("elsewhere.gguf");
+    std::fs::rename(&file, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+    let (s, _) = write(f.addr, "POST", PATH, ADMIN, &start_body()).await;
+    assert_eq!(s, 202);
+    let v = settled(&f).await;
+    assert_eq!(v["job"]["status"], "failed", "{v}");
+    assert_eq!(v["job"]["error"], "That model cannot be tuned.");
+    assert!(!d.path().join("ran").exists(), "the planner ran");
+    no_bridge(&up);
+}

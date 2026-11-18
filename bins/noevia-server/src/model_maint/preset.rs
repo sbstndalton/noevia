@@ -59,6 +59,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// inference-maintenance.cjs `busy()`.
+/// The model's file or models.ini changed between the plan and the save.
+pub const TUNED_STALE: &str =
+    "The model or its settings changed while it was being tuned; nothing was saved. Run the tune again.";
+/// What a tune planned against: the model file and the models.ini revision.
+#[derive(Clone, Debug)]
+pub struct Planned {
+    pub file: String,
+    pub revision: String,
+}
 pub const BUSY: &str =
     "Inference is busy. Wait for requests to finish before changing native presets.";
 const CONFIRM: &str =
@@ -416,6 +425,7 @@ impl Maint {
     pub async fn apply_tuned_preset<F, Fut>(
         self: &Arc<Self>,
         model: &str,
+        planned: &Planned,
         options: &[(&str, String)],
         budget: F,
     ) -> Answer
@@ -435,6 +445,40 @@ impl Maint {
             }
         };
         let token = hold.token();
+        // Under the hold, before anything is unloaded or written: the model must still load the
+        // file that was planned, and models.ini must still be the revision the plan was made on.
+        let (file, wanted) = (ini.file().to_path_buf(), model.to_owned());
+        let now = blocking(move || {
+            read_presets(&file)
+                .ok()
+                .map(|p| (p.revision.clone(), p.files(&wanted).0))
+        })
+        .await
+        .flatten();
+        let listed_file = match router.models(token.as_deref()).await {
+            Ok(listing) => listing
+                .body
+                .as_ref()
+                .and_then(|b| b.get("data"))
+                .and_then(serde_json::Value::as_array)
+                .and_then(|rows| {
+                    rows.iter()
+                        .find(|r| r.get("id").and_then(serde_json::Value::as_str) == Some(model))
+                        .and_then(|r| r.get("status").and_then(|s| s.get("args")).cloned())
+                })
+                .and_then(|a| wtf16::parse(&a.to_string()).ok())
+                .and_then(|a| autotune_runner::model_path_from_args(&a)),
+            Err(_) => None,
+        };
+        let current_file = listed_file.or_else(|| now.as_ref().and_then(|(_, f)| f.clone()));
+        let same = now
+            .as_ref()
+            .is_some_and(|(rev, _)| *rev == planned.revision)
+            && current_file.as_deref() == Some(planned.file.as_str());
+        if !same {
+            hold.release().await;
+            return error(409, TUNED_STALE);
+        }
         if let Ok(listing) = router.models(token.as_deref()).await {
             let rows = listing
                 .body
@@ -456,10 +500,7 @@ impl Maint {
                 }
             }
         }
-        let base = blocking(move || ini.snapshot().ok().map(|s| s.revision))
-            .await
-            .flatten()
-            .unwrap_or_default();
+        let base = planned.revision.clone();
         let body = JValue::obj([
             ("model", JValue::from(model)),
             (
