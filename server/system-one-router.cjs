@@ -60,7 +60,8 @@ function routeSource({ wantsAuto, routeTarget, classification, effectiveRole } =
   const d = classification && typeof classification === 'object' ? classification.routingDecision : null;
   if (!d || (effectiveRole && classification.role !== effectiveRole)) return 'default';
   if (d.status === 'accepted') return d.backend === 'legacy' ? 'default' : 'decision_model';
-  if (d.fallbackReason === 'deadline') return 'decision_model_timeout';
+  // The decision layer reports a missed deadline as fellBack no-backend-answered with the cause 'deadline' (routing-modes.cjs).
+  if (d.fallbackReason === 'deadline' || d.fallbackCause === 'deadline') return 'decision_model_timeout';
   if (['disabled', 'no-backend', 'missing-roles', 'no-backend-answered'].includes(d.fallbackReason)) return 'decision_model_unavailable';
   return 'default';
 }
