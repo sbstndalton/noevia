@@ -108,6 +108,19 @@ impl Store {
         chat_id: &str,
         req: &SavePage,
     ) -> Result<Saved, Error> {
+        self.space_page_save_checked(project_id, chat_id, req, || true)
+    }
+
+    /// [`Store::space_page_save`] that asks `may_write` (noevia-rs#566: core's write fence) holding the
+    /// account's lock, right before the first thing it writes: `false` is [`Error::Fenced`], nothing
+    /// written. A save that finds its page already made writes nothing and does not ask.
+    pub fn space_page_save_checked(
+        &self,
+        project_id: &str,
+        chat_id: &str,
+        req: &SavePage,
+        may_write: impl FnOnce() -> bool,
+    ) -> Result<Saved, Error> {
         let title = clean_line("title", &req.title, MAX_TITLE_CHARS)?;
         if req.content.trim().is_empty() {
             return Err(Error::Invalid("content must not be empty".into()));
@@ -116,6 +129,11 @@ impl Store {
             return Err(Error::PageTooLarge);
         }
         self.locked(|| {
+            let mut may_write = Some(may_write);
+            let mut fence = || match may_write.take().is_some_and(|f| f()) {
+                true => Ok(()),
+                false => Err(Error::Fenced),
+            };
             let who = self
                 .resolve_conversation_held(project_id, chat_id)?
                 .ok_or(Error::NotFound)?;
@@ -149,6 +167,7 @@ impl Store {
                 .find(|p| p.saved_by == who.id && p.title == title && p.version == version)
             {
                 let (page, row) = (row.id.clone(), row.clone());
+                fence()?;
                 remember(self, &mut ledger, key, space, &page)?;
                 return Ok(saved(&row, space, false));
             }
@@ -158,6 +177,7 @@ impl Store {
                 version: None,
             };
             let page = crate::new_id();
+            fence()?;
             let written = self.put_page_held(space, &page, put, Some(title), &who.id)?;
             remember(self, &mut ledger, key, space, &written.page.id)?;
             Ok(saved(&written.page, space, true))

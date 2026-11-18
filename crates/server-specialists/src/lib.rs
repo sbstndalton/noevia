@@ -80,6 +80,9 @@ pub enum Error {
     },
     /// A Space with pages, deleted without `withPages`.
     SpaceNotEmpty,
+    /// noevia-rs#566: the write's fence was closed when asked, under the account's lock, right before the
+    /// write: nothing was written.
+    Fenced,
     /// A store file this code cannot read; it is never overwritten.
     Corrupt(String),
     Io(std::io::Error),
@@ -95,6 +98,7 @@ impl Error {
             Error::PageTooLarge => "page_too_large",
             Error::Stale { .. } => "stale_revision",
             Error::SpaceNotEmpty => "space_not_empty",
+            Error::Fenced => "fenced",
             Error::Corrupt(_) | Error::Io(_) => "internal",
         }
     }
@@ -108,6 +112,10 @@ impl std::fmt::Display for Error {
             Error::PageTooLarge => write!(f, "Page is larger than {} KiB", MAX_PAGE_BYTES / 1024),
             Error::Stale { .. } => write!(f, "Changed since you loaded it"),
             Error::SpaceNotEmpty => write!(f, "Space has pages; pass withPages to delete them"),
+            Error::Fenced => write!(
+                f,
+                "The permission changed before the write; nothing was saved"
+            ),
             Error::Corrupt(name) => write!(f, "{name} is unreadable"),
             Error::Io(e) => write!(f, "{e}"),
         }

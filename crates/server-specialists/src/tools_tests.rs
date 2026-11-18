@@ -355,3 +355,66 @@ fn an_unreadable_ledger_does_not_stop_saves() {
     let text = std::fs::read_to_string(r.store.dir().join("page-saves.json")).unwrap();
     assert!(serde_json::from_str::<serde_json::Value>(&text).is_ok());
 }
+
+/// noevia-rs#566 (review B1): the fence is asked holding the account's lock, right before the write, so a
+/// save queued behind the lock while its approval is revoked writes nothing.
+#[test]
+fn a_save_queued_on_the_lock_sees_a_revoke_made_meanwhile() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let r = rig();
+    let (p, c) = (
+        r.who.project_id.clone().unwrap(),
+        r.who.chat_id.clone().unwrap(),
+    );
+    let (revoked, released, asked) = (
+        AtomicBool::new(false),
+        AtomicBool::new(false),
+        AtomicUsize::new(0),
+    );
+    let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let fenced = std::thread::scope(|scope| {
+        let (store, flag) = (&r.store, &released);
+        scope.spawn(move || {
+            store
+                .locked(|| {
+                    held_tx.send(()).unwrap();
+                    go_rx.recv().unwrap();
+                    flag.store(true, Ordering::SeqCst);
+                    Ok(())
+                })
+                .unwrap()
+        });
+        held_rx.recv().unwrap();
+        let saver = scope.spawn(|| {
+            r.store
+                .space_page_save_checked(&p, &c, &draft(None, "QA queued", "body"), || {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    // Asked only once the other holder let go: under the lock, not before it.
+                    assert!(released.load(Ordering::SeqCst), "asked before the lock");
+                    !revoked.load(Ordering::SeqCst)
+                })
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        revoked.store(true, Ordering::SeqCst);
+        go_tx.send(()).unwrap();
+        saver.join().unwrap()
+    });
+    assert!(matches!(fenced, Err(Error::Fenced)), "{fenced:?}");
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(r.pages(&r.notes), 0, "nothing written");
+    // Open, the same draft is saved; saved again, it is found and the fence is not asked.
+    let s = r
+        .store
+        .space_page_save_checked(&p, &c, &draft(None, "QA queued", "body"), || true)
+        .unwrap();
+    assert!(s.created);
+    let again = r
+        .store
+        .space_page_save_checked(&p, &c, &draft(None, "QA queued", "body"), || {
+            panic!("a found page writes nothing")
+        })
+        .unwrap();
+    assert_eq!((again.created, again.page_id), (false, s.page_id));
+    assert_eq!(r.pages(&r.notes), 1);
+}

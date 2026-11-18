@@ -125,13 +125,23 @@ fn method_not_allowed(allowed: &[Method]) -> Response<Body> {
 
 /// The store error as the answer. A stale write carries what the client needs to resolve it.
 fn answer(e: &Error) -> Response<Body> {
+    if matches!(e, Error::Fenced) {
+        // core reads the fence's refusal as 409 `{fenced: true}` (write_fence.rs): not run.
+        let mut res = Response::new(Body::from(r#"{"fenced":true}"#));
+        *res.status_mut() = StatusCode::CONFLICT;
+        res.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        return res;
+    }
     let mut body = serde_json::Map::new();
     body.insert("error".into(), json!(e.to_string()));
     body.insert("code".into(), json!(e.code()));
     let status = match e {
         Error::NotFound => StatusCode::NOT_FOUND,
         Error::Invalid(_) => StatusCode::BAD_REQUEST,
-        Error::Limit { .. } | Error::SpaceNotEmpty => StatusCode::CONFLICT,
+        Error::Limit { .. } | Error::SpaceNotEmpty | Error::Fenced => StatusCode::CONFLICT,
         Error::PageTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         Error::Stale { revision, version } => {
             if let Some(r) = revision {
@@ -577,21 +587,18 @@ pub async fn page_save_fenced(
     let Ok(dir) = server_projects::store::user_dir(&data_dir, &call.user) else {
         return invalid("invalid user");
     };
-    if let Some(lease) = lease {
-        // Asked last, right before the save is handed to the store: nothing else is awaited after it.
-        if !fence_of(lease).open().await {
-            let mut res = Response::new(Body::from(r#"{"fenced":true}"#));
-            *res.status_mut() = StatusCode::CONFLICT;
-            res.headers_mut().insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/json"),
-            );
-            return res;
-        }
-    }
+    let fence = lease.map(fence_of);
+    let runtime = tokio::runtime::Handle::current();
     let store = Store::new(dir);
     run(store, move |s| {
-        let saved = s.space_page_save(&call.project_id, &call.chat_id, &call.page)?;
+        // Review B1: asked on the blocking thread holding the account's lock, right before the write, so a
+        // save queued behind another (or behind the lock) cannot land after a revoke.
+        let may_write = || match &fence {
+            Some(fence) => runtime.block_on(fence.open()),
+            None => true,
+        };
+        let saved =
+            s.space_page_save_checked(&call.project_id, &call.chat_id, &call.page, may_write)?;
         Ok((
             StatusCode::OK,
             serde_json::to_value(saved).unwrap_or(Value::Null),
