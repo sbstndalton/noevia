@@ -458,11 +458,16 @@ mod tests {
         f
     }
 
-    fn choice(f: &JValue, roles: &JValue, state: TableState<'_>) -> (Option<(&'static str, String)>, String) {
+    fn choice(
+        f: &JValue,
+        roles: &JValue,
+        state: TableState<'_>,
+    ) -> (Option<(&'static str, String)>, String) {
         choose(&Seen::of(f), roles, Some(FAST), state)
     }
 
-    const HARD: &str = "Prove that zebracanary sums are even and derive the general rule step by step.";
+    const HARD: &str =
+        "Prove that zebracanary sums are even and derive the general rule step by step.";
 
     #[test]
     fn the_pick_is_used_when_the_decision_model_is_unavailable_or_late() {
@@ -471,22 +476,38 @@ mod tests {
             let f = with_source(frame(HARD, "fast", true, true), src);
             let (picked, line) = choice(&f, &roles(), TableState::Ready(table));
             assert_eq!(picked, Some(("smart", SMART.to_string())), "{src}");
-            assert!(line.starts_with(&format!("use source={src} core=fast pick=smart ")), "{line}");
-            assert!(!line.contains("zebracanary") && !line.contains("Prove"), "{line}");
+            assert!(
+                line.starts_with(&format!("use source={src} core=fast pick=smart ")),
+                "{line}"
+            );
+            assert!(
+                !line.contains("zebracanary") && !line.contains("Prove"),
+                "{line}"
+            );
         }
     }
 
     #[test]
     fn the_decision_models_verdict_a_manual_pick_and_a_role_pin_keep_core_s_role() {
         let table = table().as_ref().unwrap();
-        for src in ["decision_model", "manual", "role_pin", "default", "nonsense"] {
+        for src in [
+            "decision_model",
+            "manual",
+            "role_pin",
+            "default",
+            "nonsense",
+        ] {
             let f = with_source(frame(HARD, "fast", true, true), src);
             let (picked, line) = choice(&f, &roles(), TableState::Ready(table));
             assert_eq!(picked, None, "{src}");
             assert!(line.starts_with("keep source="), "{line}");
         }
         // A frame without the field is core's, too.
-        let (picked, _) = choice(&frame(HARD, "fast", true, true), &roles(), TableState::Ready(table));
+        let (picked, _) = choice(
+            &frame(HARD, "fast", true, true),
+            &roles(),
+            TableState::Ready(table),
+        );
         assert_eq!(picked, None);
     }
 
@@ -497,9 +518,15 @@ mod tests {
         let hard = with_source(frame(HARD, "fast", true, true), src);
         let (picked, line) = choice(&hard, &roles(), TableState::Malformed(TableError::NotJson));
         assert_eq!(picked, None);
-        assert!(line.starts_with("keep source=decision_model_unavailable core=fast pick=-"), "{line}");
+        assert!(
+            line.starts_with("keep source=decision_model_unavailable core=fast pick=-"),
+            "{line}"
+        );
         let (picked, line) = choice(&hard, &JValue::Null, TableState::Ready(table));
-        assert_eq!((picked, line.as_str()), (None, "keep source=decision_model_unavailable skip roles"));
+        assert_eq!(
+            (picked, line.as_str()),
+            (None, "keep source=decision_model_unavailable skip roles")
+        );
         let cloud = with_source(frame(HARD, "fast", true, false), src);
         assert_eq!(choice(&cloud, &roles(), TableState::Ready(table)).0, None);
         let easy = with_source(frame("Hi, how are you?", "fast", true, true), src);
@@ -507,7 +534,10 @@ mod tests {
         assert_eq!(picked, None, "{line}");
         assert!(line.starts_with("keep source="), "{line}");
         let manual_turn = with_source(frame(HARD, "fast", false, true), src);
-        assert_eq!(choice(&manual_turn, &roles(), TableState::Ready(table)).0, None);
+        assert_eq!(
+            choice(&manual_turn, &roles(), TableState::Ready(table)).0,
+            None
+        );
     }
 
     #[test]
