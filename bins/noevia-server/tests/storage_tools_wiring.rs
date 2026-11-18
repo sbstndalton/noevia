@@ -232,6 +232,7 @@ mod rate_limit {
             edit_target: None,
             write: true,
             nextcloud: None,
+            write_fence: None,
         }
     }
 
