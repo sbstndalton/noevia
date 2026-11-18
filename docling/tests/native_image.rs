@@ -387,11 +387,18 @@ mod tests {
             "exec -T explicit native-image-probe explicit",
             "native-docling feature required",
             // noevia#1071: the native tests run against the retired Python server, pinned as the
-            // test oracle, and the shipped worker is the one they run.
+            // test oracle; engine.py and the shipped (protocol v2) worker answer as the retired
+            // extract.py, pinned at its last merged copy, did.
             "tar.gz/bbed9b8a5af9f66ea3133fd8ee5495013d11d6c7",
             "d35a0351a98514411a0e87f112d041e53096b1cda6d3e3b409a4765f9601d9bb",
-            "cmp isolated_worker.py \"$RUNNER_TEMP/docling-oracle/docling/isolated_worker.py\"",
             "NOEVIA_DOCLING_REFERENCE: ${{ runner.temp }}/docling-oracle/docling",
+            "tar.gz/53b30a6a30a81690f3508b4b8dbe02ed616e4f34",
+            "9e128f2204b1b1e9d3a1ad06916c6bd93b8e2a83b64104b0b42b0e4c5ebe9f06",
+            "DOCLING_EXTRACT_ORACLE: ${{ runner.temp }}/extract-oracle/docling",
+            "DOCLING_ENGINE_DIR: ${{ github.workspace }}/ws/services/docling",
+            "DOCLING_EXTRACT_ORACLE_REQUIRED: \"1\"",
+            "cargo test --locked -p docling-extract --test python_oracle",
+            "test ! -e extract.py",
         ] {
             assert!(job.contains(line), "required image gate missing: {line}");
         }
