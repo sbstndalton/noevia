@@ -3199,6 +3199,7 @@ JS
 cat > "$work/ex-code-front3.saved" <<'RS'
 /// The retired switch's name: the front runs Code tasks whatever it says.
 pub const SWITCH: &str = "NOEVIA_CODE_EXECUTOR";
+pub const FRONT_RUNS_EVERY_CODE_TASK: bool = true;
 const ENGINE_PATH: &str = "/internal/code/engine";
 RS
 ex_code 3 "" 3; ex_try code-ungated-pair
@@ -3211,6 +3212,10 @@ check "Code executor mix: a gated front beside a Core that always yields Code is
 check "Code executor mix: an always-true frontOwnsCode beside a leftover switch read in Core is refused (area cw)" 'refused "do not read the same switch value"'
 { cat "$work/ex-code-front3.saved"; printf '%s\n' 'executor: get(SWITCH).as_deref() != Some("node"),'; } > "$ex_rs/code_routes.rs"; cp "$work/ex-code-core3.saved" "$ex_core/rust-code-executor.cjs"; ex_try code-ungated-core-changed-front-read
 check "Code executor mix: a front that still reads the switch with another comparison beside an always-true Core is refused (noevia#3100)" 'refused "do not read the same switch value"'
+grep -v FRONT_RUNS_EVERY_CODE_TASK "$work/ex-code-front3.saved" > "$ex_rs/code_routes.rs"; cp "$work/ex-code-core3.saved" "$ex_core/rust-code-executor.cjs"; ex_try code-ungated-no-marker
+check "Code executor mix: a front without the positive marker beside an always-true Core is refused, even reading no switch (noevia#3100)" 'refused "do not read the same switch value"'
+{ sed 's/^pub const FRONT_RUNS_EVERY_CODE_TASK: bool = true;$/\/\/ pub const FRONT_RUNS_EVERY_CODE_TASK: bool = true;/' "$work/ex-code-front3.saved"; } > "$ex_rs/code_routes.rs"; ex_try code-ungated-commented-marker
+check "Code executor mix: a commented-out marker is not the marker (noevia#3100)" 'refused "do not read the same switch value"'
 # #2609: a second /internal/code bridge (in code_routes.rs or a sibling) must be served by Core.
 ex_code 1 "" 1; printf '%s\n' 'const TASKS: &str = "/internal/code/tasks";' > "$ex_rs/code_tasks.rs"; ex_try code-sibling-unserved
 check "Code executor mix: a sibling module's /internal/code bridge no Core module serves is refused (#2609)" 'refused "the Rust front calls /internal/code/tasks (bins/noevia-server/src/code_tasks.rs) but no Core server module serves it"'
