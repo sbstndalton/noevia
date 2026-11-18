@@ -19,6 +19,8 @@
 //! or answered.
 //!
 //! Differences from Node:
+//! - one rotation at a time, admitted before anything starts: a second request while one runs is a
+//!   429 ([`BUSY`]) at once, never queued (Node's in-process rotations could interleave);
 //! - the keys are read from disk at the rotation (Node's own copy was read at its start, so
 //!   `previousKey` and step 4 now see a retired key added since);
 //! - the 500 for a pass that cannot run, or for an audit row that cannot be written, names it in the
@@ -102,8 +104,10 @@ fn swapped_since_start(data_dir: &Path, now: &SecretKeys) -> bool {
 pub const RESTART_FIRST: &str =
     "the secrets key on disk is not the one noevia started with; restart noevia, then rotate";
 
-/// One rotation at a time (a second waits for the first).
+/// One rotation at a time (a second, while one runs, is refused with [`BUSY`]).
 static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// The answer to a rotation asked for while one is running (429, nothing started).
+pub const BUSY: &str = "A secrets rotation is already running; try again when it has finished.";
 
 fn error(status: StatusCode, message: &str) -> Response<Body> {
     reply::error(status, message, true)
@@ -362,6 +366,11 @@ impl Table for DriveFiles {
     }
 }
 
+/// The one-at-a-time admission: the lock, or none while a rotation holds it (never a wait).
+fn admit() -> Option<tokio::sync::MutexGuard<'static, ()>> {
+    RUNNING.try_lock().ok()
+}
+
 fn internal(message: &str) -> Response<Body> {
     error(StatusCode::INTERNAL_SERVER_ERROR, message)
 }
@@ -381,12 +390,22 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
     if id.user.role != server_auth::Role::Admin {
         return error(StatusCode::FORBIDDEN, "administrator required");
     }
+    // Admission before any work is detached: one rotation at a time, and a request that finds one
+    // running is answered 429 at once instead of queueing (no unbounded wait behind the lock).
+    let Some(one) = admit() else {
+        return error(StatusCode::TOO_MANY_REQUESTS, BUSY);
+    };
     // The rotation runs to its end in its own task, whatever happens to this request (a client that
     // goes away, a proxy timeout): the passes, the audit row and the one-at-a-time lock all belong to
     // the work, not to the connection.
     let app = Arc::clone(app);
     let actor = id.user.id.clone();
-    match tokio::spawn(async move { run(app, actor).await }).await {
+    match tokio::spawn(async move {
+        let _one = one;
+        run(app, actor).await
+    })
+    .await
+    {
         Ok(response) => response,
         Err(_) => internal("secrets rotation could not finish"),
     }
@@ -400,7 +419,6 @@ async fn run(app: Arc<App>, actor: String) -> Response<Body> {
     let Some(mcp) = app.mcp.as_ref().map(Arc::clone) else {
         return internal("the Rust front's MCP credential re-seal is not available");
     };
-    let _one = RUNNING.lock().await;
     // noevia#2791: nothing is re-sealed under a key the running processes do not hold.
     let dir = data_dir.clone();
     let swapped = tokio::task::spawn_blocking(move || {
@@ -515,6 +533,15 @@ fn own_tables(app: &App, data_dir: &Path, keys: &DiskKeys) -> secrets_rotate::Re
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_rotation_is_refused_while_one_runs_never_queued() {
+        let first = admit();
+        assert!(first.is_some(), "idle: admitted");
+        assert!(admit().is_none(), "busy: refused at once");
+        drop(first);
+        assert!(admit().is_some(), "finished: admitted again");
+    }
 
     #[test]
     fn pass_reading_follows_core_clients() {
