@@ -1453,8 +1453,12 @@ dependencies = [
 name = "framing-reasoner"
 version = "0.1.0"
 dependencies = [
+ "chat-turn",
+ "embedding-migration",
  "js-json",
+ "project-retrieval",
  "role-engine",
+ "serde_json",
  "tokio",
 ]
 

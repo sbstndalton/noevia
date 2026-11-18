@@ -37,6 +37,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod keep;
 use js_json::{wtf16, JValue};
 use role_engine::{has_harmony_reasoning, supports_json_schema};
 pub use role_engine::{Body, Cancel, Request, Response, TransportError};
