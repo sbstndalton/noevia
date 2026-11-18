@@ -463,8 +463,16 @@ impl Config {
         )?);
         // #2516: the in-repo trial runner only with AUTOTUNE_RUNNER_IMPL=rust; otherwise auto-tune
         // runs through the autoengine (Core builds no auto-tuner either way).
-        let autotune = crate::autotune_runner::build(&maint, &research, &get);
         let autoengine = crate::autoengine_tune::build(&maint, &research, &get);
+        let fallback = autoengine.is_none() && crate::autoengine_tune::selected(&get);
+        let runner_get = |k: &str| {
+            if fallback && k == "AUTOTUNE_RUNNER_IMPL" {
+                Some("rust".to_owned())
+            } else {
+                get(k)
+            }
+        };
+        let autotune = crate::autotune_runner::build(&maint, &research, &runner_get);
         Ok(Config {
             chat_executor,
             chat_prepare,

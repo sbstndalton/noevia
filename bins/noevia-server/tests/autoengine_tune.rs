@@ -147,16 +147,13 @@ async fn a_tune_plans_applies_and_is_listed_without_node() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_planner_fails_closed_and_nothing_is_written() {
-    let (d, f, up, _e) = rig(None, &[]).await;
-    let before = cal::ini(d.path());
-    let (s, v) = write(f.addr, "POST", PATH, ADMIN, &start_body()).await;
-    assert_eq!(s, 503, "{v}");
-    assert_eq!(
-        v["error"],
-        "Auto-tune unavailable: The tuning engine is not installed on this server."
-    );
-    assert_eq!(cal::ini(d.path()), before);
+async fn no_planner_installed_falls_back_to_the_trial_runner_never_node() {
+    let (_d, f, up, _e) = rig(None, &[]).await;
+    // The trial runner's own status shape (its KV candidates) and its own admission refusal.
+    let v = status(&f).await;
+    assert_eq!(v["kvCandidates"], json!(["bf16", "q8_0"]), "{v}");
+    let (s, v) = write(f.addr, "POST", PATH, ADMIN, "{}").await;
+    assert_eq!(s, 400, "{v}");
     no_bridge(&up);
 }
 

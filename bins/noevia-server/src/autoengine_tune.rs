@@ -6,7 +6,9 @@
 //!
 //! Default whenever the front maintains a llama.cpp router with a models.ini and
 //! `AUTOTUNE_RUNNER_IMPL` is not `rust` (the in-repo trial runner stays an explicit opt-in). There
-//! is no Node auto-tuner behind this: a missing planner answers 503 and nothing else runs.
+//! is no Node auto-tuner behind this: when the planner is not installed on this server
+//! (`NOEVIA_AUTOENGINE_PLAN`, read once at boot) the in-repo trial runner answers instead, so
+//! auto-tune keeps working until the planner ships; nothing ever goes back to Node.
 //!
 //! Named differences from the trial runner: no stage-wise resume (resume answers 404), no KV
 //! floor setting (settings answer 404: the planner picks the KV type), and the untuned list is
@@ -145,6 +147,12 @@ pub fn build(
     {
         return None;
     }
+    let settings = Settings::from_lookup(get);
+    if !settings.bin.is_file() {
+        // Not shipped on this server yet: the trial runner answers instead (config.rs), never Node.
+        eprintln!("[autotune] the autoengine planner is not installed; the trial runner answers auto-tune");
+        return None;
+    }
     let dir = maint.data_dir.clone()?;
     let state_file = dir.join(format!("autoengine-tune-{}.json", maint.suffix));
     let mut st = State {
@@ -185,7 +193,7 @@ pub fn build(
     Some(Arc::new(Tuner {
         maint: Arc::clone(maint),
         research: Arc::clone(research),
-        settings: Settings::from_lookup(get),
+        settings,
         state_file,
         st: Mutex::new(st),
         cancel: Arc::new(AtomicBool::new(false)),
