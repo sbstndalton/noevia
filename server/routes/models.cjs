@@ -453,7 +453,7 @@ function createModelRoutes({ servedEmbeddingModels = (target) => require('../rag
     // Auto-tune is the Rust front's (noevia-rs autoengine_tune.rs); no auto-tuner runs in this process.
     if (p === '/api/models/autotune') {
       if(authn.user.role!=='admin')return json(res,403,{error:'Administrator required for shared model profiles'});
-      return json(res,404,{error:'Auto-tune is unavailable'});
+      return req.method==='POST'?json(res,404,{error:'Auto-tune is unavailable'}):json(res,405,{error:'Method not allowed'});
     }
     // #2303: every method of /api/models/calibration is owned by the Rust front.
 
