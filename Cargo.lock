@@ -2546,6 +2546,7 @@ dependencies = [
  "engine-admission",
  "engine-facts",
  "flate2",
+ "framing-reasoner",
  "futures-util",
  "gguf",
  "google-token-seal",
