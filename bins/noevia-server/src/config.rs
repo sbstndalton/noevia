@@ -126,6 +126,9 @@ pub struct Config {
     /// (routing_default_routes.rs) and GET /api/reasoning-settings (reasoning_settings_routes.rs)
     /// itself. Unset (anything but `1`): those methods stay Node's.
     pub settings_routes: bool,
+    /// NOEVIA_RUST_FRAMING_SETTINGS=1: the front answers GET and PUT /api/admin/framing-settings
+    /// (framing_settings_routes.rs). Unset (anything but `1`): Node's.
+    pub framing_settings: bool,
     /// The default provider row and engine variables GET /api/reasoning-settings reads, from the
     /// same environment core index.cjs and reasoning-effort.cjs read.
     pub reasoning_defaults: server_reasoning_settings::read::Defaults,
@@ -534,6 +537,7 @@ impl Config {
             model_pull_hub: crate::model_pull_routes::Hub::default(),
             model_manager: crate::model_manager_routes::Settings::from_lookup(&get),
             settings_routes: get(SETTINGS_ROUTES).as_deref() == Some("1"),
+            framing_settings: get(crate::framing_settings_routes::SWITCH).as_deref() == Some("1"),
             reasoning_defaults: server_reasoning_settings::read::Defaults::from_lookup(&get),
             secrets_rotate: get("NOEVIA_RUST_SECRETS_ROTATE").as_deref() == Some("1"),
             start_id,
