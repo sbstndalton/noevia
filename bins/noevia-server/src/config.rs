@@ -149,6 +149,10 @@ pub struct Config {
     /// Track R8 P7a: which accounts' handed-off turns are also prepared natively, in shadow
     /// (`NOEVIA_CHAT_PREPARE`, chat_prepare_shadow.rs); off by default, logs only.
     pub chat_prepare: crate::chat_prepare_shadow::Switch,
+    /// Whether a handed-off Automatic turn is also read by the model decider, beside core's pick
+    /// (`NOEVIA_RUST_MODEL_DECIDER`, model_decider.rs); off by default, logs only. A value it cannot read
+    /// refuses startup.
+    pub model_decider: crate::model_decider::Switch,
     /// council p31-1: the native turn's title and usage saves answered by the front
     /// (`NOEVIA_RUST_CHAT_SAVES`, chat_saves.rs); off by default, a bad value refuses the start.
     pub chat_saves: crate::chat_saves::Switch,
@@ -439,6 +443,8 @@ impl Config {
             crate::chat_native::Switch::parse(get("NOEVIA_CHAT_EXECUTOR").as_deref())?;
         let chat_prepare =
             crate::chat_prepare_shadow::Switch::parse(get("NOEVIA_CHAT_PREPARE").as_deref())?;
+        let model_decider =
+            crate::model_decider::Switch::parse(get(crate::model_decider::SWITCH).as_deref())?;
         let chat_saves = crate::chat_saves::Switch::parse(
             get(crate::chat_saves::SWITCH).as_deref(),
             get(crate::chat_saves::USAGE_SWITCH).as_deref(),
@@ -457,6 +463,7 @@ impl Config {
         Ok(Config {
             chat_executor,
             chat_prepare,
+            model_decider,
             chat_saves,
             chat_routed_local,
             host,
@@ -827,6 +834,30 @@ mod front_routes_tests {
             c.rust_export,
             c.rust_chatgpt_status.is_some(),
         ]
+    }
+
+    /// `NOEVIA_RUST_MODEL_DECIDER` is off unless it says 1, and a value it cannot read refuses startup; it changes
+    /// no other switch.
+    #[test]
+    fn model_decider_is_off_by_default_and_a_bad_value_refuses_startup() {
+        use crate::model_decider::Switch;
+        let off = lookup(&[UP, DATA]).unwrap();
+        assert_eq!(off.model_decider, Switch::Off);
+        for (v, want) in [
+            ("", Switch::Off),
+            ("0", Switch::Off),
+            ("1", Switch::Observe),
+        ] {
+            let c = lookup(&[UP, DATA, ("NOEVIA_RUST_MODEL_DECIDER", v)]).unwrap();
+            assert_eq!(c.model_decider, want, "{v:?}");
+            assert_eq!(c.chat_executor, off.chat_executor, "{v:?}");
+            assert_eq!(c.chat_prepare, off.chat_prepare, "{v:?}");
+            assert_eq!(c.switches(), off.switches(), "{v:?}");
+        }
+        for v in ["true", "on", "shadow"] {
+            let err = lookup(&[UP, DATA, ("NOEVIA_RUST_MODEL_DECIDER", v)]).unwrap_err();
+            assert!(err.contains("NOEVIA_RUST_MODEL_DECIDER"), "{v:?}: {err}");
+        }
     }
 
     /// Council p21-1: `NOEVIA_RUST_CHAT_ROUTED_LOCAL` is off unless it says 1, and a value it cannot read refuses
