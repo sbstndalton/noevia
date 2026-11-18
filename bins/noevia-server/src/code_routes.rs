@@ -103,6 +103,8 @@ use std::time::Duration;
 pub const SWITCH: &str = "NOEVIA_CODE_EXECUTOR";
 const ENGINE_PATH: &str = "/internal/code/engine";
 const ENGINE_DEADLINE: Duration = Duration::from_secs(5);
+/// At most this many Code or Cowork starts run at once (each holds a blocking worker); one more is 503.
+pub const STARTS: usize = 16;
 const UNAVAILABLE: &str = "Code tasks are unavailable right now. Try again shortly.";
 /// The Planner's pin when core cannot say whether the model fits the inference budget.
 pub const BUDGET_UNCHECKED: &str =
@@ -807,10 +809,15 @@ async fn resolve(
     native: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<Resolved, Fail> {
     let down = || fail(503, UNAVAILABLE);
-    let facts =
-        crate::code_facts::native(&app, &user, &record, || core_facts(&app, &user, &project))
-            .await
-            .map_err(|_| down())?;
+    // The whole native answer (registry, roles file, settings, core's tune state) has one deadline:
+    // this runs on a start's blocking worker, which must not wait unbounded.
+    let facts = tokio::time::timeout(
+        ENGINE_DEADLINE,
+        crate::code_facts::native(&app, &user, &record, || core_facts(&app, &user, &project)),
+    )
+    .await
+    .map_err(|_| down())?
+    .map_err(|_| down())?;
     if facts.get("machine").as_bool() == Some(true) {
         return Err(fail(409, ON_A_MACHINE));
     }
@@ -858,10 +865,20 @@ async fn start(
     record: JValue,
     body: JValue,
 ) -> Option<(Result<JValue, Fail>, bool)> {
+    // Admission: at most [`STARTS`] starts hold a blocking worker at once; one more is refused with
+    // the "unavailable" 503 at once, never queued (each start's own waits have deadlines).
+    static LIMIT: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+    let Ok(permit) =
+        Arc::clone(LIMIT.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(STARTS))))
+            .try_acquire_owned()
+    else {
+        return Some((Err(fail(503, UNAVAILABLE)), false));
+    };
     let (app, rt) = (Arc::clone(app), tokio::runtime::Handle::current());
     let native = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = Arc::clone(&native);
     tokio::task::spawn_blocking(move || {
+        let _held = permit;
         let project = Project {
             id: &project_id,
             record: &record,
@@ -1037,6 +1054,26 @@ pub const COWORK_FAILED: &str = "Cowork task could not start";
 /// (a core that hands Code to the front refuses it there, which is what this replaces).
 ///
 /// [`chat_edge::Verdict::Cowork`]: crate::chat_edge::Verdict::Cowork
+/// Who answers a Cowork start, from the Code flag the front read.
+#[derive(Debug, PartialEq, Eq)]
+enum CoworkGate {
+    /// The front starts the task.
+    Front,
+    /// The flag could not be read (its bounded read refused or late): the front's 503, never a
+    /// relay to Core, which runs no Code task.
+    Unavailable,
+    /// Off, a member, or a Core that says it runs Code itself: Core answers, as before.
+    Core,
+}
+
+fn cowork_gate(facts: Option<&Facts>) -> CoworkGate {
+    match facts {
+        Some(Facts::Front) => CoworkGate::Front,
+        None => CoworkGate::Unavailable,
+        Some(_) => CoworkGate::Core,
+    }
+}
+
 pub async fn cowork(
     app: &Arc<App>,
     authn: &server_auth::Identity,
@@ -1045,11 +1082,15 @@ pub async fn cowork(
     let data_dir = app.config.data_dir.clone()?;
     let admin = authn.user.role == server_auth::Role::Admin;
     let user = authn.user.id.as_str().to_owned();
-    if !matches!(
-        task_routes::code_flag(app, &user, admin).await,
-        Some(Facts::Front)
-    ) {
-        return None;
+    match cowork_gate(task_routes::code_flag(app, &user, admin).await.as_ref()) {
+        CoworkGate::Front => {}
+        CoworkGate::Unavailable => {
+            return Some(cowork_answer(
+                StatusCode::SERVICE_UNAVAILABLE,
+                JValue::obj([("error", JValue::Str(UNAVAILABLE.into()))]),
+            ))
+        }
+        CoworkGate::Core => return None,
     }
     let body = wtf16::parse(&String::from_utf8_lossy(bytes)).ok()?;
     let project_id = body.get("projectId").as_str()?.to_string();
@@ -1199,6 +1240,15 @@ mod tests {
         assert!(!bare.external && !role_engine::supports_json_schema(&bare.provider));
         let external = role_endpoint(&facts(r#"{"external":true}"#)).unwrap();
         assert!(external.external);
+    }
+
+    #[test]
+    fn an_unreadable_code_flag_is_the_front_s_503_never_a_relay() {
+        use crate::task_routes::Facts;
+        assert_eq!(cowork_gate(Some(&Facts::Front)), CoworkGate::Front);
+        assert_eq!(cowork_gate(None), CoworkGate::Unavailable);
+        assert_eq!(cowork_gate(Some(&Facts::Off)), CoworkGate::Core);
+        assert_eq!(cowork_gate(Some(&Facts::Member)), CoworkGate::Core);
     }
 
     #[test]
