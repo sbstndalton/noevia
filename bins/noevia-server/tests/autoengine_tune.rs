@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use support::*;
 
 const PATH: &str = "/api/models/autotune";
-const PLAN: &str = include_str!("../../../crates/autoengine-link/tests/fixtures/dense-mtp.json");
+const PLAN: &str =
+    include_str!("../../../crates/autoengine-link/tests/fixtures/dense-mtp-1gpu.json");
 
 fn node(r: &Seen) -> (Duration, String) {
     if r.method == "POST" && r.path == "/internal/model-maintenance/load-refusal" {

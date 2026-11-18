@@ -56,7 +56,7 @@ fn cmd(bin: PathBuf) -> PlanCommand {
 
 #[test]
 fn dense_plan_chooses_best_predicted_with_mtp() {
-    let plan = Plan::parse(&fixture("dense-mtp.json")).unwrap();
+    let plan = Plan::parse(&fixture("dense-mtp-1gpu.json")).unwrap();
     assert_eq!(plan.candidates.len(), 3);
     let c = plan.choose().unwrap();
     assert_eq!(c.role, "best-predicted");
@@ -81,8 +81,11 @@ fn a_plan_whose_fit_needs_levers_the_preset_lacks_is_never_applied_in_part() {
         assert!(plan.refusal().contains("cannot set yet"), "{name}");
         let (_, not) = preset_options(&plan.candidates[0], None, None);
         assert!(not.contains(&Unapplied::CpuExperts), "{name}: {not:?}");
-        assert!(not.contains(&Unapplied::Env), "{name}: {not:?}");
     }
+    let gpu0 = Plan::parse(&fixture("moe-gpu0-tiered.json")).unwrap();
+    assert!(preset_options(&gpu0.candidates[0], None, None)
+        .1
+        .contains(&Unapplied::Env));
     assert!(!Plan::parse(&fixture("moe-tiered.json")).unwrap().candidates[0].applicable());
 }
 
@@ -110,6 +113,19 @@ fn other_engine_path_is_never_chosen() {
         None,
         "only the other engine fits: nothing to apply"
     );
+}
+
+#[test]
+fn a_two_card_best_falls_back_to_the_one_card_reference() {
+    // The planner's best for this dense model splits it over two cards; production has one.
+    let plan = Plan::parse(&fixture("dense-mtp.json")).unwrap();
+    let best = plan
+        .candidates
+        .iter()
+        .find(|c| c.role == "best-predicted")
+        .unwrap();
+    assert!(!best.applicable());
+    assert_eq!(plan.choose().unwrap().role, "reference");
 }
 
 #[test]
@@ -176,7 +192,7 @@ fn card_sampling_is_carried_and_context_capped() {
 fn fake_planner_round_trip() {
     let d = scratch("ok");
     let plan = d.join("plan.json");
-    std::fs::write(&plan, fixture("dense-mtp.json")).unwrap();
+    std::fs::write(&plan, fixture("dense-mtp-1gpu.json")).unwrap();
     // The fake checks it got exactly the fixed argv.
     let bin = fake(
         &d,
