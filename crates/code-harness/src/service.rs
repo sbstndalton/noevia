@@ -1075,8 +1075,12 @@ impl Service {
             }
             drop(phase);
             before = Some(view_now());
-            self.registry.abort_task(task_id);
+            // The signal first, then the waiting cards (Node's order: the cards answer `aborted`
+            // because the signal fired). The other way round the driver could wake on an aborted
+            // card, see a live signal and stop as "The plan was not approved." instead of
+            // "Cancelled" (a race seen on a slow runner).
             start.signal.abort();
+            self.registry.abort_task(task_id);
             return before.unwrap_or_else(view_now);
         }
         tenant.executor.cancel_with(task_id, &mut || {
