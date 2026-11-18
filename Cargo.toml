@@ -3,6 +3,8 @@ resolver = "2"
 # Every directory under crates/ and bins/ is a member (plus tools/replay). Globs, not a list: a list on one
 # line made every pull request that adds a crate conflict with every other one.
 members = ["crates/*", "bins/*", "tools/replay"]
+# The vendored autoengine planner builds alone, with its own Cargo.lock (vendor/ae-plan/VENDOR.md).
+exclude = ["vendor/ae-plan"]
 
 [workspace.package]
 edition = "2021"

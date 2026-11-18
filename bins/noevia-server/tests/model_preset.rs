@@ -235,6 +235,10 @@ async fn front_with(case: &Value, dir: &Path, switch: bool, ttl_ms: u64) -> Fron
             format!("http://127.0.0.1:{port}"),
         ));
     }
+    if !switch {
+        // Unset now means the front; the relay under test is the explicit `node` rollback.
+        env.push(("NOEVIA_RUST_MODEL_WRITES".into(), "node".into()));
+    }
     if switch {
         env.push(("NOEVIA_RUST_MODEL_WRITES".into(), "rust".into()));
         // With no gate's hold the front leases Node's own maintenance gate (Node's answer to that
@@ -352,7 +356,7 @@ fn case_named(name: &str) -> Value {
 }
 
 #[tokio::test]
-async fn with_the_switch_unset_the_put_is_relayed() {
+async fn with_the_switch_node_the_put_is_relayed() {
     let case = case_named("saved: the full answer");
     let d = tempfile::tempdir().unwrap();
     let _db = seed_database(d.path());

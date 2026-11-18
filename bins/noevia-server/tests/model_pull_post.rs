@@ -384,9 +384,11 @@ async fn front_with(on: bool, kind: Option<&str>, suffix: &str, node_gone: bool)
     if let Some(kind) = kind {
         env.insert("MODEL_MANAGER_KIND".into(), kind.into());
     }
-    if on {
-        env.insert("NOEVIA_RUST_MODEL_WRITES".into(), "rust".into());
-    }
+    // Unset now means the front; the relay under test is the explicit `node` rollback.
+    env.insert(
+        "NOEVIA_RUST_MODEL_WRITES".into(),
+        if on { "rust" } else { "node" }.into(),
+    );
     let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     tokio::spawn(serve(
         listener,
@@ -438,7 +440,7 @@ async fn take_at_least(f: &Front, n: usize) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn switch_unset_the_pull_is_relayed() {
+async fn switch_node_the_pull_is_relayed() {
     let f = front(false, Some("llamacpp")).await;
     let (status, body) = post(f.addr, ADMIN, br#"{"checkpoint":"qa-org/qa-model:Q8_0"}"#).await;
     assert_eq!(

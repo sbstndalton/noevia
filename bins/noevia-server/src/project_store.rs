@@ -733,6 +733,7 @@ pub fn router_with_app(
     router = router.merge(crate::autotune_runner::core_routes(
         store.clone(),
         app.as_ref().and_then(|a| a.config.autotune.clone()),
+        app.as_ref().and_then(|a| a.config.autoengine.clone()),
     ));
     // Port contract 2026-11-04 S9: the chat approval registry (approval_registry.rs).
     for op in ["open", "wait", "cancel", "granted", "redeem", "revoke"] {

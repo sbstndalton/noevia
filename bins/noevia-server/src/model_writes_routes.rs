@@ -75,7 +75,8 @@ impl std::fmt::Debug for Settings {
 impl Settings {
     pub fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Settings {
         Settings {
-            on: get(SWITCH).as_deref() == Some("rust"),
+            // On unless set to exactly `node` (the rollback value while Core still carries its half).
+            on: get(SWITCH).as_deref() != Some("node"),
             budget_gib: get("INFERENCE_MEMORY_BUDGET_GIB"),
             loader_url: get("MODEL_LOADER_URL"),
             loader_token: get("MODEL_LOADER_TOKEN").filter(|t| !t.is_empty()),
@@ -305,6 +306,14 @@ async fn preset(
 /// and logs when it is not the saved one: a core that reads the row only at its start (older than
 /// track R11) keeps the old figure until it restarts, which the switch must not be paired with.
 async fn core_sees(app: &Arc<App>, n: f64) {
+    // NOEVIA_RUST_INFERENCE_BUDGET=native: this front reads the figure it enforces itself
+    // (crate::inference_budget); there may be no core to ask.
+    if matches!(
+        crate::inference_budget::shared(),
+        Some((crate::inference_budget::Mode::Native, _))
+    ) {
+        return;
+    }
     let asked = app
         .config
         .research
@@ -483,13 +492,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_switch_is_off_unless_named_and_covers_three_puts() {
+    fn the_switch_is_on_unless_node_and_covers_three_puts() {
         let settings = |v: Option<&str>| {
             let v = v.map(str::to_string);
             Settings::from_lookup(&move |k: &str| (k == SWITCH).then(|| v.clone()).flatten())
         };
-        for off in [None, Some(""), Some("on"), Some("Rust")] {
-            assert!(!settings(off).answers(&Method::PUT, BUDGET), "{off:?}");
+        assert!(!settings(Some("node")).answers(&Method::PUT, BUDGET));
+        for on in [None, Some(""), Some("rust"), Some("Rust")] {
+            assert!(settings(on).answers(&Method::PUT, BUDGET), "{on:?}");
         }
         let on = settings(Some("rust"));
         assert!(on.answers(&Method::PUT, BUDGET));
@@ -497,18 +507,18 @@ mod tests {
         assert!(!on.answers(&Method::GET, BUDGET));
         assert!(!on.answers(&Method::POST, IDLE));
         assert!(on.answers(&Method::PUT, PRESET));
-        assert!(!settings(None).answers(&Method::PUT, PRESET));
+        assert!(!settings(Some("node")).answers(&Method::PUT, PRESET));
         assert!(!on.answers(&Method::GET, PRESET));
         assert!(!on.answers(&Method::PUT, "/api/models/preset/"));
         assert!(!on.answers(&Method::PUT, "/api/models/preset/suggest"));
         let mtp = crate::model_pull_routes::PATH;
         assert!(on.answers(&Method::GET, mtp));
-        assert!(!settings(None).answers(&Method::GET, mtp));
+        assert!(!settings(Some("node")).answers(&Method::GET, mtp));
         for m in [Method::HEAD, Method::POST, Method::PUT, Method::DELETE] {
             assert!(!on.answers(&m, mtp), "{m}");
         }
         assert!(on.answers(&Method::POST, crate::model_pull_routes::PULL));
-        assert!(!settings(None).answers(&Method::POST, crate::model_pull_routes::PULL));
+        assert!(!settings(Some("node")).answers(&Method::POST, crate::model_pull_routes::PULL));
         for m in [Method::GET, Method::PUT, Method::DELETE, Method::HEAD] {
             assert!(!on.answers(&m, crate::model_pull_routes::PULL), "{m}");
         }

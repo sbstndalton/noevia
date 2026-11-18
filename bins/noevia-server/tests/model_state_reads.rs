@@ -197,6 +197,15 @@ async fn router(text: Value) -> (u16, Stub) {
 }
 
 async fn front(dir: &Path, node_port: u16, engine: Option<u16>) -> SocketAddr {
+    front_with(dir, node_port, engine, &[]).await
+}
+
+async fn front_with(
+    dir: &Path,
+    node_port: u16,
+    engine: Option<u16>,
+    extra: &[(&str, &str)],
+) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let meminfo = dir.join("meminfo");
@@ -231,6 +240,9 @@ async fn front(dir: &Path, node_port: u16, engine: Option<u16>) -> SocketAddr {
         ] {
             env.insert(k.to_owned(), v);
         }
+    }
+    for (k, v) in extra {
+        env.insert((*k).to_owned(), (*v).to_owned());
     }
     let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     tokio::spawn(serve(
@@ -307,7 +319,14 @@ async fn the_budget_is_the_figure_node_enforces_not_the_settings_row() {
     let _db = seed(d.path(), Some(r#"{"budgetGib":50}"#));
     let (np, n) = node(installed_facts()).await;
     let (ep, _e) = router(listing()).await;
-    let addr = front(d.path(), np, Some(ep)).await;
+    // Node enforces the figure only while Node owns the budget writes: pin the explicit rollback.
+    let addr = front_with(
+        d.path(),
+        np,
+        Some(ep),
+        &[("NOEVIA_RUST_MODEL_WRITES", "node")],
+    )
+    .await;
     let (status, head, body) = call(addr, "GET", "/api/models/inference-budget", ADMIN).await;
     assert_eq!(status, 200, "{body}");
     assert!(head.contains("cache-control: no-store"));

@@ -32,6 +32,8 @@ async fn rig() -> (tempfile::TempDir, Front, Upstream) {
         &[
             ("NOEVIA_LEGACY_UPSTREAM", up.base()),
             ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()),
+            // The writer methods proxy only under the explicit rollback (unset now means the front).
+            ("NOEVIA_RUST_MODEL_WRITES", "node".into()),
         ],
     )
     .await;

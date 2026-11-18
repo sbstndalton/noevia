@@ -1,7 +1,8 @@
 //! #2516 (R6): the native auto-tune runner through the real front, with `AUTOTUNE_RUNNER_IMPL=rust`.
 //! Its start refusals are Node's own (the admission cases recorded from core `start()`), its facts
 //! come from the native actor (Node's auto-tune bridges are never asked), and a run a restart
-//! interrupted is marked so at boot. With the switch off the start is still Node's.
+//! interrupted is marked so at boot. Only `AUTOTUNE_RUNNER_IMPL=node` still forwards the start to
+//! Node; unset is the autoengine tuner.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 mod calibration_support;
 #[path = "mcp_support/mod.rs"]
@@ -46,9 +47,11 @@ async fn rig(
     if let Some(text) = state {
         std::fs::write(state_file(d.path(), &e), text).unwrap();
     }
-    if on {
-        env.push(("AUTOTUNE_RUNNER_IMPL", "rust".into()));
-    }
+    // Off: the explicit legacy value (unset is the autoengine tuner, tests/autoengine_tune.rs).
+    env.push((
+        "AUTOTUNE_RUNNER_IMPL",
+        if on { "rust" } else { "node" }.into(),
+    ));
     env.push(("NOEVIA_LEGACY_UPSTREAM", up.base()));
     env.push(("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()));
     let f = front_env(d.path(), true, &env).await;
@@ -172,7 +175,7 @@ async fn a_run_a_restart_interrupted_is_marked_at_boot() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn with_the_switch_off_the_start_is_nodes() {
+async fn with_the_runner_set_to_node_the_start_is_nodes() {
     let (_d, f, up, _e) = rig(false, None).await;
     let (s, _) = write(f.addr, "POST", PATH, ADMIN, "{}").await;
     // Node's answer (this synthetic Node knows no start: its 404).

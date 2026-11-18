@@ -146,6 +146,12 @@ async fn front(up: SocketAddr, data: &Path) -> SocketAddr {
     let mut env: HashMap<&str, String> = HashMap::new();
     env.insert("NOEVIA_LEGACY_UPSTREAM", format!("http://{up}"));
     env.insert("UI_PORT", "1".into());
+    // The grid is recorded against the Node stack's own model writes and manager: pin the explicit
+    // rollback (unset now means the front answers them).
+    env.insert("NOEVIA_RUST_MODEL_WRITES", "node".into());
+    env.insert("NOEVIA_RUST_MODEL_MANAGER", "node".into());
+    // The usage windows were recorded in UTC; without TZ the front reads the build host's zone.
+    env.insert("TZ", "UTC".into());
     env.insert(
         "NOEVIA_PROJECT_STORE_TOKEN",
         "synthetic-residual-grid-private-token".into(),

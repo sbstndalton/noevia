@@ -7,6 +7,7 @@ pub mod admin_user_routes;
 pub mod approval_registry;
 pub mod approval_revocation;
 pub mod auto_roles_routes;
+pub mod autoengine_tune;
 pub mod autotune_cancel_routes;
 pub mod autotune_clear_routes;
 pub mod autotune_read_routes;
@@ -64,6 +65,7 @@ pub mod identity;
 pub mod idle_unload_read;
 #[cfg(feature = "rust-storage-reads")]
 pub mod inapp_writes;
+pub mod inference_budget;
 pub mod inference_machines;
 pub mod kiwix_tools;
 pub mod legacy_proxy;
@@ -1049,7 +1051,7 @@ async fn handle(
                 autotune_read_routes::start_is_nodes(
                     req.method().as_str(),
                     p,
-                    app.config.autotune.is_some(),
+                    app.config.autotune.is_some() || app.config.autoengine.is_some(),
                 )
             })
     {

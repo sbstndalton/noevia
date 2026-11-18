@@ -96,6 +96,9 @@ pub struct Config {
     /// The native auto-tune runner (#2516), only with `AUTOTUNE_RUNNER_IMPL=rust`; otherwise the
     /// auto-tune routes ask Node's actor through its bridges, as before.
     pub autotune: Option<std::sync::Arc<crate::autotune_runner::Native>>,
+    /// Auto-tune through the autoengine (default; `None` when the in-repo runner is chosen or no
+    /// llama.cpp router with a models.ini is maintained here).
+    pub autoengine: Option<std::sync::Arc<crate::autoengine_tune::Tuner>>,
     /// GET /api/export/conversations (M4, sbstndalton/noevia#1315), read from the user's files on
     /// disk: always on (#1071), since free-chats.json on disk is the list (Rust is its only writer,
     /// the owner's 2026-10-12 condition).
@@ -457,8 +460,18 @@ impl Config {
                 format!("http://{}", upstream.authority()),
             )?,
         )?);
-        // #2516: off unless AUTOTUNE_RUNNER_IMPL=rust (Core then builds no auto-tuner).
-        let autotune = crate::autotune_runner::build(&maint, &research, &get);
+        // #2516: the in-repo trial runner only with AUTOTUNE_RUNNER_IMPL=rust; otherwise auto-tune
+        // runs through the autoengine (Core builds no auto-tuner either way).
+        let autoengine = crate::autoengine_tune::build(&maint, &research, &get);
+        let fallback = autoengine.is_none() && crate::autoengine_tune::selected(&get);
+        let runner_get = |k: &str| {
+            if fallback && k == "AUTOTUNE_RUNNER_IMPL" {
+                Some("rust".to_owned())
+            } else {
+                get(k)
+            }
+        };
+        let autotune = crate::autotune_runner::build(&maint, &research, &runner_get);
         Ok(Config {
             chat_executor,
             chat_prepare,
@@ -533,6 +546,7 @@ impl Config {
             maint,
             calibration,
             autotune,
+            autoengine,
             rust_export,
             project_store,
             code_egress: crate::code_egress::Settings::from_lookup(&get)?,

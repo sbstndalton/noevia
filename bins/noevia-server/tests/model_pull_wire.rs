@@ -175,9 +175,11 @@ async fn front(dir: &Path, node: u16, hub: u16, on: bool) -> (SocketAddr, Arc<Ap
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v))
     .collect();
-    if on {
-        env.insert("NOEVIA_RUST_MODEL_WRITES".into(), "rust".into());
-    }
+    // Unset now means the front; the relay under test is the explicit `node` rollback.
+    env.insert(
+        "NOEVIA_RUST_MODEL_WRITES".into(),
+        if on { "rust" } else { "node" }.into(),
+    );
     let mut config = Config::from_lookup(|k| env.get(k).cloned()).unwrap();
     config.model_pull_hub = Hub::for_tests(&format!("http://127.0.0.1:{hub}"));
     let app = App::new(config);
@@ -301,7 +303,7 @@ fn without_time(v: &JValue) -> JValue {
 // ── The tests ───────────────────────────────────────────────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn switch_unset_the_check_and_the_pull_stay_node_s() {
+async fn switch_node_the_check_and_the_pull_stay_node_s() {
     let dir = tempfile::tempdir().unwrap();
     let (node_port, relayed) = node().await;
     let (hub, hub_seen) = stub(|_| meta()).await;
