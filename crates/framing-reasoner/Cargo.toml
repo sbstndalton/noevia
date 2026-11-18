@@ -16,3 +16,8 @@ js-json = { path = "../js-json" }
 # (supports_json_schema, has_harmony_reasoning), so a front transport built for the role engine fits here.
 role-engine = { path = "../role-engine" }
 tokio = { version = "1", features = ["macros", "rt", "time"] }
+
+[dev-dependencies]
+# tests/redirect.rs: a real loopback HTTP transport with redirects refused (D5).
+reqwest = { version = "0.12", default-features = false }
+tokio = { version = "1", features = ["macros", "net", "rt", "time", "io-util"] }

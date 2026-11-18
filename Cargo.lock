@@ -1454,6 +1454,7 @@ name = "framing-reasoner"
 version = "0.1.0"
 dependencies = [
  "js-json",
+ "reqwest",
  "role-engine",
  "tokio",
 ]
