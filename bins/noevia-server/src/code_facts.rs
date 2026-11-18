@@ -98,9 +98,18 @@ struct Read {
     role_wanted: bool,
 }
 
-async fn read(app: &Arc<App>, user: &str) -> Read {
+/// `None`: the stored settings could not be read in time (task_routes.rs `bounded_read`), a 503.
+async fn read(app: &Arc<App>, user: &str) -> Option<Read> {
     use server_features::Feature;
-    Read {
+    let role_wanted = {
+        let app = Arc::clone(app);
+        crate::task_routes::bounded_read(move || {
+            crate::code_routes::feature(&app, Feature::CodePipeline)
+                || crate::code_routes::feature(&app, Feature::PlannerReview)
+        })
+        .await?
+    };
+    Some(Read {
         machines: machine_service::read(app).await.ok(),
         roles: roles(app, user).await,
         last_loaded: app
@@ -108,17 +117,8 @@ async fn read(app: &Arc<App>, user: &str) -> Read {
             .maint
             .last_loaded()
             .map_or(JValue::Null, JValue::Str),
-        // The stored settings are read on the blocking pool (SQLite behind the store's lock).
-        role_wanted: {
-            let app = Arc::clone(app);
-            tokio::task::spawn_blocking(move || {
-                crate::code_routes::feature(&app, Feature::CodePipeline)
-                    || crate::code_routes::feature(&app, Feature::PlannerReview)
-            })
-            .await
-            .unwrap_or(false)
-        },
-    }
+        role_wanted,
+    })
 }
 
 impl Read {
@@ -171,7 +171,7 @@ where
     Fut: std::future::Future<Output = Option<JValue>>,
 {
     let settings = &app.config.code.facts;
-    let mut r = read(app, user).await;
+    let mut r = read(app, user).await.ok_or(Failed::Unavailable)?;
     let paused = match r.remote() {
         Ok(false) => {
             let answer = core().await.ok_or(Failed::Core)?;

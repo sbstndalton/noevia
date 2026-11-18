@@ -168,15 +168,42 @@ fn native_facts(app: &App, surface: Surface, admin: bool) -> Option<Facts> {
     from_reply(app, surface, admin, &native_reply(enabled, admin, owns)?)
 }
 
+/// At most this many stored-setting reads run on the blocking pool at once; one more is refused (503).
+pub(crate) const SETTING_READS: usize = 32;
+/// A stored-setting read that has not answered by then is answered 503 (it finishes on its own).
+pub(crate) const SETTING_READ_DEADLINE: Duration = Duration::from_secs(5);
+
+/// Runs a stored-setting read (SQLite behind the shared store's lock) on the blocking pool, bounded:
+/// `None` when [`SETTING_READS`] are already running, when it has not answered within
+/// [`SETTING_READ_DEADLINE`], or when it panicked. The caller answers that 503.
+pub(crate) async fn bounded_read<T: Send + 'static>(
+    read: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    static LIMIT: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+    let permit =
+        Arc::clone(LIMIT.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(SETTING_READS))))
+            .try_acquire_owned()
+            .ok()?;
+    let work = tokio::task::spawn_blocking(move || {
+        let _held = permit;
+        read()
+    });
+    tokio::time::timeout(SETTING_READ_DEADLINE, work)
+        .await
+        .ok()?
+        .ok()
+}
+
 async fn facts(app: &Arc<App>, user: &str, surface: Surface, admin: bool) -> Option<Facts> {
-    // The native answer reads the stored feature setting (SQLite behind the shared store's lock), so it
-    // runs on the blocking pool, never on an async worker.
+    // The native answer reads the stored feature setting, bounded on the blocking pool. Code's is
+    // always native (area cw): a refused or late read is the 503, never a question to Node.
     let native = {
         let app = Arc::clone(app);
-        tokio::task::spawn_blocking(move || native_facts(&app, surface, admin))
-            .await
-            .ok()
-            .flatten()
+        let read = bounded_read(move || native_facts(&app, surface, admin)).await;
+        match read {
+            None => return None,
+            Some(known) => known,
+        }
     };
     if let Some(known) = native {
         return Some(known);
@@ -429,6 +456,34 @@ fn task_view(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn setting_reads_are_bounded_and_a_full_pool_is_refused_not_queued() {
+        assert_eq!(bounded_read(|| 7).await, Some(7));
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let rx = Arc::new(std::sync::Mutex::new(rx));
+        let mut held = Vec::new();
+        for _ in 0..SETTING_READS {
+            let rx = Arc::clone(&rx);
+            held.push(tokio::spawn(bounded_read(move || {
+                let _ = rx.lock().map(|r| r.recv_timeout(Duration::from_secs(4)));
+            })));
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let start = std::time::Instant::now();
+        assert_eq!(bounded_read(|| 1).await, None, "refused while full");
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "refused at once, not queued"
+        );
+        for _ in 0..SETTING_READS {
+            let _ = tx.send(());
+        }
+        for h in held {
+            let _ = h.await;
+        }
+        assert_eq!(bounded_read(|| 2).await, Some(2), "free again");
+    }
 
     #[test]
     fn only_the_reads_are_the_fronts() {
