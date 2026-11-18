@@ -122,8 +122,9 @@ pub fn decision_line(at_ms: f64, kind: &str, entry: &JValue) -> String {
 pub fn decision_log(dir: &Path, kind: &str, entry: &JValue) {
     println!("[system-one] {kind} {}", js::stringify(entry));
     let line = decision_line(now_ms(), kind, entry);
+    let _held = file_lock();
     let file = dir.join(DECISION_FILE);
-    let size = std::fs::metadata(&file).map_or(0, |m| m.len() as usize);
+    let size = std::fs::symlink_metadata(&file).map_or(0, |m| m.len() as usize);
     // `line.length`: UTF-16 units, as core counts them.
     if size + line.encode_utf16().count() > DECISION_MAX_BYTES
         && std::fs::rename(&file, dir.join(format!("{DECISION_FILE}.1"))).is_err()
@@ -131,6 +132,28 @@ pub fn decision_log(dir: &Path, kind: &str, entry: &JValue) {
         return;
     }
     let _ = append_0600(&file, line.as_bytes());
+}
+
+/// One writer at a time in this process for the trace and decision files: a rotation never races this
+/// process's own append (core appends its own turns' lines unlocked, as before: D2).
+static FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn file_lock() -> std::sync::MutexGuard<'static, ()> {
+    FILE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Opens without following a symlink in the last component (a planted link is refused, not written through).
+fn no_follow(options: &mut std::fs::OpenOptions) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        #[allow(clippy::cast_possible_wrap)]
+        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    #[cfg(not(unix))]
+    let _ = options;
 }
 
 fn append_0600(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -141,15 +164,36 @@ fn append_0600(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
     }
-    options.open(file)?.write_all(bytes)
+    no_follow(&mut options);
+    let f = options.open(file)?;
+    if !f.metadata()?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    (&f).write_all(bytes)
+}
+
+/// The largest preference file read (core's is a few dozen bytes); a larger one reads as not opted in.
+pub const PREFERENCES_MAX_BYTES: u64 = 64 * 1024;
+
+/// Reads at most `cap` bytes of a regular file, without following a symlink; `None` past the cap.
+fn read_bounded(file: &Path, cap: u64) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    no_follow(&mut options);
+    let f = options.open(file).ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    f.take(cap + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= cap).then_some(bytes)
 }
 
 /// The tool gate's log for a native turn's required tool (tool-gate.cjs `record(event, { tool })`, the
 /// `tool-gate` kind). Only the three events core's bridge took, and a tool name of at most 200 units.
 pub fn gate_record(dir: &Path, event: &str, tool: &str) -> bool {
-    if !["gate.retry", "gate.miss", "prefetch.failed"].contains(&event)
-        || !text(tool, TOOL_NAME_CAP)
-    {
+    if !gate_input_ok(event, tool) {
         return false;
     }
     decision_log(
@@ -272,6 +316,46 @@ pub fn reasoner_messages(message: &str, tool: &str, result_text: &str) -> JValue
             ("content", js::s(js::from_units(&user))),
         ]),
     ])
+}
+
+/// The whole native condense, from its first read to its packet (the engine call's own deadline is
+/// [`DEFAULT_DEADLINE_MS`] of it): past it the raw result goes on.
+pub const CONDENSE_BUDGET_MS: u64 = DEFAULT_DEADLINE_MS + 2000;
+/// The trace and log writes this process runs beside its turns at once; more are dropped (a log only).
+pub const SIDE_WRITES_MAX: usize = 8;
+static SIDE_WRITES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A slot for one side write ([`SIDE_WRITES_MAX`] at once), released when dropped; `None`: all are taken.
+pub struct SideWrite(());
+
+impl SideWrite {
+    pub fn take() -> Option<SideWrite> {
+        use std::sync::atomic::Ordering;
+        SIDE_WRITES
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < SIDE_WRITES_MAX).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| SideWrite(()))
+    }
+}
+
+impl Drop for SideWrite {
+    fn drop(&mut self) {
+        SIDE_WRITES.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The op's input checks (core answered 400, the raw result went on, nothing logged), made before any work.
+pub fn condense_input_ok(kind: &str, tool: &str, answer_model: &str) -> bool {
+    text(kind, KIND_CAP)
+        && text(tool, TOOL_NAME_CAP)
+        && answer_model.encode_utf16().count() <= MODEL_CAP
+}
+
+/// The tool gate's three events and a tool name of at most 200 units.
+pub fn gate_input_ok(event: &str, tool: &str) -> bool {
+    ["gate.retry", "gate.miss", "prefetch.failed"].contains(&event) && text(tool, TOOL_NAME_CAP)
 }
 
 /// What [`condense`] reads besides its request (core index.cjs's `createFramingReasoner` deps).
@@ -717,8 +801,7 @@ fn packet_valid(v: &JValue) -> bool {
 
 /// chat-framing.cjs `readPreferences(dir).keepReasoningTraces === true`.
 pub fn keeps_traces(dir: &Path) -> bool {
-    std::fs::read(dir.join(PREFERENCES_FILE))
-        .ok()
+    read_bounded(&dir.join(PREFERENCES_FILE), PREFERENCES_MAX_BYTES)
         .and_then(|b| wtf16::parse(&String::from_utf8_lossy(&b)).ok())
         .is_some_and(|v| v.get("keepReasoningTraces") == &JValue::Bool(true))
 }
@@ -762,8 +845,9 @@ pub fn append_trace_with(
         return Ok(false);
     }
     std::fs::create_dir_all(dir)?;
+    let _held = file_lock();
     let file = dir.join(TRACE_FILE);
-    let size = std::fs::metadata(&file).map_or(0, |m| m.len() as usize);
+    let size = std::fs::symlink_metadata(&file).map_or(0, |m| m.len() as usize);
     if size + line.len() > max_bytes {
         let name = |i: usize| dir.join(format!("{TRACE_FILE}.{i}"));
         for i in (1..=keep).rev() {

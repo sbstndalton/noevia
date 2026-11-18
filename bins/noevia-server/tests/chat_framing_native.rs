@@ -556,3 +556,68 @@ fn the_decision_log_rotates_once_at_its_cap() {
         "{\"at\":\"1970-01-01T00:00:00.000Z\",\"kind\":\"k\"}\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_planted_symlink_is_never_read_or_written_through() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    // The preference file a link to an opted-in file elsewhere: not opted in.
+    std::fs::write(
+        outside.path().join("prefs.json"),
+        r#"{"keepReasoningTraces":true}"#,
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("prefs.json"),
+        dir.path().join("chat-framing.json"),
+    )
+    .unwrap();
+    assert!(!fx::keeps_traces(dir.path()));
+    assert!(!fx::reasoner_trace(dir.path(), &trace(), 42.0, 7.0));
+    // The trace file a link out of the workspace: the append is refused, the target untouched.
+    let dir2 = tempfile::tempdir().unwrap();
+    opt_in(dir2.path(), true);
+    let target = outside.path().join("victim.txt");
+    std::fs::write(&target, "QA original").unwrap();
+    std::os::unix::fs::symlink(&target, dir2.path().join(fx::TRACE_FILE)).unwrap();
+    assert!(!fx::reasoner_trace(dir2.path(), &trace(), 42.0, 7.0));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "QA original");
+    // The same for the decision log.
+    std::os::unix::fs::symlink(&target, dir2.path().join(fx::DECISION_FILE)).unwrap();
+    assert!(fx::gate_record(dir2.path(), "gate.miss", "qa_read"));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "QA original");
+}
+
+#[test]
+fn an_oversized_preference_file_reads_as_not_opted_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut big = String::from(r#"{"keepReasoningTraces":true,"pad":""#);
+    big.push_str(&"x".repeat(fx::PREFERENCES_MAX_BYTES as usize));
+    big.push_str("\"}");
+    std::fs::write(dir.path().join("chat-framing.json"), big).unwrap();
+    assert!(!fx::keeps_traces(dir.path()));
+}
+
+#[test]
+fn side_writes_are_bounded() {
+    let slots: Vec<_> = std::iter::from_fn(fx::SideWrite::take)
+        .take(fx::SIDE_WRITES_MAX + 3)
+        .collect();
+    assert_eq!(slots.len(), fx::SIDE_WRITES_MAX);
+    assert!(fx::SideWrite::take().is_none());
+    drop(slots);
+    assert!(fx::SideWrite::take().is_some());
+}
+
+#[test]
+fn input_checks_are_public_and_strict() {
+    assert!(fx::condense_input_ok("search", "qa_read", ""));
+    assert!(!fx::condense_input_ok(
+        "search",
+        "qa_read",
+        &"m".repeat(401)
+    ));
+    assert!(fx::gate_input_ok("gate.miss", "qa_read"));
+    assert!(!fx::gate_input_ok("gate.other", "qa_read"));
+}

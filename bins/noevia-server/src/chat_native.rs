@@ -78,6 +78,9 @@ const FORWARD_QUEUE: usize = 1024 * 1024;
 const BRIDGE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Core's step supervisor answers within its own deadline (step-supervision.cjs: at most 2 s); later is `continue`.
 const SUPERVISE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The reasoning trace's write is awaited at most this long before `done` (the write itself is bounded by the
+/// trace cap); later, the reply goes on.
+const TRACE_WAIT: Duration = Duration::from_secs(2);
 /// Core's grant check for a native turn's write (rust-chat-native.cjs GRANT_PATH; D17).
 const GRANT_PATH: &str = "/internal/chat/tools/grant";
 /// Core's revoke of the chat's grant (rust-chat-native.cjs REVOKE_PATH; Node's revokeChatGrant).
@@ -1541,13 +1544,23 @@ impl Host for FrontHost {
     }
 
     fn gate_record(&self, event: &str, tool: &str) {
-        // tool-gate.cjs record, in this process's decision log (chat_framing_native.rs).
-        if let Some(dir) = self.app.config.data_dir.clone() {
-            let (event, tool) = (event.to_owned(), tool.to_owned());
-            tokio::task::spawn_blocking(move || {
-                crate::chat_framing_native::gate_record(&dir, &event, &tool)
-            });
+        // tool-gate.cjs record, in this process's decision log (chat_framing_native.rs): checked first, then one
+        // of a bounded number of side writes (more are dropped: a log only).
+        use crate::chat_framing_native as framing;
+        let Some(dir) = self.app.config.data_dir.clone() else {
+            return;
+        };
+        if !framing::gate_input_ok(event, tool) {
+            return;
         }
+        let Some(slot) = framing::SideWrite::take() else {
+            return;
+        };
+        let (event, tool) = (event.to_owned(), tool.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            framing::gate_record(&dir, &event, &tool)
+        });
     }
 
     async fn engine_busy(&self) -> bool {
@@ -1573,41 +1586,49 @@ impl Host for FrontHost {
         model: &str,
     ) -> Option<(String, JValue)> {
         // #740: the framing reasoner on the gate's prefetched read, run here (chat_framing_native.rs); any skip
-        // keeps the framed raw result. The client gone, the completion stops (chat.cjs: the turn's signal).
-        let reasoner = crate::chat_framing_native::FrontReasoner::new(Arc::clone(&self.app)).await;
-        let cancel = framing_reasoner::Cancel::new();
-        let run = crate::chat_framing_native::condense(
-            &reasoner,
-            kind,
-            message,
-            tool,
-            result_text,
-            model,
-            &cancel,
-        );
-        tokio::select! {
-            r = run => r,
-            () = self.gone() => {
-                cancel.cancel();
-                None
-            }
+        // keeps the framed raw result. Its inputs are checked before anything runs; the whole condense (reads,
+        // admission, the engine call) is bounded; the client gone, the completion stops (chat.cjs: the signal).
+        use crate::chat_framing_native as framing;
+        if !framing::condense_input_ok(kind, tool, model) {
+            return None;
         }
+        let cancel = framing_reasoner::Cancel::new();
+        let run = async {
+            let reasoner = framing::FrontReasoner::new(Arc::clone(&self.app)).await;
+            framing::condense(&reasoner, kind, message, tool, result_text, model, &cancel).await
+        };
+        let budget = Duration::from_millis(framing::CONDENSE_BUDGET_MS);
+        let out = tokio::select! {
+            r = tokio::time::timeout(budget, run) => r.ok().flatten(),
+            () = self.gone() => None,
+        };
+        cancel.cancel();
+        out
     }
 
     async fn reasoner_trace(&self, trace: &JValue, answer_chars: f64, answer_ms: f64) {
         // #740: the person's opt-in trace, in their workspace (chat_framing_native.rs), written before `done` as
-        // chat.cjs writes it; a trace never changes the reply. Only for an account that still stands.
+        // chat.cjs writes it; a trace never changes the reply. Checked first, one of a bounded number of side
+        // writes, awaited at most TRACE_WAIT; only for an account that still stands.
+        use crate::chat_framing_native as framing;
+        if !framing::trace_valid(trace, answer_chars, answer_ms) {
+            return;
+        }
+        let Some(slot) = framing::SideWrite::take() else {
+            return;
+        };
         let (dir, data, user, trace) = (
             self.user_dir.clone(),
             self.data_dir.clone(),
             self.user.clone(),
             trace.clone(),
         );
-        let _ = tokio::task::spawn_blocking(move || {
+        let write = tokio::task::spawn_blocking(move || {
+            let _slot = slot;
             crate::project_file_read::account_active(&data, &user)
-                && crate::chat_framing_native::reasoner_trace(&dir, &trace, answer_chars, answer_ms)
-        })
-        .await;
+                && framing::reasoner_trace(&dir, &trace, answer_chars, answer_ms)
+        });
+        let _ = tokio::time::timeout(TRACE_WAIT, write).await;
     }
 
     async fn supervise(&self, round: i32, outputs: &[JValue], goal: &str, wrote: bool) -> String {
