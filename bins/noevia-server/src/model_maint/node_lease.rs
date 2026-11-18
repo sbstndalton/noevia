@@ -21,6 +21,8 @@ pub const LOAD_CHECK: Duration = Duration::from_secs(30);
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 /// model-maintenance-lease.cjs `MAX_MS`: the longest hard cap a lease may ask for.
 pub const MAX_LEASE: Duration = Duration::from_secs(24 * 3600);
+/// The budget check's reply is not larger than this; a longer one is not Node's answer.
+const MAX_LOAD_REPLY_BYTES: usize = 64 * 1024;
 
 /// A lease Node granted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,13 +216,15 @@ impl NodeLeases {
             .body(serde_json::json!({ "model": model }).to_string())
             .send()
             .await;
-        let Ok(res) = sent else {
+        let Ok(mut res) = sent else {
             return LoadDecision::Unavailable;
         };
         if res.status().as_u16() != 200 {
             return LoadDecision::Unavailable;
         }
-        let Ok(bytes) = res.bytes().await else {
+        // Read under a cap: a longer or broken-off reply is not Node's answer (#3119), and the cap
+        // bounds the refusal handed on.
+        let Some(bytes) = super::gate::read_capped(&mut res, MAX_LOAD_REPLY_BYTES).await else {
             return LoadDecision::Unavailable;
         };
         match serde_json::from_slice::<Value>(&bytes)

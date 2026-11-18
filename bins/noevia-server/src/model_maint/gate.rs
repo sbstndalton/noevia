@@ -110,6 +110,24 @@ impl std::fmt::Debug for Gate {
     }
 }
 
+/// The whole body of `res` when it ends within `cap` bytes; `None` when it breaks off, cannot be read or is
+/// longer (reading stops at the cap, so a long reply is never buffered whole).
+pub(super) async fn read_capped(res: &mut reqwest::Response, cap: usize) -> Option<Vec<u8>> {
+    let mut bytes: Vec<u8> = Vec::new();
+    loop {
+        match res.chunk().await {
+            Ok(Some(chunk)) => {
+                if bytes.len() + chunk.len() > cap {
+                    return None;
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => return Some(bytes),
+            Err(_) => return None,
+        }
+    }
+}
+
 impl Gate {
     pub fn new(base: &str, admin_token: Option<&str>) -> Result<Gate, String> {
         let client = reqwest::Client::builder()
@@ -410,14 +428,12 @@ impl Gate {
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|t| t.starts_with("text/event-stream"));
         if !stream {
-            let mut bytes: Vec<u8> = Vec::new();
-            while let Ok(Some(chunk)) = res.chunk().await {
-                bytes.extend_from_slice(&chunk);
-                if bytes.len() > MAX_EVENT_BYTES {
-                    break;
-                }
-            }
-            let body: Option<Value> = serde_json::from_slice(&bytes).ok();
+            // `None`: the reply broke off, could not be read or ran past the cap; only a whole
+            // reply can say that no gate is there.
+            let bytes = read_capped(&mut res, MAX_EVENT_BYTES).await;
+            let body: Option<Value> = bytes
+                .as_deref()
+                .and_then(|b| serde_json::from_slice(b).ok());
             if let Some(e) = body
                 .as_ref()
                 .and_then(|b| b.get("error"))
@@ -437,7 +453,7 @@ impl Gate {
                     });
                 }
             }
-            return if status == 404 {
+            return if status == 404 && bytes.is_some() {
                 Ok(None)
             } else {
                 Err(LeaseRefusal::unavailable())
@@ -1944,4 +1960,136 @@ mod tests {
         .unwrap();
         assert!(!admin.busy());
     }
+
+    // NO_GATE_404_TESTS_BEGIN
+    /// A server answering every request with `head` then `body` bytes, then closing the connection.
+    async fn raw_reply(head: String, body: Vec<u8>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let (head, body) = (head.clone(), body.clone());
+                tokio::spawn(async move {
+                    // Read the whole request first, so closing does not reset the reply.
+                    let mut req = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let Ok(n) = sock.read(&mut buf).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        req.extend_from_slice(&buf[..n]);
+                        let text = String::from_utf8_lossy(&req).to_string();
+                        if let Some(end) = text.find("\r\n\r\n") {
+                            let len = text[..end]
+                                .lines()
+                                .find_map(|l| {
+                                    l.to_ascii_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                                })
+                                .unwrap_or(0);
+                            if req.len() >= end + 4 + len {
+                                break;
+                            }
+                        }
+                    }
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let _ = sock.write_all(&body).await;
+                    let _ = sock.flush().await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    fn reply_head(status: &str, length: usize) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n"
+        )
+    }
+
+    async fn lease_at(base: &str) -> Result<Option<Lease>, LeaseRefusal> {
+        Arc::new(Gate::new(base, None).unwrap())
+            .lease("synthetic-model")
+            .await
+    }
+
+    #[tokio::test]
+    async fn clean_404_without_refusal_is_no_gate() {
+        let body = b"{\"error\":\"not found\"}".to_vec();
+        let base = raw_reply(reply_head("404 Not Found", body.len()), body).await;
+        assert!(matches!(lease_at(&base).await, Ok(None)));
+        let base = raw_reply(reply_head("404 Not Found", 0), Vec::new()).await;
+        assert!(matches!(lease_at(&base).await, Ok(None)));
+    }
+
+    #[tokio::test]
+    async fn interrupted_404_fails_closed() {
+        // Announces 100 bytes, sends one, closes: not a whole reply, so not proof of no gate.
+        let base = raw_reply(reply_head("404 Not Found", 100), b"{".to_vec()).await;
+        let refused = lease_at(&base).await.err().unwrap();
+        assert_eq!(refused.code, "engine_unavailable");
+        assert_eq!(refused.status, 502);
+    }
+
+    #[tokio::test]
+    async fn oversize_404_fails_closed() {
+        let body = vec![b' '; MAX_EVENT_BYTES + 1];
+        let base = raw_reply(reply_head("404 Not Found", body.len()), body).await;
+        assert_eq!(
+            lease_at(&base).await.err().unwrap().code,
+            "engine_unavailable"
+        );
+        // Exactly at the cap is still a whole reply.
+        let body = vec![b' '; MAX_EVENT_BYTES];
+        let base = raw_reply(reply_head("404 Not Found", body.len()), body).await;
+        assert!(matches!(lease_at(&base).await, Ok(None)));
+    }
+
+    #[tokio::test]
+    async fn structured_gate_refusal_on_404_is_refused() {
+        let body = br#"{"error":{"type":"gate_error","code":"model_not_allowed","message":"Not on this gate.","retryable":false}}"#.to_vec();
+        let base = raw_reply(reply_head("404 Not Found", body.len()), body).await;
+        let refused = lease_at(&base).await.err().unwrap();
+        assert_eq!(refused.status, 404);
+        assert_eq!(refused.code, "model_not_allowed");
+        assert_eq!(refused.message, "Not on this gate.");
+        assert!(!refused.retryable);
+    }
+
+    async fn load_refusal_at(base: &str) -> super::super::node_lease::LoadDecision {
+        NodeLeases::new(Some(base), Some("synthetic"))
+            .unwrap()
+            .load_refusal("synthetic-model")
+            .await
+    }
+
+    #[tokio::test]
+    async fn budget_reply_is_read_under_a_cap() {
+        use super::super::node_lease::LoadDecision;
+        let ok = br#"{"refusal":null}"#.to_vec();
+        let base = raw_reply(reply_head("200 OK", ok.len()), ok).await;
+        assert_eq!(load_refusal_at(&base).await, LoadDecision::Proceed);
+        let no = br#"{"refusal":{"error":"over_budget","code":"over_budget"}}"#.to_vec();
+        let base = raw_reply(reply_head("200 OK", no.len()), no).await;
+        assert!(matches!(
+            load_refusal_at(&base).await,
+            LoadDecision::Refused(_)
+        ));
+        // A refusal padded past the cap is not Node's answer.
+        let mut big = br#"{"refusal":{"error":"over_budget","code":""#.to_vec();
+        big.extend(std::iter::repeat_n(b'x', 64 * 1024));
+        big.extend_from_slice(br#""}}"#);
+        let base = raw_reply(reply_head("200 OK", big.len()), big).await;
+        assert_eq!(load_refusal_at(&base).await, LoadDecision::Unavailable);
+        // So is one that breaks off.
+        let base = raw_reply(reply_head("200 OK", 100), br#"{"refusal":null"#.to_vec()).await;
+        assert_eq!(load_refusal_at(&base).await, LoadDecision::Unavailable);
+    }
+    // NO_GATE_404_TESTS_END
 }
