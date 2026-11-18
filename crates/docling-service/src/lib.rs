@@ -253,8 +253,16 @@ impl Worker {
         match self.config.policy {
             Policy::Python => Ok(value),
             Policy::Rust => {
-                self.apply_policy(value, name, figures, pages, deadline)
-                    .await
+                let result = self
+                    .apply_policy(value, name, figures, pages, deadline)
+                    .await;
+                // A plan that failed after the raw reply may leave that document cached in the worker
+                // (no release was sent): stop it, so nothing of a failed document outlives the request
+                // (noevia#3103). The next request starts a fresh worker.
+                if result.is_err() {
+                    self.stop().await;
+                }
+                result
             }
         }
     }

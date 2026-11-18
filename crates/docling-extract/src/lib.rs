@@ -512,6 +512,21 @@ impl FigureSelector {
         text: &str,
         png: &[u8],
     ) -> bool {
+        self.offer_prepared(index, page, pystr::strip(caption), pystr::strip(text), png)
+    }
+
+    /// [`FigureSelector::offer`] for a caption and text that are already in the returned form
+    /// (stripped, and cut by the worker): they are not stripped again, which could drop trailing
+    /// whitespace of a cut text that the reference kept. An empty one is left out, and the caps are
+    /// applied defensively.
+    pub fn offer_prepared(
+        &mut self,
+        index: usize,
+        page: i64,
+        caption: &str,
+        text: &str,
+        png: &[u8],
+    ) -> bool {
         if self.is_full() || png.is_empty() {
             return false;
         }
@@ -520,8 +535,6 @@ impl FigureSelector {
             return false;
         }
         self.spent += encoded.len();
-        let caption = pystr::strip(caption);
-        let text = pystr::strip(text);
         self.found.push(Figure {
             page,
             index,

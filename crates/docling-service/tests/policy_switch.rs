@@ -19,13 +19,6 @@ import json,os,struct,sys
 def send(v):
  b=json.dumps(v).encode();sys.stdout.buffer.write(struct.pack('>I',len(b))+b);sys.stdout.buffer.flush()
 def vis(t):return sum(1 for c in t if not c.isspace())
-def prefix(t,k):
- seen=0
- for i,c in enumerate(t):
-  if not c.isspace():
-   seen+=1
-   if seen>=k:return t[:i+1],i+1==len(t)
- return t,True
 target=sys.argv[2]
 log=open(os.path.join(os.path.dirname(sys.argv[0]),'calls.log'),'a')
 send({'ready':True})
@@ -38,9 +31,9 @@ for line in sys.stdin:
    if mode==b'texterror':send({'error':True})
    else:send({'ok':{'text':texts[r['text']][:r['chars']]}})
   elif 'native' in r:
-   t,w=prefix(native[r['native']],r['visible']);send({'ok':{'text':t,'whole':w}})
+   t=native[r['native']];o=r['from'];c=r['chars'];send({'ok':{'text':t[o:o+c],'whole':o+c>=len(t)}})
   elif 'picture' in r:
-   p=pics[r['picture']];send({'ok':{'page':p[0],'image':p[1],'caption':p[2],'text':p[3]}})
+   p=pics[r['picture']];send({'ok':{'page':p[0],'image':p[1],'caption':p[2].strip()[:300],'text':p[3].strip()[:4000]}})
   elif 'png' in r:
    i=r['png']
    if i==2:send({'error':True})
@@ -59,7 +52,7 @@ for line in sys.stdin:
   pics=[(1,True,' Chart ',''),(3,False,'',''),(3,True,'',''),(3,True,'',''),(3,True,' Map ',' words ')]
  send({'ok':{'page_count':len(texts),'converted_pages':sorted(texts),'grouped_last':max(texts),
   'pages':{str(n):{'length':len(t),'visible':vis(t)} for n,t in texts.items()},
-  'native':{str(n):{'visible':vis(t)} for n,t in native.items()},'pictures':len(pics)}})
+  'native':{str(n):{'length':len(t),'visible':vis(t)} for n,t in native.items()},'pictures':len(pics)}})
 "#).unwrap();
     let mut config = Config::production(directory.path().to_owned());
     config.python = "python3".into();
@@ -145,7 +138,7 @@ async fn rust_applies_the_policy_and_asks_only_for_the_pictures_it_returns() {
         })
     );
     // The exact follow-ups: each page's text sliced to what the caps allow (page 2 is read from the text
-    // layer: one more than the page cap in visible characters), then every picture's metadata. Page 1
+    // layer: read in one raw chunk of 262,144 characters), then every picture's metadata. Page 1
     // was read by OCR (engine text, no text layer), so picture 0 is looked at but its PNG is not asked
     // for; picture 1 has no image: no PNG either. Picture 2's encoder raised and picture 3 is too small:
     // both skipped, as extract.py does. Then the worker is told to drop the conversion's cache.
@@ -153,7 +146,7 @@ async fn rust_applies_the_policy_and_asks_only_for_the_pictures_it_returns() {
         follow_requests(&directory),
         [
             json!({"text": 1, "chars": 11}),
-            json!({"native": 2, "visible": 200_001}),
+            json!({"native": 2, "from": 0, "chars": 262_144}),
             json!({"text": 3, "chars": 5}),
             json!({"picture": 0}),
             json!({"picture": 1}),
@@ -176,7 +169,7 @@ async fn rust_applies_the_policy_and_asks_only_for_the_pictures_it_returns() {
         follow_requests(&directory),
         [
             json!({"text": 1, "chars": 11}),
-            json!({"native": 2, "visible": 200_001}),
+            json!({"native": 2, "from": 0, "chars": 262_144}),
             json!({"text": 3, "chars": 5}),
             json!({"release": true}),
         ]

@@ -649,21 +649,11 @@ impl CaseWorker {
                 let text: String = self.texts[page].chars().take(*chars).collect();
                 Some(json!({ "text": text }))
             }
-            Ask::Native { page, visible } => {
+            Ask::Native { page, from, chars } => {
                 let text = &self.native[page];
-                let mut seen = 0;
-                let mut end = text.len();
-                for (at, c) in text.char_indices() {
-                    if !pystr::is_space(c) {
-                        seen += 1;
-                        if seen >= *visible {
-                            end = at + c.len_utf8();
-                            break;
-                        }
-                    }
-                }
-                let whole = end == text.len();
-                Some(json!({"text": &text[..end], "whole": whole}))
+                let slice: String = text.chars().skip(*from).take(*chars).collect();
+                let whole = from + chars >= pystr::len(text);
+                Some(json!({"text": slice, "whole": whole}))
             }
             Ask::Picture { index } => {
                 let p = &self.pictures[*index];
@@ -725,8 +715,10 @@ fn raw_and_worker(case: &Value) -> (RawConversion, CaseWorker) {
                     .map(|p| CasePicture {
                         page: p["page"].as_i64().unwrap(),
                         image: p["image"].is_string(),
-                        caption: spec_text(&p["caption"]),
-                        text: spec_text(&p["text"]),
+                        // As engine.py's `picture` sends them: stripped, then cut.
+                        caption: pystr::head(pystr::strip(&spec_text(&p["caption"])), 300)
+                            .to_owned(),
+                        text: pystr::head(pystr::strip(&spec_text(&p["text"])), 4000).to_owned(),
                         png: p["image"]
                             .as_str()
                             .and_then(|token| case["png"].get(token))
@@ -767,6 +759,7 @@ fn raw_and_worker(case: &Value) -> (RawConversion, CaseWorker) {
                     (
                         *n,
                         NativeSize {
+                            length: pystr::len(text),
                             visible: pystr::visible(text),
                         },
                     )
@@ -956,9 +949,10 @@ fn python_engine_target_matches_python_extract() {
     }
     session.finish();
     assert!(compared > 100, "only {compared} cases compared");
-    // No text reply is larger than a page cap (and a character costs at most six bytes escaped).
+    // No text reply is larger than a page cap or a native chunk (a character costs at most six bytes escaped).
     assert!(
-        longest <= 6 * (docling_extract::PAGE_TEXT_CAP + 1) + 64,
+        longest
+            <= 6 * docling_extract::raw::NATIVE_CHUNK.max(docling_extract::PAGE_TEXT_CAP + 1) + 64,
         "a follow-up reply of {longest} bytes"
     );
     eprintln!("{compared} engine.py raw+follow exchanges through extract_raw equal to extract.py");

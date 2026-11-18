@@ -212,8 +212,8 @@ jobs:
           echo '9e128f2204b1b1e9d3a1ad06916c6bd93b8e2a83b64104b0b42b0e4c5ebe9f06  /tmp/docling-policy.tgz' | sha256sum -c -
           mkdir .ci-docling-policy
           tar -xzf /tmp/docling-policy.tgz -C .ci-docling-policy --strip-components=1
-          curl -fsSL -o /tmp/docling-engine.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/2d3863e279c0d3700f0db6299dfc822e9127d49d
-          echo '7f69f4975baa7b85aef7a6d8294210af74d46f4e390077c48bf0e08c5f2e23f1  /tmp/docling-engine.tgz' | sha256sum -c -
+          curl -fsSL -o /tmp/docling-engine.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/35b90f04b4964d550c21dd4fab80c06c50513fcf
+          echo '39e63210788c75f5fdc5e8630000215f94fc56124b8065e127bc59ed54f6bce4  /tmp/docling-engine.tgz' | sha256sum -c -
           mkdir .ci-docling-engine
           tar -xzf /tmp/docling-engine.tgz -C .ci-docling-engine --strip-components=1
       - name: Native policy equals the retired extract.py, through engine.py's raw replies (every oracle required)

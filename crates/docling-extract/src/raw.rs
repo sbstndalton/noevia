@@ -11,7 +11,8 @@
 //!  "grouped_last": int | null,          # the highest page pages_from gave (any range), null = none
 //!  "pages": {"<n>": {"length": int,     # the range's pages: characters of the joined text ...
 //!                    "visible": int}},  # ... and how many of them are not whitespace
-//!  "native": {"<n>": {"visible": int}} | null,   # PDFs: the text layer's visible characters; null = failed
+//!  "native": {"<n>": {"length": int,    # PDFs: the text layer's characters ...
+//!                      "visible": int}} | null,   # ... and visible characters; null = failed
 //!  "pictures": int | null}              # how many pictures (figures asked, not an image input)
 //! ```
 //!
@@ -20,9 +21,10 @@
 //!
 //! ```text
 //! {"text": n, "chars": k}     -> {"text": the first k characters of page n's joined text}
-//! {"native": n, "visible": k} -> {"text": the shortest prefix of page n's text layer holding k visible
-//!                                 characters (all of it if it has fewer), "whole": bool}
+//! {"native": n, "from": o, "chars": c}
+//!                             -> {"text": page n's raw text layer [o:o+c], "whole": the slice reaches its end}
 //! {"picture": i}              -> {"page": int, "image": bool, "caption": str, "text": str}
+//!                                (caption and text already stripped and cut to CAPTION_CAP / FIGURE_TEXT_CAP)
 //! {"png": i}                  -> {"png": base64 | null}      (null: too small or the encoding failed)
 //! {"release": true}           -> null
 //! ```
@@ -35,12 +37,16 @@
 
 use crate::{
     clean_native, page_numbers, pystr, suffix_of, ExtractError, Extracted, FigureSelector, Method,
-    Page, Settings, Status, IMAGE_SUFFIXES, NATIVE_FALLBACK_RATIO, OCR_TEXT_LAYER_MIN, PAGE_CAP,
-    PAGE_TEXT_CAP, SUPPORTED, TOTAL_TEXT_CAP,
+    Page, Settings, Status, CAPTION_CAP, FIGURE_TEXT_CAP, IMAGE_SUFFIXES, NATIVE_FALLBACK_RATIO,
+    OCR_TEXT_LAYER_MIN, PAGE_CAP, PAGE_TEXT_CAP, SUPPORTED, TOTAL_TEXT_CAP,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Characters of a page's raw text layer asked for at a time. A reply is at most this long, whatever the
+/// layer: the plan reads the layer chunk by chunk until its cleaned text passes the page budget.
+pub const NATIVE_CHUNK: usize = 262_144;
 
 /// The reply of `raw(...)`: what the engine produced, as sizes.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -69,10 +75,12 @@ pub struct PageSize {
     pub visible: usize,
 }
 
-/// One page's raw text layer: its non-whitespace characters.
+/// One page's raw text layer: its characters and its non-whitespace characters.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct NativeSize {
+    /// `len(text)` of the raw text layer.
+    pub length: usize,
     pub visible: usize,
 }
 
@@ -85,8 +93,12 @@ pub struct Missing;
 pub enum Ask {
     /// The first `chars` characters of page `page`'s joined engine text.
     Text { page: i64, chars: usize },
-    /// The shortest prefix of page `page`'s text layer with `visible` non-whitespace characters.
-    Native { page: i64, visible: usize },
+    /// Characters `from..from + chars` of page `page`'s raw text layer.
+    Native {
+        page: i64,
+        from: usize,
+        chars: usize,
+    },
     /// Page, image flag, caption and text of picture `index`.
     Picture { index: usize },
     /// The PNG of picture `index`.
@@ -100,7 +112,9 @@ impl Ask {
     pub fn request(&self) -> Value {
         match self {
             Self::Text { page, chars } => json!({"text": page, "chars": chars}),
-            Self::Native { page, visible } => json!({"native": page, "visible": visible}),
+            Self::Native { page, from, chars } => {
+                json!({"native": page, "from": from, "chars": chars})
+            }
             Self::Picture { index } => json!({"picture": index}),
             Self::Png { index } => json!({"png": index}),
             Self::Release => json!({"release": true}),
@@ -125,7 +139,7 @@ enum Phase {
     Done,
 }
 
-/// A picture's reply of `{"picture": i}`.
+/// A picture's reply of `{"picture": i}`: caption and text already stripped and cut.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PictureMeta {
@@ -152,6 +166,10 @@ pub struct Plan {
     docling_visible: BTreeMap<i64, usize>,
     /// Visible characters of each text-layer page (empty when the layer is absent or failed).
     native_visible: BTreeMap<i64, usize>,
+    /// Characters of each text-layer page.
+    native_length: BTreeMap<i64, usize>,
+    /// The raw text layer of the page being read, so far (see `answer`).
+    native_acc: String,
     /// Pages whose text comes from the text layer (#700).
     fallback: BTreeSet<i64>,
     picture_count: usize,
@@ -185,7 +203,12 @@ impl Plan {
         if pages.is_some() && suffix != ".pdf" {
             return Err(ExtractError::RangeNotPdf);
         }
-        if raw.pages.values().any(|size| size.visible > size.length) {
+        let native_inconsistent = raw
+            .native
+            .iter()
+            .flat_map(BTreeMap::values)
+            .any(|size| size.visible > size.length);
+        if native_inconsistent || raw.pages.values().any(|size| size.visible > size.length) {
             return Err(ExtractError::Engine(Missing));
         }
 
@@ -223,6 +246,11 @@ impl Plan {
                 native.iter().map(|(n, s)| (*n, s.visible)).collect()
             });
 
+        let native_length: BTreeMap<i64, usize> =
+            raw.native.as_ref().map_or_else(BTreeMap::new, |native| {
+                native.iter().map(|(n, s)| (*n, s.length)).collect()
+            });
+
         // Native-text fallback (#700), PDFs only: a page the engine left (near-)empty whose text layer has
         // real text gets that text instead, marked degraded. `visible(clean_native(text))` is
         // `visible(text)`: cleaning only removes or rewrites whitespace.
@@ -252,6 +280,8 @@ impl Plan {
             lengths,
             docling_visible,
             native_visible,
+            native_length,
+            native_acc: String::new(),
             fallback,
             picture_count: raw.pictures.unwrap_or(0),
             phase: Phase::Pages,
@@ -292,10 +322,11 @@ impl Plan {
                     };
                     let budget = self.budget();
                     if self.fallback.contains(&number) {
-                        // One more than the budget: enough to know whether the page is cut (see `answer`).
+                        // The layer is read chunk by chunk, until its cleaned text passes the budget.
                         return self.ask(Ask::Native {
                             page: number,
-                            visible: budget.saturating_add(1),
+                            from: 0,
+                            chars: NATIVE_CHUNK,
                         });
                     }
                     let length = self.lengths.get(&number).copied().unwrap_or(0);
@@ -419,7 +450,7 @@ impl Plan {
                 self.push_page(page, kept, truncated, false);
                 self.cursor += 1;
             }
-            Ask::Native { page, visible } => {
+            Ask::Native { page, from, chars } => {
                 let Value::Object(mut object) = reply else {
                     return Err(Missing);
                 };
@@ -431,33 +462,59 @@ impl Plan {
                 else {
                     return Err(Missing);
                 };
-                // The prefix holds exactly `visible` visible characters, or it is the whole layer.
-                let seen = pystr::visible(&text);
-                let expected = if whole {
-                    self.native_visible.get(&page).copied()
-                } else {
-                    Some(visible)
-                };
-                if expected != Some(seen) {
+                // The slice has exactly the characters asked for, or it reaches the end of the layer
+                // (whose length the raw reply gave).
+                let total = self.native_length.get(&page).copied().ok_or(Missing)?;
+                let got = pystr::len(&text);
+                let end = from.checked_add(got).ok_or(Missing)?;
+                if whole {
+                    if end != total {
+                        return Err(Missing);
+                    }
+                } else if got != chars || end >= total {
                     return Err(Missing);
                 }
-                // The prefix ends right after a visible character (or is the whole text), so
-                // clean_native(prefix) is a prefix of clean_native(whole): the line endings are unified
-                // locally and a cut after a visible character splits no CRLF; the line's trailing
-                // whitespace is removed only after the last visible character, which the prefix has
-                // already ended on; blank runs and leading blank lines depend on what comes before the
-                // cut only; the final strip finds nothing to remove at the end. Cleaning never drops a
-                // visible character, so len(clean(prefix)) >= `visible` = budget + 1 whenever the layer
-                // is cut. Hence the length test and head() below equal the whole layer's.
-                let clean = clean_native(&text);
+                // The raw prefix read so far. It can be as long as the whole layer only when the layer is
+                // almost all whitespace that cleaning removes (the reference held the whole layer too).
+                self.native_acc.push_str(&text);
+                // clean_native(prefix) is a prefix of clean_native(whole), for any cut: line endings are
+                // unified locally (a cut inside CRLF leaves a lone CR, which becomes the same LF); the
+                // trailing whitespace of the prefix's last line, the blank lines after it and the final
+                // strip only remove what follows the prefix's last visible character, and everything up to
+                // that character is cleaned the same way in the whole (blank runs and leading blank lines
+                // depend on what comes before only). So once the cleaned prefix is longer than the budget
+                // the whole layer's is too, and head() of either is the same; and when the prefix is the
+                // whole layer, it is the whole layer's.
+                let clean = clean_native(&self.native_acc);
                 let budget = self.budget();
                 let truncated = pystr::len(&clean) > budget;
+                if !whole && !truncated {
+                    self.pending = Some(Ask::Native {
+                        page,
+                        from: end,
+                        chars: NATIVE_CHUNK,
+                    });
+                    return Ok(());
+                }
+                if whole
+                    && self.native_visible.get(&page).copied()
+                        != Some(pystr::visible(&self.native_acc))
+                {
+                    return Err(Missing);
+                }
                 let kept = pystr::head(&clean, budget).to_owned();
+                self.native_acc = String::new();
                 self.push_page(page, kept, truncated, true);
                 self.cursor += 1;
             }
             Ask::Picture { index } => {
                 let meta: PictureMeta = serde_json::from_value(reply).map_err(|_| Missing)?;
+                // Already in the returned form, and cut: an uncut one is not what the worker sends.
+                if pystr::len(&meta.caption) > CAPTION_CAP
+                    || pystr::len(&meta.text) > FIGURE_TEXT_CAP
+                {
+                    return Err(Missing);
+                }
                 // `_figures` skips pictures without an image, off the converted range or on a page read
                 // by OCR.
                 if !meta.image
@@ -490,7 +547,7 @@ impl Plan {
                 let meta = self.current.take().ok_or(Missing)?;
                 if let Some(png) = png {
                     self.selector
-                        .offer(index, meta.page, &meta.caption, &meta.text, &png);
+                        .offer_prepared(index, meta.page, &meta.caption, &meta.text, &png);
                 }
                 self.next_picture += 1;
             }
@@ -620,6 +677,7 @@ mod tests {
                             (
                                 *n,
                                 NativeSize {
+                                    length: pystr::len(text),
                                     visible: pystr::visible(text),
                                 },
                             )
@@ -638,21 +696,11 @@ mod tests {
                     let text: String = self.texts[page].chars().take(*chars).collect();
                     Some(json!({ "text": text }))
                 }
-                Ask::Native { page, visible } => {
+                Ask::Native { page, from, chars } => {
                     let text = &self.native[page];
-                    let mut seen = 0;
-                    let mut end = text.len();
-                    for (at, c) in text.char_indices() {
-                        if !pystr::is_space(c) {
-                            seen += 1;
-                            if seen >= *visible {
-                                end = at + c.len_utf8();
-                                break;
-                            }
-                        }
-                    }
-                    let whole = end == text.len();
-                    Some(json!({"text": &text[..end], "whole": whole}))
+                    let slice: String = text.chars().skip(*from).take(*chars).collect();
+                    let whole = from + chars >= pystr::len(text);
+                    Some(json!({"text": slice, "whole": whole}))
                 }
                 Ask::Picture { index } => {
                     let Pic { page, image, .. } = &self.pictures[*index];
@@ -695,7 +743,7 @@ mod tests {
                 .iter()
                 .map(|ask| match ask {
                     Ask::Text { chars, .. } => *chars,
-                    Ask::Native { visible, .. } => *visible,
+                    Ask::Native { chars, .. } => *chars,
                     _ => 0,
                 })
                 .sum()
@@ -719,7 +767,7 @@ mod tests {
         let raw: RawConversion = serde_json::from_str(
             r#"{"page_count": null, "converted_pages": [1, 2],
                 "pages": {"1": {"length": 3, "visible": 2}, "2": {"length": 1, "visible": 1}},
-                "grouped_last": 2, "native": {"1": {"visible": 30}}, "pictures": 4}"#,
+                "grouped_last": 2, "native": {"1": {"length": 40, "visible": 30}}, "pictures": 4}"#,
         )
         .unwrap_or_default();
         assert_eq!(raw.converted_pages, [1, 2]);
@@ -757,10 +805,11 @@ mod tests {
         assert_eq!(
             Ask::Native {
                 page: 3,
-                visible: 9
+                from: 4,
+                chars: 9
             }
             .request(),
-            json!({"native": 3, "visible": 9})
+            json!({"native": 3, "from": 4, "chars": 9})
         );
         assert_eq!(Ask::Picture { index: 2 }.request(), json!({"picture": 2}));
         assert_eq!(Ask::Png { index: 2 }.request(), json!({"png": 2}));
@@ -785,7 +834,8 @@ mod tests {
                 Ask::Text { page: 1, chars: 11 },
                 Ask::Native {
                     page: 2,
-                    visible: PAGE_TEXT_CAP + 1
+                    from: 0,
+                    chars: NATIVE_CHUNK
                 },
                 Ask::Picture { index: 0 },
                 Ask::Picture { index: 1 },
@@ -1068,7 +1118,7 @@ mod tests {
     }
 
     #[test]
-    fn a_text_layer_prefix_must_match_what_was_asked() {
+    fn a_text_layer_slice_must_match_what_was_asked() {
         let raw = RawConversion {
             page_count: Some(1),
             pages: BTreeMap::from([(
@@ -1078,7 +1128,13 @@ mod tests {
                     visible: 1,
                 },
             )]),
-            native: Some(BTreeMap::from([(1, NativeSize { visible: 300 })])),
+            native: Some(BTreeMap::from([(
+                1,
+                NativeSize {
+                    length: 300,
+                    visible: 300,
+                },
+            )])),
             ..RawConversion::default()
         };
         let settings = Settings::default();
@@ -1087,7 +1143,6 @@ mod tests {
                 .ok()
                 .unwrap()
         };
-        let ask = PAGE_TEXT_CAP + 1;
         for bad in [
             json!({"text": "abc", "whole": false}),
             json!({"text": "abc", "whole": true}),
@@ -1095,9 +1150,14 @@ mod tests {
             json!({"text": "abc", "whole": "yes"}),
         ] {
             let mut p = plan();
-            assert!(
-                matches!(p.step(), Step::Need(Ask::Native { page: 1, visible }) if visible == ask)
-            );
+            assert!(matches!(
+                p.step(),
+                Step::Need(Ask::Native {
+                    page: 1,
+                    from: 0,
+                    chars: NATIVE_CHUNK
+                })
+            ));
             assert_eq!(p.answer(bad.clone()), Err(Missing), "{bad}");
         }
         let mut p = plan();
@@ -1106,6 +1166,101 @@ mod tests {
             p.answer(json!({"text": "x".repeat(300), "whole": true})),
             Ok(())
         );
+    }
+
+    #[test]
+    fn a_layer_of_ten_million_blanks_is_read_in_chunks_and_cleans_like_the_whole() {
+        for blank in ["\n", " "] {
+            let layer = format!("a{}b", blank.repeat(10_000_000));
+            let mut worker = Worker {
+                native: BTreeMap::from([(1, layer.clone())]),
+                ..Worker::default()
+            };
+            let settings = Settings {
+                native_fallback_min_chars: 1,
+                ..Settings::default()
+            };
+            let raw = worker.raw(Some(1), true, false);
+            let out = worker.run(raw, &settings, "a.pdf", false, None);
+            let page = out.pages.first().unwrap();
+            let whole = clean_native(&layer);
+            assert_eq!(page.text, pystr::head(&whole, PAGE_TEXT_CAP));
+            assert_eq!(page.truncated, pystr::len(&whole) > PAGE_TEXT_CAP);
+            assert_eq!(page.status, Status::Degraded);
+            // Only chunk-sized slices, one chunk after the other. Both layers are read to their end: the
+            // cleaned prefix of the newline layer stays short, and that of the blank one ("a", its
+            // trailing blanks stripped) stays short until the last chunk brings the second word.
+            let mut from = 0;
+            for ask in worker
+                .asked
+                .iter()
+                .take_while(|a| matches!(a, Ask::Native { .. }))
+            {
+                assert_eq!(
+                    *ask,
+                    Ask::Native {
+                        page: 1,
+                        from,
+                        chars: NATIVE_CHUNK
+                    }
+                );
+                from += NATIVE_CHUNK;
+            }
+            let chunks = worker.count(|a| matches!(a, Ask::Native { .. }));
+            assert_eq!(chunks, (10_000_002usize).div_ceil(NATIVE_CHUNK));
+        }
+    }
+
+    #[test]
+    fn a_picture_caption_or_text_that_arrives_uncut_is_refused() {
+        let raw = RawConversion {
+            page_count: Some(1),
+            pages: BTreeMap::from([(
+                1,
+                PageSize {
+                    length: 1,
+                    visible: 1,
+                },
+            )]),
+            pictures: Some(1),
+            ..RawConversion::default()
+        };
+        let plan = || {
+            let mut p = Plan::new(raw.clone(), &Settings::default(), "a.docx", true, None)
+                .ok()
+                .unwrap();
+            let _ = p.step();
+            p.answer(json!({"text": "x"})).unwrap();
+            assert!(matches!(p.step(), Step::Need(Ask::Picture { index: 0 })));
+            p
+        };
+        let meta = |caption: String, text: String| json!({"page": 1, "image": true, "caption": caption, "text": text});
+        assert_eq!(
+            plan().answer(meta("c".repeat(1_000_000), String::new())),
+            Err(Missing)
+        );
+        assert_eq!(
+            plan().answer(meta("c".repeat(301), String::new())),
+            Err(Missing)
+        );
+        assert_eq!(
+            plan().answer(meta(String::new(), "t".repeat(4001))),
+            Err(Missing)
+        );
+        // Cut ones are kept as they are: a cut text may end in blanks the reference kept.
+        let mut p = plan();
+        let text = format!("{} ", "t".repeat(3999));
+        assert_eq!(p.answer(meta("c".repeat(300), text.clone())), Ok(()));
+        assert!(matches!(p.step(), Step::Need(Ask::Png { index: 0 })));
+        assert_eq!(p.answer(json!({"png": "AQID"})), Ok(()));
+        let _ = p.step();
+        assert_eq!(p.answer(Value::Null), Ok(()));
+        let figure = match p.step() {
+            Step::Done(out) => out.figures.unwrap().remove(0),
+            Step::Need(_) => panic!("not done"),
+        };
+        assert_eq!(figure.text, Some(text));
+        assert_eq!(figure.caption.map(|c| pystr::len(&c)), Some(300));
     }
 
     #[test]
