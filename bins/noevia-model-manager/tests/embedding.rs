@@ -978,6 +978,27 @@ fn watched(attempts: u32) -> Fixture {
     f
 }
 
+// Waits (polling, with a deadline) until the watcher has warmed `model`. A fixed sleep raced the
+// probe interval on a busy runner: the warm-up had not run yet when the test looked.
+async fn until_warmed(f: &Fixture, model: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !f
+        .router
+        .models
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|m| m.id == model && m.loaded)
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the watcher never warmed {model}: {:?}",
+            f.router.loads.lock().unwrap()
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 #[tokio::test]
 async fn an_embed_restart_behind_our_back_is_warmed_within_the_probe_interval() {
     let f = watched(50);
@@ -1017,7 +1038,7 @@ async fn the_watcher_never_warms_while_a_change_holds_the_lock() {
         "an in-flight apply owns the service"
     );
     drop(guard);
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    until_warmed(&f, EMBED_MAIN).await;
     watcher.abort();
     assert_eq!(*f.router.loads.lock().unwrap(), vec![EMBED_MAIN.to_owned()]);
 }
@@ -1039,10 +1060,11 @@ async fn the_watcher_only_loads_the_saved_models() {
     let f = watched(50);
     f.router.set(&[(EMBED_MAIN, false), (EMBED_ALT, false)]);
     let watcher = f.service.watch();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    until_warmed(&f, EMBED_MAIN).await;
+    // A few more probes: none of them may load the preset that is listed but not saved.
+    tokio::time::sleep(Duration::from_millis(100)).await;
     watcher.abort();
     let loads = f.router.loads.lock().unwrap().clone();
-    assert!(!loads.is_empty());
     assert!(loads.iter().all(|m| m == EMBED_MAIN), "{loads:?}");
 }
 
