@@ -152,6 +152,13 @@ fn answer(e: &Error) -> Response<Body> {
             }
             StatusCode::CONFLICT
         }
+        // noevia-rs#566 review: a bounded wait for a lock held by another save ran out; nothing done.
+        Error::Busy => {
+            let mut res = reply::json(StatusCode::SERVICE_UNAVAILABLE, &Value::Object(body), true);
+            res.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+            return res;
+        }
         Error::Corrupt(_) | Error::Io(_) => {
             return reply::error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error", true)
         }
@@ -594,10 +601,11 @@ pub async fn page_save_fenced(
     let runtime = tokio::runtime::Handle::current();
     let store = Store::new(dir);
     run(store, move |s| {
-        // Review B1: asked on the blocking thread holding the account's lock and the store's writer lock, right
-        // before the write, so a save queued behind another (or behind either lock) cannot land after a revoke.
-        // The writer lock is the process's: the ask runs on the runtime and is waited for with a deadline that
-        // needs no runtime (workers queued on that lock cannot stall it); no answer by then is closed.
+        // Review B1: asked on the blocking thread holding the account's lock and the destination file's writer
+        // lock, right before the write, so a save queued behind another (or behind either lock) cannot land after
+        // a revoke. Only that account and that file are held over the ask, and every wait for them is bounded
+        // (503 busy). The ask runs on the runtime and is waited for with a deadline that needs no runtime; no
+        // answer by then is closed.
         let may_write = || match &fence {
             Some(fence) => {
                 let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -702,6 +710,16 @@ mod tests {
         ] {
             assert_eq!(target(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_busy_lock_is_a_503_with_a_retry() {
+        let res = answer(&Error::Busy);
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            res.headers().get(header::RETRY_AFTER),
+            Some(&HeaderValue::from_static("1"))
+        );
     }
 
     #[test]

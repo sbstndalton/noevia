@@ -16,7 +16,7 @@ server-features = { path = "../server-features" }
 serde_json = "1"
 
 [features]
-# hold_write_lock, for tests in other crates.
+# json::hold_writes and json::hold_file, for tests in other crates.
 test-hooks = []
 
 [dev-dependencies]

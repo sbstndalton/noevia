@@ -26,6 +26,7 @@
 //! same way by [`OWNED_JSON_FILES`] and the ownership token.
 
 pub mod json;
+pub mod keyed;
 
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Row, TransactionBehavior};
