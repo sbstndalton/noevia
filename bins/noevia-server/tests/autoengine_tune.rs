@@ -72,8 +72,8 @@ async fn rig_with(
         Some(b) => planner(d.path(), &b.replace("$PLAN", &plan.display().to_string())),
         None => d.path().join("missing-ae-plan"),
     };
-    env.push(("NOEVIA_AUTOENGINE_PLAN", bin.display().to_string()));
-    env.push(("NOEVIA_AUTOENGINE_MODELS_PREFIX", "/models".into()));
+    env.push(("NOEVIA_RUST_AUTOENGINE_PLAN", bin.display().to_string()));
+    env.push(("NOEVIA_RUST_AUTOENGINE_MODELS_PREFIX", "/models".into()));
     env.push(("NOEVIA_LEGACY_UPSTREAM", up.base()));
     env.push(("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()));
     env.extend(extra.iter().cloned());

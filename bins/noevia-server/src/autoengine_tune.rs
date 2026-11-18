@@ -7,7 +7,7 @@
 //! Default whenever the front maintains a llama.cpp router with a models.ini and
 //! `AUTOTUNE_RUNNER_IMPL` is not `rust` (the in-repo trial runner stays an explicit opt-in). There
 //! is no Node auto-tuner behind this: when the planner is not installed on this server
-//! (`NOEVIA_AUTOENGINE_PLAN`, read once at boot) the in-repo trial runner answers instead, so
+//! (`NOEVIA_RUST_AUTOENGINE_PLAN`, read once at boot) the in-repo trial runner answers instead, so
 //! auto-tune keeps working until the planner ships; nothing ever goes back to Node.
 //!
 //! Named differences from the trial runner: no stage-wise resume (resume answers 404), no KV
@@ -58,20 +58,20 @@ impl Settings {
     pub fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Settings {
         let path = |k: &str| get(k).filter(|v| !v.is_empty()).map(PathBuf::from);
         Settings {
-            bin: path("NOEVIA_AUTOENGINE_PLAN")
+            bin: path("NOEVIA_RUST_AUTOENGINE_PLAN")
                 .unwrap_or_else(|| PathBuf::from("/usr/local/bin/ae-plan")),
-            hw: path("NOEVIA_AUTOENGINE_HW"),
-            rules: path("NOEVIA_AUTOENGINE_RULES"),
-            images: get("NOEVIA_AUTOENGINE_IMAGES")
+            hw: path("NOEVIA_RUST_AUTOENGINE_HW"),
+            rules: path("NOEVIA_RUST_AUTOENGINE_RULES"),
+            images: get("NOEVIA_RUST_AUTOENGINE_IMAGES")
                 .unwrap_or_else(|| "prod".into())
                 .split(',')
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
                 .collect(),
-            models_prefix: get("NOEVIA_AUTOENGINE_MODELS_PREFIX").filter(|v| !v.is_empty()),
+            models_prefix: get("NOEVIA_RUST_AUTOENGINE_MODELS_PREFIX").filter(|v| !v.is_empty()),
             cards_dir: path("NOEVIA_MODEL_CARDS_DIR"),
-            timeout: get("NOEVIA_AUTOENGINE_TIMEOUT_SECS")
+            timeout: get("NOEVIA_RUST_AUTOENGINE_TIMEOUT_SECS")
                 .and_then(|v| v.parse::<u64>().ok())
                 .filter(|s| (1..=600).contains(s))
                 .map_or(autoengine_link::PLAN_TIMEOUT, Duration::from_secs),
