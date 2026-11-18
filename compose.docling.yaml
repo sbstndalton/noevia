@@ -36,9 +36,9 @@ services:
     #   3-page table-heavy PDF   1.78 GB
     #   4-page scanned PDF       1.96 GB
     #   334-page PDF             4.79 GB   (steady, not a leak)
-    # extract.py now bounds conversion to PAGE_CAP pages, which bounds this
+    # engine.py bounds conversion to PAGE_CAP pages, which bounds this
     # too. 6g leaves headroom above the measured ceiling while staying clear of
-    # llama.cpp's 14g on a 29 GB host. Re-measure with selftest.py if you raise
+    # llama.cpp's 14g on a 29 GB host. Re-measure with `noevia-docling selftest` if you raise
     # PAGE_CAP or enable charts.
     mem_limit: ${DOCLING_MEM_LIMIT:-6g}
     cpus: ${DOCLING_CPUS:-2.0}
