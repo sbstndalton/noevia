@@ -556,7 +556,10 @@ mod tests {
         let first = admit(a);
         assert!(first.is_some(), "idle: admitted");
         assert!(admit(a).is_none(), "busy: refused at once");
-        assert!(admit(b).is_some(), "another data directory has its own turn");
+        assert!(
+            admit(b).is_some(),
+            "another data directory has its own turn"
+        );
         drop(first);
         assert!(admit(a).is_some(), "finished: admitted again");
     }
