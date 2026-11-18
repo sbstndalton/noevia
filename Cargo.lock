@@ -126,6 +126,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "autoengine-link"
+version = "0.1.0"
+dependencies = [
+ "model-card-settings",
+ "rustix",
+ "serde_json",
+]
+
+[[package]]
 name = "autotune-plan"
 version = "0.1.0"
 dependencies = [
@@ -1160,10 +1169,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "docling-extract"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "docling-service"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "docling-extract",
  "js-json",
  "nix",
  "proptest",
@@ -1171,6 +1190,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
+ "urlopen-probe",
 ]
 
 [[package]]
@@ -1742,6 +1762,15 @@ name = "httpdate"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
+
+[[package]]
+name = "hw-baseline"
+version = "0.1.0"
+dependencies = [
+ "llamacpp-autoconfig",
+ "prompt-framing",
+ "proptest",
+]
 
 [[package]]
 name = "hyper"
@@ -2447,6 +2476,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
+ "urlopen-probe",
 ]
 
 [[package]]
@@ -2521,8 +2551,10 @@ dependencies = [
 name = "noevia-server"
 version = "0.1.0"
 dependencies = [
+ "autoengine-link",
  "autotune-plan",
  "autotune-runner",
+ "autotune-start",
  "axum",
  "base64 0.22.1",
  "boot-schema",
@@ -2550,6 +2582,7 @@ dependencies = [
  "engine-admission",
  "engine-facts",
  "flate2",
+ "framing-reasoner",
  "futures-util",
  "gguf",
  "google-token-seal",
@@ -2564,6 +2597,7 @@ dependencies = [
  "long-profile",
  "mcp-frame",
  "mcp-servers",
+ "model-card-settings",
  "model-decider",
  "model-manager-proxy",
  "model-pull",
@@ -4659,6 +4693,10 @@ dependencies = [
  "percent-encoding",
  "serde",
 ]
+
+[[package]]
+name = "urlopen-probe"
+version = "0.1.0"
 
 [[package]]
 name = "utf16_iter"

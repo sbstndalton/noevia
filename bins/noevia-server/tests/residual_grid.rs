@@ -146,6 +146,12 @@ async fn front(up: SocketAddr, data: &Path) -> SocketAddr {
     let mut env: HashMap<&str, String> = HashMap::new();
     env.insert("NOEVIA_LEGACY_UPSTREAM", format!("http://{up}"));
     env.insert("UI_PORT", "1".into());
+    // The grid is recorded against the Node stack's own model writes and manager: pin the explicit
+    // rollback (unset now means the front answers them).
+    env.insert("NOEVIA_RUST_MODEL_WRITES", "node".into());
+    env.insert("NOEVIA_RUST_MODEL_MANAGER", "node".into());
+    // The usage windows were recorded in UTC; without TZ the front reads the build host's zone.
+    env.insert("TZ", "UTC".into());
     env.insert(
         "NOEVIA_PROJECT_STORE_TOKEN",
         "synthetic-residual-grid-private-token".into(),
@@ -153,6 +159,9 @@ async fn front(up: SocketAddr, data: &Path) -> SocketAddr {
     env.insert("UI_DATA_DIR", data.display().to_string());
     env.insert("NOEVIA_WEB_DIST", data.join("dist").display().to_string());
     env.insert("PUBLIC_ORIGIN", ORIGIN.into());
+    // The fixture's stack ran in UTC (its usage bodies say so); without this the front takes the
+    // build host's zone (/etc/localtime) and the usage routes differ on a non-UTC host.
+    env.insert("TZ", "UTC".into());
     // As tools/front/replay-front.sh: the directory sources point at a closed port.
     env.insert("NOEVIA_QA_MCP_REGISTRY", "http://127.0.0.1:9".into());
     env.insert(

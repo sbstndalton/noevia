@@ -214,8 +214,9 @@ async fn switched_routes_are_answered_by_the_front() {
     .await;
     assert_eq!((s, body.as_str()), (404, r#"{"error":"not found"}"#));
     assert!(!h.contains_key("x-upstream"));
-    // A path shape the account mount does not answer goes on to Node, body included.
-    let (s, h, _) = call(
+    // A path shape the account mount does not answer, and a method a route does not list, get
+    // Node's recorded answer from the front's residual (tests/residual_grid.rs); Node never sees them.
+    let (s, h, body) = call(
         addr,
         "DELETE",
         "/api/profile/app-passwords/not-an-id/nested",
@@ -223,11 +224,11 @@ async fn switched_routes_are_answered_by_the_front() {
         "{\"x\":1}",
     )
     .await;
-    assert_eq!(s, 200);
-    assert_eq!(h["x-upstream"], vec!["1"]);
-    // Methods a switched route does not list are Node's too.
-    let (_, h, _) = call(addr, "DELETE", "/api/profile/onboarding", &w, "").await;
-    assert_eq!(h["x-upstream"], vec!["1"]);
+    assert_eq!((s, body.as_str()), (404, r#"{"error":"not found"}"#));
+    assert!(!h.contains_key("x-upstream"));
+    let (s, h, body) = call(addr, "DELETE", "/api/profile/onboarding", &w, "").await;
+    assert_eq!((s, body.as_str()), (404, r#"{"error":"not found"}"#));
+    assert!(!h.contains_key("x-upstream"));
     let (s, _, _) = call(addr, "POST", "/api/auth/logout", &w, "").await;
     assert_eq!(s, 200);
 
@@ -239,14 +240,9 @@ async fn switched_routes_are_answered_by_the_front() {
         (413, r#"{"error":"Request exceeds size limit"}"#)
     );
 
+    // Nothing above reached Node (the residual answers the shapes and methods the routes leave out).
     let seen = hits.lock().unwrap().clone();
-    assert_eq!(
-        seen,
-        vec![
-            "DELETE /api/profile/app-passwords/not-an-id/nested 7".to_string(),
-            "DELETE /api/profile/onboarding 0".to_string(),
-        ]
-    );
+    assert!(seen.is_empty(), "{seen:?}");
     // What Node no longer writes, the front did.
     let c = Connection::open(server_store::db_path(data.path())).unwrap();
     let audits: i64 = c

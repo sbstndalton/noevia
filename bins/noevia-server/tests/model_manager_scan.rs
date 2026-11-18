@@ -37,6 +37,8 @@ async fn rig(configured: bool) -> (tempfile::TempDir, Front, Upstream, Upstream)
     let mut env = vec![
         ("NOEVIA_LEGACY_UPSTREAM", cache.base()),
         ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()),
+        // Other methods are Node's only under the explicit rollback (unset now means the front's).
+        ("NOEVIA_RUST_MODEL_MANAGER", "node".into()),
     ];
     if configured {
         env.push(("MODEL_LOADER_URL", loader.base()));
