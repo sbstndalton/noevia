@@ -34,6 +34,12 @@
 //!   the `f64` range, a character of U+10F800..=U+10FFFF) is [`CompletionError::Unsupported`]
 //!   (Node resolves or fails on it further on; a caller falls back either way).
 //! - D4 a non-2xx reply's body is cancelled here; Node leaves it unread.
+//! - D5 redirects are refused (a compatibility change): Node's `fetch` follows a 3xx to wherever
+//!   `Location` points, carrying the provider headers and the body along. The native completion
+//!   does not follow: the transport injected through [`CompletionDeps::fetch`] must not follow
+//!   redirects, and a 3xx it hands back is [`CompletionError::Status`] (no follow, no retry), so
+//!   neither the provider authorization header nor the request body ever reaches the second
+//!   origin. tests/redirect.rs pins this through a real loopback HTTP transport.
 
 #![forbid(unsafe_code)]
 
@@ -141,10 +147,9 @@ pub trait CompletionDeps: Send + Sync {
     fn provider(&self) -> JValue;
     /// `providerHeaders(provider, base)`; `base` is `[("Content-Type", "application/json")]`.
     fn headers(&self, provider: &JValue, base: Vec<(String, String)>) -> Vec<(String, String)>;
-    /// `fetch(url, init)`: one POST; `cancel` stops it. Redirects are the transport's policy and
-    /// must be refused there: a 3xx it hands back is answered as [`CompletionError::Status`]
-    /// (no retry, no follow). Pinning the wired transport's redirect behaviour is
-    /// sbstndalton/noevia#3036, before any caller is wired.
+    /// `fetch(url, init)`: one POST; `cancel` stops it. Redirect policy (D5): the transport must
+    /// not follow redirects; it hands the 3xx back, which is answered as
+    /// [`CompletionError::Status`] (no retry, no follow).
     fn fetch(
         &self,
         req: Request,
@@ -274,7 +279,9 @@ impl<D: CompletionDeps> EngineCompletion<D> {
         // The deadline starts now, before the first poll; the timer is polled before the work,
         // and every send checks both stops first, so a rejection that is already settled cannot
         // issue its retry past the deadline or after a cancel.
-        let at = deadline.map(|d| Instant::now() + d);
+        // A deadline past what the clock can hold (`Duration::MAX`) is no deadline: the far-future
+        // sleep it stands for never fires (sbstndalton/noevia#3054).
+        let at = deadline.and_then(|d| Instant::now().checked_add(d));
         let stops = Stops { cancel, at };
         let inner = Cancel::new();
         let expiry = async {

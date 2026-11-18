@@ -471,6 +471,15 @@ async fn retry_within_the_deadline_still_runs() {
 }
 
 #[tokio::test]
+async fn unrepresentable_deadline_is_no_deadline() {
+    // `Duration::MAX` overflows the clock (sbstndalton/noevia#3054): no panic, no deadline, and
+    // the call runs to its answer (both attempts, as with no deadline at all).
+    let (out, sent) = rejected(Duration::ZERO, None, &Cancel::new(), Some(Duration::MAX)).await;
+    assert_eq!(out, Err(CompletionError::Status(400)));
+    assert_eq!(sent, 2);
+}
+
+#[tokio::test]
 async fn redirect_from_the_transport_is_a_status_error() {
     // The transport must refuse redirects (sbstndalton/noevia#3036); a 3xx it hands back is
     // answered as an error, never followed and never retried.
