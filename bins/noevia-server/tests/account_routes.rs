@@ -240,14 +240,9 @@ async fn switched_routes_are_answered_by_the_front() {
         (413, r#"{"error":"Request exceeds size limit"}"#)
     );
 
+    // Nothing above reached Node (the residual answers the shapes and methods the routes leave out).
     let seen = hits.lock().unwrap().clone();
-    assert_eq!(
-        seen,
-        vec![
-            "DELETE /api/profile/app-passwords/not-an-id/nested 7".to_string(),
-            "DELETE /api/profile/onboarding 0".to_string(),
-        ]
-    );
+    assert!(seen.is_empty(), "{seen:?}");
     // What Node no longer writes, the front did.
     let c = Connection::open(server_store::db_path(data.path())).unwrap();
     let audits: i64 = c

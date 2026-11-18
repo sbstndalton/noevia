@@ -212,7 +212,11 @@ async fn the_get_is_always_the_fronts_and_the_gate_comes_first() {
         r#"{"default":"high","effort":"high","mode":"hint","admin":false}"#.to_string(),
     );
     // NOEVIA_RUST_SETTINGS_ROUTES is retired: unset or any leftover value, the front answers.
-    for extra in [&[][..], &[("NOEVIA_RUST_SETTINGS_ROUTES", "yes")][..], &[SWITCH][..]] {
+    for extra in [
+        &[][..],
+        &[("NOEVIA_RUST_SETTINGS_ROUTES", "yes")][..],
+        &[SWITCH][..],
+    ] {
         let (addr, stop) = start(d.path(), extra).await.unwrap();
         assert_eq!(
             call(addr, "GET", "/api/reasoning-settings", "").await.0,
