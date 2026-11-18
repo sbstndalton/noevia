@@ -154,7 +154,6 @@ fn hostile_messages_cannot_forge_blocks_or_properties() {
     let body = p.split("\n\n").nth(1).unwrap();
     assert_eq!(body.lines().filter(|l| l.starts_with("- ")).count(), 2);
     assert!(!body.lines().any(|l| l
-        .trim_start()
         .split_whitespace()
         .next()
         .is_some_and(|t| t.contains("::"))));
