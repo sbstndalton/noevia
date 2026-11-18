@@ -14,7 +14,8 @@
 //! sees the client gone. [`chat_turn::after::Saving`] keeps what the turn leaves.
 //!
 //! Shadow (P7a): `NOEVIA_CHAT_PREPARE` (chat_prepare_shadow.rs) also prepares a handed-off turn natively and
-//! logs whether the messages are core's; the turn still runs from core's frame.
+//! logs whether the messages are core's; the turn still runs from core's frame. `NOEVIA_RUST_MODEL_DECIDER`
+//! (model_decider.rs) reads a handed-off Automatic turn with the model decider and logs its pick beside core's.
 //!
 //! Switch: `NOEVIA_CHAT_EXECUTOR` (config.rs): unset or `node` is today's relay; `native:<user id>,...`
 //! names accounts; `native` is everyone. The turn's cards use this front's approval registry (chat port S9,
@@ -561,6 +562,10 @@ async fn drive(
         return failed(&tx);
     };
     // Track R8 P7a: the same turn prepared natively beside core's frame, compared and logged only.
+    // The model decider reads the same turn beside core's pick (NOEVIA_RUST_MODEL_DECIDER; logged only).
+    if app.config.model_decider == crate::model_decider::Switch::Observe {
+        crate::model_decider::spawn(&app, user_dir.clone(), &frame);
+    }
     if let Some(body) = shadow {
         crate::chat_prepare_shadow::spawn(Arc::clone(&app), user_dir.clone(), body, frame);
     }
