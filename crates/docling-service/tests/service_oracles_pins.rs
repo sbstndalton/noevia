@@ -20,7 +20,11 @@ fn workflow_pins(workflow: &str) -> BTreeSet<(String, String)> {
         let sha = check
             .trim_start()
             .strip_prefix("echo '")
-            .map(|s| s.chars().take_while(char::is_ascii_hexdigit).collect::<String>())
+            .map(|s| {
+                s.chars()
+                    .take_while(char::is_ascii_hexdigit)
+                    .collect::<String>()
+            })
             .unwrap_or_else(|| panic!("no sha256 check after the {commit} download"));
         pins.insert((commit, sha));
     }
@@ -47,7 +51,11 @@ fn script_pins(script: &str) -> BTreeSet<(String, String)> {
 #[test]
 fn host_provisioning_fetches_exactly_the_ci_pins() {
     let workflow = workflow_pins(WORKFLOW);
-    assert_eq!(workflow.len(), 2, "expected the docling and laya archives: {workflow:?}");
+    assert_eq!(
+        workflow.len(),
+        2,
+        "expected the docling and laya archives: {workflow:?}"
+    );
     for (commit, sha) in &workflow {
         assert_eq!(commit.len(), 40, "{commit}");
         assert_eq!(sha.len(), 64, "{sha}");
