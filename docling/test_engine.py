@@ -374,8 +374,8 @@ def test_follow_text_rejects_bad_pages_and_counts():
 def test_follow_native_is_a_raw_slice_of_the_layer_and_says_when_it_reaches_the_end():
     run_raw({1: ["a"]}, count=2, doc_pages=[1, 2], native_text=lambda p, n: {1: "  ab \n cd  ", 2: ""})
     assert engine.follow({"native": 1, "from": 0, "chars": 3}) == {"text": "  a", "whole": False}
-    assert engine.follow({"native": 1, "from": 3, "chars": 5}) == {"text": "b \n cd", "whole": False}
-    assert engine.follow({"native": 1, "from": 8, "chars": 3}) == {"text": "  ", "whole": True}
+    assert engine.follow({"native": 1, "from": 3, "chars": 5}) == {"text": "b \n c", "whole": False}
+    assert engine.follow({"native": 1, "from": 8, "chars": 3}) == {"text": "d  ", "whole": True}
     assert engine.follow({"native": 1, "from": 0, "chars": 11}) == {"text": "  ab \n cd  ", "whole": True}
     assert engine.follow({"native": 1, "from": 20, "chars": 3}) == {"text": "", "whole": True}
     assert engine.follow({"native": 2, "from": 0, "chars": 4}) == {"text": "", "whole": True}
