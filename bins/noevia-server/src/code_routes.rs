@@ -61,6 +61,17 @@
 //! chat_turn.rs after chat_edge.rs's refusals): the same service start with Node's Cowork body and
 //! answers. Without it core refuses every such start (409) once the executor switch is on
 //! (noevia#2671); the second switch keeps a release of this front from changing that unflipped.
+//! Two rules of its own (noevia#2675):
+//! - only a start whose `features.codeHarness` the edge read as on is the front's: an unreadable
+//!   setting (chat_edge.rs lets such a start through unchecked) goes to core, whose own checks
+//!   answer it, so an empty `projectId` there is core's 409, never this front's 404;
+//! - named difference: the start is not watched for the loss of the chat gate's lease. Node's gate
+//!   cannot be lost under a start; the front's can (core restarted or stopped confirming it). The
+//!   start runs to its end and is answered (202 with its task, or its refusal): a task that was
+//!   made must not be answered as lost, because the client's retry would meet "This project
+//!   already has a task running." beside a task it was never shown. The task holds its own
+//!   lease, so nothing runs uncovered. A client that leaves mid-start drops the request (and the
+//!   gate's lease with it) while the blocking start finishes; the task is then on the Code panel.
 //!
 //! Code actions are answered only when core says the front owns them (`owner: 'front'` on the
 //! facts bridge); a core that still runs Code tasks itself gets 503, never a second writer.
