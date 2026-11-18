@@ -36,7 +36,7 @@
 //! reach this type: the worker answers `{"error": true}` for them.
 
 use crate::{
-    clean_native, page_numbers, pystr, suffix_of, ExtractError, Extracted, FigureSelector, Method,
+    page_numbers, pystr, NativeCleaner, suffix_of, ExtractError, Extracted, FigureSelector, Method,
     Page, Settings, Status, CAPTION_CAP, FIGURE_TEXT_CAP, IMAGE_SUFFIXES, NATIVE_FALLBACK_RATIO,
     OCR_TEXT_LAYER_MIN, PAGE_CAP, PAGE_TEXT_CAP, SUPPORTED, TOTAL_TEXT_CAP,
 };
@@ -168,8 +168,8 @@ pub struct Plan {
     native_visible: BTreeMap<i64, usize>,
     /// Characters of each text-layer page.
     native_length: BTreeMap<i64, usize>,
-    /// The raw text layer of the page being read, so far (see `answer`).
-    native_acc: String,
+    /// The cleaned text layer of the page being read, so far (see `answer`).
+    native_acc: Option<NativeCleaner>,
     /// Pages whose text comes from the text layer (#700).
     fallback: BTreeSet<i64>,
     picture_count: usize,
@@ -281,7 +281,7 @@ impl Plan {
             docling_visible,
             native_visible,
             native_length,
-            native_acc: String::new(),
+            native_acc: None,
             fallback,
             picture_count: raw.pictures.unwrap_or(0),
             phase: Phase::Pages,
@@ -474,20 +474,17 @@ impl Plan {
                 } else if got != chars || end >= total {
                     return Err(Missing);
                 }
-                // The raw prefix read so far. It can be as long as the whole layer only when the layer is
-                // almost all whitespace that cleaning removes (the reference held the whole layer too).
-                self.native_acc.push_str(&text);
-                // clean_native(prefix) is a prefix of clean_native(whole), for any cut: line endings are
-                // unified locally (a cut inside CRLF leaves a lone CR, which becomes the same LF); the
-                // trailing whitespace of the prefix's last line, the blank lines after it and the final
-                // strip only remove what follows the prefix's last visible character, and everything up to
-                // that character is cleaned the same way in the whole (blank runs and leading blank lines
-                // depend on what comes before only). So once the cleaned prefix is longer than the budget
-                // the whole layer's is too, and head() of either is the same; and when the prefix is the
-                // whole layer, it is the whole layer's.
-                let clean = clean_native(&self.native_acc);
+                // The layer is cleaned as it streams in, keeping one character more than the budget
+                // (so a cut is seen): one pass, and nothing held beyond that, however much whitespace
+                // the layer has. clean_native(prefix) is a prefix of clean_native(whole) for any cut
+                // (see NativeCleaner), so once the cleaned prefix is longer than the budget the whole
+                // layer's is too, and head() of either is the same.
                 let budget = self.budget();
-                let truncated = pystr::len(&clean) > budget;
+                let cleaner = self
+                    .native_acc
+                    .get_or_insert_with(|| NativeCleaner::new(budget.saturating_add(1)));
+                cleaner.push(&text);
+                let truncated = cleaner.full();
                 if !whole && !truncated {
                     self.pending = Some(Ask::Native {
                         page,
@@ -496,14 +493,11 @@ impl Plan {
                     });
                     return Ok(());
                 }
-                if whole
-                    && self.native_visible.get(&page).copied()
-                        != Some(pystr::visible(&self.native_acc))
-                {
+                let cleaner = self.native_acc.take().ok_or(Missing)?;
+                if whole && self.native_visible.get(&page).copied() != Some(cleaner.visible()) {
                     return Err(Missing);
                 }
-                let kept = pystr::head(&clean, budget).to_owned();
-                self.native_acc = String::new();
+                let kept = pystr::head(&cleaner.finish(), budget).to_owned();
                 self.push_page(page, kept, truncated, true);
                 self.cursor += 1;
             }
@@ -632,7 +626,7 @@ pub fn extract_raw(
 )]
 mod tests {
     use super::*;
-    use crate::FIGURE_CAP;
+    use crate::{clean_native, FIGURE_CAP};
 
     /// An in-memory worker: answers each [`Ask`] from its texts, text layers and pictures, the way
     /// engine.py's `follow` does, and logs every ask.
@@ -1209,6 +1203,65 @@ mod tests {
             let chunks = worker.count(|a| matches!(a, Ask::Native { .. }));
             assert_eq!(chunks, (10_000_002usize).div_ceil(NATIVE_CHUNK));
         }
+    }
+
+    #[test]
+    fn a_whitespace_heavy_layer_holds_no_more_than_the_page_cap() {
+        // Words far apart: every chunk brings blanks the cleaner may have to keep, and the layer cleans
+        // to far more than one page. What the plan holds between chunks stays bounded by the cap (it used
+        // to be the whole prefix, rescanned on every chunk).
+        let word = format!("w{}", " ".repeat(NATIVE_CHUNK / 3));
+        let layer = word.repeat(40);
+        let total = pystr::len(&layer);
+        let raw = RawConversion {
+            page_count: Some(1),
+            pages: BTreeMap::from([(
+                1,
+                PageSize {
+                    length: 0,
+                    visible: 0,
+                },
+            )]),
+            native: Some(BTreeMap::from([(
+                1,
+                NativeSize {
+                    length: total,
+                    visible: pystr::visible(&layer),
+                },
+            )])),
+            ..RawConversion::default()
+        };
+        let settings = Settings {
+            native_fallback_min_chars: 1,
+            ..Settings::default()
+        };
+        let mut p = Plan::new(raw, &settings, "a.pdf", false, None)
+            .ok()
+            .unwrap();
+        let cap_bytes = 4 * (PAGE_TEXT_CAP + 1);
+        let mut chunks = 0;
+        let out = loop {
+            match p.step() {
+                Step::Need(Ask::Native { page, from, chars }) => {
+                    assert_eq!(page, 1);
+                    let rest: String = layer.chars().skip(from).take(chars).collect();
+                    let whole = from + pystr::len(&rest) == total;
+                    p.answer(json!({"text": rest, "whole": whole})).unwrap();
+                    chunks += 1;
+                    if let Some(c) = &p.native_acc {
+                        assert!(c.out.len() <= cap_bytes && c.pending.len() <= cap_bytes);
+                    }
+                }
+                Step::Need(Ask::Release) => p.answer(Value::Null).unwrap(),
+                Step::Need(other) => panic!("only the layer is read: {other:?}"),
+                Step::Done(out) => break out,
+            }
+        };
+        // The cleaned text passes the page cap well before the end: reading stops there.
+        assert!(chunks < 40 / 3 * 2, "{chunks} chunks");
+        let page = out.pages.first().unwrap();
+        assert!(page.truncated);
+        assert_eq!(page.text, pystr::head(&clean_native(&layer), PAGE_TEXT_CAP));
     }
 
     #[test]

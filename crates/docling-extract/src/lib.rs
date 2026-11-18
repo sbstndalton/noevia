@@ -571,6 +571,122 @@ pub fn clean_native(text: &str) -> String {
     pystr::strip(&out.join("\n")).to_owned()
 }
 
+/// [`clean_native`] over a text fed in pieces, keeping at most `cap` characters of the cleaned text:
+/// one pass over each piece, and memory bounded by `cap` whatever the input (a layer of whitespace
+/// holds nothing). The kept text is `head(clean_native(whole), cap)` for any cut of the input, because
+/// a character is only kept once a visible character after it makes it final.
+#[derive(Debug)]
+pub struct NativeCleaner {
+    cap: usize,
+    out: String,
+    out_chars: usize,
+    /// Whitespace since the current line's last visible character (or its start), cut to what could
+    /// still be kept.
+    pending: String,
+    pending_chars: usize,
+    line_visible: bool,
+    /// A blank line since the last kept line.
+    gap: bool,
+    /// The last piece ended in CR (a following LF belongs to it).
+    cr: bool,
+    visible: usize,
+}
+
+impl NativeCleaner {
+    pub fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            out: String::new(),
+            out_chars: 0,
+            pending: String::new(),
+            pending_chars: 0,
+            line_visible: false,
+            gap: false,
+            cr: false,
+            visible: 0,
+        }
+    }
+
+    /// The cleaned text reached `cap` characters: more input changes nothing that is kept.
+    pub fn full(&self) -> bool {
+        self.out_chars >= self.cap
+    }
+
+    /// Visible characters of all the input so far (counted even after [`Self::full`]).
+    pub fn visible(&self) -> usize {
+        self.visible
+    }
+
+    pub fn push(&mut self, piece: &str) {
+        for c in piece.chars() {
+            let space = pystr::is_space(c);
+            if !space {
+                self.visible += 1;
+            }
+            if self.full() {
+                continue;
+            }
+            if std::mem::take(&mut self.cr) && c == '\n' {
+                continue;
+            }
+            match c {
+                '\r' => {
+                    self.cr = true;
+                    self.line_end();
+                }
+                '\n' => self.line_end(),
+                _ if space => {
+                    if self.pending_chars < self.cap {
+                        self.pending.push(c);
+                        self.pending_chars += 1;
+                    }
+                }
+                _ => {
+                    if !self.line_visible {
+                        if self.out_chars > 0 {
+                            self.emit_str(if self.gap { "\n\n" } else { "\n" });
+                        } else {
+                            // The final strip: no leading whitespace.
+                            self.pending.clear();
+                            self.pending_chars = 0;
+                        }
+                        self.line_visible = true;
+                        self.gap = false;
+                    }
+                    let pending = std::mem::take(&mut self.pending);
+                    self.pending_chars = 0;
+                    self.emit_str(&pending);
+                    self.emit_str(c.encode_utf8(&mut [0; 4]));
+                }
+            }
+        }
+    }
+
+    fn line_end(&mut self) {
+        if !self.line_visible {
+            self.gap = true;
+        }
+        self.line_visible = false;
+        self.pending.clear();
+        self.pending_chars = 0;
+    }
+
+    fn emit_str(&mut self, text: &str) {
+        for c in text.chars() {
+            if self.full() {
+                return;
+            }
+            self.out.push(c);
+            self.out_chars += 1;
+        }
+    }
+
+    /// The kept cleaned text (at most `cap` characters).
+    pub fn finish(self) -> String {
+        self.out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -633,5 +749,39 @@ mod tests {
         assert_eq!(clean_native("   "), "");
         assert_eq!(clean_native("  lead"), "lead");
         assert_eq!(clean_native("x\u{2028}y"), "x\u{2028}y");
+    }
+
+    #[test]
+    fn native_cleaner_matches_clean_native_for_any_cut_and_cap() {
+        // Small alphabet so line endings, blank runs and whitespace meet often; a fixed generator.
+        let alphabet = ['a', 'ä', ' ', '\t', '\u{1c}', '\u{3000}', '\r', '\n', '\n'];
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as usize
+        };
+        for _ in 0..3000 {
+            let len = next(40);
+            let text: String = (0..len)
+                .filter_map(|_| alphabet.get(next(alphabet.len())))
+                .collect();
+            let whole = clean_native(&text);
+            let chars: Vec<char> = text.chars().collect();
+            for cap in [0, 1, 2, 5, 1000] {
+                let mut cleaner = NativeCleaner::new(cap);
+                let mut at = 0;
+                while at < chars.len() {
+                    let step = 1 + next(6);
+                    let end = (at + step).min(chars.len());
+                    cleaner.push(&chars.get(at..end).unwrap_or_default().iter().collect::<String>());
+                    at = end;
+                }
+                assert_eq!(cleaner.visible(), pystr::visible(&text), "{text:?}");
+                assert_eq!(cleaner.full(), pystr::len(&whole) >= cap, "{text:?} {cap}");
+                assert_eq!(cleaner.finish(), pystr::head(&whole, cap), "{text:?} {cap}");
+            }
+        }
     }
 }
