@@ -1,6 +1,6 @@
 'use strict';
-// Track R11: /api/embedding is the Rust front's under NOEVIA_RUST_EMBEDDING_ADMIN=rust, and this process then reads
-// embedding-config.json again whenever the front changes it; unset, nothing changes.
+// /api/embedding is always the Rust front's, and this process reads embedding-config.json again whenever the front
+// changes it.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -16,15 +16,13 @@ const ask = (method, url, env) => {
   return { refused, seen };
 };
 
-test('only the switch set to rust hands /api/embedding to the front, every method', () => {
+test('the front always owns /api/embedding: every method is refused, whatever the retired switch says', () => {
   assert.equal(SWITCH, 'NOEVIA_RUST_EMBEDDING_ADMIN');
-  for (const env of [{}, { [SWITCH]: '' }, { [SWITCH]: 'on' }, { [SWITCH]: 'Rust' }, { [SWITCH]: 'node' }]) {
-    assert.equal(frontOwns(env), false, JSON.stringify(env));
-    for (const m of ['GET', 'POST', 'PUT']) assert.deepEqual(ask(m, OWNED_PATH, env), { refused: false, seen: [] }, m);
+  assert.equal(frontOwns(), true);
+  for (const env of [{}, { [SWITCH]: '' }, { [SWITCH]: 'on' }, { [SWITCH]: 'Rust' }, { [SWITCH]: 'node' }, { [SWITCH]: 'rust' }]) {
+    assert.equal(frontOwns(env), true, JSON.stringify(env));
+    for (const m of ['GET', 'POST', 'PUT', 'DELETE', 'HEAD']) assert.deepEqual(ask(m, `${OWNED_PATH}?x=1`, env), { refused: true, seen: [[503, ROUTE_REFUSAL]] }, `${m} ${JSON.stringify(env)}`);
   }
-  const env = { [SWITCH]: 'rust' };
-  assert.equal(frontOwns(env), true);
-  for (const m of ['GET', 'POST', 'PUT', 'DELETE', 'HEAD']) assert.deepEqual(ask(m, `${OWNED_PATH}?x=1`, env), { refused: true, seen: [[503, ROUTE_REFUSAL]] }, m);
   assert.equal(ROUTE_REFUSAL.code, 'RUST_EMBEDDING_ADMIN_OWNED');
 });
 
@@ -36,12 +34,12 @@ test('every other path stays where it was', () => {
   }
 });
 
-test('index.cjs mounts the refusal before authentication and reads the switch for the configuration', () => {
+test('index.cjs mounts the refusal before authentication and rereads the configuration', () => {
   const index = fs.readFileSync(path.join(__dirname, 'index.cjs'), 'utf8');
   const at = index.indexOf("require('./rust-embedding-admin.cjs').refuseOwned(req, res, { parseRequestUrl, json })");
   assert.ok(at > 0);
   assert.ok(at > index.indexOf('async function handleRequestInner('));
-  assert.ok(at < index.indexOf('await embeddingRoutes(req, res'));
+  assert.equal(index.includes('embeddingRoutes'), false, 'the Node embedding route is gone');
   assert.ok(at < index.indexOf('const preAuth = requestAuth.authenticate(req)'));
   assert.match(index, /reread: require\('\.\/rust-embedding-admin\.cjs'\)\.frontOwns\(\)/);
 });
@@ -270,7 +268,7 @@ test('intent: a change still open after its deadline, another start, a bad file 
   assert.equal(u.service.protectionKnown(), true);
 });
 
-test('index.cjs hands the intent file to the service only under the switch', () => {
+test('index.cjs hands the intent file to the service', () => {
   const index = fs.readFileSync(path.join(__dirname, 'index.cjs'), 'utf8');
   assert.match(index, /intentFile: require\('\.\/rust-embedding-admin\.cjs'\)\.frontOwns\(\) \? path\.join\(DATA_DIR, 'embedding-service-intent\.json'\) : null/);
 });
