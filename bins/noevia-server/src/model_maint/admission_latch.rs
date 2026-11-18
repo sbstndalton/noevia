@@ -542,7 +542,11 @@ mod tests {
             assert_eq!(got.status, 201, "{turn}: chat");
             let got = r.put(&step, fence(), &engine_ask(), &never).await.unwrap();
             assert_eq!((got.status, got.code), (201, None), "{turn}: engine step");
-            assert_eq!(got.body.unwrap().get("headers"), None, "{turn}: no queue lease");
+            assert_eq!(
+                got.body.unwrap().get("headers"),
+                None,
+                "{turn}: no queue lease"
+            );
             assert_eq!((r.size(), m.authority.inferences()), (2, 2), "{turn}");
             assert_eq!(r.give_back(&step).status, 204);
             assert_eq!(r.give_back(&chat).status, 204);
