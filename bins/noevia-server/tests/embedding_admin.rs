@@ -1,5 +1,5 @@
-//! Track R11 (S10b): `/api/embedding` through the whole front, with `NOEVIA_RUST_EMBEDDING_ADMIN`
-//! unset (relayed to a synthetic Node) and `rust` (answered by the front over a temp data root).
+//! Track R11 (S10b): `/api/embedding` through the whole front, always answered by the front over a
+//! temp data root (`NOEVIA_RUST_EMBEDDING_ADMIN` is retired: unset, `rust` or a leftover value).
 //! Scripted local listeners stand in for Node, the embeddings server, the model manager and the
 //! Diary sidecar; the native worker is represented by the status file it would write. QA-named
 //! data, loopback addresses only; no engine, no model loads.
@@ -447,30 +447,35 @@ fn admin(w: &World) -> (&'static str, SocketAddr) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn switch_unset_every_method_is_node_s() {
-    let w = world(false, &[]).await;
-    for method in ["GET", "POST", "PUT", "DELETE"] {
-        let a = call(
-            w.addr,
-            method,
-            "/api/embedding",
-            ADMIN,
-            r#"{"action":"finish"}"#,
-        )
-        .await;
-        assert_eq!(
-            (a.status, a.body),
-            (202, json!({"relayed": true})),
-            "{method}"
-        );
+async fn unset_or_a_leftover_switch_value_every_method_is_still_the_front_s() {
+    // NOEVIA_RUST_EMBEDDING_ADMIN is retired: unset, or any leftover value, nothing is relayed.
+    for extra in [
+        &[][..],
+        &[("NOEVIA_RUST_EMBEDDING_ADMIN", "node".to_owned())][..],
+    ] {
+        let w = world(false, extra).await;
+        for method in ["GET", "POST", "DELETE"] {
+            let a = call(
+                w.addr,
+                method,
+                "/api/embedding",
+                MEMBER,
+                r#"{"action":"finish"}"#,
+            )
+            .await;
+            assert_eq!(
+                (a.status, a.body),
+                (403, json!({"error": "Administrator required"})),
+                "{method}"
+            );
+        }
+        assert!(w.node.lock().unwrap().is_empty());
+        assert_eq!(w.saved(), None);
     }
-    assert_eq!(w.node.lock().unwrap().len(), 4);
-    assert_eq!(w.saved(), None);
-    assert!(w.audits("embedding.finish").is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn under_the_switch_every_method_is_the_front_s() {
+async fn every_method_is_the_front_s() {
     let w = world(true, &[]).await;
     let anonymous = call(w.addr, "GET", "/api/embedding", "", "").await;
     // core's gate refuses before the route (whose own `Sign in required` is never reached).

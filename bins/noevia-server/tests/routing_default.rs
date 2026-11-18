@@ -159,9 +159,16 @@ async fn native_get_answers_the_signed_in_tenant_and_nothing_else() {
     .unwrap();
     assert_eq!(call(addr, "GET", path, member).await.0, 503);
 
-    // Every other method stays Node's: proxied to the dead upstream.
-    for method in ["PUT", "POST", "DELETE", "PATCH"] {
-        assert_eq!(call(addr, method, path, admin).await.0, 502, "{method}");
+    // PUT is native too (an empty body is Node's 400); every other method is Node's recorded 405
+    // from the front's residual, never the dead upstream.
+    assert_eq!(call(addr, "PUT", path, admin).await.0, 400);
+    for method in ["POST", "DELETE", "PATCH"] {
+        let (status, _, body) = call(addr, method, path, admin).await;
+        assert_eq!(
+            (status, body.as_str()),
+            (405, r#"{"error":"method not allowed"}"#),
+            "{method}"
+        );
     }
     let _ = stop.send(());
 }

@@ -236,11 +236,12 @@ async fn native_configuration_identity_device_csrf_tenants_dynamic_feature_and_f
             "cloud"
         );
     }
+    // The trailing-slash shape is Node's recorded 404 from the front's residual.
     assert_eq!(
         call(addr, "GET", "/api/routing-mode/", admin, "", "")
             .await
             .0,
-        502
+        404
     );
     assert_eq!(
         call(

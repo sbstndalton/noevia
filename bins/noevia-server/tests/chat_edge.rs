@@ -565,7 +565,25 @@ async fn replay_step(f: &Front, id: &str, step: &Value) {
     let node = &step["node"];
     let hits = f.hits();
     match node["pass"].as_str() {
-        Some(at @ ("turn" | "cowork")) => {
+        // Area cw: a Cowork start the edge lets through is the front's own Code service's (the
+        // flag and ownership are the front's): core is never asked, and a project this front does
+        // not have is the service's 404, as core's own start answered it.
+        Some("cowork") => {
+            assert_eq!(
+                (got.status, got.json()),
+                (
+                    404,
+                    serde_json::json!({"error": "project not found", "mode": "cowork"})
+                ),
+                "{id}"
+            );
+            assert!(
+                hits.iter().all(|h| !h.contains("/internal/chat/cowork")
+                    && !h.contains("/internal/tasks/facts")),
+                "{id}: {hits:?}"
+            );
+        }
+        Some(at @ "turn") => {
             assert_eq!(got.status, 200, "{id}: {}", got.text());
             let echo = got.json();
             assert_eq!(echo["at"], format!("/internal/chat/{at}"), "{id}");
@@ -826,7 +844,7 @@ async fn the_budget_comes_after_authentication_and_before_the_body() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_cowork_start_goes_to_cores_cowork_relay_and_the_harness_env_overrides_the_setting() {
+async fn a_cowork_start_is_the_front_s_and_the_harness_env_overrides_the_setting() {
     let f = front(&[("NOEVIA_FEATURE_CODE_HARNESS", "on")]).await;
     f.account(Account {
         admin: true,
@@ -835,10 +853,20 @@ async fn a_cowork_start_goes_to_cores_cowork_relay_and_the_harness_env_overrides
     });
     let body =
         br#"{"mode":"cowork","projectId":"p1","repository":"demo","message":"fix the test"}"#;
+    // The env's `on` beats the stored `false`: the start reaches the front's Code service (area cw),
+    // whose answer for a project this front does not have is core's own 404; core is not asked.
     let got = turn(&f, body).await;
-    assert_eq!(got.status, 200, "{}", got.text());
-    assert_eq!(got.json()["at"], "/internal/chat/cowork");
-    assert_eq!(f.core.seen.lock().unwrap().body, body.to_vec());
+    assert_eq!(
+        (got.status, got.json()),
+        (
+            404,
+            serde_json::json!({"error": "project not found", "mode": "cowork"})
+        )
+    );
+    assert!(f
+        .hits()
+        .iter()
+        .all(|h| !h.contains("/internal/chat/cowork")));
     let off = front(&[("NOEVIA_FEATURE_CODE_HARNESS", "0")]).await;
     off.account(Account {
         admin: true,
