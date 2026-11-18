@@ -2132,10 +2132,22 @@ if [ -f "$ex_rs_src/embedding_admin_routes.rs" ]; then
   { [ "$ea_loaded" = yes ] && [ -f "$ex_core/rust-embedding-admin.cjs" ] \
     && grep -qF "require('./rust-embedding-admin.cjs').refuseOwned(req, res" <<<"$(code_body "$ex_core/index.cjs")"; } \
     || die "embedding admin pairing: the Rust front answers /api/embedding (embedding_admin_routes.rs, NOEVIA_RUST_EMBEDDING_ADMIN=rust) but Core does not refuse it through server/rust-embedding-admin.cjs (Core would go on answering it)"
-  { grep -qF 'pub const SWITCH: &str = "NOEVIA_RUST_EMBEDDING_ADMIN";' <<<"$ea_front" && grep -qF 'get(SWITCH).as_deref() == Some("rust")' <<<"$ea_front"; } \
-    && code_has "$ex_core/rust-embedding-admin.cjs" "^const SWITCH = 'NOEVIA_RUST_EMBEDDING_ADMIN';" \
-    && code_has "$ex_core/rust-embedding-admin.cjs" "env\\[SWITCH\\][[:space:]]*===[[:space:]]*'rust'" \
-    || die "embedding admin pairing: the Rust front's NOEVIA_RUST_EMBEDDING_ADMIN=rust and Core's rust-embedding-admin.cjs do not read the same switch value (the path would be answered by both, or by neither)"
+  # area-ps (Node off): a front that answers the path whatever the environment says
+  # (FRONT_ALWAYS_ANSWERS, the switch retired) pairs only with a Core that always refuses it and always re-reads
+  # (rust-embedding-admin.cjs `frontOwns = () => true`), and the other way round; switch-reading pairs as before.
+  ea_front_always=no; grep -qF 'pub const FRONT_ALWAYS_ANSWERS: bool = true;' <<<"$ea_front" && ea_front_always=yes
+  ea_core_always=no; code_has "$ex_core/rust-embedding-admin.cjs" '^const frontOwns = [(][)] => true;' && ea_core_always=yes
+  if [ "$ea_front_always" = yes ]; then
+    [ "$ea_core_always" = yes ] \
+      || die "embedding admin pairing: the Rust front always answers /api/embedding (FRONT_ALWAYS_ANSWERS) but Core's rust-embedding-admin.cjs still reads the switch (frontOwns = () => true missing): with it unset Core would neither refuse the path nor read the configuration again"
+  elif [ "$ea_core_always" = yes ]; then
+    die "embedding admin pairing: Core always refuses /api/embedding (frontOwns = () => true) but the Rust front answers it only under NOEVIA_RUST_EMBEDDING_ADMIN=rust: with the switch unset nobody would answer it"
+  else
+    { grep -qF 'pub const SWITCH: &str = "NOEVIA_RUST_EMBEDDING_ADMIN";' <<<"$ea_front" && grep -qF 'get(SWITCH).as_deref() == Some("rust")' <<<"$ea_front"; } \
+      && code_has "$ex_core/rust-embedding-admin.cjs" "^const SWITCH = 'NOEVIA_RUST_EMBEDDING_ADMIN';" \
+      && code_has "$ex_core/rust-embedding-admin.cjs" "env\\[SWITCH\\][[:space:]]*===[[:space:]]*'rust'" \
+      || die "embedding admin pairing: the Rust front's NOEVIA_RUST_EMBEDDING_ADMIN=rust and Core's rust-embedding-admin.cjs do not read the same switch value (the path would be answered by both, or by neither)"
+  fi
   { code_has "$ex_core/embedding-config.cjs" '^[[:space:]]*function refresh[(][)]' \
     && grep -qF "reread: require('./rust-embedding-admin.cjs').frontOwns()" <<<"$(code_body "$ex_core/index.cjs")"; } \
     || die "embedding admin pairing: the Rust front writes embedding-config.json but Core's embedding configuration does not read it again under the switch (embedding-config.cjs reread from index.cjs): Core would search and guard deletes with the model it read at its start"
@@ -2148,6 +2160,8 @@ if [ -f "$ex_rs_src/embedding_admin_routes.rs" ]; then
     || die "embedding admin pairing: the Rust front announces its embedding service changes but Core does not read them (embedding-service.cjs intent, from index.cjs): Core's delete guard would not protect the model being loaded"
 elif ex_front_named NOEVIA_RUST_EMBEDDING_ADMIN; then
   die "embedding admin pairing: the Rust front names NOEVIA_RUST_EMBEDDING_ADMIN but has no bins/noevia-server/src/embedding_admin_routes.rs (the route moved: update this guard)"
+elif code_has "$ex_core/rust-embedding-admin.cjs" '^const frontOwns = [(][)] => true;'; then
+  die "embedding admin pairing: Core always refuses /api/embedding (frontOwns = () => true) but this front has no embedding_admin_routes.rs: nobody would answer it"
 fi
 # #1863: only the idle timer GET moves. The setting writer and reload baseline stay in Core.
 iur_core_owner=""; iur_rs_owner=""
@@ -2404,7 +2418,9 @@ if [ -f "$tree/rs/contracts/http/routes.toml" ]; then
     $1 == "/api/account/retention" && $2 == "rust" && ($4 == "-" || $4 ~ /(^|,)[ \t]*PUT([ \t]*,|[ \t]*$)/) {print "PUT /api/account/retention"}')"
 fi
 [ "$retention_core_put" = "$retention_rs_put" ] || die "retention PUT ownership pairing: Core and Rust must move together"
-if [ -n "$retention_core_put" ]; then
+# area-ps (Node off): a Core without routes/account.cjs has no mount for the path at all (the front answers every
+# method, its residual the ones the table leaves out), so there is no writer to refuse.
+if [ -n "$retention_core_put" ] && [ -e "$tree/core/server/routes/account.cjs" ]; then
   code_has "$tree/core/server/routes/account.cjs" "Retention settings are owned by the Rust front." \
     || die "retention PUT ownership pairing: Core must refuse the moved writer"
   if code_has "$tree/core/server/routes/account.cjs" 'retention\.write\('; then
