@@ -4,7 +4,7 @@ use crate::engine::{Clock, Engine, EngineError, LaunchConfig, Reply, Request};
 use crate::knobs::{Knob, Knobs, Space, MTP_LADDER};
 use crate::steps::{
     body, calibration_prompt, check_tool_call, dropped_field, greedy_fields, needle_prompt,
-    needles_found, quality_tasks, speed_prompt, tool_schema, FailCode, Speed, Status, StepKind,
+    needles_found, quality_tasks, round3, speed_prompt, tool_schema, FailCode, Speed, Status, StepKind,
     StepResult, CALIBRATION_LINES, NEEDLES, NEEDLE_CTX, NEEDLE_FILL_TOKENS, NEEDLE_MARGIN_TOKENS,
     NEEDLE_MIN_PROMPT_TOKENS, SHORT_OUTPUT, SMOKE_PROMPT, TOOL_PROMPT,
 };
@@ -537,9 +537,9 @@ impl<E: Engine, C: Clock, W: Write> Run<'_, E, C, W> {
         }
         let speed = match (median(prefill), median(decode), median(first)) {
             (Some(prefill_tps), Some(decode_tps), Some(first_answer_ms)) => Speed {
-                prefill_tps,
-                decode_tps,
-                first_answer_ms,
+                prefill_tps: round3(prefill_tps),
+                decode_tps: round3(decode_tps),
+                first_answer_ms: round3(first_answer_ms),
             },
             _ => return Err(FailCode::BadTimings.into()),
         };

@@ -71,6 +71,13 @@ impl From<EngineError> for FailCode {
     }
 }
 
+/// Rounds a measured figure to three decimals, so it survives the JSONL journal exactly:
+/// a short decimal parses back to the same `f64`, a 17-digit one may come back one unit
+/// off, and a resumed run must compare candidates on the very numbers a fresh run saw.
+pub(crate) fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
 /// Measured speed: the median of the speed step's runs.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Speed {
@@ -84,7 +91,10 @@ impl Speed {
     /// The one figure candidates are compared on: the time a reference turn takes
     /// (`prompt_tokens` to read, `output_tokens` to write). Lower is faster.
     pub fn turn_ms(&self, prompt_tokens: u64, output_tokens: u64) -> f64 {
-        (prompt_tokens as f64 / self.prefill_tps + output_tokens as f64 / self.decode_tps) * 1000.0
+        round3(
+            (prompt_tokens as f64 / self.prefill_tps + output_tokens as f64 / self.decode_tps)
+                * 1000.0,
+        )
     }
 
     pub(crate) fn valid(&self) -> bool {

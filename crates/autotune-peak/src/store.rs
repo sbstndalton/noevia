@@ -428,8 +428,7 @@ pub fn compact(text: &str, caps: &Caps) -> String {
 
     let budget = caps.max_bytes / 4 * 3;
     let drop_old = order.len().saturating_sub(caps.max_keys.max(1));
-    let mut dropped = 0;
-    for id in &order {
+    for (dropped, id) in order.iter().enumerate() {
         let kept = lines.iter().filter(|l| l.keep);
         let (records, bytes) =
             kept.fold((0usize, 0usize), |(n, b), l| (n + 1, b + l.text.len() + 1));
@@ -441,7 +440,6 @@ pub fn compact(text: &str, caps: &Caps) -> String {
         for l in lines.iter_mut().filter(|l| l.id == *id) {
             l.keep = false;
         }
-        dropped += 1;
     }
 
     let mut out = String::new();
