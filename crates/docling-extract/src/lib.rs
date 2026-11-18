@@ -775,7 +775,13 @@ mod tests {
                 while at < chars.len() {
                     let step = 1 + next(6);
                     let end = (at + step).min(chars.len());
-                    cleaner.push(&chars.get(at..end).unwrap_or_default().iter().collect::<String>());
+                    cleaner.push(
+                        &chars
+                            .get(at..end)
+                            .unwrap_or_default()
+                            .iter()
+                            .collect::<String>(),
+                    );
                     at = end;
                 }
                 assert_eq!(cleaner.visible(), pystr::visible(&text), "{text:?}");

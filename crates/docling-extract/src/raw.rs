@@ -36,7 +36,7 @@
 //! reach this type: the worker answers `{"error": true}` for them.
 
 use crate::{
-    page_numbers, pystr, NativeCleaner, suffix_of, ExtractError, Extracted, FigureSelector, Method,
+    page_numbers, pystr, suffix_of, ExtractError, Extracted, FigureSelector, Method, NativeCleaner,
     Page, Settings, Status, CAPTION_CAP, FIGURE_TEXT_CAP, IMAGE_SUFFIXES, NATIVE_FALLBACK_RATIO,
     OCR_TEXT_LAYER_MIN, PAGE_CAP, PAGE_TEXT_CAP, SUPPORTED, TOTAL_TEXT_CAP,
 };
