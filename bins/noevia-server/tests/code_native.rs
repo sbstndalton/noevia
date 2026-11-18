@@ -404,7 +404,8 @@ async fn sandbox(mode: Arc<Mutex<Agent>>, state: Arc<Mutex<Sandbox>>) -> SocketA
 
 #[derive(Clone, Copy, Default)]
 struct Opts {
-    executor: bool,
+    /// The retired `NOEVIA_CODE_EXECUTOR` value, set as given (the front ignores it).
+    retired: Option<&'static str>,
     pipeline: bool,
     review: bool,
     /// Track R11: `NOEVIA_RUST_ENGINE_FACTS`.
@@ -413,8 +414,6 @@ struct Opts {
     code_machine: bool,
     /// `NOEVIA_FEATURE_CODE_HARNESS=true` (the chat edge reads it for a Cowork start).
     harness: bool,
-    /// `NOEVIA_RUST_COWORK=1`: the front answers a Cowork start.
-    cowork: bool,
 }
 
 struct Rig {
@@ -525,9 +524,12 @@ async fn rig(o: Opts) -> Rig {
         ("CODE_HARNESS_ENDPOINT", sandbox_addr.to_string()),
         ("CODE_HARNESS_VERSION", "0.0.0-qa".into()),
         ("CODE_VERIFY_ENDPOINT", verify_addr.to_string()),
+        // The default provider the front's engine facts name for the role engine (core's
+        // `codeRoleEndpoint`): the synthetic model endpoint.
+        ("INFERENCE_BASE_URL", format!("http://{model_addr}")),
     ]);
-    if o.executor {
-        env.insert("NOEVIA_CODE_EXECUTOR", "rust".into());
+    if let Some(v) = o.retired {
+        env.insert("NOEVIA_CODE_EXECUTOR", v.into());
     }
     if o.pipeline {
         env.insert("NOEVIA_FEATURE_CODE_HARNESS", "true".into());
@@ -538,9 +540,6 @@ async fn rig(o: Opts) -> Rig {
     }
     if o.harness {
         env.insert("NOEVIA_FEATURE_CODE_HARNESS", "true".into());
-    }
-    if o.cowork {
-        env.insert("NOEVIA_RUST_COWORK", "1".into());
     }
     if let Some(mode) = o.facts {
         env.insert("NOEVIA_RUST_ENGINE_FACTS", mode.into());
@@ -757,50 +756,36 @@ async fn within(f: impl std::future::Future<Output = ()>) {
 const RUN: &str = "QA: run the tests.";
 const GREET: &str = "QA: add the greeting.";
 
-// ── 1. switch unset ─────────────────────────────────────────────────────────────────────────
+// ── 1. the front is the only Code executor ──────────────────────────────────────────────────
 
+/// No switch is read any more: with `NOEVIA_CODE_EXECUTOR` unset or `node` the actions are still
+/// the front's, never relayed to core (core has no Code routes). A core that says it still runs
+/// Code tasks itself (no `owner: 'front'`) gets the front's 503, never a second writer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn switch_unset_the_actions_are_relayed_to_core_as_before() {
+async fn the_actions_are_never_relayed_to_core() {
     within(async {
-        let r = rig(Opts::default()).await;
         let task = "0123abcd-0123-4abc-8def-0123456789ab";
         let start = json!({"repository": "qa-repo", "prompt": RUN});
         let decide = json!({"decision": "approve", "approvalId": "qa-card"});
-        for (path, body) in [
-            (r.code(""), Some(start.clone())),
-            (r.code(&format!("/{task}/approve")), Some(decide.clone())),
-            (r.code(&format!("/{task}/cancel")), None),
-        ] {
-            let (status, answer) = r.call(OWNER, "POST", &path, body.clone()).await;
-            assert_eq!(
-                (status, &answer),
-                (202, &json!({"relayed": path})),
-                "{path}"
-            );
-            let relayed: Vec<Value> = r
-                .core_seen
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|(m, p, _)| m == "POST" && *p == path)
-                .map(|(_, _, b)| b.clone())
-                .collect();
-            assert_eq!(
-                relayed,
-                vec![body.unwrap_or(Value::Null)],
-                "{path}: relayed once, the body as sent"
-            );
+        for retired in [None, Some("node")] {
+            let r = rig(Opts { retired, ..Opts::default() }).await;
+            r.core.lock().unwrap().node_owns = true;
+            for (path, body) in [
+                (r.code(""), Some(start.clone())),
+                (r.code(&format!("/{task}/approve")), Some(decide.clone())),
+                (r.code(&format!("/{task}/cancel")), None),
+            ] {
+                let (status, answer) = r.call(OWNER, "POST", &path, body.clone()).await;
+                assert_eq!(status, 503, "{retired:?} {path}: {answer}");
+                let seen = r.core_seen.lock().unwrap().clone();
+                assert!(
+                    seen.iter().all(|(_, p, _)| *p != path),
+                    "{retired:?} {path}: relayed {seen:?}"
+                );
+            }
+            assert_eq!(r.sandbox.lock().unwrap().prompts, 0);
+            assert!(!r.data.join("users").join(OWNER).join("jobs").exists());
         }
-        // Nothing was answered natively: no facts, no engine, no lease, no sandbox.
-        let seen = r.core_seen.lock().unwrap().clone();
-        let native = |p: &str| {
-            p.starts_with("/internal/code/")
-                || p == "/internal/tasks/facts"
-                || p.starts_with(LEASE_PATH)
-        };
-        assert!(seen.iter().all(|(_, p, _)| !native(p)), "{seen:?}");
-        assert_eq!(r.sandbox.lock().unwrap().prompts, 0);
-        assert!(!r.data.join("users").join(OWNER).join("jobs").exists());
     })
     .await;
 }
@@ -811,7 +796,6 @@ async fn switch_unset_the_actions_are_relayed_to_core_as_before() {
 async fn a_direct_task_runs_cancels_and_stays_in_its_tenant() {
     within(async {
         let r = rig(Opts {
-            executor: true,
             ..Opts::default()
         })
         .await;
@@ -966,7 +950,7 @@ async fn a_direct_task_runs_cancels_and_stays_in_its_tenant() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_planner_plans_runs_verifies_reviews_and_is_accepted_or_cancelled() {
     within(async {
-        let r = rig(Opts { executor: true, pipeline: true, ..Opts::default() }).await;
+        let r = rig(Opts { pipeline: true, ..Opts::default() }).await;
         let recorded = fixture(PIPELINE);
         let flow = &recorded["scenarios"]["planner-flow"];
         let answers = flow["answers"].as_array().unwrap();
@@ -1137,7 +1121,7 @@ async fn the_planner_plans_runs_verifies_reviews_and_is_accepted_or_cancelled() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_reviewed_direct_task_that_is_denied_is_not_accepted() {
     within(async {
-        let r = rig(Opts { executor: true, review: true, ..Opts::default() }).await;
+        let r = rig(Opts { review: true, ..Opts::default() }).await;
         let recorded = fixture(GATE);
         // Node's run of the same: the reviewer approves, the owner denies the card.
         let denied = &recorded["scenarios"]["reviewed-and-denied"];
@@ -1196,7 +1180,7 @@ async fn a_reviewed_direct_task_that_is_denied_is_not_accepted() {
     .await;
 }
 
-// ── 5. track R11: the engine facts from the front (NOEVIA_RUST_ENGINE_FACTS) ─────────────────
+// ── 5. track R11: the engine facts are the front's (NOEVIA_RUST_ENGINE_FACTS retired) ────────
 
 impl Rig {
     /// Starts a direct task and waits until its turn has run (a card waits, or it ended); then
@@ -1232,54 +1216,46 @@ impl Rig {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_front_s_engine_facts_ask_core_only_for_the_tune_state() {
+async fn the_front_s_engine_facts_ask_core_only_for_the_tune_state_whatever_the_old_switch_says() {
     within(async {
-        // Unset, core's answer decides: its `machine: false` runs the task although the registry
-        // puts the Code role on a machine.
-        let r = rig(Opts {
-            executor: true,
-            code_machine: true,
-            ..Opts::default()
-        })
-        .await;
-        let (status, started) = r.run_once().await;
-        assert_eq!(status, 202, "{started}");
-        assert_eq!(r.engine_asked(), 1);
+        // Whatever the retired switch says (unset, `core`, `rust`), the front reads the registry
+        // itself and refuses the machine's Code role before asking core anything.
+        for mode in [None, Some("core"), Some("rust")] {
+            let r = rig(Opts {
+                code_machine: true,
+                facts: mode,
+                ..Opts::default()
+            })
+            .await;
+            let (status, refused) = r.run_once().await;
+            assert_eq!(status, 409, "{mode:?}: {refused}");
+            assert!(
+                refused.to_string().contains("inference machine"),
+                "{refused}"
+            );
+            assert_eq!(r.engine_asked(), 0, "{mode:?}: no engine facts asked of core");
+        }
 
-        // `rust`: the front reads the registry itself and refuses the machine's Code role before
-        // asking core anything.
-        let r = rig(Opts {
-            executor: true,
-            code_machine: true,
-            facts: Some("rust"),
-            ..Opts::default()
-        })
-        .await;
-        let (status, refused) = r.run_once().await;
-        assert_eq!(status, 409, "{refused}");
-        assert!(
-            refused.to_string().contains("inference machine"),
-            "{refused}"
-        );
-        assert_eq!(r.engine_asked(), 0, "no engine facts asked of core");
-
-        // `rust` with the Code role here, and `shadow`: core is asked once (the tune state; the
-        // comparison) and the task runs.
+        // The Code role here (unset, `rust`, the old `shadow`): core is asked once (the tune state)
+        // and the task runs.
         // The model the task's admission lease names tells whose facts decided: core's synthetic
         // answer names `qa-model`; the account's roles file names another (or none, when the last
         // loaded model, core's, decides).
         for (mode, roles, want) in [
             (
-                "rust",
+                Some("rust"),
                 Some(r#"{"code":"qa-front-model"}"#),
                 "qa-front-model",
             ),
-            ("rust", None, "qa-model"),
-            ("shadow", Some(r#"{"code":"qa-front-model"}"#), "qa-model"),
+            (None, None, "qa-model"),
+            (
+                Some("shadow"),
+                Some(r#"{"code":"qa-front-model"}"#),
+                "qa-front-model",
+            ),
         ] {
             let r = rig(Opts {
-                executor: true,
-                facts: Some(mode),
+                facts: mode,
                 ..Opts::default()
             })
             .await;
@@ -1291,9 +1267,9 @@ async fn the_front_s_engine_facts_ask_core_only_for_the_tune_state() {
                 .unwrap();
             }
             let (status, started) = r.run_once().await;
-            assert_eq!(status, 202, "{mode}: {started}");
-            assert_eq!(r.sandbox.lock().unwrap().prompts, 1, "{mode}");
-            assert_eq!(r.engine_asked(), 1, "{mode}");
+            assert_eq!(status, 202, "{mode:?}: {started}");
+            assert_eq!(r.sandbox.lock().unwrap().prompts, 1, "{mode:?}");
+            assert_eq!(r.engine_asked(), 1, "{mode:?}");
             let leased: Vec<Value> = r
                 .core_seen
                 .lock()
@@ -1302,10 +1278,10 @@ async fn the_front_s_engine_facts_ask_core_only_for_the_tune_state() {
                 .filter(|(m, p, _)| m == "PUT" && p.starts_with(LEASE_PATH))
                 .map(|(_, _, b)| b["model"].clone())
                 .collect();
-            assert!(!leased.is_empty(), "{mode}: no lease");
+            assert!(!leased.is_empty(), "{mode:?}: no lease");
             assert!(
                 leased.iter().all(|m| m == want),
-                "{mode} {roles:?}: {leased:?}"
+                "{mode:?} {roles:?}: {leased:?}"
             );
         }
     })
@@ -1339,9 +1315,7 @@ impl Rig {
 async fn a_cowork_start_from_chat_is_the_front_s_task_with_node_s_answers() {
     within(async {
         let r = rig(Opts {
-            executor: true,
             harness: true,
-            cowork: true,
             ..Opts::default()
         })
         .await;
@@ -1461,37 +1435,18 @@ async fn a_cowork_start_from_chat_is_the_front_s_task_with_node_s_answers() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_cowork_start_goes_to_core_unless_the_front_owns_code() {
+async fn a_cowork_start_goes_to_core_only_when_core_says_it_runs_code() {
     within(async {
         let body = cowork(PROJECT, json!("qa-repo"), json!(RUN));
-        // Executor switch unset (NOEVIA_RUST_COWORK set): core's, as before, the body as sent.
-        let unset = rig(Opts {
-            harness: true,
-            cowork: true,
-            ..Opts::default()
-        })
-        .await;
-        // Both switches on, but core still runs Code tasks (no `owner: 'front'`): never a second writer.
+        // Core still runs Code tasks (no `owner: 'front'`): never a second writer, core answers.
         let node = rig(Opts {
-            executor: true,
             harness: true,
-            cowork: true,
             ..Opts::default()
         })
         .await;
         node.core.lock().unwrap().node_owns = true;
-        // The executor's switch on and NOEVIA_RUST_COWORK unset: core's, as today in production.
-        let unflipped = rig(Opts {
-            executor: true,
-            harness: true,
-            ..Opts::default()
-        })
-        .await;
-        for (what, r) in [
-            ("switch unset", &unset),
-            ("core owns Code", &node),
-            ("NOEVIA_RUST_COWORK unset", &unflipped),
-        ] {
+        {
+            let (what, r) = ("core owns Code", &node);
             assert_eq!(
                 r.chat(body.clone()).await,
                 (202, json!({"relayed": "/internal/chat/cowork"})),
@@ -1510,8 +1465,6 @@ async fn a_cowork_start_goes_to_core_unless_the_front_owns_code() {
         let (status, member) = node.call(MEMBER, "POST", "/api/chat", Some(body.clone())).await;
         assert_eq!(status, 403, "{member}");
         let off = rig(Opts {
-            executor: true,
-            cowork: true,
             ..Opts::default()
         })
         .await;
@@ -1583,9 +1536,7 @@ impl Rig {
 
 fn cowork_rig() -> Opts {
     Opts {
-        executor: true,
         harness: true,
-        cowork: true,
         ..Opts::default()
     }
 }

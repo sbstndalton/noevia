@@ -144,9 +144,9 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         chat_edge::Verdict::Cowork => chat_edge::COWORK_PATH,
         chat_edge::Verdict::Refuse(status, text) => return reply::json_text(status, text, true),
     };
-    // Track R7 leftover (council p1, noevia#2671): with NOEVIA_CODE_EXECUTOR=rust, NOEVIA_RUST_COWORK=1
-    // and core saying the front owns Code, the Cowork start is the front's own Code service's
-    // (code_routes.rs `cowork`); otherwise it goes to Core as before.
+    // Track R7 leftover (council p1, noevia#2671): with core saying the front owns Code, the Cowork
+    // start is the front's own Code service's (code_routes.rs `cowork`); otherwise it goes to Core,
+    // which refuses it (409) since it runs no Code tasks.
     //
     // Only a start whose harness flag was read as on (noevia#2675 item 2): when the setting could
     // not be read, chat_edge.rs let the start through without its project check, leaving the

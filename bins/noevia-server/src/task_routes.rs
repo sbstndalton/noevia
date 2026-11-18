@@ -96,7 +96,6 @@ async fn facts(app: &App, user: &str, surface: Surface, admin: bool) -> Option<F
         JValue::Bool(true)
             if admin
                 && matches!(surface, Surface::Code)
-                && app.config.code.executor
                 && parsed.get("owner").as_str() == Some("front") =>
         {
             Some(Facts::Front)

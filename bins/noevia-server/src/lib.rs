@@ -1004,9 +1004,9 @@ async fn handle(
             native = on_whatwg;
         }
     }
-    // Track R7: with NOEVIA_CODE_EXECUTOR=rust the Code task actions are the project routes' too
-    // (code_routes.rs); unset, they stay Node's.
-    if native.is_none() && app.config.code.executor {
+    // Track R7: the Code task actions are the project routes' too (code_routes.rs); core has no
+    // Code routes any more.
+    if native.is_none() {
         let at = whatwg.as_deref().unwrap_or(&path);
         if code_routes::parse(req.method().as_str(), at).is_some() {
             native = Some(routes::Native::Projects);

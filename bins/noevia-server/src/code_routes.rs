@@ -1,5 +1,7 @@
-//! Code mode's task actions in the front (Rust port track R7), behind `NOEVIA_CODE_EXECUTOR=rust`,
-//! which is off by default: unset, these requests go to Node exactly as before.
+//! Code mode's task actions in the front (Rust port track R7). The front is the only Code executor:
+//! core's Node service, harness, workspaces, pipeline and routes are gone (area cw), so these
+//! requests are the front's whatever `NOEVIA_CODE_EXECUTOR` says ([`SWITCH`] is kept only as the
+//! name the release kit and core's rust-code-executor.cjs still read).
 //!
 //! `POST /api/projects/{id}/code` (start, 202), `POST .../code/{task}/approve` and
 //! `POST .../code/{task}/cancel`, answer for answer with core routes/code.cjs, over
@@ -57,11 +59,9 @@
 //! (logged `code.lease_lost`): Node's own lease cannot end under a task, the front's can.
 //!
 //! A Cowork session's task start from chat (`POST /api/chat` with `mode: 'cowork'`, routes/chat.cjs)
-//! is the front's too when it owns Code and `NOEVIA_RUST_COWORK=1` ([`cowork`], called by
-//! chat_turn.rs after chat_edge.rs's refusals): the same service start with Node's Cowork body and
-//! answers. Without it core refuses every such start (409) once the executor switch is on
-//! (noevia#2671); the second switch keeps a release of this front from changing that unflipped.
-//! Two rules of its own (noevia#2675):
+//! is the front's too ([`cowork`], called by chat_turn.rs after chat_edge.rs's refusals): the
+//! same service start with Node's Cowork body and answers (noevia#2671). `NOEVIA_RUST_COWORK` is
+//! no longer read. A start the front leaves to core (below) gets core's 409 refusal. Two rules of its own (noevia#2675):
 //! - only a start whose `features.codeHarness` the edge read as on is the front's: an unreadable
 //!   setting (chat_edge.rs lets such a start through unchecked) goes to core, whose own checks
 //!   answer it, so an empty `projectId` there is core's 409, never this front's 404;
@@ -98,11 +98,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The switch: `rust` hands Code tasks to the front.
+/// The retired switch's name: the front runs Code tasks whatever it says. Kept for the release
+/// kit's switch inventory (noevia deploy/release-kit/switch-code.txt) and core's frontOwnsCode.
 pub const SWITCH: &str = "NOEVIA_CODE_EXECUTOR";
-/// Council p1: `NOEVIA_RUST_COWORK=1` (with [`SWITCH`] on) lets the front answer a Cowork start from
-/// chat ([`cowork`]); unset (or any other value), core answers it as before.
-pub const COWORK_SWITCH: &str = "NOEVIA_RUST_COWORK";
 const ENGINE_PATH: &str = "/internal/code/engine";
 const ENGINE_DEADLINE: Duration = Duration::from_secs(5);
 const UNAVAILABLE: &str = "Code tasks are unavailable right now. Try again shortly.";
@@ -116,7 +114,6 @@ const BODY_LIMIT: usize = 1024 * 1024;
 /// The deployment's Code configuration, as core index.cjs and code-acp.cjs read it.
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
-    pub executor: bool,
     pub repos: String,
     pub harness_name: Option<String>,
     pub harness_version: Option<String>,
@@ -129,17 +126,14 @@ pub struct Settings {
     pub lang: Option<String>,
     /// `CODE_VERIFY_ENDPOINT`: the pipeline's verifier.
     pub verify_endpoint: Option<String>,
-    /// Track R11: where a start's engine facts come from (`NOEVIA_RUST_ENGINE_FACTS`, code_facts.rs).
+    /// Track R11: what the front's own engine facts read of the environment (code_facts.rs).
     pub facts: crate::code_facts::Settings,
-    /// [`COWORK_SWITCH`] is `1`.
-    pub cowork: bool,
 }
 
 impl Settings {
     pub fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Settings {
         let set = |k: &str| get(k).filter(|v| !v.is_empty());
         Settings {
-            executor: get(SWITCH).as_deref() == Some("rust"),
             repos: get("CODE_REPOS").unwrap_or_default(),
             harness_name: get("CODE_HARNESS_NAME"),
             harness_version: get("CODE_HARNESS_VERSION"),
@@ -157,7 +151,6 @@ impl Settings {
             lang: get("LANG"),
             verify_endpoint: set("CODE_VERIFY_ENDPOINT"),
             facts: crate::code_facts::Settings::from_lookup(get),
-            cowork: get(COWORK_SWITCH).as_deref() == Some("1"),
         }
     }
 
@@ -778,7 +771,8 @@ pub fn service(app: &Arc<App>) -> Arc<Service> {
         .clone()
 }
 
-/// What core says for one start: its answer on `/internal/code/engine`, or `None`. A project core
+/// What core says for one start (the tune state and last loaded model code_facts.rs takes from it):
+/// its answer on `/internal/code/engine`, or `None`. A project core
 /// does not know (or a bridge that is not mounted, which answers the same 404) is no answer: the
 /// front has just found it.
 async fn core_facts(app: &App, user: &str, project: &str) -> Option<JValue> {
@@ -794,9 +788,9 @@ async fn core_facts(app: &App, user: &str, project: &str) -> Option<JValue> {
         .filter(JValue::is_object)
 }
 
-/// The engine facts for one start, called by the service where Node reads the engine: after the
-/// body's checks and the one-task check. Core's (the default), or the front's own behind
-/// `NOEVIA_RUST_ENGINE_FACTS` (code_facts.rs); either way a missing answer is the "unavailable" 503.
+/// The engine facts for one start, called by the service where Node read the engine: after the
+/// body's checks and the one-task check. The front's own (code_facts.rs); a missing answer is the
+/// "unavailable" 503.
 async fn resolve(
     app: Arc<App>,
     user: String,
@@ -804,29 +798,15 @@ async fn resolve(
     record: JValue,
     native: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<Resolved, Fail> {
-    use crate::code_facts::{self, Mode};
     let down = || fail(503, UNAVAILABLE);
-    let facts = match app.config.code.facts.mode {
-        Mode::Core => core_facts(&app, &user, &project).await.ok_or_else(down)?,
-        Mode::Shadow => {
-            let core = core_facts(&app, &user, &project).await.ok_or_else(down)?;
-            code_facts::shadow(&app, &user, &record, &core).await;
-            core
-        }
-        Mode::Rust => {
-            code_facts::native(&app, &user, &record, || core_facts(&app, &user, &project))
-                .await
-                .map_err(|_| down())?
-        }
-    };
+    let facts = crate::code_facts::native(&app, &user, &record, || core_facts(&app, &user, &project))
+        .await
+        .map_err(|_| down())?;
     if facts.get("machine").as_bool() == Some(true) {
         return Err(fail(409, ON_A_MACHINE));
     }
-    // Only the front's own answer, used for a start that goes on (code_facts.rs marker).
-    native.store(
-        app.config.code.facts.mode == Mode::Rust,
-        std::sync::atomic::Ordering::Relaxed,
-    );
+    // The front's own answer, used for a start that goes on (code_facts.rs marker).
+    native.store(true, std::sync::atomic::Ordering::Relaxed);
     let e = facts.get("engine");
     let text = |v: &JValue| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
     let engine = Engine {
@@ -1053,9 +1033,6 @@ pub async fn cowork(
     authn: &server_auth::Identity,
     bytes: &[u8],
 ) -> Option<Response<Body>> {
-    if !app.config.code.executor || !app.config.code.cowork {
-        return None;
-    }
     let data_dir = app.config.data_dir.clone()?;
     let admin = authn.user.role == server_auth::Role::Admin;
     let user = authn.user.id.as_str().to_owned();
@@ -1225,22 +1202,13 @@ mod tests {
             move |k: &str| owned.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())
         };
         let off = Settings::from_lookup(&env(&[]));
-        assert!(!off.executor);
         assert!(off.transport().is_none());
-        for v in ["", "node", "Rust", "1", "true"] {
-            assert!(
-                !Settings::from_lookup(&env(&[(SWITCH, v)])).executor,
-                "{v:?}"
-            );
-        }
         let on = Settings::from_lookup(&env(&[
-            (SWITCH, "rust"),
             ("CODE_HARNESS_ENDPOINT", "code-sandbox:7000"),
             ("CODE_HARNESS_COMMAND", "opencode"),
             ("CODE_HARNESS_ARGS", " acp  --qa "),
             ("CODE_VERIFY_ENDPOINT", "unix:/qa/verify.sock"),
         ]));
-        assert!(on.executor);
         assert_eq!(on.verify_endpoint.as_deref(), Some("unix:/qa/verify.sock"));
         assert!(off.verify_endpoint.is_none());
         assert_eq!(
