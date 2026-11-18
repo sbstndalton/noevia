@@ -6,13 +6,24 @@ answers with what they produced. It is the target of isolated_worker.py:
 
     python isolated_worker.py --stdout-replies engine:raw
 
-Two kinds of request (shapes in noevia-rs crates/docling-extract/src/raw.rs):
-  * `raw(path, name, figures, pages)`: one conversion. Reply {"page_count", "converted_pages",
-    "grouped" (the range's pages only), "grouped_last", "native" (PDFs: the text layer of the range),
-    "pictures" (page, whether an image was kept, caption, text; no image bytes)}.
-  * `picture(index)`: the PNG of one picture of the last conversion, {"png": base64 | null};
-    `picture(None)` drops the last conversion's pictures. The native server asks only for the
-    pictures its figure caps still allow, one per reply, so no reply carries more than one image.
+Two kinds of request (protocol v2; shapes and the policy that drives them are in noevia-rs
+crates/docling-extract/src/raw.rs). Python only measures and slices, Rust decides:
+  * `raw(path, name, figures, pages)`: one conversion. The reply holds sizes only, never page text:
+    {"page_count", "converted_pages", "grouped_last",
+     "pages": {"<n>": {"length", "visible"}}   (the range's pages: characters of the joined text, and
+                                                 how many of them are not whitespace),
+     "native": {"<n>": {"visible"}} | null     (PDFs: the text layer's visible characters; null = failed),
+     "pictures": count | null}.
+    The joined page texts, the raw text layers, the pictures and the encoder stay cached for `follow`.
+  * `follow(request)`, any number of times until the next `raw`: one slice of that cache, at most about a
+    page cap (or one picture) per reply:
+      {"text": n, "chars": k}      -> {"text": the first k characters of page n's joined text}
+      {"native": n, "visible": k}  -> {"text": the shortest prefix of page n's text layer with k visible
+                                       characters (all of it when it has fewer), "whole": bool}
+      {"picture": i}               -> {"page", "image", "caption", "text"} (no image bytes)
+      {"png": i}                   -> {"png": base64 | null}
+      {"release": true}            -> null, drops the cache
+    The native server asks only for what its caps still allow, so no reply is larger than one page cap.
 
 Everything that touches Docling's API lives in `_convert`, `_pages_from` and `_pictures_from`.
 """
@@ -67,9 +78,9 @@ FIGURE_IMAGES_SCALE = 2.0
 
 _converter = None
 _figure_converter = None
-# The last conversion's pictures (PIL images) and the encoder they go through, for picture().
-_pictures = []
-_encoder = None
+# The last conversion's cache for follow(): {"texts": {page: joined text}, "native": {page: raw text layer},
+# "pictures": [(page, image, caption, text)], "encoder": callable}. Replaced by every raw().
+_cache = {}
 
 
 def _build_converter(figures=False):
@@ -212,11 +223,19 @@ def _native_page_text(path, numbers):
     return texts
 
 
+def _visible(text):
+    """How many characters of `text` are not whitespace (str.isspace, as the policy counts them)."""
+    return sum(1 for ch in text if not ch.isspace())
+
+
 def raw(path, name, figures=False, pages=None, convert=_convert, pages_from=_pages_from,
         native_text=_native_page_text, pictures_from=_pictures_from, encode_png=_encode_png):
-    """One conversion's engine results. The engine calls are injectable for tests."""
-    global _pictures, _encoder
-    _pictures, _encoder = [], None
+    """One conversion's sizes (see the module docstring); the texts stay cached for follow().
+
+    The engine calls are injectable for tests.
+    """
+    global _cache
+    _cache = {}
     suffix = "." + str(name).rsplit(".", 1)[-1].lower() if "." in str(name) else ""
     if suffix not in SUPPORTED:
         raise ValueError("unsupported format")
@@ -232,24 +251,27 @@ def raw(path, name, figures=False, pages=None, convert=_convert, pages_from=_pag
     grouped = pages_from(document)
     first, last = (int(pages[0]), int(pages[1])) if pages else (1, PAGE_CAP)
     converted_pages = [int(n) for n in (getattr(document, "pages", {}) or {})]
+    # Only the range's pages are read by the policy, joined as one string per page; the highest page
+    # still counts for a document that reports no page count.
+    texts = {int(n): "\n\n".join(str(piece) for piece in pieces)
+             for n, pieces in grouped.items() if first <= int(n) <= last}
     out = {
         "page_count": count,
         "converted_pages": converted_pages,
-        # Only the range's pages are read by the policy, joined as one string per page; the highest page
-        # still counts for a document that reports no page count.
-        "grouped": {str(int(n)): ["\n\n".join(str(piece) for piece in pieces)]
-                    for n, pieces in grouped.items() if first <= int(n) <= last},
         "grouped_last": max((int(n) for n in grouped), default=None),
+        "pages": {str(n): {"length": len(text), "visible": _visible(text)} for n, text in texts.items()},
         "native": None,
         "pictures": None,
     }
+    cache = {"texts": texts, "native": {}, "pictures": [], "encoder": encode_png}
     if suffix == ".pdf":
         # The policy's last page is min(total, last), and its total is one of these: never read past them.
         known = [count or 0, 1, len(converted_pages), *converted_pages, *(int(n) for n in grouped)]
         stop = min(last, max(known))
         try:
             layer = native_text(path, list(range(first, stop + 1))) or {}
-            out["native"] = {str(int(n)): str(text or "") for n, text in layer.items()}
+            cache["native"] = {int(n): str(text or "") for n, text in layer.items()}
+            out["native"] = {str(n): {"visible": _visible(text)} for n, text in cache["native"].items()}
         except Exception:
             pass
     if figures and suffix not in IMAGE_SUFFIXES:
@@ -258,23 +280,64 @@ def raw(path, name, figures=False, pages=None, convert=_convert, pages_from=_pag
         except Exception:
             found = None
         if found is not None:
-            _pictures, _encoder = [image for _page, image, _caption, _text in found], encode_png
-            out["pictures"] = [{"page": int(page), "image": image is not None,
-                                "caption": str(caption or ""), "text": str(text or "")}
-                               for page, image, caption, text in found]
+            cache["pictures"] = [(int(page), image, str(caption or ""), str(text or ""))
+                                 for page, image, caption, text in found]
+            out["pictures"] = len(cache["pictures"])
+    _cache = cache
     return out
 
 
-def picture(index):
-    """The PNG of picture `index` of the last conversion ({"png": base64 | null}); None drops them."""
-    global _pictures, _encoder
-    if index is None:
-        _pictures, _encoder = [], None
+def _index(value):
+    """A request's integer field (not a bool)."""
+    if type(value) is not int:
+        raise ValueError("not an integer")
+    return value
+
+
+def follow(request):
+    """One follow-up request of the last raw() (shapes in the module docstring). Raises on anything else."""
+    global _cache
+    if not isinstance(request, dict):
+        raise ValueError("not an object")
+    keys = set(request)
+    if keys == {"release"}:
+        if request["release"] is not True:
+            raise ValueError("bad release")
+        _cache = {}
         return None
-    if type(index) is not int or not 0 <= index < len(_pictures) or _pictures[index] is None:
-        raise ValueError("no such picture")
-    try:
-        data = _encoder(_pictures[index])
-    except Exception:
-        data = None
-    return {"png": base64.b64encode(data).decode("ascii") if data else None}
+    if keys == {"text", "chars"}:
+        page, chars = _index(request["text"]), _index(request["chars"])
+        if chars < 0 or page not in _cache["texts"]:
+            raise ValueError("no such page")
+        return {"text": _cache["texts"][page][:chars]}
+    if keys == {"native", "visible"}:
+        page, wanted = _index(request["native"]), _index(request["visible"])
+        if wanted < 0 or page not in _cache["native"]:
+            raise ValueError("no such page")
+        text = _cache["native"][page]
+        end, seen = (0, 0) if wanted == 0 else (len(text), 0)
+        if wanted > 0:
+            for position, ch in enumerate(text):
+                if not ch.isspace():
+                    seen += 1
+                    if seen >= wanted:
+                        end = position + 1
+                        break
+        return {"text": text[:end], "whole": end == len(text)}
+    if keys == {"picture"}:
+        index = _index(request["picture"])
+        if not 0 <= index < len(_cache["pictures"]):
+            raise ValueError("no such picture")
+        page, image, caption, text = _cache["pictures"][index]
+        return {"page": page, "image": image is not None, "caption": str(caption or ""),
+                "text": str(text or "")}
+    if keys == {"png"}:
+        index = _index(request["png"])
+        if not 0 <= index < len(_cache["pictures"]) or _cache["pictures"][index][1] is None:
+            raise ValueError("no such picture")
+        try:
+            data = _cache["encoder"](_cache["pictures"][index][1])
+        except Exception:
+            data = None
+        return {"png": base64.b64encode(data).decode("ascii") if data else None}
+    raise ValueError("unknown request")

@@ -1,4 +1,4 @@
-"""Tests for engine.py, the Docling engine calls and the raw()/picture() protocol, with Docling stubbed.
+"""Tests for engine.py, the Docling engine calls and the raw()/follow() protocol (v2), with Docling stubbed.
 
 The extraction policy lives in noevia-rs; here only the engine helpers and the engine's own reply shapes
 are exercised. Standard library + pytest only: docling_core is stood in for by a fake module, and PIL is
@@ -72,8 +72,7 @@ def fake_docling_core(monkeypatch):
 def clean_engine_state(monkeypatch):
     monkeypatch.setattr(engine, "_converter", None)
     monkeypatch.setattr(engine, "_figure_converter", None)
-    monkeypatch.setattr(engine, "_pictures", [])
-    monkeypatch.setattr(engine, "_encoder", None)
+    monkeypatch.setattr(engine, "_cache", {})
 
 
 class StrictDoc:
@@ -100,7 +99,8 @@ def test_items_are_grouped_by_page_and_joined_in_order(fake_docling_core):
     assert pages[1] == ["first", "second"]
     assert pages[2] == ["later"]
     out = engine.raw("/unused", "doc.pdf", convert=lambda _p: document, native_text=lambda *_: {})
-    assert out["grouped"] == {"1": ["first\n\nsecond"], "2": ["later"]}
+    assert out["pages"] == {"1": {"length": 13, "visible": 11}, "2": {"length": 5, "visible": 5}}
+    assert engine.follow({"text": 1, "chars": 100}) == {"text": "first\n\nsecond"}
 
 
 def test_a_table_survives_as_markdown_so_its_structure_reaches_the_model(fake_docling_core):
@@ -117,7 +117,7 @@ def test_the_converted_document_is_never_mutated(fake_docling_core):
     out = engine.raw("/unused", "memo.docx", convert=lambda _p: converted,
                      pages_from=lambda _d: {1: ["body"]})
     assert out["page_count"] == 12
-    assert out["grouped"] == {"1": ["body"]}
+    assert out["pages"] == {"1": {"length": 4, "visible": 4}}
 
 
 def test_conversion_is_bounded_to_page_cap_and_the_document_is_not_touched():
@@ -227,30 +227,39 @@ def test_raw_page_ranges_are_for_pdfs_only():
 
 def test_raw_reply_has_exactly_the_documented_keys():
     out, _ = run_raw({1: ["a"]})
-    assert set(out) == {"page_count", "converted_pages", "grouped", "grouped_last", "native", "pictures"}
+    assert set(out) == {"page_count", "converted_pages", "grouped_last", "pages", "native", "pictures"}
     json.dumps(out)
 
 
-def test_raw_grouped_is_joined_with_blank_lines_and_filtered_to_the_default_range():
-    grouped = {1: ["a", "b"], engine.PAGE_CAP: ["last"], engine.PAGE_CAP + 5: ["beyond"]}
+def test_raw_pages_are_sizes_of_the_joined_text_filtered_to_the_default_range():
+    grouped = {1: ["a", "b c"], engine.PAGE_CAP: ["last"], engine.PAGE_CAP + 5: ["beyond"]}
     out, seen = run_raw(grouped)
-    assert out["grouped"] == {"1": ["a\n\nb"], str(engine.PAGE_CAP): ["last"]}
+    assert out["pages"] == {"1": {"length": 6, "visible": 3}, str(engine.PAGE_CAP): {"length": 4, "visible": 4}}
     assert out["grouped_last"] == engine.PAGE_CAP + 5, "the highest page of the unfiltered grouping"
     assert seen["kwargs"] == {}
+    assert "a" not in json.dumps(out["pages"]), "no page text travels in the raw reply"
 
 
-def test_raw_grouped_holds_only_the_asked_range_and_passes_it_to_convert():
+def test_raw_pages_hold_only_the_asked_range_and_pass_it_to_convert():
     grouped = {n: [f"p{n}"] for n in range(20, 40)}
     out, seen = run_raw(grouped, pages=[26, 30], doc_pages=range(26, 31))
     assert seen["kwargs"] == {"pages": (26, 30)}
-    assert sorted(int(n) for n in out["grouped"]) == [26, 27, 28, 29, 30]
+    assert sorted(int(n) for n in out["pages"]) == [26, 27, 28, 29, 30]
     assert out["grouped_last"] == 39
     assert out["converted_pages"] == [26, 27, 28, 29, 30]
+    with pytest.raises(ValueError):
+        engine.follow({"text": 31, "chars": 1})
 
 
-def test_raw_grouped_last_is_none_when_nothing_was_grouped():
+def test_raw_visible_counts_non_whitespace_by_str_isspace():
+    text = " a\u00a0b\u3000\u001c\tc\r\n"
+    out, _ = run_raw({1: [text]})
+    assert out["pages"]["1"] == {"length": len(text), "visible": 3}
+
+
+def test_raw_pages_empty_when_nothing_was_grouped():
     out, _ = run_raw({})
-    assert out["grouped"] == {} and out["grouped_last"] is None
+    assert out["pages"] == {} and out["grouped_last"] is None
 
 
 def test_raw_page_count_is_none_for_absent_bool_or_non_positive_counts():
@@ -283,7 +292,8 @@ def test_raw_native_text_covers_first_to_stop_and_stringifies():
 
     out, _ = run_raw({1: ["a"]}, count=3, doc_pages=[1, 2, 3], native_text=native)
     assert calls == [("/unused", [1, 2, 3])]
-    assert out["native"] == {"1": "one", "2": "", "3": "three"}
+    assert out["native"] == {"1": {"visible": 3}, "2": {"visible": 0}, "3": {"visible": 5}}
+    assert engine.follow({"native": 3, "visible": 100}) == {"text": "three", "whole": True}
 
 
 def test_raw_native_text_never_reads_past_the_range_or_the_known_total():
@@ -300,7 +310,9 @@ def test_raw_native_is_none_when_native_text_raises_and_the_rest_survives():
         raise RuntimeError("pdfium exploded")
     out, _ = run_raw({1: ["a"]}, native_text=broken)
     assert out["native"] is None
-    assert out["grouped"] == {"1": ["a"]}
+    assert out["pages"] == {"1": {"length": 1, "visible": 1}}
+    with pytest.raises(ValueError):
+        engine.follow({"native": 1, "visible": 1})
 
 
 def test_raw_pictures_are_none_without_figures_and_for_image_inputs():
@@ -319,97 +331,151 @@ def test_raw_pictures_are_none_when_pictures_from_raises():
     out, seen = run_raw({1: ["a"]}, figures=True, pictures_from=broken)
     assert out["pictures"] is None
     assert seen["kwargs"] == {"figures": True}
-    assert engine._pictures == []
+    with pytest.raises(ValueError):
+        engine.follow({"picture": 0})
 
 
-def test_raw_picture_entries_carry_no_image_bytes():
+def test_raw_pictures_is_a_count_and_picture_entries_carry_no_image_bytes():
     found = [(2, FakeImage(), "Figure 1", "apples 40%"), (3, None, None, None)]
     out, _ = run_raw({1: ["a"]}, figures=True, pictures_from=lambda _d: found)
-    assert out["pictures"] == [
-        {"page": 2, "image": True, "caption": "Figure 1", "text": "apples 40%"},
-        {"page": 3, "image": False, "caption": "", "text": ""},
-    ]
+    assert out["pictures"] == 2
+    assert engine.follow({"picture": 0}) == {"page": 2, "image": True, "caption": "Figure 1", "text": "apples 40%"}
+    assert engine.follow({"picture": 1}) == {"page": 3, "image": False, "caption": "", "text": ""}
     assert "PNG" not in json.dumps(out)
 
 
-# ── picture() ─────────────────────────────────────────────────────────────────────────────────────
+# ── follow() ──────────────────────────────────────────────────────────────────────────────────────
+def test_follow_text_slices_the_joined_page_text_by_characters():
+    run_raw({1: ["äb😀", "cd"], 2: []})
+    assert engine.follow({"text": 1, "chars": 3}) == {"text": "äb😀"}
+    assert engine.follow({"text": 1, "chars": 0}) == {"text": ""}
+    assert engine.follow({"text": 1, "chars": 99}) == {"text": "äb😀\n\ncd"}
+    assert engine.follow({"text": 2, "chars": 5}) == {"text": ""}
+
+
+def test_follow_text_rejects_bad_pages_and_counts():
+    run_raw({1: ["abc"]})
+    for bad in [{"text": 2, "chars": 1}, {"text": 1, "chars": -1}, {"text": True, "chars": 1},
+                {"text": 1, "chars": "1"}, {"text": 1}, {"text": 1, "chars": 1, "x": 1}, {"chars": 1}]:
+        with pytest.raises(ValueError):
+            engine.follow(bad)
+
+
+def test_follow_native_is_the_shortest_prefix_with_that_many_visible_characters():
+    run_raw({1: ["a"]}, count=2, doc_pages=[1, 2], native_text=lambda p, n: {1: "  ab \n cd  ", 2: "   "})
+    assert engine.follow({"native": 1, "visible": 1}) == {"text": "  a", "whole": False}
+    assert engine.follow({"native": 1, "visible": 3}) == {"text": "  ab \n c", "whole": False}
+    assert engine.follow({"native": 1, "visible": 4}) == {"text": "  ab \n cd", "whole": False}
+    assert engine.follow({"native": 1, "visible": 5}) == {"text": "  ab \n cd  ", "whole": True}
+    assert engine.follow({"native": 1, "visible": 0}) == {"text": "", "whole": False}
+    assert engine.follow({"native": 2, "visible": 1}) == {"text": "   ", "whole": True}
+    assert engine.follow({"native": 2, "visible": 0}) == {"text": "", "whole": False}
+
+
+def test_follow_native_whole_when_the_last_visible_character_is_the_end():
+    run_raw({1: ["a"]}, native_text=lambda p, n: {1: "ab"})
+    assert engine.follow({"native": 1, "visible": 2}) == {"text": "ab", "whole": True}
+
+
+def test_follow_native_without_a_layer_raises():
+    run_raw({1: ["a"]}, name="memo.docx")
+    with pytest.raises(ValueError):
+        engine.follow({"native": 1, "visible": 1})
+
+
+def test_a_large_page_is_never_sent_whole():
+    run_raw({1: ["x" * 1_000_000]})
+    assert len(engine.follow({"text": 1, "chars": 200_001})["text"]) == 200_001
+
+
 def with_pictures(images, encode=None):
     found = [(1, image, "", "") for image in images]
     encode = encode or (lambda image: b"\x89PNG " + str(image.size).encode())
     return run_raw({1: ["a"]}, figures=True, pictures_from=lambda _d: found, encode_png=encode)
 
 
-def test_picture_returns_base64_from_the_injected_encoder():
+def test_png_returns_base64_from_the_injected_encoder():
     with_pictures([FakeImage((400, 300)), FakeImage((500, 100))])
-    reply = engine.picture(1)
+    reply = engine.follow({"png": 1})
     assert set(reply) == {"png"}
     assert base64.b64decode(reply["png"]) == b"\x89PNG (500, 100)"
-    assert base64.b64decode(engine.picture(0)["png"]) == b"\x89PNG (400, 300)"
+    assert base64.b64decode(engine.follow({"png": 0})["png"]) == b"\x89PNG (400, 300)"
 
 
-def test_picture_png_is_none_when_the_encoder_returns_none_or_raises():
+def test_png_is_none_when_the_encoder_returns_none_or_raises():
     with_pictures([FakeImage()], encode=lambda _i: None)
-    assert engine.picture(0) == {"png": None}
+    assert engine.follow({"png": 0}) == {"png": None}
 
     def broken(_i):
         raise RuntimeError("encode failed")
     with_pictures([FakeImage()], encode=broken)
-    assert engine.picture(0) == {"png": None}
+    assert engine.follow({"png": 0}) == {"png": None}
     with_pictures([FakeImage()], encode=lambda _i: b"")
-    assert engine.picture(0) == {"png": None}
+    assert engine.follow({"png": 0}) == {"png": None}
 
 
-def test_picture_rejects_out_of_range_non_int_and_imageless_pictures():
+def test_png_rejects_out_of_range_non_int_and_imageless_pictures():
     with_pictures([FakeImage(), None])
     for bad in [-1, 2, 99, "0", 0.0, 1.5, True, [0], {}]:
-        with pytest.raises(ValueError, match="^no such picture$"):
-            engine.picture(bad)
-    with pytest.raises(ValueError, match="^no such picture$"):
-        engine.picture(1)  # in range, but no image was kept
-    assert engine.picture(0)["png"] is not None
-
-
-def test_picture_with_nothing_converted_raises():
+        with pytest.raises(ValueError):
+            engine.follow({"png": bad})
     with pytest.raises(ValueError):
-        engine.picture(0)
+        engine.follow({"png": 1})  # in range, but no image was kept
+    assert engine.follow({"png": 0})["png"] is not None
 
 
-def test_picture_none_drops_the_pictures():
+def test_follow_with_nothing_converted_raises():
+    with pytest.raises(Exception):
+        engine.follow({"png": 0})
+    with pytest.raises(Exception):
+        engine.follow({"text": 1, "chars": 1})
+
+
+def test_follow_rejects_unknown_or_malformed_requests():
+    run_raw({1: ["a"]})
+    for bad in [None, [], "text", {}, {"unknown": 1}, {"release": False}, {"release": 1}, {"picture": None}]:
+        with pytest.raises(ValueError):
+            engine.follow(bad)
+
+
+def test_release_drops_the_cache():
     with_pictures([FakeImage()])
-    assert engine.picture(0)["png"] is not None
-    assert engine.picture(None) is None
-    with pytest.raises(ValueError):
-        engine.picture(0)
+    assert engine.follow({"png": 0})["png"] is not None
+    assert engine.follow({"release": True}) is None
+    with pytest.raises(Exception):
+        engine.follow({"png": 0})
+    with pytest.raises(Exception):
+        engine.follow({"text": 1, "chars": 1})
 
 
-def test_a_new_raw_call_replaces_the_previous_pictures():
+def test_a_new_raw_call_replaces_the_previous_cache():
     with_pictures([FakeImage((111, 111)), FakeImage((222, 222))])
     with_pictures([FakeImage((333, 333))])
-    assert base64.b64decode(engine.picture(0)["png"]) == b"\x89PNG (333, 333)"
+    assert base64.b64decode(engine.follow({"png": 0})["png"]) == b"\x89PNG (333, 333)"
     with pytest.raises(ValueError):
-        engine.picture(1)
+        engine.follow({"png": 1})
     # a conversion without figures drops them too
     run_raw({1: ["a"]})
     with pytest.raises(ValueError):
-        engine.picture(0)
+        engine.follow({"png": 0})
 
 
-# ── isolated_worker.py: the {"picture": ...} request kind ─────────────────────────────────────────
+# ── isolated_worker.py: requests without a path go to follow() ─────────────────────────────────────────
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "isolated_worker.py")
 
 FAKE_MODULE = textwrap.dedent('''
     def raw(path, name, **extra):
         return {"path": path, "name": name, "extra": {k: list(v) if isinstance(v, tuple) else v for k, v in extra.items()}}
 
-    def picture(index):
-        if index is None:
+    def follow(request):
+        if request == {"release": True}:
             return None
-        if index != 0:
+        if request != {"png": 0}:
             raise ValueError("no such picture")
         return {"png": "UE5H"}
 ''')
 
-NO_PICTURE_MODULE = "def raw(path, name, **extra):\n    return {'name': name}\n"
+NO_FOLLOW_MODULE = "def raw(path, name, **extra):\n    return {'name': name}\n"
 
 
 class Framed:
@@ -455,16 +521,17 @@ def spawn_worker(directory, source, target="mod:raw"):
                             stderr=subprocess.DEVNULL, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
 
 
-def test_worker_answers_raw_and_picture_requests_with_framed_replies(tmp_path):
+def test_worker_answers_raw_and_follow_requests_with_framed_replies(tmp_path):
     proc = spawn_worker(tmp_path, FAKE_MODULE)
     try:
         frames = Framed(proc)
         assert frames.frame() == {"ready": True}
         assert frames.request({"path": "/p.pdf", "name": "p.pdf", "pages": [2, 3], "figures": True}) == {
             "ok": {"path": "/p.pdf", "name": "p.pdf", "extra": {"figures": True, "pages": [2, 3]}}}
-        assert frames.request({"picture": 0}) == {"ok": {"png": "UE5H"}}
-        assert frames.request({"picture": 7}) == {"error": True}
-        assert frames.request({"picture": None}) == {"ok": None}
+        assert frames.request({"png": 0}) == {"ok": {"png": "UE5H"}}
+        assert frames.request({"png": 7}) == {"error": True}
+        assert frames.request({"release": True}) == {"ok": None}
+        assert frames.request([1]) == {"error": True}
         # still alive after the error
         assert frames.request({"path": "/q", "name": "q.pdf"}) == {"ok": {"path": "/q", "name": "q.pdf", "extra": {}}}
     finally:
@@ -474,13 +541,13 @@ def test_worker_answers_raw_and_picture_requests_with_framed_replies(tmp_path):
         proc.stdout.close()
 
 
-def test_worker_without_a_picture_function_answers_error_to_picture_requests(tmp_path):
-    proc = spawn_worker(tmp_path, NO_PICTURE_MODULE)
+def test_worker_without_a_follow_function_answers_error_to_follow_requests(tmp_path):
+    proc = spawn_worker(tmp_path, NO_FOLLOW_MODULE)
     try:
         frames = Framed(proc)
         assert frames.frame() == {"ready": True}
-        assert frames.request({"picture": 0}) == {"error": True}
-        assert frames.request({"picture": None}) == {"error": True}
+        assert frames.request({"png": 0}) == {"error": True}
+        assert frames.request({"release": True}) == {"error": True}
         assert frames.request({"path": "/q", "name": "q.pdf"}) == {"ok": {"name": "q.pdf"}}
     finally:
         proc.kill()

@@ -9,8 +9,9 @@ Protocol, deliberately tiny so it cannot be confused by anything Docling prints:
         {"ok": <result>}   the target returned
         {"error": true}    the target raised; no message, because exception text
                            can quote document content and must not travel anywhere
-  * {"picture": <index> | null} asks the target module's `picture` function instead (engine.py: one
-    picture's PNG of the last conversion, or drop them); a module without one answers {"error": true}
+  * a request without "path" goes to the target module's `follow(request)` instead (engine.py, protocol
+    v2: one slice of the last conversion's cache, e.g. {"text": n, "chars": k}, {"native": n, "visible": k},
+    {"picture": i}, {"png": i}, {"release": true}); a module without one answers {"error": true}
   * once the target module is imported the child sends one {"ready": true} frame, so the
     parent can tell "could not start" (spawn/import failure: infrastructure) from "the
     conversion failed" (the document); the models themselves load lazily, on first use
@@ -39,7 +40,7 @@ def main(argv):
     module_name, function_name = target.split(":", 1)
     module = importlib.import_module(module_name)
     function = getattr(module, function_name)
-    picture = getattr(module, "picture", None)
+    follow = getattr(module, "follow", None)
     # Buffered, and flushed after every frame: BufferedWriter loops until the whole frame is
     # written, whereas an unbuffered write to a pipe may be partial and truncate it.
     reply = os.fdopen(reply_fd, "wb")
@@ -53,10 +54,10 @@ def main(argv):
     for line in sys.stdin.buffer:
         try:
             request = json.loads(line)
-            if "picture" in request:
-                if picture is None:
-                    raise LookupError("no picture function")
-                payload = {"ok": picture(request["picture"])}
+            if not isinstance(request, dict) or "path" not in request:
+                if follow is None:
+                    raise LookupError("no follow function")
+                payload = {"ok": follow(request)}
             else:
                 extra = {"figures": True} if request.get("figures") is True else {}
                 # #1864: a page range, two positive integers, first <= last.
