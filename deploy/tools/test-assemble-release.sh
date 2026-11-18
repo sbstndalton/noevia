@@ -3188,6 +3188,34 @@ rm -rf "$ex_rs/x"
 # #2639 item 1: the switch comparison is matched exactly, not any Some("rust") in the file.
 ex_code 1 "" 1; sed 's/as_deref() == Some("rust")/as_deref() == Some("native")/' "$work/ex-code-front1.saved" > "$ex_rs/code_routes.rs"; printf '%s\n' 'const LANG: Option<&str> = Some("rust");' >> "$ex_rs/code_routes.rs"; ex_try code-loose-switch
 check "Code executor mix: a changed switch comparison with another Some(\"rust\") left in the file is refused (#2639)" 'refused "do not read the same switch value"'
+# Area cw: the front runs every Code task and Core's frontOwnsCode is always true; neither reads the switch.
+cat > "$work/ex-code-core3.saved" <<'JS'
+const PATH = '/internal/code/engine';
+const SWITCH = 'NOEVIA_CODE_EXECUTOR';
+function frontOwnsCode() { return true; }
+function createCodeEngineBridge(deps) { return async function handle(req, res) { return false; }; }
+module.exports = { PATH, SWITCH, frontOwnsCode, createCodeEngineBridge };
+JS
+cat > "$work/ex-code-front3.saved" <<'RS'
+/// The retired switch's name: the front runs Code tasks whatever it says.
+pub const SWITCH: &str = "NOEVIA_CODE_EXECUTOR";
+pub const FRONT_RUNS_EVERY_CODE_TASK: bool = true;
+const ENGINE_PATH: &str = "/internal/code/engine";
+RS
+ex_code 3 "" 3; ex_try code-ungated-pair
+check "Code executor new/new: an ungated front beside a Core that always yields Code assembles (area cw)" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+ex_code 1 "" 3; ex_try code-ungated-front-gated-core
+check "Code executor mix: an ungated front beside a Core that still reads the switch is refused (area cw)" 'refused "do not read the same switch value"'
+ex_code 3 "" 1; ex_try code-gated-front-ungated-core
+check "Code executor mix: a gated front beside a Core that always yields Code is refused (area cw)" 'refused "do not read the same switch value"'
+{ cat "$work/ex-code-core3.saved"; printf '%s\n' "const legacy = process.env.NOEVIA_CODE_EXECUTOR === 'rust';"; } > "$ex_core/rust-code-executor.cjs"; cp "$work/ex-code-front3.saved" "$ex_rs/code_routes.rs"; ex_try code-ungated-core-still-reads
+check "Code executor mix: an always-true frontOwnsCode beside a leftover switch read in Core is refused (area cw)" 'refused "do not read the same switch value"'
+{ cat "$work/ex-code-front3.saved"; printf '%s\n' 'executor: get(SWITCH).as_deref() != Some("node"),'; } > "$ex_rs/code_routes.rs"; cp "$work/ex-code-core3.saved" "$ex_core/rust-code-executor.cjs"; ex_try code-ungated-core-changed-front-read
+check "Code executor mix: a front that still reads the switch with another comparison beside an always-true Core is refused (noevia#3100)" 'refused "do not read the same switch value"'
+grep -v FRONT_RUNS_EVERY_CODE_TASK "$work/ex-code-front3.saved" > "$ex_rs/code_routes.rs"; cp "$work/ex-code-core3.saved" "$ex_core/rust-code-executor.cjs"; ex_try code-ungated-no-marker
+check "Code executor mix: a front without the positive marker beside an always-true Core is refused, even reading no switch (noevia#3100)" 'refused "do not read the same switch value"'
+{ sed 's/^pub const FRONT_RUNS_EVERY_CODE_TASK: bool = true;$/\/\/ pub const FRONT_RUNS_EVERY_CODE_TASK: bool = true;/' "$work/ex-code-front3.saved"; } > "$ex_rs/code_routes.rs"; ex_try code-ungated-commented-marker
+check "Code executor mix: a commented-out marker is not the marker (noevia#3100)" 'refused "do not read the same switch value"'
 # #2609: a second /internal/code bridge (in code_routes.rs or a sibling) must be served by Core.
 ex_code 1 "" 1; printf '%s\n' 'const TASKS: &str = "/internal/code/tasks";' > "$ex_rs/code_tasks.rs"; ex_try code-sibling-unserved
 check "Code executor mix: a sibling module's /internal/code bridge no Core module serves is refused (#2609)" 'refused "the Rust front calls /internal/code/tasks (bins/noevia-server/src/code_tasks.rs) but no Core server module serves it"'
@@ -3365,7 +3393,25 @@ ea_core; grep -v INTENT_PROTOCOL "$work/ea-front.saved" > "$ex_rs/embedding_admi
 check "embedding admin mix: a front that changes the service without announcing it is refused" 'refused "embedding admin pairing: the Rust front changes the embedding service without announcing it"'
 ea_core; rm -f "$ex_rs/embedding_admin_routes.rs"; printf '%s\n' 'pub const SWITCH: &str = "NOEVIA_RUST_EMBEDDING_ADMIN";' > "$ex_rs/moved_embedding.rs"; ex_try ea-moved
 check "embedding admin: a front naming NOEVIA_RUST_EMBEDDING_ADMIN without embedding_admin_routes.rs is refused, not read as old" 'refused "names NOEVIA_RUST_EMBEDDING_ADMIN but has no bins/noevia-server/src/embedding_admin_routes.rs"'
-rm -f "$ex_rs/moved_embedding.rs"; ea_old_core
+rm -f "$ex_rs/moved_embedding.rs"
+# area-ps (Node off): a front that always answers /api/embedding pairs only with a Core that always refuses it.
+cat > "$work/ea-front-always.saved" <<'RS'
+//! /api/embedding in the front, always.
+pub const SWITCH: &str = "NOEVIA_RUST_EMBEDDING_ADMIN";
+pub const FRONT_ALWAYS_ANSWERS: bool = true;
+const INTENT_PROTOCOL: &str = "rust-embedding-service-intent-v1";
+RS
+ea_core_always() { ea_core; printf '%s\n' "const SWITCH = 'NOEVIA_RUST_EMBEDDING_ADMIN';" "const OWNED_PATH = '/api/embedding';" 'const frontOwns = () => true;' > "$ex_core/rust-embedding-admin.cjs"; }
+ea_front_always() { cp "$work/ea-front-always.saved" "$ex_rs/embedding_admin_routes.rs"; }
+ea_core_always; ea_front_always; ex_try ea-always-always
+check "embedding admin always/always: the always-answering front beside a Core that always refuses and re-reads assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+ea_core; ea_front_always; ex_try ea-always-front-switch-core
+check "embedding admin mix: the always-answering front beside a Core that still reads the switch is refused" 'refused "embedding admin pairing: the Rust front always answers /api/embedding .* still reads the switch"'
+ea_core_always; ea_front; ex_try ea-switch-front-always-core
+check "embedding admin mix: a switch-reading front beside a Core that always refuses is refused" 'refused "embedding admin pairing: Core always refuses /api/embedding .* answers it only under NOEVIA_RUST_EMBEDDING_ADMIN=rust"'
+ea_core_always; rm -f "$ex_rs/embedding_admin_routes.rs"; ex_try ea-no-front-always-core
+check "embedding admin mix: a front without the route beside a Core that always refuses is refused" 'refused "embedding admin pairing: Core always refuses /api/embedding .* this front has no embedding_admin_routes.rs"'
+ea_old_core
 rm -f "$ex_rs/moved_proxy.rs" "$ex_rs/model_manager_routes.rs" "$ex_core/rust-model-manager-proxy.cjs" "$ex_core/rust-model-manager-scan-cache.cjs"
 rm -f "$ex_rs/moved_executor.rs" "$ex_rs/code_routes.rs" "$ex_core/rust-code-executor.cjs" "$rz/crates/chat-turn/src/prepared.rs"
 rmdir "$rz/crates/chat-turn/src" "$rz/crates/chat-turn" "$rz/crates" 2>/dev/null || :

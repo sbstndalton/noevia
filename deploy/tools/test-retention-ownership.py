@@ -45,3 +45,14 @@ with tempfile.TemporaryDirectory(dir=repo) as tmp:
     assert counter.read_text().strip() == '2', counter.read_text()
     assert result.returncode != 0 and 'writer matcher failed' in result.stderr, (result.returncode, result.stderr)
     print('PASS awk scan error fails closed')
+    # Node off (area-ps): Core and Rust moved and Core has no routes/account.cjs at all: nothing to refuse, assembles;
+    # Rust not moved beside it still refuses (the pairing itself is unchanged).
+    (tree / 'core/server/routes/account.cjs').unlink()
+    (tree / 'core/server/rust-auth.cjs').write_text(r"  [/^\/api\/account\/retention$/, ['GET', 'PUT']],\n")
+    for rust, expected in [(True, True), (False, False)]:
+        methods = '["GET", "PUT"]' if rust else '["GET"]'
+        (tree / 'rs/contracts/http/routes.toml').write_text(
+            '[[route]]\npath = "/api/account/retention"\nowner = "rust"\nmethods = ' + methods + '\n')
+        result = subprocess.run(['bash', '-c', 'set -euo pipefail\n' + helpers + '\ntree=' + repr(str(tree)) + '\n' + guard], capture_output=True, text=True)
+        assert (result.returncode == 0) == expected, ('no account.cjs', rust, result.stderr)
+        print('PASS no account.cjs', rust)
