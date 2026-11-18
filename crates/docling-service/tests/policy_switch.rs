@@ -123,7 +123,8 @@ async fn rust_applies_the_policy_and_asks_only_for_the_pictures_it_returns() {
         .collect();
     assert_eq!(asked, [json!(2), json!(3), json!(4), json!(null)]);
     // Without figures the same raw reply has no OCR marks, no figures key and no picture calls.
-    std::fs::remove_file(directory.path().join("calls.log")).unwrap();
+    // Truncate, not remove: the fake keeps the log open for appending.
+    std::fs::write(directory.path().join("calls.log"), "").unwrap();
     let plain = worker.convert(&path, "a.pdf", deadline()).await.unwrap();
     assert!(plain.get("figures").is_none() && plain["pages"][0].get("ocr").is_none());
     assert_eq!(calls(&directory).len(), 1);

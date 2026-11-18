@@ -119,9 +119,10 @@ async fn native_binary_real_worker_and_graceful_shutdown() {
             root.path().join("isolated_worker.py"),
         )
         .unwrap();
+        // The engine half the binary asks for (engine:raw); the worker's PID travels in the page text.
         std::fs::write(
-            root.path().join("extract.py"),
-            "import os\ndef extract(path,name):\n return {'text':'synthetic','pid':os.getpid()}\n",
+            root.path().join("engine.py"),
+            "import os\ndef raw(path,name):\n return {'page_count':1,'grouped':{'1':['synthetic pid=%d'%os.getpid()]}}\n",
         )
         .unwrap();
         let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -173,8 +174,9 @@ async fn native_binary_real_worker_and_graceful_shutdown() {
         assert!(bytes.starts_with(b"HTTP/1.0 200"), "{selector:?}");
         let split = bytes.windows(4).position(|v| v == b"\r\n\r\n").unwrap();
         let result: serde_json::Value = serde_json::from_slice(&bytes[split + 4..]).unwrap();
-        assert_eq!(result["text"], "synthetic");
-        let worker = i32::try_from(result["pid"].as_i64().unwrap()).unwrap();
+        assert_eq!(result["total"], 1, "{result}");
+        let text = result["pages"][0]["text"].as_str().unwrap();
+        let worker: i32 = text.strip_prefix("synthetic pid=").unwrap().parse().unwrap();
         nix::sys::signal::kill(
             nix::unistd::Pid::from_raw(i32::try_from(child.0.id().unwrap()).unwrap()),
             nix::sys::signal::Signal::SIGTERM,

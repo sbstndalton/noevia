@@ -78,7 +78,9 @@ pub const INT_MAX_STR_DIGITS: usize = 4300;
 /// of any script with single underscores between them. `None` where Python raises ValueError. Values
 /// beyond i64 saturate (every caller only compares the value or asks whether it is positive).
 pub fn int(text: &str) -> Option<i64> {
-    let body = strip(text);
+    // int() strips a narrower set than str.strip(): the four ASCII separators U+001C..U+001F count as
+    // whitespace for str.isspace() but make int() raise.
+    let body = text.trim_matches(|c: char| is_space(c) && !('\u{1c}'..='\u{1f}').contains(&c));
     let (negative, digits) = match body.chars().next() {
         Some('-') => (true, body.get(1..)?),
         Some('+') => (false, body.get(1..)?),

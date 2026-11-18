@@ -179,7 +179,12 @@ fn summary(
     let pages = result["pages"].as_array().map_or(&[][..], Vec::as_slice);
     let text = |p: &serde_json::Value| p["text"].as_str().unwrap_or("").to_owned();
     let chars: usize = pages.iter().map(|p| text(p).chars().count()).sum();
-    writeln!(out, "pages     {} of {}", pages.len(), result["total"])?;
+    writeln!(
+        out,
+        "pages     {} of {}",
+        pages.len(),
+        result["total"].as_i64().unwrap_or(0)
+    )?;
     writeln!(
         out,
         "time      {elapsed:.1}s total, {:.2}s/page",
@@ -229,7 +234,7 @@ fn summary(
         writeln!(
             out,
             "  [{:>3}] {:<9} {head}",
-            p["number"],
+            p["number"].as_i64().unwrap_or(0),
             p["status"].as_str().unwrap_or("")
         )?;
     }
