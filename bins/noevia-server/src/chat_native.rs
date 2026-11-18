@@ -564,7 +564,7 @@ async fn drive(
     // Track R8 P7a: the same turn prepared natively beside core's frame, compared and logged only.
     // The model decider reads the same turn beside core's pick (NOEVIA_RUST_MODEL_DECIDER; logged only).
     if app.config.model_decider == crate::model_decider::Switch::Observe {
-        crate::model_decider::spawn(&app, user_dir.clone(), frame.clone());
+        crate::model_decider::spawn(&app, user_dir.clone(), &frame);
     }
     if let Some(body) = shadow {
         crate::chat_prepare_shadow::spawn(Arc::clone(&app), user_dir.clone(), body, frame);

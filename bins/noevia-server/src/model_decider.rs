@@ -13,6 +13,9 @@
 //! loaded=<roles> scores=<role:tenths,...> table=<revision> core=<role> agree=<0|1|->`, or
 //! `model decider: skip <reason>` (`busy`, `manual`, `provider`, `roles`).
 //!
+//! The turn's own task only takes [`Seen`] from the frame (flags, the text sizes, the start of the
+//! new message: one pass, no copy of the history).
+//!
 //! What the front does not know yet is left to the table: the context each role's model is served
 //! with (its native size counts) and whether a projector is loaded. Core's verdict is passed as the
 //! decision model's hint, which the rules use only for a message they cannot read.
@@ -25,7 +28,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use js_json::{wtf16, JValue};
+use js_json::JValue;
 use model_decider::{
     decide, estimate_tokens, Candidate, Hint, Latency, Request, RoleHint, Table, TableError,
     TableState,
@@ -71,30 +74,94 @@ const ROLES: [(&str, RoleHint); 4] = [
     ("creative", RoleHint::Creative),
 ];
 
-/// What one reading is built from.
-pub struct Observed<'a> {
-    /// Core's `prepared` frame.
-    pub frame: &'a JValue,
-    /// The account's `auto-roles.json`, as core reads it (`null` when none).
-    pub roles: &'a JValue,
-    /// The model the front last saw loaded.
-    pub last_loaded: Option<&'a str>,
+/// What one reading keeps of core's `prepared` frame: flags, sizes and the start of the new message.
+/// Taken on the turn's own task (one pass over the frame, no copy of the history), so the reading
+/// itself can run later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    auto: bool,
+    local_engine: bool,
+    /// Core's role, when it is one of [`ROLES`].
+    core: Option<&'static str>,
+    /// The new message, cut to what the rules read.
+    message: String,
+    has_images: bool,
+    needs_tools: bool,
+    /// The UTF-8 length of every text in `messages`.
+    prompt_bytes: usize,
 }
 
-/// The line for one handed-off turn (without the `model decider: ` prefix).
-pub fn read(o: &Observed<'_>, table: TableState<'_>) -> String {
-    let frame = o.frame;
-    if frame.get("auto") != &JValue::Bool(true) {
+/// How deep [`text_bytes`] looks into a message (a content part's nested fields).
+const TEXT_DEPTH: usize = 8;
+
+/// The bytes of every string under `v`, down to `depth`.
+fn text_bytes(v: &JValue, depth: usize) -> usize {
+    match v {
+        JValue::Str(s) => s.len(),
+        JValue::Arr(list) if depth > 0 => list
+            .iter()
+            .fold(0usize, |n, v| n.saturating_add(text_bytes(v, depth - 1))),
+        JValue::Obj(fields) if depth > 0 => fields.iter().fold(0usize, |n, (_, v)| {
+            n.saturating_add(text_bytes(v, depth - 1))
+        }),
+        _ => 0,
+    }
+}
+
+impl Seen {
+    pub fn of(frame: &JValue) -> Seen {
+        let messages = frame.get("messages");
+        // An image is a content part whose type names one (`image_url`, `input_image`).
+        let has_images = match messages {
+            JValue::Arr(list) => list.iter().any(|m| match m.get("content") {
+                JValue::Arr(parts) => parts
+                    .iter()
+                    .any(|p| p.get("type").as_str().is_some_and(|t| t.contains("image"))),
+                _ => false,
+            }),
+            _ => false,
+        };
+        let text = frame.get("message").as_str().unwrap_or("");
+        let mut end = text.len().min(model_decider::classify::SCAN_BYTES);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let core = frame.get("role").as_str();
+        Seen {
+            auto: frame.get("auto") == &JValue::Bool(true),
+            local_engine: frame.get("provider").get("localEngine") == &JValue::Bool(true),
+            core: ROLES
+                .iter()
+                .map(|(role, _)| *role)
+                .find(|role| core == Some(role)),
+            message: text.get(..end).unwrap_or("").to_string(),
+            has_images,
+            needs_tools: frame.get("gate").get("tool").as_str().is_some(),
+            prompt_bytes: text_bytes(messages, TEXT_DEPTH),
+        }
+    }
+}
+
+/// The line for one handed-off turn (without the `model decider: ` prefix). `roles` is the
+/// account's `auto-roles.json` as core reads it (`null` when none), `last_loaded` the model the
+/// front last saw loaded.
+pub fn read(
+    seen: &Seen,
+    roles: &JValue,
+    last_loaded: Option<&str>,
+    table: TableState<'_>,
+) -> String {
+    if !seen.auto {
         return "skip manual".into();
     }
     // Only this machine's engine: a cloud route keeps its own model, and its rules are core's.
-    if frame.get("provider").get("localEngine") != &JValue::Bool(true) {
+    if !seen.local_engine {
         return "skip provider".into();
     }
     let models: Vec<(&str, RoleHint, [&str; 1])> = ROLES
         .iter()
         .filter_map(|(role, hint)| {
-            o.roles
+            roles
                 .get(role)
                 .as_str()
                 .filter(|m| !m.is_empty())
@@ -112,32 +179,24 @@ pub fn read(o: &Observed<'_>, table: TableState<'_>) -> String {
             role: Some(*hint),
             // Core answers 409 for a role whose model is gone before it hands a turn off.
             served: true,
-            loaded: o.last_loaded.is_some_and(|l| names.contains(&l)),
+            loaded: last_loaded.is_some_and(|l| names.contains(&l)),
             cloud: false,
             context: None,
             vision: None,
             tools: None,
         })
         .collect();
-    let core = frame.get("role").as_str();
-    let messages = frame.get("messages");
-    let has_images = match messages {
-        JValue::Arr(list) => list
-            .iter()
-            .any(|m| !matches!(m.get("content"), JValue::Str(_) | JValue::Null)),
-        _ => false,
-    };
     let request = Request {
-        message: frame.get("message").as_str().unwrap_or(""),
-        hint: match core {
+        message: &seen.message,
+        hint: match seen.core {
             Some("fast") => Some(Hint::Fast),
             Some("smart") => Some(Hint::Smart),
             Some("code") => Some(Hint::Code),
             _ => None,
         },
-        has_images,
-        needs_tools: frame.get("gate").get("tool").as_str().is_some(),
-        prompt_tokens: estimate_tokens(wtf16::stringify(messages).map_or(0, |s| s.len())),
+        has_images: seen.has_images,
+        needs_tools: seen.needs_tools,
+        prompt_tokens: estimate_tokens(seen.prompt_bytes),
         latency: Latency::Interactive,
         // Every candidate is local; nothing here may send the turn anywhere else.
         private: true,
@@ -145,9 +204,7 @@ pub fn read(o: &Observed<'_>, table: TableState<'_>) -> String {
         memory_budget_mb: None,
     };
     let d = decide(table, &request, &candidates);
-    let core = core
-        .filter(|r| ROLES.iter().any(|(role, _)| role == r))
-        .unwrap_or("-");
+    let core = seen.core.unwrap_or("-");
     let agree = match d.pick.as_deref() {
         Some(pick) if pick == core => "1",
         Some(_) => "0",
@@ -157,7 +214,7 @@ pub fn read(o: &Observed<'_>, table: TableState<'_>) -> String {
 }
 
 /// Reads the turn beside core's pick and logs the line, on a blocking thread; returns at once.
-pub(crate) fn spawn(app: &Arc<App>, user_dir: PathBuf, frame: JValue) {
+pub(crate) fn spawn(app: &Arc<App>, user_dir: PathBuf, frame: &JValue) {
     if app.config.model_decider != Switch::Observe {
         return;
     }
@@ -174,6 +231,7 @@ pub(crate) fn spawn(app: &Arc<App>, user_dir: PathBuf, frame: JValue) {
         eprintln!("model decider: skip busy");
         return;
     }
+    let seen = Seen::of(frame);
     let last_loaded = app.config.maint.last_loaded();
     drop(tokio::spawn(async move {
         let _ = tokio::task::spawn_blocking(move || {
@@ -182,14 +240,7 @@ pub(crate) fn spawn(app: &Arc<App>, user_dir: PathBuf, frame: JValue) {
                 Ok(t) => TableState::Ready(t),
                 Err(e) => TableState::Malformed(*e),
             };
-            let line = read(
-                &Observed {
-                    frame: &frame,
-                    roles: &roles,
-                    last_loaded: last_loaded.as_deref(),
-                },
-                state,
-            );
+            let line = read(&seen, &roles, last_loaded.as_deref(), state);
             drop(slot);
             eprintln!("model decider: {line}");
         })
@@ -236,14 +287,7 @@ mod tests {
 
     fn line(frame: &JValue, roles: &JValue, loaded: Option<&str>) -> String {
         let table = table().as_ref().unwrap();
-        read(
-            &Observed {
-                frame,
-                roles,
-                last_loaded: loaded,
-            },
-            TableState::Ready(table),
-        )
+        read(&Seen::of(frame), roles, loaded, TableState::Ready(table))
     }
 
     #[test]
@@ -296,11 +340,9 @@ mod tests {
     fn a_refused_table_gives_no_pick() {
         let f = frame("Hi, how are you?", "fast", true, true);
         let l = read(
-            &Observed {
-                frame: &f,
-                roles: &roles(),
-                last_loaded: None,
-            },
+            &Seen::of(&f),
+            &roles(),
+            None,
             TableState::Malformed(TableError::NotJson),
         );
         assert!(
@@ -333,5 +375,36 @@ mod tests {
         let l = line(&f, &roles(), None);
         assert!(l.contains(" images=1 tools=1 "), "{l}");
         assert!(l.contains("reason=no-vision-model"), "{l}");
+    }
+
+    #[test]
+    fn text_parts_are_not_images_and_only_the_start_of_a_long_message_is_kept() {
+        let mut f = frame("hi", "fast", true, true);
+        if let JValue::Obj(fields) = &mut f {
+            for (k, v) in fields.iter_mut() {
+                if k == "messages" {
+                    *v = JValue::Arr(vec![JValue::obj([
+                        ("role", JValue::from("user")),
+                        (
+                            "content",
+                            JValue::Arr(vec![JValue::obj([
+                                ("type", JValue::from("text")),
+                                ("text", JValue::from("hello there")),
+                            ])]),
+                        ),
+                    ])]);
+                }
+            }
+        }
+        let seen = Seen::of(&f);
+        assert!(!seen.has_images);
+        // "user" + "text" + "hello there"
+        assert_eq!(seen.prompt_bytes, 4 + 4 + 11);
+        let long = "é".repeat(model_decider::classify::SCAN_BYTES);
+        let seen = Seen::of(&frame(&long, "fast", true, true));
+        assert!(seen.message.len() <= model_decider::classify::SCAN_BYTES);
+        assert!(seen.message.chars().all(|c| c == 'é'));
+        // The whole history still counts towards the prompt's size.
+        assert!(seen.prompt_bytes > long.len());
     }
 }
