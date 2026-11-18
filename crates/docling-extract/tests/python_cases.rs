@@ -249,7 +249,10 @@ fn test_the_true_length_is_read_from_the_input_not_the_converted_pages() {
     let mut f = fake(&[(1, "body")], PAGE_CAP);
     f.page_count = Some(334);
     let out = run(&mut f, "book.pdf");
-    assert_eq!(out.total, 334, "the real length survives the conversion cap");
+    assert_eq!(
+        out.total, 334,
+        "the real length survives the conversion cap"
+    );
     assert!(out.truncated_pages);
     assert_eq!(out.pages.len(), usize::try_from(PAGE_CAP).unwrap());
 }

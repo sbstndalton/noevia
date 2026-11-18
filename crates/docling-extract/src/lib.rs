@@ -504,7 +504,14 @@ impl FigureSelector {
 
     /// One encoded picture, in document order (`index` among all the engine's pictures). Returns
     /// whether it was kept.
-    pub fn offer(&mut self, index: usize, page: i64, caption: &str, text: &str, png: &[u8]) -> bool {
+    pub fn offer(
+        &mut self,
+        index: usize,
+        page: i64,
+        caption: &str,
+        text: &str,
+        png: &[u8],
+    ) -> bool {
         if self.is_full() || png.is_empty() {
             return false;
         }

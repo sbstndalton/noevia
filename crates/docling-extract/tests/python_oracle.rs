@@ -632,19 +632,22 @@ fn raw_of(case: &Value) -> (RawConversion, Vec<Option<Vec<u8>>>) {
             .collect()
     };
     let native = case["native"].as_object().unwrap();
-    let pngs: Vec<Option<Vec<u8>>> = case["pictures"].as_array().map_or_else(Vec::new, |pictures| {
-        pictures
-            .iter()
-            .map(|p| {
-                p["image"]
-                    .as_str()
-                    .and_then(|token| case["png"].get(token))
-                    .filter(|spec| spec.get("raise").is_none())
-                    .map(png_bytes)
-                    .filter(|bytes| !bytes.is_empty())
-            })
-            .collect()
-    });
+    let pngs: Vec<Option<Vec<u8>>> =
+        case["pictures"]
+            .as_array()
+            .map_or_else(Vec::new, |pictures| {
+                pictures
+                    .iter()
+                    .map(|p| {
+                        p["image"]
+                            .as_str()
+                            .and_then(|token| case["png"].get(token))
+                            .filter(|spec| spec.get("raise").is_none())
+                            .map(png_bytes)
+                            .filter(|bytes| !bytes.is_empty())
+                    })
+                    .collect()
+            });
     let pictures = case["pictures"].as_array().map(|pictures| {
         pictures
             .iter()

@@ -252,7 +252,10 @@ impl Worker {
         };
         match self.config.policy {
             Policy::Python => Ok(value),
-            Policy::Rust => self.apply_policy(value, path, name, figures, pages, deadline).await,
+            Policy::Rust => {
+                self.apply_policy(value, path, name, figures, pages, deadline)
+                    .await
+            }
         }
     }
 

@@ -124,18 +124,14 @@ fn selftest(rest: &[String], out: &mut dyn Write, stderr: &mut dyn Write) -> i32
         return 2;
     };
     let path = Path::new(file);
-    let Ok(meta) = std::fs::metadata(path).filter(|m| m.is_file()) else {
+    let Some(meta) = std::fs::metadata(path).ok().filter(|m| m.is_file()) else {
         let _ = writeln!(out, "not a file: {file}");
         return 2;
     };
     let name = path
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let _ = writeln!(
-        out,
-        "file      {name}  ({:.1} MB)",
-        meta.len() as f64 / 1e6
-    );
+    let _ = writeln!(out, "file      {name}  ({:.1} MB)", meta.len() as f64 / 1e6);
     let directory = match std::env::current_dir() {
         Ok(directory) => directory,
         Err(_) => return 1,
@@ -169,7 +165,8 @@ fn selftest(rest: &[String], out: &mut dyn Write, stderr: &mut dyn Write) -> i32
 
 /// The reaped worker's peak resident set in MB (Linux reports KiB), when the platform says.
 fn peak_child_rss_mb() -> Option<f64> {
-    let usage = nix::sys::resource::getrusage(nix::sys::resource::UsageWho::RUSAGE_CHILDREN).ok()?;
+    let usage =
+        nix::sys::resource::getrusage(nix::sys::resource::UsageWho::RUSAGE_CHILDREN).ok()?;
     Some(usage.max_rss() as f64 / 1024.0)
 }
 
@@ -189,8 +186,14 @@ fn summary(
         elapsed / pages.len().max(1) as f64
     )?;
     if let Some(peak) = peak {
-        writeln!(out, "peak RSS  {peak:.0} MB   (models load on the first convert, so a")?;
-        writeln!(out, "          second run of the same file is the steady-state number)")?;
+        writeln!(
+            out,
+            "peak RSS  {peak:.0} MB   (models load on the first convert, so a"
+        )?;
+        writeln!(
+            out,
+            "          second run of the same file is the steady-state number)"
+        )?;
     }
     writeln!(out, "text      {chars} characters")?;
     let mut statuses = std::collections::BTreeMap::<String, usize>::new();
@@ -202,9 +205,15 @@ fn summary(
     let statuses: Vec<String> = statuses.iter().map(|(s, n)| format!("{s}={n}")).collect();
     writeln!(out, "status    {}", statuses.join(", "))?;
     if pages.iter().any(|p| text(p).contains('|')) {
-        writeln!(out, "tables    Markdown pipe tables present — table structure survived")?;
+        writeln!(
+            out,
+            "tables    Markdown pipe tables present — table structure survived"
+        )?;
     } else {
-        writeln!(out, "tables    none detected (fine if the document has none)")?;
+        writeln!(
+            out,
+            "tables    none detected (fine if the document has none)"
+        )?;
     }
     writeln!(out)?;
     for p in pages.iter().take(5) {
@@ -368,8 +377,14 @@ mod tests {
         assert!(out.contains("time      3.5s total, 0.50s/page\n"), "{out}");
         assert!(out.contains("peak RSS  2048 MB"), "{out}");
         assert!(out.contains("status    blank=1, native=6\n"), "{out}");
-        assert!(out.contains("tables    Markdown pipe tables present"), "{out}");
-        assert!(out.contains("  [  1] native    | a | b | / line two / three\n"), "{out}");
+        assert!(
+            out.contains("tables    Markdown pipe tables present"),
+            "{out}"
+        );
+        assert!(
+            out.contains("  [  1] native    | a | b | / line two / three\n"),
+            "{out}"
+        );
         assert!(out.contains("  … 2 more\n"), "{out}");
     }
 }

@@ -153,14 +153,7 @@ pub fn stage(
     pages: Option<(i64, i64)>,
 ) -> Result<Staged, ExtractError<Missing>> {
     let pictures = raw.pictures.clone();
-    let out = extract(
-        &mut RawEngine { raw },
-        settings,
-        path,
-        name,
-        figures,
-        pages,
-    )?;
+    let out = extract(&mut RawEngine { raw }, settings, path, name, figures, pages)?;
     let mut candidates = Vec::new();
     if figures && !IMAGE_SUFFIXES.contains(&suffix_of(name).as_str()) {
         // `_figures` skips pictures without an image, off the converted range or on a page read by OCR;
@@ -230,10 +223,18 @@ mod tests {
         assert_eq!(raw.converted_pages, [1, 2]);
         assert_eq!(raw.grouped.get(&2).map(Vec::len), Some(1));
         let mut asked = Vec::new();
-        let out = extract_raw(raw, &Settings::default(), "/t/input.pdf", "a.pdf", true, None, |i| {
-            asked.push(i);
-            Some(vec![1, 2, 3])
-        });
+        let out = extract_raw(
+            raw,
+            &Settings::default(),
+            "/t/input.pdf",
+            "a.pdf",
+            true,
+            None,
+            |i| {
+                asked.push(i);
+                Some(vec![1, 2, 3])
+            },
+        );
         let figures = out.ok().and_then(|out| out.figures).unwrap_or_default();
         assert_eq!(asked, [0]);
         assert_eq!(figures.len(), 1);
@@ -252,8 +253,16 @@ mod tests {
             grouped_last: Some(400),
             ..RawConversion::default()
         };
-        let out = extract_raw(raw, &Settings::default(), "/t/x.docx", "x.docx", false, None, |_| None)
-            .ok();
+        let out = extract_raw(
+            raw,
+            &Settings::default(),
+            "/t/x.docx",
+            "x.docx",
+            false,
+            None,
+            |_| None,
+        )
+        .ok();
         assert_eq!(out.as_ref().map(|o| o.total), Some(400));
         assert_eq!(out.as_ref().map(|o| o.pages.len()), Some(300));
         assert_eq!(out.map(|o| o.truncated_pages), Some(true));
@@ -277,15 +286,31 @@ mod tests {
             ..RawConversion::default()
         };
         // Both pages have engine text and no text layer: read by OCR, nothing is asked for.
-        let staged = stage(raw.clone(), &Settings::default(), "/t/a.pdf", "a.pdf", true, None).ok();
+        let staged = stage(
+            raw.clone(),
+            &Settings::default(),
+            "/t/a.pdf",
+            "a.pdf",
+            true,
+            None,
+        )
+        .ok();
         assert_eq!(staged.map(|s| s.candidates().len()), Some(0));
         // A docx has no text layer test: every picture with an image on pages 1-2 is a candidate, and the
         // selector stops asking at the figure cap.
         let mut asked = 0;
-        let out = extract_raw(raw, &Settings::default(), "/t/a.docx", "a.docx", true, None, |_| {
-            asked += 1;
-            Some(vec![7])
-        })
+        let out = extract_raw(
+            raw,
+            &Settings::default(),
+            "/t/a.docx",
+            "a.docx",
+            true,
+            None,
+            |_| {
+                asked += 1;
+                Some(vec![7])
+            },
+        )
         .ok()
         .and_then(|o| o.figures)
         .unwrap_or_default();
