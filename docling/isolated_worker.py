@@ -9,6 +9,8 @@ Protocol, deliberately tiny so it cannot be confused by anything Docling prints:
         {"ok": <result>}   the target returned
         {"error": true}    the target raised; no message, because exception text
                            can quote document content and must not travel anywhere
+  * {"picture": <index> | null} asks the target module's `picture` function instead (engine.py: one
+    picture's PNG of the last conversion, or drop them); a module without one answers {"error": true}
   * once the target module is imported the child sends one {"ready": true} frame, so the
     parent can tell "could not start" (spawn/import failure: infrastructure) from "the
     conversion failed" (the document); the models themselves load lazily, on first use
@@ -35,7 +37,9 @@ def main(argv):
     else:
         reply_fd = int(argv[1])
     module_name, function_name = target.split(":", 1)
-    function = getattr(importlib.import_module(module_name), function_name)
+    module = importlib.import_module(module_name)
+    function = getattr(module, function_name)
+    picture = getattr(module, "picture", None)
     # Buffered, and flushed after every frame: BufferedWriter loops until the whole frame is
     # written, whereas an unbuffered write to a pipe may be partial and truncate it.
     reply = os.fdopen(reply_fd, "wb")
@@ -49,12 +53,17 @@ def main(argv):
     for line in sys.stdin.buffer:
         try:
             request = json.loads(line)
-            extra = {"figures": True} if request.get("figures") is True else {}
-            # #1864: a page range, two positive integers, first <= last.
-            pages = request.get("pages")
-            if isinstance(pages, list) and len(pages) == 2 and all(type(n) is int and n >= 1 for n in pages) and pages[0] <= pages[1]:
-                extra["pages"] = (pages[0], pages[1])
-            payload = {"ok": function(request["path"], request["name"], **extra)}
+            if "picture" in request:
+                if picture is None:
+                    raise LookupError("no picture function")
+                payload = {"ok": picture(request["picture"])}
+            else:
+                extra = {"figures": True} if request.get("figures") is True else {}
+                # #1864: a page range, two positive integers, first <= last.
+                pages = request.get("pages")
+                if isinstance(pages, list) and len(pages) == 2 and all(type(n) is int and n >= 1 for n in pages) and pages[0] <= pages[1]:
+                    extra["pages"] = (pages[0], pages[1])
+                payload = {"ok": function(request["path"], request["name"], **extra)}
         except BaseException:
             payload = {"error": True}
         try:

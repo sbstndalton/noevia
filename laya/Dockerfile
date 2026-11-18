@@ -26,6 +26,8 @@ USER 1000:1000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s CMD ["laya-image-probe", "health"]
 FROM synthetic-base AS synthetic
 COPY --from=native-builder /native/release/noevia-laya /usr/local/bin/noevia-laya
+# CI builds this target: the same probe guard as production, so a stale launcher pin fails here first.
+RUN rc=0; timeout 10 noevia-laya healthcheck usage-check extra 2>/dev/null || rc=$?; test "$rc" -eq 2
 ENTRYPOINT ["noevia-laya"]
 FROM synthetic-base AS synthetic-featureless
 COPY --from=native-builder /featureless/release/noevia-laya /usr/local/bin/noevia-laya
@@ -43,5 +45,9 @@ COPY server.py /service/server.py
 COPY --from=native-builder /native/release/noevia-laya /usr/local/bin/noevia-laya
 ENV USE_TF=0 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 PYTHONDONTWRITEBYTECODE=1
 USER 1000:1000
+# The health probe is noevia-laya's own `healthcheck` (the old Python probe's rules, natively): a binary
+# older than it would start the server instead (exit 1 or a timeout), so the build requires the usage
+# answer only the probe gives (exit 2, no connection, no engine) and refuses anything else (fail closed).
+RUN rc=0; timeout 10 noevia-laya healthcheck usage-check extra 2>/dev/null || rc=$?; test "$rc" -eq 2
 ENTRYPOINT ["noevia-laya"]
-HEALTHCHECK --interval=30s --timeout=5s --start-period=90s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8040/health',timeout=3)"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=90s CMD ["noevia-laya", "healthcheck"]

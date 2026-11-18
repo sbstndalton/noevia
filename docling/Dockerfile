@@ -23,15 +23,24 @@ WORKDIR /app
 COPY --from=native-docling /out/noevia-docling /usr/local/bin/noevia-docling
 COPY --from=native-docling /out/native-image-probe /usr/local/bin/native-image-probe
 COPY isolated_worker.py fake_converter.py ./
-COPY tests/fixtures/native_extract.py ./extract.py
+COPY tests/fixtures/native_engine.py ./engine.py
 # noevia#1071: the native server is the only owner; the Python HTTP server is retired and gone.
 # The pinned noevia-docling still reads the retired selector (unset meant Python), so the image fixes
 # it to the native value. A binary built after the retirement ignores it and only warns about any
 # other value, so an older .env cannot bring the Python server back.
 ENV NOEVIA_DOCLING_IMPL=rust PYTHONDONTWRITEBYTECODE=1
 USER 65534:65534
+# The health probe, the #700 fixtures and the self test are noevia-docling's own commands (no Python
+# outside the engine): a binary older than them would start the server instead (it never exits 2), so
+# the build requires the usage answers only those commands give and refuses anything else (fail closed).
+RUN set -eu; mkdir /tmp/native-capability; \
+    timeout 10 noevia-docling synthetic-pdfs /tmp/native-capability; \
+    test -s /tmp/native-capability/synthetic-picture-text.pdf; rm -rf /tmp/native-capability; \
+    for usage in "healthcheck usage-check extra" "selftest"; do \
+      rc=0; timeout 10 noevia-docling $usage 2>/dev/null >/dev/null || rc=$?; test "$rc" -eq 2; \
+    done
 HEALTHCHECK --interval=1s --timeout=6s --start-period=1s --retries=3 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8031/health',timeout=5)"
+  CMD ["noevia-docling", "healthcheck"]
 CMD ["noevia-docling"]
 
 FROM native-contract AS omission-contract
@@ -101,11 +110,20 @@ ENV NOEVIA_DOCLING_IMPL=rust
 WORKDIR /app
 # isolated_worker.py runs each conversion in a child process the native server (noevia-docling)
 # kills on a deadline or client disconnect (#854, #1322); conversions cannot start without it.
-# synthetic_pdfs.py builds the #700 fixtures so selftest.py can be pointed at a
-# known text-over-picture page on the host without any real document.
-COPY extract.py isolated_worker.py selftest.py synthetic_pdfs.py ./
+# engine.py is the engine half (Docling calls only); the extraction policy is native. The #700
+# fixtures and the self test are `noevia-docling synthetic-pdfs DIR` and `noevia-docling selftest FILE`.
+COPY engine.py isolated_worker.py ./
 USER 65534:65534
+# The health probe, the #700 fixtures and the self test are noevia-docling's own commands (no Python
+# outside the engine): a binary older than them would start the server instead (it never exits 2), so
+# the build requires the usage answers only those commands give and refuses anything else (fail closed).
+RUN set -eu; mkdir /tmp/native-capability; \
+    timeout 10 noevia-docling synthetic-pdfs /tmp/native-capability; \
+    test -s /tmp/native-capability/synthetic-picture-text.pdf; rm -rf /tmp/native-capability; \
+    for usage in "healthcheck usage-check extra" "selftest"; do \
+      rc=0; timeout 10 noevia-docling $usage 2>/dev/null >/dev/null || rc=$?; test "$rc" -eq 2; \
+    done
 EXPOSE 8031
 HEALTHCHECK --interval=30s --timeout=6s --start-period=120s --retries=3 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8031/health',timeout=5)"
+  CMD ["noevia-docling", "healthcheck"]
 CMD ["noevia-docling"]

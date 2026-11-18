@@ -108,6 +108,12 @@ production engine installation instructions and pinned package versions stay
 byte-identical to services commit 4f3cf816225d4ed12db33fd8e4a7e2d7ae946a4b.
 The Rust source guard checks that instruction hash; it does not prove identity
 of existing dependency layers or transitive packages.
+The production HEALTHCHECK is `noevia-laya healthcheck` (the launcher's own port of the
+retired `python -c "urllib.request.urlopen('http://127.0.0.1:8040/health',timeout=3)"` probe:
+same status, redirect and 3-second per-operation timeout rules). A build step refuses a pinned
+launcher without that command (it would start the server instead), so this recipe lands together
+with a shared `NOEVIA_RS_REF` that contains it. The source guard checks the native probe line and
+its build step, then hashes the frozen engine bytes with the retired line in its place.
 
 CI builds only synthetic and synthetic-featureless image targets. They use
 Python 3.12 without installing torch, Laya, tokenizer packages or models.

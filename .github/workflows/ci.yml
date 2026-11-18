@@ -414,8 +414,6 @@ jobs:
           echo 'd35a0351a98514411a0e87f112d041e53096b1cda6d3e3b409a4765f9601d9bb  /tmp/ocr-oracle.tgz' | sha256sum -c -
           mkdir "$RUNNER_TEMP/ocr-oracle"
           tar -xzf /tmp/ocr-oracle.tgz -C "$RUNNER_TEMP/ocr-oracle" --strip-components=1
-          # The fixture generator kept here (and used by the OCR front gate) is the one the oracle ran.
-          cmp synthetic_pdfs.py "$RUNNER_TEMP/ocr-oracle/ocr/synthetic_pdfs.py"
       - name: Build docx-text and native OCR
         working-directory: ${{ runner.temp }}/noevia-rs
         run: cargo build --release --locked -p docx-text-cli -p noevia-ocr --features native-ocr
