@@ -1,7 +1,7 @@
 //! Reranker settings policy, retaining JavaScript strings as UTF-16 throughout.
 use crate::model_maint::v8_json::{self, W};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 pub const KEY: &str = "rerank:configuration";
 pub type Environment = BTreeMap<String, String>;
 pub type EffectiveEnvironment = BTreeMap<String, Vec<u16>>;
@@ -169,6 +169,34 @@ impl OptionEntry {
             quote(&self.id),
             quote(&units(self.backend)),
             quote(&self.model)
+        )
+    }
+}
+/// The reranker view: whether it is on, the chosen reranker, where the choice came from, and the
+/// rerankers that can be chosen.
+#[derive(Clone)]
+pub struct View {
+    pub enabled: bool,
+    pub choice: Option<Vec<u16>>,
+    pub source: &'static str,
+    pub options: Vec<OptionEntry>,
+}
+impl View {
+    pub fn json(&self) -> String {
+        let choice = self
+            .choice
+            .as_deref()
+            .map(quote)
+            .unwrap_or_else(|| "null".into());
+        let options = self
+            .options
+            .iter()
+            .map(OptionEntry::json)
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "{{\"enabled\":{},\"choice\":{choice},\"source\":\"{}\",\"options\":[{options}]}}",
+            self.enabled, self.source
         )
     }
 }
@@ -360,24 +388,26 @@ impl Settings {
             .join(",");
         format!("{{{fields}}}")
     }
-    pub fn view_json(&self, installed: Option<&[InstalledModel]>) -> String {
+    /// The view `/v1/reranker/settings` returns, as typed fields (`view_json` is its JSON).
+    pub fn view(&self, installed: Option<&[InstalledModel]>) -> View {
         let env = self.effective_env();
         let enabled = env
             .get("NOEVIA_FEATURE_RAG_RERANK")
             .and_then(|s| String::from_utf16(s).ok())
             .is_some_and(|s| matches!(trim(&s).to_ascii_lowercase().as_str(), "1" | "true" | "on"));
-        let choice = self
-            .choice()
-            .as_deref()
-            .map(quote)
-            .unwrap_or_else(|| "null".into());
-        let options = self
-            .options(installed)
-            .iter()
-            .map(OptionEntry::json)
-            .collect::<Vec<_>>()
-            .join(",");
-        format!("{{\"enabled\":{enabled},\"choice\":{choice},\"source\":\"{}\",\"options\":[{options}]}}",if self.saved.is_some(){"admin"}else{"deployment"})
+        View {
+            enabled,
+            choice: self.choice(),
+            source: if self.saved.is_some() {
+                "admin"
+            } else {
+                "deployment"
+            },
+            options: self.options(installed),
+        }
+    }
+    pub fn view_json(&self, installed: Option<&[InstalledModel]>) -> String {
+        self.view(installed).json()
     }
     pub fn validate(
         &self,
@@ -431,6 +461,104 @@ impl Settings {
         }
         Ok(Saved { enabled, choice })
     }
+}
+
+/// rerank-target.cjs: where the reranker may run (#697, #1665, #1755). `enabled` is the switch and
+/// a usable address together; `shared` marks an address on the shared inference engine.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RerankTarget {
+    pub enabled: bool,
+    pub backend: Option<&'static str>,
+    pub base_url: Option<String>,
+    pub model: Option<String>,
+    pub shared: bool,
+    pub reason: Option<&'static str>,
+}
+impl RerankTarget {
+    /// The object rerank-target.cjs returns, as JSON.
+    pub fn json(&self) -> Value {
+        json!({
+            "enabled": self.enabled,
+            "backend": self.backend,
+            "baseUrl": self.base_url,
+            "model": self.model,
+            "shared": self.shared,
+            "reason": self.reason,
+        })
+    }
+}
+const DEFAULT_TEI_URL: &str = "http://rerank:8080";
+const BACKEND_REASON: &str =
+    "RERANK_BACKEND must be tei or llamacpp. Retrieval uses cosine ranking.";
+const SHARED_REASON: &str = "RERANK_BASE_URL points at the shared inference engine, which holds one model within the inference memory budget; run the reranker on its own endpoint (compose.rerank.yaml) or set RERANK_SHARED_ENGINE=allow. Retrieval uses cosine ranking.";
+/// `scheme://host[:port]` in lowercase, as rerank-target.cjs's origin(); None when not a URL.
+fn origin_of(value: &str) -> Option<String> {
+    let url = url::Url::parse(trim(value)).ok()?;
+    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    Some(
+        format!(
+            "{}://{}{port}",
+            url.scheme(),
+            url.host_str().unwrap_or_default()
+        )
+        .to_lowercase(),
+    )
+}
+/// rerank-target.cjs's engineOrigins: the shared engine's origins as web is configured to reach it.
+fn engine_origins(env: &Environment) -> BTreeSet<String> {
+    [
+        "INFERENCE_BASE_URL",
+        "MODEL_MANAGER_BASE_URL",
+        "LEMONADE_BASE_URL",
+    ]
+    .iter()
+    .filter_map(|key| env.get(*key).and_then(|v| origin_of(v)))
+    .collect()
+}
+/// rerankTarget(env): the reranker's address and switch over an effective environment.
+pub fn rerank_target(env: &Environment) -> RerankTarget {
+    let backend = backend(env);
+    let address = text(env, "RERANK_BASE_URL");
+    let base_url = if address.is_empty() {
+        (backend == Some("tei")).then(|| DEFAULT_TEI_URL.to_string())
+    } else {
+        Some(address.to_string())
+    };
+    let model = Some(text(env, "RERANK_MODEL"))
+        .filter(|m| !m.is_empty())
+        .map(str::to_string);
+    let flag = matches!(
+        text(env, "NOEVIA_FEATURE_RAG_RERANK")
+            .to_ascii_lowercase()
+            .as_str(),
+        "1" | "true" | "on"
+    );
+    let mut target = RerankTarget {
+        enabled: false,
+        backend,
+        base_url,
+        model,
+        shared: false,
+        reason: None,
+    };
+    if !flag || target.base_url.is_none() {
+        return target;
+    }
+    if backend.is_none() {
+        target.reason = Some(BACKEND_REASON);
+        return target;
+    }
+    target.shared = target
+        .base_url
+        .as_deref()
+        .and_then(origin_of)
+        .is_some_and(|origin| engine_origins(env).contains(&origin));
+    if target.shared && text(env, "RERANK_SHARED_ENGINE").to_lowercase() != "allow" {
+        target.reason = Some(SHARED_REASON);
+        return target;
+    }
+    target.enabled = true;
+    target
 }
 
 #[cfg(test)]

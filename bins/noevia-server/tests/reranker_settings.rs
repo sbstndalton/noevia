@@ -655,3 +655,91 @@ async fn original_public_reranker_save_errors_put_reset_and_delete() {
         "a member or another tenant must never be credited with the admin mutation"
     );
 }
+
+// Port 09: the in-process read (reranker_routes::read) and rerankTarget (reranker_settings::rerank_target)
+// replay the recorded Node oracle (tests/rerank-target-oracle.cjs, fixtures/rerank-target.json): the
+// reference settings through rerank-settings.cjs, and rerank-target.cjs over a bare environment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replay_recorded_node_rerank_target_oracle() {
+    use noevia_server::{reranker_routes, reranker_settings::rerank_target};
+    let oracle: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/rerank-target.json")).unwrap();
+    let mut settings_cases = 0;
+    for case in oracle["cases"].as_array().unwrap() {
+        let env: std::collections::BTreeMap<String, String> =
+            serde_json::from_value(case["env"].clone()).unwrap();
+        if case["kind"] == "target" {
+            assert_eq!(
+                rerank_target(&env).json(),
+                case["target"],
+                "{}",
+                case["name"]
+            );
+            continue;
+        }
+        settings_cases += 1;
+        let dir = tempfile::tempdir().unwrap();
+        let db = seed(dir.path());
+        if !case["saved"].is_null() {
+            db.execute(
+                "INSERT INTO settings(key,value) VALUES('rerank:configuration',?1)",
+                [case["saved"].to_string()],
+            )
+            .unwrap();
+        }
+        let vars: Vec<(&str, String)> = env.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let front = front_env(dir.path(), true, &vars).await;
+        let read = |app: std::sync::Arc<noevia_server::App>| {
+            tokio::task::spawn_blocking(move || reranker_routes::read(&app, None))
+        };
+        let first = read(front.app.clone()).await.unwrap().unwrap();
+        let name = &case["name"];
+        // The native owner always names RERANK_API_KEY (empty, so an engine never inherits another
+        // process key); the reference settings omit it, and rerankTarget never reads it.
+        let mut native_env = first.env.clone();
+        assert_eq!(
+            native_env.remove("RERANK_API_KEY").as_deref(),
+            Some(""),
+            "{name}"
+        );
+        assert_eq!(
+            serde_json::to_value(&native_env).unwrap(),
+            case["effective"],
+            "{name} env"
+        );
+        assert_eq!(j(&first.view.json()), case["view"], "{name} view");
+        assert_eq!(
+            first.rerank_target().json(),
+            case["target"],
+            "{name} target"
+        );
+        let again = read(front.app.clone()).await.unwrap().unwrap();
+        assert_eq!(
+            first.fingerprint(),
+            again.fingerprint(),
+            "{name}: a re-read is the same"
+        );
+        // A changed saved setting is a change to the fingerprint (rerank-settings.cjs's onChange).
+        // Whichever of the two differs from what is saved now.
+        let flipped = if case["saved"] == serde_json::json!({"enabled": false, "choice": null}) {
+            r#"{"enabled":true,"choice":"tei"}"#
+        } else {
+            r#"{"enabled":false,"choice":null}"#
+        };
+        db.execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES('rerank:configuration',?1)",
+            [flipped],
+        )
+        .unwrap();
+        let changed = read(front.app.clone()).await.unwrap().unwrap();
+        assert_ne!(
+            first.fingerprint(),
+            changed.fingerprint(),
+            "{name}: a change is seen"
+        );
+    }
+    assert_eq!(
+        settings_cases, 9,
+        "every recorded deployment and saved case was replayed"
+    );
+}
