@@ -3188,6 +3188,34 @@ rm -rf "$ex_rs/x"
 # #2639 item 1: the switch comparison is matched exactly, not any Some("rust") in the file.
 ex_code 1 "" 1; sed 's/as_deref() == Some("rust")/as_deref() == Some("native")/' "$work/ex-code-front1.saved" > "$ex_rs/code_routes.rs"; printf '%s\n' 'const LANG: Option<&str> = Some("rust");' >> "$ex_rs/code_routes.rs"; ex_try code-loose-switch
 check "Code executor mix: a changed switch comparison with another Some(\"rust\") left in the file is refused (#2639)" 'refused "do not read the same switch value"'
+# Area cw: the front runs every Code task and Core's frontOwnsCode is always true; neither reads the switch.
+cat > "$work/ex-code-core3.saved" <<'JS'
+const PATH = '/internal/code/engine';
+const SWITCH = 'NOEVIA_CODE_EXECUTOR';
+function frontOwnsCode() { return true; }
+function createCodeEngineBridge(deps) { return async function handle(req, res) { return false; }; }
+module.exports = { PATH, SWITCH, frontOwnsCode, createCodeEngineBridge };
+JS
+cat > "$work/ex-code-front3.saved" <<'RS'
+/// The retired switch's name: the front runs Code tasks whatever it says.
+pub const SWITCH: &str = "NOEVIA_CODE_EXECUTOR";
+pub const FRONT_RUNS_EVERY_CODE_TASK: bool = true;
+const ENGINE_PATH: &str = "/internal/code/engine";
+RS
+ex_code 3 "" 3; ex_try code-ungated-pair
+check "Code executor new/new: an ungated front beside a Core that always yields Code assembles (area cw)" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+ex_code 1 "" 3; ex_try code-ungated-front-gated-core
+check "Code executor mix: an ungated front beside a Core that still reads the switch is refused (area cw)" 'refused "do not read the same switch value"'
+ex_code 3 "" 1; ex_try code-gated-front-ungated-core
+check "Code executor mix: a gated front beside a Core that always yields Code is refused (area cw)" 'refused "do not read the same switch value"'
+{ cat "$work/ex-code-core3.saved"; printf '%s\n' "const legacy = process.env.NOEVIA_CODE_EXECUTOR === 'rust';"; } > "$ex_core/rust-code-executor.cjs"; cp "$work/ex-code-front3.saved" "$ex_rs/code_routes.rs"; ex_try code-ungated-core-still-reads
+check "Code executor mix: an always-true frontOwnsCode beside a leftover switch read in Core is refused (area cw)" 'refused "do not read the same switch value"'
+{ cat "$work/ex-code-front3.saved"; printf '%s\n' 'executor: get(SWITCH).as_deref() != Some("node"),'; } > "$ex_rs/code_routes.rs"; cp "$work/ex-code-core3.saved" "$ex_core/rust-code-executor.cjs"; ex_try code-ungated-core-changed-front-read
+check "Code executor mix: a front that still reads the switch with another comparison beside an always-true Core is refused (noevia#3100)" 'refused "do not read the same switch value"'
+grep -v FRONT_RUNS_EVERY_CODE_TASK "$work/ex-code-front3.saved" > "$ex_rs/code_routes.rs"; cp "$work/ex-code-core3.saved" "$ex_core/rust-code-executor.cjs"; ex_try code-ungated-no-marker
+check "Code executor mix: a front without the positive marker beside an always-true Core is refused, even reading no switch (noevia#3100)" 'refused "do not read the same switch value"'
+{ sed 's/^pub const FRONT_RUNS_EVERY_CODE_TASK: bool = true;$/\/\/ pub const FRONT_RUNS_EVERY_CODE_TASK: bool = true;/' "$work/ex-code-front3.saved"; } > "$ex_rs/code_routes.rs"; ex_try code-ungated-commented-marker
+check "Code executor mix: a commented-out marker is not the marker (noevia#3100)" 'refused "do not read the same switch value"'
 # #2609: a second /internal/code bridge (in code_routes.rs or a sibling) must be served by Core.
 ex_code 1 "" 1; printf '%s\n' 'const TASKS: &str = "/internal/code/tasks";' > "$ex_rs/code_tasks.rs"; ex_try code-sibling-unserved
 check "Code executor mix: a sibling module's /internal/code bridge no Core module serves is refused (#2609)" 'refused "the Rust front calls /internal/code/tasks (bins/noevia-server/src/code_tasks.rs) but no Core server module serves it"'
