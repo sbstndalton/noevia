@@ -27,7 +27,7 @@ const ROWS: [(&str, &str); 8] = [
 /// `--flag value` pairs of one tsv column, by flag.
 fn flags(col: &str) -> BTreeMap<String, f64> {
     let toks: Vec<&str> = col.split_whitespace().collect();
-    assert!(toks.len() % 2 == 0, "pairs in {col:?}");
+    assert!(toks.len().is_multiple_of(2), "pairs in {col:?}");
     toks.chunks(2)
         .map(|p| (p[0].to_string(), p[1].parse::<f64>().unwrap()))
         .collect()
