@@ -18,9 +18,10 @@ const PROXIED = [['GET', '/api/model-manager/benchmark/sweep'], ['POST', '/api/m
   ['PATCH', '/api/model-manager/'], ['POST', '/api/model-manager/benchmark%2Fsweep'], ['POST', '/api/model-manager/benchmark%5Csweep'],
   ['HEAD', '/api/model-manager/models'], ['POST', '/api/model-manager/models']];
 
-test('only the switch set to rust hands the proxy to the front', () => {
+test('the front owns the proxy unless the switch is exactly node', () => {
   assert.equal(SWITCH, 'NOEVIA_RUST_MODEL_MANAGER');
-  for (const env of [{}, { [SWITCH]: '' }, { [SWITCH]: 'on' }, { [SWITCH]: 'Rust' }]) {
+  for (const env of [{}, { [SWITCH]: '' }, { [SWITCH]: 'Rust' }]) assert.equal(frontOwns(env), true, JSON.stringify(env));
+  for (const env of [{ [SWITCH]: 'node' }]) {
     assert.equal(frontOwns(env), false, JSON.stringify(env));
     for (const [m, p] of PROXIED) assert.deepEqual(ask(m, p, env), { refused: false, seen: [] }, `${m} ${p}`);
   }

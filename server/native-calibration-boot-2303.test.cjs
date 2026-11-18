@@ -19,7 +19,8 @@ const skipWasm = !fs.existsSync(wasmFile) && process.env.DAV_PARSE_WASM_REQUIRED
 const BASE = 'http://127.0.0.1:9';
 const INI = '[*]\nn-gpu-layers = 99\n\n[synth]\nmodel = /models/synth.gguf\nctx-size = 12288\n\n[synth-invalid]\nmodel = /models/synth.gguf\nctx-size = 4096.5\n';
 const RUNNING = JSON.stringify({ job: { id: 'native-job', model: 'synth', status: 'running', phase: 'Long-prompt test at 12,288 tokens', steps: [], originalText: '[*]\nn-gpu-layers = 99\n\n[synth]\nmodel = /models/synth.gguf\nctx-size = 4096\n', originalRevision: 'a'.repeat(64), lastRevision: crypto.createHash('sha256').update(INI).digest('hex') }, history: {} });
-const AUTOTUNE_RECOVER = '    modelManager.autotune?.recover().catch(() => undefined);';
+// The boot line the mutations insert before (the Node auto-tuner's recover() line it used is deleted with it).
+const AUTOTUNE_RECOVER = '    folderSync?.start();';
 const GATED = 'const calibrator=presets&&publicCalibrator?require(';
 const PRESET_OPTION = '  presetPath: process.env.LLAMACPP_PRESET_PATH,';
 

@@ -52,7 +52,7 @@ test('index.cjs refuses the routes before authentication and builds the client o
   const at = index.indexOf("require('./rust-mcp-credentials.cjs').refuseOwned(req, res, { parseRequestUrl, json })");
   assert.ok(at > 0 && at < index.indexOf('const preAuth = requestAuth.authenticate(req);'));
   assert.match(index, /createMcpCredentials\(\{ broker: PROJECT_STORE, dataDir: DATA_DIR \}\)/);
-  assert.match(index, /resealMcp: \(\) => require\('\.\/rust-mcp-credentials\.cjs'\)\.resealMcpCredentials\(PROJECT_STORE\)/);
+  // The secrets rotation itself is the front's (noevia-rs secrets_rotate_routes.rs): index.cjs no longer wires a Node one.
   assert.doesNotMatch(index, /mcp-oauth\.cjs|createMcpOAuth/, 'the OAuth client, discovery and token store are gone from Node');
   assert.equal(fs.existsSync(path.join(__dirname, 'mcp-oauth.cjs')), false);
   // The admin directory routes (their admin side used the broker) are the front's too since #2202 round 2.

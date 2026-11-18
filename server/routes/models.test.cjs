@@ -6,7 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { Readable } = require('node:stream');
 const { EventEmitter } = require('node:events');
-const { createModelRoutes, STATS_REFUSAL, ROUTING_DEFAULT_REFUSAL, AUTO_ROLES_REFUSAL } = require('./models.cjs');
+const { createModelRoutes, STATS_REFUSAL, AUTO_ROLES_REFUSAL } = require('./models.cjs');
 const { createModelService } = require('../models.cjs');
 
 // A workspace-shaped test double (autoRoles + saveAutoRoles), for tests that pass
@@ -279,60 +279,8 @@ test('engine-specific routes say what is unavailable and guard the method', asyn
   assert.deepEqual(native.sent.pop(), { status: 405, body: { error: 'Method not allowed' } });
 });
 
-test('bulk tuning discovery and start are admin-only and the server owns the queue', async () => {
-  const starts = [];
-  const f = fixture({ manager: { autotune: {
-    start: async (model, options) => { starts.push({ model, options }); return { status: 202, body: { status: 'running' } }; },
-  } } });
-  await f.call('POST', '/api/models/autotune', { untuned: true, confirmPause: true, models: ['untrusted'] }, 'admin');
-  assert.equal(f.sent.pop().status, 202);
-  assert.deepEqual(starts, [{ model: '', options: { confirmPause: true, promptBudgetSeconds: undefined, untuned: true } }]);
-});
-
-test('starting auto-tune on a system routing model (Laya) is rejected as a 4xx, even requested directly', async () => {
-  const f = fixture({ manager: { autotune: {
-    start: async (model) => model === 'laya_multilingual_f16'
-      ? { status: 400, body: { error: 'System routing model — not tuned' } }
-      : { status: 202, body: { status: 'running' } },
-  } } });
-  await f.call('POST', '/api/models/autotune', { model: 'laya_multilingual_f16', confirmPause: true }, 'admin');
-  const sent = f.sent.pop();
-  assert.equal(sent.status, 400);
-  assert.equal(sent.body.error, 'System routing model — not tuned');
-});
-
-
-test('the default model mode saves, and only an explicit apply switches existing projects', async () => {
-  let saves = 0;
-  const workspace = { userId: 'u1', preferences: {}, projects: [{ id: 'a', routing: 'manual' }, { id: 'b', routing: 'auto' }],
-    savePreferences() {}, saveProjects() { saves += 1; } };
-  const f = fixture({ workspace });
-  await f.call('PUT', '/api/routing-default', { routing: 'manual' });
-  assert.deepEqual(f.sent.pop(), { status: 200, body: { routing: 'manual', updated: 0 } });
-  assert.equal(workspace.projects[1].routing, 'auto', 'changing the default alone rewrites nothing');
-  await f.call('PUT', '/api/routing-default', { routing: 'auto', applyToExisting: true });
-  assert.deepEqual(f.sent.pop(), { status: 200, body: { routing: 'auto', updated: 1 } });
-  assert.deepEqual(workspace.projects.map((p) => p.routing), ['auto', 'auto']);
-  assert.equal(saves, 1);
-  await f.call('PUT', '/api/routing-default', { routing: 'fast' });
-  assert.equal(f.sent.pop().status, 400);
-});
-
-test('#1071: GET /api/routing-default is the Rust front\'s, so Node always refuses it before reading the workspace; PUT stays Node\'s', async () => {
-  let reads = 0;
-  // Reading `preferences` is what a workspace-backed answer does; counting it shows whether the refused GET touched the workspace.
-  const workspace = { userId: 'u1', projects: [], get preferences() { reads += 1; return { defaultRouting: 'manual' }; }, set preferences(v) { this.stored = v; }, savePreferences() {}, saveProjects() {} };
-  // No environment hands it back to Node, a leftover retired switch included.
-  for (const env of [{}, { NOEVIA_RUST_ROUTING_DEFAULT: '0' }, { NOEVIA_FRONT: 'node' }, { NOEVIA_FRONT: 'rust', NOEVIA_RUST_AUTH: '1', NOEVIA_RUST_ROUTING_DEFAULT: '1', NOEVIA_RUST_ROUTING_DEFAULT_CONFIRMED: '1' }]) {
-    const f = fixture({ env, workspace });
-    await f.call('GET', '/api/routing-default');
-    assert.deepEqual(f.sent.pop(), { status: 503, body: ROUTING_DEFAULT_REFUSAL }, JSON.stringify(env));
-  }
-  assert.equal(reads, 0, 'the refused GET never reads the workspace');
-  const f = fixture({ workspace });
-  await f.call('PUT', '/api/routing-default', { routing: 'auto' });
-  assert.equal(f.sent.pop().status, 200, 'PUT keeps answering in Node');
-});
+// The Node auto-tune start is deleted: noevia-rs autoengine_tune.rs (tests/autoengine_tune.rs) owns the bulk queue
+// and refuses the system routing model with the same text.
 
 test('deleting a loaded model unloads first, clears its auto-role and the last-loaded default, and reports what changed', async () => {
   const calls = [];

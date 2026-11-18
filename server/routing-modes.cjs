@@ -28,7 +28,7 @@ const ROLE_KEYS = Object.freeze(['fast', 'smart', 'code']);
 const MODEL_RE = /^[A-Za-z0-9._:/@+-]{1,200}$/;
 const PROVIDER_RE = /^[A-Za-z0-9_-]{1,80}$/;
 // The account setting and the allowed list are written by the Rust front (sbstndalton/noevia#1071,
-// routes/routing-mode.cjs); Node only reads them.
+// crates/server-routing-mode); Node has no route for them and only reads them.
 const FILE = 'routing-mode.json';
 const ALLOWED_KEY = 'routing_modes_allowed';
 

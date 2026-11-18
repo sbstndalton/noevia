@@ -19,7 +19,7 @@ const { requestShapeError, coworkRefusal } = require('../chat-mode.cjs');
  * @param {(req, res, body, authn) => Promise<any>} deps.handleChat
  * @param {() => boolean} [deps.harnessEnabled]  features.codeHarness, read per request
  * @param {(body, authn) => Promise<object>} [deps.startCoworkTask]  the existing code task start;
- *        throws { status, publicMessage } like code-service.cjs does
+ *        throws { status, publicMessage } (index.cjs: the front starts Cowork tasks, so this refuses)
  */
 function createChatRoutes({ json, readBody, bodyCap, diaryEnabled, handleChat, harnessEnabled = () => false, startCoworkTask = null }) {
   return async function chatRoutes(req, res, { path, authn }) {

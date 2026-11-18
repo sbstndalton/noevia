@@ -14,10 +14,11 @@ const ask = (method, url, env) => {
   return { refused, seen };
 };
 
-test('only the switch set to rust hands the PUTs, the MTP check and the pull to the front', () => {
+test('the front owns the PUTs, the MTP check and the pull unless the switch is exactly node', () => {
   assert.deepEqual([...OWNED_PATHS], ['/api/models/inference-budget', '/api/models/idle-unload', '/api/models/preset']);
   assert.equal(SWITCH, 'NOEVIA_RUST_MODEL_WRITES');
-  for (const env of [{}, { [SWITCH]: '' }, { [SWITCH]: 'on' }, { [SWITCH]: 'Rust' }, { [SWITCH]: 'node' }]) {
+  for (const env of [{}, { [SWITCH]: '' }, { [SWITCH]: 'rust' }, { [SWITCH]: 'Rust' }]) assert.equal(frontOwns(env), true, JSON.stringify(env));
+  for (const env of [{ [SWITCH]: 'node' }]) {
     assert.equal(frontOwns(env), false, JSON.stringify(env));
     for (const p of OWNED_PATHS) assert.deepEqual(ask('PUT', p, env), { refused: false, seen: [] }, p);
   }
@@ -26,10 +27,10 @@ test('only the switch set to rust hands the PUTs, the MTP check and the pull to 
   for (const p of OWNED_PATHS) assert.deepEqual(ask('PUT', `${p}?x=1`, env), { refused: true, seen: [[503, ROUTE_REFUSAL]] }, p);
   assert.deepEqual([...OWNED_GETS], ['/api/models/mtp-artifact']);
   assert.deepEqual(ask('GET', '/api/models/mtp-artifact?repo=qa/x&variant=q', env), { refused: true, seen: [[503, ROUTE_REFUSAL]] });
-  assert.deepEqual(ask('GET', '/api/models/mtp-artifact', {}), { refused: false, seen: [] });
+  assert.deepEqual(ask('GET', '/api/models/mtp-artifact', { [SWITCH]: 'node' }), { refused: false, seen: [] });
   assert.deepEqual([...OWNED_POSTS], ['/api/models/pull']);
   assert.deepEqual(ask('POST', '/api/models/pull', env), { refused: true, seen: [[503, ROUTE_REFUSAL]] });
-  assert.deepEqual(ask('POST', '/api/models/pull', {}), { refused: false, seen: [] });
+  assert.deepEqual(ask('POST', '/api/models/pull', { [SWITCH]: 'node' }), { refused: false, seen: [] });
   assert.equal(ROUTE_REFUSAL.code, 'RUST_MODEL_WRITES_OWNED');
 });
 

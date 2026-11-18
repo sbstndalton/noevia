@@ -33,7 +33,9 @@ test('index.cjs mounts the refusal and the bridge, and the old read branches are
   assert.match(index, /require\('\.\/rust-task-reads\.cjs'\)\.refuseOwned\(req, res, \{ parseRequestUrl, json \}\)/);
   assert.match(index, /await taskFactsBridge\(req, res\)/);
   assert.doesNotMatch(index, /'\/api\/code\/active'/);
-  for (const file of ['routes/code.cjs', 'routes/browser.cjs']) assert.doesNotMatch(fs.readFileSync(path.join(__dirname, file), 'utf8'), /service\.(list|get|listActive)\(/, file);
+  // routes/code.cjs went with the Node Code executor; Browser's routes stay here.
+  assert.equal(fs.existsSync(path.join(__dirname, 'routes/code.cjs')), false);
+  for (const file of ['routes/browser.cjs']) assert.doesNotMatch(fs.readFileSync(path.join(__dirname, file), 'utf8'), /service\.(list|get|listActive)\(/, file);
 });
 
 async function bridge(deps = {}) {
