@@ -1661,8 +1661,8 @@ fi
 # a Core that still builds one would leave two writers; a Core without one beside an older front would leave none.
 at_engine_rs=node
 code_lines "$tree/rs/bins/noevia-server/src/lib.rs" 2>/dev/null | grep -qxF 'pub mod autoengine_tune;' && at_engine_rs=rust
-at_engine_core=rust
-[ -f "$tree/core/server/llamacpp-full-autotune.cjs" ] && at_engine_core=node
+at_engine_core=node
+[ -f "$tree/core/server/llamacpp-manager.cjs" ] && [ ! -f "$tree/core/server/llamacpp-full-autotune.cjs" ] && at_engine_core=rust
 [ "$at_engine_rs" = "$at_engine_core" ] \
   || die "autoengine auto-tune pairing: the Rust front's autoengine tuner ($at_engine_rs) and Core's deleted auto-tuner ($at_engine_core) must move together"
 if [ "$at_engine_rs" = rust ]; then
