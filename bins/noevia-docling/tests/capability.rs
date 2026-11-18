@@ -176,7 +176,11 @@ async fn native_binary_real_worker_and_graceful_shutdown() {
         let result: serde_json::Value = serde_json::from_slice(&bytes[split + 4..]).unwrap();
         assert_eq!(result["total"], 1, "{result}");
         let text = result["pages"][0]["text"].as_str().unwrap();
-        let worker: i32 = text.strip_prefix("synthetic pid=").unwrap().parse().unwrap();
+        let worker: i32 = text
+            .strip_prefix("synthetic pid=")
+            .unwrap()
+            .parse()
+            .unwrap();
         nix::sys::signal::kill(
             nix::unistd::Pid::from_raw(i32::try_from(child.0.id().unwrap()).unwrap()),
             nix::sys::signal::Signal::SIGTERM,

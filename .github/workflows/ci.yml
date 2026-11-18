@@ -166,6 +166,13 @@ jobs:
         run: cargo test --locked -p noevia-laya --test capability
       - name: Compiled native capability and no fallback on engine failure
         run: cargo test --locked -p noevia-laya --features native-laya --test capability
+      - name: Image health probe exits as the retired production HEALTHCHECK's python urllib probe does
+        env:
+          LAYA_HEALTH_ORACLE_PYTHON: python3
+          LAYA_HEALTH_ORACLE_REQUIRED: "1"
+        run: |
+          cargo test --locked -p urlopen-probe
+          cargo test --locked -p noevia-laya --bins --test healthcheck
 
   docling-native:
     needs: changes
@@ -196,8 +203,32 @@ jobs:
         run: |
           cargo run --locked -p docling-service --example gen-fixtures -- "$NOEVIA_DOCLING_REFERENCE" /tmp/docling-http.json
           cmp /tmp/docling-http.json crates/docling-service/tests/fixtures/python-http.v1.json
+      # The retired extraction policy (extract.py, synthetic_pdfs.py) at the last services main that had
+      # it, and the engine half the native policy drives (engine.py, isolated_worker.py).
+      - name: Fetch the retired Python policy and the retained engine half
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/docling-policy.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/53b30a6a30a81690f3508b4b8dbe02ed616e4f34
+          echo '9e128f2204b1b1e9d3a1ad06916c6bd93b8e2a83b64104b0b42b0e4c5ebe9f06  /tmp/docling-policy.tgz' | sha256sum -c -
+          mkdir .ci-docling-policy
+          tar -xzf /tmp/docling-policy.tgz -C .ci-docling-policy --strip-components=1
+          curl -fsSL -o /tmp/docling-engine.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/2bc063f74e03640e54ddf7d60c67951be2448f4e
+          echo 'e1dba4f5f86fbe3d5c4e254cbbd12c397345dbbea0b8b3fa501cbcff674be587  /tmp/docling-engine.tgz' | sha256sum -c -
+          mkdir .ci-docling-engine
+          tar -xzf /tmp/docling-engine.tgz -C .ci-docling-engine --strip-components=1
+      - name: Native policy equals the retired extract.py, through engine.py's raw replies (every oracle required)
+        env:
+          DOCLING_EXTRACT_ORACLE: ${{ github.workspace }}/.ci-docling-policy/docling
+          DOCLING_ENGINE_DIR: ${{ github.workspace }}/.ci-docling-engine/docling
+          DOCLING_EXTRACT_ORACLE_REQUIRED: "1"
+        run: cargo test --locked -p docling-extract
       - name: Native HTTP, frames, cancellation, actual fake-engine worker and the hostile differential against the retired Python server
-        run: cargo test --locked -p docling-service
+        env:
+          DOCLING_HEALTH_ORACLE_PYTHON: python3
+          DOCLING_HEALTH_ORACLE_REQUIRED: "1"
+          DOCLING_SYNTHETIC_ORACLE: ${{ github.workspace }}/.ci-docling-policy/docling/synthetic_pdfs.py
+          DOCLING_SYNTHETIC_ORACLE_REQUIRED: "1"
+        run: cargo test --locked -p urlopen-probe -p docling-service
       - name: Actual binary refuses omitted compiled capability before spawn, whatever the retired selector says
         run: cargo test --locked -p noevia-docling --test capability
       - name: Actual feature-enabled binary serves and reaps its warm child
