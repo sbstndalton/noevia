@@ -317,3 +317,29 @@ async fn a_symlinked_card_directory_is_not_read() {
     assert_eq!(v["job"]["status"], "passed", "{v}");
     assert!(!cal::ini(d.path()).contains("top-k = 20"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_system_routing_model_is_refused_with_nodes_text() {
+    // Ported from core routes/models.test.cjs (the Node start this replaces): the router lists
+    // laya-mini, the system routing model; starting it is a 400 with Node's sentence.
+    let (d, f, up, _e) = rig(Some("cat '$PLAN'"), &[]).await;
+    let before = cal::ini(d.path());
+    let (s, v) = write(
+        f.addr,
+        "POST",
+        PATH,
+        ADMIN,
+        &json!({"model": "laya-mini", "confirmPause": true}).to_string(),
+    )
+    .await;
+    assert_eq!(
+        (s, &v["error"]),
+        (400, &json!("System routing model — not tuned")),
+        "{v}"
+    );
+    assert_eq!(cal::ini(d.path()), before);
+    // And it is never in the untuned list.
+    let (_, v) = get(f.addr, &format!("{PATH}/untuned"), ADMIN).await;
+    assert!(!v.to_string().contains("laya-mini"), "{v}");
+    no_bridge(&up);
+}

@@ -44,6 +44,8 @@ const CARD_FILES: &[(&str, usize)] = &[
     ),
 ];
 const TUNED_REASON: &str = "Current tune already applied";
+/// model-system.cjs `SYSTEM_MODEL_REASON` (the Node start's refusal of the system routing model).
+const SYSTEM_MODEL_REASON: &str = "System routing model — not tuned";
 
 /// Read once at boot (sealed: no request changes any of it).
 #[derive(Clone, Debug)]
@@ -305,6 +307,11 @@ impl Tuner {
 
     /// Chat models the router lists: `(id, model file path, loaded)`, the system model excluded.
     async fn chat_models(&self) -> Result<Vec<(String, String)>, &'static str> {
+        Ok(self.listed_models().await?.0)
+    }
+
+    /// The router's chat models `(id, model file path)`, and the system routing models it lists.
+    async fn listed_models(&self) -> Result<(Vec<(String, String)>, Vec<String>), &'static str> {
         let router = self
             .maint
             .router
@@ -321,7 +328,7 @@ impl Tuner {
             .and_then(serde_json::Value::as_array)
             .ok_or("The model server is not responding.")?;
         let roles = crate::model_kind::roles_beside(self.maint.sizing.presets_path());
-        let mut out = Vec::new();
+        let (mut out, mut system) = (Vec::new(), Vec::new());
         for row in rows {
             let Some(id) = row.get("id").and_then(serde_json::Value::as_str) else {
                 continue;
@@ -337,15 +344,16 @@ impl Tuner {
                 &roles,
                 id,
                 (!path.is_empty()).then_some(path.as_str()),
-            ) || lower.contains("embed")
-                || lower.contains("rerank")
-                || path.is_empty()
-            {
+            ) {
+                system.push(id.to_owned());
+                continue;
+            }
+            if lower.contains("embed") || lower.contains("rerank") || path.is_empty() {
                 continue;
             }
             out.push((id.to_owned(), path));
         }
-        Ok(out)
+        Ok((out, system))
     }
 
     fn tuned_for(&self, model: &str, path: &str) -> bool {
@@ -400,10 +408,11 @@ impl Tuner {
             }
             st.starting = true;
         }
-        let picked = self.chat_models().await;
+        let picked = self.listed_models().await;
         let queue: Result<Vec<(String, String)>, (u16, &str)> = match picked {
             Err(m) => Err((503, m)),
-            Ok(models) if bulk => {
+            Ok((_, system)) if !bulk && system.contains(&model) => Err((400, SYSTEM_MODEL_REASON)),
+            Ok((models, _)) if bulk => {
                 let q: Vec<_> = models
                     .into_iter()
                     .filter(|(id, path)| !self.tuned_for(id, path))
@@ -418,7 +427,7 @@ impl Tuner {
                     Ok(q)
                 }
             }
-            Ok(models) => match models.into_iter().find(|(id, _)| *id == model) {
+            Ok((models, _)) => match models.into_iter().find(|(id, _)| *id == model) {
                 Some(m) => Ok(vec![m]),
                 None => Err((400, "Choose a configured chat model.")),
             },
