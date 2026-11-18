@@ -74,6 +74,18 @@ fn reason(view: &View, feature: Feature) -> Option<(&'static str, Option<&'stati
         TrustProxy => (!view.facts.trust_proxy).then_some(("Needs TRUST_PROXY on so sign-in limits can tell clients apart.", Some("trustProxy"))),
     }
 }
+/// features.cjs `enabled(name)` for a native caller (the chat turn's framing reasoner): core's registered
+/// view decides, with its env facts and the decision service's availability, as `/api/features` reads it.
+/// Without a live registration it is an error (the caller treats that as off).
+pub fn enabled(
+    controller: &crate::feature_context::Controller,
+    reader: &Reader<'_>,
+    feature: Feature,
+) -> Result<bool, StoreError> {
+    let view = controller.view(reader)?;
+    evaluate(reader, &view, feature).map(|e| e.enabled)
+}
+
 pub(crate) fn evaluate(
     reader: &Reader<'_>,
     view: &View,

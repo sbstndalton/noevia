@@ -230,7 +230,10 @@ pub fn packet_json_schema() -> JValue {
                     "packet_schema",
                     js::obj([
                         ("type", js::s("integer")),
-                        ("enum", JValue::Arr(vec![js::count(packet::PACKET_SCHEMA as usize)])),
+                        (
+                            "enum",
+                            JValue::Arr(vec![js::count(packet::PACKET_SCHEMA as usize)]),
+                        ),
                     ]),
                 ),
                 ("goal", s(packet::GOAL_CHARS, 1)),
@@ -250,10 +253,7 @@ pub fn packet_json_schema() -> JValue {
 
 /// The reasoner's two messages (framing-reasoner.cjs `condense`).
 pub fn reasoner_messages(message: &str, tool: &str, result_text: &str) -> JValue {
-    let cut = |t: &str, n: usize| {
-        let u = js::to_units(t);
-        u[..u.len().min(n)].to_vec()
-    };
+    let cut = |t: &str, n: usize| js::to_units(t).into_iter().take(n).collect::<Vec<u16>>();
     let mut user = frame_untrusted(
         &js::to_units("user request"),
         &[],
@@ -313,7 +313,10 @@ pub async fn condense<P: ReasonerPorts>(
     cancel: &Cancel,
 ) -> Option<(String, JValue)> {
     // The op's input checks (a 400 there: the raw result goes on, nothing logged).
-    if !text(kind, KIND_CAP) || !text(tool, TOOL_NAME_CAP) || answer_model.encode_utf16().count() > MODEL_CAP {
+    if !text(kind, KIND_CAP)
+        || !text(tool, TOOL_NAME_CAP)
+        || answer_model.encode_utf16().count() > MODEL_CAP
+    {
         return None;
     }
     let started = now_ms();
@@ -501,7 +504,11 @@ impl CompletionDeps for FrontEngine {
         }
     }
 
-    async fn fetch(&self, req: Request, cancel: Cancel) -> Result<Response<EngineReply>, TransportError> {
+    async fn fetch(
+        &self,
+        req: Request,
+        cancel: Cancel,
+    ) -> Result<Response<EngineReply>, TransportError> {
         let mut b = self.client.post(&req.url);
         for (k, v) in &req.headers {
             b = b.header(k.as_str(), v.as_str());
@@ -559,8 +566,25 @@ impl FrontReasoner {
 
     pub fn gather(app: &App) -> Gathered {
         use server_features::Feature;
-        let enabled = crate::code_routes::feature(app, Feature::FramingReasoner)
-            && crate::code_routes::feature(app, Feature::ChatFraming);
+        // features.cjs `enabled`: the value and the decision service's availability (both features need it to
+        // answer choice decisions), from core's registered feature context; none registered reads as off.
+        let enabled = app
+            .feature_context
+            .as_ref()
+            .and_then(|layer| {
+                let c = layer.controller();
+                app.writes
+                    .writer()
+                    .ok()?
+                    .read(|r| {
+                        Ok(
+                            server_account::features::enabled(&c, r, Feature::FramingReasoner)?
+                                && server_account::features::enabled(&c, r, Feature::ChatFraming)?,
+                        )
+                    })
+                    .ok()
+            })
+            .unwrap_or(false);
         if !enabled {
             return Gathered::default();
         }
@@ -618,9 +642,11 @@ impl ReasonerPorts for FrontReasoner {
         let Some(keep) = self.gathered.keep.as_deref() else {
             return Err(());
         };
-        Ok(admit_reasoner(model, Some(answer_model), true, Some(keep), Some(guard))
-            .await
-            .is_none())
+        Ok(
+            admit_reasoner(model, Some(answer_model), true, Some(keep), Some(guard))
+                .await
+                .is_none(),
+        )
     }
 
     async fn complete(
@@ -632,7 +658,10 @@ impl ReasonerPorts for FrontReasoner {
         deadline: Duration,
     ) -> Result<String, CompletionError> {
         match &self.engine {
-            Some(e) => e.complete(model, messages, schema, cancel, Some(deadline)).await,
+            Some(e) => {
+                e.complete(model, messages, schema, cancel, Some(deadline))
+                    .await
+            }
             None => Err(CompletionError::NoEngine),
         }
     }
@@ -654,7 +683,11 @@ pub fn trace_valid(trace: &JValue, answer_chars: f64, answer_ms: f64) -> bool {
     let kind = trace.get("kind").as_str().unwrap_or_default();
     let tool = trace.get("tool").as_str().unwrap_or_default();
     let timings_ok = match trace.get("timings") {
-        JValue::Obj(t) => t.len() <= TIMINGS_MAX && t.iter().all(|(_, v)| v.as_num().is_some_and(f64::is_finite)),
+        JValue::Obj(t) => {
+            t.len() <= TIMINGS_MAX
+                && t.iter()
+                    .all(|(_, v)| v.as_num().is_some_and(f64::is_finite))
+        }
         _ => false,
     };
     let packet_ok = packet_valid(trace.get("packet"));
@@ -704,7 +737,12 @@ pub fn append_trace_with(
     max_bytes: usize,
     keep: usize,
 ) -> std::io::Result<bool> {
-    let answer_chars = entry.get("answerChars").as_num().filter(|n| n.is_finite()).unwrap_or(0.0).max(0.0);
+    let answer_chars = entry
+        .get("answerChars")
+        .as_num()
+        .filter(|n| n.is_finite())
+        .unwrap_or(0.0)
+        .max(0.0);
     let timings = match entry.get("timings") {
         t @ JValue::Obj(_) => t.clone(),
         _ => JValue::Obj(Vec::new()),

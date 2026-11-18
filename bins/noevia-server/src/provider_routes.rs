@@ -42,8 +42,7 @@
 
 use crate::provider_files::{self, CHATGPT_ID, CHATGPT_KIND};
 use crate::provider_test_routes::{
-    endpoint_approved, http_prefixed, or_empty, origin_of, read_body,
-    trimmed_address, BodyError,
+    endpoint_approved, http_prefixed, or_empty, origin_of, read_body, trimmed_address, BodyError,
 };
 use crate::{identity, reply, App};
 use axum::body::Body;

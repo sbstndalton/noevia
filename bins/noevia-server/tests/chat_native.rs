@@ -727,7 +727,9 @@ async fn core_service(
         "/internal/chat/native/condense"
         | "/internal/chat/native/reasoner-trace"
         | "/internal/chat/native/gate-record" => {
-            sc.errors.push(format!("core asked for {path}, which core no longer answers"));
+            sc.errors.push(format!(
+                "core asked for {path}, which core no longer answers"
+            ));
             Ok(empty(404))
         }
         "/internal/chat/native/supervise" => {
@@ -966,7 +968,11 @@ async fn reasoner_service(s: &Shared, body: &str) -> Result<Response<UpBody>, st
         )
     };
     if fails {
-        return Ok(full(500, "application/json", r#"{"error":"QA reasoner failed"}"#.into()));
+        return Ok(full(
+            500,
+            "application/json",
+            r#"{"error":"QA reasoner failed"}"#.into(),
+        ));
     }
     let answer = js::stringify(&js::obj([(
         "choices",
@@ -1184,6 +1190,7 @@ struct Front {
     user: String,
     /// The front's own approval registry (S9), to read what a card's answer left behind.
     approvals: Arc<noevia_server::approval_registry::Registry>,
+    app: Arc<noevia_server::App>,
 }
 
 async fn front(core: SocketAddr) -> Front {
@@ -1220,6 +1227,7 @@ async fn front_with(core: SocketAddr, extra: &[(&'static str, String)]) -> Front
     }
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     let approvals = Arc::clone(&app.approvals);
+    let handle = Arc::clone(&app);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(serve(
@@ -1258,7 +1266,77 @@ async fn front_with(core: SocketAddr, extra: &[(&'static str, String)]) -> Front
         csrf,
         user,
         approvals,
+        app: handle,
     }
+}
+
+/// #740: core's feature context registered with the front as core's feature-runtime.cjs registers it (over the
+/// front's store listener, with its token), the decision service able to answer choice decisions, and `env` as the
+/// front's own feature environment: the framing reasoner reads its features from this view, as `/api/features`
+/// does. Without it they read as off.
+async fn register_features(f: &Front) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let store = noevia_server::project_store::Store {
+        data_dir: f.data.clone(),
+        token: STORE_TOKEN.into(),
+        switch: server_store::RustProjects::owned(),
+        start_id: START.into(),
+    };
+    let context = f.app.feature_context.clone();
+    assert!(
+        context.is_some(),
+        "NOEVIA_START_ID gives the front a feature context"
+    );
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            noevia_server::project_store::router_with_context(store, context),
+        )
+        .await
+        .unwrap()
+    });
+    let call = |body: serde_json::Value| async move {
+        let r = reqwest::Client::new()
+            .post(format!("http://{at}/v1/features/context"))
+            .header(noevia_server::project_store::TOKEN_HEADER, STORE_TOKEN)
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 200);
+        serde_json::from_str::<serde_json::Value>(&r.text().await.unwrap()).unwrap()
+    };
+    let hello = call(serde_json::json!({"op": "hello", "request": "00000000-0000-4000-8000-000000000001", "start": START})).await;
+    let snapshot = f
+        .app
+        .writes
+        .writer()
+        .unwrap()
+        .read(|r| {
+            use server_account::feature_context::{source_fingerprint, ContextSource};
+            Ok(serde_json::json!({
+                "sources": {
+                    "decision": source_fingerprint(r, ContextSource::Decision)?,
+                    "machines": source_fingerprint(r, ContextSource::InferenceMachines)?,
+                },
+                "availability": {"stepSupervision": null, "toolGate": null, "chatFraming": null, "framingReasoner": null, "systemOneRouting": null},
+            }))
+        })
+        .unwrap();
+    let env: Vec<Option<bool>> = f.app.config.feature_context_env.to_vec();
+    let registered = call(serde_json::json!({"op": "register", "request": "00000000-0000-4000-8000-000000000004", "start": START,
+        "incarnation": hello["incarnation"], "boot": "00000000-0000-4000-8000-000000000002",
+        "session": "00000000-0000-4000-8000-000000000003", "sequence": 0,
+        "facts": {"env": env, "restart": [false, false], "browser": "available", "code": false, "trustProxy": false},
+        "snapshot": snapshot}))
+    .await;
+    assert_eq!(
+        registered["status"],
+        serde_json::json!("ready"),
+        "{registered}"
+    );
 }
 
 /// POST /api/chat and its SSE body: all of it, or what came until the client left (`leave` fired and
@@ -1691,7 +1769,8 @@ async fn run_case(
         .filter(|s| {
             let r = input.get("reasoner");
             !(s.get("op").as_str() == Some("condense")
-                && (r.get("enabled") == &JValue::Bool(false) || r.get("refused").as_str().is_some()))
+                && (r.get("enabled") == &JValue::Bool(false)
+                    || r.get("refused").as_str().is_some()))
         })
         .collect();
     let script: Shared = Arc::new(Mutex::new(Script {
@@ -1716,7 +1795,11 @@ async fn run_case(
     // the person's trace preference in their workspace.
     let reasoner = input.get("reasoner").clone();
     let extra: Vec<(&'static str, String)> = if reasoner.is_object() {
-        let on = if reasoner.get("enabled") == &JValue::Bool(false) { "0" } else { "1" };
+        let on = if reasoner.get("enabled") == &JValue::Bool(false) {
+            "0"
+        } else {
+            "1"
+        };
         vec![
             ("INFERENCE_BASE_URL", format!("http://{engine}/v1")),
             ("NOEVIA_FEATURE_CHAT_FRAMING", "1".into()),
@@ -1727,6 +1810,7 @@ async fn run_case(
     };
     let f = front_with(core, &extra).await;
     if reasoner.is_object() {
+        register_features(&f).await;
         let model = match reasoner.get("refused").as_str() {
             Some(_) => "qa-reasoner".to_string(),
             None => arr(case.get("stubs"))
@@ -2089,7 +2173,11 @@ async fn run_case(
         .collect();
     let shape = |e: &JValue| {
         let timings = match e.get("timings") {
-            JValue::Obj(t) => t.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>().join(","),
+            JValue::Obj(t) => t
+                .iter()
+                .map(|(k, _)| k.clone())
+                .collect::<Vec<_>>()
+                .join(","),
             _ => String::new(),
         };
         format!(
@@ -2100,8 +2188,10 @@ async fn run_case(
             js::stringify(e.get("answerChars"))
         )
     };
-    let (kept, appends): (Vec<String>, Vec<String>) =
-        (kept.iter().map(shape).collect(), appends.iter().map(shape).collect());
+    let (kept, appends): (Vec<String>, Vec<String>) = (
+        kept.iter().map(shape).collect(),
+        appends.iter().map(shape).collect(),
+    );
     if kept != appends {
         return Err(format!("reasoner traces: front {kept:?} node {appends:?}"));
     }
