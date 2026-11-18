@@ -380,6 +380,9 @@ async fn a_gated_model_or_role_write_drops_the_shared_answer_nothing_else_does()
     let (engine, listings) = router(Duration::ZERO).await;
     let (bridge, bridge_task) = role_bridge().await;
     let mut env = switched_on(engine);
+    // The model writes proxy to the dead upstream (502) only under the explicit rollback.
+    env.push(("NOEVIA_RUST_MODEL_WRITES", "node".into()));
+    env.push(("NOEVIA_RUST_MODEL_MANAGER", "node".into()));
     env.push(("NOEVIA_LEGACY_UPSTREAM", format!("http://{bridge}")));
     env.push((
         "NOEVIA_PROJECT_STORE_TOKEN",

@@ -449,7 +449,8 @@ impl Maint {
                     .and_then(|s| s.get("value"))
                     .and_then(serde_json::Value::as_str)
                     .is_some_and(|v| v != "unloaded");
-                if let (true, Some(id)) = (loaded, row.get("id").and_then(serde_json::Value::as_str))
+                if let (true, Some(id)) =
+                    (loaded, row.get("id").and_then(serde_json::Value::as_str))
                 {
                     let _ = router.unload(id, token.as_deref()).await;
                 }

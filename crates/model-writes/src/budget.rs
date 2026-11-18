@@ -257,7 +257,9 @@ pub fn parse_stored(stored: &Stored) -> Parsed {
         // '' is falsy: `JSON.parse('null')`.
         Stored::Text(bytes) if bytes.is_empty() => Parsed::Number(f64::NAN),
         // A Buffer is truthy even when empty (`JSON.parse('')` throws).
-        Stored::Text(bytes) | Stored::Blob(bytes) => number_of_text(&String::from_utf8_lossy(bytes)),
+        Stored::Text(bytes) | Stored::Blob(bytes) => {
+            number_of_text(&String::from_utf8_lossy(bytes))
+        }
     }
 }
 

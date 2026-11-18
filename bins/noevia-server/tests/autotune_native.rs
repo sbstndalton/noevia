@@ -48,7 +48,10 @@ async fn rig(
         std::fs::write(state_file(d.path(), &e), text).unwrap();
     }
     // Off: the explicit legacy value (unset is the autoengine tuner, tests/autoengine_tune.rs).
-    env.push(("AUTOTUNE_RUNNER_IMPL", if on { "rust" } else { "node" }.into()));
+    env.push((
+        "AUTOTUNE_RUNNER_IMPL",
+        if on { "rust" } else { "node" }.into(),
+    ));
     env.push(("NOEVIA_LEGACY_UPSTREAM", up.base()));
     env.push(("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()));
     let f = front_env(d.path(), true, &env).await;

@@ -54,6 +54,8 @@ pub struct PlanCommand {
     pub images: Vec<String>,
     /// A context to plan for (`--ctx`).
     pub ctx: Option<u64>,
+    /// Where `gguf` is read from (the planner's `AE_MODELS_ROOT`; its default otherwise).
+    pub models_root: Option<PathBuf>,
 }
 
 impl PlanCommand {
@@ -142,7 +144,9 @@ impl RunError {
             RunError::BadModel => "That model cannot be tuned.",
             RunError::BadArgument => "The tuning request is out of range.",
             RunError::Timeout => "The tuning engine did not answer in time.",
-            RunError::TooLarge | RunError::Malformed => "The tuning engine gave an unreadable plan.",
+            RunError::TooLarge | RunError::Malformed => {
+                "The tuning engine gave an unreadable plan."
+            }
             RunError::Failed(_) => "The tuning engine could not plan this model.",
             RunError::Cancelled => "Auto-tune was cancelled.",
         }
@@ -163,6 +167,11 @@ pub fn run_plan(
         .env_clear()
         .env("PATH", "/usr/local/bin:/usr/bin:/bin")
         .env("LANG", "C.UTF-8")
+        .envs(
+            cmd.models_root
+                .iter()
+                .map(|r| ("AE_MODELS_ROOT", r.as_os_str())),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -250,6 +259,8 @@ pub struct Candidate {
     pub threads: Option<u64>,
     /// `spec.type` and `spec.n_max`, and whether it names a draft model file.
     pub spec: Option<(String, Option<u64>, bool)>,
+    /// The candidate sets environment variables for the engine (`env`, not empty).
+    pub env: bool,
     pub fit: bool,
     /// Predicted decode and prompt tokens per second.
     pub tg: Option<f64>,
@@ -278,6 +289,16 @@ fn rate(v: &Value) -> Option<f64> {
 }
 
 impl Candidate {
+    /// Whether the preset carries every lever the plan's fit depends on: one device at most, no
+    /// tensor split, no CPU expert layers, the KV cache on the device. Applying such a candidate
+    /// without them could make the model no longer fit, so it is never applied in part.
+    pub fn applicable(&self) -> bool {
+        self.devices <= 1
+            && !self.tensor_split
+            && self.n_cpu_moe == 0
+            && self.kv_offload != Some(false)
+    }
+
     fn read(v: &Value) -> Option<Candidate> {
         let o = v.as_object()?;
         let get = |k: &str| o.get(k).unwrap_or(&Value::Null);
@@ -302,9 +323,12 @@ impl Candidate {
             kv_type: short(get("kv_type"), 16),
             kv_offload: get("kv_offload").as_bool(),
             n_cpu_moe: count(get("n_cpu_moe")).unwrap_or(0),
-            tensor_split: get("tensor_split").as_array().is_some_and(|a| !a.is_empty()),
+            tensor_split: get("tensor_split")
+                .as_array()
+                .is_some_and(|a| !a.is_empty()),
             devices: get("devices").as_array().map_or(0, Vec::len),
             threads: count(get("threads")),
+            env: get("env").as_object().is_some_and(|e| !e.is_empty()),
             spec,
             fit: predicted.get("fit").and_then(Value::as_bool) == Some(true),
             tg: predicted.get("tg").and_then(rate),
@@ -335,25 +359,45 @@ impl Plan {
             .collect::<Option<Vec<_>>>()
             .ok_or(RunError::Malformed)?;
         Ok(Plan {
-            model: v.get("model").and_then(|m| short(m, 256)).unwrap_or_default(),
+            model: v
+                .get("model")
+                .and_then(|m| short(m, 256))
+                .unwrap_or_default(),
             candidates,
         })
     }
 
-    /// The candidate to apply: a fitting llama.cpp candidate the planner ranked best
-    /// (`measured-best` over `best-predicted`), else its fitting `reference`. `None`: nothing
-    /// in the plan fits or runs on the router's engine.
+    /// The candidate to apply: a fitting llama.cpp candidate this server's preset can carry whole
+    /// ([`Candidate::applicable`]): the planner's `measured-best`, else its `best-predicted`, else
+    /// the first in the planner's ranked order. `None`: nothing fits, runs on the router's engine
+    /// and can be applied as it was planned (models.ini is then left as it is).
     pub fn choose(&self) -> Option<&Candidate> {
-        let usable = |c: &&Candidate| c.fit && c.engine == "llamacpp";
+        let usable = |c: &&Candidate| c.fit && c.engine == "llamacpp" && c.applicable();
         for role in ["measured-best", "best-predicted"] {
-            if let Some(c) = self.candidates.iter().filter(usable).find(|c| c.role == role) {
+            if let Some(c) = self
+                .candidates
+                .iter()
+                .filter(usable)
+                .find(|c| c.role == role)
+            {
                 return Some(c);
             }
         }
-        self.candidates
+        self.candidates.iter().find(usable)
+    }
+
+    /// Why nothing could be chosen, for the job's fixed message.
+    pub fn refusal(&self) -> &'static str {
+        let runnable: Vec<&Candidate> = self
+            .candidates
             .iter()
-            .filter(usable)
-            .find(|c| c.role == "reference")
+            .filter(|c| c.fit && c.engine == "llamacpp")
+            .collect();
+        if runnable.is_empty() {
+            "The tuning engine found no setting that fits this model."
+        } else {
+            "The tuning engine's settings for this model need levers this server's presets cannot set yet; models.ini is unchanged."
+        }
     }
 }
 
@@ -368,6 +412,7 @@ pub enum Unapplied {
     DraftModel,
     SpecType,
     KvType,
+    Env,
 }
 
 impl Unapplied {
@@ -381,6 +426,7 @@ impl Unapplied {
             Unapplied::DraftModel => "spec.model",
             Unapplied::SpecType => "spec.type",
             Unapplied::KvType => "kv_type",
+            Unapplied::Env => "env",
         }
     }
 }
@@ -407,7 +453,9 @@ pub fn preset_options(
     let mut out = Vec::new();
     let mut not = Vec::new();
     if let Some(ctx) = c.ctx {
-        let ctx = ctx_cap.filter(|cap| *cap > 0).map_or(ctx, |cap| ctx.min(cap));
+        let ctx = ctx_cap
+            .filter(|cap| *cap > 0)
+            .map_or(ctx, |cap| ctx.min(cap));
         out.push(("ctx-size", ctx.to_string()));
     }
     if let Some(fa) = c.fa {
@@ -451,11 +499,17 @@ pub fn preset_options(
     if c.threads.is_some() {
         not.push(Unapplied::Threads);
     }
+    if c.env {
+        not.push(Unapplied::Env);
+    }
     if c.kv_offload == Some(false) {
         not.push(Unapplied::KvOffload);
     }
     if let Some(r) = card {
-        if let Some(t) = r.temperature.filter(|t| t.is_finite() && (0.0..=2.0).contains(t)) {
+        if let Some(t) = r
+            .temperature
+            .filter(|t| t.is_finite() && (0.0..=2.0).contains(t))
+        {
             out.push(("temp", num(t)));
         }
         if r.top_p.is_finite() && (0.0..=1.0).contains(&r.top_p) {
@@ -490,6 +544,7 @@ mod tests {
             rules: None,
             images: vec!["prod".into()],
             ctx: Some(32768),
+            models_root: None,
         };
         assert_eq!(
             cmd.args(),
@@ -506,7 +561,14 @@ mod tests {
             ]
         );
         assert_eq!(cmd.check(), Ok(()));
-        for bad in ["--save.gguf", "../x.gguf", "a/../../b.gguf", "x.bin", "", "a\nb.gguf"] {
+        for bad in [
+            "--save.gguf",
+            "../x.gguf",
+            "a/../../b.gguf",
+            "x.bin",
+            "",
+            "a\nb.gguf",
+        ] {
             let c = PlanCommand {
                 gguf: bad.into(),
                 ..cmd.clone()

@@ -243,7 +243,18 @@ fn sample(route: &str) -> String {
 async fn every_node_route_reaches_node_and_every_rust_route_does_not() {
     let (up, up_addr) = start_upstream().await;
     let dist = dist_dir("routes");
-    let front = start_front(up_addr, &dist, false).await;
+    // The model switches now default to the front; this table is Node's rows, so pin the rollback.
+    let front = start_front_with(
+        up_addr,
+        &dist,
+        &[
+            ("NOEVIA_RUST_MODEL_WRITES", "node"),
+            ("NOEVIA_RUST_MODEL_MANAGER", "node"),
+        ],
+        Limits::default(),
+        "127.0.0.1",
+    )
+    .await;
     let mut node_routes = 0;
     for r in ROUTES {
         let path = sample(r.path);
@@ -514,7 +525,15 @@ async fn request_body_cap() {
 
 async fn check_request_body_cap(tag: &str, route: &str, accepted_route: &str, cap: u64) {
     let (up, up_addr) = start_upstream().await;
-    let front = start_front(up_addr, &dist_dir(tag), false).await;
+    // POST /api/models/pull is Node's only under the explicit rollback (the default is the front).
+    let front = start_front_with(
+        up_addr,
+        &dist_dir(tag),
+        &[("NOEVIA_RUST_MODEL_WRITES", "node")],
+        Limits::default(),
+        "127.0.0.1",
+    )
+    .await;
     // Declared too large: refused without touching Node.
     let (res, _c) = call(
         front,

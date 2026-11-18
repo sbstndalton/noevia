@@ -52,7 +52,9 @@ fn rig(saved: Option<f64>) -> Rig {
     let reader = Arc::new(
         Reader::new(Box::new(Row(Arc::clone(&row))), &|_: &str| None)
             .with_meminfo(&meminfo)
-            .with_log(Arc::new(move |l: &str| sink.lock().unwrap().push(l.to_owned()))),
+            .with_log(Arc::new(move |l: &str| {
+                sink.lock().unwrap().push(l.to_owned())
+            })),
     );
     Rig {
         dir,
@@ -102,7 +104,10 @@ async fn native_alone_reads_its_own_budget_and_answers_for_the_absent_core() {
     *r.row.lock().unwrap() = Stored::Missing;
     assert_eq!(bridge.budget().await, Some(16.0));
     assert_eq!(bridge.held().await, Some(false));
-    assert_eq!(bridge.quarantine(&entry("qa-model", 16.0)).await, Some(false));
+    assert_eq!(
+        bridge.quarantine(&entry("qa-model", 16.0)).await,
+        Some(false)
+    );
     // An address without the secret is a misconfigured pair, not a front alone: core's hold stays unknown.
     let half = NodeBridge::new(Some(&closed_base()), None)
         .unwrap()
@@ -162,9 +167,11 @@ async fn a_quarantine_kept_alone_fences_this_fronts_loads_until_the_budget_chang
     e.recorded = true;
     journal::save(&fence, &e).unwrap();
     let engine = closed_base();
-    let router = Router::new(&engine, None)
-        .unwrap()
-        .with_budget_fence(Some(fence.clone()), None, bridge.clone());
+    let router = Router::new(&engine, None).unwrap().with_budget_fence(
+        Some(fence.clone()),
+        None,
+        bridge.clone(),
+    );
     let load = serde_json::json!({ "model": "qa-model" });
     let reply = router
         .request(
@@ -178,19 +185,35 @@ async fn a_quarantine_kept_alone_fences_this_fronts_loads_until_the_budget_chang
         .expect("refused before the engine is asked");
     assert_eq!((reply.ok, reply.status), (false, 409));
     assert_eq!(
-        reply.body.as_ref().and_then(|b| b.get("code")).and_then(Value::as_str),
+        reply
+            .body
+            .as_ref()
+            .and_then(|b| b.get("code"))
+            .and_then(Value::as_str),
         Some("inference_budget_unloaded")
     );
     // Another model is not fenced: it goes to the engine (nothing listens: a transport fault).
     let other = serde_json::json!({ "model": "qa-other" });
     assert!(router
-        .request(reqwest::Method::POST, "/models/load", Some(&other), None, Duration::from_secs(2))
+        .request(
+            reqwest::Method::POST,
+            "/models/load",
+            Some(&other),
+            None,
+            Duration::from_secs(2)
+        )
         .await
         .is_err());
     // The administrator saves another budget: the fence clears and the load reaches the engine.
     *r.row.lock().unwrap() = Stored::Text(br#"{"budgetGib":14}"#.to_vec());
     assert!(router
-        .request(reqwest::Method::POST, "/models/load", Some(&load), None, Duration::from_secs(2))
+        .request(
+            reqwest::Method::POST,
+            "/models/load",
+            Some(&load),
+            None,
+            Duration::from_secs(2)
+        )
         .await
         .is_err());
     assert!(!journal::fenced(&fence, "qa-model"));

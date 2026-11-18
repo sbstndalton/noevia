@@ -73,6 +73,13 @@ async fn rig_with(
         None => d.path().join("missing-ae-plan"),
     };
     env.push(("NOEVIA_RUST_AUTOENGINE_PLAN", bin.display().to_string()));
+    for (k, f) in [
+        ("NOEVIA_RUST_AUTOENGINE_HW", "hw.json"),
+        ("NOEVIA_RUST_AUTOENGINE_RULES", "rules.json"),
+    ] {
+        std::fs::write(d.path().join(f), "{}").unwrap();
+        env.push((k, d.path().join(f).display().to_string()));
+    }
     env.push(("NOEVIA_RUST_AUTOENGINE_MODELS_PREFIX", "/models".into()));
     env.push(("NOEVIA_LEGACY_UPSTREAM", up.base()));
     env.push(("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()));
@@ -83,7 +90,12 @@ async fn rig_with(
 
 fn no_bridge(up: &Upstream) {
     for r in up.seen() {
-        assert!(!r.path.contains("autotune"), "Node asked: {} {}", r.method, r.path);
+        assert!(
+            !r.path.contains("autotune"),
+            "Node asked: {} {}",
+            r.method,
+            r.path
+        );
     }
 }
 
@@ -114,7 +126,7 @@ async fn a_tune_plans_applies_and_is_listed_without_node() {
     // The fake checks the fixed argv: the model below the router's mount, the default image.
     let (d, f, up, _e) = rig(
         Some(&format!(
-            "[ \"$*\" = 'plan {} --images prod --no-reference' ] || exit 9\ncat '$PLAN'",
+            "case \"$*\" in 'plan {} --hw '*'/hw.json --rules '*'/rules.json --images prod --no-reference') ;; *) exit 9;; esac\n[ -n \"$AE_MODELS_ROOT\" ] || exit 8\ncat '$PLAN'",
             cal::FILE
         )),
         &[],
@@ -129,6 +141,9 @@ async fn a_tune_plans_applies_and_is_listed_without_node() {
     let entry = &v["history"][0];
     assert_eq!(entry["plan"], "autoengine:prod/tensor+mtp", "{v}");
     assert_eq!(entry["spec"], "draft-mtp");
+    // The model file path stays inside the front.
+    assert!(!v["job"].to_string().contains("/models/"), "{v}");
+    assert!(!v["history"].to_string().contains("/models/"), "{v}");
     let ini = cal::ini(d.path());
     assert!(ini.contains("spec-type = draft-mtp"), "{ini}");
     assert!(ini.contains("flash-attn = on"), "{ini}");
@@ -165,7 +180,10 @@ async fn a_failing_planner_fails_the_job_with_fixed_text() {
     assert_eq!(s, 202);
     let v = settled(&f).await;
     assert_eq!(v["job"]["status"], "failed", "{v}");
-    assert_eq!(v["job"]["error"], "The tuning engine could not plan this model.");
+    assert_eq!(
+        v["job"]["error"],
+        "The tuning engine could not plan this model."
+    );
     assert!(!v.to_string().contains("secret"));
     assert_eq!(cal::ini(d.path()), before);
     no_bridge(&up);
@@ -203,7 +221,10 @@ async fn resume_and_kv_settings_are_not_offered() {
         &json!({"model": cal::MODEL, "allowQ5Kv": true}).to_string(),
     )
     .await;
-    assert_eq!((s, v), (404, json!({"error": "Auto-tune settings are unavailable"})));
+    assert_eq!(
+        (s, v),
+        (404, json!({"error": "Auto-tune settings are unavailable"}))
+    );
     // Members are refused as before.
     let (s, _) = write(f.addr, "POST", PATH, MEMBER, &start_body()).await;
     assert_eq!(s, 403);
@@ -234,4 +255,64 @@ async fn a_restart_marks_a_running_job_interrupted() {
     let (s, v) = write(f.addr, "POST", "/api/models/autotune/clear", ADMIN, "{}").await;
     assert_eq!((s, v), (200, json!({"cleared": true})));
     no_bridge(&up);
+}
+
+fn card_dir(root: &Path, model: &str) -> PathBuf {
+    let dir = root.join(model);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("revision"),
+        "0123456789abcdef0123456789abcdef01234567\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("generation_config.json"),
+        r#"{"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0}"#,
+    )
+    .unwrap();
+    dir
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_cards_recommended_sampling_is_saved_with_the_plan() {
+    let cards = tempfile::tempdir().unwrap();
+    card_dir(cards.path(), cal::MODEL);
+    let (d, f, up, _e) = rig(
+        Some("cat '$PLAN'"),
+        &[(
+            "NOEVIA_RUST_AUTOENGINE_CARDS_DIR",
+            cards.path().display().to_string(),
+        )],
+    )
+    .await;
+    let (s, _) = write(f.addr, "POST", PATH, ADMIN, &start_body()).await;
+    assert_eq!(s, 202);
+    let v = settled(&f).await;
+    assert_eq!(v["job"]["status"], "passed", "{v}");
+    assert_eq!(v["history"][0]["sampling"]["top-k"], "20", "{v}");
+    let ini = cal::ini(d.path());
+    for line in ["temp = 0.6", "top-p = 0.95", "top-k = 20", "min-p = 0"] {
+        assert!(ini.contains(line), "{line}: {ini}");
+    }
+    no_bridge(&up);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_symlinked_card_directory_is_not_read() {
+    let cards = tempfile::tempdir().unwrap();
+    let real = card_dir(cards.path(), "elsewhere");
+    std::os::unix::fs::symlink(&real, cards.path().join(cal::MODEL)).unwrap();
+    let (d, f, _up, _e) = rig(
+        Some("cat '$PLAN'"),
+        &[(
+            "NOEVIA_RUST_AUTOENGINE_CARDS_DIR",
+            cards.path().display().to_string(),
+        )],
+    )
+    .await;
+    let (s, _) = write(f.addr, "POST", PATH, ADMIN, &start_body()).await;
+    assert_eq!(s, 202);
+    let v = settled(&f).await;
+    assert_eq!(v["job"]["status"], "passed", "{v}");
+    assert!(!cal::ini(d.path()).contains("top-k = 20"));
 }

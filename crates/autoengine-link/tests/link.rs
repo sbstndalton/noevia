@@ -1,6 +1,11 @@
 //! The planner link over fixtures (real plans the autoengine saved) and fake planners (shell
 //! scripts standing in for `ae-plan`; no model is read or loaded).
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use autoengine_link::{preset_options, run_plan, Plan, PlanCommand, RunError, Unapplied};
 use std::os::unix::fs::PermissionsExt;
@@ -9,8 +14,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 fn fixture(name: &str) -> String {
-    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name))
-        .unwrap()
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name),
+    )
+    .unwrap()
 }
 
 fn scratch(tag: &str) -> PathBuf {
@@ -41,6 +50,7 @@ fn cmd(bin: PathBuf) -> PlanCommand {
         rules: None,
         images: vec!["prod".into()],
         ctx: None,
+        models_root: None,
     }
 }
 
@@ -61,14 +71,28 @@ fn dense_plan_chooses_best_predicted_with_mtp() {
 }
 
 #[test]
-fn moe_plan_names_levers_the_preset_cannot_carry() {
-    let plan = Plan::parse(&fixture("moe-tiered.json")).unwrap();
-    let c = plan.choose().unwrap();
-    assert_eq!(c.role, "best-predicted");
-    let (_, not) = preset_options(c, None, None);
-    assert!(
-        not.contains(&Unapplied::CpuExperts) || not.contains(&Unapplied::TensorSplit),
-        "{not:?}"
+fn a_plan_whose_fit_needs_levers_the_preset_lacks_is_never_applied_in_part() {
+    // Two cards with CPU expert layers, and one card tiered (the production GPU0 bundle sample):
+    // every candidate depends on n_cpu_moe (and the first on a second device).
+    for name in ["moe-tiered.json", "moe-gpu0-tiered.json"] {
+        let plan = Plan::parse(&fixture(name)).unwrap();
+        assert!(!plan.candidates.is_empty(), "{name}");
+        assert_eq!(plan.choose(), None, "{name}");
+        assert!(plan.refusal().contains("cannot set yet"), "{name}");
+        let (_, not) = preset_options(&plan.candidates[0], None, None);
+        assert!(not.contains(&Unapplied::CpuExperts), "{name}: {not:?}");
+        assert!(not.contains(&Unapplied::Env), "{name}: {not:?}");
+    }
+    assert!(!Plan::parse(&fixture("moe-tiered.json")).unwrap().candidates[0].applicable());
+}
+
+#[test]
+fn a_model_that_fits_nowhere_says_so() {
+    let plan = Plan::parse(&fixture("dense-gpu0.json")).unwrap();
+    assert_eq!(plan.choose(), None);
+    assert_eq!(
+        plan.refusal(),
+        "The tuning engine found no setting that fits this model."
     );
 }
 
@@ -81,7 +105,11 @@ fn other_engine_path_is_never_chosen() {
         }
     }
     let plan = Plan::parse(&v.to_string()).unwrap();
-    assert_eq!(plan.choose(), None, "only the other engine fits: nothing to apply");
+    assert_eq!(
+        plan.choose(),
+        None,
+        "only the other engine fits: nothing to apply"
+    );
 }
 
 #[test]
@@ -207,7 +235,9 @@ fn deadline_kills_the_whole_group() {
             std::thread::sleep(Duration::from_millis(200));
             stop.store(true, Ordering::SeqCst);
         });
-        run_plan(&cmd(bin), Duration::from_secs(30), &|| stop.load(Ordering::SeqCst))
+        run_plan(&cmd(bin), Duration::from_secs(30), &|| {
+            stop.load(Ordering::SeqCst)
+        })
     });
     assert_eq!(r, Err(RunError::Cancelled));
     assert!(t.elapsed() < Duration::from_secs(5));

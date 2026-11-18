@@ -20,6 +20,8 @@ async fn rig(configured: bool) -> (tempfile::TempDir, Front, Upstream, Upstream)
     let mut env = vec![
         ("NOEVIA_LEGACY_UPSTREAM", owner.base()),
         ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()),
+        // The PUT is Node's only under the explicit rollback (unset now means the front's own PUT).
+        ("NOEVIA_RUST_MODEL_WRITES", "node".into()),
     ];
     if configured {
         env.push(("MODEL_LOADER_URL", loader.base()));
