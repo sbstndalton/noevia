@@ -5,7 +5,7 @@
 // machine's current configuration gives and recommending a configuration the owner applies on that machine. Nothing
 // on this machine changes: no load, no unload, no inference memory budget, no models.ini, no local evidence.
 //
-// The same safety rules as the local auto-tune (llamacpp-full-autotune.cjs), applied to a server noevia does not run:
+// The same safety rules as the former local auto-tune (Node llamacpp-full-autotune.cjs, deleted), applied to a server noevia does not run:
 //  - scripted, step by step, in a fixed order (STEPS below); never an AI choosing what to try;
 //  - fixed, small, synthetic prompts (the local tune's WORKLOADS and its filler sentence), each with a hard time cap
 //    (STEP_TIMEOUT_MS) and the whole run with one (RUN_TIMEOUT_MS);
@@ -42,7 +42,7 @@ const STEP_TIMEOUT_MS = 60000;
 const RUN_TIMEOUT_MS = 8 * 60000;
 const BODY_CAP = 256 * 1024;
 const PREFILL_SIZES = Object.freeze([1024, 4096, 16384]);
-const FILL_LIMIT_SECONDS = 120; // llamacpp-full-autotune.cjs MODES.fast.defaultSeconds
+const FILL_LIMIT_SECONDS = 120; // the former Node auto-tune MODES.fast.defaultSeconds
 const ACCEPTANCE_FLOOR = 0.5;
 // The local tune's filler sentence; about 16 tokens on the common tokenizers.
 const PAD = 'The garden committee reviewed irrigation, seed orders, volunteer rotas and pump maintenance. ';

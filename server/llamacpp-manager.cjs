@@ -40,7 +40,7 @@ const AVAILABLE_STATES = new Set(['loaded', 'sleeping']);
 const isAvailable = model => AVAILABLE_STATES.has(model.status?.value);
 const alreadyRunning = result => result?.status === 400 && /already running/i.test(JSON.stringify(result?.body ?? ''));
 
-function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJson, presetPath, downloadStatePath, fetchStream, autoconfig = {}, calibrationStatePath, calibrationOptions = {}, publicCalibrator = false, evidenceDir, autotuneStatePath, autotuneOptions = {}, presetWriter = null, inferenceBudget = null, reloadStatePath = null, reloadGuard: reloadGuardOption = null, presetBaselineClient = null, frontAutotune = null, gate = null, gateAdminToken = null, maintenanceAuthority = null, maintenanceGateOptions = {} }) {
+function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJson, presetPath, downloadStatePath, fetchStream, autoconfig = {}, calibrationStatePath, calibrationOptions = {}, publicCalibrator = false, evidenceDir, autotuneOptions = {}, presetWriter = null, inferenceBudget = null, reloadStatePath = null, reloadGuard: reloadGuardOption = null, presetBaselineClient = null, frontAutotune = null, gate = null, gateAdminToken = null, maintenanceAuthority = null, maintenanceGateOptions = {} }) {
   const base = String(baseUrl || '').replace(/\/+$/, '').replace(/\/v1$/, '');
   const url = new URL(base);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw Error('Invalid llama.cpp router URL');
@@ -218,7 +218,7 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
   // model only once no request and no lease is using it.
   async function prepareLoad(model) {
     // #2516: a front-owned run's owed re-read is the front's (rust-autotune-runner.cjs createFrontAutotune).
-    await (autotuner || frontAutotune)?.flushReload?.(model);
+    await frontAutotune?.flushReload?.(model);
     const refusal = await overBudget(model);
     if (refusal) throw Object.assign(Error(refusal.body.error), { status: 409, publicMessage: refusal.body.error, code: refusal.body.code });
   }
@@ -684,17 +684,6 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     const current=sampling?.state==='reported'?sampling.record:null;
     return require('./sampling-recommendation.cjs').resolveSamplingRecommendation({model,sourceValues:current?.value??null,sourceProvenance:current?.provenance??null});
   }
-  async function samplingFor(model){
-    let sampling=null;
-    if(evidenceStore){
-      try{
-        const importLib=require('./model-evidence-import.cjs'),live=await computeIdentity(model);
-        const artifactHash=live?.identity?.artifact?importLib.artifactIdentityHash(live.identity.artifact):null;
-        sampling=importLib.deriveSampling(evidenceStore.list(),{model,artifactHash});
-      }catch{sampling=null;}
-    }
-    return resolveSampling(model,sampling);
-  }
   // Best-effort import of attributable model-card evidence for one model (#266, #2210): the front fetches the
   // card and records it (noevia-rs model_maint/evidence_live.rs `import_evidence`); this queues the request.
   async function importEvidence(model,{checkpoint}={}){
@@ -730,70 +719,10 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
   // required to fit one renewal window, only the lease's hard cap.
   const coveredRequest=(path,options,timeout)=>{try{maintenance.assertCovered(Number(timeout)||0);}catch(e){return Promise.reject(e);}return request(path,options,timeout);};
   const calibrator=presets&&publicCalibrator?require('./llamacpp-calibration.cjs').createCalibrator({request:coveredRequest,rawModels,presets,maintenance,applyUnlocked,invalidateBaseline,conservativeFor,identityFor:tuneIdentity,onResult:({model,status,entry})=>recordEvidence(model,status==='passed'?{category:'context_capacity',result:'passed',value:{ctx:entry.verifiedCtx,appliedCtx:entry.appliedCtx,slots:entry.slots},suite:{name:'native-calibration',version:1},source:'calibration',limitations:[`prompt budget ${entry.promptBudgetSeconds} s`]}:{category:'context_capacity',result:'failed',value:null,suite:{name:'native-calibration',version:1},source:'calibration',limitations:[String(entry.error||'').slice(0,200)]}),stream,stateFile:calibrationStatePath,memoryFloorGib:autoconfig.memoryFloorGib||2,...calibrationOptions}):null;
-  const tuneDeps={identityFor:tuneIdentity,stateFile:autotuneStatePath,memoryFloorGib:autoconfig.memoryFloorGib||2,...(calibrationOptions.readMemory?{readMemory:calibrationOptions.readMemory}:{}),...autotuneOptions};
-  // Internal context checks run under the full tuner's per-model lease; standalone
-  // calibration still acquires the real gate.
-  const managedGate={hold:()=>()=>{}};
-  const autotuner=presets&&autotuneStatePath?require('./llamacpp-full-autotune.cjs').createFullAutotuner({fileMissing:presetFileMissing,request:coveredRequest,rawModels,presets,maintenance,applyUnlocked,invalidateBaseline,identityFor:tuneDeps.identityFor,stateFile:autotuneStatePath,
-      samplingFor,
-      // #1079: a Long tune adds its `<model>-long` section, then the router re-reads models.ini the
-      // way every other noevia write does (recorded for the preset reload guard).
-      longProfiles,reloadRouter:()=>routerReload(120000),
-      readMemory:tuneDeps.readMemory,memoryFloorGib:tuneDeps.memoryFloorGib,
-      ...(autotuneOptions.betweenModelsMs!=null?{betweenModelsMs:autotuneOptions.betweenModelsMs}:{}),
-      ...(autotuneOptions.idleTimeoutMs!=null?{idleTimeoutMs:autotuneOptions.idleTimeoutMs}:{}),
-      // #1062: tests shorten the foreign-client wait and inject the decision.
-      ...Object.fromEntries(['foreignWaitMs','foreignQuietMs','foreignPollMs','contention'].filter(k=>autotuneOptions[k]!=null).map(k=>[k,autotuneOptions[k]])),
-      ...(autotuneOptions.sleep?{sleep:autotuneOptions.sleep}:{}),
-      ...(autotuneOptions.servingChecks?{servingChecks:autotuneOptions.servingChecks}:{}),
-      // #1003: the planner reads the GGUF facts and the sizing budget.
-      ...(autotuneOptions.planner?{planner:autotuneOptions.planner}:{}),
-      planFacts:async model=>{const r=await readModel(model);return r.error?null:{meta:r.meta,modelBytes:r.modelFile.size,mmprojBytes:r.mmproj?.size||0};},
-      budgetGib:()=>{const fault=budgetFaultReason();if(fault)throw Object.assign(new Error(fault),{code:'autoconfig_impl',status:503});return sizingBudgetGib()||require('./inference-budget.cjs').DEFAULT_BUDGET_GIB;},
-      ...(autotuneOptions.planFacts?{planFacts:autotuneOptions.planFacts}:{}),
-      ...(autotuneOptions.budgetGib?{budgetGib:autotuneOptions.budgetGib}:{}),
-      // #1004: tests inject their own advisor (a fake decision service).
-      ...(autotuneOptions.loadAdvisor?{loadAdvisor:autotuneOptions.loadAdvisor}:{}),
-      onResult:async({model,result})=>{for(const [category,value] of [['context_capacity',{ctx:result.context,appliedCtx:result.context,slots:Number(presets.get(model).options.parallel)||1}],['throughput',{rate:result.generation}],...(result.acceptance==null?[]:[['mtp_acceptance',{rate:result.acceptance/100}]])])await recordEvidence(model,{category,result:'passed',value,suite:{name:'full-autotune',version:3},source:'autotune',limitations:['Three deterministic quality smoke probes, not a general quality benchmark','120 s default prompt budget; existing MTP head only',...(result.baseline?.skipped?.length?[`Probes not used (failed at the model's reference settings): ${result.baseline.skipped.map(s=>s.id).join(', ')}`]:[])]});},
-      contextFactory:hooks=>{
-        // Private configured-profile worker client; no public confirmation/auth/HTTP policy.
-        const revision=presets.snapshot().revision;
-        const current=()=>hooks.contextCurrent?.() === true && maintenance.held() && presets.snapshot().revision === revision;
-        const worker=require('./llamacpp-calibration.cjs').createCalibrator({request:coveredRequest,rawModels,presets,applyUnlocked,invalidateBaseline,conservativeFor,identityFor:tuneIdentity,maintenance:managedGate,
-          stream,
-          memoryFloorGib:autoconfig.memoryFloorGib||2,...calibrationOptions,stateFile:undefined,...hooks});
-        const controller=new AbortController();
-        const failed=()=>({ok:false,body:{error:'The context worker state changed or is unavailable.'}});
-        let cancelWait;
-        const departed=new Promise(resolve=>{cancelWait=()=>resolve(failed());});
-        // Cancellation always targets this captured child, even after the parent is cancelled.
-        const compareAndAbort=expected=>{
-          if (typeof expected !== 'string' || expected !== worker.cancellationFacts().token) return {applied:false};
-          // Let the captured worker snapshot its abort targets before signal listeners run.
-          try { return worker.compareAndAbort(expected); }
-          finally { try { controller.abort(); } finally { cancelWait(); } }
-        };
-        const cancel=()=>compareAndAbort(worker.cancellationFacts().token);
-        return {...worker,cancel,compareAndAbort,
-          start:(model,options)=>Promise.race([(async()=>{
-            if (!current() || !Number.isInteger(options?.promptBudgetSeconds)) return failed();
-            const {token}=worker.stateFacts();
-            const row=await worker.listingFacts(model,token,{signal:controller.signal});
-            if (!current() || controller.signal.aborted || !row.rowToken) return failed();
-            const facts=await worker.preparationFacts(model,token,row.rowToken,{signal:controller.signal});
-            if (!current() || controller.signal.aborted || facts.profile?.exists !== true || facts.revision !== revision || !facts.preparedToken || !facts.ladderReady || !facts.identityReady) return failed();
-            // The configured parent has already selected/validated this model and budget.
-            const native=Number(facts.row?.meta?.n_ctx_train)||Number(facts.conservative?.native)||0;
-            const launched=await worker.compareAndLaunch({model,token,rowToken:row.rowToken,preparedToken:facts.preparedToken,
-              plan:{promptBudgetSeconds:options.promptBudgetSeconds,native,base:{}}},{signal:controller.signal,isCurrent:current});
-            return launched.applied ? {ok:true,body:launched.job} : failed();
-          })(),departed]),
-          status:()=>({body:{job:worker.stateFacts().job}}),
-        };
-      }}):null;
+  // Auto-tune is the Rust front's (the autoengine planner, noevia-rs autoengine_tune.rs); no auto-tuner runs here.
   return {
     kind: 'llamacpp', enabled: true, baseUrl: base, headers, request,
-    capabilities: { routing: true, load: true, unload: true, download: true, deleteCached: true, runtimeOptions: false, hardware: false, presets: !!presets, autotune: !!autotuner },
+    capabilities: { routing: true, load: true, unload: true, download: true, deleteCached: true, runtimeOptions: false, hardware: false, presets: !!presets, autotune: !!(presets && frontAutotune) },
     requireEnabled() {},
     listModels, health, load, downloads,
     // noevia#2115: the budget check before a model is used, a lease from the inference gate, and a
@@ -826,7 +755,7 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     chatBarrier: reason => maintenance.barrier(reason),
     requireMaintenanceRecovery: (key, repair, message) => maintenance.requireRecovery(key, repair, message),
     maintenanceRecoveryPending: () => maintenance.recoveryPending(),
-    tuningActive: () => maintenance.held() || calibrator?.stateFacts().job?.status === 'running' || autotuner?.statusFacts().job?.status === 'running' || frontAutotune?.tuningActive?.() === true,
+    tuningActive: () => maintenance.held() || calibrator?.stateFacts().job?.status === 'running' || frontAutotune?.tuningActive?.() === true,
     presetFacts: model => presets?.get(model) ?? null,
     applyPreset,
     // #697: the load guard and the budget, for the proxied benchmark start and the watchdog.
@@ -855,7 +784,7 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     // #2210: waits (bounded) until the front has applied a queued record (recordEvidence's handle).
     evidenceApplied: (handle,options)=>evidenceInbox?evidenceInbox.applied(handle,options):Promise.resolve(true),
     calibration: calibrator ? { stateFacts: calibrator.stateFacts, listingFacts: calibrator.listingFacts, preparationFacts: calibrator.preparationFacts, compareAndLaunch: calibrator.compareAndLaunch, cancellationFacts: calibrator.cancellationFacts, compareAndAbort: calibrator.compareAndAbort, recover: calibrator.recover } : null,
-    autotune: autotuner ? { start: (...args) => { const fault = budgetFaultReason(); return fault ? Promise.resolve({ ok: false, status: 503, body: budgetFaultBody('Auto-tune unavailable', fault) }) : autotuner.start(...args); }, resumeFacts: autotuner.resumeFacts, prepareResume: autotuner.prepareResume, compareAndResume: autotuner.compareAndResume, cancellationFacts: autotuner.cancellationFacts, compareAndAbort: autotuner.compareAndAbort, clearFacts: autotuner.clearFacts, compareAndClear: autotuner.compareAndClear, statusFacts: autotuner.statusFacts, settingsFacts: autotuner.settingsFacts, commitSettings: autotuner.commitSettings, recover: autotuner.recover, scanFacts: autotuner.scanFacts } : null,
+    autotune: null,
     // noevia#2115: the gate refuses to unload a model in use (409 `model_in_use`); `unloadAnyway` is the
     // admin's choice to end what it is answering, and needs INFERENCE_GATE_ADMIN_TOKEN.
     unload: model => mutate(()=>post('/models/unload', { model })),

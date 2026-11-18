@@ -6,8 +6,8 @@
 // hold and applies the preset editor's profile under the same hold. It also runs the MTP artifact check
 // (GET /api/models/mtp-artifact, administrators only there) and the pull (POST /api/models/pull, model_pull_routes.rs),
 // whose download it records in this process's tracker (rust-model-downloads-bridge.cjs). This process then refuses those
-// requests before authentication, so a direct request on its port cannot write beside the front. Unset (the default),
-// nothing here changes anything: routes/models.cjs answers them all as before.
+// requests before authentication, so a direct request on its port cannot write beside the front. This is the default;
+// only NOEVIA_RUST_MODEL_WRITES=node (rollback) leaves them to routes/models.cjs.
 //
 // The budget this process enforces is read from the settings row on every use (inference-budget.cjs), so the front's save
 // takes effect here at once.
@@ -19,8 +19,8 @@ const OWNED_GETS = Object.freeze(['/api/models/mtp-artifact']);
 const OWNED_POSTS = Object.freeze(['/api/models/pull']);
 const ROUTE_REFUSAL = Object.freeze({ error: 'The model writes, MTP artifact check and pull are owned by the Rust front.', code: 'RUST_MODEL_WRITES_OWNED' });
 
-/** Whether the front answers the two PUTs (the switch is exactly `rust`). */
-const frontOwns = (env = process.env) => env[SWITCH] === 'rust';
+/** Whether the front answers them (always, unless the switch is exactly `node`: the rollback value). */
+const frontOwns = (env = process.env) => env[SWITCH] !== 'node';
 
 /** True for the exact pathnames the front answers (routes/models.cjs compares `p === '/api/models/...'`). */
 const owned = (method, pathname) => (method === 'PUT' && OWNED_PATHS.includes(pathname)) || (method === 'GET' && OWNED_GETS.includes(pathname))

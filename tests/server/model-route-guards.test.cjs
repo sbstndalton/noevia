@@ -6,7 +6,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { Readable } = require('node:stream');
 const { createModelRoutes } = require('../../server/routes/models.cjs');
-const { createFullAutotuner, newModel } = require('../../server/llamacpp-full-autotune.cjs');
 
 const LAYA_KEY = 'files/laya_multilingual_f16.gguf';
 const SCAN = { models: [{ key: LAYA_KEY, modelId: 'laya_multilingual_f16', sections: [] }, { key: 'files/other.gguf', modelId: 'other', sections: [] }] };
@@ -84,30 +83,4 @@ test('internal error text is not sent to the client', async (t) => {
   // noevia-rs tests/model_reload.rs): a POST that reaches this route does not run the manager at all.
   await f.call('POST', '/api/models/presets/reload', {});
   assert.deepEqual(f.sent.pop(), { status: 405, body: { error: 'Method not allowed' } });
-});
-
-function tuner(t, rows) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-tune-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const stateFile = path.join(dir, 'tune.json');
-  return { stateFile, make: () => createFullAutotuner({
-    request: async () => ({ ok: true, body: {} }), rawModels: rows,
-    presets: { snapshot: () => ({ revision: 'r1' }), get: () => ({ exists: true, defaults: {}, options: {} }) },
-    maintenance: { enter: () => () => {} }, applyUnlocked: async () => ({ ok: true }), identityFor: async m => ({ model: m }), stateFile,
-  }) };
-}
-
-test('resume metadata protects a queued Laya --model path under a neutral id', async (t) => {
-  const f = tuner(t, async () => ({ ok: true, body: { data: [{ id: 'router-a', status: { args: ['--model', '/m/Laya_Multilingual_F16.gguf'] } }] } }));
-  const job = { id: 'j', status: 'interrupted', _revision: 'r1', model: 'router-a', bulk: true, log: [], queueProgress: { done: 0, total: 1 }, models: [newModel('router-a')] };
-  fs.writeFileSync(f.stateFile, JSON.stringify({ history: {}, job }));
-  const actor = f.make();
-  const facts = await actor.prepareResume(actor.resumeFacts().token, { stage: 'listing' });
-  assert.equal(facts.applied, true);
-  assert.deepEqual(facts.models, [{ index: 0, system: true, modelListed: true, baseListed: false }]);
-  // The native route chooses this exact patch; the actor only applies it conditionally.
-  const r = actor.compareAndResume(facts.token, { kind: 'filter', keep: [], skipped: [{ index: 0, reason: 'System routing model — not tuned' }], complete: true, model: null });
-  assert.equal(r.applied, true);
-  assert.equal(r.publicJob.status, 'passed');
-  assert.deepEqual(r.publicJob.skipped, [{ model: 'router-a', reason: 'System routing model — not tuned' }]);
 });

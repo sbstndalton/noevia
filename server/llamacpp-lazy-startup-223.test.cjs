@@ -17,7 +17,7 @@ const AUTOCONFIG = path.join(__dirname, 'llamacpp-autoconfig.cjs');
 const CALIBRATION = path.join(__dirname, 'llamacpp-calibration.cjs');
 const HOST = path.join(__dirname, 'llamacpp-autoconfig-host.cjs');
 // 30 since #2303 moved calibration public validation to Rust; 31 since #2189 moved the suggestion and the estimate to the Rust front (noevia-rs model_sizing.rs).
-const EXPECTED_RAN = 30;
+const EXPECTED_RAN = 25; // five auto-tune cases left with the deleted Node auto-tuner
 
 let ran = 0;
 test.after(() => { assert.equal(ran, skipWasm ? 0 : EXPECTED_RAN, 'every guarded body must have run'); });
@@ -69,16 +69,16 @@ async function settle(m) {
   assert.notEqual(m.calibration.stateFacts().job?.status, 'running', 'the cancelled calibration must stop');
 }
 
-function synthetic(t, { autoconfig = {}, inferenceBudget, native, autotuneOptions } = {}) {
+function synthetic(t, { autoconfig = {}, inferenceBudget, native } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lazy-223-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.writeFileSync(path.join(dir, 'q.gguf'), gguf(HEADER));
   const ini = path.join(dir, 'models.ini');
   fs.writeFileSync(ini, INI);
   const calls = [], state = { small: 'unloaded' };
-  const m = createModelManager({ kind: 'llamacpp', baseUrl: 'http://synthetic', presetPath: ini, publicCalibrator: true, calibrationStatePath: path.join(dir, 'cal.json'), autotuneStatePath: path.join(dir, 'tune.json'), gate: require('./fixtures/fake-inference-gate.cjs').fakeGate(),
+  const m = createModelManager({ kind: 'llamacpp', baseUrl: 'http://synthetic', presetPath: ini, publicCalibrator: true, calibrationStatePath: path.join(dir, 'cal.json'), gate: require('./fixtures/fake-inference-gate.cjs').fakeGate(),
     autoconfig: { modelsPath: dir, cacheRamMaxMib: 1024, ...autoconfig }, ...(inferenceBudget ? { inferenceBudget } : {}),
-    calibrationOptions: { sleep: async () => {}, readMemory: () => 20 }, ...(autotuneOptions ? { autotuneOptions } : {}),
+    calibrationOptions: { sleep: async () => {}, readMemory: () => 20 },
     fetchJson: async (url, options = {}) => {
       const p = new URL(url).pathname;
       calls.push(`${options.method || 'GET'} ${p}`);
@@ -182,91 +182,6 @@ test('calibration: with the real evaluator a prepared worker launches and can be
   await settle(m);
 });
 
-// ---- auto-tune: the ladder fault refuses instead of falling back to the standard order ----------------------
-
-async function tuneSettled(m) {
-  for (let i = 0; i < 400 && m.autotune.statusFacts().job?.status === 'running'; i++) await new Promise((resolve) => setTimeout(resolve, 25));
-  return m.autotune.statusFacts().job;
-}
-const TUNE = { confirmPause: true, promptBudgetSeconds: 30 };
-
-test('auto-tune: a CTX_CANDIDATES getter fault refuses start() with 503 autoconfig_impl before any hold or write', { skip: skipWasm }, async (t) => {
-  const mods = freshModules(t);
-  Object.defineProperty(mods.autoconfig(), 'CTX_CANDIDATES', { get() { throw new Error('synthetic getter fault'); }, configurable: true, enumerable: true });
-  const { m, calls, ini } = synthetic(t, { native: 32768, inferenceBudget: { budgetGib: () => 64 } });
-  const before = fs.readFileSync(ini, 'utf8');
-  const r = await m.autotune.start('small', TUNE);
-  ran++;
-  assert.equal(r.ok, false); assert.equal(r.status, 503); assert.equal(r.body.code, 'autoconfig_impl');
-  assert.match(r.body.error, /^Auto-tune is unavailable: .*context ladder/);
-  assert.ok(!m.autotune.statusFacts().job, 'no job record');
-  assert.equal(m.tuningActive(), false, 'the gate was never held');
-  assert.equal(fs.readFileSync(ini, 'utf8'), before);
-  assert.deepEqual(WRITES(calls), [], calls.join('\n'));
-  // Validation still answers first and unchanged.
-  assert.equal((await m.autotune.start('small', { promptBudgetSeconds: 30 })).status, 400);
-});
-
-test('auto-tune: an evaluator-wide fault refuses start() the same way and loads nothing', { skip: skipWasm }, async (t) => {
-  const probe = faultyEvaluator(t);
-  freshModules(t);
-  const { m, calls, ini } = synthetic(t, { native: 32768, inferenceBudget: { budgetGib: () => 64 } });
-  const before = fs.readFileSync(ini, 'utf8');
-  const r = await m.autotune.start('small', TUNE);
-  ran++;
-  assert.ok(probe.ran > 0);
-  assert.equal(r.status, 503); assert.equal(r.body.code, 'autoconfig_impl');
-  assert.ok(!m.autotune.statusFacts().job);
-  assert.equal(fs.readFileSync(ini, 'utf8'), before);
-  assert.deepEqual(WRITES(calls), [], calls.join('\n'));
-});
-
-test('auto-tune: an autoconfig_impl refusal while planning stops the job with its own reason, not the standard-order fallback', { skip: skipWasm }, async (t) => {
-  freshModules(t);
-  const refusal = Object.assign(new Error('synthetic sizing refusal'), { code: 'autoconfig_impl', status: 503 });
-  const { m, calls, ini } = synthetic(t, { native: 32768, inferenceBudget: { budgetGib: () => 64 }, autotuneOptions: { budgetGib: () => { throw refusal; } } });
-  const before = fs.readFileSync(ini, 'utf8');
-  const r = await m.autotune.start('small', TUNE);
-  assert.equal(r.status, 202, 'the ladder is readable, so the run is accepted');
-  const job = await tuneSettled(m);
-  ran++;
-  assert.equal(job.status, 'failed');
-  assert.match(job.error, /synthetic sizing refusal/);
-  assert.ok(!(job.log || []).some((line) => /standard tuning order/.test(JSON.stringify(line))), 'no silent fallback to the standard order');
-  assert.equal(fs.readFileSync(ini, 'utf8'), before, 'the preset is untouched');
-  assert.ok(!calls.includes('POST /models/load'), calls.join('\n'));
-});
-
-test('auto-tune: a planning failure that is not a refusal still falls back to the standard order (unchanged)', { skip: skipWasm }, async (t) => {
-  freshModules(t);
-  const { m } = synthetic(t, { native: 32768, inferenceBudget: { budgetGib: () => 64 }, autotuneOptions: { planFacts: async () => { throw new Error('model file unreadable'); } } });
-  const r = await m.autotune.start('small', TUNE);
-  assert.equal(r.status, 202);
-  m.autotune.compareAndAbort(m.autotune.cancellationFacts().token);
-  const job = await tuneSettled(m);
-  ran++;
-  assert.notEqual(job?.status, 'running');
-  assert.ok(!/synthetic|autoconfig_impl/.test(String(job?.error || '')), String(job?.error));
-});
-
-// ---- manager: a boot-time budget fault refuses the dependent features per request --------------------------
-
-test('manager: with a budget fault and no other budget, auto-tune refuses with the reason (503)', { skip: skipWasm }, async (t) => {
-  const { m, calls, ini } = synthetic(t, { autoconfig: { budgetGib: 0, budgetFault: FAULT_REASON } });
-  const before = fs.readFileSync(ini, 'utf8');
-  for (const [what, call, prefix] of [
-    ['autotune', () => m.autotune.start('small', { confirmPause: true, promptBudgetSeconds: 30 }), 'Auto-tune unavailable'],
-  ]) {
-    const r = await call();
-    ran++;
-    assert.equal(r.ok, false, what); assert.equal(r.status, 503, what);
-    assert.equal(r.body.code, 'autoconfig_impl', what);
-    assert.equal(r.body.error, `${prefix}: ${FAULT_REASON}`, what);
-    assert.equal(r.body.values, undefined, `${what}: no settings are ever suggested under a fault`);
-  }
-  assert.equal(fs.readFileSync(ini, 'utf8'), before);
-  assert.deepEqual(WRITES(calls), [], calls.join('\n'));
-});
 
 test('manager: a budget fault supplies no figure: sizing stays 0 and calibration starts from no guessed values', { skip: skipWasm }, async (t) => {
   const { m } = synthetic(t, { autoconfig: { budgetGib: 0, budgetFault: FAULT_REASON } });
