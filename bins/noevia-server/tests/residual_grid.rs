@@ -153,6 +153,9 @@ async fn front(up: SocketAddr, data: &Path) -> SocketAddr {
     env.insert("UI_DATA_DIR", data.display().to_string());
     env.insert("NOEVIA_WEB_DIST", data.join("dist").display().to_string());
     env.insert("PUBLIC_ORIGIN", ORIGIN.into());
+    // The fixture's stack ran in UTC (its usage bodies say so); without this the front takes the
+    // build host's zone (/etc/localtime) and the usage routes differ on a non-UTC host.
+    env.insert("TZ", "UTC".into());
     // As tools/front/replay-front.sh: the directory sources point at a closed port.
     env.insert("NOEVIA_QA_MCP_REGISTRY", "http://127.0.0.1:9".into());
     env.insert(

@@ -453,10 +453,11 @@ owner = "rust"
 path = "/api/diary/workspace-import"
 owner = "rust"
 
-# The embedding role's settings (noevia-core routes/embedding.cjs), listed for the web client at web.ref.
-# Track R11: Node's unless NOEVIA_RUST_EMBEDDING_ADMIN=rust, when the front answers every method of
-# the exact path (bins/noevia-server embedding_admin_routes.rs, dispatched in lib.rs; ownership
-# switches in this file are retired, #1071) and core refuses it (core rust-embedding-admin.cjs).
+# The embedding role's settings, listed for the web client at web.ref. Track R11: the front answers
+# every method of the exact WHATWG path itself, always (bins/noevia-server embedding_admin_routes.rs,
+# dispatched in lib.rs before the table's proxy; NOEVIA_RUST_EMBEDDING_ADMIN is retired) and core
+# refuses it before authentication (core rust-embedding-admin.cjs; routes/embedding.cjs is deleted).
+# The row stays owner = "node" only because the dispatch is by exact WHATWG pathname, not the table.
 [[route]]
 path = "/api/embedding"
 owner = "node"
@@ -1064,16 +1065,18 @@ owner = "rust"
 methods = ["GET"]
 
 [[route]]
-# GET/provider capability and every non-PUT method remain explicitly Node-owned.
+# GET (the resolved effort and provider mode) and PUT; every other method is the front's residual
+# 405 (residual_fallback.rs). NOEVIA_RUST_SETTINGS_ROUTES is retired.
 path = "/api/reasoning-settings"
 owner = "rust"
-methods = ["PUT"]
+methods = ["GET", "PUT"]
 
 [[route]]
-# M6 (#1305): GET only; PUT and every other method stay Node-owned (preferences and projects writes).
+# M6 (#1305) GET, track R12 PUT (preferences and projects writes); every other method is the
+# front's residual 405 (residual_fallback.rs). NOEVIA_RUST_SETTINGS_ROUTES is retired.
 path = "/api/routing-default"
 owner = "rust"
-methods = ["GET"]
+methods = ["GET", "PUT"]
 
 [[route]]
 path = "/api/routing-mode"

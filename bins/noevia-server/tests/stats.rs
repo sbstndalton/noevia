@@ -285,17 +285,18 @@ async fn signed_in_members_and_admins_get_nodes_bytes_signed_out_get_401() {
     assert_eq!((status, body.as_str()), (200, BODY));
     assert_eq!(listings.load(Ordering::SeqCst), 1);
 
-    // Every other method, and the trailing-slash path Node does not match, stay Node's (502 here).
-    for (m, p) in [
-        ("HEAD", "/api/stats"),
-        ("POST", "/api/stats"),
-        ("PUT", "/api/stats"),
-        ("DELETE", "/api/stats"),
-        ("GET", "/api/stats/"),
+    // Every other method, and the trailing-slash path Node does not match, get Node's recorded
+    // 405 / 404 from the front's residual (never the dead upstream, 502 here).
+    for (m, p, want) in [
+        ("HEAD", "/api/stats", 405),
+        ("POST", "/api/stats", 405),
+        ("PUT", "/api/stats", 405),
+        ("DELETE", "/api/stats", 405),
+        ("GET", "/api/stats/", 404),
     ] {
         assert_eq!(
             call(addr, m, p, ADMIN, Some("csrf")).await.0,
-            502,
+            want,
             "{m} {p}"
         );
     }
