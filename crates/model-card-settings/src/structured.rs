@@ -3,8 +3,8 @@
 //! carrying them is skipped as invalid.
 
 use crate::{
-    prov, CardSettings, Provenance, Confidence, Field, Knob, Locator, Mode, RejectReason, RopeKind, RopeScaling,
-    SkipReason, SourceKind, MAX_TEMPLATE_BYTES,
+    prov, CardSettings, Confidence, Field, Knob, Locator, Mode, Provenance, RejectReason, RopeKind,
+    RopeScaling, SkipReason, SourceKind, MAX_TEMPLATE_BYTES,
 };
 use serde_json::{Map, Value};
 
@@ -65,8 +65,14 @@ pub(crate) fn generation_config(out: &mut CardSettings, text: &str, rev: &str) {
         let Some(v) = obj.get(key) else { continue };
         let p = prov(kind, rev, Locator::Key(key.into()));
         match v.as_f64() {
-            Some(n) if v.is_number() => out.offer_knob(Mode::DEFAULT, knob, n, p, Confidence::StructuredKey),
-            _ => out.reject(&format!("default/{}", knob.name()), p, RejectReason::WrongType),
+            Some(n) if v.is_number() => {
+                out.offer_knob(Mode::DEFAULT, knob, n, p, Confidence::StructuredKey)
+            }
+            _ => out.reject(
+                &format!("default/{}", knob.name()),
+                p,
+                RejectReason::WrongType,
+            ),
         }
     }
 }
@@ -83,7 +89,10 @@ fn lookup<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<(&'a Value, Stri
 }
 
 fn int_in(v: &Value, max: f64) -> Result<u64, RejectReason> {
-    let n = v.as_f64().filter(|_| v.is_number()).ok_or(RejectReason::WrongType)?;
+    let n = v
+        .as_f64()
+        .filter(|_| v.is_number())
+        .ok_or(RejectReason::WrongType)?;
     if !n.is_finite() {
         return Err(RejectReason::NotFinite);
     }
@@ -104,7 +113,13 @@ pub(crate) fn config(out: &mut CardSettings, text: &str, rev: &str) {
     let mut max_pos = None;
     if let Some((v, path)) = lookup(&obj, "max_position_embeddings") {
         let p = prov(kind, rev, Locator::Key(path));
-        match int_in(v, MAX_CONTEXT).and_then(|n| if n == 0 { Err(RejectReason::OutOfRange) } else { Ok(n) }) {
+        match int_in(v, MAX_CONTEXT).and_then(|n| {
+            if n == 0 {
+                Err(RejectReason::OutOfRange)
+            } else {
+                Ok(n)
+            }
+        }) {
             Ok(n) => max_pos = Some((n, p)),
             Err(r) => out.reject("native_context", p, r),
         }
@@ -113,7 +128,10 @@ pub(crate) fn config(out: &mut CardSettings, text: &str, rev: &str) {
     let mut scaling = None;
     if let Some((Value::Object(r), path)) = rope {
         let p = prov(kind, rev, Locator::Key(path));
-        let t = r.get("rope_type").or_else(|| r.get("type")).and_then(Value::as_str);
+        let t = r
+            .get("rope_type")
+            .or_else(|| r.get("type"))
+            .and_then(Value::as_str);
         let rk = match t {
             Some("yarn") => Some(RopeKind::Yarn),
             Some("linear") => Some(RopeKind::Linear),
@@ -123,7 +141,9 @@ pub(crate) fn config(out: &mut CardSettings, text: &str, rev: &str) {
             _ => None, // "default", absent or unknown: no scaling claimed
         };
         if let Some(rk) = rk {
-            let factor = r.get("factor").and_then(|f| f.as_f64().filter(|_| f.is_number()));
+            let factor = r
+                .get("factor")
+                .and_then(|f| f.as_f64().filter(|_| f.is_number()));
             match factor {
                 Some(f) if f.is_finite() && f > 1.0 && f <= 64.0 => {
                     let orig = match r.get("original_max_position_embeddings") {
@@ -131,7 +151,11 @@ pub(crate) fn config(out: &mut CardSettings, text: &str, rev: &str) {
                         Some(o) => match int_in(o, MAX_CONTEXT) {
                             Ok(n) if n > 0 => Some(n),
                             Ok(_) => {
-                                out.reject("rope_scaling.original_context", p.clone(), RejectReason::OutOfRange);
+                                out.reject(
+                                    "rope_scaling.original_context",
+                                    p.clone(),
+                                    RejectReason::OutOfRange,
+                                );
                                 None
                             }
                             Err(e) => {
@@ -149,7 +173,9 @@ pub(crate) fn config(out: &mut CardSettings, text: &str, rev: &str) {
                         p,
                     ));
                 }
-                Some(f) if !f.is_finite() => out.reject("rope_scaling.factor", p, RejectReason::NotFinite),
+                Some(f) if !f.is_finite() => {
+                    out.reject("rope_scaling.factor", p, RejectReason::NotFinite)
+                }
                 Some(_) => out.reject("rope_scaling.factor", p, RejectReason::OutOfRange),
                 None => out.reject("rope_scaling.factor", p, RejectReason::WrongType),
             }
@@ -162,9 +188,16 @@ pub(crate) fn config(out: &mut CardSettings, text: &str, rev: &str) {
                 let np = if s.original_context.is_some() {
                     sp.clone()
                 } else {
-                    max_pos.as_ref().map(|m| m.1.clone()).unwrap_or_else(|| sp.clone())
+                    max_pos
+                        .as_ref()
+                        .map(|m| m.1.clone())
+                        .unwrap_or_else(|| sp.clone())
                 };
-                out.offer_field(|c| &mut c.native_context, field(native, np), "native_context");
+                out.offer_field(
+                    |c| &mut c.native_context,
+                    field(native, np),
+                    "native_context",
+                );
                 let scaled = (native as f64 * s.factor).floor();
                 let max = max_pos.as_ref().map_or(0, |m| m.0);
                 if scaled <= MAX_CONTEXT {
@@ -174,10 +207,18 @@ pub(crate) fn config(out: &mut CardSettings, text: &str, rev: &str) {
                     out.reject("max_context", sp.clone(), RejectReason::OutOfRange);
                 }
             }
-            out.offer_field(|c| &mut c.rope_scaling, field(*s, sp.clone()), "rope_scaling");
+            out.offer_field(
+                |c| &mut c.rope_scaling,
+                field(*s, sp.clone()),
+                "rope_scaling",
+            );
         }
         (None, Some((n, p))) => {
-            out.offer_field(|c| &mut c.native_context, field(*n, p.clone()), "native_context");
+            out.offer_field(
+                |c| &mut c.native_context,
+                field(*n, p.clone()),
+                "native_context",
+            );
             out.offer_field(|c| &mut c.max_context, field(*n, p.clone()), "max_context");
         }
         (None, None) => {}

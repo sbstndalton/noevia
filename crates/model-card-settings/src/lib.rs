@@ -425,7 +425,10 @@ pub struct CardSettings {
     pub truncated: bool,
 }
 
-fn modes_by_name<S: serde::Serializer>(modes: &BTreeMap<Mode, ModeSettings>, ser: S) -> Result<S::Ok, S::Error> {
+fn modes_by_name<S: serde::Serializer>(
+    modes: &BTreeMap<Mode, ModeSettings>,
+    ser: S,
+) -> Result<S::Ok, S::Error> {
     ser.collect_map(modes.iter().map(|(m, v)| (m.name(), v)))
 }
 
@@ -538,7 +541,14 @@ impl CardSettings {
     }
 
     /// Offer a checked knob value for a mode.
-    pub(crate) fn offer_knob(&mut self, mode: Mode, knob: Knob, raw: f64, prov: Provenance, confidence: Confidence) {
+    pub(crate) fn offer_knob(
+        &mut self,
+        mode: Mode,
+        knob: Knob,
+        raw: f64,
+        prov: Provenance,
+        confidence: Confidence,
+    ) {
         let value = match knob.check(raw) {
             Ok(v) => v,
             Err(reason) => {
@@ -576,7 +586,13 @@ impl CardSettings {
         what: &str,
     ) {
         let mut slot = pick(self).take();
-        Self::offer(&mut self.conflicts, &mut self.truncated, &mut slot, new, what);
+        Self::offer(
+            &mut self.conflicts,
+            &mut self.truncated,
+            &mut slot,
+            new,
+            what,
+        );
         *pick(self) = slot;
     }
 
@@ -593,7 +609,11 @@ impl CardSettings {
 
     pub(crate) fn add_flag(&mut self, f: Field<EngineFlag>) {
         // One value per flag name: the first (better-trusted sources are read first) is kept.
-        if let Some(old) = self.engine_flags.iter().find(|o| o.value.name == f.value.name) {
+        if let Some(old) = self
+            .engine_flags
+            .iter()
+            .find(|o| o.value.name == f.value.name)
+        {
             if old.value != f.value {
                 let c = Conflict {
                     what: format!("engine_flag {}", f.value.name),
@@ -638,7 +658,10 @@ impl CardSettings {
         match self.thinking_toggle.as_ref().map(|f| f.value) {
             Some(ThinkingToggle::None) => false,
             Some(_) => true,
-            None => self.thinking_default.as_ref().is_some_and(|f| f.value != ThinkingDefault::Off),
+            None => self
+                .thinking_default
+                .as_ref()
+                .is_some_and(|f| f.value != ThinkingDefault::Off),
         }
     }
 
@@ -648,7 +671,11 @@ impl CardSettings {
     /// the engine's own default min_p of 0.05). The penalties are only set when the card gives them.
     pub fn recommended(&self) -> Recommended {
         let think = self.can_think();
-        let r = if think { Reasoning::Thinking } else { Reasoning::NonThinking };
+        let r = if think {
+            Reasoning::Thinking
+        } else {
+            Reasoning::NonThinking
+        };
         let candidates = [
             Mode::new(r, Some(Task::General)),
             Mode::new(r, None),

@@ -32,7 +32,10 @@ impl Card {
 
     pub fn parse_at(&self, rev: &str) -> CardSettings {
         fn s<'a>(b: &'a Option<Vec<u8>>, rev: &'a str) -> Option<Source<'a>> {
-            b.as_deref().map(|bytes| Source { bytes, revision: rev })
+            b.as_deref().map(|bytes| Source {
+                bytes,
+                revision: rev,
+            })
         }
         parse(&Inputs {
             readme: s(&self.readme, rev),

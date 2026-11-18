@@ -73,12 +73,24 @@ fn knob_of(key: &str) -> Option<Knob> {
 /// The task is the earliest task word, so "General (chat, tool use, agents, coding)" is general.
 fn classify(label: &str) -> (Option<Reasoning>, Option<Task>) {
     let l = label.to_ascii_lowercase();
-    let reasoning = if ["non-thinking", "non thinking", "nothink", "instruct mode", "instruct (", "thinking off", "reasoning off", "without thinking"]
+    let reasoning = if [
+        "non-thinking",
+        "non thinking",
+        "nothink",
+        "instruct mode",
+        "instruct (",
+        "thinking off",
+        "reasoning off",
+        "without thinking",
+    ]
+    .iter()
+    .any(|w| l.contains(w))
+    {
+        Some(Reasoning::NonThinking)
+    } else if ["thinking", "reasoning mode", "reasoning on"]
         .iter()
         .any(|w| l.contains(w))
     {
-        Some(Reasoning::NonThinking)
-    } else if ["thinking", "reasoning mode", "reasoning on"].iter().any(|w| l.contains(w)) {
         Some(Reasoning::Thinking)
     } else {
         None
@@ -101,7 +113,9 @@ fn classify(label: &str) -> (Option<Reasoning>, Option<Task>) {
 
 fn is_label_line(line: &str) -> bool {
     let t = line.trim();
-    t.starts_with('#') || (t.ends_with(':') && t.len() <= 120) || (t.starts_with("**") && t.ends_with("**"))
+    t.starts_with('#')
+        || (t.ends_with(':') && t.len() <= 120)
+        || (t.starts_with("**") && t.ends_with("**"))
 }
 
 fn tokens(digits: &str, k: bool) -> Option<f64> {
@@ -109,7 +123,13 @@ fn tokens(digits: &str, k: bool) -> Option<f64> {
     Some(if k { n * 1024.0 } else { n })
 }
 
-pub(crate) fn scan(out: &mut CardSettings, body: &str, first_line: u32, kind: SourceKind, rev: &str) {
+pub(crate) fn scan(
+    out: &mut CardSettings,
+    body: &str,
+    first_line: u32,
+    kind: SourceKind,
+    rev: &str,
+) {
     let Some(r) = rules() else { return };
     let mut section = (None, None);
     for (i, line) in body.lines().enumerate() {
@@ -121,7 +141,9 @@ pub(crate) fn scan(out: &mut CardSettings, body: &str, first_line: u32, kind: So
         let mut found: Vec<(usize, Knob, f64)> = Vec::new();
         let mut masked = line.to_string();
         for c in r.slash_pair.captures_iter(line) {
-            let (Some(all), Some(k1), Some(k2), Some(v1), Some(v2)) = (c.get(0), c.get(1), c.get(2), c.get(3), c.get(4)) else {
+            let (Some(all), Some(k1), Some(k2), Some(v1), Some(v2)) =
+                (c.get(0), c.get(1), c.get(2), c.get(3), c.get(4))
+            else {
                 continue;
             };
             for (k, v) in [(k1, v1), (k2, v2)] {
@@ -132,7 +154,9 @@ pub(crate) fn scan(out: &mut CardSettings, body: &str, first_line: u32, kind: So
             masked.replace_range(all.range(), &" ".repeat(all.len()));
         }
         for c in r.pair.captures_iter(&masked) {
-            let (Some(all), Some(k), Some(v)) = (c.get(0), c.get(1), c.get(2)) else { continue };
+            let (Some(all), Some(k), Some(v)) = (c.get(0), c.get(1), c.get(2)) else {
+                continue;
+            };
             if let (Some(knob), Ok(val)) = (knob_of(k.as_str()), v.as_str().parse::<f64>()) {
                 found.push((all.start(), knob, val));
             }
@@ -157,8 +181,17 @@ pub(crate) fn scan(out: &mut CardSettings, body: &str, first_line: u32, kind: So
         }
 
         if let Some(c) = r.max_output.captures(line) {
-            if let Some(v) = c.get(1).and_then(|d| tokens(d.as_str(), c.get(2).is_some())) {
-                out.offer_knob(Mode::DEFAULT, Knob::MaxOutputTokens, v, p(), Confidence::BodyPattern);
+            if let Some(v) = c
+                .get(1)
+                .and_then(|d| tokens(d.as_str(), c.get(2).is_some()))
+            {
+                out.offer_knob(
+                    Mode::DEFAULT,
+                    Knob::MaxOutputTokens,
+                    v,
+                    p(),
+                    Confidence::BodyPattern,
+                );
             }
         }
 
@@ -182,7 +215,9 @@ pub(crate) fn scan(out: &mut CardSettings, body: &str, first_line: u32, kind: So
 
         if !line.to_ascii_lowercase().contains("at least") {
             if let Some(c) = r.context.captures(line) {
-                let v = c.get(1).and_then(|d| tokens(d.as_str(), c.get(2).is_some()));
+                let v = c
+                    .get(1)
+                    .and_then(|d| tokens(d.as_str(), c.get(2).is_some()));
                 match v {
                     Some(v) if v.is_finite() && v >= 1.0 && v <= 16_777_216.0 => {
                         let f = Field {
@@ -210,12 +245,23 @@ mod tests {
 
     #[test]
     fn labels() {
-        assert_eq!(classify("Thinking mode for general tasks: "), (Some(Reasoning::Thinking), Some(Task::General)));
+        assert_eq!(
+            classify("Thinking mode for general tasks: "),
+            (Some(Reasoning::Thinking), Some(Task::General))
+        );
         assert_eq!(
             classify("Instruct (or non-thinking) mode for reasoning tasks: "),
             (Some(Reasoning::NonThinking), Some(Task::Reasoning))
         );
-        assert_eq!(classify("**General** (chat, tool use, agents, coding): "), (None, Some(Task::General)));
-        assert_eq!(classify("Use the following standardized sampling configuration across all use cases: "), (None, None));
+        assert_eq!(
+            classify("**General** (chat, tool use, agents, coding): "),
+            (None, Some(Task::General))
+        );
+        assert_eq!(
+            classify(
+                "Use the following standardized sampling configuration across all use cases: "
+            ),
+            (None, None)
+        );
     }
 }

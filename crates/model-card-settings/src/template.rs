@@ -33,11 +33,19 @@ fn rules() -> Option<&'static Rules> {
 
 /// The 1-based line of a byte offset (bounded: the text is at most the template cap).
 fn line_of(text: &str, at: usize) -> u32 {
-    let n = text.get(..at).map_or(0, |s| s.bytes().filter(|&b| b == b'\n').count());
+    let n = text
+        .get(..at)
+        .map_or(0, |s| s.bytes().filter(|&b| b == b'\n').count());
     u32::try_from(n + 1).unwrap_or(u32::MAX)
 }
 
-pub(crate) fn scan(out: &mut CardSettings, text: &str, kind: SourceKind, rev: &str, key: Option<&str>) {
+pub(crate) fn scan(
+    out: &mut CardSettings,
+    text: &str,
+    kind: SourceKind,
+    rev: &str,
+    key: Option<&str>,
+) {
     let Some(r) = rules() else { return };
     // Inside tokenizer_config.json the template is one JSON string: cite the key, not a line.
     let loc = |at: usize| match key {
@@ -68,12 +76,17 @@ pub(crate) fn scan(out: &mut CardSettings, text: &str, kind: SourceKind, rev: &s
         (ThinkingToggle::EnableThinkingKwarg, at)
     } else if let Some(at) = text.find("<|think|>") {
         (ThinkingToggle::SystemTag, at)
-    } else if let (Some(_), Some(at)) = (text.find("add_generation_prompt"), text.rfind("<think>")) {
+    } else if let (Some(_), Some(at)) = (text.find("add_generation_prompt"), text.rfind("<think>"))
+    {
         (ThinkingToggle::AlwaysOn, at)
     } else {
         (ThinkingToggle::None, 0)
     };
-    out.offer_field(|c| &mut c.thinking_toggle, field(toggle, at_prov(at)), "thinking_toggle");
+    out.offer_field(
+        |c| &mut c.thinking_toggle,
+        field(toggle, at_prov(at)),
+        "thinking_toggle",
+    );
 
     let default = match toggle {
         ThinkingToggle::AlwaysOn => Some((ThinkingDefault::Always, at)),
@@ -81,18 +94,33 @@ pub(crate) fn scan(out: &mut CardSettings, text: &str, kind: SourceKind, rev: &s
         ThinkingToggle::None => None,
         ThinkingToggle::EnableThinkingKwarg => {
             if let Some(c) = r.default_filter.captures(text) {
-                let on = c.get(1).is_some_and(|v| v.as_str().eq_ignore_ascii_case("true"));
+                let on = c
+                    .get(1)
+                    .is_some_and(|v| v.as_str().eq_ignore_ascii_case("true"));
                 let at = c.get(0).map_or(at, |m| m.start());
-                Some((if on { ThinkingDefault::On } else { ThinkingDefault::Off }, at))
+                Some((
+                    if on {
+                        ThinkingDefault::On
+                    } else {
+                        ThinkingDefault::Off
+                    },
+                    at,
+                ))
             } else if let Some(m) = r.default_on.find(text) {
                 Some((ThinkingDefault::On, m.start()))
             } else {
-                r.default_off.find(text).map(|m| (ThinkingDefault::Off, m.start()))
+                r.default_off
+                    .find(text)
+                    .map(|m| (ThinkingDefault::Off, m.start()))
             }
         }
     };
     if let Some((d, at)) = default {
-        out.offer_field(|c| &mut c.thinking_default, field(d, at_prov(at)), "thinking_default");
+        out.offer_field(
+            |c| &mut c.thinking_default,
+            field(d, at_prov(at)),
+            "thinking_default",
+        );
     }
 }
 

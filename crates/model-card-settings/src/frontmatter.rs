@@ -12,9 +12,17 @@ use crate::{
 const MAX_DEPTH: usize = 16;
 
 /// Split the README into (body, 1-based line the body starts at), reading the front matter.
-pub(crate) fn read<'a>(out: &mut CardSettings, text: &'a str, kind: SourceKind, rev: &str) -> (&'a str, u32) {
+pub(crate) fn read<'a>(
+    out: &mut CardSettings,
+    text: &'a str,
+    kind: SourceKind,
+    rev: &str,
+) -> (&'a str, u32) {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let Some(rest) = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n")) else {
+    let Some(rest) = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))
+    else {
         return (text, 1);
     };
     let mut fm_lines = Vec::new();
@@ -78,12 +86,24 @@ fn mapping(out: &mut CardSettings, lines: &[&str], kind: SourceKind, rev: &str) 
     }
     for (knob, value, line) in found {
         let p = prov(kind, rev, Locator::Line(line));
-        let v = value.split(" #").next().unwrap_or(value).trim().trim_matches(['"', '\'']);
+        let v = value
+            .split(" #")
+            .next()
+            .unwrap_or(value)
+            .trim()
+            .trim_matches(['"', '\'']);
         match v.parse::<f64>() {
-            Ok(n) if v.bytes().all(|b| b.is_ascii_digit() || b"+-.eE".contains(&b)) => {
+            Ok(n)
+                if v.bytes()
+                    .all(|b| b.is_ascii_digit() || b"+-.eE".contains(&b)) =>
+            {
                 out.offer_knob(Mode::DEFAULT, knob, n, p, Confidence::FrontMatter);
             }
-            _ => out.reject(&format!("default/{}", knob.name()), p, RejectReason::WrongType),
+            _ => out.reject(
+                &format!("default/{}", knob.name()),
+                p,
+                RejectReason::WrongType,
+            ),
         }
     }
 }
