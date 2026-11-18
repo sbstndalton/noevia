@@ -108,7 +108,8 @@ fn parse(url: &str) -> Result<Target, Unhealthy> {
             None => (authority.to_string(), 80),
         }
     };
-    if host.is_empty() || path.chars().any(|c| c.is_ascii_control() || c == ' ') {
+    // http.client encodes the request line as ASCII: a non-ASCII path raises (noevia#2901 item 3).
+    if host.is_empty() || path.chars().any(|c| !c.is_ascii() || c.is_ascii_control() || c == ' ') {
         return Err(bad());
     }
     Ok(Target { host, port, path })
@@ -377,6 +378,7 @@ mod tests {
         assert_eq!(parse("http://h?x=1#frag").unwrap().path, "/?x=1");
         assert_eq!(parse("http://h:/p").unwrap().port, 80);
         assert_eq!(parse("http://[::1]:9/p").unwrap().host, "[::1]");
+        assert!(parse("http://h/gr\u{fc}\u{df}e").is_err());
         for bad in [
             "https://h/",
             "ftp://h/",
