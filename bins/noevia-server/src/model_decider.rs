@@ -11,7 +11,7 @@
 //! The line holds no text of the turn: `model decider: pick=<role> source=<s> reason=<code>
 //! task=<t> difficulty=<d> sure=<0|1> hinted=<0|1> images=<0|1> tools=<0|1> need=<tokens>
 //! loaded=<roles> scores=<role:tenths,...> table=<revision> core=<role> agree=<0|1|->`, or
-//! `model decider: skip <reason>` (`busy`, `manual`, `provider`, `roles`).
+//! `model decider: skip <reason>` (`busy`, `manual`, `compact`, `provider`, `roles`).
 //!
 //! The turn's own task only takes [`Seen`] from the frame (flags, the text sizes, the start of the
 //! new message: one pass, no copy of the history).
@@ -80,6 +80,8 @@ const ROLES: [(&str, RoleHint); 4] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seen {
     auto: bool,
+    /// The turn only compacts the chat: no answer is asked for.
+    compact_only: bool,
     local_engine: bool,
     /// Core's role, when it is one of [`ROLES`].
     core: Option<&'static str>,
@@ -121,7 +123,8 @@ impl Seen {
             }),
             _ => false,
         };
-        let text = frame.get("message").as_str().unwrap_or("");
+        // rust-chat-native.cjs: the new message is the frame's `turn.message`.
+        let text = frame.get("turn").get("message").as_str().unwrap_or("");
         let mut end = text.len().min(model_decider::classify::SCAN_BYTES);
         while !text.is_char_boundary(end) {
             end -= 1;
@@ -129,6 +132,7 @@ impl Seen {
         let core = frame.get("role").as_str();
         Seen {
             auto: frame.get("auto") == &JValue::Bool(true),
+            compact_only: frame.get("turn").get("compactOnly") == &JValue::Bool(true),
             local_engine: frame.get("provider").get("localEngine") == &JValue::Bool(true),
             core: ROLES
                 .iter()
@@ -153,6 +157,9 @@ pub fn read(
 ) -> String {
     if !seen.auto {
         return "skip manual".into();
+    }
+    if seen.compact_only {
+        return "skip compact".into();
     }
     // Only this machine's engine: a cloud route keeps its own model, and its rules are core's.
     if !seen.local_engine {
@@ -249,7 +256,7 @@ pub(crate) fn spawn(app: &Arc<App>, user_dir: PathBuf, frame: &JValue) {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
 
@@ -260,7 +267,7 @@ mod tests {
         JValue::obj([
             ("auto", JValue::Bool(auto)),
             ("role", JValue::from(role)),
-            ("message", JValue::from(message)),
+            ("turn", JValue::obj([("message", JValue::from(message))])),
             (
                 "provider",
                 JValue::obj([("localEngine", JValue::Bool(local))]),
@@ -334,6 +341,54 @@ mod tests {
         );
         assert!(l.starts_with("pick=fast "), "{l}");
         assert!(l.ends_with(" core=fast agree=1"), "{l}");
+    }
+
+    /// The frame's fields are read where the native executor reads them: every prepared frame core
+    /// recorded for the executor's own tests gives the same message, flags and gate here.
+    #[test]
+    fn the_frame_is_read_as_the_native_executor_reads_it() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../crates/chat-turn/tests/fixtures/node-turns.v1.json"
+        ))
+        .unwrap();
+        let recorded = js_json::wtf16::parse(&text).unwrap();
+        let JValue::Arr(cases) = recorded.get("cases") else {
+            panic!("no recorded cases");
+        };
+        let mut frames = 0;
+        for case in cases {
+            let frame = case.get("handoff").get("prepared");
+            let Ok(p) = chat_turn::prepared::Prepared::read(frame) else {
+                continue;
+            };
+            frames += 1;
+            let seen = Seen::of(frame);
+            assert!(p.message.starts_with(&seen.message));
+            assert_eq!(seen.message.len(), p.message.len().min(seen.message.len()));
+            assert!(!p.message.is_empty() && !seen.message.is_empty());
+            assert_eq!(seen.auto, p.auto);
+            assert_eq!(seen.local_engine, p.provider.local_engine);
+            assert_eq!(seen.needs_tools, p.gate_tool.is_some());
+            assert_eq!(seen.core.map(str::to_string), p.role.filter(|_| p.auto));
+        }
+        assert!(frames >= 10, "{frames} recorded frames read");
+    }
+
+    #[test]
+    fn a_compaction_is_skipped() {
+        let mut f = frame("hi", "fast", true, true);
+        if let JValue::Obj(fields) = &mut f {
+            for (k, v) in fields.iter_mut() {
+                if k == "turn" {
+                    *v = JValue::obj([
+                        ("message", JValue::from("hi")),
+                        ("compactOnly", JValue::Bool(true)),
+                    ]);
+                }
+            }
+        }
+        assert_eq!(line(&f, &roles(), None), "skip compact");
     }
 
     #[test]

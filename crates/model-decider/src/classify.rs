@@ -509,7 +509,7 @@ pub fn classify(message: &str, hint: Option<Hint>) -> Class {
         Some(Task::Reasoning)
     } else if knowledge >= 1 {
         Some(Task::Knowledge)
-    } else if chat >= 1 || s.words <= 6 {
+    } else if chat >= 1 || (1..=6).contains(&s.words) {
         Some(Task::Chat)
     } else {
         None
@@ -657,6 +657,13 @@ mod tests {
         );
         // A message the rules can read ignores the hint.
         assert!(!classify("hi there", Some(Hint::Smart)).hinted);
+    }
+
+    #[test]
+    fn an_empty_message_is_not_read_as_anything() {
+        for m in ["", "   \n ", "?!"] {
+            assert_eq!(read(m), (Task::Chat, Difficulty::Standard, false), "{m:?}");
+        }
     }
 
     #[test]
