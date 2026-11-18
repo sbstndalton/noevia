@@ -343,3 +343,19 @@ async fn the_system_routing_model_is_refused_with_nodes_text() {
     assert!(!v.to_string().contains("laya-mini"), "{v}");
     no_bridge(&up);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_without_model_args_is_found_through_its_models_ini_section() {
+    // laya-mini is the system model; synth's row loses its --model argument (an engine that
+    // does not report args): the file comes from models.ini, as Node's tuner read it.
+    let (d, f, up, e) = rig(Some("cat '$PLAN'"), &[]).await;
+    e.no_args.store(true, std::sync::atomic::Ordering::Release);
+    let (s, v) = get(f.addr, &format!("{PATH}/untuned"), ADMIN).await;
+    assert_eq!(s, 200);
+    assert_eq!(v["models"], json!([cal::MODEL]), "{v}");
+    let (s, _) = write(f.addr, "POST", PATH, ADMIN, &start_body()).await;
+    assert_eq!(s, 202);
+    assert_eq!(settled(&f).await["job"]["status"], "passed");
+    assert!(cal::ini(d.path()).contains("spec-type = draft-mtp"));
+    no_bridge(&up);
+}

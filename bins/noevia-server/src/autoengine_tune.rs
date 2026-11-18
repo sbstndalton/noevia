@@ -195,6 +195,7 @@ pub fn build(
     }
     let dir = maint.data_dir.clone()?;
     let state_file = dir.join(format!("autoengine-tune-{}.json", maint.suffix));
+    eprintln!("[autotune] auto-tune runs through the autoengine planner");
     let mut st = State {
         job: JValue::Null,
         history: Vec::new(),
@@ -328,6 +329,17 @@ impl Tuner {
             .and_then(serde_json::Value::as_array)
             .ok_or("The model server is not responding.")?;
         let roles = crate::model_kind::roles_beside(self.maint.sizing.presets_path());
+        // A row without `--model` in its arguments: the file its models.ini section loads (as
+        // Node's tuner read it).
+        let presets = match self.maint.ini.as_ref().map(|i| i.file().to_path_buf()) {
+            Some(file) => {
+                tokio::task::spawn_blocking(move || crate::model_sizing::read_presets(&file).ok())
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            None => None,
+        };
         let (mut out, mut system) = (Vec::new(), Vec::new());
         for row in rows {
             let Some(id) = row.get("id").and_then(serde_json::Value::as_str) else {
@@ -338,7 +350,9 @@ impl Tuner {
                 .and_then(|s| s.get("args"))
                 .map(|a| wtf16::parse(&a.to_string()).unwrap_or(JValue::Null))
                 .unwrap_or(JValue::Null);
-            let path = autotune_runner::model_path_from_args(&args).unwrap_or_default();
+            let path = autotune_runner::model_path_from_args(&args)
+                .or_else(|| presets.as_ref().and_then(|p| p.files(id).0))
+                .unwrap_or_default();
             let lower = id.to_ascii_lowercase();
             if crate::model_kind::is_system_model_at(
                 &roles,

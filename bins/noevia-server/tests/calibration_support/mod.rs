@@ -131,6 +131,8 @@ pub struct Engine {
     reload_hold: Mutex<Option<Arc<ReloadBarrier>>>,
     /// Other models live besides the two the profile names (`extra-<n>`, loaded).
     pub extra_live: AtomicU64,
+    /// The model rows carry no `--model` argument (an engine that does not report args).
+    pub no_args: AtomicBool,
     pub seen: Mutex<Vec<String>>,
 }
 
@@ -226,8 +228,13 @@ pub async fn engine(ini: PathBuf) -> Arc<Engine> {
                     }
                     let v = status.lock().unwrap().clone();
                     let native = e.native.load(Ordering::Acquire);
+                    let args = if e.no_args.load(Ordering::Acquire) {
+                        json!([])
+                    } else {
+                        json!(["--model", format!("/models/{FILE}")])
+                    };
                     let mut rows = vec![
-                        json!({"id": MODEL, "status": {"value": v, "args": ["--model", format!("/models/{FILE}")]}, "meta": {"n_ctx_train": native}}),
+                        json!({"id": MODEL, "status": {"value": v, "args": args}, "meta": {"n_ctx_train": native}}),
                         json!({"id": "laya-mini", "status": {"value": "unloaded", "args": ["--model", "/models/laya-mini.gguf"]}}),
                     ];
                     rows.extend((0..e.extra_live.load(Ordering::Acquire)).map(
