@@ -28,12 +28,14 @@ RUN set -e; rustup target add wasm32-unknown-unknown; \
 # noevia-rs tarball assemble-release.sh fetched at release/versions.lock's NOEVIA_RS_REF and
 # checked against NOEVIA_RS_SHA256). Used only with NOEVIA_FRONT=rust (build/web-supervisor.sh).
 # A NOEVIA_RS_REF from before bins/noevia-server, or a tree from a lock with no NOEVIA_RS_SHA256,
-# builds an image without it; NOEVIA_FRONT=rust then refuses to start.
+# builds an image without it; NOEVIA_FRONT=rust then refuses to start. A tree with
+# vendor/ae-plan (the autoengine planner, built alone with its own lock) also ships /usr/local/bin/ae-plan
+# and its rules/hardware documents, which the front's auto-tune runs.
 FROM rust:1.99-slim-bookworm AS front
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 COPY rs/ /src/
 WORKDIR /src
-RUN set -e; mkdir -p /out; \
+RUN set -e; mkdir -p /out /share/autoengine; \
     if [ -f bins/noevia-server/Cargo.toml ]; then \
       features=rust-reasoning-settings,rust-routing-mode; \
       if grep -qx 'rust-project-chats = \[\]' bins/noevia-server/Cargo.toml; then features="$features,rust-project-chats"; fi; \
@@ -48,6 +50,11 @@ RUN set -e; mkdir -p /out; \
       cargo build --release --locked -p noevia-server --features "$features"; \
       cp target/release/noevia-server /out/noevia-server; \
       /out/noevia-server 2>&1 | grep -q NOEVIA_LEGACY_UPSTREAM; \
+      if [ -f vendor/ae-plan/Cargo.toml ]; then \
+        cargo build --release --locked --manifest-path vendor/ae-plan/Cargo.toml; \
+        cp vendor/ae-plan/target/release/ae-plan /out/ae-plan; \
+        cp vendor/ae-plan/share/rules.json vendor/ae-plan/share/ms02-hw-gpu0.json /share/autoengine/; \
+      fi; \
     else \
       echo "noevia-rs in this tree has no bins/noevia-server: the image ships without the Rust front"; \
     fi
@@ -112,6 +119,8 @@ COPY --from=build /app/tests/reference ./tests/reference
 # store with no switch; the supervisor refuses to start without it. The rs-less build leaves
 # /out empty and the image without the binary, which the supervisor refuses too.
 COPY --from=front /out/ /usr/local/bin/
+# The autoengine planner's data files (noevia-rs vendor/ae-plan/share; empty for an rs tree without it).
+COPY --from=front /share/ /usr/local/share/
 COPY noevia/build/web-supervisor.sh /app/web-supervisor.sh
 ENV UI_PORT=8021 NOEVIA_FRONT=rust NOEVIA_WEB_DIST=/app/dist
 EXPOSE 8021
