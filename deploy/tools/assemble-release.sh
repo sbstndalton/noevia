@@ -2010,10 +2010,18 @@ if [ -f "$ex_rs_src/code_routes.rs" ]; then
     || die "Code executor pairing: the Rust front asks for engine facts at $ec_path but Core's rust-code-executor.cjs serves another path"
   code_has "$ex_core/index.cjs" 'codeEngineBridge[(]req, res[)]' \
     || die "Code executor pairing: Core's index.cjs does not mount the engine facts bridge the Rust front asks"
-  # Both sides read one switch: the front's `rust` and Core's refusal of its own Code starts (code-service.cjs).
-  { grep -qF 'pub const SWITCH: &str = "NOEVIA_CODE_EXECUTOR";' <<<"$ec_front" && grep -qF 'get(SWITCH).as_deref() == Some("rust")' <<<"$ec_front"; } \
-    && code_has "$ex_core/rust-code-executor.cjs" "NOEVIA_CODE_EXECUTOR[[:space:]]*===[[:space:]]*'rust'" \
-    || die "Code executor pairing: the Rust front's NOEVIA_CODE_EXECUTOR=rust and Core's frontOwnsCode do not read the same switch value (Code tasks would run in both, or in neither)"
+  # Both sides read one switch: the front's `rust` and Core's refusal of its own Code starts (code-service.cjs), or
+  # (area cw) neither reads it: the front runs every Code task and Core's frontOwnsCode is always true (Core has no
+  # Code service left). A gated side beside an ungated one runs Code tasks in both, or in neither.
+  if grep -qF 'get(SWITCH).as_deref() == Some("rust")' <<<"$ec_front"; then
+    grep -qF 'pub const SWITCH: &str = "NOEVIA_CODE_EXECUTOR";' <<<"$ec_front" \
+      && code_has "$ex_core/rust-code-executor.cjs" "NOEVIA_CODE_EXECUTOR[[:space:]]*===[[:space:]]*'rust'" \
+      || die "Code executor pairing: the Rust front's NOEVIA_CODE_EXECUTOR=rust and Core's frontOwnsCode do not read the same switch value (Code tasks would run in both, or in neither)"
+  else
+    code_has "$ex_core/rust-code-executor.cjs" '^function frontOwnsCode[(][)] [{] return true; [}]$' \
+      && ! code_has "$ex_core/rust-code-executor.cjs" "NOEVIA_CODE_EXECUTOR[[:space:]]*===" \
+      || die "Code executor pairing: the Rust front's NOEVIA_CODE_EXECUTOR=rust and Core's frontOwnsCode do not read the same switch value (Code tasks would run in both, or in neither)"
+  fi
   # Any other /internal/code/... bridge the front calls, in code_routes.rs or a sibling module (#2609), is served by Core.
   while IFS= read -r ec_f; do
     while IFS= read -r ec_p; do
