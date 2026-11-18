@@ -1185,6 +1185,10 @@ const deviceAuth = require('./device-auth.cjs').createDeviceAuth({
 const requestAuth = require('./device-auth.cjs').createRequestAuth({ enabled: nativeClientAuth, deviceAuth, authService });
 const deviceRoutes = require('./routes/device-auth.cjs').createDeviceAuthRoutes({ json, enabled: nativeClientAuth });
 // The secrets rotation (POST /api/admin/secrets/rotate) is the front's (noevia-rs secrets_rotate_routes.rs).
+// The provider-key re-seal pairing marker stays (rust-providers-reseal.cjs; the web supervisor and the release
+// assembly pair it with the front's rust-providers-reseal): this Core never rewrites the provider files in a
+// rotation, it has no rotation of its own at all.
+require('./rust-providers-reseal.cjs');
 const authRoutes = require('./routes/auth.cjs').createAuthRoutes({ json, readJson });
 // The user's own storage connection is the Rust front's in full (reading, browsing, the folder write,
 // the test, the Nextcloud sign-in and the save, #1071/sbstndalton/noevia#2190): routes/storage.cjs
