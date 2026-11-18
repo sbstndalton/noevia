@@ -7,6 +7,7 @@
 //!
 //! The card source is a scripted loopback hub (`NOEVIA_QA_MODEL_CARD_SOURCE`); nothing reaches
 //! the Internet, no model is downloaded or loaded, and all names and files are synthetic.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 mod maint_support;
 use maint_support::*;

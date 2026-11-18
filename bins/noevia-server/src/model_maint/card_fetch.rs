@@ -441,9 +441,9 @@ impl CardFetch {
         if ev::credential_shaped(&String::from_utf8_lossy(&bytes))
             || bytes.len() as u64 > MAX_RECORD_BYTES
         {
-            let text = |k: &str| record.get(k).and_then(Value::as_str).unwrap_or("");
+            // Nothing of the refused record is copied: any of its text may be the credential.
             let at = record.get("fetchedAt").and_then(Value::as_i64).unwrap_or(0);
-            let refused = unavailable(model, text("repo"), None, "refused-content", at);
+            let refused = unavailable(model, "", None, "refused-content", at);
             bytes = serde_json::to_vec(&refused)
                 .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
         }
@@ -582,6 +582,12 @@ impl super::Maint {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_used,
+    clippy::indexing_slicing
+)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
