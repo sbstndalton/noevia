@@ -170,7 +170,6 @@ const featureRoutes = require('./routes/features.cjs').createFeatureRoutes({ jso
 // Settings → Data: the signed-in user's conversations as a ZIP (routes/export.cjs).
 // GET /api/export/conversations is the Rust front's (#1071): this mount only refuses a bypass.
 const exportRoutes = require('./routes/export.cjs').createExportRoutes({ json });
-const accountRoutes = require('./routes/account.cjs').createAccountRoutes({ json });
 // Settings → Data → Import conversations: the POST is the Rust front's (#2191 round 4,
 // rust-conversation-import.cjs); this mount keeps the other methods' 405.
 const importRoutes = require('./routes/import.cjs').createImportRoutes({ json });
@@ -447,7 +446,7 @@ const { getProvider, providerHeaders } = providerRegistry;
 
 const FREE_CHATS = arrayProxy('freeChats');
 
-// Usage accounting (daily rollups per tenant) lives in usage.cjs; its routes in routes/usage.cjs.
+// Usage accounting (daily rollups per tenant) lives in usage.cjs; its routes are the front's.
 const { USAGE_RETENTION_DAYS, usageDayKey, readUsage, recordUsage, recordToolUse } = require('./usage.cjs');
 // Track R12: NOEVIA_RUST_USAGE_WRITES=1 (off by default) makes the Rust front the usage file's only writer.
 if (process.env.NOEVIA_RUST_USAGE_WRITES === '1') require('./usage.cjs').useFront((user, record) => PROJECT_STORE.usageRecord(user, record));
@@ -704,9 +703,6 @@ const browserService = require('./browser-service.cjs').createBrowserService({
 const browserRoutes = require('./routes/browser.cjs').createBrowserRoutes({
   features, getProject, workspace: () => currentWorkspace(), json, readJson, service: browserService,
 });
-
-// GET /api/usage[/aggregate] is the Rust front's (#1071): this mount only refuses a bypass.
-const usageRoutes = require('./routes/usage.cjs').createUsageRoutes({ json });
 
 // #2257: the Code and Browser task reads are the Rust front's; this is what they cannot read from disk.
 const taskFactsBridge = require('./rust-task-facts.cjs').createTaskFactsBridge({
@@ -1188,13 +1184,8 @@ const deviceAuth = require('./device-auth.cjs').createDeviceAuth({
 // Native registration commits initial device cleanup before this process becomes ready.
 const requestAuth = require('./device-auth.cjs').createRequestAuth({ enabled: nativeClientAuth, deviceAuth, authService });
 const deviceRoutes = require('./routes/device-auth.cjs').createDeviceAuthRoutes({ json, enabled: nativeClientAuth });
-const authRoutes = require('./routes/auth.cjs').createAuthRoutes({
-  json, readJson,
-  // POST /api/admin/secrets/rotate (CSRF-checked by the router like every signed-in POST).
-  // The provider files, the MCP credentials and the Google Drive token files are the front's: it re-seals them in
-  // that order, each awaited (providers and MCP: a throw stops the rotation; Drive: soft), before the rest here.
-  rotateSecrets: (actorId) => require('./secrets-rotate.cjs').runRotation({ secrets: secretStore, db: authService.db, dataDir: DATA_DIR, audit: authService.audit, actorId, resealProviders: () => require('./rust-providers-reseal.cjs').resealProviderKeys(PROJECT_STORE), resealMcp: () => require('./rust-mcp-credentials.cjs').resealMcpCredentials(PROJECT_STORE), gdriveReseal: () => PROJECT_STORE.gdriveReseal() }),
-});
+// The secrets rotation (POST /api/admin/secrets/rotate) is the front's (noevia-rs secrets_rotate_routes.rs).
+const authRoutes = require('./routes/auth.cjs').createAuthRoutes({ json, readJson });
 // The user's own storage connection is the Rust front's in full (reading, browsing, the folder write,
 // the test, the Nextcloud sign-in and the save, #1071/sbstndalton/noevia#2190): routes/storage.cjs
 // only refuses a request that bypassed it.
@@ -1225,16 +1216,9 @@ const chatListRoutes = require('./routes/chat-lists.cjs').createChatListRoutes({
   json, readBody, currentWorkspace, PROJECTS, FREE_CHATS, diaryExtras, crypto, STORED_HISTORY_BYTES, STORED_HISTORY_CAP,
   store: projectStore,
 });
-// The routing configuration and the sampling-presets switch are the Rust front's (#1071): these
-// mounts only refuse a bypass. Chat still reads both settings (routing-modes.cjs, chat.cjs).
-const routingModeRoutes = require('./routes/routing-mode.cjs').createRoutingModeRoutes({ json });
-// The reasoning-effort default and per-project resolution (routes/reasoning-settings.cjs); its PUT
-// is the Rust front's.
-const reasoningSettingsRoutes = require('./routes/reasoning-settings.cjs').createReasoningSettingsRoutes({ json, authService, getProject, getProvider, reasoningEffort, DEFAULT_PROVIDER_ID });
-const samplingSettingsRoutes = require('./routes/sampling-settings.cjs').createSamplingSettingsRoutes({ json });
-// The embedding model of retrieval, for administrators (routes/embedding.cjs, #1636).
-const embeddingRoutes = require('./routes/embedding.cjs').createEmbeddingRoutes({ json, readJson, migration: embeddingMigration, authService, fetchJson, DIARY_BASE, diaryServiceHeaders: diary.serviceHeaders,
-  service: embeddingService, resolveFile: (model) => require('./embedding-service.cjs').resolveModelFile({ env: process.env, fetchJson, model }) });
+// The routing configuration, the sampling-presets switch, the reasoning settings, the routing default and the
+// embedding model of retrieval are the Rust front's in full: Node has no mounts for them. Chat still reads the
+// settings (routing-modes.cjs, reasoning-effort.cjs, chat.cjs).
 // Settings → Inference machines (routes/inference-machines.cjs, #1638), administrators only.
 const inferenceMachineRoutes = require('./routes/inference-machines.cjs').createInferenceMachineRoutes({ secret: FRONT_SECRET, json, readJson, machines: inferenceMachines,
   health: machineHealth, chatMachines, machineTune,
@@ -1310,7 +1294,7 @@ async function handleRequestInner(req, res) {
   if (require('./rust-tool-approvals.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   // Track R11: the model writes, MTP artifact check and pull are the front's under NOEVIA_RUST_MODEL_WRITES=rust (rust-model-writes.cjs).
   if (require('./rust-model-writes.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
-  // Track R11: /api/embedding is the front's under NOEVIA_RUST_EMBEDDING_ADMIN=rust (rust-embedding-admin.cjs).
+  // Track R11: /api/embedding is always the front's (rust-embedding-admin.cjs).
   if (require('./rust-embedding-admin.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (require('./rust-idle-unload-read.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (await idleUnloadFacts(req, res)) return;
@@ -1500,7 +1484,6 @@ async function handleRequestScoped(req, res) {
     if (mirrorNudge && typeof res.once === 'function') res.once('finish', () => { if (res.statusCode >= 200 && res.statusCode < 300) { chatMirrorClient.schedule(authn.user.id, mirrorNudge.chatId); } });
     if (authn && await exportRoutes(req, res, { path: p, authn })) return;
     if (authn && await importRoutes(req, res, { path: p, authn })) return;
-    if (authn && await accountRoutes(req, res, { path: p, authn })) return;
     if (authn && await webAddressRoutes(req, res, { path: p, authn })) return;
     if (authn && p.startsWith('/api/projects/') && await codeRoutes(req, res, { path: p, authn })) return;
     if (authn && p.startsWith('/api/projects/') && await browserRoutes(req, res, { path: p, authn })) return;
@@ -1510,12 +1493,7 @@ async function handleRequestScoped(req, res) {
     if (await chatListRoutes(req, res, { path: p, authn, url })) return;
 
 
-    if (authn && await usageRoutes(req, res, { path: p, authn })) return;
-    if (await reasoningSettingsRoutes(req, res, { path: p, authn, url })) return;
-    if (await routingModeRoutes(req, res, { path: p, authn, url })) return;
-    if (await samplingSettingsRoutes(req, res, { path: p, authn, url })) return;
 
-    if (await embeddingRoutes(req, res, { path: p, authn })) return;
     if (await inferenceMachineRoutes(req, res, { path: p, authn, url })) return;
 
     if (await modelRoutes(req, res, { path: p, authn, url })) return;
