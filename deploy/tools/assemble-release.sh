@@ -2406,7 +2406,9 @@ if [ -f "$tree/rs/contracts/http/routes.toml" ]; then
     $1 == "/api/account/retention" && $2 == "rust" && ($4 == "-" || $4 ~ /(^|,)[ \t]*PUT([ \t]*,|[ \t]*$)/) {print "PUT /api/account/retention"}')"
 fi
 [ "$retention_core_put" = "$retention_rs_put" ] || die "retention PUT ownership pairing: Core and Rust must move together"
-if [ -n "$retention_core_put" ]; then
+# area-ps (Node off): a Core without routes/account.cjs has no mount for the path at all (the front answers every
+# method, its residual the ones the table leaves out), so there is no writer to refuse.
+if [ -n "$retention_core_put" ] && [ -e "$tree/core/server/routes/account.cjs" ]; then
   code_has "$tree/core/server/routes/account.cjs" "Retention settings are owned by the Rust front." \
     || die "retention PUT ownership pairing: Core must refuse the moved writer"
   if code_has "$tree/core/server/routes/account.cjs" 'retention\.write\('; then
