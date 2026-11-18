@@ -104,8 +104,9 @@ fn swapped_since_start(data_dir: &Path, now: &SecretKeys) -> bool {
 pub const RESTART_FIRST: &str =
     "the secrets key on disk is not the one noevia started with; restart noevia, then rotate";
 
-/// One rotation at a time (a second, while one runs, is refused with [`BUSY`]).
-static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// One rotation at a time per data directory (a second, while one runs, is refused with [`BUSY`]).
+type RotationLock = std::sync::Arc<tokio::sync::Mutex<()>>;
+static RUNNING: std::sync::Mutex<Vec<(PathBuf, RotationLock)>> = std::sync::Mutex::new(Vec::new());
 /// The answer to a rotation asked for while one is running (429, nothing started).
 pub const BUSY: &str = "A secrets rotation is already running; try again when it has finished.";
 
@@ -366,9 +367,21 @@ impl Table for DriveFiles {
     }
 }
 
-/// The one-at-a-time admission: the lock, or none while a rotation holds it (never a wait).
-fn admit() -> Option<tokio::sync::MutexGuard<'static, ()>> {
-    RUNNING.try_lock().ok()
+/// The one-at-a-time admission for `data_dir`: its lock, or none while a rotation holds it (never a
+/// wait).
+fn admit(data_dir: &Path) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    let lock = {
+        let mut all = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        match all.iter().find(|(d, _)| d == data_dir) {
+            Some((_, lock)) => std::sync::Arc::clone(lock),
+            None => {
+                let lock = RotationLock::default();
+                all.push((data_dir.to_path_buf(), std::sync::Arc::clone(&lock)));
+                lock
+            }
+        }
+    };
+    lock.try_lock_owned().ok()
 }
 
 fn internal(message: &str) -> Response<Body> {
@@ -392,7 +405,10 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
     }
     // Admission before any work is detached: one rotation at a time, and a request that finds one
     // running is answered 429 at once instead of queueing (no unbounded wait behind the lock).
-    let Some(one) = admit() else {
+    let Some(data_dir) = app.config.data_dir.clone() else {
+        return internal("secrets rotation is not available");
+    };
+    let Some(one) = admit(&data_dir) else {
         return error(StatusCode::TOO_MANY_REQUESTS, BUSY);
     };
     // The rotation runs to its end in its own task, whatever happens to this request (a client that
@@ -536,11 +552,13 @@ mod tests {
 
     #[test]
     fn a_second_rotation_is_refused_while_one_runs_never_queued() {
-        let first = admit();
+        let (a, b) = (Path::new("/qa/rotation-a"), Path::new("/qa/rotation-b"));
+        let first = admit(a);
         assert!(first.is_some(), "idle: admitted");
-        assert!(admit().is_none(), "busy: refused at once");
+        assert!(admit(a).is_none(), "busy: refused at once");
+        assert!(admit(b).is_some(), "another data directory has its own turn");
         drop(first);
-        assert!(admit().is_some(), "finished: admitted again");
+        assert!(admit(a).is_some(), "finished: admitted again");
     }
 
     #[test]
