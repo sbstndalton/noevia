@@ -47,6 +47,7 @@ pub mod decision_state;
 pub mod delete_model;
 pub mod diary_backup;
 pub mod diary_routes;
+pub mod document_workers;
 pub mod edit_target_native;
 pub mod embedding_admin_routes;
 pub mod embedding_background;
