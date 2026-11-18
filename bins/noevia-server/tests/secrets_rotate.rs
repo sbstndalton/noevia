@@ -1,5 +1,6 @@
 #![cfg(feature = "rust-storage-reads")]
-//! Track R12: `POST /api/admin/secrets/rotate` through the real HTTP front with NOEVIA_RUST_SECRETS_ROTATE=1,
+//! Track R12: `POST /api/admin/secrets/rotate` through the real HTTP front (always; the retired
+//! NOEVIA_RUST_SECRETS_ROTATE is left set in some starts to show a leftover value changes nothing),
 //! with the front's real provider, MCP and Google Drive passes, over synthetic keys and QA data: every kind
 //! of stored credential sealed under the previous key ends up opening under the current key alone, to the
 //! same plaintext, and the report and the audit row say so. Node's own part is replayed byte for byte on
@@ -170,10 +171,14 @@ fn table<'a>(report: &'a Value, name: &str) -> &'a Value {
 async fn the_front_rotates_every_credential_in_one_request() {
     let d = tempfile::tempdir().unwrap();
     let db = seed(d.path());
-    // Switch unset, or any value but 1: Node's (the dead upstream).
+    // NOEVIA_RUST_SECRETS_ROTATE is retired: unset or any leftover value, the front answers (the
+    // dead upstream never does).
     for extra in [&[][..], &[("NOEVIA_RUST_SECRETS_ROTATE", "true")][..]] {
         let addr = front(d.path(), extra).await;
-        assert_eq!(post(addr, ADMIN).await.0, 502);
+        assert_eq!(
+            post(addr, MEMBER).await,
+            (403, serde_json::json!({"error": "administrator required"}))
+        );
     }
     let addr = front(d.path(), &[("NOEVIA_RUST_SECRETS_ROTATE", "1")]).await;
     assert_eq!(post(addr, "").await.0, 401);

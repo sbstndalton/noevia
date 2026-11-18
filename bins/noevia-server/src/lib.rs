@@ -1054,23 +1054,10 @@ async fn handle(
     {
         native = None;
     }
-    // Track R12: with NOEVIA_RUST_SETTINGS_ROUTES=1 the front answers PUT /api/routing-default
-    // (routing_default_routes.rs) and GET /api/reasoning-settings (reasoning_settings_routes.rs);
-    // unset, both stay Node's, as the routes file says.
-    if native.is_none() && app.config.settings_routes {
-        let at = whatwg.as_deref().unwrap_or(&path);
-        if req.method() == axum::http::Method::PUT && at == routing_default_routes::ROUTE {
-            native = Some(routes::Native::RoutingDefault);
-        }
-        if req.method() == axum::http::Method::GET && at == reasoning_settings_routes::ROUTE {
-            native = Some(routes::Native::ReasoningSettings);
-        }
-    }
-    // Track R12: with NOEVIA_RUST_SECRETS_ROTATE=1 the front answers POST /api/admin/secrets/rotate
-    // (secrets_rotate_routes.rs, no routes-file row); unset, the rotation stays Node's.
+    // Track R12: the front answers POST /api/admin/secrets/rotate (secrets_rotate_routes.rs, no
+    // routes-file row); NOEVIA_RUST_SECRETS_ROTATE is retired, Node no longer rotates.
     #[cfg(feature = "rust-storage-reads")]
     if native.is_none()
-        && app.config.secrets_rotate
         && req.method() == axum::http::Method::POST
         && whatwg.as_deref().unwrap_or(&path) == secrets_rotate_routes::ROUTE
     {
@@ -1170,6 +1157,15 @@ async fn handle(
         if let Some(kind) = fallback {
             return residual_fallback::serve(&app, req, p.to_string(), kind).await;
         }
+        // The account deletion handler answers every shape it is dispatched (its own 404 for a
+        // trailing slash, before the gate), so it is never second-guessed here.
+        let taken = matches!(native, Some(routes::Native::AdminUsers))
+            || (native.is_some() && routes::takes_exactly(req.method().as_str(), p));
+        if !taken && !server_account::features::owns(p) {
+            if let Some(kind) = residual_fallback::classify_unrouted(p) {
+                return residual_fallback::serve(&app, req, p.to_string(), kind).await;
+            }
+        }
     }
     // Chat framing settings (core routes/chat-framing.cjs): with NOEVIA_RUST_FRAMING_SETTINGS=1 the
     // front answers the exact path, every method (framing_settings_routes.rs); unset, Node's.
@@ -1179,8 +1175,8 @@ async fn handle(
     {
         return framing_settings_routes::serve(&app, req).await;
     }
-    // Track R11: with NOEVIA_RUST_EMBEDDING_ADMIN=rust the front answers /api/embedding, every
-    // method (embedding_admin_routes.rs); unset, the path stays Node's, as the routes file says.
+    // Track R11: the front answers /api/embedding, every method (embedding_admin_routes.rs);
+    // NOEVIA_RUST_EMBEDDING_ADMIN is retired.
     if native.is_none() && app.config.embedding_admin.answers(whatwg.as_deref()) {
         let p = whatwg.unwrap_or_default();
         return embedding_admin_routes::serve(&app, req, p).await;
