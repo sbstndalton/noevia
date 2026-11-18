@@ -1,4 +1,6 @@
 //! Exact residual responses, including the early ownership refusals, in Node gate order. Substantive methods retain their owners.
+//! [`classify_unrouted`]: the account, sign-in, profile and settings families answer every request
+//! no front handler takes, so none of them reaches Node (area-ps, Node off for these families).
 use crate::{identity, reply, routes, App};
 use axum::{
     body::Body,
@@ -18,6 +20,68 @@ pub(crate) enum Kind {
     Downloads,
     #[cfg(all(feature = "rust-chatgpt-status", feature = "rust-storage-reads"))]
     Provider,
+    /// A public sign-in or first-run path (core `publicAuthRoutes`) in a method it does not take:
+    /// signed out it is Node's static 404 with no 401 first; signed in, the gate, then the 404.
+    Public,
+    /// `/api/admin/web-address[/remove]` in a method the front does not take: core
+    /// routes/web-address.cjs's own admin check ("Administrator required"), then its 405.
+    WebAddress,
+}
+
+/// The account, sign-in, profile and settings families (residual grid N2, and N4 without the
+/// model and provider routes) whose last Node answers were only gates, 404s and 405s. A path
+/// belongs to a family when it equals a prefix or continues it with `/`.
+const NODE_OFF_FAMILIES: &[&str] = &[
+    "/api/account",
+    "/api/admin/invitations",
+    "/api/admin/users",
+    "/api/admin/web-address",
+    "/api/admin/features",
+    "/api/instance",
+    "/api/auth",
+    "/api/profile",
+    "/api/setup",
+    "/api/features",
+    "/api/chat-framing/preferences",
+    "/api/chat-vault-mirror",
+    "/api/sampling-settings",
+    "/api/reasoning-settings",
+    "/api/routing-mode",
+    "/api/routing-default",
+    "/api/admin/decision-settings",
+    "/api/auto-roles",
+    "/api/usage",
+    "/api/stats",
+];
+
+/// core `publicAuthRoutes` paths: answered before the gate, so a signed-out caller is never 401.
+const PUBLIC_PATHS: &[&str] = &[
+    "/api/auth/invitations/accept",
+    "/api/auth/login/passkey/options",
+    "/api/auth/login/passkey/verify",
+    "/api/auth/login/password",
+    "/api/auth/recovery/complete",
+    "/api/setup/complete",
+    "/api/setup/status",
+];
+
+/// What Node answered for a request in [`NODE_OFF_FAMILIES`] that no front handler takes
+/// (`native` is none: a method the route row leaves out, a trailing slash, a dotted or encoded
+/// segment, an unknown subpath). Recorded per case in tests/fixtures/residual-methods-node.json.
+pub(crate) fn classify_unrouted(path: &str) -> Option<Kind> {
+    let family = NODE_OFF_FAMILIES
+        .iter()
+        .any(|base| path == *base || path.strip_prefix(base).is_some_and(|r| r.starts_with('/')));
+    if !family {
+        return None;
+    }
+    Some(match path {
+        p if PUBLIC_PATHS.contains(&p) => Kind::Public,
+        "/api/admin/web-address" | "/api/admin/web-address/remove" => Kind::WebAddress,
+        "/api/account/retention" | "/api/routing-default" => Kind::LowerMethod,
+        "/api/reasoning-settings" | "/api/stats" => Kind::Method,
+        _ => Kind::Missing,
+    })
 }
 
 pub(crate) fn classify(method: &str, path: &str) -> Option<Kind> {
@@ -156,9 +220,21 @@ pub(crate) async fn serve(
     .await
     {
         Ok(Ok(id)) => id,
+        Ok(Err(identity::Rejection::Refused(server_auth::Refusal::Unauthorized)))
+            if matches!(kind, Kind::Public) =>
+        {
+            return reply::error(StatusCode::NOT_FOUND, "not found", true)
+        }
         Ok(Err(e)) => return e.into_response(),
         Err(_) => return identity::Rejection::Unavailable.into_response(),
     };
+    if matches!(kind, Kind::WebAddress) {
+        return if id.user.role == Role::Admin {
+            reply::error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed", true)
+        } else {
+            reply::error(StatusCode::FORBIDDEN, "Administrator required", true)
+        };
+    }
     if path.starts_with("/api/models/")
         && (!["GET", "HEAD"].contains(&method.as_str()) || path == "/api/models/reranker")
         && id.user.role != Role::Admin
@@ -171,7 +247,10 @@ pub(crate) async fn serve(
     match kind {
         #[cfg(feature = "rust-storage-reads")]
         Kind::CredentialBypass => credential_bypass(),
-        Kind::Missing => reply::error(StatusCode::NOT_FOUND, "not found", true),
+        Kind::Missing | Kind::Public => reply::error(StatusCode::NOT_FOUND, "not found", true),
+        Kind::WebAddress => {
+            reply::error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed", true)
+        }
         Kind::SharedProfilesMethod => {
             if id.user.role != Role::Admin {
                 reply::error(

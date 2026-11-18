@@ -1,5 +1,5 @@
-//! Track R12: `POST /api/admin/secrets/rotate` answered by the front, with NOEVIA_RUST_SECRETS_ROTATE=1
-//! (lib.rs dispatch guard; unset, or any value but `1`: the request goes to Node as before). Core
+//! Track R12: `POST /api/admin/secrets/rotate` answered by the front, always (NOEVIA_RUST_SECRETS_ROTATE is
+//! retired; core no longer has the route). Core
 //! routes/auth.cjs + secrets-rotate.cjs `runRotation`, in Node's order (crates/secrets-rotate):
 //!
 //! 1. the provider keys' pass (provider_reseal.rs, scope `all`) and 2. the MCP credentials' pass
@@ -40,7 +40,7 @@
 //! compare-and-swap then reports the row as changed), instead of the refresh finding its row re-sealed
 //! and keeping the old, possibly spent, tokens.
 //!
-//! Rollback (switch unset again): everything written here is in the formats Node writes and reads
+//! Rollback (the previous image): everything written here is in the formats Node writes and reads
 //! (`enc:v2:` bound to the account under the current `secrets.key`, the same audit row), so Node's
 //! own rotation and every Node reader carry on as before (given the precondition above); keep
 //! `secrets.key.previous` until a rotation reports no failures, as with Node's.
@@ -61,8 +61,6 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 
 pub const ROUTE: &str = "/api/admin/secrets/rotate";
-/// The deployment switch.
-pub const SWITCH: &str = "NOEVIA_RUST_SECRETS_ROTATE";
 
 /// noevia#2791: per data folder, a digest of the current key this process read at its start; `None`
 /// where none could be read then (a key Node made after the front started is not checked).

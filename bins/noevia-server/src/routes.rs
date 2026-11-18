@@ -1132,15 +1132,17 @@ mod tests {
         }
     }
     #[test]
-    fn reasoning_owns_only_put_always() {
+    fn reasoning_owns_get_and_put_always() {
         let on = Switches::default();
-        for m in ["GET", "HEAD", "POST", "PATCH", "DELETE", "OPTIONS"] {
+        for m in ["HEAD", "POST", "PATCH", "DELETE", "OPTIONS"] {
             assert_eq!(dispatch_under(m, "/api/reasoning-settings", on), None);
         }
-        assert_eq!(
-            dispatch_under("PUT", "/api/reasoning-settings", on),
-            Some(Native::ReasoningSettings)
-        );
+        for m in ["GET", "PUT"] {
+            assert_eq!(
+                dispatch_under(m, "/api/reasoning-settings", on),
+                Some(Native::ReasoningSettings)
+            );
+        }
     }
 
     // #1071: only these two context methods are permanently native.

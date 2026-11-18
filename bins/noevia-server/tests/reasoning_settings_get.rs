@@ -1,9 +1,10 @@
 #![cfg(feature = "rust-reasoning-settings")]
-//! Track R12: `GET /api/reasoning-settings` through the real HTTP front with NOEVIA_RUST_SETTINGS_ROUTES=1,
+//! Track R12: `GET /api/reasoning-settings` through the real HTTP front (always native; the retired
+//! NOEVIA_RUST_SETTINGS_ROUTES is left set in the replay to show a leftover value changes nothing),
 //! replayed on the cases recorded from core's own route
 //! (crates/server-reasoning-settings/tests/fixtures/node-reasoning-get.v1.json): the same environment, settings
 //! row, query, projects and provider files give Node's reply. A dead legacy upstream makes any proxied request
-//! answer 502, so with the switch unset the GET must reach it. An environment the front refuses to start with
+//! answer 502, so no GET may reach it. An environment the front refuses to start with
 //! (the Lemonade manager kind, an engine address it cannot use) is skipped here; the crate's replay covers it.
 #![allow(
     clippy::unwrap_used,
@@ -202,40 +203,35 @@ async fn recorded_node_cases_through_the_front() {
 }
 
 #[tokio::test]
-async fn switch_unset_leaves_the_get_to_node_and_the_gate_comes_first() {
+async fn the_get_is_always_the_fronts_and_the_gate_comes_first() {
     let user = "dddddddd-4444-4ddd-8ddd-dddddddddddd";
     let d = tempfile::tempdir().unwrap();
     seed_database(d.path(), user, "member", Some("high"));
-    for extra in [&[][..], &[("NOEVIA_RUST_SETTINGS_ROUTES", "yes")][..]] {
+    let want = (
+        200,
+        r#"{"default":"high","effort":"high","mode":"hint","admin":false}"#.to_string(),
+    );
+    // NOEVIA_RUST_SETTINGS_ROUTES is retired: unset or any leftover value, the front answers.
+    for extra in [&[][..], &[("NOEVIA_RUST_SETTINGS_ROUTES", "yes")][..], &[SWITCH][..]] {
         let (addr, stop) = start(d.path(), extra).await.unwrap();
         assert_eq!(
-            call(addr, "GET", "/api/reasoning-settings", COOKIE).await.0,
-            502
+            call(addr, "GET", "/api/reasoning-settings", "").await.0,
+            401
+        );
+        assert_eq!(
+            call(addr, "GET", "/api/reasoning-settings", COOKIE).await,
+            want
+        );
+        // Other methods never reach Node either: POST is Node's old 405, PUT the native admin
+        // route (403 for a member).
+        assert_eq!(
+            call(addr, "POST", "/api/reasoning-settings", COOKIE).await,
+            (405, r#"{"error":"Method not allowed"}"#.to_string())
+        );
+        assert_eq!(
+            call(addr, "PUT", "/api/reasoning-settings", COOKIE).await.0,
+            403
         );
         let _ = stop.send(());
     }
-    let (addr, stop) = start(d.path(), &[SWITCH]).await.unwrap();
-    assert_eq!(
-        call(addr, "GET", "/api/reasoning-settings", "").await.0,
-        401
-    );
-    assert_eq!(
-        call(addr, "GET", "/api/reasoning-settings", COOKIE).await,
-        (
-            200,
-            r#"{"default":"high","effort":"high","mode":"hint","admin":false}"#.to_string()
-        )
-    );
-    // Other methods stay where they were: POST to Node (502), PUT the native admin route (403 for a member).
-    assert_eq!(
-        call(addr, "POST", "/api/reasoning-settings", COOKIE)
-            .await
-            .0,
-        502
-    );
-    assert_eq!(
-        call(addr, "PUT", "/api/reasoning-settings", COOKIE).await.0,
-        403
-    );
-    let _ = stop.send(());
 }
