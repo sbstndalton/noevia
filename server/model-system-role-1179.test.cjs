@@ -153,7 +153,6 @@ test('a roles file with the role name is followed beside models.ini, and switche
 
 test('the callers that keep a system model out of chat and tuning follow the role name too', async (t) => {
   const { isChatGenerationModel } = require('./chat-model-kind.cjs');
-  const { isNonChatRow } = require('./role-engine.cjs');
   const { createModelManager } = require('./model-manager.cjs');
   for (const role of [NEW_ROLE, LEGACY_ROLE, 'chat']) {
     const dir = tmp();
@@ -171,7 +170,7 @@ test('the callers that keep a system model out of chat and tuning follow the rol
     };
     const manager = createModelManager({ kind: 'llamacpp', baseUrl: 'http://synthetic', presetPath: ini, fetchJson, publicCalibrator: true, calibrationStatePath: path.join(dir, 'state.json'), autoconfig: {}, calibrationOptions: { sleep: async () => {}, readMemory: () => 20 } });
     assert.equal(isChatGenerationModel('box'), !system, `chat: ${role}`);
-    assert.equal(isNonChatRow({ id: 'box', status: { args: [] } }), system, `role engine: ${role}`);
+    // Removed with the Node Code executor (the Rust front's crates replay these): the role engine's isNonChatRow assertion.
     const {token}=manager.calibration.stateFacts();
     const facts=await manager.calibration.listingFacts('box',token);
     assert.equal(facts.system,system,`calibration role fact: ${role}`);

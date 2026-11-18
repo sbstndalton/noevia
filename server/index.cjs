@@ -557,10 +557,10 @@ const MCP_SERVERS = parseMcpServers(process.env);
 const ENABLED_TOOLBOXES = parseEnabledToolboxes(process.env);
 const toolboxOffered = createToolboxOffered(ENABLED_TOOLBOXES);
 
-// ── Code mode (spec-agent-execution §3): service in code-service.cjs, routes in routes/code.cjs ──
-// `CODE_REPOS=name|/abs/path,...` is the only way a repository becomes reachable: a task can
-// never name a host path. The transport is supplied separately, so a deployment without a
-// coding harness installed simply has nothing to start.
+// ── Code mode (spec-agent-execution §3): the Rust front runs every Code task (noevia-rs code_routes.rs: start,
+// approve, cancel, the harness, the pipeline, the review gate and the job store). What stays here is what the front
+// still asks of this process (rust-code-executor.cjs, rust-task-facts.cjs), the read-only task list for Chat's shared
+// context (code-tasks.cjs), the egress proxy Browser tasks share, the code-network guard and the engine relay.
 // One proxy per deployment (it binds CODE_EGRESS_PORT): Code and Browser tasks share it, each
 // scoped by its own per-task grant/token.
 const codeEgress = require('./code-egress.cjs').startEgressFromEnv(process.env, { store: { port: FRONT_PORT, token: FRONT_SECRET }, log: (entry) => console.log('[egress]', JSON.stringify(entry)) });
@@ -568,18 +568,6 @@ const codeEgress = require('./code-egress.cjs').startEgressFromEnv(process.env, 
 // network (COWORK_CODE_NET_ADDR, code-net-guard.cjs). The egress proxy above is not wrapped.
 const codeNetGuard = require('./code-net-guard.cjs').createCodeNetGuard({ spec: process.env.COWORK_CODE_NET_ADDR || '',
   log: (entry) => console.warn('[code-net]', JSON.stringify(entry)) });
-// Executor guard (#704, code-tool-schemas.cjs): off unless features.executorGuard. Read once per
-// Code task when it starts; it only adds automatic refusals of malformed tool calls.
-require('./code-tool-schemas.cjs').useExecutorGuard(() => features.enabled('executorGuard'));
-// Planner review (#519, code-review.cjs): off unless features.plannerReview. Advice on a final card
-// the person still answers; it runs on the default provider as the web container reaches it, and
-// refuses an external one. With the flag on it runs through the role engine (#702, role-engine.cjs):
-// the task's model is pinned and the call streams under the Laya guard. Under the model manager's
-// admission lock, a different resident chat model (the embedding/rerank sidecars excepted) refuses
-// the review instead of swapping (models-max 1); with nothing resident, the review loads the pinned
-// model inside that same lock. A client outside this process can still race the router.
-// The same role engine runs the Code pipeline's Planner, review and Auditor (#705).
-const codeRoleLog = (entry) => console.log('[code]', JSON.stringify(entry));
 // #1853: the Code role (or Smart, its fallback) on an Inference machine: every stage of a Code task runs on
 // that machine's model (code-machine.cjs). The role engine, Planner and reviewer call it through chatMachines;
 // the sandbox Executor reaches it only through web's relay on the code network (CODE_ENGINE_RELAY_PORT).
@@ -600,29 +588,7 @@ const codeRoleEndpoint = () => {
     provider,
   };
 };
-const codeRoleEngine = require('./role-engine.cjs').createRoleEngine({ fetch: (...args) => globalThis.fetch(...args), log: codeRoleLog, engine: codeRoleEndpoint, machines: chatMachines,
-  keep: () => require('./rerank-settings.cjs').withSettings(() => [...require('./model-system.cjs').sidecarModelNames(process.env)]),
-  // noevia#2115: no local admission lock. The inference gate queues a request for another model until the
-  // resident one is idle, so the residency check and the send no longer need to be one step.
-  admission: null,
-  // #697: never pin or call a model that would not fit the inference memory budget.
-  budgetRefusal: typeof modelManager.loadRefusal === 'function' ? (model) => modelManager.loadRefusal(model) : null });
-const codeReview = require('./code-review.cjs').createPlannerReview({
-  enabled: () => features.enabled('plannerReview'),
-  log: codeRoleLog,
-  // #697: both paths admit the model within the inference memory budget before any request.
-  provider: require('./code-review.cjs').createEngineReviewer({ fetch: (...args) => globalThis.fetch(...args), log: codeRoleLog, engine: codeRoleEndpoint, admit: (model, signal) => admitEngineModel(model, signal), machines: chatMachines }),
-  roleEngine: codeRoleEngine,
-});
-// The Code pipeline (#705, code-pipeline.cjs, which holds the task-lifecycle authority): offered as
-// the "Planner" preparation only with features.codePipeline on and Code mode in the sandbox.
-// Verification is #703's one-shot verifier container (code-verify.cjs, CODE_VERIFY_ENDPOINT); unset,
-// busy or unreachable, a pipeline task stops as blocked at verification, never as passed.
-const { createCodePipeline } = require('./code-pipeline.cjs');
-const codeVerify = require('./code-pipeline-verify.cjs').createVerifyAdapter(require('./code-verify.cjs').createCodeVerify({ log: codeRoleLog }));
-const codePlanner = require('./planner-plan.cjs').createPlannerPlan({ enabled: () => features.enabled('constrainedPlanDecoding'), engine: codeRoleEndpoint, log: codeRoleLog,
-  admit: (model, signal) => admitEngineModel(model, signal), machines: chatMachines });
-// Rust port R7: NOEVIA_CODE_EXECUTOR=rust hands Code tasks to the Rust front (rust-code-executor.cjs).
+// Rust port R7: the Rust front runs Code tasks (rust-code-executor.cjs answers what one start needs from here).
 const codeExecutor = require('./rust-code-executor.cjs');
 const codeEngine = () => {
   // #1853: on a machine, the harness is given the relay (its URL now, its per-run token at start).
@@ -638,45 +604,7 @@ const codeEngine = () => {
   };
 };
 const codeSharedContext = (workspace, project) => require('./shared-context.cjs').forCode(project, loadChats(project.id));
-const codeService = require('./code-service.cjs').createCodeService({
-  repos: process.env.CODE_REPOS,
-  frontOwned: codeExecutor.frontOwnsCode(),
-  // The egress proxy (D15) is the only way a task reaches the internet, and only to the domains
-  // its grant names. Unconfigured, network and installs stay unavailable.
-  egress: codeEgress,
-  log: (entry) => console.log('[code]', JSON.stringify(entry)),
-  // Where the agent's model lives, and which one. ACP carries neither, so noevia writes both
-  // into the harness's own config file (`code-harness-config.cjs`); a sandbox has no provider
-  // configuration of its own and would otherwise have nothing to run on. `CODE_ENGINE_URL`
-  // exists because the sandbox may reach the engine by a different name than the web
-  // container does — it is on an internal network of its own.
-  engine: codeEngine,
-  // `CODE_HARNESS_COMMAND` is the ACP agent to run (for example `opencode acp`). Unset, a
-  // task cannot start and says so.
-  connect: require('./code-acp.cjs').createAcpTransport({ log: (entry) => console.log('[code]', JSON.stringify(entry)) }),
-  // Shared context (shared-context.cjs): off unless the project turns on sharing into Code.
-  sharedContext: codeSharedContext,
-  // Planner review (#519): see codeReview above.
-  review: codeReview,
-  // #1062: the agent reaches the engine from the sandbox, outside the gate; a task holds the gate's
-  // inference lease while it runs, and none starts while auto-tune or calibration is active.
-  // #1853: a task whose Code role is on a machine does not use this machine's engine: no lease, no pause.
-  inference: typeof modelManager.enterInference === 'function' ? {
-    enter: () => (codeMachineTarget() ? () => {} : modelManager.enterInference()),
-    paused: () => !codeMachineTarget() && modelManager.tuningActive?.() === true,
-  } : null,
-  pipeline: {
-    enabled: () => features.enabled('codeHarness') && features.enabled('codePipeline'),
-    create: ({ jobs, workspaces, harness, askApproval }) => createCodePipeline({ jobs, workspaces, harness, askApproval,
-      roleEngine: codeRoleEngine, planner: codePlanner, review: codeReview, verify: codeVerify,
-      merge: () => features.enabled('codeMerge'), constrain: () => features.enabled('constrainedPlanDecoding'),
-      // #1853: this machine's key is what the leak guard refuses, wherever the Code role runs.
-      engineKey: () => getProvider(DEFAULT_PROVIDER_ID)?.apiKey || null, log: codeRoleLog }),
-  },
-});
-const codeRoutes = require('./routes/code.cjs').createCodeRoutes({
-  features, getProject, workspace: () => currentWorkspace(), json, readJson, service: codeService,
-});
+const codeTasks = require('./code-tasks.cjs').createCodeTasks({ repos: process.env.CODE_REPOS });
 
 // ── Browser mode (issue #274, spec-agent-execution §6 wired to §4): service in
 // browser-service.cjs, routes in routes/browser.cjs. Off (404) unless features.browserExecutor
@@ -703,11 +631,11 @@ const browserRoutes = require('./routes/browser.cjs').createBrowserRoutes({
 
 // #2257: the Code and Browser task reads are the Rust front's; this is what they cannot read from disk.
 const taskFactsBridge = require('./rust-task-facts.cjs').createTaskFactsBridge({
-  secret: FRONT_SECRET, json, readJson, features, services: { code: codeService, browser: browserService },
+  secret: FRONT_SECRET, json, readJson, features, services: { browser: browserService },
   workspace: () => currentWorkspace(), asUser: (userId, fn) => diaryAsUser(userId, fn), frontOwns: () => codeExecutor.frontOwnsCode(),
   browserOwns: () => browserExecutor.frontOwnsBrowser(),
 });
-// Rust port R7: what the front's Code start needs from this process (only while the front owns Code tasks).
+// Rust port R7: what the front's Code start still needs from this process (the tune state, the last loaded model).
 const codeEngineBridge = codeExecutor.createCodeEngineBridge({
   secret: FRONT_SECRET, json, readJson, asUser: (userId, fn) => diaryAsUser(userId, fn), getProject, engine: codeEngine,
   machine: () => !!codeMachineTarget(), paused: () => modelManager.tuningActive?.() === true,
@@ -1033,7 +961,7 @@ const { handleChat } = require('./chat.cjs').createChatHandler({
   stepSupervision: chatStepSupervision,
   recordOutcome: (entry) => recordDecision('outcome', entry),
   chatMachines,
-  codeTasksFor: (project) => codeService.list(currentWorkspace(), project),
+  codeTasksFor: (project) => codeTasks.list(currentWorkspace(), project),
   heuristicWantsCode, // #1863: the auto-router's code rule, read before a pre-load
   // fetch is resolved per call, not captured: tests and QA swap the global at runtime.
   fs, path, crypto, fetch: (...args) => globalThis.fetch(...args), reasoningEffort, diaryExtras, createToolExchange, rag, prefill, reduceToolResult,
@@ -1101,12 +1029,11 @@ const { handleChat } = require('./chat.cjs').createChatHandler({
 const chatRoutes = require('./routes/chat.cjs').createChatRoutes({
   json, readBody, bodyCap: STORED_HISTORY_BYTES,
   diaryEnabled: (userId) => authService.diaryEnabled(userId), handleChat,
-  // Cowork sessions (#236) start a task on the existing code path; the route guards admin and the flag.
+  // Cowork sessions (#236): the front starts their task (code_routes.rs `cowork`); one it leaves here is refused.
   harnessEnabled: () => features.enabled('codeHarness'),
   startCoworkTask: async (body) => {
-    const project = getProject(String(body.projectId));
-    if (!project) throw Object.assign(Error('project not found'), { status: 404, publicMessage: 'project not found' });
-    return codeService.start(currentWorkspace(), project, { repository: body.repository, prompt: body.message });
+    if (!getProject(String(body.projectId))) throw Object.assign(Error('project not found'), { status: 404, publicMessage: 'project not found' });
+    throw Object.assign(Error(codeExecutor.REFUSED), { status: 409, publicMessage: codeExecutor.REFUSED });
   },
 });
 
@@ -1145,7 +1072,7 @@ const modelRoutes = require('./routes/models.cjs').createModelRoutes({
     facts: () => require('./toolbox-chat-facts.cjs').buildFacts({
       builtin: () => builtinToolboxes(), defaultToolboxes: DEFAULT_TOOLBOXES, connectorBoxes: CONNECTOR_BOXES,
       harnessEnabled: () => features.enabled('codeHarness'),
-      hasRepositories: () => codeService.repositories().length > 0,
+      hasRepositories: () => codeTasks.repositories().length > 0,
       prefill: { targetMs: TOOL_PREFILL_TARGET_MS, stats: () => prefill.stats() },
     }),
   });
@@ -1348,7 +1275,7 @@ async function handleRequestInner(req, res) {
   // And the Code and Browser task reads, and the front's loopback call for what only this process knows (#2257).
   if (require('./rust-task-reads.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (await taskFactsBridge(req, res)) return;
-  if (codeExecutor.frontOwnsCode() && await codeEngineBridge(req, res)) return;
+  if (await codeEngineBridge(req, res)) return;
   if (await modelFactsBridge(req, res)) return;
   if (await budgetWatchBridge(req, res)) return;
   // And a project's configuration, its instruction skills and a published skill's install (#2191 round 9).
@@ -1465,7 +1392,6 @@ async function handleRequestScoped(req, res) {
     if (authn && await exportRoutes(req, res, { path: p, authn })) return;
     if (authn && await importRoutes(req, res, { path: p, authn })) return;
     if (authn && await webAddressRoutes(req, res, { path: p, authn })) return;
-    if (authn && p.startsWith('/api/projects/') && await codeRoutes(req, res, { path: p, authn })) return;
     if (authn && p.startsWith('/api/projects/') && await browserRoutes(req, res, { path: p, authn })) return;
     if (await authRoutes.account(req, res, { path: p, authn })) return;
     if (await storageRoutes(req, res, { path: p, authn })) return;

@@ -2,7 +2,6 @@
 // and the verify adapter's distrust. Synthetic data only.
 const test = require('node:test'), assert = require('node:assert/strict');
 const { buildAuditReport, readAudit, pipelineView, AUDIT_SCHEMA, AuditWriteUpError } = require('./auditor-report.cjs');
-const { createVerifyAdapter } = require('./code-pipeline-verify.cjs');
 
 const HEAD = 'a'.repeat(40), OLD = 'b'.repeat(40), BASE = 'c'.repeat(40), PLAN = 'd'.repeat(64), REPORT = 'e'.repeat(64);
 function job(overrides = {}) {
@@ -88,22 +87,4 @@ test('pipelineView: plan, evidence per revision (SHAs, tests, review, completene
   assert.equal(big.evidence[2].tests.truncated, true);
 });
 
-test('verify adapter: only a report the verifier measured for this task, head and revision is a result', async () => {
-  const measured = new WeakSet();
-  const report = (extra = {}) => { const r = Object.freeze({ kind: 'test-report', passed: true, taskId: 't', headSha: HEAD, revision: 1, ...extra }); measured.add(r); return r; };
-  const verifier = (outcome) => ({ available: () => true, run: async () => outcome,
-    isMeasured: (r, e) => measured.has(r) && r.taskId === e.taskId && r.headSha === e.headSha && r.revision === e.revision });
-  const args = { taskId: 't', headSha: HEAD, revision: 1 };
-  assert.equal((await createVerifyAdapter(verifier({ status: 'passed', report: report() })).run(args)).status, 'passed');
-  assert.equal((await createVerifyAdapter(verifier({ status: 'failed', report: report({ passed: false }) })).run(args)).status, 'failed');
-  // Status and report disagree: the report decides.
-  assert.equal((await createVerifyAdapter(verifier({ status: 'passed', report: report({ passed: false }) })).run(args)).status, 'failed');
-  // A lookalike report, another revision, or an unknown answer is an error, never a pass.
-  assert.equal((await createVerifyAdapter(verifier({ status: 'passed', report: { kind: 'test-report', passed: true, taskId: 't', headSha: HEAD, revision: 1 } })).run(args)).error.code, 'unmeasured');
-  assert.equal((await createVerifyAdapter(verifier({ status: 'passed', report: report({ revision: 0 }) })).run(args)).error.code, 'unmeasured');
-  assert.equal((await createVerifyAdapter(verifier({ status: 'great' })).run(args)).status, 'error');
-  assert.equal((await createVerifyAdapter({ available: () => true, isMeasured: () => true, run: async () => { throw Error('boom'); } }).run(args)).status, 'error');
-  assert.equal((await createVerifyAdapter(verifier({ status: 'unavailable', error: { message: 'not configured' } })).run(args)).status, 'unavailable');
-  assert.equal((await createVerifyAdapter({ available: () => false, isMeasured: () => true, run: async () => ({ status: 'passed' }) }).run(args)).status, 'unavailable');
-  assert.equal(createVerifyAdapter({ run: async () => ({}) }).available(), false, 'no isMeasured: not a verifier');
-});
+// Removed with the Node Code executor (the Rust front's crates replay these): the verify adapter distrust test (createVerifyAdapter).
