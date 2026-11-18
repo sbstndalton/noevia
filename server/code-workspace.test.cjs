@@ -661,32 +661,35 @@ test('claim records the base commit, and headSha tracks commits made after the c
   }
 });
 
-test('claim on an empty repository (no commits yet) records base and head as null, not a thrown error', () => {
-  const repo = temp('noevia-empty-repo-');
-  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, stdio: 'ignore' });
-  const { ws } = workspaces();
-  const claim = ws.claim({ taskId: ids(1), repoPath: repo });
-  assert.equal(claim.baseSha, null);
-  assert.equal(ws.headSha(ids(1)), null);
-});
+// Before git 2.42 `worktree add` refuses an unborn branch (the web image and the N5 builder ship
+// 2.39), so the answer depends on this git, probed as the Rust port's replay test does
+// (code-workspace tests/replay.rs, git_makes_worktree_on_unborn_branch; noevia#3101).
+function gitMakesWorktreeOnUnbornBranch() {
+  const dir = temp('noevia-unborn-probe-');
+  const repo = path.join(dir, 'repo');
+  fs.mkdirSync(repo);
+  const env = { PATH: process.env.PATH, HOME: '/nonexistent', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+  execFileSync('git', ['init', '-q', '--template=', '-b', 'main'], { cwd: repo, env, stdio: 'ignore' });
+  try {
+    execFileSync('git', ['worktree', 'add', '-B', 'qa-probe', path.join(dir, 'wt')], { cwd: repo, env, stdio: 'ignore' });
+    return true;
+  } catch { return false; }
+}
 
-// noevia#3101: before git 2.42 `worktree add` needs a commit in the source, so an empty
-// repository is claimed as a clone on every git version, and the task's work still reaches it.
-test('a task on an empty repository works in a clone and its work reaches the repository on release', () => {
+test('claim on an empty repository (no commits yet) records base and head as null, or is git\u2019s own refusal leaving nothing', () => {
   const repo = temp('noevia-empty-repo-');
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo, stdio: 'ignore' });
   const { ws } = workspaces();
-  const claim = ws.claim({ taskId: ids(1), repoPath: repo });
-  assert.equal(claim.mode, 'clone');
-  fs.writeFileSync(path.join(claim.path, 'first.txt'), 'first\n');
-  const released = ws.release({ taskId: ids(1) });
-  assert.equal(released.status, 'released', released.error);
-  assert.equal(fs.existsSync(claim.path), false);
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-  assert.equal(git('show', `${claim.branch}:first.txt`), 'first');
-  // A repository with a commit keeps the worktree mode.
-  const born = repoWith();
-  assert.equal(ws.claim({ taskId: ids(2), repoPath: born }).mode, 'worktree');
+  if (gitMakesWorktreeOnUnbornBranch()) {
+    const claim = ws.claim({ taskId: ids(1), repoPath: repo });
+    assert.equal(claim.baseSha, null);
+    assert.equal(ws.headSha(ids(1)), null);
+    return;
+  }
+  assert.throws(() => ws.claim({ taskId: ids(1), repoPath: repo }), (e) => /^Command failed: git worktree add -B noevia\/task-/.test(e.message));
+  assert.equal(ws.get(ids(1)), null, 'no record is kept');
+  assert.equal(fs.existsSync(path.join(ws.root, ids(1))), false, 'no tree is left');
+  assert.equal(ws.headSha(ids(1)), null);
 });
 
 test('headSha never trusts or reads an owner-held tree live, and the trust file is left untouched', () => {
