@@ -59,6 +59,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// inference-maintenance.cjs `busy()`.
+/// The model's file or models.ini changed between the plan and the save.
+pub const TUNED_STALE: &str =
+    "The model or its settings changed while it was being tuned; nothing was saved. Run the tune again.";
+/// What a tune planned against: the model file and the models.ini revision.
+#[derive(Clone, Debug)]
+pub struct Planned {
+    pub file: String,
+    pub revision: String,
+}
 pub const BUSY: &str =
     "Inference is busy. Wait for requests to finish before changing native presets.";
 const CONFIRM: &str =
@@ -400,6 +409,114 @@ impl Maint {
         };
         let mut lost = None;
         let answer = self.apply_held(&hold, body, budget, &mut lost).await;
+        match lost {
+            Some(restore) => self.recover_after_loss(hold, restore).await,
+            None => {
+                hold.release().await;
+                answer
+            }
+        }
+    }
+
+    /// `apply_preset` for the auto-tuner (the autoengine's chosen settings): under one hold, every
+    /// loaded model is unloaded first (the hold has already paused chat admission), then the same
+    /// save runs with the file's current revision as its base. `confirmReload` is implied: the
+    /// tune's start asked for the pause.
+    pub async fn apply_tuned_preset<F, Fut>(
+        self: &Arc<Self>,
+        model: &str,
+        planned: &Planned,
+        options: &[(&str, String)],
+        budget: F,
+    ) -> Answer
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Option<f64>>,
+    {
+        let (Some(router), Some(ini)) = (self.router.as_ref(), self.ini.clone()) else {
+            return error(501, UNCONFIGURED);
+        };
+        let hold = match self.acquire("", HOLD_LIMIT, false).await {
+            Ok(h) => h,
+            Err(HoldError::Busy | HoldError::Gate { status: 409, .. }) => return error(409, BUSY),
+            Err(HoldError::Gate { status, message }) => return thrown(Some(status), &message),
+            Err(HoldError::NeedsGate | HoldError::NodeUnavailable) => {
+                return error(503, super::reload::NO_ARBITER)
+            }
+        };
+        let token = hold.token();
+        // Under the hold, before anything is unloaded or written: the model must still load the
+        // file that was planned, and models.ini must still be the revision the plan was made on.
+        let (file, wanted) = (ini.file().to_path_buf(), model.to_owned());
+        let now = blocking(move || {
+            read_presets(&file)
+                .ok()
+                .map(|p| (p.revision.clone(), p.files(&wanted).0))
+        })
+        .await
+        .flatten();
+        let listed_file = match router.models(token.as_deref()).await {
+            Ok(listing) => listing
+                .body
+                .as_ref()
+                .and_then(|b| b.get("data"))
+                .and_then(serde_json::Value::as_array)
+                .and_then(|rows| {
+                    rows.iter()
+                        .find(|r| r.get("id").and_then(serde_json::Value::as_str) == Some(model))
+                        .and_then(|r| r.get("status").and_then(|s| s.get("args")).cloned())
+                })
+                .and_then(|a| wtf16::parse(&a.to_string()).ok())
+                .and_then(|a| autotune_runner::model_path_from_args(&a)),
+            Err(_) => None,
+        };
+        let current_file = listed_file.or_else(|| now.as_ref().and_then(|(_, f)| f.clone()));
+        let same = now
+            .as_ref()
+            .is_some_and(|(rev, _)| *rev == planned.revision)
+            && current_file.as_deref() == Some(planned.file.as_str());
+        if !same {
+            hold.release().await;
+            return error(409, TUNED_STALE);
+        }
+        if let Ok(listing) = router.models(token.as_deref()).await {
+            let rows = listing
+                .body
+                .as_ref()
+                .and_then(|b| b.get("data"))
+                .and_then(serde_json::Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            for row in rows {
+                let loaded = row
+                    .get("status")
+                    .and_then(|s| s.get("value"))
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|v| v != "unloaded");
+                if let (true, Some(id)) =
+                    (loaded, row.get("id").and_then(serde_json::Value::as_str))
+                {
+                    let _ = router.unload(id, token.as_deref()).await;
+                }
+            }
+        }
+        let base = planned.revision.clone();
+        let body = JValue::obj([
+            ("model", JValue::from(model)),
+            (
+                "options",
+                JValue::Obj(
+                    options
+                        .iter()
+                        .map(|(k, v)| ((*k).to_owned(), JValue::from(v.as_str())))
+                        .collect(),
+                ),
+            ),
+            ("baseRevision", JValue::from(base.as_str())),
+            ("confirmReload", JValue::Bool(true)),
+        ]);
+        let mut lost = None;
+        let answer = self.apply_held(&hold, &body, budget, &mut lost).await;
         match lost {
             Some(restore) => self.recover_after_loss(hold, restore).await,
             None => {

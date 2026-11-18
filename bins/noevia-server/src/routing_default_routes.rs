@@ -1,13 +1,13 @@
 //! Native `GET /api/routing-default` (M6, sbstndalton/noevia#1305): the signed-in user's default
 //! routing, read from their own preferences.json (crates/server-routing-default). Identity
-//! precedes everything; only GET is owned (routes.toml), so every other method goes to Node
-//! (NOEVIA_RUST_ROUTING_DEFAULT is retired, #1071). A failed or unsafe read answers 503, never a
+//! precedes everything; GET and PUT are owned (routes.toml); every
+//! other method is the front's residual 405 (NOEVIA_RUST_ROUTING_DEFAULT is retired, #1071). A failed or unsafe read answers 503, never a
 //! guessed routing and never a fallback to Node.
 //!
-//! Track R12: with NOEVIA_RUST_SETTINGS_ROUTES=1 the dispatch (lib.rs) also hands the PUT here, and
-//! it is answered as core models.cjs does (server-routing-default `put`): the preferences write, then,
+//! Track R12: the PUT is handled here too (NOEVIA_RUST_SETTINGS_ROUTES is retired), answered as core
+//! models.cjs does (server-routing-default `put`): the preferences write, then,
 //! with `applyToExisting: true`, each project's routing under the shared projects.json lock
-//! (server-projects `store::update`). Unset, the PUT is proxied to Node as before.
+//! (server-projects `store::update`). Every other method is the front's residual 405.
 use crate::{identity, reply, App};
 use axum::{
     body::Body,
@@ -47,7 +47,7 @@ pub async fn serve(
     req: Request<Body>,
     path: String,
 ) -> Response<Body> {
-    if path == ROUTE && req.method() == Method::PUT && app.config.settings_routes {
+    if path == ROUTE && req.method() == Method::PUT {
         return put(app, req).await;
     }
     if path != ROUTE || req.method() != Method::GET {

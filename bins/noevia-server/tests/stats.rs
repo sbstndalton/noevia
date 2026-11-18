@@ -285,17 +285,18 @@ async fn signed_in_members_and_admins_get_nodes_bytes_signed_out_get_401() {
     assert_eq!((status, body.as_str()), (200, BODY));
     assert_eq!(listings.load(Ordering::SeqCst), 1);
 
-    // Every other method, and the trailing-slash path Node does not match, stay Node's (502 here).
-    for (m, p) in [
-        ("HEAD", "/api/stats"),
-        ("POST", "/api/stats"),
-        ("PUT", "/api/stats"),
-        ("DELETE", "/api/stats"),
-        ("GET", "/api/stats/"),
+    // Every other method, and the trailing-slash path Node does not match, get Node's recorded
+    // 405 / 404 from the front's residual (never the dead upstream, 502 here).
+    for (m, p, want) in [
+        ("HEAD", "/api/stats", 405),
+        ("POST", "/api/stats", 405),
+        ("PUT", "/api/stats", 405),
+        ("DELETE", "/api/stats", 405),
+        ("GET", "/api/stats/", 404),
     ] {
         assert_eq!(
             call(addr, m, p, ADMIN, Some("csrf")).await.0,
-            502,
+            want,
             "{m} {p}"
         );
     }
@@ -380,6 +381,9 @@ async fn a_gated_model_or_role_write_drops_the_shared_answer_nothing_else_does()
     let (engine, listings) = router(Duration::ZERO).await;
     let (bridge, bridge_task) = role_bridge().await;
     let mut env = switched_on(engine);
+    // The model writes proxy to the dead upstream (502) only under the explicit rollback.
+    env.push(("NOEVIA_RUST_MODEL_WRITES", "node".into()));
+    env.push(("NOEVIA_RUST_MODEL_MANAGER", "node".into()));
     env.push(("NOEVIA_LEGACY_UPSTREAM", format!("http://{bridge}")));
     env.push((
         "NOEVIA_PROJECT_STORE_TOKEN",

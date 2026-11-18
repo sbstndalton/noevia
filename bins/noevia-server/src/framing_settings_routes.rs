@@ -119,6 +119,18 @@ async fn read_value(body: Body) -> Result<JValue, Box<Response<Body>>> {
     }
 }
 
+/// core `framingSettings.get().framingReasonerModel` for this process's own reasoner
+/// (chat_framing_native.rs): '' when unset or when the store cannot be read (the reasoner then skips).
+/// Blocking: one store read.
+pub(crate) fn reasoner_model(app: &App) -> String {
+    app.identity
+        .store_blocking()
+        .and_then(|s| s.read(|r| Ok(view(&saved(r)?))))
+        .ok()
+        .and_then(|v| v.get("framingReasonerModel").as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
 /// core `saved`: `JSON.parse(store.get(KEY) || 'null')`; a row that does not parse reads as null.
 fn saved(reader: &Reader<'_>) -> Result<JValue, StoreError> {
     let text = reader.row("SELECT value FROM settings WHERE key=?1", [KEY], |row| {

@@ -73,6 +73,9 @@ pub struct Config {
     /// COWORK_DECISION_URL, the view's fallback.
     pub reranker: crate::reranker_settings::Deployment,
     pub decision: crate::decision_settings_routes::Deployment,
+    /// The native turn's framing reasoner (chat_framing_native.rs): the default engine row and the
+    /// embedding keys `keepAlongside()` reads.
+    pub framing: crate::chat_framing_native::Deployment,
     /// The MCP credential broker (sbstndalton/noevia#2202): NOEVIA_QA_ALLOW_LOOPBACK_MCP.
     #[cfg(feature = "rust-storage-reads")]
     pub mcp: crate::mcp_broker::Settings,
@@ -93,6 +96,9 @@ pub struct Config {
     /// The native auto-tune runner (#2516), only with `AUTOTUNE_RUNNER_IMPL=rust`; otherwise the
     /// auto-tune routes ask Node's actor through its bridges, as before.
     pub autotune: Option<std::sync::Arc<crate::autotune_runner::Native>>,
+    /// Auto-tune through the autoengine (default; `None` when the in-repo runner is chosen or no
+    /// llama.cpp router with a models.ini is maintained here).
+    pub autoengine: Option<std::sync::Arc<crate::autoengine_tune::Tuner>>,
     /// GET /api/export/conversations (M4, sbstndalton/noevia#1315), read from the user's files on
     /// disk: always on (#1071), since free-chats.json on disk is the list (Rust is its only writer,
     /// the owner's 2026-10-12 condition).
@@ -111,6 +117,9 @@ pub struct Config {
     pub code: crate::code_routes::Settings,
     /// Browser tasks in the front (browser_routes.rs, `NOEVIA_RUST_BROWSER=1`).
     pub browser: crate::browser_routes::Settings,
+    /// Task facts answered here instead of on Node's loopback bridge (task_routes.rs,
+    /// `NOEVIA_RUST_TASK_FACTS=1`); unset, every facts question goes to Node.
+    pub task_facts: bool,
     /// The Offline Wikipedia tools in the front (kiwix_tools.rs, `NOEVIA_RUST_KIWIX_TOOLS=1`).
     pub kiwix: crate::kiwix_tools::Settings,
     /// Track R11: the inference budget and idle unload PUTs (`NOEVIA_RUST_MODEL_WRITES`).
@@ -122,19 +131,12 @@ pub struct Config {
     pub model_pull_hub: crate::model_pull_routes::Hub,
     /// Track R11 (S9b): the `/api/model-manager/*` proxy (`NOEVIA_RUST_MODEL_MANAGER`).
     pub model_manager: crate::model_manager_routes::Settings,
-    /// Track R12, NOEVIA_RUST_SETTINGS_ROUTES=1: the front answers PUT /api/routing-default
-    /// (routing_default_routes.rs) and GET /api/reasoning-settings (reasoning_settings_routes.rs)
-    /// itself. Unset (anything but `1`): those methods stay Node's.
-    pub settings_routes: bool,
     /// NOEVIA_RUST_FRAMING_SETTINGS=1: the front answers GET and PUT /api/admin/framing-settings
     /// (framing_settings_routes.rs). Unset (anything but `1`): Node's.
     pub framing_settings: bool,
     /// The default provider row and engine variables GET /api/reasoning-settings reads, from the
     /// same environment core index.cjs and reasoning-effort.cjs read.
     pub reasoning_defaults: server_reasoning_settings::read::Defaults,
-    /// Track R12, NOEVIA_RUST_SECRETS_ROTATE=1: the front answers POST /api/admin/secrets/rotate itself
-    /// (secrets_rotate_routes.rs). Unset (anything but `1`): Node's rotation, as today.
-    pub secrets_rotate: bool,
     /// NOEVIA_START_ID: the id the web supervisor makes for this container start (32 lowercase
     /// hex) and hands Node too, which writes it into a running reply's partial file
     /// (`running: { start }`, core chat-partial.cjs; sbstndalton/noevia#1071). A partial whose
@@ -149,6 +151,10 @@ pub struct Config {
     /// Track R8 P7a: which accounts' handed-off turns are also prepared natively, in shadow
     /// (`NOEVIA_CHAT_PREPARE`, chat_prepare_shadow.rs); off by default, logs only.
     pub chat_prepare: crate::chat_prepare_shadow::Switch,
+    /// Whether a handed-off Automatic turn is also read by the model decider, beside core's pick
+    /// (`NOEVIA_RUST_MODEL_DECIDER`, model_decider.rs); off by default, logs only. A value it cannot read
+    /// refuses startup.
+    pub model_decider: crate::model_decider::Switch,
     /// council p31-1: the native turn's title and usage saves answered by the front
     /// (`NOEVIA_RUST_CHAT_SAVES`, chat_saves.rs); off by default, a bad value refuses the start.
     pub chat_saves: crate::chat_saves::Switch,
@@ -439,6 +445,8 @@ impl Config {
             crate::chat_native::Switch::parse(get("NOEVIA_CHAT_EXECUTOR").as_deref())?;
         let chat_prepare =
             crate::chat_prepare_shadow::Switch::parse(get("NOEVIA_CHAT_PREPARE").as_deref())?;
+        let model_decider =
+            crate::model_decider::Switch::parse(get(crate::model_decider::SWITCH).as_deref())?;
         let chat_saves = crate::chat_saves::Switch::parse(
             get(crate::chat_saves::SWITCH).as_deref(),
             get(crate::chat_saves::USAGE_SWITCH).as_deref(),
@@ -452,11 +460,22 @@ impl Config {
                 format!("http://{}", upstream.authority()),
             )?,
         )?);
-        // #2516: off unless AUTOTUNE_RUNNER_IMPL=rust (Core then builds no auto-tuner).
-        let autotune = crate::autotune_runner::build(&maint, &research, &get);
+        // #2516: the in-repo trial runner only with AUTOTUNE_RUNNER_IMPL=rust; otherwise auto-tune
+        // runs through the autoengine (Core builds no auto-tuner either way).
+        let autoengine = crate::autoengine_tune::build(&maint, &research, &get);
+        let fallback = autoengine.is_none() && crate::autoengine_tune::selected(&get);
+        let runner_get = |k: &str| {
+            if fallback && k == "AUTOTUNE_RUNNER_IMPL" {
+                Some("rust".to_owned())
+            } else {
+                get(k)
+            }
+        };
+        let autotune = crate::autotune_runner::build(&maint, &research, &runner_get);
         Ok(Config {
             chat_executor,
             chat_prepare,
+            model_decider,
             chat_saves,
             chat_routed_local,
             host,
@@ -516,6 +535,7 @@ impl Config {
             .filter_map(|k| get(k).map(|v| (k.to_owned(), v)))
             .collect(),
             decision: crate::decision_settings_routes::Deployment::from_lookup(&get),
+            framing: crate::chat_framing_native::Deployment::from_lookup(&get),
             #[cfg(feature = "rust-storage-reads")]
             mcp: crate::mcp_broker::Settings::from_lookup(&get),
             storage_qa_ca: get("NOEVIA_QA_STORAGE_CA")
@@ -526,20 +546,20 @@ impl Config {
             maint,
             calibration,
             autotune,
+            autoengine,
             rust_export,
             project_store,
             code_egress: crate::code_egress::Settings::from_lookup(&get)?,
             code: crate::code_routes::Settings::from_lookup(&get),
             browser: crate::browser_routes::Settings::from_lookup(&get),
+            task_facts: get(crate::task_routes::FACTS_SWITCH).as_deref() == Some("1"),
             kiwix: crate::kiwix_tools::Settings::from_lookup(&get),
             model_writes: crate::model_writes_routes::Settings::from_lookup(&get),
             embedding_admin: crate::embedding_admin_routes::Settings::from_lookup(&get),
             model_pull_hub: crate::model_pull_routes::Hub::default(),
             model_manager: crate::model_manager_routes::Settings::from_lookup(&get),
-            settings_routes: get(SETTINGS_ROUTES).as_deref() == Some("1"),
             framing_settings: get(crate::framing_settings_routes::SWITCH).as_deref() == Some("1"),
             reasoning_defaults: server_reasoning_settings::read::Defaults::from_lookup(&get),
-            secrets_rotate: get("NOEVIA_RUST_SECRETS_ROTATE").as_deref() == Some("1"),
             start_id,
             rust_chatgpt_status,
             #[cfg(feature = "rust-chatgpt-status")]
@@ -557,9 +577,6 @@ impl Config {
         })
     }
 }
-
-/// Track R12's switch for the settings routes Node still answers (see `Config::settings_routes`).
-pub const SETTINGS_ROUTES: &str = "NOEVIA_RUST_SETTINGS_ROUTES";
 
 /// sbstndalton/noevia#2641: `node` gives this front's leases on Node's gate Node's own lose-at-margin
 /// lifecycle and the settle driver (`model_maint::gate::Coverage`, read by `Maint::from_lookup`);
@@ -583,6 +600,12 @@ pub const RETIRED_SWITCHES: &[&str] = &[
     "NOEVIA_RUST_REASONING_SETTINGS",
     "NOEVIA_RUST_ROUTING_MODE",
     "NOEVIA_RUST_PROJECTS",
+    // Track R12: PUT /api/routing-default and GET /api/reasoning-settings, and POST
+    // /api/admin/secrets/rotate, are always the front's (area-ps, Node off for these routes).
+    "NOEVIA_RUST_SETTINGS_ROUTES",
+    "NOEVIA_RUST_SECRETS_ROTATE",
+    // Track R11: /api/embedding, every method, is always the front's (embedding_admin_routes.rs).
+    "NOEVIA_RUST_EMBEDDING_ADMIN",
 ];
 
 /// The cargo features the permanent front routes need, and whether this build has each. The
@@ -827,6 +850,30 @@ mod front_routes_tests {
             c.rust_export,
             c.rust_chatgpt_status.is_some(),
         ]
+    }
+
+    /// `NOEVIA_RUST_MODEL_DECIDER` is off unless it says 1, and a value it cannot read refuses startup; it changes
+    /// no other switch.
+    #[test]
+    fn model_decider_is_off_by_default_and_a_bad_value_refuses_startup() {
+        use crate::model_decider::Switch;
+        let off = lookup(&[UP, DATA]).unwrap();
+        assert_eq!(off.model_decider, Switch::Off);
+        for (v, want) in [
+            ("", Switch::Off),
+            ("0", Switch::Off),
+            ("1", Switch::Observe),
+        ] {
+            let c = lookup(&[UP, DATA, ("NOEVIA_RUST_MODEL_DECIDER", v)]).unwrap();
+            assert_eq!(c.model_decider, want, "{v:?}");
+            assert_eq!(c.chat_executor, off.chat_executor, "{v:?}");
+            assert_eq!(c.chat_prepare, off.chat_prepare, "{v:?}");
+            assert_eq!(c.switches(), off.switches(), "{v:?}");
+        }
+        for v in ["true", "on", "shadow"] {
+            let err = lookup(&[UP, DATA, ("NOEVIA_RUST_MODEL_DECIDER", v)]).unwrap_err();
+            assert!(err.contains("NOEVIA_RUST_MODEL_DECIDER"), "{v:?}: {err}");
+        }
     }
 
     /// Council p21-1: `NOEVIA_RUST_CHAT_ROUTED_LOCAL` is off unless it says 1, and a value it cannot read refuses

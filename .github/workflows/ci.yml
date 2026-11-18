@@ -166,6 +166,13 @@ jobs:
         run: cargo test --locked -p noevia-laya --test capability
       - name: Compiled native capability and no fallback on engine failure
         run: cargo test --locked -p noevia-laya --features native-laya --test capability
+      - name: Image health probe exits as the retired production HEALTHCHECK's python urllib probe does
+        env:
+          LAYA_HEALTH_ORACLE_PYTHON: python3
+          LAYA_HEALTH_ORACLE_REQUIRED: "1"
+        run: |
+          cargo test --locked -p urlopen-probe
+          cargo test --locked -p noevia-laya --bins --test healthcheck
 
   docling-native:
     needs: changes
@@ -196,8 +203,32 @@ jobs:
         run: |
           cargo run --locked -p docling-service --example gen-fixtures -- "$NOEVIA_DOCLING_REFERENCE" /tmp/docling-http.json
           cmp /tmp/docling-http.json crates/docling-service/tests/fixtures/python-http.v1.json
+      # The retired extraction policy (extract.py, synthetic_pdfs.py) at the last services main that had
+      # it, and the engine half the native policy drives (engine.py, isolated_worker.py).
+      - name: Fetch the retired Python policy and the retained engine half
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/docling-policy.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/53b30a6a30a81690f3508b4b8dbe02ed616e4f34
+          echo '9e128f2204b1b1e9d3a1ad06916c6bd93b8e2a83b64104b0b42b0e4c5ebe9f06  /tmp/docling-policy.tgz' | sha256sum -c -
+          mkdir .ci-docling-policy
+          tar -xzf /tmp/docling-policy.tgz -C .ci-docling-policy --strip-components=1
+          curl -fsSL -o /tmp/docling-engine.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/35b90f04b4964d550c21dd4fab80c06c50513fcf
+          echo '39e63210788c75f5fdc5e8630000215f94fc56124b8065e127bc59ed54f6bce4  /tmp/docling-engine.tgz' | sha256sum -c -
+          mkdir .ci-docling-engine
+          tar -xzf /tmp/docling-engine.tgz -C .ci-docling-engine --strip-components=1
+      - name: Native policy equals the retired extract.py, through engine.py's raw replies (every oracle required)
+        env:
+          DOCLING_EXTRACT_ORACLE: ${{ github.workspace }}/.ci-docling-policy/docling
+          DOCLING_ENGINE_DIR: ${{ github.workspace }}/.ci-docling-engine/docling
+          DOCLING_EXTRACT_ORACLE_REQUIRED: "1"
+        run: cargo test --locked -p docling-extract
       - name: Native HTTP, frames, cancellation, actual fake-engine worker and the hostile differential against the retired Python server
-        run: cargo test --locked -p docling-service
+        env:
+          DOCLING_HEALTH_ORACLE_PYTHON: python3
+          DOCLING_HEALTH_ORACLE_REQUIRED: "1"
+          DOCLING_SYNTHETIC_ORACLE: ${{ github.workspace }}/.ci-docling-policy/docling/synthetic_pdfs.py
+          DOCLING_SYNTHETIC_ORACLE_REQUIRED: "1"
+        run: cargo test --locked -p urlopen-probe -p docling-service
       - name: Actual binary refuses omitted compiled capability before spawn, whatever the retired selector says
         run: cargo test --locked -p noevia-docling --test capability
       - name: Actual feature-enabled binary serves and reaps its warm child
@@ -315,6 +346,12 @@ jobs:
   corpus-replay-front:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    # Hosted-runner disk: no debuginfo or incremental state (the link of noevia-server ran out of
+    # space), and the free-disk step below runs before anything is fetched.
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     # Full-Rust migration M1: the same corpus, replayed through bins/noevia-server in front of the
     # same Node (tools/front/replay-front.sh: Node on UI_PORT+1000, the front on UI_PORT, as the web
     # image runs them with NOEVIA_FRONT=rust). Zero response differences, and the data dir the run
@@ -325,6 +362,15 @@ jobs:
     # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
     runs-on: ${{ fromJSON(needs.changes.outputs.runners || '{}')['corpus-replay-front'] || 'ubuntu-latest' }}
     steps:
+      - name: Free runner disk (preinstalled toolchains this job does not use)
+        if: runner.environment == 'github-hosted'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift \
+            /usr/lib/jvm /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium \
+            /opt/microsoft /opt/google /opt/az /usr/local/julia* \
+            /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/go /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/Ruby
+          df -h /
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Read the pinned core ref
         id: ref
@@ -364,7 +410,9 @@ jobs:
         with:
           # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
           save-if: ${{ github.event_name == 'push' }}
-      - run: cargo build --locked -p replay -p noevia-server
+      - run: |
+          cargo build --locked -p replay -p noevia-server
+          df -h /
       # Chat port S5: tests/chat_turn.rs reads a broken chat stream with the web client's own reader
       # (noevia-web src/api.ts at contracts/http/web.ref, run by tests/web-stream-chat.cjs).
       - name: Read the pinned web ref
@@ -390,7 +438,9 @@ jobs:
         env:
           NOEVIA_WEB_API_TS: ${{ github.workspace }}/web/src/api.ts
           NOEVIA_WEB_API_TS_REQUIRED: "1"
-        run: cargo test --locked -p noevia-server
+        run: |
+          cargo test --locked -p noevia-server
+          df -h /
       - name: "Core refuses exactly the Diary methods routes.toml gives the front (#2206)"
         # tests/diary_core_pair.rs asks the paired Core's own rust-diary-routes.cjs and rust-diary.cjs
         # about every method on every Diary route in routes.toml. A missing Core or node is a failure here.
