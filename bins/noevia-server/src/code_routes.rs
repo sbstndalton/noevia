@@ -101,6 +101,10 @@ use std::time::Duration;
 /// The retired switch's name: the front runs Code tasks whatever it says. Kept for the release
 /// kit's switch inventory (noevia deploy/release-kit/switch-code.txt) and core's frontOwnsCode.
 pub const SWITCH: &str = "NOEVIA_CODE_EXECUTOR";
+/// The release pairing guard's positive evidence (noevia deploy/tools/assemble-release.sh, noevia#3100):
+/// this front runs every Code task and reads no executor switch; Core beside it must say the same
+/// (rust-code-executor.cjs `frontOwnsCode() { return true; }`).
+pub const FRONT_RUNS_EVERY_CODE_TASK: bool = true;
 const ENGINE_PATH: &str = "/internal/code/engine";
 const ENGINE_DEADLINE: Duration = Duration::from_secs(5);
 /// At most this many Code or Cowork starts run at once (each holds a blocking worker); one more is 503.
