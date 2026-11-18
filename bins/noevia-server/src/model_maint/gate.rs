@@ -439,19 +439,25 @@ impl Gate {
                 .and_then(|b| b.get("error"))
                 .filter(|e| e.get("type").and_then(Value::as_str) == Some("gate_error"))
             {
-                if let Some(code) = e.get("code").and_then(Value::as_str) {
-                    return Err(LeaseRefusal {
-                        status,
-                        code: code.to_owned(),
-                        message: e
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .filter(|m| !m.is_empty())
-                            .map(|m| clip(m, 300))
-                            .unwrap_or_else(|| "The inference gate refused the request.".into()),
-                        retryable: e.get("retryable") == Some(&Value::Bool(true)),
-                    });
-                }
+                // A gate error without a usable code is still the gate answering: fail closed.
+                let Some(code) = e.get("code").and_then(Value::as_str).filter(|c| {
+                    (1..=64).contains(&c.len())
+                        && c.bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                }) else {
+                    return Err(LeaseRefusal::unavailable());
+                };
+                return Err(LeaseRefusal {
+                    status,
+                    code: code.to_owned(),
+                    message: e
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .filter(|m| !m.is_empty())
+                        .map(|m| clip(m, 300))
+                        .unwrap_or_else(|| "The inference gate refused the request.".into()),
+                    retryable: e.get("retryable") == Some(&Value::Bool(true)),
+                });
             }
             return if status == 404 && bytes.is_some() {
                 Ok(None)
@@ -2060,6 +2066,22 @@ mod tests {
         assert_eq!(refused.code, "model_not_allowed");
         assert_eq!(refused.message, "Not on this gate.");
         assert!(!refused.retryable);
+    }
+
+    #[tokio::test]
+    async fn malformed_gate_error_on_404_fails_closed() {
+        for body in [
+            br#"{"error":{"type":"gate_error","message":"No code."}}"#.to_vec(),
+            br#"{"error":{"type":"gate_error","code":""}}"#.to_vec(),
+            br#"{"error":{"type":"gate_error","code":7}}"#.to_vec(),
+            br#"{"error":{"type":"gate_error","code":null}}"#.to_vec(),
+            br#"{"error":{"type":"gate_error","code":"Not A Code"}}"#.to_vec(),
+        ] {
+            let base = raw_reply(reply_head("404 Not Found", body.len()), body).await;
+            let refused = lease_at(&base).await.err().unwrap();
+            assert_eq!(refused.code, "engine_unavailable");
+            assert_eq!(refused.status, 502);
+        }
     }
 
     async fn load_refusal_at(base: &str) -> super::super::node_lease::LoadDecision {
