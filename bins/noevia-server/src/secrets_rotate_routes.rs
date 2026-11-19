@@ -83,7 +83,7 @@ fn current_digest(keys: &SecretKeys) -> [u8; 32] {
 
 /// Remembers the current key of `data_dir` as this process starts (main.rs, before it serves).
 pub fn remember_start_keys(data_dir: &Path) {
-    let digest = crate::provider_routes::load_keys(data_dir).map(|k| current_digest(&k));
+    let digest = crate::provider_deployment::load_keys(data_dir).map(|k| current_digest(&k));
     let mut started = START_KEYS.lock().unwrap_or_else(|e| e.into_inner());
     if !started.iter().any(|(d, _)| d == data_dir) {
         started.push((data_dir.to_path_buf(), digest));
@@ -438,7 +438,7 @@ async fn run(app: Arc<App>, actor: String) -> Response<Body> {
     // noevia#2791: nothing is re-sealed under a key the running processes do not hold.
     let dir = data_dir.clone();
     let swapped = tokio::task::spawn_blocking(move || {
-        crate::provider_routes::load_keys(&dir).is_some_and(|k| swapped_since_start(&dir, &k))
+        crate::provider_deployment::load_keys(&dir).is_some_and(|k| swapped_since_start(&dir, &k))
     })
     .await
     .unwrap_or(false);
@@ -448,7 +448,7 @@ async fn run(app: Arc<App>, actor: String) -> Response<Body> {
     // 1. The provider keys.
     let dir = data_dir.clone();
     let providers = tokio::task::spawn_blocking(move || {
-        let keys = crate::provider_routes::load_keys(&dir)?;
+        let keys = crate::provider_deployment::load_keys(&dir)?;
         let report = crate::provider_reseal::run(
             &dir,
             &crate::provider_reseal::Scope::All,
@@ -495,7 +495,7 @@ async fn run(app: Arc<App>, actor: String) -> Response<Body> {
     // 4 and 5: this process's tables, the merge, the audit row.
     let done = tokio::task::spawn_blocking(move || -> Result<String, &'static str> {
         let keys = DiskKeys(
-            crate::provider_routes::load_keys(&data_dir)
+            crate::provider_deployment::load_keys(&data_dir)
                 .ok_or("secrets rotation could not finish (credential store unavailable)")?,
         );
         let report = own_tables(&app, &data_dir, &keys);

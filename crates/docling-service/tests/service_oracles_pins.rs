@@ -48,19 +48,40 @@ fn script_pins(script: &str) -> BTreeSet<(String, String)> {
         .collect()
 }
 
+/// Archives only the CI docling job reads (the retired extraction policy and the engine half,
+/// DOCLING_EXTRACT_ORACLE / DOCLING_ENGINE_DIR); build hosts do not provision them.
+const CI_ONLY: [(&str, &str); 2] = [
+    (
+        "53b30a6a30a81690f3508b4b8dbe02ed616e4f34",
+        "9e128f2204b1b1e9d3a1ad06916c6bd93b8e2a83b64104b0b42b0e4c5ebe9f06",
+    ),
+    (
+        "35b90f04b4964d550c21dd4fab80c06c50513fcf",
+        "39e63210788c75f5fdc5e8630000215f94fc56124b8065e127bc59ed54f6bce4",
+    ),
+];
+
 #[test]
 fn host_provisioning_fetches_exactly_the_ci_pins() {
     let workflow = workflow_pins(WORKFLOW);
     assert_eq!(
         workflow.len(),
-        2,
-        "expected the docling and laya archives: {workflow:?}"
+        4,
+        "expected the docling, laya, retired policy and engine archives: {workflow:?}"
     );
     for (commit, sha) in &workflow {
         assert_eq!(commit.len(), 40, "{commit}");
         assert_eq!(sha.len(), 64, "{sha}");
     }
-    assert_eq!(script_pins(SCRIPT), workflow);
+    let mut expected = script_pins(SCRIPT);
+    assert_eq!(expected.len(), 2, "the script provisions docling and laya");
+    for (commit, sha) in CI_ONLY {
+        assert!(
+            expected.insert((commit.to_owned(), sha.to_owned())),
+            "{commit} is both CI-only and provisioned"
+        );
+    }
+    assert_eq!(expected, workflow);
 }
 
 #[test]
