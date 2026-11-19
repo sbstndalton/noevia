@@ -38,7 +38,7 @@ runs:
         set -euo pipefail
         eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' server/dav-parse.lock)"
         [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::paired core dav-parse.lock NOEVIA_RS_REF is not a 40-char SHA"; exit 1; }
-        curl -fsSL -H "Authorization: Bearer ${NOEVIA_READ_TOKEN:?the read-token input is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/front-rs.tgz"
+        curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the read-token input is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/front-rs.tgz"
         echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/front-rs.tgz" | sha256sum -c -
         mkdir -p "$RUNNER_TEMP/front-rs-pin" && tar -xzf "$RUNNER_TEMP/front-rs.tgz" --strip-components=1 -C "$RUNNER_TEMP/front-rs-pin"
         "$RUNNER_TEMP/front-rs-pin/tools/build-dav-parse-wasm.sh" "$PWD/server/wasm/dav-parse.wasm"
