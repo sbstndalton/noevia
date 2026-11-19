@@ -54,6 +54,22 @@ RUN set -e; mkdir -p /out; \
       echo "noevia-rs in this tree has no bins/noevia-server: the image ships without the Rust front"; \
     fi
 
+# The autoengine planner (noevia-rs vendor/ae-plan: B50's planner, vendored unedited, checked against its
+# SHA256SUMS and built alone with its own lock). Installed under /opt/autoengine (binary + rules and the
+# production hardware document); the front's auto-tune runs it. An rs tree without it leaves the directory
+# empty and the front falls back to its own trial runner.
+FROM rust:1.99-slim-bookworm AS planner
+ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
+COPY rs/ /src/
+WORKDIR /src
+RUN set -e; mkdir -p /opt/autoengine/share; \
+    if [ -f vendor/ae-plan/Cargo.toml ]; then \
+      (cd vendor/ae-plan && sha256sum -c --quiet SHA256SUMS); \
+      cargo build --release --locked --manifest-path vendor/ae-plan/Cargo.toml; \
+      cp vendor/ae-plan/target/release/ae-plan /opt/autoengine/ae-plan; \
+      cp vendor/ae-plan/share/rules.json vendor/ae-plan/share/ms02-hw-gpu0.json /opt/autoengine/share/; \
+    fi
+
 FROM node:22-alpine AS build
 WORKDIR /app
 # COWORK_VERSION stays the noevia (integration repo) sha; it must match the assembled tree's
@@ -114,6 +130,7 @@ COPY --from=build /app/tests/reference ./tests/reference
 # store with no switch; the supervisor refuses to start without it. The rs-less build leaves
 # /out empty and the image without the binary, which the supervisor refuses too.
 COPY --from=front /out/ /usr/local/bin/
+COPY --from=planner /opt/autoengine/ /opt/autoengine/
 COPY noevia/build/web-supervisor.sh /app/web-supervisor.sh
 ENV UI_PORT=8021 NOEVIA_FRONT=rust NOEVIA_WEB_DIST=/app/dist
 EXPOSE 8021

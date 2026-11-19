@@ -35,7 +35,8 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
   `rs/crates/*/src`; `core`: `core/server`; or `both`) in the target's code lines (comments, trailing comments, Rust
   test modules, test files and other binaries do not count; `lib.sh` `kit_reads`), and meet `switch-code.txt` (for
   `NOEVIA_CODE_EXECUTOR`: a code line of the target's `code_routes.rs` with the exact `SWITCH` constant, and Core's
-  `rust-code-executor.cjs`). Otherwise the
+  `rust-code-executor.cjs`; since area cw both keep the key only as a retired name: the front runs every Code task
+  whatever it says, so leaving it set is harmless). Otherwise the
   rollback refuses before changing anything (`target_cannot_run_switches=[…]`). Roll those switches back first with
   `rollback-switch.sh`, or pass `--drop-unsupported` to remove their `.env` and web override lines in the same edit.
   Override lines whose `.env` line is gone are named as `stale_override_lines`.

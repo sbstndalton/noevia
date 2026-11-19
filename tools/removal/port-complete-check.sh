@@ -16,7 +16,7 @@
 set -u
 CORE= RS= SERVICES= NOEVIA= REF=origin/main PS_FILE= FALLBACK= CENSUS= CENSUS_ROOT= ALLOW_SKIP=0
 # Declared engine workers: Python that stays on purpose (plan, "What stays"). llama.cpp is a binary and is not counted.
-ALLOW_PY_ENGINES="docling/extract.py docling/isolated_worker.py docling/download_models.py docling/selftest.py docling/fake_converter.py laya/server.py laya/download.py"
+ALLOW_PY_ENGINES="docling/engine.py docling/isolated_worker.py docling/download_models.py docling/fake_converter.py laya/server.py laya/download.py"
 # Image bases that may stay Node until the owner decides the code-agent harness (plan, open question Q1).
 ALLOW_NODE_IMAGES="code-sandbox"
 # Process-list lines (check 5) that may name node or python: the declared engines above, by container name.

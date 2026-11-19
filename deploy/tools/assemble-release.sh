@@ -1657,6 +1657,28 @@ if [ -n "$cw_rs_gen" ]; then
     && grep -qF 'rust-calibration-worker-v2' "$tree/noevia/build/web-supervisor.sh" 2>/dev/null \
     || die "calibration worker pairing: web supervisor lacks a prelaunch capability comparison"
 fi
+# Auto-tune through the autoengine (owner 2026-11-18): the front's autoengine_tune.rs answers POST /api/models/autotune
+# and every auto-tune facts read itself, and Core has no auto-tuner (llamacpp-full-autotune.cjs and its
+# /internal/autotune-* bridges deleted; the route guards stay). Both sides move together: a front with the tuner beside
+# a Core that still builds one would leave two writers; a Core without one beside an older front would leave none.
+at_engine_rs=node
+code_lines "$tree/rs/bins/noevia-server/src/lib.rs" 2>/dev/null | grep -qxF 'pub mod autoengine_tune;' && at_engine_rs=rust
+at_engine_core=node
+code_has "$tree/core/server/rust-autotune-runner.cjs" "env[?][.]\\[IMPL_ENV\\][[:space:]]*!==[[:space:]]*'node'" && at_engine_core=rust
+[ "$at_engine_rs" = "$at_engine_core" ] \
+  || die "autoengine auto-tune pairing: the Rust front's autoengine tuner ($at_engine_rs) and Core's hand-over of auto-tune unless AUTOTUNE_RUNNER_IMPL=node ($at_engine_core) must move together"
+if [ "$at_engine_rs" = rust ]; then
+  [ ! -f "$tree/core/server/llamacpp-full-autotune.cjs" ] \
+    || die "autoengine auto-tune pairing: Core hands auto-tune to the front but still carries llamacpp-full-autotune.cjs"
+  for at_gone in rust-autotune-read-bridge.cjs rust-autotune-cancel-bridge.cjs rust-autotune-clear-bridge.cjs \
+    rust-autotune-resume-bridge.cjs rust-autotune-settings-bridge.cjs rust-autotune-untuned-facts.cjs; do
+    [ ! -f "$tree/core/server/$at_gone" ] || die "autoengine auto-tune pairing: Core still carries $at_gone (nothing asks it any more)"
+  done
+  ! code_lines "$tree/core/server/index.cjs" | grep -qE 'autotune(Read|Cancel|Clear|Resume|Settings)Bridge[(]req, res[)]|autotuneUntunedFacts[(]req, res[)]' \
+    || die "autoengine auto-tune pairing: Core's index.cjs still mounts an auto-tune bridge"
+  code_has "$tree/rs/bins/noevia-server/src/autoengine_tune.rs" '^pub fn selected' \
+    || die "autoengine auto-tune pairing: the front's autoengine_tune.rs carries no selection"
+fi
 # #2287: auto-tune settings policy is native, with only facts and the conditional state writer in Core.
 ats_core_owner=""; ats_rs_owner=""
 grep -qF "require('./rust-autotune-settings.cjs')" "$tree/core/server/index.cjs" 2>/dev/null && ats_core_owner=rust
@@ -1677,6 +1699,7 @@ if [ "$ats_rs_owner" = rust ]; then
   [ "$ats_refused" = 'ALL /api/models/autotune/settings ' ] || die "auto-tune settings ownership pairing: Core must refuse exactly the settings path"
   ! code_has "$tree/core/server/routes/models.cjs" '/api/models/autotune/settings' \
     || die "auto-tune settings ownership pairing: Core still carries the public handler"
+  if [ "$at_engine_rs" != rust ]; then
   ! code_has "$tree/core/server/llamacpp-full-autotune.cjs" 'function setSettings' \
     || die "auto-tune settings ownership pairing: Core still carries the public settings policy"
   code_has "$tree/core/server/llamacpp-manager.cjs" 'settingsFacts: autotuner.settingsFacts' \
@@ -1691,6 +1714,7 @@ if [ "$ats_rs_owner" = rust ]; then
     index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
     END { exit !ok }
   ' <<<"$ats_index" || die "auto-tune settings ownership pairing: state bridge needs the front captured secret"
+  fi
 fi
 # Approval decisions (#2282): Rust owns public policy; before S9 Core keeps only the trusted pending-Promise bridge.
 ta_core_owner=""
@@ -1873,6 +1897,7 @@ if [ "$atr_rs_owner" = rust ]; then
   [ "${atr_rows:-}" = /api/models/autotune ] || die "auto-tune read ownership pairing: incomplete route ownership"
   atr_refused="$( { project_routes_core "$tree/core/server/rust-autotune-read.cjs" || true; } | tr '\n' ' ')"
   [ "$atr_refused" = 'GET /api/models/autotune ' ] || die "auto-tune read ownership pairing: Core must refuse exactly GET status"
+  if [ "$at_engine_rs" != rust ]; then
   ! code_has "$tree/core/server/llamacpp-full-autotune.cjs" '(^|[^[:alnum:]_$])const[[:space:]]+status[[:space:]]*=[[:space:]]*(model|[(][[:space:]]*model[[:space:]]*[)])[[:space:]]*=>' \
     || die "auto-tune read ownership pairing: Core still carries the public status formatter"
   ! code_has "$tree/core/server/routes/models.cjs" 'modelManager[.]autotune[.]status[[:space:]]*[(]' \
@@ -1890,6 +1915,7 @@ if [ "$atr_rs_owner" = rust ]; then
     index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
     END { exit !ok }
   ' <<<"$atr_index" || die "auto-tune read ownership pairing: facts bridge needs the front captured secret"
+  fi
 fi
 # Rust port R7/R8 (sbstndalton/noevia#2596): the native chat executor (NOEVIA_CHAT_EXECUTOR) and the Code executor
 # (NOEVIA_CODE_EXECUTOR) each have a front side (noevia-rs) that calls bridges only Core serves. The rule is the one
@@ -2012,10 +2038,22 @@ if [ -f "$ex_rs_src/code_routes.rs" ]; then
     || die "Code executor pairing: the Rust front asks for engine facts at $ec_path but Core's rust-code-executor.cjs serves another path"
   code_has "$ex_core/index.cjs" 'codeEngineBridge[(]req, res[)]' \
     || die "Code executor pairing: Core's index.cjs does not mount the engine facts bridge the Rust front asks"
-  # Both sides read one switch: the front's `rust` and Core's refusal of its own Code starts (code-service.cjs).
-  { grep -qF 'pub const SWITCH: &str = "NOEVIA_CODE_EXECUTOR";' <<<"$ec_front" && grep -qF 'get(SWITCH).as_deref() == Some("rust")' <<<"$ec_front"; } \
-    && code_has "$ex_core/rust-code-executor.cjs" "NOEVIA_CODE_EXECUTOR[[:space:]]*===[[:space:]]*'rust'" \
-    || die "Code executor pairing: the Rust front's NOEVIA_CODE_EXECUTOR=rust and Core's frontOwnsCode do not read the same switch value (Code tasks would run in both, or in neither)"
+  # Both sides read one switch: the front's `rust` and Core's refusal of its own Code starts (code-service.cjs), or
+  # (area cw) neither reads it: the front runs every Code task and Core's frontOwnsCode is always true (Core has no
+  # Code service left). A gated side beside an ungated one runs Code tasks in both, or in neither.
+  if grep -qF 'get(SWITCH).as_deref() == Some("rust")' <<<"$ec_front"; then
+    grep -qF 'pub const SWITCH: &str = "NOEVIA_CODE_EXECUTOR";' <<<"$ec_front" \
+      && code_has "$ex_core/rust-code-executor.cjs" "NOEVIA_CODE_EXECUTOR[[:space:]]*===[[:space:]]*'rust'" \
+      || die "Code executor pairing: the Rust front's NOEVIA_CODE_EXECUTOR=rust and Core's frontOwnsCode do not read the same switch value (Code tasks would run in both, or in neither)"
+  else
+    # Ungated needs positive evidence on both sides (noevia#3100): the front's marker constant and Core's
+    # always-true frontOwnsCode, and the front reads the switch nowhere (a changed comparison is not ungated).
+    grep -qF 'pub const FRONT_RUNS_EVERY_CODE_TASK: bool = true;' <<<"$ec_front" \
+      && ! grep -qE 'get[(]SWITCH[)]|get[(]"NOEVIA_CODE_EXECUTOR"[)]|var[(]"NOEVIA_CODE_EXECUTOR"[)]' <<<"$ec_front" \
+      && code_has "$ex_core/rust-code-executor.cjs" '^function frontOwnsCode[(][)] [{] return true; [}]$' \
+      && ! code_has "$ex_core/rust-code-executor.cjs" "NOEVIA_CODE_EXECUTOR[[:space:]]*===" \
+      || die "Code executor pairing: the Rust front's NOEVIA_CODE_EXECUTOR=rust and Core's frontOwnsCode do not read the same switch value (Code tasks would run in both, or in neither)"
+  fi
   # Any other /internal/code/... bridge the front calls, in code_routes.rs or a sibling module (#2609), is served by Core.
   while IFS= read -r ec_f; do
     while IFS= read -r ec_p; do
@@ -2047,9 +2085,13 @@ if [ -f "$ex_rs_src/model_writes_routes.rs" ]; then
   [ "$mw_loaded" != invalid ] || die "model writes pairing: Core's index.cjs could not be read"
   { [ "$mw_loaded" = yes ] && [ -f "$ex_core/rust-model-writes.cjs" ]; } \
     || die "model writes pairing: the Rust front answers the inference budget and idle unload PUTs (model_writes_routes.rs, NOEVIA_RUST_MODEL_WRITES=rust) but Core does not load server/rust-model-writes.cjs (Core would go on answering them)"
-  { grep -qF 'pub const SWITCH: &str = "NOEVIA_RUST_MODEL_WRITES";' <<<"$mw_front" && grep -qF 'get(SWITCH).as_deref() == Some("rust")' <<<"$mw_front"; } \
+  # Either both sides read "exactly rust" (before area-me) or both read "unless exactly node" (the default).
+  { grep -qF 'pub const SWITCH: &str = "NOEVIA_RUST_MODEL_WRITES";' <<<"$mw_front" \
     && code_has "$ex_core/rust-model-writes.cjs" "^const SWITCH = 'NOEVIA_RUST_MODEL_WRITES';" \
-    && code_has "$ex_core/rust-model-writes.cjs" "env\\[SWITCH\\][[:space:]]*===[[:space:]]*'rust'" \
+    && { { grep -qF 'get(SWITCH).as_deref() == Some("rust")' <<<"$mw_front" \
+           && code_has "$ex_core/rust-model-writes.cjs" "env\\[SWITCH\\][[:space:]]*===[[:space:]]*'rust'"; } \
+         || { grep -qF 'get(SWITCH).as_deref() != Some("node")' <<<"$mw_front" \
+           && code_has "$ex_core/rust-model-writes.cjs" "env\\[SWITCH\\][[:space:]]*!==[[:space:]]*'node'"; }; }; } \
     || die "model writes pairing: the Rust front's NOEVIA_RUST_MODEL_WRITES=rust and Core's rust-model-writes.cjs do not read the same switch value (the PUTs would be answered by both, or by neither)"
   code_has "$ex_core/inference-budget.cjs" '^[[:space:]]*function savedGib[(]' \
     || die "model writes pairing: the Rust front saves the inference budget row but Core's inference-budget.cjs does not read it on every use (it would enforce the figure it read at its start until it restarts)"
@@ -2099,9 +2141,13 @@ if [ -f "$ex_rs_src/model_manager_routes.rs" ]; then
   [ "$mm_loaded" != invalid ] || die "model manager proxy pairing: Core's index.cjs could not be read"
   { [ "$mm_loaded" = yes ] && [ -f "$ex_core/rust-model-manager-proxy.cjs" ]; } \
     || die "model manager proxy pairing: the Rust front answers /api/model-manager/* (model_manager_routes.rs, NOEVIA_RUST_MODEL_MANAGER=rust) but Core does not load server/rust-model-manager-proxy.cjs (Core would go on answering it)"
-  { grep -qF 'pub const SWITCH: &str = "NOEVIA_RUST_MODEL_MANAGER";' <<<"$mm_front" && grep -qF 'get(SWITCH).as_deref() == Some("rust")' <<<"$mm_front"; } \
+  # Either both sides read "exactly rust" (before area-me) or both read "unless exactly node" (the default).
+  { grep -qF 'pub const SWITCH: &str = "NOEVIA_RUST_MODEL_MANAGER";' <<<"$mm_front" \
     && code_has "$ex_core/rust-model-manager-proxy.cjs" "^const SWITCH = 'NOEVIA_RUST_MODEL_MANAGER';" \
-    && code_has "$ex_core/rust-model-manager-proxy.cjs" "env\\[SWITCH\\][[:space:]]*===[[:space:]]*'rust'" \
+    && { { grep -qF 'get(SWITCH).as_deref() == Some("rust")' <<<"$mm_front" \
+           && code_has "$ex_core/rust-model-manager-proxy.cjs" "env\\[SWITCH\\][[:space:]]*===[[:space:]]*'rust'"; } \
+         || { grep -qF 'get(SWITCH).as_deref() != Some("node")' <<<"$mm_front" \
+           && code_has "$ex_core/rust-model-manager-proxy.cjs" "env\\[SWITCH\\][[:space:]]*!==[[:space:]]*'node'"; }; }; } \
     || die "model manager proxy pairing: the Rust front's NOEVIA_RUST_MODEL_MANAGER=rust and Core's rust-model-manager-proxy.cjs do not read the same switch value (the proxy would be answered by both, or by neither)"
   code_has "$ex_core/rust-model-manager-scan-cache.cjs" "'clear'" \
     || die "model manager proxy pairing: the Rust front clears Core's folder scan cache but Core's rust-model-manager-scan-cache.cjs has no clear op (a Core from before noevia#2550)"
@@ -2122,10 +2168,22 @@ if [ -f "$ex_rs_src/embedding_admin_routes.rs" ]; then
   { [ "$ea_loaded" = yes ] && [ -f "$ex_core/rust-embedding-admin.cjs" ] \
     && grep -qF "require('./rust-embedding-admin.cjs').refuseOwned(req, res" <<<"$(code_body "$ex_core/index.cjs")"; } \
     || die "embedding admin pairing: the Rust front answers /api/embedding (embedding_admin_routes.rs, NOEVIA_RUST_EMBEDDING_ADMIN=rust) but Core does not refuse it through server/rust-embedding-admin.cjs (Core would go on answering it)"
-  { grep -qF 'pub const SWITCH: &str = "NOEVIA_RUST_EMBEDDING_ADMIN";' <<<"$ea_front" && grep -qF 'get(SWITCH).as_deref() == Some("rust")' <<<"$ea_front"; } \
-    && code_has "$ex_core/rust-embedding-admin.cjs" "^const SWITCH = 'NOEVIA_RUST_EMBEDDING_ADMIN';" \
-    && code_has "$ex_core/rust-embedding-admin.cjs" "env\\[SWITCH\\][[:space:]]*===[[:space:]]*'rust'" \
-    || die "embedding admin pairing: the Rust front's NOEVIA_RUST_EMBEDDING_ADMIN=rust and Core's rust-embedding-admin.cjs do not read the same switch value (the path would be answered by both, or by neither)"
+  # area-ps (Node off): a front that answers the path whatever the environment says
+  # (FRONT_ALWAYS_ANSWERS, the switch retired) pairs only with a Core that always refuses it and always re-reads
+  # (rust-embedding-admin.cjs `frontOwns = () => true`), and the other way round; switch-reading pairs as before.
+  ea_front_always=no; grep -qF 'pub const FRONT_ALWAYS_ANSWERS: bool = true;' <<<"$ea_front" && ea_front_always=yes
+  ea_core_always=no; code_has "$ex_core/rust-embedding-admin.cjs" '^const frontOwns = [(][)] => true;' && ea_core_always=yes
+  if [ "$ea_front_always" = yes ]; then
+    [ "$ea_core_always" = yes ] \
+      || die "embedding admin pairing: the Rust front always answers /api/embedding (FRONT_ALWAYS_ANSWERS) but Core's rust-embedding-admin.cjs still reads the switch (frontOwns = () => true missing): with it unset Core would neither refuse the path nor read the configuration again"
+  elif [ "$ea_core_always" = yes ]; then
+    die "embedding admin pairing: Core always refuses /api/embedding (frontOwns = () => true) but the Rust front answers it only under NOEVIA_RUST_EMBEDDING_ADMIN=rust: with the switch unset nobody would answer it"
+  else
+    { grep -qF 'pub const SWITCH: &str = "NOEVIA_RUST_EMBEDDING_ADMIN";' <<<"$ea_front" && grep -qF 'get(SWITCH).as_deref() == Some("rust")' <<<"$ea_front"; } \
+      && code_has "$ex_core/rust-embedding-admin.cjs" "^const SWITCH = 'NOEVIA_RUST_EMBEDDING_ADMIN';" \
+      && code_has "$ex_core/rust-embedding-admin.cjs" "env\\[SWITCH\\][[:space:]]*===[[:space:]]*'rust'" \
+      || die "embedding admin pairing: the Rust front's NOEVIA_RUST_EMBEDDING_ADMIN=rust and Core's rust-embedding-admin.cjs do not read the same switch value (the path would be answered by both, or by neither)"
+  fi
   { code_has "$ex_core/embedding-config.cjs" '^[[:space:]]*function refresh[(][)]' \
     && grep -qF "reread: require('./rust-embedding-admin.cjs').frontOwns()" <<<"$(code_body "$ex_core/index.cjs")"; } \
     || die "embedding admin pairing: the Rust front writes embedding-config.json but Core's embedding configuration does not read it again under the switch (embedding-config.cjs reread from index.cjs): Core would search and guard deletes with the model it read at its start"
@@ -2138,6 +2196,8 @@ if [ -f "$ex_rs_src/embedding_admin_routes.rs" ]; then
     || die "embedding admin pairing: the Rust front announces its embedding service changes but Core does not read them (embedding-service.cjs intent, from index.cjs): Core's delete guard would not protect the model being loaded"
 elif ex_front_named NOEVIA_RUST_EMBEDDING_ADMIN; then
   die "embedding admin pairing: the Rust front names NOEVIA_RUST_EMBEDDING_ADMIN but has no bins/noevia-server/src/embedding_admin_routes.rs (the route moved: update this guard)"
+elif code_has "$ex_core/rust-embedding-admin.cjs" '^const frontOwns = [(][)] => true;'; then
+  die "embedding admin pairing: Core always refuses /api/embedding (frontOwns = () => true) but this front has no embedding_admin_routes.rs: nobody would answer it"
 fi
 # #1863: only the idle timer GET moves. The setting writer and reload baseline stay in Core.
 iur_core_owner=""; iur_rs_owner=""
@@ -2328,6 +2388,7 @@ if [ "$ac_rs_owner" = rust ]; then
   [ "$ac_refused" = 'ALL /api/models/autotune/clear ' ] || die "autotune dismissal ownership pairing: Core must refuse exactly the dismissal path"
   ! code_has "$tree/core/server/routes/models.cjs" '/api/models/autotune/clear' \
     || die "autotune dismissal ownership pairing: Core still carries the public handler"
+  if [ "$at_engine_rs" != rust ]; then
   ! code_has "$tree/core/server/llamacpp-full-autotune.cjs" '(^|[^A-Za-z0-9_$])function[[:space:]]+clear[[:space:]]*\(' \
     || die "autotune dismissal ownership pairing: Core still carries the public dismissal policy"
   code_has "$tree/core/server/llamacpp-manager.cjs" 'clearFacts: autotuner.clearFacts' \
@@ -2342,6 +2403,7 @@ if [ "$ac_rs_owner" = rust ]; then
     index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
     END { exit !ok }
   ' <<<"$ac_index" || die "autotune dismissal ownership pairing: state bridge needs the front captured secret"
+  fi
 fi
 # #2301: resume policy is native; Core retains staged metadata/reload preparation and conditional launch.
 atrm_core_owner=""; atrm_rs_owner=""
@@ -2363,6 +2425,7 @@ if [ "$atrm_rs_owner" = rust ]; then
   [ "$atrm_refused" = 'ALL /api/models/autotune/resume ' ] || die "auto-tune resume ownership pairing: Core must refuse exactly the dismissal path"
   ! code_has "$tree/core/server/routes/models.cjs" '/api/models/autotune/resume' \
     || die "auto-tune resume ownership pairing: Core still carries the public handler"
+  if [ "$at_engine_rs" != rust ]; then
   ! code_has "$tree/core/server/llamacpp-full-autotune.cjs" '(^|[^[:alnum:]_$])function[[:space:]]+resume[[:space:]]*[(]' \
     || die "auto-tune resume ownership pairing: Core still carries the public resume policy"
   code_has "$tree/core/server/llamacpp-manager.cjs" 'resumeFacts: autotuner.resumeFacts' \
@@ -2378,6 +2441,7 @@ if [ "$atrm_rs_owner" = rust ]; then
     index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
     END { exit !ok }
   ' <<<"$atrm_index" || die "auto-tune resume ownership pairing: state bridge needs the front captured secret"
+  fi
 fi
 # Retention PUT and the hourly sweep share one native writer. Refuse mixed generations.
 retention_core_put=""
@@ -2394,7 +2458,9 @@ if [ -f "$tree/rs/contracts/http/routes.toml" ]; then
     $1 == "/api/account/retention" && $2 == "rust" && ($4 == "-" || $4 ~ /(^|,)[ \t]*PUT([ \t]*,|[ \t]*$)/) {print "PUT /api/account/retention"}')"
 fi
 [ "$retention_core_put" = "$retention_rs_put" ] || die "retention PUT ownership pairing: Core and Rust must move together"
-if [ -n "$retention_core_put" ]; then
+# area-ps (Node off): a Core without routes/account.cjs has no mount for the path at all (the front answers every
+# method, its residual the ones the table leaves out), so there is no writer to refuse.
+if [ -n "$retention_core_put" ] && [ -e "$tree/core/server/routes/account.cjs" ]; then
   code_has "$tree/core/server/routes/account.cjs" "Retention settings are owned by the Rust front." \
     || die "retention PUT ownership pairing: Core must refuse the moved writer"
   if code_has "$tree/core/server/routes/account.cjs" 'retention\.write\('; then
@@ -2424,6 +2490,7 @@ if [ "$atc_rs_owner" = rust ]; then
   [ "$atc_refused" = 'ALL /api/models/autotune/cancel ' ] || die "auto-tune cancellation ownership pairing: Core must refuse exactly the cancellation path"
   ! code_has "$tree/core/server/routes/models.cjs" '/api/models/autotune/cancel' \
     || die "auto-tune cancellation ownership pairing: Core still carries the public handler"
+  if [ "$at_engine_rs" != rust ]; then
   ! code_has "$tree/core/server/llamacpp-full-autotune.cjs" 'function cancel()' \
     || die "auto-tune cancellation ownership pairing: Core still carries the public cancellation policy"
   code_has "$tree/core/server/llamacpp-manager.cjs" 'cancellationFacts: autotuner.cancellationFacts' \
@@ -2438,6 +2505,7 @@ if [ "$atc_rs_owner" = rust ]; then
     index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
     END { exit !ok }
   ' <<<"$atc_index" || die "auto-tune cancellation ownership pairing: state bridge needs the front captured secret"
+  fi
 fi
 # #2295: untuned discovery policy is native, with only facts and the conditional state writer in Core.
 au_scan_core_owner=""; au_scan_rs_owner=""
@@ -2459,6 +2527,7 @@ if [ "$au_scan_rs_owner" = rust ]; then
   [ "$au_scan_refused" = 'ALL /api/models/autotune/untuned ' ] || die "untuned discovery ownership pairing: Core must refuse exactly the discovery path"
   ! code_has "$tree/core/server/routes/models.cjs" '/api/models/autotune/untuned' \
     || die "untuned discovery ownership pairing: Core still carries the public handler"
+  if [ "$at_engine_rs" != rust ]; then
   ! code_has "$tree/core/server/llamacpp-full-autotune.cjs" 'async[[:space:]]+function[[:space:]]+untuned[[:space:]]*\(' \
     || die "untuned discovery ownership pairing: Core still carries the public discovery policy"
   code_has "$tree/core/server/llamacpp-manager.cjs" 'scanFacts: autotuner.scanFacts' \
@@ -2477,6 +2546,7 @@ if [ "$au_scan_rs_owner" = rust ]; then
     index($0, "secret: " c) && bridge && NR - bridge <= 3 { ok = 1 }
     END { exit !ok }
   ' <<<"$au_scan_index" || die "untuned discovery ownership pairing: state bridge needs the front captured secret"
+  fi
 fi
 # An account's deletion (sbstndalton/noevia#2190, #2191 round 9) moves as one owner: Core's rust-admin-users.cjs
 # refusal and the front's rust-admin-users capability, with exactly DELETE of /api/admin/users/{id} Rust's in
