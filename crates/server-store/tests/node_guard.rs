@@ -53,6 +53,16 @@ fn node_refuses_exactly_what_rust_owns() {
         .collect();
     assert_eq!(node_tables, rust_tables, "tables");
     assert_eq!(node_keys, rust_keys, "settings keys");
+    // A switched key Node already refuses has flipped: it belongs in OWNED_SETTING_KEYS now.
+    let flipped: Vec<&str> = server_store::SWITCHED_SETTING_KEYS
+        .iter()
+        .copied()
+        .filter(|k| node_keys.contains(*k))
+        .collect();
+    assert!(
+        flipped.is_empty(),
+        "core refuses switched settings keys {flipped:?}: move them to OWNED_SETTING_KEYS"
+    );
 }
 
 /// Every statement shape that writes an owned table must be recognised by Node's guard, not just

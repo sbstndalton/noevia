@@ -17,7 +17,8 @@
 //! - writes only what the compiled [`OWNED_TABLES`] list grants, through [`Writer`], whose
 //!   authorizer denies every other write and all DDL. M3 (Rust owns sign-in and the account):
 //!   the list is the auth tables, each with the statements Rust may run on it ([`Access`]), and
-//!   `settings` rows only for the keys in [`OWNED_SETTING_KEYS`], through
+//!   `settings` rows only for the keys in [`OWNED_SETTING_KEYS`] (and, behind a port's switch,
+//!   [`SWITCHED_SETTING_KEYS`]), through
 //!   [`WriteTx::set_setting`] and friends. A [`Writer`] opens with the ownership token
 //!   ([`RustAuth`], permanent since sbstndalton/noevia#1071). Node always refuses the same writes
 //!   (core `server/rust-auth.cjs`), so each owned row has one writer.
@@ -118,7 +119,15 @@ pub const OWNED_SETTING_KEYS: &[&str] = &[
     "public_origin_admin",
     "previous_origins",
     "passkey_decoy_key",
-    // Chat framing roles and brain budget (framing_settings_routes.rs; core createFramingSettings).
+];
+
+/// `settings` keys Rust writes only while a not-yet-flipped port's switch is on, so Node still
+/// writes them with the switch off and core's guard does not refuse them yet. Writable through the
+/// same [`WriteTx`] methods as [`OWNED_SETTING_KEYS`]. A key moves to [`OWNED_SETTING_KEYS`] in the
+/// same change that pins a core refusing it (tests/node_guard.rs fails until it does).
+pub const SWITCHED_SETTING_KEYS: &[&str] = &[
+    // Chat framing roles and brain budget (framing_settings_routes.rs, NOEVIA_RUST_FRAMING_SETTINGS;
+    // core createFramingSettings). Core refuses it at the flip (sbstndalton/noevia#3014).
     "framing:roles",
 ];
 
@@ -1122,7 +1131,7 @@ impl WriteTx<'_> {
         sql: &str,
         params: P,
     ) -> Result<usize, StoreError> {
-        if !OWNED_SETTING_KEYS.contains(&key) {
+        if !OWNED_SETTING_KEYS.contains(&key) && !SWITCHED_SETTING_KEYS.contains(&key) {
             return Err(StoreError::NotOwned(format!(
                 "settings key {}",
                 key.chars().take(64).collect::<String>()
