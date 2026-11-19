@@ -171,7 +171,11 @@ impl Owned {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut leader = Leader(command.spawn()?);
+        let mut leader = Leader(
+            command
+                .spawn()
+                .map_err(|e| format!("spawn {program}: {e}"))?,
+        );
         let stdout = leader.0.stdout.take().ok_or("child stdout absent")?;
         let stderr = leader.0.stderr.take().ok_or("child stderr absent")?;
         let owned = Self {

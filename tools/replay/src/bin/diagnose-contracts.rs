@@ -540,8 +540,11 @@ impl Owned {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        let program = command.get_program().to_string_lossy().into_owned();
         let mut leader = Leader {
-            child: command.spawn()?,
+            child: command
+                .spawn()
+                .map_err(|e| format!("spawn {}: {program}: {e}", role.name()))?,
             reaped: false,
         };
         let stdout = leader.child.stdout.take().ok_or("child stdout absent")?;
