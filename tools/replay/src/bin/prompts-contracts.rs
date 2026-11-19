@@ -1052,24 +1052,33 @@ mod tests {
             stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}").unwrap();
             return;
         }
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command.env_clear().env(MARKER, port.to_string()).args([
-            "--exact",
-            "tests::owned_synthetic_manager_health_ready_before_request",
-        ]);
-        let mut child = Owned::spawn(command).unwrap();
-        ready(
-            &Base {
-                host: "127.0.0.1".into(),
-                port,
-            },
-            &mut [&mut child],
-            Readiness::Manager,
-        )
-        .unwrap();
+        // The port is free when picked, but a sibling test may take it before the child binds it
+        // (the child then fails at once, noevia#3144): a fresh port is tried, a bounded number of
+        // times. A manager that never becomes ready fails every attempt.
+        let mut last = None;
+        for _ in 0..3 {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            drop(listener);
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command.env_clear().env(MARKER, port.to_string()).args([
+                "--exact",
+                "tests::owned_synthetic_manager_health_ready_before_request",
+            ]);
+            let mut child = Owned::spawn(command).unwrap();
+            match ready(
+                &Base {
+                    host: "127.0.0.1".into(),
+                    port,
+                },
+                &mut [&mut child],
+                Readiness::Manager,
+            ) {
+                Ok(()) => return,
+                Err(e) => last = Some(e),
+            }
+        }
+        panic!("the synthetic manager never became ready: {last:?}");
     }
     #[test]
     fn timestamp_mask_is_limited_to_finite_prompt_rows() {
