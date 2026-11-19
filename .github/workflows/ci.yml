@@ -666,8 +666,8 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --locked -p replay -p noevia-server --features rust-project-chats,rust-free-chats
-          target/debug/noevia-server --features | grep -qx rust-project-chats
-          target/debug/noevia-server --features | grep -qx rust-free-chats
+          target/debug/noevia-server --features | grep -x rust-project-chats >/dev/null
+          target/debug/noevia-server --features | grep -x rust-free-chats >/dev/null
       - name: The chat-list slices' routing and capability tests
         # The free slice alone first: each `cargo test` rebuilds target/debug/noevia-server with its
         # features, and the replays below must run the front with both slices.
@@ -678,8 +678,8 @@ jobs:
           cargo clippy --locked -p noevia-server --all-targets --features rust-project-chats,rust-free-chats -- -D warnings
           cargo test --locked -p noevia-server --features rust-project-chats,rust-free-chats
           cargo build --locked -p replay -p noevia-server --features rust-project-chats,rust-free-chats
-          target/debug/noevia-server --features | grep -qx rust-project-chats
-          target/debug/noevia-server --features | grep -qx rust-free-chats
+          target/debug/noevia-server --features | grep -x rust-project-chats >/dev/null
+          target/debug/noevia-server --features | grep -x rust-free-chats >/dev/null
       - name: Node and Rust share the projects.json and free-chats.json locks and lose no write (and the blind-save controls do); generated chat-list saves answer as core's route; generated retention cases expire as core's rule
         run: NOEVIA_CORE_CHECKOUT="$GITHUB_WORKSPACE/core" cargo test --locked -p server-projects --test node_lock --test chats_property --test free_chats_property --test retention_property
       - name: Node and Rust save a transcript through the store and lose nothing (and the blind-save control does); the transcript sanitiser answers as core's (sbstndalton/noevia#1071)
@@ -2494,11 +2494,11 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --locked --target-dir target/reasoning-featureless -p noevia-server --no-default-features
-          if target/reasoning-featureless/debug/noevia-server --features | grep -qx rust-reasoning-settings; then exit 1; fi
+          if target/reasoning-featureless/debug/noevia-server --features | grep -x rust-reasoning-settings >/dev/null; then exit 1; fi
           if NOEVIA_LEGACY_UPSTREAM=http://127.0.0.1:9 target/reasoning-featureless/debug/noevia-server > omission.log 2>&1; then exit 1; fi
           grep -q 'needs compiled rust-reasoning-settings' omission.log
           cargo build --locked -p replay -p noevia-server --features rust-reasoning-settings
-          target/debug/noevia-server --features | grep -qx rust-reasoning-settings
+          target/debug/noevia-server --features | grep -x rust-reasoning-settings >/dev/null
       - name: Actual spawn and actual budget factory synthetic input seam
         run: |
           target/debug/corpus-launcher verify "$PWD/core"
