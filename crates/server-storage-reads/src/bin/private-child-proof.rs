@@ -45,7 +45,7 @@ fn run(mode: &str) -> Result<(), ()> {
     }
     if mode == "fixture-no-ready" {
         // Longer than the parent's READY_WINDOW: the parent's cutoff, not this exit, ends it.
-        std::thread::sleep(std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_secs(30));
         return Err(());
     }
     if mode == "fixture-late-ready" {
@@ -73,7 +73,8 @@ fn run(mode: &str) -> Result<(), ()> {
         let _owned_group_descendant = command.spawn().map_err(|_| ())?;
     }
     if mode == "fixture-stall" {
-        std::thread::sleep(std::time::Duration::from_secs(5));
+        // Far past every caller's deadline: only the parent's group kill ends it in time.
+        std::thread::sleep(std::time::Duration::from_secs(30));
         return Err(());
     }
     let mut stdin = std::io::stdin().lock();

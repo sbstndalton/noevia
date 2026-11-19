@@ -84,7 +84,9 @@ fn readiness_noise_deadline_cancel_and_exit_controls() {
         invoke("fixture-stall", vec![0; INPUT], 10, false),
         Err(Error::Deadline)
     );
-    assert!(start.elapsed() < Duration::from_secs(3));
+    // The stalled child sleeps 30 s: well under that proves the group kill, with room for a
+    // loaded host's spawn, kill and reap (noevia#3153; 3 s failed under load on main).
+    assert!(start.elapsed() < Duration::from_secs(10));
     assert_eq!(
         invoke("fixture-no-ready", vec![0; 10], 10, false),
         Err(Error::Deadline)
@@ -112,7 +114,8 @@ fn readiness_window_admits_a_slow_start_and_still_bounds_a_silent_child() {
         ),
         Ok(vec![7; 10])
     );
-    // One that never says READY is cut off at the window, long before the attempt's deadline.
+    // One that never says READY (it sleeps 30 s) is cut off at the window, long before the
+    // attempt's deadline; the margin is a loaded host's spawn, kill and reap.
     let start = Instant::now();
     assert_eq!(
         invoke_within(
@@ -126,7 +129,7 @@ fn readiness_window_admits_a_slow_start_and_still_bounds_a_silent_child() {
     );
     let took = start.elapsed();
     assert!(
-        took >= READY_WINDOW && took < READY_WINDOW + Duration::from_secs(4),
+        took >= READY_WINDOW && took < READY_WINDOW + Duration::from_secs(10),
         "{took:?}"
     );
 }
