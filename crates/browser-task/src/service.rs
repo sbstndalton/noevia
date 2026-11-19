@@ -379,8 +379,6 @@ impl Run {
         drop(self.gate());
         self.close_queue(false);
         self.registry.abort_task(&self.id);
-        // Every card is answered now; its decision lands in the journal before the report.
-        self.await_decisions(DECISION_JOURNAL_BOUND);
         self.close_queue(true);
         // The executor's close and the grant's revoke run side by side, as core's Promise.all; the
         // close is confirmed within `close_timeout` of its start or not at all.
@@ -441,6 +439,9 @@ impl Run {
             .is_some_and(|t| t.get("confirmed").as_bool() == Some(true));
         wtf16::set(&mut items, "cleanupConfirmed", JValue::Bool(confirmed));
         let report = JValue::Obj(items);
+        // Every card was answered at the cleanup's start; its decision lands in the journal before
+        // the report (teardown itself never waits for it).
+        self.await_decisions(DECISION_JOURNAL_BOUND);
         if !confirmed {
             self.uncertain(JValue::obj([
                 ("tool", s("network")),
@@ -785,6 +786,9 @@ impl Service {
 
     /// The end of jobs.cjs `run`: completed, failed or cancelled, exactly once.
     fn end(&self, run: &Arc<Run>, outcome: Result<JValue, Fail>) {
+        // A decision a cancel forced precedes the task's last record (a task without a grant has
+        // no report to order it before).
+        run.await_decisions(DECISION_JOURNAL_BOUND);
         {
             let _gate = run.gate();
             let aborted = run.signal.is_aborted();
@@ -941,8 +945,10 @@ impl Service {
                 if let JValue::Obj(items) = &mut card {
                     wtf16::set(items, "jobId", s(&r.id));
                 }
-                r.append("approval.requested", card.clone())?;
+                // Counted before the card is journaled: a cleanup never sees a requested card as
+                // already decided.
                 let _deciding = r.deciding();
+                r.append("approval.requested", card.clone())?;
                 let answer = ask_approval(&registry, &new_id, timeout, &card, &r.signal);
                 r.append(
                     "approval.decided",
