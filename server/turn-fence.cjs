@@ -11,6 +11,10 @@
 // after the answer ends it, and so does the call's cancellation (its signal aborted: the abort bridge, or the front's
 // call gone). Every revoke this process learns of is recorded here (revoke()): the native revoke bridge, core's own
 // revokeChatGrant and the front's acknowledged revokes (rust-approval-registry.cjs, user-wide for a project deletion).
+// A revoke is kept as long as any approval it covers could still be in force (HELD_TTL_MS, plus SKEW_MS between the
+// callers' clocks), so a flood of other revokes never ages it out early. Past CAP live revokes the oldest is let go
+// only by raising `floor` to its time: every held approval answered at or before the floor then lapses, whoever's it
+// is (fail closed: an over-wide revoke, never a lost one).
 const crypto = require('node:crypto');
 
 const CAP = 10000;
@@ -18,6 +22,7 @@ const HELD_TTL_MS = 5 * 60 * 1000;
 // How far ahead of this clock an answer's time may be (the front's clock, on the same host) before it is refused.
 const SKEW_MS = 60 * 1000;
 const revokedAt = new Map();
+let floor = 0;
 const TOKEN = /^[0-9a-f]{32}$/;
 const newest = new Map();
 const keyOf = (userId, chatId) => JSON.stringify([userId, chatId]);
@@ -43,16 +48,26 @@ function known(userId, chatId) {
  *  now lapses. */
 function revoke(userId, chatId, at = Date.now()) {
   if (!named(userId) || (chatId !== null && !named(chatId))) return;
+  if (!Number.isSafeInteger(at) || at <= 0) at = Date.now();
   const key = chatId === null ? keyOf(userId, null) : keyOf(userId, chatId);
+  const prior = revokedAt.get(key) ?? 0;
   revokedAt.delete(key);
-  revokedAt.set(key, Math.max(at, revokedAt.get(key) ?? 0));
-  while (revokedAt.size > CAP) revokedAt.delete(revokedAt.keys().next().value);
+  revokedAt.set(key, Math.max(at, prior));
+  if (revokedAt.size <= CAP) return;
+  // Only a revoke no approval it covers can outlive is dropped as such (`at` is the caller's clock now).
+  for (const [k, t] of revokedAt) if (t + HELD_TTL_MS + SKEW_MS < at) revokedAt.delete(k);
+  while (revokedAt.size > CAP) {
+    const [k, t] = revokedAt.entries().next().value;
+    revokedAt.delete(k);
+    floor = Math.max(floor, t);
+  }
 }
 
 /** Whether a held approval answered at `approvedAt` (ms) is still in force at `now`: not expired, not revoked since. */
 function heldInForce(userId, chatId, approvedAt, now = Date.now()) {
   if (!Number.isSafeInteger(approvedAt) || approvedAt <= 0) return false;
   if (approvedAt > now + SKEW_MS || now - approvedAt > HELD_TTL_MS) return false;
+  if (approvedAt <= floor) return false;
   const covers = (key) => { const at = revokedAt.get(key); return typeof at === 'number' && at >= approvedAt; };
   return !covers(keyOf(userId, chatId)) && !covers(keyOf(userId, null));
 }
@@ -77,4 +92,5 @@ function fence(userId, chatId, token, { deleted = () => false, inner = null, sig
   };
 }
 
-module.exports = { start, latest, known, revoke, heldInForce, fence, TOKEN, CAP, HELD_TTL_MS, size: () => newest.size };
+module.exports = { start, latest, known, revoke, heldInForce, fence, TOKEN, CAP, HELD_TTL_MS, SKEW_MS,
+  size: () => newest.size, revocations: () => revokedAt.size };
