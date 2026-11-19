@@ -1,6 +1,6 @@
 use server_storage_reads::{
     admission::Admission,
-    isolated::{attempt, Error, INPUT},
+    isolated::{attempt, Error, INPUT, READY_WINDOW},
 };
 use std::{
     process::Command,
@@ -14,6 +14,15 @@ fn command(mode: &str) -> Command {
     command
 }
 fn invoke(mode: &str, bytes: Vec<u8>, cap: usize, cancelled: bool) -> Result<Vec<u8>, Error> {
+    invoke_within(mode, bytes, cap, cancelled, Duration::from_millis(300))
+}
+fn invoke_within(
+    mode: &str,
+    bytes: Vec<u8>,
+    cap: usize,
+    cancelled: bool,
+    deadline: Duration,
+) -> Result<Vec<u8>, Error> {
     let admission = Admission::default();
     let permit = admission
         .try_acquire("synthetic-owner")
@@ -22,7 +31,7 @@ fn invoke(mode: &str, bytes: Vec<u8>, cap: usize, cancelled: bool) -> Result<Vec
         command(mode),
         Zeroizing::new(bytes),
         cap,
-        Duration::from_millis(300),
+        deadline,
         &AtomicBool::new(cancelled),
         permit,
     );
@@ -89,4 +98,35 @@ fn platform_limit_boundary() {
     // Actual Linux limit/readback proof must run on Linux CI; never infer from Mac.
     #[cfg(target_os = "linux")]
     assert_eq!(result, Ok(b"fixed synthetic bytes".to_vec()));
+}
+#[test]
+fn readiness_window_admits_a_slow_start_and_still_bounds_a_silent_child() {
+    // noevia#3153: a child that needs 1.5 s to say READY (a loaded host) is served.
+    assert_eq!(
+        invoke_within(
+            "fixture-late-ready",
+            vec![7; 10],
+            10,
+            false,
+            Duration::from_secs(20)
+        ),
+        Ok(vec![7; 10])
+    );
+    // One that never says READY is cut off at the window, long before the attempt's deadline.
+    let start = Instant::now();
+    assert_eq!(
+        invoke_within(
+            "fixture-no-ready",
+            vec![0; 10],
+            10,
+            false,
+            Duration::from_secs(60)
+        ),
+        Err(Error::Deadline)
+    );
+    let took = start.elapsed();
+    assert!(
+        took >= READY_WINDOW && took < READY_WINDOW + Duration::from_secs(4),
+        "{took:?}"
+    );
 }

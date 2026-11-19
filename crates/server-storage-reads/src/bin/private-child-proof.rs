@@ -18,6 +18,7 @@ fn run(mode: &str) -> Result<(), ()> {
             | "fixture-extra"
             | "fixture-exit"
             | "fixture-no-ready"
+            | "fixture-late-ready"
             | "fixture-gated"
             | "fixture-inherited"
             | "fixture-holder"
@@ -43,8 +44,13 @@ fn run(mode: &str) -> Result<(), ()> {
         rustix::fs::fcntl_setfl(&stdin, old).map_err(|_| ())?;
     }
     if mode == "fixture-no-ready" {
-        std::thread::sleep(std::time::Duration::from_secs(5));
+        // Longer than the parent's READY_WINDOW: the parent's cutoff, not this exit, ends it.
+        std::thread::sleep(std::time::Duration::from_secs(10));
         return Err(());
+    }
+    if mode == "fixture-late-ready" {
+        // A child slowed past a second before READY (a loaded host), then the echo.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
     }
     let mut stdout = std::io::stdout().lock();
     stdout

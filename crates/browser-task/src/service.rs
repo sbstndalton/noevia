@@ -37,6 +37,8 @@ pub const CLOSE_TIMEOUT: Duration = Duration::from_millis(5000);
 pub const MAX_RESULT_BYTES: usize = 64 * 1024;
 /// `grantable`.
 pub const GRANTABLE: [&str; 1] = ["open_browser"];
+/// How long a cleanup waits for answered approvals to be journaled ([`Run::await_decisions`]).
+const DECISION_JOURNAL_BOUND: Duration = Duration::from_secs(5);
 const EXPIRED_MEMORY_MS: f64 = 60_000.0;
 const RETAIN_MS: f64 = 7.0 * 86_400_000.0;
 const MAX_JOBS: usize = 50;
@@ -255,6 +257,22 @@ struct Run {
     close_timeout: Duration,
     /// `activeAction`: the type of the action running, while it runs.
     active: Mutex<Option<String>>,
+    /// Approvals asked whose decision is not journaled yet. Core journals the decision a cancel
+    /// forces before the cleanup's report (the refusal is a microtask, the revoke is not), so the
+    /// cleanup waits for these, briefly, once every card of the task has been answered.
+    deciding: Mutex<usize>,
+    decided: Condvar,
+}
+
+/// One approval between its card and its journaled decision ([`Run::deciding`]).
+struct Deciding<'a>(&'a Run);
+
+impl Drop for Deciding<'_> {
+    fn drop(&mut self) {
+        let mut n = lock(&self.0.deciding);
+        *n = n.saturating_sub(1);
+        self.0.decided.notify_all();
+    }
 }
 
 impl Run {
@@ -274,6 +292,31 @@ impl Run {
             .append(&self.id, kind, data)
             .map(|_| ())
             .map_err(refused)
+    }
+
+    fn deciding(&self) -> Deciding<'_> {
+        let mut n = lock(&self.deciding);
+        *n = n.saturating_add(1);
+        Deciding(self)
+    }
+
+    /// Waits up to `bound` for every asked approval's decision to be journaled.
+    fn await_decisions(&self, bound: Duration) {
+        let end = Instant::now().checked_add(bound);
+        let mut n = lock(&self.deciding);
+        while *n > 0 {
+            let left = end.map_or(Duration::ZERO, |e| {
+                e.saturating_duration_since(Instant::now())
+            });
+            if left.is_zero() {
+                break;
+            }
+            n = self
+                .decided
+                .wait_timeout(n, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
     }
 
     fn uncertain(&self, data: JValue) {
@@ -336,6 +379,8 @@ impl Run {
         drop(self.gate());
         self.close_queue(false);
         self.registry.abort_task(&self.id);
+        // Every card is answered now; its decision lands in the journal before the report.
+        self.await_decisions(DECISION_JOURNAL_BOUND);
         self.close_queue(true);
         // The executor's close and the grant's revoke run side by side, as core's Promise.all; the
         // close is confirmed within `close_timeout` of its start or not at all.
@@ -655,6 +700,8 @@ impl Service {
             cleanup: Mutex::new(None),
             close_timeout: self.options.close_timeout,
             active: Mutex::new(None),
+            deciding: Mutex::new(0),
+            decided: Condvar::new(),
         });
         let proxy = grant.as_ref().map(|g| Proxy {
             server: format!(
@@ -895,6 +942,7 @@ impl Service {
                     wtf16::set(items, "jobId", s(&r.id));
                 }
                 r.append("approval.requested", card.clone())?;
+                let _deciding = r.deciding();
                 let answer = ask_approval(&registry, &new_id, timeout, &card, &r.signal);
                 r.append(
                     "approval.decided",
