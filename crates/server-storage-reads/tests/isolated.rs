@@ -79,9 +79,11 @@ fn readiness_noise_deadline_cancel_and_exit_controls() {
         invoke("fixture-echo", vec![0; 10], 10, true),
         Err(Error::Cancelled)
     );
+    // 1 MiB: far more than a pipe holds, so the writer is stuck; not INPUT, whose zeroing on drop
+    // alone took 13 s on a loaded debug host (noevia#3153).
     let start = Instant::now();
     assert_eq!(
-        invoke("fixture-stall", vec![0; INPUT], 10, false),
+        invoke("fixture-stall", vec![0; 1 << 20], 10, false),
         Err(Error::Deadline)
     );
     // The stalled child sleeps 30 s: well under that proves the group kill, with room for a
