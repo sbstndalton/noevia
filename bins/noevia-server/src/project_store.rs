@@ -1398,7 +1398,7 @@ async fn providers_reseal(store: Store, headers: HeaderMap, raw: Bytes) -> Respo
         };
         let data_dir = store.data_dir.clone();
         let done = tokio::task::spawn_blocking(move || {
-            let keys = crate::provider_routes::load_keys(&data_dir)?;
+            let keys = crate::provider_deployment::load_keys(&data_dir)?;
             Some(run(&data_dir, &scope, &keys, fresh_nonce))
         })
         .await;
