@@ -196,8 +196,8 @@ class WorkflowCachePolicy(unittest.TestCase):
     """Main-only cache saves and one main group per workflow (CI throughput, 2026-11-13).
 
     Pull-request caches are scoped to their PR, so saving them only evicts main's caches under the
-    10 GB repository cap and leaves later jobs cold. Push runs share one group per workflow so a newer
-    merge replaces a waiting main run instead of a superseded one being cancelled halfway.
+    10 GB repository cap and leaves later jobs cold. Push runs either share one group per workflow (a newer
+    merge replaces a waiting main run) or get one group per run that is never cancelled (7a540948).
     """
 
     def _workflows(self):
@@ -216,11 +216,19 @@ class WorkflowCachePolicy(unittest.TestCase):
                     self.assertIn("save-if: ${{ github.event_name == 'push' }}", block, f"{f}:{i + 1}")
 
     def test_push_runs_group_by_branch_not_commit(self):
+        # Since 7a540948 most workflows group one per pull-request head and one per main run, never
+        # cancelling (main runs are never replaced); the others still share one group per branch.
+        # A group per bare commit (github.sha) stays refused either way.
+        per_run = "format('run-{0}', github.run_id) }}"
         for f, text in self._workflows():
             if "concurrency:" not in text:
                 continue
             self.assertNotIn("|| github.sha }}", text, f)
-            self.assertIn("|| github.ref }}", text, f)
+            if per_run in text:
+                self.assertIn("github.event.pull_request.head.sha", text, f)
+                self.assertIn("cancel-in-progress: false", text, f)
+            else:
+                self.assertIn("|| github.ref }}", text, f)
 
 if __name__ == "__main__":
     unittest.main()

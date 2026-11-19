@@ -531,7 +531,7 @@ impl std::fmt::Debug for Deployment {
 
 impl Deployment {
     pub fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Deployment {
-        let (id, row) = crate::provider_routes::default_row_from(get);
+        let (id, row) = crate::provider_deployment::default_row_from(get);
         let row = engine_facts::provider::get_provider(
             std::slice::from_ref(&row),
             &JValue::Str(id.clone()),

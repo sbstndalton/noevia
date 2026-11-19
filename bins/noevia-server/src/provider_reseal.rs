@@ -269,7 +269,7 @@ pub fn run(
 
 /// A fresh nonce per sealed key, from the OS.
 pub fn fresh_nonce() -> [u8; 12] {
-    crate::provider_routes::nonce()
+    crate::provider_deployment::nonce()
 }
 
 #[cfg(test)]
