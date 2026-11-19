@@ -566,28 +566,6 @@ fn session(base: &Base, data: &Path) -> Result<(Client, Client)> {
     )?;
     Ok((admin, member))
 }
-/// The front's own model-manager settings for `mode`. The front answers `/api/model-manager` by
-/// default (`NOEVIA_RUST_MODEL_MANAGER` unset), so it is handed the same loader address and token
-/// the corpus launcher gives Node for that control: unset for `prompts-absent`, the wrong token for
-/// `prompts-wrong-token`. `prompts-port-omitted` is Node's outbound-port seam, so that control runs
-/// with the proxy at its rollback value, `node`.
-fn front_model_manager(mode: &str) -> Vec<(&'static str, &'static str)> {
-    match mode {
-        "prompts-absent" => vec![],
-        "prompts-port-omitted" => vec![("NOEVIA_RUST_MODEL_MANAGER", "node")],
-        "prompts-wrong-token" => vec![
-            ("MODEL_LOADER_URL", "http://127.0.0.1:8090"),
-            (
-                "MODEL_LOADER_TOKEN",
-                "synthetic-prompts-wrong-token-0123456789abcdef",
-            ),
-        ],
-        _ => vec![
-            ("MODEL_LOADER_URL", "http://127.0.0.1:8090"),
-            ("MODEL_LOADER_TOKEN", TOKEN),
-        ],
-    }
-}
 
 fn run_mode(
     core: &Path,
@@ -712,7 +690,13 @@ fn run_mode(
             "NOEVIA_LEGACY_UPSTREAM",
             format!("http://127.0.0.1:{core_port}"),
         )
-        .envs(front_model_manager(mode));
+        // This differential runs the front before the frozen oracle core (core.ref). Since 6c653d38
+        // the front answers /api/model-manager itself unless this is `node`, and its writes first
+        // clear core's scan cache through an endpoint only the paired core (front-core.ref) has, so
+        // here they would fail closed with 502. The step qualifies the native prompt binary behind
+        // Node's proxy, so it runs at the rollback value; tests/model_manager_proxy.rs covers the
+        // front's own proxy.
+        .env("NOEVIA_RUST_MODEL_MANAGER", "node");
     let mut front = Owned::spawn(front)?;
     ready(
         &base,
