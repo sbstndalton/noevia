@@ -854,7 +854,13 @@ fn run_mode(
             child.pump()?;
         }
         let response = admin.call(&base, method, path, body.as_bytes(), true)?;
-        require(response.status == status, "actual public prompt status")?;
+        require(
+            response.status == status,
+            &format!(
+                "actual public prompt status {mode} {method} {path}: expected {status}, observed {}",
+                response.status
+            ),
+        )?;
         require(
             response
                 .header("cache-control")
