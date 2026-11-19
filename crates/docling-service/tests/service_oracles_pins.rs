@@ -7,9 +7,27 @@ const SCRIPT: &str = include_str!("../../../tools/service-oracles.sh");
 const WORKFLOW: &str = include_str!("../../../.github/workflows/ci.yml");
 const ARCHIVE: &str = "https://codeload.github.com/sbstndalton/noevia-services/tar.gz/";
 
-/// (commit, archive sha256) for every services archive the workflow downloads.
+/// The CI `rust` job: from its key to the next job key. The other jobs (docling-native) fetch their
+/// own archives, which build hosts do not provision (noevia#3137).
+fn rust_job(workflow: &str) -> Vec<&str> {
+    let is_job = |line: &str| {
+        line.strip_prefix("  ")
+            .and_then(|rest| rest.strip_suffix(':'))
+            .is_some_and(|key| !key.is_empty() && !key.starts_with(' '))
+    };
+    workflow
+        .lines()
+        .skip_while(|line| *line != "  rust:")
+        .enumerate()
+        .take_while(|(at, line)| *at == 0 || !is_job(line))
+        .map(|(_, line)| line)
+        .collect()
+}
+
+/// (commit, archive sha256) for every services archive the CI rust job downloads.
 fn workflow_pins(workflow: &str) -> BTreeSet<(String, String)> {
-    let lines: Vec<&str> = workflow.lines().collect();
+    let lines = rust_job(workflow);
+    assert!(!lines.is_empty(), "rust job missing from the workflow");
     let mut pins = BTreeSet::new();
     for (at, line) in lines.iter().enumerate() {
         let Some((_, rest)) = line.split_once(ARCHIVE) else {
