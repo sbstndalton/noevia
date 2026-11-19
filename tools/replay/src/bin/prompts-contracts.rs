@@ -566,6 +566,29 @@ fn session(base: &Base, data: &Path) -> Result<(Client, Client)> {
     )?;
     Ok((admin, member))
 }
+/// The front's own model-manager settings for `mode`. The front answers `/api/model-manager` by
+/// default (`NOEVIA_RUST_MODEL_MANAGER` unset), so it is handed the same loader address and token
+/// the corpus launcher gives Node for that control: unset for `prompts-absent`, the wrong token for
+/// `prompts-wrong-token`. `prompts-port-omitted` is Node's outbound-port seam, so that control runs
+/// with the proxy at its rollback value, `node`.
+fn front_model_manager(mode: &str) -> Vec<(&'static str, &'static str)> {
+    match mode {
+        "prompts-absent" => vec![],
+        "prompts-port-omitted" => vec![("NOEVIA_RUST_MODEL_MANAGER", "node")],
+        "prompts-wrong-token" => vec![
+            ("MODEL_LOADER_URL", "http://127.0.0.1:8090"),
+            (
+                "MODEL_LOADER_TOKEN",
+                "synthetic-prompts-wrong-token-0123456789abcdef",
+            ),
+        ],
+        _ => vec![
+            ("MODEL_LOADER_URL", "http://127.0.0.1:8090"),
+            ("MODEL_LOADER_TOKEN", TOKEN),
+        ],
+    }
+}
+
 fn run_mode(
     core: &Path,
     app: &Path,
@@ -688,7 +711,8 @@ fn run_mode(
         .env(
             "NOEVIA_LEGACY_UPSTREAM",
             format!("http://127.0.0.1:{core_port}"),
-        );
+        )
+        .envs(front_model_manager(mode));
     let mut front = Owned::spawn(front)?;
     ready(
         &base,
@@ -988,6 +1012,7 @@ fn main() -> Result<()> {
     );
     Ok(())
 }
+
 #[cfg(test)]
 mod tests {
     #![allow(
