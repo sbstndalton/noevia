@@ -600,6 +600,7 @@ async fn drive(
         journal: OnceLock::new(),
         lease: Mutex::new(None),
         lease_token: Mutex::new(None),
+        lease_model: Mutex::new(None),
         approvals,
         client: engine_client(),
         hold: tokio::sync::watch::Sender::new(false),
@@ -1025,6 +1026,8 @@ pub(crate) struct FrontHost {
     lease: Mutex<Option<engine_admission::Lease>>,
     /// The turn's `x-noevia-lease` value, as [`Host::lease`] returned it (the load bridge carries it).
     lease_token: Mutex<Option<String>>,
+    /// The model the turn's lease was taken for: a lease the gate no longer knows is taken again for it.
+    lease_model: Mutex<Option<String>>,
     approvals: Arc<dyn Approvals>,
     client: reqwest::Client,
     /// True while the turn waits on an open card, and then runs the call it approves, after its client
@@ -1107,6 +1110,49 @@ pub(crate) struct EngineBody {
 }
 
 impl FrontHost {
+    /// One engine request; its `x-noevia-lease` is the turn's current lease (a renewed one replaces
+    /// the value the turn put in).
+    async fn send_engine(&self, request: &EngineRequest) -> Result<reqwest::Response, String> {
+        let current = self.lease_token.lock().ok().and_then(|t| t.clone());
+        let mut r = self.client.post(&request.url).body(request.body.clone());
+        for (k, v) in &request.headers {
+            match &current {
+                Some(token) if k.eq_ignore_ascii_case(LEASE_HEADER) => r = r.header(k, token),
+                _ => r = r.header(k, v),
+            }
+        }
+        if let Some(ms) = request.timeout_ms {
+            r = r.timeout(Duration::from_millis(ms));
+        }
+        let send = send_bounded(r, request.first_byte_ms);
+        tokio::select! {
+            a = send => a,
+            () = closed(&self.tx) => Err("This operation was aborted".into()),
+        }
+    }
+
+    /// `lease.renew(stale)`: a new lease for the turn's model in place of the one `sent` named. True
+    /// when the request may be sent again: another request renewed it meanwhile, or a new lease is
+    /// held. False when the turn's lease was given back already or the renewal was refused.
+    async fn renew_lease(&self, sent: &str) -> bool {
+        let current = self.lease_token.lock().ok().and_then(|t| t.clone());
+        if current.as_deref() != Some(sent) {
+            return current.is_some();
+        }
+        let held = self.lease.lock().is_ok_and(|l| l.is_some());
+        let model = self.lease_model.lock().ok().and_then(|m| m.clone());
+        let Some(model) = model.filter(|_| held) else {
+            return false;
+        };
+        Host::release_lease(self);
+        if let Ok(mut t) = self.lease_token.lock() {
+            *t = None;
+        }
+        eprintln!("[inference-gate] {{\"event\":\"lease-renew\"}}");
+        matches!(Host::lease(self, &model).await, Ok(Some(_)))
+            && self.lease_token.lock().is_ok_and(|t| t.is_some())
+    }
+
     fn observe(&self, event: &JValue, left: bool) {
         if let Ok(mut s) = self.saving.lock() {
             s.observe(event, left);
@@ -1352,6 +1398,9 @@ impl Host for FrontHost {
     async fn lease(&self, model: &str) -> Result<Option<Vec<(String, String)>>, GateRefusal> {
         // A card answered after the client left runs its one call, never another model round (#2936).
         self.end_hold();
+        if let Ok(mut m) = self.lease_model.lock() {
+            *m = Some(model.to_owned());
+        }
         let admission = self.app.config.research.admission();
         let cancel = model_stream::Cancel::new();
         let entered = tokio::select! {
@@ -1443,19 +1492,13 @@ impl Host for FrontHost {
     }
 
     async fn request(&self, request: &EngineRequest) -> Result<Answer<EngineBody>, String> {
-        let mut r = self.client.post(&request.url).body(request.body.clone());
-        for (k, v) in &request.headers {
-            r = r.header(k, v);
-        }
-        if let Some(ms) = request.timeout_ms {
-            r = r.timeout(Duration::from_millis(ms));
-        }
         self.end_hold();
-        let send = send_bounded(r, request.first_byte_ms);
-        let answer = tokio::select! {
-            a = send => a?,
-            () = closed(&self.tx) => return Err("This operation was aborted".into()),
-        };
+        let answer = with_lease_renewal(
+            carried_lease(request),
+            || self.send_engine(request),
+            |sent| async move { self.renew_lease(&sent).await },
+        )
+        .await?;
         let headers = answer
             .headers()
             .iter()
@@ -2293,6 +2336,54 @@ fn skills_of(v: &JValue) -> Option<Vec<Skill>> {
 /// Resolves once the client has gone (the response body dropped).
 /// Sends a request, bounding only the connect and the response headers by `first_byte_ms` (the body is
 /// never cut by it, unlike reqwest's total `timeout`).
+/// The gate's lease header (inference-gate-client.cjs `LEASE_HEADER`) and refusal-code header
+/// (`REFUSAL_HEADER`).
+const LEASE_HEADER: &str = "x-noevia-lease";
+const GATE_REFUSAL_HEADER: &str = "x-noevia-gate-refusal";
+
+/// The lease value a request carried, if any.
+fn carried_lease(request: &EngineRequest) -> Option<String> {
+    request
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(LEASE_HEADER))
+        .map(|(_, v)| v.clone())
+}
+
+/// inference-gate-client.cjs `fetch`: a request the gate answers 409 `lease_unknown` (a forced reload
+/// or unload ended the lease, or it idled out) takes a new lease (`renew`, given the value it carried)
+/// and is sent again once. Without a lease it carried, or when the renewal is refused, the gate's
+/// answer goes back as it is.
+async fn with_lease_renewal<S, SF, R, RF>(
+    carried: Option<String>,
+    mut send: S,
+    renew: R,
+) -> Result<reqwest::Response, String>
+where
+    S: FnMut() -> SF,
+    SF: std::future::Future<Output = Result<reqwest::Response, String>>,
+    R: FnOnce(String) -> RF,
+    RF: std::future::Future<Output = bool>,
+{
+    let answer = send().await?;
+    let unknown = answer.status() == reqwest::StatusCode::CONFLICT
+        && answer
+            .headers()
+            .get(GATE_REFUSAL_HEADER)
+            .is_some_and(|v| v.as_bytes() == b"lease_unknown");
+    match carried {
+        Some(sent) if unknown => {
+            if renew(sent).await {
+                drop(answer);
+                send().await
+            } else {
+                Ok(answer)
+            }
+        }
+        _ => Ok(answer),
+    }
+}
+
 async fn send_bounded(
     r: reqwest::RequestBuilder,
     first_byte_ms: Option<u64>,
@@ -2605,6 +2696,64 @@ mod tests {
         assert!(!path.exists());
         end_partial_file(dir.path(), "qa-chat-2");
         assert!(!path.exists());
+    }
+
+    fn gate_answer(status: u16, refusal: Option<&str>) -> Result<reqwest::Response, String> {
+        let mut b = axum::http::Response::builder().status(status);
+        if let Some(code) = refusal {
+            b = b.header(GATE_REFUSAL_HEADER, code);
+        }
+        Ok(reqwest::Response::from(b.body(Vec::<u8>::new()).unwrap()))
+    }
+
+    /// A lease the gate no longer knows (a forced reload ended it) is taken again and the request
+    /// sent once more, as inference-gate-client.cjs `fetch` does; anything else is left as it is.
+    #[tokio::test]
+    async fn a_request_whose_lease_ended_takes_a_new_one_and_is_sent_again_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let lease = || Some("0123456789abcdef".to_owned());
+        // (carried lease, first answer, renewal granted) -> (status, sends, renewals)
+        let cases = [
+            (lease(), (409, Some("lease_unknown")), true, (200, 2, 1)),
+            (lease(), (409, Some("lease_unknown")), false, (409, 1, 1)),
+            (None, (409, Some("lease_unknown")), true, (409, 1, 0)),
+            (lease(), (409, Some("engine_busy")), true, (409, 1, 0)),
+            (lease(), (409, None), true, (409, 1, 0)),
+            (lease(), (200, None), true, (200, 1, 0)),
+        ];
+        for (n, (carried, first, granted, want)) in cases.into_iter().enumerate() {
+            let (sends, renewals) = (AtomicUsize::new(0), AtomicUsize::new(0));
+            let got = with_lease_renewal(
+                carried.clone(),
+                || {
+                    let k = sends.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        // The resend is answered; a second lease_unknown would not be renewed again.
+                        if k == 0 {
+                            gate_answer(first.0, first.1)
+                        } else {
+                            gate_answer(200, None)
+                        }
+                    }
+                },
+                |sent| {
+                    assert_eq!(Some(&sent), carried.as_ref(), "{n}");
+                    renewals.fetch_add(1, Ordering::SeqCst);
+                    async move { granted }
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                (
+                    got.status().as_u16(),
+                    sends.load(Ordering::SeqCst),
+                    renewals.load(Ordering::SeqCst)
+                ),
+                want,
+                "case {n}"
+            );
+        }
     }
 
     #[test]
