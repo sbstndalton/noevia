@@ -2,8 +2,8 @@
 # This global argument remains visible to the final production FROM.
 ARG RUNTIME_IMAGE=python:3.12-slim
 FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS native-builder
-ARG NOEVIA_RS_REF=455697889bdf8a297cdcb22639e605e12d718609
-ARG NOEVIA_RS_SHA256=92b932d19c7962f20ed6354f18d537669e199d4d715ca507ad7f5b9110c0004f
+ARG NOEVIA_RS_REF=31152ee3eb12372ac8bd6be2e5cd9ed0be0c51c4
+ARG NOEVIA_RS_SHA256=e9a8f9bffa84e3363ebcc97aee0e70710dd5fd6a1a1a2ff8511fec68817af19f
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 WORKDIR /src
 RUN --mount=type=secret,id=gh_read,required=true apt-get update -qq \
@@ -30,6 +30,8 @@ USER 1000:1000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s CMD ["laya-image-probe", "health"]
 FROM synthetic-base AS synthetic
 COPY --from=native-builder /native/release/noevia-laya /usr/local/bin/noevia-laya
+# CI builds this target: the same probe guard as production, so a stale launcher pin fails here first.
+RUN rc=0; timeout 10 noevia-laya healthcheck usage-check extra 2>/dev/null || rc=$?; test "$rc" -eq 2
 ENTRYPOINT ["noevia-laya"]
 FROM synthetic-base AS synthetic-featureless
 COPY --from=native-builder /featureless/release/noevia-laya /usr/local/bin/noevia-laya
@@ -47,5 +49,9 @@ COPY server.py /service/server.py
 COPY --from=native-builder /native/release/noevia-laya /usr/local/bin/noevia-laya
 ENV USE_TF=0 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 PYTHONDONTWRITEBYTECODE=1
 USER 1000:1000
+# The health probe is noevia-laya's own `healthcheck` (the old Python probe's rules, natively): a binary
+# older than it would start the server instead (exit 1 or a timeout), so the build requires the usage
+# answer only the probe gives (exit 2, no connection, no engine) and refuses anything else (fail closed).
+RUN rc=0; timeout 10 noevia-laya healthcheck usage-check extra 2>/dev/null || rc=$?; test "$rc" -eq 2
 ENTRYPOINT ["noevia-laya"]
-HEALTHCHECK --interval=30s --timeout=5s --start-period=90s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8040/health',timeout=3)"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=90s CMD ["noevia-laya", "healthcheck"]

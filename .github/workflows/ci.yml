@@ -87,7 +87,9 @@ jobs:
           ref=$(sed -n 's/^ARG NOEVIA_RS_REF=//p' Dockerfile)
           sum=$(sed -n 's/^ARG NOEVIA_RS_SHA256=//p' Dockerfile)
           [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "Dockerfile NOEVIA_RS_REF is not a 40-char SHA"; exit 1; }
-          curl -fsSL -H "Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" -o /tmp/noevia-rs.tar.gz "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$ref"
+          : "${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}"
+          printf 'Authorization: Bearer %s\n' "$NOEVIA_READ_TOKEN" |
+            curl -fsSL -H @- -o /tmp/noevia-rs.tar.gz "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$ref"
           echo "$sum  /tmp/noevia-rs.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/noevia-rs"
           tar -xzf /tmp/noevia-rs.tar.gz -C "$RUNNER_TEMP/noevia-rs" --strip-components=1
@@ -275,25 +277,37 @@ jobs:
           ref=$(sed -n 's/^ARG NOEVIA_RS_REF=//p' Dockerfile)
           sum=$(sed -n 's/^ARG NOEVIA_RS_SHA256=//p' Dockerfile)
           [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
-          curl -fsSL -H "Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" -o /tmp/docling-rs.tgz "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$ref"
+          : "${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}"
+          printf 'Authorization: Bearer %s\n' "$NOEVIA_READ_TOKEN" |
+            curl -fsSL -H @- -o /tmp/docling-rs.tgz "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$ref"
           echo "$sum  /tmp/docling-rs.tgz" | sha256sum -c -
           mkdir "$RUNNER_TEMP/docling-rs"
           tar -xzf /tmp/docling-rs.tgz -C "$RUNNER_TEMP/docling-rs" --strip-components=1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: ${{ runner.temp }}/docling-rs
-      - name: Retired Python HTTP server, pinned as the test oracle (noevia#1071)
+      - name: Retired Python HTTP server and extract.py, pinned as the test oracles (noevia#1071)
         # The Python server is gone from this service; the native tests compare against the merged
-        # copy they were qualified with, and the worker shipped here must be the one they run.
+        # copy they were qualified with. extract.py went when the extraction policy moved to the native
+        # server: its last merged copy (53b30a6a) is the oracle for engine.py and the shipped worker's
+        # protocol v2, which therefore no longer equals the server oracle's worker byte for byte.
         env:
           NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
-          curl -fsSL -H "Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" -o /tmp/docling-oracle.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/bbed9b8a5af9f66ea3133fd8ee5495013d11d6c7
+          : "${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}"
+          printf 'Authorization: Bearer %s\n' "$NOEVIA_READ_TOKEN" |
+            curl -fsSL -H @- -o /tmp/docling-oracle.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/bbed9b8a5af9f66ea3133fd8ee5495013d11d6c7
           echo 'd35a0351a98514411a0e87f112d041e53096b1cda6d3e3b409a4765f9601d9bb  /tmp/docling-oracle.tgz' | sha256sum -c -
           mkdir "$RUNNER_TEMP/docling-oracle"
           tar -xzf /tmp/docling-oracle.tgz -C "$RUNNER_TEMP/docling-oracle" --strip-components=1
-          cmp isolated_worker.py "$RUNNER_TEMP/docling-oracle/docling/isolated_worker.py"
+          printf 'Authorization: Bearer %s\n' "$NOEVIA_READ_TOKEN" |
+            curl -fsSL -H @- -o /tmp/extract-oracle.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/53b30a6a30a81690f3508b4b8dbe02ed616e4f34
+          echo '9e128f2204b1b1e9d3a1ad06916c6bd93b8e2a83b64104b0b42b0e4c5ebe9f06  /tmp/extract-oracle.tgz' | sha256sum -c -
+          mkdir "$RUNNER_TEMP/extract-oracle"
+          tar -xzf /tmp/extract-oracle.tgz -C "$RUNNER_TEMP/extract-oracle" --strip-components=1
+          test -f "$RUNNER_TEMP/extract-oracle/docling/extract.py"
+          test ! -e extract.py
       - name: Actual HTTP worker binary default/native/featureless contracts
         working-directory: ${{ runner.temp }}/docling-rs
         env:
@@ -301,6 +315,13 @@ jobs:
         run: |
           cargo test --locked -p docling-service -p noevia-docling
           cargo test --locked -p noevia-docling --features native-docling
+      - name: engine.py and the shipped worker answer as the retired extract.py did
+        working-directory: ${{ runner.temp }}/docling-rs
+        env:
+          DOCLING_EXTRACT_ORACLE: ${{ runner.temp }}/extract-oracle/docling
+          DOCLING_ENGINE_DIR: ${{ github.workspace }}/ws/services/docling
+          DOCLING_EXTRACT_ORACLE_REQUIRED: "1"
+        run: cargo test --locked -p docling-extract --test python_oracle
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       # Synthetic targets only. Never execute the model-bearing production layers in CI.
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
@@ -422,7 +443,9 @@ jobs:
           ref=$(sed -n 's/^ARG NOEVIA_RS_REF=//p' Dockerfile)
           sum=$(sed -n 's/^ARG NOEVIA_RS_SHA256=//p' Dockerfile)
           [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "Dockerfile NOEVIA_RS_REF is not a 40-char SHA"; exit 1; }
-          curl -fsSL -H "Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" -o /tmp/noevia-rs.tar.gz "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$ref"
+          : "${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}"
+          printf 'Authorization: Bearer %s\n' "$NOEVIA_READ_TOKEN" |
+            curl -fsSL -H @- -o /tmp/noevia-rs.tar.gz "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$ref"
           echo "$sum  /tmp/noevia-rs.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/noevia-rs"
           tar -xzf /tmp/noevia-rs.tar.gz -C "$RUNNER_TEMP/noevia-rs" --strip-components=1
@@ -435,12 +458,12 @@ jobs:
           NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
-          curl -fsSL -H "Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" -o /tmp/ocr-oracle.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/bbed9b8a5af9f66ea3133fd8ee5495013d11d6c7
+          : "${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}"
+          printf 'Authorization: Bearer %s\n' "$NOEVIA_READ_TOKEN" |
+            curl -fsSL -H @- -o /tmp/ocr-oracle.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/bbed9b8a5af9f66ea3133fd8ee5495013d11d6c7
           echo 'd35a0351a98514411a0e87f112d041e53096b1cda6d3e3b409a4765f9601d9bb  /tmp/ocr-oracle.tgz' | sha256sum -c -
           mkdir "$RUNNER_TEMP/ocr-oracle"
           tar -xzf /tmp/ocr-oracle.tgz -C "$RUNNER_TEMP/ocr-oracle" --strip-components=1
-          # The fixture generator kept here (and used by the OCR front gate) is the one the oracle ran.
-          cmp synthetic_pdfs.py "$RUNNER_TEMP/ocr-oracle/ocr/synthetic_pdfs.py"
       - name: Build docx-text and native OCR
         working-directory: ${{ runner.temp }}/noevia-rs
         run: cargo build --release --locked -p docx-text-cli -p noevia-ocr --features native-ocr
@@ -659,8 +682,11 @@ jobs:
         env:
           NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
+          set -euo pipefail
           python qualification/check_python_retirement.py
-          curl -fsSL -H "Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" --max-time 120 -o "$RUNNER_TEMP/mm-python-oracle.tar.gz" https://codeload.github.com/sbstndalton/noevia-services/tar.gz/ce1af82e055397df715ae837fa7cd393f02281c7
+          : "${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}"
+          printf 'Authorization: Bearer %s\n' "$NOEVIA_READ_TOKEN" |
+            curl -fsSL -H @- --max-time 120 -o "$RUNNER_TEMP/mm-python-oracle.tar.gz" https://codeload.github.com/sbstndalton/noevia-services/tar.gz/ce1af82e055397df715ae837fa7cd393f02281c7
           python qualification/restore_python_oracle.py "$RUNNER_TEMP/mm-python-oracle.tar.gz" .
       - run: pip install -r requirements.txt pytest==9.1.1 pytest-asyncio==1.4.0
       # gguf-meta (sbstndalton/noevia-rs) at the Dockerfile's pinned ref, checksum-verified, then
@@ -673,7 +699,9 @@ jobs:
           ref=$(sed -n 's/^ARG NOEVIA_RS_REF=//p' Dockerfile)
           sum=$(sed -n 's/^ARG NOEVIA_RS_SHA256=//p' Dockerfile)
           [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "Dockerfile NOEVIA_RS_REF is not a 40-char SHA"; exit 1; }
-          curl -fsSL -H "Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" -o /tmp/noevia-rs.tar.gz "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$ref"
+          : "${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}"
+          printf 'Authorization: Bearer %s\n' "$NOEVIA_READ_TOKEN" |
+            curl -fsSL -H @- -o /tmp/noevia-rs.tar.gz "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$ref"
           echo "$sum  /tmp/noevia-rs.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/noevia-rs"
           tar -xzf /tmp/noevia-rs.tar.gz -C "$RUNNER_TEMP/noevia-rs" --strip-components=1
@@ -774,7 +802,9 @@ jobs:
           ref=$(sed -n 's/^ARG LEGACY_ORACLE_REF=//p' Dockerfile)
           sum=$(sed -n 's/^ARG LEGACY_ORACLE_SHA256=//p' Dockerfile)
           [[ "$ref" =~ ^[0-9a-f]{40}$ ]] && [[ "$sum" =~ ^[0-9a-f]{64}$ ]]
-          curl -fsSL -H "Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" -o "$RUNNER_TEMP/supervisor-oracle.tar.gz" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$ref"
+          : "${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}"
+          printf 'Authorization: Bearer %s\n' "$NOEVIA_READ_TOKEN" |
+            curl -fsSL -H @- -o "$RUNNER_TEMP/supervisor-oracle.tar.gz" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$ref"
           echo "$sum  $RUNNER_TEMP/supervisor-oracle.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/noevia-rs-supervisor-oracle"
           tar -xzf "$RUNNER_TEMP/supervisor-oracle.tar.gz" -C "$RUNNER_TEMP/noevia-rs-supervisor-oracle" --strip-components=1

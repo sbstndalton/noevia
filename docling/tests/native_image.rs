@@ -105,8 +105,9 @@ fn pid(reply: &Reply) -> Result<u32, Error> {
         return Err("synthetic extraction failed".into());
     }
     let body = compact_json(&reply.body)?;
+    // The fixture engine (tests/fixtures/native_engine.py) puts its PID in the one page's text.
     let value = body
-        .split_once("\"pid\":")
+        .split_once("\"text\":\"ok pid=")
         .map(|(_, s)| s)
         .ok_or("worker PID missing")?;
     let number: String = value.chars().take_while(char::is_ascii_digit).collect();
@@ -115,7 +116,7 @@ fn pid(reply: &Reply) -> Result<u32, Error> {
         return Err("invalid worker PID".into());
     }
     let native = format!(
-        r#"{{"pages":[{{"method":"docling","number":1,"status":"native","text":"ok","truncated":false}}],"pid":{pid},"total":1,"truncatedPages":false}}"#
+        r#"{{"pages":[{{"method":"docling","number":1,"status":"native","text":"ok pid={pid}","truncated":false}}],"total":1,"truncatedPages":false}}"#
     );
     if body != native {
         return Err("synthetic extraction shape drift".into());
@@ -292,13 +293,13 @@ mod tests {
             std::env::temp_dir().join(format!("docling-overlay-guard-{}", std::process::id()));
         std::fs::create_dir_all(directory.join("services/docling")).expect("owned fixture");
         std::fs::create_dir_all(directory.join("docs")).expect("owned docs");
-        std::fs::write(directory.join("docs/deployment.md"), "COPY extract.py isolated_worker.py selftest.py synthetic_pdfs.py /app/\n").expect("overlay docs");
+        std::fs::write(directory.join("docs/deployment.md"), "COPY engine.py isolated_worker.py /app/\n").expect("overlay docs");
         let loader = "import runpy,sys; from pathlib import Path; g=runpy.run_path(sys.argv[1]); f=g['test_overlay_docs_list_exactly_the_files_the_dockerfile_copies_to_app']; f.__globals__['HERE']=Path(sys.argv[2]); f()";
         let test = std::path::Path::new(file!())
             .parent()
             .expect("test directory")
             .join("../test_requirements_pinned.py");
-        let production_copy = "COPY extract.py isolated_worker.py selftest.py synthetic_pdfs.py ./";
+        let production_copy = "COPY engine.py isolated_worker.py ./";
         let controls = [
             (DOCKER.to_owned(), true),
             (
@@ -314,8 +315,8 @@ mod tests {
             ),
             (
                 DOCKER.replace(
-                    "COPY tests/fixtures/native_extract.py ./extract.py",
-                    "COPY tests/fixtures/native_extract.py ./extract.py\nCOPY synthetic_only.py ./",
+                    "COPY tests/fixtures/native_engine.py ./engine.py",
+                    "COPY tests/fixtures/native_engine.py ./engine.py\nCOPY synthetic_only.py ./",
                 ),
                 true,
             ),
@@ -344,9 +345,9 @@ mod tests {
     }
     #[test]
     fn all_four_immutable_runtime_pins_match() {
-        let expected_ref = "ARG NOEVIA_RS_REF=455697889bdf8a297cdcb22639e605e12d718609";
+        let expected_ref = "ARG NOEVIA_RS_REF=31152ee3eb12372ac8bd6be2e5cd9ed0be0c51c4";
         let expected_hash =
-            "ARG NOEVIA_RS_SHA256=92b932d19c7962f20ed6354f18d537669e199d4d715ca507ad7f5b9110c0004f";
+            "ARG NOEVIA_RS_SHA256=e9a8f9bffa84e3363ebcc97aee0e70710dd5fd6a1a1a2ff8511fec68817af19f";
         let valid = |docker: &str| {
             docker.lines().any(|l| l == expected_ref)
                 && docker.lines().any(|l| l == expected_hash)
@@ -386,11 +387,18 @@ mod tests {
             "exec -T explicit native-image-probe explicit",
             "native-docling feature required",
             // noevia#1071: the native tests run against the retired Python server, pinned as the
-            // test oracle, and the shipped worker is the one they run.
+            // test oracle; engine.py and the shipped (protocol v2) worker answer as the retired
+            // extract.py, pinned at its last merged copy, did.
             "tar.gz/bbed9b8a5af9f66ea3133fd8ee5495013d11d6c7",
             "d35a0351a98514411a0e87f112d041e53096b1cda6d3e3b409a4765f9601d9bb",
-            "cmp isolated_worker.py \"$RUNNER_TEMP/docling-oracle/docling/isolated_worker.py\"",
             "NOEVIA_DOCLING_REFERENCE: ${{ runner.temp }}/docling-oracle/docling",
+            "tar.gz/53b30a6a30a81690f3508b4b8dbe02ed616e4f34",
+            "9e128f2204b1b1e9d3a1ad06916c6bd93b8e2a83b64104b0b42b0e4c5ebe9f06",
+            "DOCLING_EXTRACT_ORACLE: ${{ runner.temp }}/extract-oracle/docling",
+            "DOCLING_ENGINE_DIR: ${{ github.workspace }}/ws/services/docling",
+            "DOCLING_EXTRACT_ORACLE_REQUIRED: \"1\"",
+            "cargo test --locked -p docling-extract --test python_oracle",
+            "test ! -e extract.py",
         ] {
             assert!(job.contains(line), "required image gate missing: {line}");
         }
@@ -431,17 +439,19 @@ mod tests {
                 .collect()
         }
         assert_eq!(
-            formats(include_str!("fixtures/native_extract.py")),
-            formats(include_str!("../extract.py"))
+            formats(include_str!("fixtures/native_engine.py")),
+            formats(include_str!("../engine.py"))
         );
     }
     #[test]
     fn fixed_shapes_and_resource_bounds_refuse_partial_proofs() {
         assert!(cpu_valid("100000 100000\n"));
-        assert_eq!(pid(&Reply { status: 200, body: r#"{"pages":[{"method":"docling","number":1,"status":"native","text":"ok","truncated":false}],"pid":42,"total":1,"truncatedPages":false}"#.into() }).expect("complete extraction"), 42);
+        assert_eq!(pid(&Reply { status: 200, body: r#"{"pages":[{"method":"docling","number":1,"status":"native","text":"ok pid=42","truncated":false}],"total":1,"truncatedPages":false}"#.into() }).expect("complete extraction"), 42);
+        // The retired extract.py reply (PID as its own key) is not the native policy's answer.
+        assert!(pid(&Reply { status: 200, body: r#"{"pages":[{"method":"docling","number":1,"status":"native","text":"ok","truncated":false}],"pid":42,"total":1,"truncatedPages":false}"#.into() }).is_err());
         assert!(health_valid(&Reply { status: 200, body: r#"{"formats":[".bmp",".csv",".docx",".epub",".htm",".html",".jpeg",".jpg",".odp",".ods",".odt",".pdf",".png",".pptx",".tif",".tiff",".xlsx"],"rangedMaxBytes":100663296,"ranges":true,"service":"docling"}"#.into() }).expect("native health"));
         // noevia#1071: the retired Python server's key order is not the native owner's answer.
-        assert!(pid(&Reply { status: 200, body: r#"{"pages":[{"number":1,"text":"ok","status":"native","method":"docling","truncated":false}],"total":1,"truncatedPages":false,"pid":42}"#.into() }).is_err());
+        assert!(pid(&Reply { status: 200, body: r#"{"pages":[{"number":1,"text":"ok pid=42","status":"native","method":"docling","truncated":false}],"total":1,"truncatedPages":false}"#.into() }).is_err());
         assert!(!health_valid(&Reply { status: 200, body: r#"{"service":"docling","formats":[".bmp",".csv",".docx",".epub",".htm",".html",".jpeg",".jpg",".odp",".ods",".odt",".pdf",".png",".pptx",".tif",".tiff",".xlsx"],"ranges":true,"rangedMaxBytes":100663296}"#.into() }).expect("python-shaped health"));
         // noevia#1867: an image that does not advertise page ranges is stale.
         assert!(!health_valid(&Reply { status: 200, body: r#"{"service":"docling","formats":[".bmp",".csv",".docx",".epub",".htm",".html",".jpeg",".jpg",".odp",".ods",".odt",".pdf",".png",".pptx",".tif",".tiff",".xlsx"]}"#.into() }).expect("pre-range health"));
@@ -452,7 +462,7 @@ mod tests {
         }
         assert!(pid(&Reply {
             status: 200,
-            body: r#"{"pages":[],"text":"ok","pid":42}"#.into()
+            body: r#"{"pages":[],"text":"ok pid=42"}"#.into()
         })
         .is_err());
         assert!(!health_valid(&Reply {
@@ -478,6 +488,32 @@ mod tests {
             assert!(!here.join(retired).exists(), "{retired}");
         }
         assert!(here.join("../isolated_worker.py").exists());
+    }
+    #[test]
+    fn only_the_engine_is_python_and_the_helpers_are_native_and_guarded() {
+        // Both HEALTHCHECKs run the binary's own probe; no Python urllib one-liner is left.
+        assert!(!DOCKER.contains("urllib"));
+        assert_eq!(DOCKER.matches("  CMD [\"noevia-docling\", \"healthcheck\"]\n").count(), 2);
+        assert_eq!(DOCKER.matches("HEALTHCHECK ").count(), 2);
+        // A pinned binary without the commands would start the server instead: both runtime stages
+        // prove them at build time, after USER (never as root) and before the HEALTHCHECK.
+        let guard = "    for usage in \"healthcheck usage-check extra\" \"selftest\"; do \\\n      rc=0; timeout 10 noevia-docling $usage 2>/dev/null >/dev/null || rc=$?; test \"$rc\" -eq 2; \\\n    done\n";
+        assert_eq!(DOCKER.matches(guard).count(), 2);
+        assert_eq!(DOCKER.matches("timeout 10 noevia-docling synthetic-pdfs /tmp/native-capability; \\\n").count(), 2);
+        for stage in DOCKER.split("\nFROM ").filter(|s| s.contains("HEALTHCHECK")) {
+            let user = stage.find("USER 65534:65534\n").expect("user");
+            let check = stage.find("for usage in").expect("guard");
+            assert!(user < check && check < stage.find("HEALTHCHECK").expect("health"));
+        }
+        // The extraction policy, the fixtures generator and the self test are no longer Python.
+        let here = std::path::Path::new(file!()).parent().expect("test directory");
+        for retired in ["../extract.py", "../selftest.py", "../synthetic_pdfs.py", "../test_extract.py"] {
+            assert!(!here.join(retired).exists(), "{retired}");
+        }
+        for retired in ["extract.py", "selftest.py", "synthetic_pdfs.py"] {
+            assert!(!DOCKER.contains(retired), "{retired}");
+        }
+        assert!(here.join("../engine.py").exists());
     }
     #[test]
     fn truncated_response_is_refused() {
