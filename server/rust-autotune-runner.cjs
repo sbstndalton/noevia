@@ -2,20 +2,23 @@
 // sbstndalton/noevia#2516 (Rust port R6): who runs model auto-tune. AUTOTUNE_RUNNER_IMPL=rust (the web container's
 // variable, read by this process and by the Rust front alike) hands the job, its state file
 // native-autotune-<hash>.json, its private calibrator and its boot recovery to the front (noevia-rs
-// crates/autotune-runner). This process then builds no auto-tuner, so exactly one owner ever writes the file; its
-// auto-tune bridges answer { available: false } and POST /api/models/autotune is the front's. Unset or any other
-// value: Node, as before. The release assembly pairs AUTOTUNE_RUNNER_OWNER with the front's capability
+// crates/autotune-runner); unset (the default) runs auto-tune through the autoengine planner in the front
+// (noevia-rs autoengine_tune.rs). This process has no auto-tuner of its own any more (llamacpp-full-autotune.cjs is
+// deleted): POST /api/models/autotune and every auto-tune read are the front's. `node` is only the rollback value
+// of an older front. The release assembly pairs AUTOTUNE_RUNNER_OWNER with the front's capability
 // (`rust-autotune-runner`) before the variable may be set.
 const IMPL_ENV = 'AUTOTUNE_RUNNER_IMPL';
 const AUTOTUNE_RUNNER_OWNER = 'noevia-autotune-runner-rust/1';
-const frontOwnsRunner = (env = process.env) => env?.[IMPL_ENV] === 'rust';
+const frontOwnsRunner = (env = process.env) => env?.[IMPL_ENV] !== 'node';
 
 const NOT_REREAD = 'The model server has not re-read the restored settings yet. Try again shortly.';
-/** The front's run as this process's manager sees it: `tuningActive()` from a 1 s poll of the front's state
- *  (false until the front answers, and when it cannot), and `flushReload(model)`, which throws the runner's own
- *  sentence when the front could not have the router re-read the restored file. */
+/** The front's run as this process's manager sees it: `tuningActive()` is the front's last answered state, asked
+ *  again (in the background) whenever it is read and that answer is over `intervalMs` old (false until the front
+ *  answers, and when it cannot). No timer: since the front owns auto-tune by default, a standing poll would keep
+ *  every process that builds the manager busy forever. `flushReload(model)` throws the runner's own sentence when
+ *  the front could not have the router re-read the restored file. */
 function createFrontAutotune({ client, intervalMs = 1000, log = (m) => console.warn(m) } = {}) {
-  let running = false, timer = null, polling = false;
+  let running = false, started = false, polling = false, asked = -Infinity;
   const poll = async () => {
     if (polling) return;
     polling = true;
@@ -23,11 +26,12 @@ function createFrontAutotune({ client, intervalMs = 1000, log = (m) => console.w
     catch { running = false; }
     finally { polling = false; }
   };
+  const refresh = () => { const now = Date.now(); if (now - asked < intervalMs) return; asked = now; void poll(); };
   return {
-    start() { if (timer) return; void poll(); timer = setInterval(() => { void poll(); }, intervalMs); timer.unref?.(); },
-    stop() { clearInterval(timer); timer = null; },
+    start() { if (started) return; started = true; refresh(); },
+    stop() { started = false; },
     poll,
-    tuningActive: () => running,
+    tuningActive: () => { if (started) refresh(); return running; },
     async flushReload(model = null) {
       let answer;
       try { answer = await client.autotune('flush', model ? { model } : {}, { timeoutMs: 125000 }); }

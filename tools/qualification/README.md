@@ -14,6 +14,6 @@ The candidate-core front qualifications (`reasoning-front.yml`, `routing-mode.ym
 sbstndalton/noevia#1071: the usage, sampling, reasoning-default PUT, routing configuration, routing
 default and engine statistics routes are the Rust front's permanently, and Node refuses them
 unconditionally (`server/routes/front-owned-routes.test.cjs`, `routes/models.test.cjs`,
-`routes/reasoning-settings.test.cjs`, `routing-modes.test.cjs`). The three required gates keep
+`routing-modes.test.cjs`). The three required gates keep
 their names and now run the native contracts against the Node oracle pinned at core `a11598b`, the
 last core main with those handlers, plus the candidate's refusal tests.

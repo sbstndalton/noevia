@@ -1,6 +1,6 @@
 'use strict';
-// #1636: the embedding profile (prompt framing), the one embedding configuration and its admin
-// route. No database, no model: synthetic values only.
+// #1636: the embedding profile (prompt framing), the one embedding configuration and the
+// address policy. No database, no model: synthetic values only.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,7 +10,6 @@ const path = require('node:path');
 const { frame, profileNamed, DEFAULT_PROFILE } = require('./embedding-profile.cjs');
 const { createEmbeddingConfig, seedFromEnv, normalizeTarget } = require('./embedding-config.cjs');
 const { checkEmbeddingAddress, guardSeededAddresses, deniedAddress } = require('./embedding-address.cjs');
-const { createEmbeddingRoutes } = require('./routes/embedding.cjs');
 
 const SAMPLE = ['Plain text.', '  spaced  ', 'title: looks like a prefix | text: but is content', '', 'Zeilen\nUmbruch'];
 
@@ -107,11 +106,6 @@ test('the sidecar delete guard and the keep-alongside list follow the installed 
   } finally { cfgMod.install(null); }
 });
 
-// ── routes/embedding.cjs ──────────────────────────────────────────────────────────────────────
-
-function fakeRes() {
-  return { status: 0, body: null, headers: {}, setHeader(k, v) { this.headers[k] = v; } };
-}
 // Name resolution is the only thing faked: the address decision itself is the real one.
 const DNS = {
   'embed-next': ['10.0.0.7'], embed: ['10.0.0.6'],
@@ -124,107 +118,6 @@ const fakeLookup = async (host) => {
   if (!DNS[host]) throw Object.assign(Error(`getaddrinfo ENOTFOUND ${host}`), { code: 'ENOTFOUND' });
   return DNS[host].map((address) => ({ address, family: address.includes(':') ? 6 : 4 }));
 };
-function routes({ migration, fetchCalls = [], diaryReply = { ok: true, status: 200, body: { active: { model: 'nomic-embed-text-v1' } } }, served = async (t) => [t.model], checkAddress = (url) => checkEmbeddingAddress(url, { lookup: fakeLookup }) } = {}) {
-  const audits = [];
-  const json = (res, status, body) => { res.status = status; res.body = body; return true; };
-  const handler = createEmbeddingRoutes({
-    json, readJson: async (req) => req.body, migration, authService: { audit: (...a) => audits.push(a) },
-    fetchJson: async (url, init) => { fetchCalls.push({ url, init }); return diaryReply; },
-    DIARY_BASE: 'http://diary:8010', diaryServiceHeaders: () => ({ 'Content-Type': 'application/json', Authorization: 'Bearer service' }),
-    checkAddress,
-    servedModels: served,
-  });
-  return { handler, audits, fetchCalls };
-}
-const admin = { user: { id: 'admin-1', role: 'admin' } };
-const member = { user: { id: 'member-1', role: 'member' } };
-
-test('/api/embedding is for administrators only and leaves other paths alone', async () => {
-  const migration = { status: () => ({ active: { model: 'nomic' } }) };
-  const { handler } = routes({ migration });
-  const res = fakeRes();
-  assert.equal(await handler({ method: 'GET' }, res, { path: '/api/other', authn: admin }), false);
-  assert.equal(await handler({ method: 'GET' }, res, { path: '/api/embedding', authn: member }), true);
-  assert.equal(res.status, 403);
-  const r2 = fakeRes();
-  await handler({ method: 'POST', body: { action: 'switch' } }, r2, { path: '/api/embedding', authn: null });
-  assert.equal(r2.status, 401);
-});
-
-test('a switch goes to projects and to the Diary with the service token only, and is audited', async () => {
-  const calls = [];
-  const migration = {
-    status: () => ({}),
-    setNext: (t) => { calls.push(['setNext', t]); return { next: t }; },
-    switchToNext: async ({ force }) => { calls.push(['switch', force]); return { active: { model: 'g' } }; },
-  };
-  const { handler, audits, fetchCalls } = routes({ migration });
-  const res = fakeRes();
-  await handler({ method: 'POST', body: { action: 'set-next', target: { model: 'embeddinggemma-2', profile: 'embeddinggemma-2', baseUrl: 'http://embed-next:8080/v1' } } }, res, { path: '/api/embedding', authn: admin });
-  assert.equal(res.status, 200);
-  assert.deepEqual(calls[0], ['setNext', { model: 'embeddinggemma-2', profile: 'embeddinggemma-2', baseUrl: 'http://embed-next:8080/v1' }]);
-  assert.equal(fetchCalls[0].url, 'http://diary:8010/api/internal/embedding');
-  assert.deepEqual(JSON.parse(fetchCalls[0].init.body), { action: 'set-next', target: { model: 'embeddinggemma-2', profile: 'embeddinggemma-2', base_url: 'http://embed-next:8080/v1' } });
-  assert.equal(fetchCalls[0].init.headers.Authorization, 'Bearer service');
-  assert.equal(fetchCalls[0].init.headers['X-Cowork-User-ID'], undefined, 'never a tenant header: the Diary acts on its own indexes');
-  const r2 = fakeRes();
-  await handler({ method: 'POST', body: { action: 'switch', scope: 'projects' } }, r2, { path: '/api/embedding', authn: admin });
-  assert.deepEqual(calls[1], ['switch', false]);
-  assert.equal(fetchCalls.length, 1, 'scope projects leaves the Diary alone');
-  assert.deepEqual(audits.map((a) => a[0]), ['embedding.set-next', 'embedding.switch']);
-});
-
-test('a refused switch reports why, per side, without hiding the other side', async () => {
-  const migration = { status: () => ({}), switchToNext: async () => { throw Object.assign(Error('not finished'), { status: 409, code: 'notReady', coverage: { chunks: 4, vectors: 1 } }); } };
-  const { handler } = routes({ migration });
-  const res = fakeRes();
-  await handler({ method: 'POST', body: { action: 'switch' } }, res, { path: '/api/embedding', authn: admin });
-  assert.equal(res.status, 207);
-  assert.equal(res.body.projects.code, 'notReady');
-  assert.deepEqual(res.body.projects.coverage, { chunks: 4, vectors: 1 });
-  const bad = fakeRes();
-  await handler({ method: 'POST', body: { action: 'drop-everything' } }, bad, { path: '/api/embedding', authn: admin });
-  assert.equal(bad.status, 400);
-});
-
-test('a public embeddings address is refused before anything is sent (local-first)', async () => {
-  const calls = [];
-  const migration = { status: () => ({}), setNext: (t) => { calls.push(t); return {}; } };
-  const { handler, fetchCalls } = routes({ migration });
-  for (const target of [
-    { model: 'm', baseUrl: 'https://public.example/v1' },
-    { model: 'm', baseUrl: 'http://embed-next:8080/v1', diaryBaseUrl: 'https://public.example/v1' },
-    // The old check asked "is it public" and let every one of these through:
-    { model: 'm', baseUrl: 'http://public.example./v1' }, // trailing dot
-    { model: 'm', baseUrl: 'http://xn--bcher-kva.example/v1' }, // internationalised name, public answer
-    { model: 'm', baseUrl: 'http://mapped.example/v1' }, // an IPv4-mapped public answer
-    { model: 'm', baseUrl: 'http://169.254.169.254/latest' }, // link-local (cloud metadata)
-    { model: 'm', baseUrl: 'http://0.0.0.0:8080/v1' },
-    { model: 'm', baseUrl: 'http://no-such-host.example/v1' }, // does not resolve
-    { model: 'm', baseUrl: 'http://mixed.example/v1' }, // one private and one public answer
-    { model: 'm', baseUrl: 'http://embed-next:8080/v1', diaryBaseUrl: 'http://mixed6.example/v1' },
-    { model: 'm', baseUrl: 'http://[2606:2800:220:1:248:1893:25c8:1946]/v1' },
-    { model: 'm', baseUrl: 'not a url' },
-  ]) {
-    const res = fakeRes();
-    await handler({ method: 'POST', body: { action: 'set-next', target } }, res, { path: '/api/embedding', authn: admin });
-    assert.equal(res.status, 400);
-    assert.equal(res.body.code, 'publicEndpoint');
-  }
-  assert.deepEqual(calls, []);
-  assert.deepEqual(fetchCalls, [], 'the Diary is not asked either');
-});
-
-test('an accepted embeddings address goes through the route to both halves', async () => {
-  const calls = [];
-  const migration = { status: () => ({}), setNext: (t) => { calls.push(t); return {}; } };
-  const { handler, fetchCalls } = routes({ migration });
-  const res = fakeRes();
-  await handler({ method: 'POST', body: { action: 'set-next', target: { model: 'm', baseUrl: 'http://private.example./v1', diaryBaseUrl: 'http://127.0.0.1:8081/v1' } } }, res, { path: '/api/embedding', authn: admin });
-  assert.equal(res.status, 200);
-  assert.equal(calls.length, 1);
-  assert.equal(fetchCalls.length, 1);
-});
 
 // ── the address decision itself (embedding-address.cjs) ───────────────────────────────────────
 
@@ -439,97 +332,6 @@ test('an administrator choosing a next model while the seeded one is held back k
 });
 
 // ── #1660 review: set-next only for a model the embeddings server really serves ──────────────
-
-test('set-next is refused when the embeddings server does not serve the target (single-model sidecar)', async () => {
-  const calls = [];
-  const migration = { status: () => ({}), setNext: (t) => { calls.push(t); return {}; } };
-  const { handler, fetchCalls } = routes({ migration, served: async () => ['nomic-embed-text-v1'] });
-  const res = fakeRes();
-  await handler({ method: 'POST', body: { action: 'set-next', scope: 'projects', target: { model: 'embeddinggemma-2', profile: 'embeddinggemma-2', baseUrl: '' } } }, res, { path: '/api/embedding', authn: admin });
-  assert.equal(res.status, 409);
-  assert.equal(res.body.code, 'modelNotServed');
-  assert.deepEqual(res.body.served, ['nomic-embed-text-v1']);
-  assert.deepEqual(calls, [], 'no re-index started');
-  assert.deepEqual(fetchCalls, [], 'the Diary is not asked either');
-});
-
-test('set-next is refused when the served models cannot be read, and allowed when the target is listed', async () => {
-  const calls = [];
-  const migration = { status: () => ({}), setNext: (t) => { calls.push(t); return {}; } };
-  const down = routes({ migration, served: async () => { throw new Error('ECONNREFUSED'); } });
-  const r1 = fakeRes();
-  await down.handler({ method: 'POST', body: { action: 'set-next', scope: 'projects', target: { model: 'embeddinggemma-2', baseUrl: '' } } }, r1, { path: '/api/embedding', authn: admin });
-  assert.equal(r1.status, 409);
-  assert.equal(r1.body.code, 'endpointUnverified');
-  const up = routes({ migration, served: async (t) => { assert.equal(t.baseUrl, null, 'empty address = the inference engine'); return ['nomic-embed-text-v1', 'embeddinggemma-2']; } });
-  const r2 = fakeRes();
-  await up.handler({ method: 'POST', body: { action: 'set-next', scope: 'projects', target: { model: 'embeddinggemma-2', baseUrl: '' } } }, r2, { path: '/api/embedding', authn: admin });
-  assert.equal(r2.status, 200);
-  assert.equal(calls.length, 1);
-});
-
-test('#1660 review: the Diary\'s embeddings server is checked too (scope diary, and diaryBaseUrl for scope all)', async () => {
-  const calls = [];
-  const migration = { status: () => ({}), setNext: async (t) => { calls.push(t); return {}; } };
-  // Only the Diary's own server lacks the model.
-  const anyAddress = async () => ({ ok: true }); // the address rule is tested above; this is about the served check
-  const servedBy = { 'http://embed-a:8080/v1': ['embeddinggemma-2'], 'http://embed-d:8080/v1': ['nomic-embed-text-v1'] };
-  const asked = [];
-  const served = async (t) => { asked.push(t.baseUrl); return servedBy[t.baseUrl] || []; };
-  const all = routes({ migration, served, checkAddress: anyAddress });
-  const r1 = fakeRes();
-  await all.handler({ method: 'POST', body: { action: 'set-next', scope: 'all', target: { model: 'embeddinggemma-2', baseUrl: 'http://embed-a:8080/v1', diaryBaseUrl: 'http://embed-d:8080/v1' } } }, r1, { path: '/api/embedding', authn: admin });
-  assert.equal(r1.status, 409);
-  assert.equal(r1.body.code, 'modelNotServed');
-  assert.deepEqual(asked, ['http://embed-a:8080/v1', 'http://embed-d:8080/v1']);
-  assert.deepEqual(calls, [], 'the projects side did not start either');
-  assert.deepEqual(all.fetchCalls, [], 'the Diary was not asked');
-
-  asked.length = 0;
-  const diaryOnly = routes({ migration, served, checkAddress: anyAddress });
-  const r2 = fakeRes();
-  await diaryOnly.handler({ method: 'POST', body: { action: 'set-next', scope: 'diary', target: { model: 'embeddinggemma-2', baseUrl: 'http://embed-a:8080/v1', diaryBaseUrl: 'http://embed-d:8080/v1' } } }, r2, { path: '/api/embedding', authn: admin });
-  assert.equal(r2.status, 409, 'scope diary is checked');
-  assert.deepEqual(asked, ['http://embed-d:8080/v1'], 'only the Diary\'s address');
-  assert.deepEqual(diaryOnly.fetchCalls, []);
-
-  // No diaryBaseUrl: the Diary gets baseUrl, asked once.
-  asked.length = 0;
-  const same = routes({ migration, served, checkAddress: anyAddress });
-  const r3 = fakeRes();
-  await same.handler({ method: 'POST', body: { action: 'set-next', scope: 'all', target: { model: 'embeddinggemma-2', baseUrl: 'http://embed-a:8080/v1' } } }, r3, { path: '/api/embedding', authn: admin });
-  assert.equal(r3.status, 200);
-  assert.deepEqual(asked, ['http://embed-a:8080/v1']);
-  assert.equal(calls.length, 1);
-  assert.equal(same.fetchCalls.length, 1);
-  // No address at all: the Diary would resolve its own default server, which cannot be checked here.
-  for (const scope of ['all', 'diary']) {
-    asked.length = 0; calls.length = 0;
-    const none = routes({ migration, served, checkAddress: anyAddress });
-    const r4 = fakeRes();
-    await none.handler({ method: 'POST', body: { action: 'set-next', scope, target: { model: 'embeddinggemma-2' } } }, r4, { path: '/api/embedding', authn: admin });
-    assert.equal(r4.status, 409, scope);
-    assert.equal(r4.body.code, 'diaryEndpointRequired');
-    assert.deepEqual(calls, [], 'the projects side did not start');
-    assert.deepEqual(none.fetchCalls, [], 'the Diary was not asked');
-  }
-});
-
-test('#1660 review: echoed served ids are trimmed to 120 characters, and a migration refusal reaches the reply', async () => {
-  const long = 'x'.repeat(400);
-  const migration = { status: () => ({}), setNext: async () => { throw Object.assign(Error('The embeddings server does not serve m.'), { status: 409, code: 'modelNotServed', served: ['a'] }); } };
-  const { handler } = routes({ migration, served: async () => [long, 'other'] });
-  const res = fakeRes();
-  await handler({ method: 'POST', body: { action: 'set-next', scope: 'projects', target: { model: 'embeddinggemma-2', baseUrl: '' } } }, res, { path: '/api/embedding', authn: admin });
-  assert.equal(res.status, 409);
-  assert.deepEqual(res.body.served.map((s) => s.length), [120, 5]);
-  const ok = routes({ migration, served: async (t) => [t.model] });
-  const r2 = fakeRes();
-  await ok.handler({ method: 'POST', body: { action: 'set-next', scope: 'projects', target: { model: 'embeddinggemma-2', baseUrl: '' } } }, r2, { path: '/api/embedding', authn: admin });
-  assert.equal(r2.status, 409);
-  assert.equal(r2.body.projects.code, 'modelNotServed');
-  assert.deepEqual(r2.body.projects.served, ['a']);
-});
 
 test('#1762: a public effective embeddings URL (including the INFERENCE_BASE_URL fallback) logs a start-up warning', async () => {
   const { warnPublicEmbeddingUrl } = require('./embedding-address.cjs');

@@ -2,25 +2,17 @@
 // Rust port R7: NOEVIA_CODE_EXECUTOR=rust hands Code tasks to the Rust front. Unset, nothing changes; set, this
 // process recovers no code journal, starts, answers and cancels nothing, and only says what the front cannot know.
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const http = require('node:http');
-const os = require('node:os');
-const path = require('node:path');
 const test = require('node:test');
-const { PATH, REFUSED, frontOwnsCode, createCodeEngineBridge } = require('./rust-code-executor.cjs');
+const { PATH, frontOwnsCode, createCodeEngineBridge } = require('./rust-code-executor.cjs');
 const { createTaskFactsBridge, PATH: FACTS_PATH } = require('./rust-task-facts.cjs');
-const { createCodeService } = require('./code-service.cjs');
-const { createJobs } = require('./jobs.cjs');
 const { json, readJson } = require('./http.cjs');
 
 const SECRET = 's'.repeat(40);
 
-test('only NOEVIA_CODE_EXECUTOR=rust hands Code tasks to the front', () => {
-  assert.equal(frontOwnsCode({}), false);
-  assert.equal(frontOwnsCode({ NOEVIA_CODE_EXECUTOR: '' }), false);
-  assert.equal(frontOwnsCode({ NOEVIA_CODE_EXECUTOR: 'node' }), false);
-  assert.equal(frontOwnsCode({ NOEVIA_CODE_EXECUTOR: 'Rust' }), false);
-  assert.equal(frontOwnsCode({ NOEVIA_CODE_EXECUTOR: 'rust' }), true);
+test('the front always owns Code tasks, whatever NOEVIA_CODE_EXECUTOR says', () => {
+  assert.equal(frontOwnsCode({}), true);
+  assert.equal(frontOwnsCode({ NOEVIA_CODE_EXECUTOR: 'node' }), true);
 });
 
 async function serve(handle) {
@@ -136,7 +128,7 @@ test('with the front owning Code, the facts bridge answers the flag only and ope
   const handle = createTaskFactsBridge({
     secret: SECRET, json, readJson, log: () => {}, frontOwns: () => true,
     features: { enabled: () => true },
-    services: { code: { facts: () => { opened.push('code'); return { approvals: {} }; } }, browser: { facts: () => { opened.push('browser'); return { approvals: {} }; } } },
+    services: { code: { facts() { throw Error('not asked'); } }, browser: { facts: () => { opened.push('browser'); return { approvals: {} }; } } },
     workspace: () => ({}), asUser: (user, fn) => fn(),
   });
   const s = await serve(handle);
@@ -149,49 +141,6 @@ test('with the front owning Code, the facts bridge answers the flag only and ope
   } finally { await s.close(); }
 });
 
-function tenant() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-code-owner-'));
-  // A task the front is running: created and started, not ended.
-  const jobs = createJobs({ dir, kinds: ['code'] });
-  const id = jobs.create({ kind: 'code', projectId: 'qa-project', capabilities: ['read_repository'] });
-  jobs.append(id, 'job.started');
-  // ...and its workspace, held by the front (an epoch that is not this process's).
-  const tree = path.join(dir, 'qa-tree');
-  fs.mkdirSync(tree);
-  fs.mkdirSync(path.join(dir, 'code-workspaces'));
-  fs.writeFileSync(path.join(dir, 'code-workspaces', `${id}.json`), JSON.stringify({ taskId: id, repo: tree, branch: 'qa/front', path: tree,
-    status: 'held', mode: 'worktree', baseSha: null, capabilities: ['read_repository'], domains: [], pinned: [], epoch: 'front-qa', claimedAt: 1 }));
-  return { dir, id };
-}
-const recordOf = (dir, id) => JSON.parse(fs.readFileSync(path.join(dir, 'code-workspaces', `${id}.json`), 'utf8'));
+// Removed with the Node Code executor (the Rust front's crates replay these): the createCodeService frontOwned test (the service is gone; the front owns every Code task).
 
-test('a service the front owns recovers nothing and refuses every task action; reads still answer', async () => {
-  const { dir, id } = tenant();
-  try {
-    const service = createCodeService({ repos: [], connect: () => { throw Error('no harness in this test'); }, frontOwned: true });
-    const workspace = { dir, userId: 'qa-user' };
-    const project = { id: 'qa-project' };
-    assert.equal(service.get(workspace, project, id).status, 'running', 'the front\'s live task is not marked interrupted');
-    assert.equal(service.list(workspace, project)[0].status, 'running');
-    assert.equal(recordOf(dir, id).status, 'held', 'the front\'s workspace is not recovered');
-    for (const act of [() => service.start(workspace, project, { repository: 'x', prompt: 'QA' }), () => service.decide(workspace, project, id, 'approve', 'x'), () => service.cancel(workspace, project, id)]) {
-      await assert.rejects(async () => act(), (e) => e.status === 409 && e.publicMessage === REFUSED);
-    }
-    assert.equal(service.get(workspace, project, id).status, 'running', 'the refused cancel changed nothing');
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-  // Unset, the same journal is recovered as today: a task from a process that no longer exists is interrupted.
-  const other = tenant();
-  try {
-    const service = createCodeService({ repos: [], connect: () => { throw Error('no harness in this test'); } });
-    assert.equal(service.get({ dir: other.dir, userId: 'qa-user' }, { id: 'qa-project' }, other.id).status, 'interrupted');
-    assert.equal(recordOf(other.dir, other.id).status, 'interrupted');
-  } finally { fs.rmSync(other.dir, { recursive: true, force: true }); }
-});
-
-test('index.cjs reads the switch once for the service, the facts bridge and the engine bridge', () => {
-  const index = fs.readFileSync(path.join(__dirname, 'index.cjs'), 'utf8');
-  assert.match(index, /frontOwned: codeExecutor\.frontOwnsCode\(\)/);
-  assert.match(index, /frontOwns: \(\) => codeExecutor\.frontOwnsCode\(\)/);
-  assert.match(index, /if \(codeExecutor\.frontOwnsCode\(\) && await codeEngineBridge\(req, res\)\) return;/);
-  assert.match(index, /context: \(project\) => codeSharedContext\(currentWorkspace\(\), project\), role: codeRoleEndpoint,\n  roleWanted: \(\) => features\.enabled\('codePipeline'\) \|\| features\.enabled\('plannerReview'\),\n\}\);/);
-});
+// Removed with the Node Code executor (the Rust front's crates replay these): the index.cjs source-text check of the frontOwned/frontOwnsCode wiring (the switch is gone).

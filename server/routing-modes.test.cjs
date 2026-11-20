@@ -714,19 +714,8 @@ test('chat-lists merge: forceLocal / allowCloud survive a save that leaves them 
   assert.equal('forceLocal' in mergeChats([], [{ id: 'c2', title: 't', updatedAt: 1, forceLocal: 'yes' }])[0], false);
 });
 
-test('#1071: /api/routing-mode and /allowed are the Rust front\'s; Node refuses every method and reads nothing', async (t) => {
+test('#1071: /api/routing-mode is the Rust front\'s; Node only reads the account setting the front writes', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-routing-route-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const { createRoutingModeRoutes, REFUSAL } = require('./routes/routing-mode.cjs');
-  const routes = createRoutingModeRoutes({ json: (r, status, body) => { r.status = status; r.body = body; return true; } });
-  const call = async (method, p, role = 'member') => { const res = {}; const handled = await routes({ method }, res, { path: p, authn: { user: { id: 'u1', role } } }); return { handled, ...res }; };
-  for (const p of ['/api/routing-mode', '/api/routing-mode/allowed']) {
-    for (const method of ['GET', 'PUT', 'POST', 'DELETE', 'HEAD']) {
-      for (const role of ['member', 'admin']) assert.deepEqual(await call(method, p, role), { handled: true, status: 503, body: REFUSAL }, `${method} ${p}`);
-    }
-  }
-  assert.equal((await call('GET', '/api/other')).handled, false);
-  assert.equal((await call('GET', '/api/routing-mode/other')).handled, false);
-  assert.deepEqual(fs.readdirSync(dir), [], 'nothing was written');
   // Chat still reads the account setting the front writes.
   fs.writeFileSync(path.join(dir, rm.FILE), JSON.stringify({ mode: 'hybrid', whenSensitive: 'local', cloud: { providerId: 'cloud-x', smart: 'm1' } }));
   assert.equal(rm.read(dir).whenSensitive, 'local');
