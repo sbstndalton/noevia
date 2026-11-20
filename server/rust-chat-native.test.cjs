@@ -763,53 +763,6 @@ test('a framed chat with the framing reasoner on hands off unless the tool gate 
   assert.equal('reasoner' in plainHanded.events.at(-1), false);
 });
 
-test('the condense op asks the framing reasoner as prefetchTool does; reasoner-trace appends the opt-in trace (#740, R15)', async () => {
-  const asked = [];
-  const reasoner = (out) => ({ condense: async (input) => { asked.push(input); return out; } });
-  const p = `${native.NATIVE_PREFIX}condense`;
-  const body = { user: 'qa-user', kind: 'search', message: 'QA find the plan', tool: 'drive_read_file', resultText: 'QA plan text.', model: 'qa-model' };
-  const packet = { packet_schema: 1, goal: 'QA find the plan', facts: [{ text: 'QA fact', source: { kind: 'tool', ref: 'drive_read_file' } }], constraints: [], open_questions: [] };
-  const ok = { ok: true, packet, rendered: 'QA rendered packet', timings: { reasonerMs: 12 } };
-  const { call } = bridge({ framingReasoner: reasoner(ok), isWriteTool: (n) => n === 'drive_create_file' });
-  const r = await call(p, body);
-  assert.equal(r.status, 200);
-  assert.deepEqual(r.body, { rendered: 'QA rendered packet', trace: { kind: 'search', tool: 'drive_read_file', packet, timings: { reasonerMs: 12 } } });
-  const seen = asked[0];
-  assert.deepEqual({ ...seen, isWriteTool: typeof seen.isWriteTool, signal: typeof seen.signal },
-    { frame: { kind: 'search', confirmed: true }, message: 'QA find the plan', tool: 'drive_read_file', resultText: 'QA plan text.', isWriteTool: 'function', answerModel: 'qa-model', answerIsLocal: true, signal: 'object' });
-  assert.equal(seen.isWriteTool('drive_create_file'), true, 'the guard reads core\'s own write list');
-  // A skip, or no reasoner at all: null (the raw result goes on).
-  assert.deepEqual((await bridge({ framingReasoner: reasoner({ ok: false, reason: 'budget' }) }).call(p, body)).body, { rendered: null });
-  assert.deepEqual((await bridge().call(p, body)).body, { rendered: null });
-  for (const bad of [{ kind: 7 }, { tool: '' }, { message: null }, { resultText: 3 }, { model: 'm'.repeat(401) }]) {
-    assert.equal((await call(p, { ...body, ...bad })).status, 400, JSON.stringify(bad));
-  }
-  // The trace: appended only when the person opted in, in their own workspace dir.
-  const appended = [];
-  const traces = (on) => ({ enabled: (dir) => { appended.push(['enabled', dir]); return on; }, append: (dir, entry) => appended.push(['append', dir, entry]) });
-  const t = `${native.NATIVE_PREFIX}reasoner-trace`;
-  const trace = { kind: 'search', tool: 'drive_read_file', packet, timings: { reasonerMs: 12 } };
-  const on = bridge({ reasoningTraces: traces(true), currentWorkspace: () => ({ dir: '/qa/ws', userId: 'qa-user' }) });
-  assert.equal((await on.call(t, { user: 'qa-user', trace, answerChars: 42, answerMs: 7 })).status, 204);
-  assert.deepEqual(appended, [['enabled', '/qa/ws'], ['append', '/qa/ws', { kind: 'search', tool: 'drive_read_file', packet, timings: { reasonerMs: 12, answerMs: 7 }, answerChars: 42 }]]);
-  appended.length = 0;
-  const off = bridge({ reasoningTraces: traces(false), currentWorkspace: () => ({ dir: '/qa/ws', userId: 'qa-user' }) });
-  assert.equal((await off.call(t, { user: 'qa-user', trace, answerChars: 42, answerMs: 7 })).status, 204);
-  assert.deepEqual(appended, [['enabled', '/qa/ws']]);
-  appended.length = 0;
-  for (const bad of [{ trace: null }, { trace: { ...trace, timings: 1 } }, { trace: { ...trace, timings: { reasonerMs: 'x' } } }, { trace: { ...trace, packet: { goal: 'not a packet' } } },
-    { answerChars: -1 }, { answerChars: 1.5 }, { answerMs: 'x' }]) {
-    assert.equal((await on.call(t, { user: 'qa-user', trace, answerChars: 42, answerMs: 7, ...bad })).status, 400, JSON.stringify(bad));
-  }
-  assert.deepEqual(appended, [], 'nothing asked or written for a refused trace');
-  // A revoked workspace, or one that is not the relayed user's: nothing is read or written.
-  for (const ws of [{ dir: '/qa/ws', userId: 'qa-user', revoked: true }, { dir: '/qa/other', userId: 'qa-other' }]) {
-    const b = bridge({ reasoningTraces: traces(true), currentWorkspace: () => ws });
-    assert.equal((await b.call(t, { user: 'qa-user', trace, answerChars: 42, answerMs: 7 })).status, 204);
-  }
-  assert.deepEqual(appended, []);
-});
-
 test('a tool gate decision hands off to a front naming tool-gate with the tool (and a prefetch its arguments) (R15)', async (t) => {
   const gated = (decision) => ({ toolGate: { evaluate: async () => ({ decision }), record() {} } });
   const require1 = gated({ tool: 'drive_read_file', mode: 'require' });
@@ -830,15 +783,6 @@ test('a tool gate decision hands off to a front naming tool-gate with the tool (
   const prefetch = await runTurn(t, { requested: true, caps: ['tool-gate'], frames: answer, deps: gated({ tool: 'drive_read_file', mode: 'prefetch', args: { fileId: 'qa-file' } }) });
   assert.deepEqual(prefetch.events.at(-1).gate, { tool: 'drive_read_file', prefetch: { fileId: 'qa-file' } });
   assert.equal(prefetch.requests.length, 0);
-  // The op: the gate's log, a retry or a miss only.
-  const recorded = [];
-  const { call } = bridge({ toolGate: { record: (event, entry) => recorded.push([event, entry]) } });
-  const p = `${native.NATIVE_PREFIX}gate-record`;
-  assert.equal((await call(p, { user: 'qa-user', event: 'gate.retry', tool: 'drive_read_file' })).status, 204);
-  assert.equal((await call(p, { user: 'qa-user', event: 'gate.miss', tool: 'drive_read_file' })).status, 204);
-  assert.equal((await call(p, { user: 'qa-user', event: 'prefetch.failed', tool: 'drive_read_file' })).status, 204);
-  for (const bad of [{ event: 'decision', tool: 'x' }, { event: 'gate.miss' }, { event: 'gate.miss', tool: 7 }]) assert.equal((await call(p, { user: 'qa-user', ...bad })).status, 400);
-  assert.deepEqual(recorded, [['gate.retry', { tool: 'drive_read_file' }], ['gate.miss', { tool: 'drive_read_file' }], ['prefetch.failed', { tool: 'drive_read_file' }]]);
 });
 
 test('frameTooLarge refuses a prepared line longer than the front reads (PREPARED_CAP bytes of UTF-8)', () => {

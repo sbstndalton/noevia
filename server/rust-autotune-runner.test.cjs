@@ -4,27 +4,28 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
 const { IMPL_ENV, AUTOTUNE_RUNNER_OWNER, frontOwnsRunner } = require('./rust-autotune-runner.cjs');
 const { createModelManager } = require('./model-manager.cjs');
 
-test('#2516: only AUTOTUNE_RUNNER_IMPL=rust hands auto-tune to the front', () => {
+test('auto-tune is the front\'s unless AUTOTUNE_RUNNER_IMPL is exactly node (an older front\'s rollback value)', () => {
   assert.equal(IMPL_ENV, 'AUTOTUNE_RUNNER_IMPL');
   assert.equal(AUTOTUNE_RUNNER_OWNER, 'noevia-autotune-runner-rust/1');
-  assert.equal(frontOwnsRunner({}), false);
-  assert.equal(frontOwnsRunner({ AUTOTUNE_RUNNER_IMPL: 'rust' }), true);
-  for (const value of ['', 'node', 'Rust', ' rust', 'rust ', 'true', '1']) assert.equal(frontOwnsRunner({ AUTOTUNE_RUNNER_IMPL: value }), false, value);
-  assert.equal(frontOwnsRunner(undefined), false);
+  for (const env of [{}, undefined, { AUTOTUNE_RUNNER_IMPL: '' }, { AUTOTUNE_RUNNER_IMPL: 'rust' }, { AUTOTUNE_RUNNER_IMPL: 'autoengine' }])
+    assert.equal(frontOwnsRunner(env), true, JSON.stringify(env));
+  assert.equal(frontOwnsRunner({ AUTOTUNE_RUNNER_IMPL: 'node' }), false);
 });
 
-test('#2516: without a state path (front-owned) the manager builds no auto-tuner and reads no file', t => {
+test('the manager builds no auto-tuner and reports auto-tune only through the front facade', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-autotune-owner-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const ini = path.join(dir, 'models.ini');
   fs.writeFileSync(ini, 'version = 1\n[qa-synthetic]\nmodel = /models/qa-synthetic.gguf\n');
   const base = { kind: 'llamacpp', baseUrl: 'http://synthetic', presetPath: ini, fetchJson: async () => ({ ok: true, body: { data: [] } }),
     calibrationStatePath: path.join(dir, 'cal.json') };
-  const nodeOwned = createModelManager({ ...base, autotuneStatePath: path.join(dir, 'tune.json') });
-  assert.ok(nodeOwned.autotune, 'Node owns auto-tune when a state path is given');
-  const frontOwned = createModelManager({ ...base, autotuneStatePath: null });
-  assert.equal(frontOwned.autotune, null);
-  assert.equal(frontOwned.capabilities.autotune, false);
+  const alone = createModelManager({ ...base, autotuneStatePath: path.join(dir, 'tune.json') });
+  assert.equal(alone.autotune, null);
+  assert.equal(alone.capabilities.autotune, false);
+  assert.equal(fs.existsSync(path.join(dir, 'tune.json')), false);
+  const fronted = createModelManager({ ...base, frontAutotune: { tuningActive: () => false, flushReload: async () => {} } });
+  assert.equal(fronted.autotune, null);
+  assert.equal(fronted.capabilities.autotune, true);
 });
 
 const { createFrontAutotune } = require('./rust-autotune-runner.cjs');
@@ -43,6 +44,20 @@ test('#2516: the front facade reads the run\'s state and asks the front for the 
   assert.deepEqual(f.asked.at(-1), ['flush', { model: 'qa-synthetic' }]);
   await facade.flushReload();
   assert.deepEqual(f.asked.at(-1), ['flush', {}]);
+});
+
+test('the facade keeps no timer: it asks again only when read, at most once per interval', async () => {
+  const f = fakeFront({ state: { status: 200, body: { running: true } } });
+  const facade = createFrontAutotune({ client: f.client, intervalMs: 50 });
+  facade.start();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(f.asked.length, 1, 'one ask at start');
+  assert.equal(facade.tuningActive(), true);
+  assert.equal(f.asked.length, 1, 'a read inside the interval asks nothing');
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(f.asked.length, 1, 'nothing is asked while nobody reads');
+  facade.tuningActive();
+  assert.equal(f.asked.length, 2, 'a read after the interval asks again');
 });
 
 test('#2516: a front that cannot re-read, or cannot be reached, refuses the load with the runner\'s sentence', async () => {
@@ -66,7 +81,7 @@ test('#2516: the manager asks the front facade before a load and counts its run 
   const f = fakeFront({ state: { status: 200, body: { running: true } }, flush: { status: 200, body: { flushed: true } } });
   const frontAutotune = createFrontAutotune({ client: f.client, intervalMs: 60000 });
   const manager = createModelManager({ kind: 'llamacpp', baseUrl: 'http://synthetic', presetPath: ini,
-    fetchJson: async () => ({ ok: true, body: { data: [] } }), calibrationStatePath: path.join(dir, 'cal.json'), autotuneStatePath: null, frontAutotune });
+    fetchJson: async () => ({ ok: true, body: { data: [] } }), calibrationStatePath: path.join(dir, 'cal.json'), frontAutotune });
   assert.equal(manager.autotune, null);
   assert.equal(manager.tuningActive(), false);
   await frontAutotune.poll();

@@ -6,14 +6,14 @@
 // authentication, so a direct request on its port cannot act beside the front. Two stay here: POST
 // /api/model-manager/benchmark/sweep (the front relays it: this process's sweep guard holds the maintenance gate for the
 // sweep and takes it back after a restart), and exact GET /api/model-manager/models (already the front's,
-// rust-model-manager-scan.cjs). Unset (the default), nothing here changes anything.
+// rust-model-manager-scan.cjs). This is the default; only NOEVIA_RUST_MODEL_MANAGER=node (rollback) keeps the proxy here.
 const SWITCH = 'NOEVIA_RUST_MODEL_MANAGER';
 const PREFIX = '/api/model-manager/';
 const KEPT = Object.freeze(['POST /api/model-manager/benchmark/sweep']);
 const ROUTE_REFUSAL = Object.freeze({ error: 'The model manager proxy is owned by the Rust front.', code: 'RUST_MODEL_MANAGER_OWNED' });
 
-/** Whether the front answers the proxy (the switch is exactly `rust`). */
-const frontOwns = (env = process.env) => env[SWITCH] === 'rust';
+/** Whether the front answers the proxy (always, unless the switch is exactly `node`: the rollback value). */
+const frontOwns = (env = process.env) => env[SWITCH] !== 'node';
 
 /** The path as routes/models.cjs judges it: each segment decoded (a segment that does not decode is kept as it is). A
  *  segment that decodes to a path separator is no path at all here (core answers it 400 Invalid path, the front refuses it

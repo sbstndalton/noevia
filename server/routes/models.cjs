@@ -62,11 +62,10 @@ function clientMessage(e, fallback) {
  * @param {() => object} deps.currentWorkspace
  * @param {object} deps.service   models.cjs
  */
-// sbstndalton/noevia#1071: GET /api/stats and GET /api/routing-default belong to the Rust front
-// (noevia-rs crates/server-stats, crates/server-routing-default). A GET that reaches Node is a
-// bypass of the front, refused before any engine or workspace read.
+// sbstndalton/noevia#1071: GET /api/stats belongs to the Rust front (noevia-rs crates/server-stats).
+// A GET that reaches Node is a bypass of the front, refused before any engine or workspace read.
+// /api/routing-default is the front's in full (noevia-rs crates/server-routing-default); no handler here.
 const STATS_REFUSAL = Object.freeze({ error: 'Engine statistics are owned by the Rust front.' });
-const ROUTING_DEFAULT_REFUSAL = Object.freeze({ error: 'Routing default is owned by the Rust front.' });
 const AUTO_ROLES_REFUSAL = Object.freeze({ error: 'The auto-roles read is owned by the Rust front.', code: 'RUST_AUTO_ROLES_OWNED' });
 function createModelRoutes({ servedEmbeddingModels = (target) => require('../rag.cjs').servedModelsCached(target), json, readBody, readJson, fetchJson, env, modelManager, currentWorkspace, service, inferenceBudget = null, idleUnload = null, sweepGuardOptions = {}, decisionSettings = null, rerankSettings = null }) {
   const { modelScanCache, refreshModelScan, autoRoles, servedCatalogue, modelsInstalled, deriveUserModelName, clearRoleReferences } = service;
@@ -210,29 +209,6 @@ function createModelRoutes({ servedEmbeddingModels = (target) => require('../rag
     if (p === '/api/stats') {
       if (req.method === 'GET') return json(res, 503, STATS_REFUSAL);
       return json(res, 405, { error: 'Method not allowed' });
-    }
-
-    // The default mode new projects start in, and (on request) a one-off switch of every existing
-    // project of this user to it. Per workspace, so tenants never touch each other's projects.
-    if (p === '/api/routing-default') {
-      // M6 (#1305, #1071): the Rust front answers GET. Node refuses that GET before any workspace
-      // work, so the front is the only reader; PUT stays Node's.
-      if (req.method === 'GET') return json(res, 503, ROUTING_DEFAULT_REFUSAL);
-      const ws = currentWorkspace();
-      if (req.method === 'PUT') {
-        let body;
-        try { body = JSON.parse(await readBody(req)); } catch { return json(res, 400, { error: 'invalid JSON' }); }
-        if (body?.routing !== 'auto' && body?.routing !== 'manual') return json(res, 400, { error: "routing must be 'auto' or 'manual'" });
-        ws.preferences = { ...(ws.preferences || {}), defaultRouting: body.routing };
-        ws.savePreferences();
-        let updated = 0;
-        if (body.applyToExisting === true) {
-          for (const project of ws.projects) if (project.routing !== body.routing) { project.routing = body.routing; project.updatedAt = Date.now(); updated++; }
-          if (updated) ws.saveProjects();
-        }
-        return json(res, 200, { routing: body.routing, updated });
-      }
-      return json(res, 405, { error: 'method not allowed' });
     }
 
     if (p === '/api/auto-roles') {
@@ -450,14 +426,10 @@ function createModelRoutes({ servedEmbeddingModels = (target) => require('../rag
       return json(res,405,{error:'Method not allowed'});
     }
 
+    // Auto-tune is the Rust front's (noevia-rs autoengine_tune.rs); no auto-tuner runs in this process.
     if (p === '/api/models/autotune') {
       if(authn.user.role!=='admin')return json(res,403,{error:'Administrator required for shared model profiles'});
-      if(!modelManager.autotune)return json(res,404,{error:'Auto-tune is unavailable'});
-      let result;
-      if(req.method==='POST'){const body=await readJson(req);result=await modelManager.autotune.start(String(body?.model||''),{confirmPause:body?.confirmPause,promptBudgetSeconds:body?.promptBudgetSeconds,untuned:body?.untuned===true,...(body?.mode!==undefined?{mode:body.mode}:{})});}
-      else return json(res,405,{error:'Method not allowed'});
-      res.setHeader('Cache-Control','no-store');
-      return json(res,result.status,result.body);
+      return req.method==='POST'?json(res,404,{error:'Auto-tune is unavailable'}):json(res,405,{error:'Method not allowed'});
     }
     // #2303: every method of /api/models/calibration is owned by the Rust front.
 
@@ -710,4 +682,4 @@ function createModelRoutes({ servedEmbeddingModels = (target) => require('../rag
   return modelRoutes;
 }
 
-module.exports = { createModelRoutes, STATS_REFUSAL, ROUTING_DEFAULT_REFUSAL, AUTO_ROLES_REFUSAL };
+module.exports = { createModelRoutes, STATS_REFUSAL, AUTO_ROLES_REFUSAL };

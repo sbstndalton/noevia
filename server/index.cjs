@@ -170,7 +170,6 @@ const featureRoutes = require('./routes/features.cjs').createFeatureRoutes({ jso
 // Settings → Data: the signed-in user's conversations as a ZIP (routes/export.cjs).
 // GET /api/export/conversations is the Rust front's (#1071): this mount only refuses a bypass.
 const exportRoutes = require('./routes/export.cjs').createExportRoutes({ json });
-const accountRoutes = require('./routes/account.cjs').createAccountRoutes({ json });
 // Settings → Data → Import conversations: the POST is the Rust front's (#2191 round 4,
 // rust-conversation-import.cjs); this mount keeps the other methods' 405.
 const importRoutes = require('./routes/import.cjs').createImportRoutes({ json });
@@ -295,8 +294,8 @@ const autoconfigBudget = (() => {
 
 // Row J: the Rust front is the one maintenance lease authority; this process's gate asks it.
 const maintenanceAuthority = require('./model-maintenance-lease.cjs').createNativeLeaseClient({ port: Number(process.env.NOEVIA_PROJECT_STORE_PORT), token: FRONT_SECRET });
-// #2516: AUTOTUNE_RUNNER_IMPL=rust: the front runs auto-tune; this process only asks it what prepareLoad and
-// tuningActive need (rust-autotune-runner.cjs).
+// The front runs auto-tune (the autoengine planner, or the trial runner with AUTOTUNE_RUNNER_IMPL=rust); this
+// process only asks it what prepareLoad and tuningActive need (rust-autotune-runner.cjs).
 const frontAutotune = require('./rust-autotune-runner.cjs').frontOwnsRunner(process.env) && PROJECT_STORE
   ? require('./rust-autotune-runner.cjs').createFrontAutotune({ client: PROJECT_STORE }) : null;
 frontAutotune?.start();
@@ -322,9 +321,6 @@ const modelManager = createModelManager({
   budgetWatchDir: path.join(DATA_DIR,'budget-watch-'+require('node:crypto').createHash('sha256').update(MODEL_MANAGER_BASE).digest('hex').slice(0,16)),
   evidenceDir: path.join(DATA_DIR,'evidence-'+require('node:crypto').createHash('sha256').update(MODEL_MANAGER_BASE).digest('hex').slice(0,16)),
   calibrationStatePath: path.join(DATA_DIR,'native-calibration-'+require('node:crypto').createHash('sha256').update(MODEL_MANAGER_BASE).digest('hex').slice(0,16)+'.json'),
-  // #2516: with AUTOTUNE_RUNNER_IMPL=rust the front owns the auto-tune job and file; no Node auto-tuner is built.
-  autotuneStatePath: require('./rust-autotune-runner.cjs').frontOwnsRunner(process.env) ? null
-    : path.join(DATA_DIR,'native-autotune-'+require('node:crypto').createHash('sha256').update(MODEL_MANAGER_BASE).digest('hex').slice(0,16)+'.json'),
   // #1012: the models.ini text the router last read after a reload noevia made.
   // noevia-rs model_maint/reload.rs: the front holds that baseline when it serves it (preset-reload.cjs).
   presetBaselineClient: PROJECT_STORE,
@@ -447,7 +443,7 @@ const { getProvider, providerHeaders } = providerRegistry;
 
 const FREE_CHATS = arrayProxy('freeChats');
 
-// Usage accounting (daily rollups per tenant) lives in usage.cjs; its routes in routes/usage.cjs.
+// Usage accounting (daily rollups per tenant) lives in usage.cjs; its routes are the front's.
 const { USAGE_RETENTION_DAYS, usageDayKey, readUsage, recordUsage, recordToolUse } = require('./usage.cjs');
 // Track R12: NOEVIA_RUST_USAGE_WRITES=1 (off by default) makes the Rust front the usage file's only writer.
 if (process.env.NOEVIA_RUST_USAGE_WRITES === '1') require('./usage.cjs').useFront((user, record) => PROJECT_STORE.usageRecord(user, record));
@@ -561,10 +557,10 @@ const MCP_SERVERS = parseMcpServers(process.env);
 const ENABLED_TOOLBOXES = parseEnabledToolboxes(process.env);
 const toolboxOffered = createToolboxOffered(ENABLED_TOOLBOXES);
 
-// ── Code mode (spec-agent-execution §3): service in code-service.cjs, routes in routes/code.cjs ──
-// `CODE_REPOS=name|/abs/path,...` is the only way a repository becomes reachable: a task can
-// never name a host path. The transport is supplied separately, so a deployment without a
-// coding harness installed simply has nothing to start.
+// ── Code mode (spec-agent-execution §3): the Rust front runs every Code task (noevia-rs code_routes.rs: start,
+// approve, cancel, the harness, the pipeline, the review gate and the job store). What stays here is what the front
+// still asks of this process (rust-code-executor.cjs, rust-task-facts.cjs), the read-only task list for Chat's shared
+// context (code-tasks.cjs), the egress proxy Browser tasks share, the code-network guard and the engine relay.
 // One proxy per deployment (it binds CODE_EGRESS_PORT): Code and Browser tasks share it, each
 // scoped by its own per-task grant/token.
 const codeEgress = require('./code-egress.cjs').startEgressFromEnv(process.env, { store: { port: FRONT_PORT, token: FRONT_SECRET }, log: (entry) => console.log('[egress]', JSON.stringify(entry)) });
@@ -572,18 +568,6 @@ const codeEgress = require('./code-egress.cjs').startEgressFromEnv(process.env, 
 // network (COWORK_CODE_NET_ADDR, code-net-guard.cjs). The egress proxy above is not wrapped.
 const codeNetGuard = require('./code-net-guard.cjs').createCodeNetGuard({ spec: process.env.COWORK_CODE_NET_ADDR || '',
   log: (entry) => console.warn('[code-net]', JSON.stringify(entry)) });
-// Executor guard (#704, code-tool-schemas.cjs): off unless features.executorGuard. Read once per
-// Code task when it starts; it only adds automatic refusals of malformed tool calls.
-require('./code-tool-schemas.cjs').useExecutorGuard(() => features.enabled('executorGuard'));
-// Planner review (#519, code-review.cjs): off unless features.plannerReview. Advice on a final card
-// the person still answers; it runs on the default provider as the web container reaches it, and
-// refuses an external one. With the flag on it runs through the role engine (#702, role-engine.cjs):
-// the task's model is pinned and the call streams under the Laya guard. Under the model manager's
-// admission lock, a different resident chat model (the embedding/rerank sidecars excepted) refuses
-// the review instead of swapping (models-max 1); with nothing resident, the review loads the pinned
-// model inside that same lock. A client outside this process can still race the router.
-// The same role engine runs the Code pipeline's Planner, review and Auditor (#705).
-const codeRoleLog = (entry) => console.log('[code]', JSON.stringify(entry));
 // #1853: the Code role (or Smart, its fallback) on an Inference machine: every stage of a Code task runs on
 // that machine's model (code-machine.cjs). The role engine, Planner and reviewer call it through chatMachines;
 // the sandbox Executor reaches it only through web's relay on the code network (CODE_ENGINE_RELAY_PORT).
@@ -604,29 +588,7 @@ const codeRoleEndpoint = () => {
     provider,
   };
 };
-const codeRoleEngine = require('./role-engine.cjs').createRoleEngine({ fetch: (...args) => globalThis.fetch(...args), log: codeRoleLog, engine: codeRoleEndpoint, machines: chatMachines,
-  keep: () => require('./rerank-settings.cjs').withSettings(() => [...require('./model-system.cjs').sidecarModelNames(process.env)]),
-  // noevia#2115: no local admission lock. The inference gate queues a request for another model until the
-  // resident one is idle, so the residency check and the send no longer need to be one step.
-  admission: null,
-  // #697: never pin or call a model that would not fit the inference memory budget.
-  budgetRefusal: typeof modelManager.loadRefusal === 'function' ? (model) => modelManager.loadRefusal(model) : null });
-const codeReview = require('./code-review.cjs').createPlannerReview({
-  enabled: () => features.enabled('plannerReview'),
-  log: codeRoleLog,
-  // #697: both paths admit the model within the inference memory budget before any request.
-  provider: require('./code-review.cjs').createEngineReviewer({ fetch: (...args) => globalThis.fetch(...args), log: codeRoleLog, engine: codeRoleEndpoint, admit: (model, signal) => admitEngineModel(model, signal), machines: chatMachines }),
-  roleEngine: codeRoleEngine,
-});
-// The Code pipeline (#705, code-pipeline.cjs, which holds the task-lifecycle authority): offered as
-// the "Planner" preparation only with features.codePipeline on and Code mode in the sandbox.
-// Verification is #703's one-shot verifier container (code-verify.cjs, CODE_VERIFY_ENDPOINT); unset,
-// busy or unreachable, a pipeline task stops as blocked at verification, never as passed.
-const { createCodePipeline } = require('./code-pipeline.cjs');
-const codeVerify = require('./code-pipeline-verify.cjs').createVerifyAdapter(require('./code-verify.cjs').createCodeVerify({ log: codeRoleLog }));
-const codePlanner = require('./planner-plan.cjs').createPlannerPlan({ enabled: () => features.enabled('constrainedPlanDecoding'), engine: codeRoleEndpoint, log: codeRoleLog,
-  admit: (model, signal) => admitEngineModel(model, signal), machines: chatMachines });
-// Rust port R7: NOEVIA_CODE_EXECUTOR=rust hands Code tasks to the Rust front (rust-code-executor.cjs).
+// Rust port R7: the Rust front runs Code tasks (rust-code-executor.cjs answers what one start needs from here).
 const codeExecutor = require('./rust-code-executor.cjs');
 const codeEngine = () => {
   // #1853: on a machine, the harness is given the relay (its URL now, its per-run token at start).
@@ -642,45 +604,7 @@ const codeEngine = () => {
   };
 };
 const codeSharedContext = (workspace, project) => require('./shared-context.cjs').forCode(project, loadChats(project.id));
-const codeService = require('./code-service.cjs').createCodeService({
-  repos: process.env.CODE_REPOS,
-  frontOwned: codeExecutor.frontOwnsCode(),
-  // The egress proxy (D15) is the only way a task reaches the internet, and only to the domains
-  // its grant names. Unconfigured, network and installs stay unavailable.
-  egress: codeEgress,
-  log: (entry) => console.log('[code]', JSON.stringify(entry)),
-  // Where the agent's model lives, and which one. ACP carries neither, so noevia writes both
-  // into the harness's own config file (`code-harness-config.cjs`); a sandbox has no provider
-  // configuration of its own and would otherwise have nothing to run on. `CODE_ENGINE_URL`
-  // exists because the sandbox may reach the engine by a different name than the web
-  // container does — it is on an internal network of its own.
-  engine: codeEngine,
-  // `CODE_HARNESS_COMMAND` is the ACP agent to run (for example `opencode acp`). Unset, a
-  // task cannot start and says so.
-  connect: require('./code-acp.cjs').createAcpTransport({ log: (entry) => console.log('[code]', JSON.stringify(entry)) }),
-  // Shared context (shared-context.cjs): off unless the project turns on sharing into Code.
-  sharedContext: codeSharedContext,
-  // Planner review (#519): see codeReview above.
-  review: codeReview,
-  // #1062: the agent reaches the engine from the sandbox, outside the gate; a task holds the gate's
-  // inference lease while it runs, and none starts while auto-tune or calibration is active.
-  // #1853: a task whose Code role is on a machine does not use this machine's engine: no lease, no pause.
-  inference: typeof modelManager.enterInference === 'function' ? {
-    enter: () => (codeMachineTarget() ? () => {} : modelManager.enterInference()),
-    paused: () => !codeMachineTarget() && modelManager.tuningActive?.() === true,
-  } : null,
-  pipeline: {
-    enabled: () => features.enabled('codeHarness') && features.enabled('codePipeline'),
-    create: ({ jobs, workspaces, harness, askApproval }) => createCodePipeline({ jobs, workspaces, harness, askApproval,
-      roleEngine: codeRoleEngine, planner: codePlanner, review: codeReview, verify: codeVerify,
-      merge: () => features.enabled('codeMerge'), constrain: () => features.enabled('constrainedPlanDecoding'),
-      // #1853: this machine's key is what the leak guard refuses, wherever the Code role runs.
-      engineKey: () => getProvider(DEFAULT_PROVIDER_ID)?.apiKey || null, log: codeRoleLog }),
-  },
-});
-const codeRoutes = require('./routes/code.cjs').createCodeRoutes({
-  features, getProject, workspace: () => currentWorkspace(), json, readJson, service: codeService,
-});
+const codeTasks = require('./code-tasks.cjs').createCodeTasks({ repos: process.env.CODE_REPOS });
 
 // ── Browser mode (issue #274, spec-agent-execution §6 wired to §4): service in
 // browser-service.cjs, routes in routes/browser.cjs. Off (404) unless features.browserExecutor
@@ -705,16 +629,13 @@ const browserRoutes = require('./routes/browser.cjs').createBrowserRoutes({
   features, getProject, workspace: () => currentWorkspace(), json, readJson, service: browserService,
 });
 
-// GET /api/usage[/aggregate] is the Rust front's (#1071): this mount only refuses a bypass.
-const usageRoutes = require('./routes/usage.cjs').createUsageRoutes({ json });
-
 // #2257: the Code and Browser task reads are the Rust front's; this is what they cannot read from disk.
 const taskFactsBridge = require('./rust-task-facts.cjs').createTaskFactsBridge({
-  secret: FRONT_SECRET, json, readJson, features, services: { code: codeService, browser: browserService },
+  secret: FRONT_SECRET, json, readJson, features, services: { browser: browserService },
   workspace: () => currentWorkspace(), asUser: (userId, fn) => diaryAsUser(userId, fn), frontOwns: () => codeExecutor.frontOwnsCode(),
   browserOwns: () => browserExecutor.frontOwnsBrowser(),
 });
-// Rust port R7: what the front's Code start needs from this process (only while the front owns Code tasks).
+// Rust port R7: what the front's Code start still needs from this process (the tune state, the last loaded model).
 const codeEngineBridge = codeExecutor.createCodeEngineBridge({
   secret: FRONT_SECRET, json, readJson, asUser: (userId, fn) => diaryAsUser(userId, fn), getProject, engine: codeEngine,
   machine: () => !!codeMachineTarget(), paused: () => modelManager.tuningActive?.() === true,
@@ -1011,9 +932,9 @@ const chatStepSupervision = require('./step-supervision.cjs').createStepSupervis
   getDeadlineMs:()=>decisionSettings.get().timeoutMs,
   provider: {decide:(...args)=>{const backend=decisionSettings.backend();if(!backend)throw Error('Decision service unavailable');return backend.supervise(...args);}}, deadlineMs:1500,
 });
-const chatNativeTools = require('./rust-chat-native.cjs').createToolBridge({ secret: FRONT_SECRET, json, readJson, asUser: chatNativeAsUser, skillLedger: chatSkillLedger, stepSupervision: chatStepSupervision, toolGate,
-  // chat.cjs's write test: the coworker page save is always a write there (#2446).
-  framingReasoner, reasoningTraces, isWriteTool: (name) => require('./specialist-page-save.cjs').neverStanding(name) || isWriteTool(name),
+// The framing reasoner, the reasoning trace and the tool gate's log of a native turn are the front's (noevia-rs
+// chat_framing_native.rs); the reasoner here runs only for the turns this process runs itself.
+const chatNativeTools = require('./rust-chat-native.cjs').createToolBridge({ secret: FRONT_SECRET, json, readJson, asUser: chatNativeAsUser, skillLedger: chatSkillLedger, stepSupervision: chatStepSupervision,
   getProject: (id) => getProject(id), executeToolCall: (...args) => executeToolCall(...args), writeTargetFor: chatWriteTargetFor, editStorageAccount: chatEditStorageAccount,
   recordToolUse: (...args) => recordToolUse(...args), currentWorkspace: () => currentWorkspace(), currentUser: () => requestScope.getStore()?.authn?.user || null,
   recordUsage: (...args) => recordUsage(...args), recordSample: (...args) => prefill.recordSample(...args),
@@ -1041,7 +962,7 @@ const { handleChat } = require('./chat.cjs').createChatHandler({
   stepSupervision: chatStepSupervision,
   recordOutcome: (entry) => recordDecision('outcome', entry),
   chatMachines,
-  codeTasksFor: (project) => codeService.list(currentWorkspace(), project),
+  codeTasksFor: (project) => codeTasks.list(currentWorkspace(), project),
   heuristicWantsCode, // #1863: the auto-router's code rule, read before a pre-load
   // fetch is resolved per call, not captured: tests and QA swap the global at runtime.
   fs, path, crypto, fetch: (...args) => globalThis.fetch(...args), reasoningEffort, diaryExtras, createToolExchange, rag, prefill, reduceToolResult,
@@ -1109,12 +1030,11 @@ const { handleChat } = require('./chat.cjs').createChatHandler({
 const chatRoutes = require('./routes/chat.cjs').createChatRoutes({
   json, readBody, bodyCap: STORED_HISTORY_BYTES,
   diaryEnabled: (userId) => authService.diaryEnabled(userId), handleChat,
-  // Cowork sessions (#236) start a task on the existing code path; the route guards admin and the flag.
+  // Cowork sessions (#236): the front starts their task (code_routes.rs `cowork`); one it leaves here is refused.
   harnessEnabled: () => features.enabled('codeHarness'),
   startCoworkTask: async (body) => {
-    const project = getProject(String(body.projectId));
-    if (!project) throw Object.assign(Error('project not found'), { status: 404, publicMessage: 'project not found' });
-    return codeService.start(currentWorkspace(), project, { repository: body.repository, prompt: body.message });
+    if (!getProject(String(body.projectId))) throw Object.assign(Error('project not found'), { status: 404, publicMessage: 'project not found' });
+    throw Object.assign(Error(codeExecutor.REFUSED), { status: 409, publicMessage: codeExecutor.REFUSED });
   },
 });
 
@@ -1153,7 +1073,7 @@ const modelRoutes = require('./routes/models.cjs').createModelRoutes({
     facts: () => require('./toolbox-chat-facts.cjs').buildFacts({
       builtin: () => builtinToolboxes(), defaultToolboxes: DEFAULT_TOOLBOXES, connectorBoxes: CONNECTOR_BOXES,
       harnessEnabled: () => features.enabled('codeHarness'),
-      hasRepositories: () => codeService.repositories().length > 0,
+      hasRepositories: () => codeTasks.repositories().length > 0,
       prefill: { targetMs: TOOL_PREFILL_TARGET_MS, stats: () => prefill.stats() },
     }),
   });
@@ -1168,10 +1088,6 @@ require('./diary-connectors.cjs').ensureTable(authService.db);
 // No Diary route stays in this process: the Diary proxies (files, file, the trash, the history, the operator
 // import folders and the entry edit) and the backup loop are the front's (rust-diary.cjs), as is the local
 // exchange (rust-diary-local-exchange.cjs), which takes this process's throttle and gate by lease.
-// #2287: the Rust front owns settings policy; the live tune script retains the state-file writer.
-const autotuneSettingsBridge = require('./rust-autotune-settings-bridge.cjs').createAutotuneSettingsBridge({
-  secret: FRONT_SECRET, json, readJson, tuner: () => modelManager.autotune,
-});
 // The router's list of the paths a signed-out browser may call. Their sign-in methods are the Rust
 // front's (#1071, refused above by rust-auth.cjs); any other method passes the gate as before.
 const publicAuthRoutes = new Set([
@@ -1189,13 +1105,12 @@ const deviceAuth = require('./device-auth.cjs').createDeviceAuth({
 // Native registration commits initial device cleanup before this process becomes ready.
 const requestAuth = require('./device-auth.cjs').createRequestAuth({ enabled: nativeClientAuth, deviceAuth, authService });
 const deviceRoutes = require('./routes/device-auth.cjs').createDeviceAuthRoutes({ json, enabled: nativeClientAuth });
-const authRoutes = require('./routes/auth.cjs').createAuthRoutes({
-  json, readJson,
-  // POST /api/admin/secrets/rotate (CSRF-checked by the router like every signed-in POST).
-  // The provider files, the MCP credentials and the Google Drive token files are the front's: it re-seals them in
-  // that order, each awaited (providers and MCP: a throw stops the rotation; Drive: soft), before the rest here.
-  rotateSecrets: (actorId) => require('./secrets-rotate.cjs').runRotation({ secrets: secretStore, db: authService.db, dataDir: DATA_DIR, audit: authService.audit, actorId, resealProviders: () => require('./rust-providers-reseal.cjs').resealProviderKeys(PROJECT_STORE), resealMcp: () => require('./rust-mcp-credentials.cjs').resealMcpCredentials(PROJECT_STORE), gdriveReseal: () => PROJECT_STORE.gdriveReseal() }),
-});
+// The secrets rotation (POST /api/admin/secrets/rotate) is the front's (noevia-rs secrets_rotate_routes.rs).
+// The provider-key re-seal pairing marker stays (rust-providers-reseal.cjs; the web supervisor and the release
+// assembly pair it with the front's rust-providers-reseal): this Core never rewrites the provider files in a
+// rotation, it has no rotation of its own at all.
+require('./rust-providers-reseal.cjs');
+const authRoutes = require('./routes/auth.cjs').createAuthRoutes({ json, readJson });
 // The user's own storage connection is the Rust front's in full (reading, browsing, the folder write,
 // the test, the Nextcloud sign-in and the save, #1071/sbstndalton/noevia#2190): routes/storage.cjs
 // only refuses a request that bypassed it.
@@ -1212,30 +1127,15 @@ const modelDownloadsFacts = require('./rust-model-downloads-read-facts.cjs').cre
 const presetReadBridge = require('./rust-preset-read-bridge.cjs').createPresetReadBridge({
   secret: FRONT_SECRET, json, readJson, manager: () => modelManager,
 });
-const autotuneReadBridge = require('./rust-autotune-read-bridge.cjs').createAutotuneReadBridge({
-  secret: FRONT_SECRET, json, readJson, autotune: () => modelManager.autotune,
-});
-const autotuneResumeBridge = require('./rust-autotune-resume-bridge.cjs').createAutotuneResumeBridge({
-  secret: FRONT_SECRET, json, readJson, autotune: () => modelManager.autotune, invalidate: () => modelService.modelScanCache.clear(),
-});
-const autotuneClearBridge = require('./rust-autotune-clear-bridge.cjs').createAutotuneClearBridge({ secret: FRONT_SECRET, json, readJson, autotune: () => modelManager.autotune });
-const autotuneUntunedFacts = require('./rust-autotune-untuned-facts.cjs').createAutotuneUntunedFacts({ secret: FRONT_SECRET, json, readJson, autotune: () => modelManager.autotune });
 // The workspace view, free-chat metas, context meters and transcripts (routes/chat-lists.cjs).
 // The native workspace owns the hourly old-chat sweep.
 const chatListRoutes = require('./routes/chat-lists.cjs').createChatListRoutes({
   json, readBody, currentWorkspace, PROJECTS, FREE_CHATS, diaryExtras, crypto, STORED_HISTORY_BYTES, STORED_HISTORY_CAP,
   store: projectStore,
 });
-// The routing configuration and the sampling-presets switch are the Rust front's (#1071): these
-// mounts only refuse a bypass. Chat still reads both settings (routing-modes.cjs, chat.cjs).
-const routingModeRoutes = require('./routes/routing-mode.cjs').createRoutingModeRoutes({ json });
-// The reasoning-effort default and per-project resolution (routes/reasoning-settings.cjs); its PUT
-// is the Rust front's.
-const reasoningSettingsRoutes = require('./routes/reasoning-settings.cjs').createReasoningSettingsRoutes({ json, authService, getProject, getProvider, reasoningEffort, DEFAULT_PROVIDER_ID });
-const samplingSettingsRoutes = require('./routes/sampling-settings.cjs').createSamplingSettingsRoutes({ json });
-// The embedding model of retrieval, for administrators (routes/embedding.cjs, #1636).
-const embeddingRoutes = require('./routes/embedding.cjs').createEmbeddingRoutes({ json, readJson, migration: embeddingMigration, authService, fetchJson, DIARY_BASE, diaryServiceHeaders: diary.serviceHeaders,
-  service: embeddingService, resolveFile: (model) => require('./embedding-service.cjs').resolveModelFile({ env: process.env, fetchJson, model }) });
+// The routing configuration, the sampling-presets switch, the reasoning settings, the routing default and the
+// embedding model of retrieval are the Rust front's in full: Node has no mounts for them. Chat still reads the
+// settings (routing-modes.cjs, reasoning-effort.cjs, chat.cjs).
 // Settings → Inference machines (routes/inference-machines.cjs, #1638), administrators only.
 const inferenceMachineRoutes = require('./routes/inference-machines.cjs').createInferenceMachineRoutes({ secret: FRONT_SECRET, json, readJson, machines: inferenceMachines,
   health: machineHealth, chatMachines, machineTune,
@@ -1269,9 +1169,6 @@ const calibrationRoutesBridge = require('./rust-calibration-routes-bridge.cjs').
 // #2292: public cancellation policy is native; only the live controller stays in Node.
 const calibrationCancelBridge = require('./rust-calibration-cancel-bridge.cjs').createCalibrationCancelBridge({
   secret: FRONT_SECRET, json, readJson, calibration: () => modelManager.calibration,
-});
-const autotuneCancelBridge = require('./rust-autotune-cancel-bridge.cjs').createAutotuneCancelBridge({
-  secret: FRONT_SECRET, json, readJson, autotune: () => modelManager.autotune,
 });
 
 // Row J: a lease of the front's authority pauses this process's chat through this latch (a local-only hold).
@@ -1311,7 +1208,7 @@ async function handleRequestInner(req, res) {
   if (require('./rust-tool-approvals.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   // Track R11: the model writes, MTP artifact check and pull are the front's under NOEVIA_RUST_MODEL_WRITES=rust (rust-model-writes.cjs).
   if (require('./rust-model-writes.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
-  // Track R11: /api/embedding is the front's under NOEVIA_RUST_EMBEDDING_ADMIN=rust (rust-embedding-admin.cjs).
+  // Track R11: /api/embedding is always the front's (rust-embedding-admin.cjs).
   if (require('./rust-embedding-admin.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (require('./rust-idle-unload-read.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (await idleUnloadFacts(req, res)) return;
@@ -1323,13 +1220,9 @@ async function handleRequestInner(req, res) {
   if (embeddingOwner.handle(req, res, json)) return;
   if (require('./rust-preset-read.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (await presetReadBridge(req, res)) return;
-  if (await autotuneReadBridge(req, res)) return;
   if (require('./rust-autotune-resume.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
-  if (await autotuneResumeBridge(req, res)) return;
   if (require('./rust-autotune-clear.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
-  if (await autotuneClearBridge(req, res)) return;
   if (require('./rust-autotune-untuned.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
-  if (await autotuneUntunedFacts(req, res)) return;
   // The Rust front's maintenance lease on this process's gate (#2210): before everything, and only the front's.
   if (await maintenanceLeases.handle(req, res)) return;
   // ... and the load decision its calibration asks before each load (#2303).
@@ -1360,7 +1253,6 @@ async function handleRequestInner(req, res) {
   if (require('./rust-models.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (require('./rust-model-state-reads.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (require('./rust-autotune-settings.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
-  if (await autotuneSettingsBridge(req, res)) return;
   // And a project source's stored text and originals (#2191): GET sources/text, documents/original, uploads/original.
   if (require('./rust-project-reads.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   // And a project's create and delete (#2191 round 2): POST /api/projects, DELETE /api/projects/{id}.
@@ -1384,7 +1276,7 @@ async function handleRequestInner(req, res) {
   // And the Code and Browser task reads, and the front's loopback call for what only this process knows (#2257).
   if (require('./rust-task-reads.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (await taskFactsBridge(req, res)) return;
-  if (codeExecutor.frontOwnsCode() && await codeEngineBridge(req, res)) return;
+  if (await codeEngineBridge(req, res)) return;
   if (await modelFactsBridge(req, res)) return;
   if (await budgetWatchBridge(req, res)) return;
   // And a project's configuration, its instruction skills and a published skill's install (#2191 round 9).
@@ -1422,7 +1314,6 @@ async function handleRequestInner(req, res) {
   if (require('./rust-model-manager-scan.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (await modelManagerScanCache(req, res)) return;
   if (require('./rust-autotune-cancel.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
-  if (await autotuneCancelBridge(req, res)) return;
   if (require('./rust-calibration-cancel.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (await calibrationCancelBridge(req, res)) return;
   if (require('./rust-connectors.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
@@ -1501,9 +1392,7 @@ async function handleRequestScoped(req, res) {
     if (mirrorNudge && typeof res.once === 'function') res.once('finish', () => { if (res.statusCode >= 200 && res.statusCode < 300) { chatMirrorClient.schedule(authn.user.id, mirrorNudge.chatId); } });
     if (authn && await exportRoutes(req, res, { path: p, authn })) return;
     if (authn && await importRoutes(req, res, { path: p, authn })) return;
-    if (authn && await accountRoutes(req, res, { path: p, authn })) return;
     if (authn && await webAddressRoutes(req, res, { path: p, authn })) return;
-    if (authn && p.startsWith('/api/projects/') && await codeRoutes(req, res, { path: p, authn })) return;
     if (authn && p.startsWith('/api/projects/') && await browserRoutes(req, res, { path: p, authn })) return;
     if (await authRoutes.account(req, res, { path: p, authn })) return;
     if (await storageRoutes(req, res, { path: p, authn })) return;
@@ -1511,12 +1400,7 @@ async function handleRequestScoped(req, res) {
     if (await chatListRoutes(req, res, { path: p, authn, url })) return;
 
 
-    if (authn && await usageRoutes(req, res, { path: p, authn })) return;
-    if (await reasoningSettingsRoutes(req, res, { path: p, authn, url })) return;
-    if (await routingModeRoutes(req, res, { path: p, authn, url })) return;
-    if (await samplingSettingsRoutes(req, res, { path: p, authn, url })) return;
 
-    if (await embeddingRoutes(req, res, { path: p, authn })) return;
     if (await inferenceMachineRoutes(req, res, { path: p, authn, url })) return;
 
     if (await modelRoutes(req, res, { path: p, authn, url })) return;
@@ -1695,7 +1579,6 @@ if (require.main === module) {
     // #2303: a calibration interrupted by a restart is the Rust front's to recover (it owns the job and
     // its state file); recovering it here too would interrupt a job the front is still running.
     // #2516: so is an auto-tune run when the front owns the runner (no Node auto-tuner is built then).
-    modelManager.autotune?.recover().catch(() => undefined);
     // A GGUF that appears in the models folder becomes usable without anyone opening a page.
     folderSync?.start();
   });

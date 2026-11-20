@@ -112,7 +112,8 @@ test('provider capability data: jsonSchemaParam is validated, and the default ro
 });
 
 test('no vendor host or model literal in the constrained-decoding path', () => {
-  for (const file of ['plan-constrained-decoding.cjs', 'planner-plan.cjs']) {
+  // planner-plan.cjs went with the Node Code executor (the front's crates/code-pipeline plans now).
+  for (const file of ['plan-constrained-decoding.cjs']) {
     const src = fs.readFileSync(path.join(__dirname, file), 'utf8');
     assert.doesNotMatch(src, /api\.openai\.com|anthropic|gemini|gpt-|qwen|llama3|mistral|lemonade/i, file);
     assert.doesNotMatch(src, /managerKind|MODEL_MANAGER_KIND|baseUrl\s*===|\.includes\(['"]http/, `${file} decides from capability data, not engine kind or address`);

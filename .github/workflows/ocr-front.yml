@@ -37,11 +37,13 @@ jobs:
           # Acceptance input only; release ancestry and checksum gates are unchanged.
           ref: d30fb58a09073f6dc081654fd2771c77df9e9380
           path: rs
+      # The synthetic fixture generator (the native port of the retired fixtures.py), at the noevia-rs
+      # main commit that added it (noevia-rs#611); the front and worker keep their own ref above.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: sbstndalton/noevia-services
-          ref: 82517ee160200a6838f249e9678144004da7b3c9
-          path: services
+          repository: sbstndalton/noevia-rs
+          ref: 455697889bdf8a297cdcb22639e605e12d718609
+          path: rs-fixtures
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -80,9 +82,12 @@ jobs:
       - name: Build native worker and Rust front
         working-directory: rs
         run: cargo build --locked -p noevia-server -p noevia-ocr --features native-ocr
+      - name: Build the native fixture generator
+        working-directory: rs-fixtures
+        run: cargo build --locked -p synthetic-pdfs
       - name: Required front contracts and omission controls
         env:
           NOEVIA_OCR_FRONT_BIN: ${{ github.workspace }}/rs/target/debug/noevia-server
           NOEVIA_OCR_NATIVE_BIN: ${{ github.workspace }}/rs/target/debug/noevia-ocr
-          NOEVIA_OCR_FIXTURE_SOURCE: ${{ github.workspace }}/services/ocr
+          NOEVIA_OCR_FIXTURES_BIN: ${{ github.workspace }}/rs-fixtures/target/debug/synthetic-pdfs
         run: node ws/tools/ocr-front/run.cjs
