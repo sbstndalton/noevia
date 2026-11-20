@@ -22,6 +22,7 @@ run. The workflow also runs everything for a pull request into a branch other th
 """
 import argparse
 import json
+import functools
 import os
 import pathlib
 import re
@@ -55,16 +56,44 @@ def show_toml(repo, rev, path):
     return tomllib.loads(text)
 
 
+@functools.cache
+def installed_toolchain():
+    """An installed rustup toolchain: stable if present, else the default one (None without rustup).
+
+    Only manifests are read (--no-deps, --offline), so any installed cargo will do. Naming one keeps
+    rustup from fetching the checkout's pinned channel: the hosted image has stable (the detect job
+    installs no toolchain); the offline build hosts have only the pinned one, which is their default,
+    and older recorded merge commits pin channels neither has.
+    """
+    try:
+        r = subprocess.run(["rustup", "toolchain", "list"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    names = [line.split()[0] for line in r.stdout.splitlines() if line.strip()] if r.returncode == 0 else []
+    for name in names:
+        if name == "stable" or name.startswith("stable-"):
+            return "stable"
+    defaults = [line.split()[0] for line in r.stdout.splitlines() if "default" in line]
+    return (defaults or names or [None])[0]
+
+
+def diagnostic(text, limit=600):
+    """The tail of a tool's stderr for an error reason: printable, one line, bounded."""
+    flat = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    return flat if len(flat) <= limit else "..." + flat[-limit:]
+
+
 def workspace(repo):
     env = dict(os.environ)
-    # Only manifests are read (--no-deps, --offline): the hosted image's stable cargo will do, so
-    # the detect job installs no toolchain.
-    env.setdefault("RUSTUP_TOOLCHAIN", "stable")
-    out = subprocess.run(
+    if "RUSTUP_TOOLCHAIN" not in env and (toolchain := installed_toolchain()):
+        env["RUSTUP_TOOLCHAIN"] = toolchain
+    r = subprocess.run(
         ["cargo", "metadata", "--no-deps", "--offline", "--format-version", "1"],
-        cwd=repo, check=True, capture_output=True, text=True, env=env,
-    ).stdout
-    meta = json.loads(out)
+        cwd=repo, capture_output=True, text=True, env=env, timeout=300,
+    )
+    if r.returncode != 0:
+        raise RuntimeError(f"cargo metadata exited {r.returncode}: {diagnostic(r.stderr)}")
+    meta = json.loads(r.stdout)
     root = pathlib.Path(meta["workspace_root"]).resolve()
     members = set(meta["workspace_members"])
     pkgs = {}

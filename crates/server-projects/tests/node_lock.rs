@@ -356,6 +356,12 @@ fn chat_race(core: &str, blind: bool) -> Vec<String> {
         if (Date.now() > until) throw new Error('Rust never wrote');
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
       }
+      // The control saves only after Rust's last write, so nothing Rust writes can follow it.
+      const done = Date.now() + 60000;
+      while (mode === 'blind' && !fs.existsSync(file + '.rust-done')) {
+        if (Date.now() > done) throw new Error('Rust never finished');
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
+      }
       for (let i = 0; i < Number(rounds); i++) {
         if (i % 2 && mode !== 'blind') pf.refresh(projects);
         const p = projects.find((x) => x.id === 'p1');
@@ -396,6 +402,7 @@ fn chat_race(core: &str, blind: bool) -> Vec<String> {
         let r = server_projects::chats::post(ctx, "p1", body.as_bytes(), false, true);
         assert_eq!(r.status, 200, "{r:?}");
     }
+    std::fs::write(dir.join("projects.json.rust-done"), "").unwrap();
     assert!(node.wait().unwrap().success(), "node side failed");
     let v: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
@@ -422,7 +429,9 @@ fn node_and_rust_saving_chat_lists_at_once_lose_nothing() {
     );
 }
 
-/// The control: Node's pre-M4 whole-view save drops chat metas Rust saved meanwhile.
+/// The control: Node's pre-M4 whole-view save drops chat metas Rust saved meanwhile. Node saves
+/// after Rust's last write here: in a race, a Rust save that read the file before Node's whole
+/// burst of writes writes rust-0 back after it (noevia#3154).
 #[test]
 fn without_the_merge_nodes_saves_drop_rusts_chat_metas() {
     let Some(core) = core() else { return };
@@ -591,6 +600,12 @@ fn free_race(core: &str, blind: bool) -> Vec<String> {
         if (Date.now() > until) throw new Error('Rust never wrote');
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
       }
+      // The control saves only after Rust's last write, so nothing Rust writes can follow it.
+      const done = Date.now() + 60000;
+      while (mode === 'blind' && !fs.existsSync(file + '.rust-done')) {
+        if (Date.now() > done) throw new Error('Rust never finished');
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
+      }
       for (let i = 0; i < Number(rounds); i++) {
         if (i % 2 && mode !== 'blind') ff.refresh(ws);
         // Every fifth round this request also removes its previous meta (a delete or move here).
@@ -625,6 +640,7 @@ fn free_race(core: &str, blind: bool) -> Vec<String> {
             server_projects::free_chats::post(free_ctx(root.path()), body.as_bytes(), false, true);
         assert_eq!(r.status, 200, "{r:?}");
     }
+    std::fs::write(dir.join("free-chats.json.rust-done"), "").unwrap();
     assert!(node.wait().unwrap().success(), "node side failed");
     assert!(dir.join("free-chats.json.lock").exists(), "long-lived");
     free_ids(&dir)
@@ -645,7 +661,8 @@ fn node_and_rust_saving_the_free_list_at_once_lose_nothing() {
     );
 }
 
-/// The control: Node's whole-list save (before the slice) drops metas Rust saved meanwhile.
+/// The control: Node's whole-list save (before the slice) drops metas Rust saved meanwhile, here
+/// after Rust's last write (see the chat-list control).
 #[test]
 fn without_the_merge_nodes_free_saves_drop_rusts_metas() {
     let Some(core) = core() else { return };

@@ -15,6 +15,10 @@ pub const INPUT: usize = 16 * 1024 * 1024 + crate::WRITE_BYTES;
 pub const READY: &[u8; 8] = b"M4READY1";
 pub const BODY: &[u8; 8] = b"M4BODY01";
 pub const NET: &[u8; 8] = b"M4NET001";
+/// How long a child has, from its spawn, to say READY (within the attempt's own deadline). A
+/// child on a loaded host can need well over a second to exec and set its limits; one that is
+/// stuck is still cut off here, long before a whole-read deadline (noevia#3153).
+pub const READY_WINDOW: Duration = Duration::from_secs(5);
 enum Envelope {
     Body { cap: usize },
     Http { cap: usize },
@@ -387,8 +391,7 @@ fn pump(
             if cancelled.load(Ordering::Acquire) {
                 return Err(Error::Cancelled);
             }
-            if start.elapsed() >= deadline || (!ready && start.elapsed() >= Duration::from_secs(1))
-            {
+            if start.elapsed() >= deadline || (!ready && start.elapsed() >= READY_WINDOW) {
                 return Err(Error::Deadline);
             }
             if !out_done {
