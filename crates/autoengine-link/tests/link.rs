@@ -11,6 +11,7 @@ use autoengine_link::{preset_options, run_plan, Plan, PlanCommand, RunError, Una
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
 fn fixture(name: &str) -> String {
@@ -35,11 +36,23 @@ fn scratch(tag: &str) -> PathBuf {
     d
 }
 
+/// Writing a fake planner excludes every spawn in this binary. A thread that forks while another
+/// still holds a script open for writing hands that descriptor to its child until the child's
+/// exec, and exec of the script then fails with ETXTBSY (seen as NotInstalled).
+static SPAWN: RwLock<()> = RwLock::new(());
+
 fn fake(dir: &Path, body: &str) -> PathBuf {
     let p = dir.join("ae-plan");
+    let _w = SPAWN.write().unwrap_or_else(|e| e.into_inner());
     std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     p
+}
+
+/// `run_plan` under the shared side of [`SPAWN`]: no script is open for writing while it forks.
+fn run(cmd: &PlanCommand, deadline: Duration, stop: &dyn Fn() -> bool) -> Result<String, RunError> {
+    let _r = SPAWN.read().unwrap_or_else(|e| e.into_inner());
+    run_plan(cmd, deadline, stop)
 }
 
 fn cmd(bin: PathBuf) -> PlanCommand {
@@ -201,7 +214,7 @@ fn fake_planner_round_trip() {
             plan.display()
         ),
     );
-    let out = run_plan(&cmd(bin), Duration::from_secs(10), &|| false).unwrap();
+    let out = run(&cmd(bin), Duration::from_secs(10), &|| false).unwrap();
     assert_eq!(Plan::parse(&out).unwrap().candidates.len(), 3);
     std::fs::remove_dir_all(d).unwrap();
 }
@@ -210,19 +223,19 @@ fn fake_planner_round_trip() {
 fn fake_planner_failures() {
     let d = scratch("fail");
     let bin = fake(&d, "echo secret-path-on-stderr >&2; exit 3");
-    let e = run_plan(&cmd(bin), Duration::from_secs(10), &|| false).unwrap_err();
+    let e = run(&cmd(bin), Duration::from_secs(10), &|| false).unwrap_err();
     assert_eq!(e, RunError::Failed(Some(3)));
     assert!(!e.message().contains("secret"));
 
     let bin = fake(&d, "head -c 5000000 /dev/zero");
     assert_eq!(
-        run_plan(&cmd(bin), Duration::from_secs(20), &|| false),
+        run(&cmd(bin), Duration::from_secs(20), &|| false),
         Err(RunError::TooLarge)
     );
 
     let missing = d.join("nope");
     assert_eq!(
-        run_plan(&cmd(missing), Duration::from_secs(1), &|| false),
+        run(&cmd(missing), Duration::from_secs(1), &|| false),
         Err(RunError::NotInstalled)
     );
     std::fs::remove_dir_all(d).unwrap();
@@ -239,7 +252,7 @@ fn deadline_kills_the_whole_group() {
     );
     let t = Instant::now();
     assert_eq!(
-        run_plan(&cmd(bin.clone()), Duration::from_millis(300), &|| false),
+        run(&cmd(bin.clone()), Duration::from_millis(300), &|| false),
         Err(RunError::Timeout)
     );
     assert!(t.elapsed() < Duration::from_secs(5));
@@ -251,7 +264,7 @@ fn deadline_kills_the_whole_group() {
             std::thread::sleep(Duration::from_millis(200));
             stop.store(true, Ordering::SeqCst);
         });
-        run_plan(&cmd(bin), Duration::from_secs(30), &|| {
+        run(&cmd(bin), Duration::from_secs(30), &|| {
             stop.load(Ordering::SeqCst)
         })
     });
@@ -269,7 +282,7 @@ fn a_descendant_that_leaves_the_group_cannot_hold_the_run() {
     let d = scratch("setsid");
     let bin = fake(&d, "setsid sleep 4 &\nsleep 30");
     let t = Instant::now();
-    let r = run_plan(&cmd(bin), Duration::from_millis(300), &|| false);
+    let r = run(&cmd(bin), Duration::from_millis(300), &|| false);
     assert_eq!(r, Err(RunError::Timeout));
     assert!(t.elapsed() < Duration::from_secs(6), "{:?}", t.elapsed());
     let _ = std::fs::remove_dir_all(d);
