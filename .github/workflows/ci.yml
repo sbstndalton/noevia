@@ -608,6 +608,12 @@ jobs:
     # projects.json and free-chats.json; Node's own project writers save through the front's
     # project store (#1264). Zero differences and the data dir a Node-only run leaves.
     name: Contract corpus replays clean with Rust owning the project routes
+    # Both feature combinations compile the front and its test binaries. Bound their disk use
+    # on hosted runners by using the same build profiles as the full front replay.
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
     runs-on: ${{ fromJSON(needs.changes.outputs.runners || '{}')['corpus-replay-front-rust-projects'] || 'ubuntu-latest' }}
     steps:
@@ -665,6 +671,9 @@ jobs:
       - name: Build the front with both chat-list slices
         run: |
           set -euo pipefail
+          target_dir=${CARGO_TARGET_DIR:-target}
+          mkdir -p -- "$target_dir"
+          df -h -- "$target_dir"
           cargo build --locked -p replay -p noevia-server --features rust-project-chats,rust-free-chats
           target/debug/noevia-server --features | grep -qx rust-project-chats
           target/debug/noevia-server --features | grep -qx rust-free-chats
@@ -673,6 +682,7 @@ jobs:
         # features, and the replays below must run the front with both slices.
         run: |
           set -euo pipefail
+          df -h -- "${CARGO_TARGET_DIR:-target}"
           cargo clippy --locked -p noevia-server --all-targets --features rust-free-chats -- -D warnings
           cargo test --locked -p noevia-server --features rust-free-chats
           cargo clippy --locked -p noevia-server --all-targets --features rust-project-chats,rust-free-chats -- -D warnings
