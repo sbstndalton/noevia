@@ -37,7 +37,11 @@ guard_script="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/../preflight/d
 # shellcheck source=../preflight/diary-image-guard.sh
 source "$guard_script"
 guard_diary_image docker build -f "$dockerfile" --build-arg "COWORK_VERSION=$sha" -t "$image" "$tree" || exit $?
-docker build -f "$dockerfile" --build-arg "COWORK_VERSION=$sha" --build-arg REQUIRE_RELEASE_VERSION=1 -t "$image" "$tree"
+# The image fetches the private noevia-rs pin through the BuildKit secret gh_read (lib/gh-read.sh; never an ARG).
+# shellcheck source=lib/gh-read.sh
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/gh-read.sh"
+gh_secret="$(gh_read_secret_arg)" || exit 2
+docker build --secret "$gh_secret" -f "$dockerfile" --build-arg "COWORK_VERSION=$sha" --build-arg REQUIRE_RELEASE_VERSION=1 -t "$image" "$tree"
 stamped="$(docker run --rm --entrypoint cat "$image" /app/dist/version.json)"
 if ! grep -q "\"version\":\"$sha\"" <<<"$stamped"; then
   echo "error: $image dist/version.json is not stamped with $sha: $stamped" >&2

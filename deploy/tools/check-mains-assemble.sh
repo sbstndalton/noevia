@@ -24,6 +24,8 @@
 set -euo pipefail
 
 here="$(cd -- "$(dirname -- "$0")" && pwd)"
+# The repos are private: reads go through lib/gh-read.sh (NOEVIA_READ_TOKEN or the host token file).
+. "$here/lib/gh-read.sh"
 repo="$(cd -- "$here" && git rev-parse --show-toplevel)"
 assemble="${ASSEMBLE_RELEASE:-$here/assemble-release.sh}"
 remote_base="${MAINS_REMOTE_BASE:-https://github.com/sbstndalton}"
@@ -52,7 +54,7 @@ sha256_of() {
 }
 main_of() {
   local sha
-  sha="$(git ls-remote "$remote_base/$1" refs/heads/main | cut -f1)"
+  sha="$(gh_read_git ls-remote "$remote_base/$1" refs/heads/main | cut -f1)"
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "could not read $1's main"
   printf '%s' "$sha"
 }
@@ -62,7 +64,7 @@ web="$(pick "$refs_web" noevia-web)"; services="$(pick "$refs_services" noevia-s
 for r in "$rs" "$core" "$web" "$services"; do [[ "$r" =~ ^[0-9a-f]{40}$ ]] || die "a ref is not a 40-hex sha: $r"; done
 
 fetch() { # <repo> <ref> <file>
-  curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$3" "https://codeload.github.com/sbstndalton/$1/tar.gz/$2" \
+  gh_read_curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$3" "https://codeload.github.com/sbstndalton/$1/tar.gz/$2" \
     || die "could not download $1 at $2"
 }
 mkdir -p "$work/tgz"

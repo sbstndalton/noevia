@@ -193,7 +193,9 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       # #1391: an unreadable Coding job directory makes the release idle gate refuse (pinned core jobs.cjs).
-      - run: bash deploy/tools/test-release-idle-jobs.sh
+      - env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
+        run: bash deploy/tools/test-release-idle-jobs.sh
         if: env.RUN_JOB == 'true'
       # Every Compose file the repo ships must still parse (no containers are started).
       - run: make compose-check
@@ -206,7 +208,7 @@ jobs:
       - name: Pinned refs are on each repo's main
         if: env.RUN_JOB == 'true'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
           for pair in noevia-web:NOEVIA_WEB_REF noevia-core:NOEVIA_CORE_REF noevia-services:NOEVIA_SERVICES_REF noevia-rs:NOEVIA_RS_REF; do
@@ -248,9 +250,11 @@ jobs:
         run: .github/scripts/docker-hub-mirror.sh
       - name: Build egress-rs image
         if: env.RUN_JOB == 'true'
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
-          docker build -t noevia-egress-rs:ci deploy/egress-proxy
+          docker build --secret id=gh_read,env=NOEVIA_READ_TOKEN -t noevia-egress-rs:ci deploy/egress-proxy
           # Refuses to start without grants or a key (exit 2), proving the binary runs on the base.
           set +e; docker run --rm noevia-egress-rs:ci > /tmp/egress.out 2>&1; code=$?; set -e
           cat /tmp/egress.out
@@ -270,6 +274,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-rs
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: ${{ steps.egress_refs.outputs.rs }}
           path: .native-egress/rs
           persist-credentials: false
@@ -278,6 +283,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: ${{ steps.egress_refs.outputs.core }}
           path: .native-egress/core
           persist-credentials: false
@@ -285,6 +291,7 @@ jobs:
         if: env.RUN_JOB == 'true'
         env:
           NOEVIA_EGRESS_ISOLATED_QUALIFICATION: '1'
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: bash deploy/tools/qualify-egress-native-image.sh .native-egress/rs .native-egress/core
 
   # The release path (#922, #952), end to end at this commit: assemble the release tarball from the
@@ -309,6 +316,8 @@ jobs:
       - name: Assemble release tarball from release/versions.lock
         if: env.RUN_JOB == 'true'
         id: assemble
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
           lock=release/versions.lock
@@ -381,7 +390,7 @@ jobs:
         if: env.RUN_JOB == 'true'
         env:
           TREE: ${{ steps.assemble.outputs.tree }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
           lock="$TREE/core/server/dav-parse.lock"
@@ -407,7 +416,7 @@ jobs:
         if: env.RUN_JOB == 'true'
         env:
           TREE: ${{ steps.assemble.outputs.tree }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
           lock="$TREE/core/code-sandbox/sandbox-bridge.lock"
@@ -458,6 +467,7 @@ jobs:
       - name: Build web image with build-web-release.sh
         if: env.RUN_JOB == 'true'
         env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
           TREE: ${{ steps.assemble.outputs.tree }}
           SHA: ${{ steps.assemble.outputs.sha }}
         run: bash deploy/tools/build-web-release.sh "$SHA" "$TREE"

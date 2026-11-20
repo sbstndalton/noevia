@@ -10,8 +10,9 @@
 #   NOEVIA_SERVICES_REF  sbstndalton/noevia-services  -> services/  (diary, docling, laya,
 #                                                                    model-manager, ocr)
 # Each is a 40-character commit SHA, fetched from
-# https://codeload.github.com/sbstndalton/<repo>/tar.gz/<ref>; the REQUIRED <KEY>_SHA256 pins that
-# tarball's checksum (`curl -fsSL <url> | shasum -a 256`). `self` (export from this checkout) only
+# https://codeload.github.com/sbstndalton/<repo>/tar.gz/<ref> with the read-only token (the repos are
+# private; deploy/tools/lib/gh-read.sh); the REQUIRED <KEY>_SHA256 pins that tarball's checksum
+# (`. deploy/tools/lib/gh-read.sh; gh_read_curl -fsSL <url> | shasum -a 256`). `self` (export from this checkout) only
 # works at commits from before the cutover, which still have apps/web and services/.
 # Every pinned ref (web, core, services, rs) must be reachable from its repo's main (CI checks).
 # To ship a change made in one of those repos, bump its _REF and _SHA256 here in a PR; CI

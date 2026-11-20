@@ -34,4 +34,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Assemble the four mains
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: bash deploy/tools/check-mains-assemble.sh

@@ -48,6 +48,8 @@ die() { echo "assemble-release: $*" >&2; exit 1; }
 # Shared strict detector for ownership pairing guards (see lib/rs-capability.md).
 rs_capability_lib="$(cd -- "$(dirname -- "$0")" && pwd)/lib/rs-capability.cjs"
 . "$(dirname -- "$rs_capability_lib")/rs-capability.sh"
+# Authenticated codeload fetches of the private repos (gh_read_curl; token by key name only, see lib/gh-read.sh).
+. "$(dirname -- "$rs_capability_lib")/gh-read.sh"
 # A source file without its comment lines: a pairing check that reads code must not be satisfied by a
 # sentence that mentions the thing (nor end the script silently when a file or a match is absent).
 code_lines() { grep -vE '^[[:space:]]*(//|/\*|\*|#)' "$1" 2>/dev/null || true; }
@@ -286,7 +288,7 @@ sha256_of() {
 fetch_remote() {
   local repo_name="$1" ref="$2" want_sum="$3" dest="$4" tgz
   tgz="$work/$repo_name.tar.gz"
-  curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$tgz" \
+  gh_read_curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$tgz" \
     "https://codeload.github.com/sbstndalton/$repo_name/tar.gz/$ref" \
     || die "could not download $repo_name at $ref"
   [ "$(sha256_of "$tgz")" = "$want_sum" ] || die "$repo_name tarball checksum mismatch at $ref"
