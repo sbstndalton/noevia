@@ -52,9 +52,11 @@ fn restore_large_namespace_is_bounded() {
     // there is one (fsync is nearly free there).
     // About 21 MiB there (a 4 KiB page per file); a /dev/shm that is missing, not writable or
     // without room for it falls back to the ordinary temp directory (noevia#2684 item 2: a nearly
-    // full /dev/shm failed the restore with ENOSPC, which read like the old timing flake).
+    // full /dev/shm failed the restore with ENOSPC, which read like the old timing flake). The
+    // room asked for is that plus margin, below a default container's 64 MiB /dev/shm: asking for
+    // 64 MiB free there always fell back to the disk and its 5000 fsyncs (noevia#3170).
     let shm = Path::new("/dev/shm");
-    let dir = if free_bytes(shm).is_some_and(|free| free >= 64 * 1024 * 1024) {
+    let dir = if free_bytes(shm).is_some_and(|free| free >= 32 * 1024 * 1024) {
         tempfile::tempdir_in(shm).or_else(|_| tempfile::tempdir())
     } else {
         tempfile::tempdir()
