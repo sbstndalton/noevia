@@ -1110,10 +1110,14 @@ pub(crate) struct EngineBody {
 }
 
 impl FrontHost {
-    /// One engine request; its `x-noevia-lease` is the turn's current lease (a renewed one replaces
-    /// the value the turn put in).
-    async fn send_engine(&self, request: &EngineRequest) -> Result<reqwest::Response, String> {
+    /// One engine request and the lease actually sent with it. A renewed lease replaces the
+    /// original header value.
+    async fn send_engine(
+        &self,
+        request: &EngineRequest,
+    ) -> Result<(reqwest::Response, Option<String>), String> {
         let current = self.lease_token.lock().ok().and_then(|t| t.clone());
+        let carried = carried_lease(request);
         let mut r = self.client.post(&request.url).body(request.body.clone());
         for (k, v) in &request.headers {
             match &current {
@@ -1125,10 +1129,12 @@ impl FrontHost {
             r = r.timeout(Duration::from_millis(ms));
         }
         let send = send_bounded(r, request.first_byte_ms);
-        tokio::select! {
+        let answer = tokio::select! {
             a = send => a,
             () = closed(&self.tx) => Err("This operation was aborted".into()),
-        }
+        }?;
+        let sent = carried.map(|original| current.unwrap_or(original));
+        Ok((answer, sent))
     }
 
     /// `lease.renew(stale)`: a new lease for the turn's model in place of the one `sent` named. True
@@ -1494,7 +1500,6 @@ impl Host for FrontHost {
     async fn request(&self, request: &EngineRequest) -> Result<Answer<EngineBody>, String> {
         self.end_hold();
         let answer = with_lease_renewal(
-            carried_lease(request),
             || self.send_engine(request),
             |sent| async move { self.renew_lease(&sent).await },
         )
@@ -2355,17 +2360,16 @@ fn carried_lease(request: &EngineRequest) -> Option<String> {
 /// and is sent again once. Without a lease it carried, or when the renewal is refused, the gate's
 /// answer goes back as it is.
 async fn with_lease_renewal<S, SF, R, RF>(
-    carried: Option<String>,
     mut send: S,
     renew: R,
 ) -> Result<reqwest::Response, String>
 where
     S: FnMut() -> SF,
-    SF: std::future::Future<Output = Result<reqwest::Response, String>>,
+    SF: std::future::Future<Output = Result<(reqwest::Response, Option<String>), String>>,
     R: FnOnce(String) -> RF,
     RF: std::future::Future<Output = bool>,
 {
-    let answer = send().await?;
+    let (answer, carried) = send().await?;
     let unknown = answer.status() == reqwest::StatusCode::CONFLICT
         && answer
             .headers()
@@ -2375,7 +2379,7 @@ where
         Some(sent) if unknown => {
             if renew(sent).await {
                 drop(answer);
-                send().await
+                send().await.map(|(answer, _)| answer)
             } else {
                 Ok(answer)
             }
@@ -2724,16 +2728,17 @@ mod tests {
         for (n, (carried, first, granted, want)) in cases.into_iter().enumerate() {
             let (sends, renewals) = (AtomicUsize::new(0), AtomicUsize::new(0));
             let got = with_lease_renewal(
-                carried.clone(),
                 || {
                     let k = sends.fetch_add(1, Ordering::SeqCst);
+                    let sent = carried.clone();
                     async move {
                         // The resend is answered; a second lease_unknown would not be renewed again.
-                        if k == 0 {
+                        let answer = if k == 0 {
                             gate_answer(first.0, first.1)
                         } else {
                             gate_answer(200, None)
-                        }
+                        }?;
+                        Ok((answer, sent))
                     }
                 },
                 |sent| {
@@ -2754,6 +2759,39 @@ mod tests {
                 "case {n}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn two_requests_in_one_turn_can_each_renew_the_lease_they_sent() {
+        use std::cell::{Cell, RefCell};
+
+        let current = Cell::new(1);
+        let sent_tokens = RefCell::new(Vec::new());
+        for stale in [1, 2] {
+            let answer = with_lease_renewal(
+                || {
+                    let sent = current.get();
+                    sent_tokens.borrow_mut().push(sent);
+                    async move {
+                        let answer = if sent == stale {
+                            gate_answer(409, Some("lease_unknown"))
+                        } else {
+                            gate_answer(200, None)
+                        }?;
+                        Ok((answer, Some(sent.to_string())))
+                    }
+                },
+                |sent| {
+                    assert_eq!(sent, stale.to_string());
+                    current.set(stale + 1);
+                    std::future::ready(true)
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(answer.status(), reqwest::StatusCode::OK);
+        }
+        assert_eq!(sent_tokens.into_inner(), [1, 2, 2, 3]);
     }
 
     #[test]
