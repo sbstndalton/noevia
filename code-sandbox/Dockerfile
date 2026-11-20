@@ -15,7 +15,7 @@
 FROM node:22-bookworm-slim AS sandbox-bridge-src
 COPY sandbox-bridge.lock /lock
 RUN --mount=type=secret,id=gh_read,required=true set -e; eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256)=[0-9a-f]+$' /lock)"; \
-    node -e 'const t=require("fs").readFileSync("/run/secrets/gh_read","utf8").trim();fetch(process.argv[1],{headers:{Authorization:"Bearer "+t}}).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.arrayBuffer()}).then(b=>require("fs").writeFileSync("/rs.tgz",Buffer.from(b))).catch(e=>{console.error(e.message);process.exit(1)})' \
+    node -e 'const t=require("fs").readFileSync("/run/secrets/gh_read","utf8").trim();if(!t){console.error("empty gh_read secret");process.exit(1)}fetch(process.argv[1],{headers:{Authorization:"Bearer "+t}}).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.arrayBuffer()}).then(b=>require("fs").writeFileSync("/rs.tgz",Buffer.from(b))).catch(e=>{console.error(e.message);process.exit(1)})' \
       "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF"; \
     echo "$NOEVIA_RS_SHA256  /rs.tgz" | sha256sum -c -; \
     mkdir /rs && tar -xzf /rs.tgz --strip-components=1 -C /rs && rm /rs.tgz
@@ -38,7 +38,7 @@ ARG NATIVE_SUPERVISOR_RS_SHA256=18add3ce17a73666a3673ea16d94b5b4d88b81a204cad214
 RUN --mount=type=secret,id=gh_read,required=true set -eu; \
     printf '%s\n' "$NATIVE_SUPERVISOR_RS_REF" | grep -Eq '^[0-9a-f]{40}$'; \
     printf '%s\n' "$NATIVE_SUPERVISOR_RS_SHA256" | grep -Eq '^[0-9a-f]{64}$'; \
-    node -e 'const t=require("fs").readFileSync("/run/secrets/gh_read","utf8").trim();fetch(process.argv[1],{headers:{Authorization:"Bearer "+t}}).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.arrayBuffer()}).then(b=>require("fs").writeFileSync("/native-rs.tgz",Buffer.from(b))).catch(e=>{console.error(e.message);process.exit(1)})' \
+    node -e 'const t=require("fs").readFileSync("/run/secrets/gh_read","utf8").trim();if(!t){console.error("empty gh_read secret");process.exit(1)}fetch(process.argv[1],{headers:{Authorization:"Bearer "+t}}).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.arrayBuffer()}).then(b=>require("fs").writeFileSync("/native-rs.tgz",Buffer.from(b))).catch(e=>{console.error(e.message);process.exit(1)})' \
       "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NATIVE_SUPERVISOR_RS_REF"; \
     echo "$NATIVE_SUPERVISOR_RS_SHA256  /native-rs.tgz" | sha256sum -c -; \
     mkdir /native-rs && tar -xzf /native-rs.tgz --strip-components=1 -C /native-rs && rm /native-rs.tgz

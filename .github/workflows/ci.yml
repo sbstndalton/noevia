@@ -34,6 +34,7 @@ jobs:
         with:
           repository: sbstndalton/noevia
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           # #1290 immutable key-only acceptance input; not a release pin.
           # Twice-fetched archive SHA256 d969984ab011b3ed45279f7d21e3a2925ad2f4fb663a3e88cb3db294c549451c.
           ref: 8937698739754e7c6cee8067b885c5a3be4f2802
@@ -42,6 +43,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-web
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           # Immutable native-fixture guard companion; not a release pin.
           ref: adacbea40d2c0181ea9074026bfb6de34db55027
           path: sib/noevia-web
@@ -49,6 +51,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           path: sib/noevia-services
       - name: Lay out the noevia-shaped workspace
         # The job default (ws/apps/web or ws/services/...) only exists after this step: since the
@@ -99,6 +102,7 @@ jobs:
           GH_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
+          : "${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}"
           eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' server/dav-parse.lock)"
           [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::dav-parse.lock NOEVIA_RS_REF is not a 40-char SHA"; exit 1; }
           # The pin must be on noevia-rs main (as noevia CI requires of every release pin), so core
@@ -110,7 +114,7 @@ jobs:
           done
           echo "dav-parse NOEVIA_RS_REF $NOEVIA_RS_REF: noevia-rs main is '$status'"
           case "$status" in identical|ahead) ;; *) echo "::error::dav-parse.lock NOEVIA_RS_REF is not reachable from sbstndalton/noevia-rs main ('$status')"; exit 1 ;; esac
-          curl -fsSL -H "Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" --proto '=https' -o "$RUNNER_TEMP/rs.tgz" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF"
           echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/rs.tgz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/rs" && tar -xzf "$RUNNER_TEMP/rs.tgz" --strip-components=1 -C "$RUNNER_TEMP/rs"
           cmp "$RUNNER_TEMP/rs/crates/dav-parse/tests/fixtures/dav-listing.v1.json" tests/fixtures/dav-listing.v1.json
@@ -167,7 +171,7 @@ jobs:
           set -euo pipefail
           helper_ref=93ccb24740c3f05d8f2861d9a356c657ba13851c
           helper_sha256=05abdc23f65d4d7533db235138cc7ed2cb1f89c87d28a5dcf41338796c0cb5c1
-          curl -fsSL -H "Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$helper_ref" -o "$RUNNER_TEMP/claim-rs.tgz"
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" --proto '=https' -o "$RUNNER_TEMP/claim-rs.tgz" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$helper_ref"
           echo "$helper_sha256  $RUNNER_TEMP/claim-rs.tgz" | sha256sum -c -
           mkdir "$RUNNER_TEMP/claim-rs"
           tar -xzf "$RUNNER_TEMP/claim-rs.tgz" --strip-components=1 -C "$RUNNER_TEMP/claim-rs"
@@ -280,16 +284,19 @@ jobs:
         with:
           repository: sbstndalton/noevia
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           path: ws
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-web
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           path: sib/noevia-web
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           path: sib/noevia-services
       - name: Lay out the noevia-shaped workspace
         # The job default (ws/apps/web or ws/services/...) only exists after this step: since the
@@ -332,6 +339,7 @@ jobs:
           GH_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
+          : "${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}"
           eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|SANDBOX_BRIDGE_WASM_SHA256)=[0-9a-f]+$' code-sandbox/sandbox-bridge.lock)"
           [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sandbox-bridge.lock NOEVIA_RS_REF is not a 40-char SHA"; exit 1; }
           # The pin must be on noevia-rs main, so core main never holds a ref from an unmerged or
@@ -343,7 +351,7 @@ jobs:
           done
           echo "sandbox-bridge NOEVIA_RS_REF $NOEVIA_RS_REF: noevia-rs main is '$status'"
           case "$status" in identical|ahead) ;; *) echo "::error::sandbox-bridge.lock NOEVIA_RS_REF is not reachable from sbstndalton/noevia-rs main ('$status')"; exit 1 ;; esac
-          curl -fsSL -H "Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" --proto '=https' -o "$RUNNER_TEMP/rs.tgz" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF"
           echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/rs.tgz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/rs" && tar -xzf "$RUNNER_TEMP/rs.tgz" --strip-components=1 -C "$RUNNER_TEMP/rs"
           cmp "$RUNNER_TEMP/rs/crates/sandbox-bridge/tests/fixtures/sandbox-bridge.v1.json" tests/fixtures/sandbox-bridge.v1.json
@@ -405,6 +413,7 @@ jobs:
         with:
           repository: sbstndalton/noevia
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 06f96d8a1ad023414a513eed3a2ba3358687bea8
           path: native-verifier-profile
       - name: Required native verifier namespace and measured-caller qualification
@@ -445,19 +454,21 @@ jobs:
         with:
           repository: sbstndalton/noevia
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
-          # #2069 immutable image recipe retains preserved differential reference inputs.
-          # Twice-fetched archive SHA256 635529d872707a36f99da68555fc637ce190aab8b962685b218b8abccafb759c.
-          ref: 11b57701442c5a73debd2b7afef8e208e82b2e1e
+          persist-credentials: false
+          # #2069/#3038: authenticated web.Dockerfile recipe (BuildKit secret gh_read) retaining preserved differential reference inputs.
+          ref: 7b7a44f564ab2e9151707b84c3ec25b9dedd114c
           path: ws
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-web
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           path: sib/noevia-web
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           path: sib/noevia-services
       - name: Lay out the noevia-shaped workspace
         # The job default (ws/apps/web or ws/services/...) only exists after this step: since the

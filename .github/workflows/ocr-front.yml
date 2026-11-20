@@ -25,6 +25,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-web
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           # sbstndalton/noevia#1275: reproducible web input at authoritative main.
           ref: e80b44931f7b6062d0c99644932d450bb6cca848
           path: web
@@ -34,6 +35,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-rs
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           # Immutable acceptance input for the native embedding/outbox/media owner.
           # Its compiled features include rust-media-background-v1, required by Core boot.
           # Acceptance input only; release ancestry and checksum gates are unchanged.
@@ -45,6 +47,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-rs
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 455697889bdf8a297cdcb22639e605e12d718609
           path: rs-fixtures
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -70,11 +73,12 @@ jobs:
           GH_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
+          : "${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}"
           eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' core/server/dav-parse.lock)"
           [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]]
           status=$(gh api "repos/sbstndalton/noevia-rs/compare/$NOEVIA_RS_REF...main" --jq .status)
           case "$status" in identical|ahead) ;; *) echo "Required WASM pin is not on main"; exit 1 ;; esac
-          curl -fsSL -H "Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/wasm-rs.tgz"
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" --proto '=https' -o "$RUNNER_TEMP/wasm-rs.tgz" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF"
           echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/wasm-rs.tgz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/wasm-rs"
           tar -xzf "$RUNNER_TEMP/wasm-rs.tgz" --strip-components=1 -C "$RUNNER_TEMP/wasm-rs"

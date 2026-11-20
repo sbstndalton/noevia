@@ -32,6 +32,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-rs
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.catalog.outputs.ref }}
           path: canonical-rs
       - name: Generated mirror and Rust code match canonical bytes
