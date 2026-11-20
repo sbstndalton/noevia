@@ -171,7 +171,11 @@ impl Owned {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut leader = Leader(command.spawn()?);
+        let mut leader = Leader(
+            command
+                .spawn()
+                .map_err(|e| format!("spawn {program}: {e}"))?,
+        );
         let stdout = leader.0.stdout.take().ok_or("child stdout absent")?;
         let stderr = leader.0.stderr.take().ok_or("child stderr absent")?;
         let owned = Self {
@@ -566,6 +570,7 @@ fn session(base: &Base, data: &Path) -> Result<(Client, Client)> {
     )?;
     Ok((admin, member))
 }
+
 fn run_mode(
     core: &Path,
     app: &Path,
@@ -688,7 +693,14 @@ fn run_mode(
         .env(
             "NOEVIA_LEGACY_UPSTREAM",
             format!("http://127.0.0.1:{core_port}"),
-        );
+        )
+        // This differential runs the front before the frozen oracle core (core.ref). Since 6c653d38
+        // the front answers /api/model-manager itself unless this is `node`, and its writes first
+        // clear core's scan cache through an endpoint only the paired core (front-core.ref) has, so
+        // here they would fail closed with 502. The step qualifies the native prompt binary behind
+        // Node's proxy, so it runs at the rollback value; tests/model_manager_proxy.rs covers the
+        // front's own proxy.
+        .env("NOEVIA_RUST_MODEL_MANAGER", "node");
     let mut front = Owned::spawn(front)?;
     ready(
         &base,
@@ -830,7 +842,13 @@ fn run_mode(
             child.pump()?;
         }
         let response = admin.call(&base, method, path, body.as_bytes(), true)?;
-        require(response.status == status, "actual public prompt status")?;
+        require(
+            response.status == status,
+            &format!(
+                "actual public prompt status {mode} {method} {path}: expected {status}, observed {}",
+                response.status
+            ),
+        )?;
         require(
             response
                 .header("cache-control")
@@ -988,6 +1006,7 @@ fn main() -> Result<()> {
     );
     Ok(())
 }
+
 #[cfg(test)]
 mod tests {
     #![allow(
