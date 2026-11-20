@@ -1,12 +1,11 @@
-//! The model decider beside core's pick, observed only (`crates/model-decider`).
+//! The model decider for handed-off Automatic turns (`crates/model-decider`).
 //!
-//! Core still names the role that answers an Automatic turn (chat.cjs, auto-router.cjs,
-//! system-one-router.cjs). With the switch on, a turn core handed to the native executor
-//! (chat_native.rs) is read a second time here: the account's roles, the model the front last saw
-//! loaded and the request's shape go to `model_decider::decide`, and one line says what it would
-//! pick and whether that is core's role. Nothing uses the pick: the turn runs from core's frame as
-//! before, and the reading never delays it (a blocking thread after the turn has started, at most
-//! [`MAX_RUNNING`] at a time, the rest skipped).
+//! Core prepares the turn and names who chose its role in `route.source` (chat.cjs, auto-router.cjs,
+//! system-one-router.cjs). When core's decision model chose in time (`decision_model`) or another
+//! path kept core's pick, the decider reads the turn beside core's pick on a blocking thread (at
+//! most [`MAX_RUNNING`] at a time, the rest skipped) and logs whether it agrees without delaying
+//! the turn. When core's decision model did not choose (`decision_model_unavailable` or
+//! `decision_model_timeout`), [`apply`] runs the decider and uses its pick for the turn.
 //!
 //! The line holds no text of the turn: `model decider: pick=<role> source=<s> reason=<code>
 //! task=<t> difficulty=<d> sure=<0|1> hinted=<0|1> images=<0|1> tools=<0|1> need=<tokens>
@@ -245,11 +244,17 @@ fn evaluate(
         .collect();
     let request = Request {
         message: &seen.message,
-        hint: match seen.core {
-            Some("fast") => Some(Hint::Fast),
-            Some("smart") => Some(Hint::Smart),
-            Some("code") => Some(Hint::Code),
-            _ => None,
+        // Only pass core's role as a decision-model hint when core did not fall back;
+        // on unavailable/timeout, core's role came from the legacy fallback, not the decision model.
+        hint: if seen.source.falls_back() {
+            None
+        } else {
+            match seen.core {
+                Some("fast") => Some(Hint::Fast),
+                Some("smart") => Some(Hint::Smart),
+                Some("code") => Some(Hint::Code),
+                _ => None,
+            }
         },
         has_images: seen.has_images,
         needs_tools: seen.needs_tools,
@@ -509,6 +514,21 @@ mod tests {
             TableState::Ready(table),
         );
         assert_eq!(picked, None);
+    }
+
+    #[test]
+    fn fallback_does_not_pass_cores_role_as_a_decision_model_hint() {
+        let table = table().as_ref().unwrap();
+        let unsure = "Yesterday evening the copper lantern beside the wooden pier swayed gently.";
+        let fb = with_source(
+            frame(unsure, "fast", true, true),
+            "decision_model_unavailable",
+        );
+        let (_, fb_line) = choice(&fb, &roles(), TableState::Ready(table));
+        assert!(fb_line.contains(" hinted=0 "), "{fb_line}");
+        let dm = with_source(frame(unsure, "fast", true, true), "decision_model");
+        let dm_line = line(&dm, &roles(), Some(FAST));
+        assert!(dm_line.contains(" hinted=1 "), "{dm_line}");
     }
 
     #[test]
