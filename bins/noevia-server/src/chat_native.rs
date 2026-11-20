@@ -35,7 +35,8 @@
 //!   store, usage and prefill samples (with NOEVIA_RUST_CHAT_SAVES the title store, and with
 //!   NOEVIA_RUST_USAGE_WRITES too the usage records, are this process's own: chat_saves.rs);
 //! - this process: the account's state files and partial (its workspace directory), the tool policy,
-//!   the audit log, the transcript append and the tombstones, and the approval registry (S9).
+//!   the audit log, the transcript append and the tombstones, and the approval registry (S9); the framing
+//!   reasoner, the reasoning trace and the tool gate's log (chat_framing_native.rs).
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -78,9 +79,9 @@ const FORWARD_QUEUE: usize = 1024 * 1024;
 const BRIDGE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Core's step supervisor answers within its own deadline (step-supervision.cjs: at most 2 s); later is `continue`.
 const SUPERVISE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Core's framing reasoner answers within its own deadline (framing-reasoner.cjs: the decision timeout, 6 s by
-/// default) after its budget check; later is a skip (the raw result goes on, as on any skip).
-const CONDENSE_TIMEOUT: Duration = Duration::from_secs(60);
+/// The reasoning trace's write is awaited at most this long before `done` (the write itself is bounded by the
+/// trace cap); later, the reply goes on.
+const TRACE_WAIT: Duration = Duration::from_secs(2);
 /// Core's grant check for a native turn's write (rust-chat-native.cjs GRANT_PATH; D17).
 const GRANT_PATH: &str = "/internal/chat/tools/grant";
 /// Core's revoke of the chat's grant (rust-chat-native.cjs REVOKE_PATH; Node's revokeChatGrant).
@@ -1452,9 +1453,9 @@ impl Host for FrontHost {
             r = r.timeout(Duration::from_millis(ms));
         }
         self.end_hold();
-        let send = r.send();
+        let send = send_bounded(r, request.first_byte_ms);
         let answer = tokio::select! {
-            a = send => a.map_err(|e| e.without_url().to_string())?,
+            a = send => a?,
             () = closed(&self.tx) => return Err("This operation was aborted".into()),
         };
         let headers = answer
@@ -1483,24 +1484,17 @@ impl Host for FrontHost {
         let Some(response) = body.response.as_mut() else {
             return Read::End;
         };
-        let next = response.chunk();
-        let limit = async {
-            match idle_ms {
-                Some(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
-                None => std::future::pending().await,
-            }
-        };
         tokio::select! {
-            r = next => match r {
-                Ok(Some(b)) => Read::Chunk(b.to_vec()),
-                Ok(None) => Read::End,
-                Err(e) => Read::Failed(e.without_url().to_string()),
+            r = chunk_within(response, idle_ms) => match r {
+                Some(Ok(Some(b))) => Read::Chunk(b.to_vec()),
+                Some(Ok(None)) => Read::End,
+                Some(Err(e)) => Read::Failed(e.without_url().to_string()),
+                None => {
+                    // The round's own abort (chat.cjs roundAbort): the engine connection is let go.
+                    body.response = None;
+                    Read::Idle
+                }
             },
-            () = limit => {
-                // The round's own abort (chat.cjs roundAbort): the engine connection is let go.
-                body.response = None;
-                Read::Idle
-            }
             () = closed(&self.tx) => Read::Aborted,
         }
     }
@@ -1552,15 +1546,23 @@ impl Host for FrontHost {
     }
 
     fn gate_record(&self, event: &str, tool: &str) {
-        // Track R15: the tool gate's log stays core's (tool-gate.cjs record).
-        self.core_later(
-            "/internal/chat/native/gate-record",
-            js::obj([
-                ("user", js::s(self.user.clone())),
-                ("event", js::s(event)),
-                ("tool", js::s(tool)),
-            ]),
-        );
+        // tool-gate.cjs record, in this process's decision log (chat_framing_native.rs): checked first, then one
+        // of a bounded number of side writes (more are dropped: a log only).
+        use crate::chat_framing_native as framing;
+        let Some(dir) = self.app.config.data_dir.clone() else {
+            return;
+        };
+        if !framing::gate_input_ok(event, tool) {
+            return;
+        }
+        let Some(slot) = framing::SideWrite::take() else {
+            return;
+        };
+        let (event, tool) = (event.to_owned(), tool.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            framing::gate_record(&dir, &event, &tool)
+        });
     }
 
     async fn engine_busy(&self) -> bool {
@@ -1585,58 +1587,52 @@ impl Host for FrontHost {
         result_text: &str,
         model: &str,
     ) -> Option<(String, JValue)> {
-        // Track R15 (#740): core's framing reasoner through the condense op; no answer, or one not understood, is
-        // a skip (the raw framed result goes on).
-        let body = js::obj([
-            ("user", js::s(self.user.clone())),
-            ("kind", js::s(kind)),
-            ("message", js::s(message)),
-            ("tool", js::s(tool)),
-            ("resultText", js::s(result_text)),
-            ("model", js::s(model)),
-        ]);
-        match self
-            .core("/internal/chat/native/condense", &body, CONDENSE_TIMEOUT)
-            .await
-        {
-            Some((200, v)) => match (v.get("rendered").as_str(), v.get("trace")) {
-                (Some(rendered), trace @ JValue::Obj(_)) => {
-                    Some((rendered.to_string(), trace.clone()))
-                }
-                _ => None,
-            },
-            Some((status, _)) => {
-                eprintln!("chat native: the framing reasoner answered {status}; the prefetched result goes on as read");
-                None
-            }
-            None => None,
+        // #740: the framing reasoner on the gate's prefetched read, run here (chat_framing_native.rs); any skip
+        // keeps the framed raw result. Its inputs are checked before anything runs; the whole condense (reads,
+        // admission, the engine call) is bounded; the client gone, the completion stops (chat.cjs: the signal).
+        use crate::chat_framing_native as framing;
+        if !framing::condense_input_ok(kind, tool, model) {
+            return None;
         }
+        let cancel = framing_reasoner::Cancel::new();
+        let logs = framing::Logs::default();
+        let run = async {
+            let reasoner = framing::FrontReasoner::new(Arc::clone(&self.app), logs.clone()).await;
+            framing::condense(&reasoner, kind, message, tool, result_text, model, &cancel).await
+        };
+        let budget = Duration::from_millis(framing::CONDENSE_BUDGET_MS);
+        let out = tokio::select! {
+            r = tokio::time::timeout(budget, run) => r.ok().flatten(),
+            () = self.gone() => None,
+        };
+        cancel.cancel();
+        logs.flush(self.app.config.data_dir.clone());
+        out
     }
 
     async fn reasoner_trace(&self, trace: &JValue, answer_chars: f64, answer_ms: f64) {
-        // Track R15 (#740): the opt-in trace stays core's (the person's preference and their workspace's file),
-        // written before `done` as chat.cjs writes it; a trace never changes the reply.
-        let body = js::obj([
-            ("user", js::s(self.user.clone())),
-            ("trace", trace.clone()),
-            ("answerChars", js::n(answer_chars)),
-            ("answerMs", js::n(answer_ms)),
-        ]);
-        match self
-            .core(
-                "/internal/chat/native/reasoner-trace",
-                &body,
-                BRIDGE_TIMEOUT,
-            )
-            .await
-        {
-            Some((204, _)) | None => {}
-            Some((status, _)) => {
-                eprintln!(
-                    "chat native: core answered {status} to the reasoning trace; it is not kept"
-                );
-            }
+        // #740: the person's opt-in trace, in their workspace (chat_framing_native.rs), written before `done` as
+        // chat.cjs writes it; a trace never changes the reply. Checked first, one of a bounded number of side
+        // writes, awaited at most TRACE_WAIT; only for an account that still stands.
+        use crate::chat_framing_native as framing;
+        if !framing::trace_valid(trace, answer_chars, answer_ms) {
+            return;
         }
+        let Some(slot) = framing::SideWrite::take() else {
+            return;
+        };
+        let (dir, data, user, trace) = (
+            self.user_dir.clone(),
+            self.data_dir.clone(),
+            self.user.clone(),
+            trace.clone(),
+        );
+        let write = tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            crate::project_file_read::account_active(&data, &user)
+                && framing::reasoner_trace(&data, &dir, &trace, answer_chars, answer_ms)
+        });
+        let _ = tokio::time::timeout(TRACE_WAIT, write).await;
     }
 
     async fn supervise(&self, round: i32, outputs: &[JValue], goal: &str, wrote: bool) -> String {
@@ -2297,6 +2293,35 @@ fn skills_of(v: &JValue) -> Option<Vec<Skill>> {
 }
 
 /// Resolves once the client has gone (the response body dropped).
+/// Sends a request, bounding only the connect and the response headers by `first_byte_ms` (the body is
+/// never cut by it, unlike reqwest's total `timeout`).
+async fn send_bounded(
+    r: reqwest::RequestBuilder,
+    first_byte_ms: Option<u64>,
+) -> Result<reqwest::Response, String> {
+    let sent = match first_byte_ms {
+        Some(ms) => tokio::time::timeout(Duration::from_millis(ms), r.send())
+            .await
+            .map_err(|_| "timed out waiting for the engine".to_string())?,
+        None => r.send().await,
+    };
+    sent.map_err(|e| e.without_url().to_string())
+}
+
+/// The next body chunk, or `None` when `idle_ms` passes without one.
+async fn chunk_within(
+    response: &mut reqwest::Response,
+    idle_ms: Option<u64>,
+) -> Option<Result<Option<Bytes>, reqwest::Error>> {
+    let next = response.chunk();
+    match idle_ms {
+        Some(ms) => tokio::time::timeout(Duration::from_millis(ms), next)
+            .await
+            .ok(),
+        None => Some(next.await),
+    }
+}
+
 async fn closed(tx: &mpsc::UnboundedSender<Bytes>) {
     tx.closed().await;
 }
@@ -2322,6 +2347,89 @@ fn uuid_v4() -> String {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A one-connection engine on loopback: `script` writes what it likes after the request is read.
+    async fn engine<F, Fut>(script: F) -> String
+    where
+        F: FnOnce(tokio::net::TcpStream) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send,
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            script(sock).await;
+        });
+        url
+    }
+
+    fn post(url: &str) -> reqwest::RequestBuilder {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(url)
+            .body("{}")
+    }
+
+    #[tokio::test]
+    async fn slow_headers_are_refused_at_the_first_byte_deadline() {
+        let url = engine(|_sock| async move {
+            // The socket stays open, no header sent.
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            drop(_sock);
+        })
+        .await;
+        let t = std::time::Instant::now();
+        let e = send_bounded(post(&url), Some(200)).await.unwrap_err();
+        assert_eq!(e, "timed out waiting for the engine");
+        assert!(t.elapsed() < Duration::from_secs(3));
+    }
+
+    #[tokio::test]
+    async fn a_stream_longer_than_the_deadline_with_chunks_flowing_completes() {
+        let url = engine(|mut sock| async move {
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+                .await;
+            for _ in 0..6 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let _ = sock.write_all(b"1\r\nx\r\n").await;
+            }
+            let _ = sock.write_all(b"0\r\n\r\n").await;
+        })
+        .await;
+        // The deadline (250 ms) is shorter than the whole stream (about 600 ms).
+        let mut r = send_bounded(post(&url), Some(250)).await.unwrap();
+        let mut got = 0;
+        while let Some(c) = chunk_within(&mut r, Some(1000)).await.unwrap().unwrap() {
+            got += c.len();
+        }
+        assert_eq!(got, 6);
+    }
+
+    #[tokio::test]
+    async fn an_idle_stream_ends_at_the_idle_limit() {
+        let url = engine(|mut sock| async move {
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n")
+                .await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        })
+        .await;
+        let mut r = send_bounded(post(&url), Some(1000)).await.unwrap();
+        assert!(chunk_within(&mut r, Some(200))
+            .await
+            .unwrap()
+            .unwrap()
+            .is_some());
+        let t = std::time::Instant::now();
+        assert!(chunk_within(&mut r, Some(200)).await.is_none());
+        assert!(t.elapsed() < Duration::from_secs(3));
+    }
 
     #[test]
     fn routed_local_reads_unset_0_and_1_and_names_the_token_only_when_on() {

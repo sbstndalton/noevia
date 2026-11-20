@@ -733,6 +733,7 @@ pub fn router_with_app(
     router = router.merge(crate::autotune_runner::core_routes(
         store.clone(),
         app.as_ref().and_then(|a| a.config.autotune.clone()),
+        app.as_ref().and_then(|a| a.config.autoengine.clone()),
     ));
     // Port contract 2026-11-04 S9: the chat approval registry (approval_registry.rs).
     for op in ["open", "wait", "cancel", "granted", "redeem", "revoke"] {
@@ -1396,7 +1397,7 @@ async fn providers_reseal(store: Store, headers: HeaderMap, raw: Bytes) -> Respo
         };
         let data_dir = store.data_dir.clone();
         let done = tokio::task::spawn_blocking(move || {
-            let keys = crate::provider_routes::load_keys(&data_dir)?;
+            let keys = crate::provider_deployment::load_keys(&data_dir)?;
             Some(run(&data_dir, &scope, &keys, fresh_nonce))
         })
         .await;

@@ -40,10 +40,10 @@
 //! and is now `400 no such provider`; a provider save could not lose a concurrent writer's rows
 //! because Node rewrote its whole cached list, which the locked read-modify-write here cannot.
 
+use crate::provider_deployment::{deployment_from, load_keys, nonce, Deployment};
 use crate::provider_files::{self, CHATGPT_ID, CHATGPT_KIND};
 use crate::provider_test_routes::{
-    default_provider_id, endpoint_approved, http_prefixed, or_empty, origin_of, read_body,
-    trimmed_address, BodyError,
+    endpoint_approved, http_prefixed, or_empty, origin_of, read_body, trimmed_address, BodyError,
 };
 use crate::{identity, reply, App};
 use axum::body::Body;
@@ -298,62 +298,8 @@ fn trial_terms_host(row: &JValue) -> bool {
 // ---------------------------------------------------------------------------------------------
 // The deployment's default row and the merged view.
 
-/// What core index.cjs reads from the environment for the default provider row.
-struct Deployment {
-    id: String,
-    label: String,
-    base_url: String,
-    key: Zeroizing<String>,
-    /// `MODEL_MANAGER_KIND`, as read (the engine capabilities match it exactly).
-    kind: String,
-    /// core `modelManager.enabled`: the kind (any case) is `lemonade` or `llamacpp`.
-    manager_enabled: bool,
-}
-
 fn deployment() -> Deployment {
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let kind = env("MODEL_MANAGER_KIND").unwrap_or_else(|| {
-        if env("LEMONADE_BASE_URL").is_some() {
-            "lemonade".into()
-        } else {
-            "none".into()
-        }
-    });
-    Deployment {
-        id: default_provider_id(),
-        label: env("DEFAULT_PROVIDER_LABEL").unwrap_or_else(|| "Local inference".into()),
-        base_url: env("INFERENCE_BASE_URL")
-            .or_else(|| env("LEMONADE_BASE_URL"))
-            .unwrap_or_else(|| "http://host.docker.internal:11434".into()),
-        key: Zeroizing::new(
-            env("INFERENCE_API_KEY")
-                .or_else(|| env("LEMONADE_API_KEY"))
-                .unwrap_or_default(),
-        ),
-        manager_enabled: matches!(kind.to_lowercase().as_str(), "lemonade" | "llamacpp"),
-        kind,
-    }
-}
-
-impl Deployment {
-    /// The row core's workspace puts first in every view: `{ ...defaultProvider, shared: true }`.
-    fn row(&self) -> JValue {
-        let mut items = vec![
-            ("id".to_string(), JValue::Str(self.id.clone())),
-            ("label".to_string(), JValue::Str(self.label.clone())),
-            ("baseUrl".to_string(), JValue::Str(self.base_url.clone())),
-            ("apiKey".to_string(), JValue::Str(self.key.to_string())),
-            ("shared".to_string(), JValue::Bool(true)),
-        ];
-        // core providers.cjs `engineCapabilities(kind)`.
-        if self.kind == "llamacpp" {
-            items.push((
-                "capabilities".into(),
-                JValue::obj([("jsonSchemaParam", JValue::Bool(true))]),
-            ));
-        }
-        JValue::Obj(items)
-    }
+    deployment_from(|k| std::env::var(k).ok())
 }
 
 /// One row of the merged view with its key opened.
@@ -363,13 +309,6 @@ struct ViewRow {
     /// The stored key could not be opened on this server (#782).
     unreadable: bool,
     from_shared_file: bool,
-}
-
-pub(crate) fn load_keys(data_dir: &Path) -> Option<SecretKeys> {
-    let previous = std::env::var("SECRETS_KEY_PREVIOUS")
-        .ok()
-        .map(Zeroizing::new);
-    server_auth::secrets::load_existing(data_dir, previous.as_deref().map(String::as_str)).ok()
 }
 
 /// core workspace.cjs `openProviderKey`: the opened key, and whether it could not be opened.
@@ -502,12 +441,6 @@ fn list_row(row: &ViewRow, dep: &Deployment, connection: &str) -> JValue {
 
 // ---------------------------------------------------------------------------------------------
 // Sealing.
-
-pub(crate) fn nonce() -> [u8; 12] {
-    let mut out = [0u8; 12];
-    OsRng.fill_bytes(&mut out);
-    out
-}
 
 /// secrets.cjs `encrypt(value)` (unbound, `enc:v1`); an empty value stays empty.
 fn seal_key(keys: Option<&SecretKeys>, plain: &str) -> Result<String, ()> {

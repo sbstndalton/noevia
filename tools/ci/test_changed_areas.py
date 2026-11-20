@@ -190,14 +190,37 @@ class Synthetic(unittest.TestCase):
                            cwd=REPO, capture_output=True, text=True, check=True)
         self.assertTrue(json.loads(r.stdout)["full"])
 
+    def test_metadata_failure_names_its_cause(self):
+        with tempfile.TemporaryDirectory(prefix="changed-areas-") as d:
+            pathlib.Path(d, "Cargo.toml").write_text("[package\n")
+            with self.assertRaises(RuntimeError) as cm:
+                changed_areas.workspace(pathlib.Path(d))
+        msg = str(cm.exception)
+        self.assertRegex(msg, r"^cargo metadata exited [1-9]\d*: \S")
+        self.assertIn("Cargo.toml", msg)
+        self.assertLessEqual(len(msg), 700)
+
+    def test_diagnostic_is_one_bounded_printable_line(self):
+        self.assertEqual(changed_areas.diagnostic("error: a\n\x1b[1mb\t c\n"), "error: a [1mb c")
+        long = changed_areas.diagnostic("x" * 5000 + " end")
+        self.assertTrue(long.startswith("...") and long.endswith(" end") and len(long) == 603)
+
+    def test_metadata_uses_an_installed_toolchain(self):
+        # Never a channel rustup would have to fetch: the build hosts are offline.
+        name = changed_areas.installed_toolchain()
+        if name is not None:
+            listed = subprocess.run(["rustup", "toolchain", "list"], capture_output=True, text=True,
+                                    check=True).stdout
+            self.assertTrue(name == "stable" or name in listed.split(), (name, listed))
+
 
 
 class WorkflowCachePolicy(unittest.TestCase):
     """Main-only cache saves and one main group per workflow (CI throughput, 2026-11-13).
 
     Pull-request caches are scoped to their PR, so saving them only evicts main's caches under the
-    10 GB repository cap and leaves later jobs cold. Push runs share one group per workflow so a newer
-    merge replaces a waiting main run instead of a superseded one being cancelled halfway.
+    10 GB repository cap and leaves later jobs cold. Push runs either share one group per workflow (a newer
+    merge replaces a waiting main run) or get one group per run that is never cancelled (7a540948).
     """
 
     def _workflows(self):
@@ -216,11 +239,19 @@ class WorkflowCachePolicy(unittest.TestCase):
                     self.assertIn("save-if: ${{ github.event_name == 'push' }}", block, f"{f}:{i + 1}")
 
     def test_push_runs_group_by_branch_not_commit(self):
+        # Since 7a540948 most workflows group one per pull-request head and one per main run, never
+        # cancelling (main runs are never replaced); the others still share one group per branch.
+        # A group per bare commit (github.sha) stays refused either way.
+        per_run = "format('run-{0}', github.run_id) }}"
         for f, text in self._workflows():
             if "concurrency:" not in text:
                 continue
             self.assertNotIn("|| github.sha }}", text, f)
-            self.assertIn("|| github.ref }}", text, f)
+            if per_run in text:
+                self.assertIn("github.event.pull_request.head.sha", text, f)
+                self.assertIn("cancel-in-progress: false", text, f)
+            else:
+                self.assertIn("|| github.ref }}", text, f)
 
 if __name__ == "__main__":
     unittest.main()

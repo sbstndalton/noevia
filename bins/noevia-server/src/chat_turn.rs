@@ -125,8 +125,9 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         admin: authn.user.role == server_auth::Role::Admin,
         diary: authn.user.diary_enabled,
     };
-    // The harness flag is read only for a Cowork request that got that far.
-    let verdict = match chat_edge::check(&bytes, account, || None) {
+    // The harness flag is read only for a Cowork request that got that far. `harness` is what was
+    // read (`None`: unread, or unreadable).
+    let (verdict, harness) = match chat_edge::check(&bytes, account, || None) {
         chat_edge::Verdict::Cowork => {
             let a = Arc::clone(app);
             let reading = tokio::task::spawn_blocking(move || chat_edge::harness_blocking(&a));
@@ -134,20 +135,30 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 return chat_admission::lost_answer(chat_admission::Gate::Chat);
             };
             let harness = harness.ok().flatten();
-            chat_edge::check(&bytes, account, || harness)
+            (chat_edge::check(&bytes, account, || harness), harness)
         }
-        other => other,
+        other => (other, None),
     };
     let target = match verdict {
         chat_edge::Verdict::Turn => TURN_PATH,
         chat_edge::Verdict::Cowork => chat_edge::COWORK_PATH,
         chat_edge::Verdict::Refuse(status, text) => return reply::json_text(status, text, true),
     };
-    // Track R7 leftover (council p1, noevia#2671): with NOEVIA_CODE_EXECUTOR=rust, NOEVIA_RUST_COWORK=1
-    // and core saying the front owns Code, the Cowork start is the front's own Code service's (code_routes.rs `cowork`); otherwise
-    // it goes to Core as before. The start runs to its end under the gate (a task it made must not
-    // be answered as lost), then the gate is given back: the task holds its own lease.
-    if target == chat_edge::COWORK_PATH {
+    // Track R7 leftover (council p1, noevia#2671): with core saying the front owns Code, the Cowork
+    // start is the front's own Code service's (code_routes.rs `cowork`); otherwise it goes to Core,
+    // which refuses it (409) since it runs no Code tasks.
+    //
+    // Only a start whose harness flag was read as on (noevia#2675 item 2): when the setting could
+    // not be read, chat_edge.rs let the start through without its project check, leaving the
+    // decision to Core, whose own checks answer it (409 outside a project or with the harness off,
+    // as routes/chat.cjs `coworkRefusal`); the front must not start a harness it could not see on,
+    // nor answer an empty project id with its 404.
+    //
+    // The start runs to its end under the gate, unwatched (noevia#2675 item 1, a named difference
+    // in code_routes.rs `cowork`): a task it made must not be answered as lost, and a client that
+    // leaves drops this future (and so the gate's lease) while the blocking start finishes on its
+    // own. Then the gate is given back at once, before the answer: the task holds its own lease.
+    if front_cowork(target, harness) {
         if let Some(answer) = crate::code_routes::cowork(app, &authn, &bytes).await {
             lease.release().await;
             return answer;
@@ -249,5 +260,25 @@ pub(crate) async fn refused(
         }
         Err(gate_answer) if gate_answer.status() == StatusCode::SERVICE_UNAVAILABLE => *gate_answer,
         Err(_) => answer,
+    }
+}
+
+/// Whether a Cowork start may be the front's own (noevia#2675 item 2): only a start to Cowork whose
+/// harness flag was read as on. An unread flag (`None`) or an off one leaves the start to Core.
+fn front_cowork(target: &str, harness: Option<bool>) -> bool {
+    target == chat_edge::COWORK_PATH && harness == Some(true)
+}
+
+#[cfg(test)]
+mod front_cowork_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_cowork_start_with_the_harness_read_as_on_is_the_fronts() {
+        assert!(front_cowork(chat_edge::COWORK_PATH, Some(true)));
+        // noevia#2825 item 1: the unread setting goes to Core, as an off one does.
+        assert!(!front_cowork(chat_edge::COWORK_PATH, None));
+        assert!(!front_cowork(chat_edge::COWORK_PATH, Some(false)));
+        assert!(!front_cowork(TURN_PATH, Some(true)));
     }
 }

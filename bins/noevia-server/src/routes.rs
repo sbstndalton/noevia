@@ -637,6 +637,16 @@ pub fn route_for(path: &str) -> Option<&'static Route> {
     ROUTES.iter().find(|r| r.catch_all)
 }
 
+/// Whether a native handler takes `method path` exactly: a route row names the method, and the path
+/// is the row's shape without the matcher's trailing-slash tolerance (a handler hands a trailing
+/// slash, like any path it does not own, to the legacy proxy).
+pub fn takes_exactly(method: &str, path: &str) -> bool {
+    route_for(path).is_some_and(|r| {
+        (r.methods.is_empty() || r.methods.contains(&method))
+            && (path.len() <= 1 || !path.ends_with('/'))
+    })
+}
+
 /// What answers `method path` with every deployment switch off (sign-in, the account, the front
 /// read routes, the project routes and the export are Rust's regardless): a native handler, or `None` for the legacy proxy.
 pub fn dispatch(method: &str, path: &str) -> Option<Native> {
@@ -1132,15 +1142,17 @@ mod tests {
         }
     }
     #[test]
-    fn reasoning_owns_only_put_always() {
+    fn reasoning_owns_get_and_put_always() {
         let on = Switches::default();
-        for m in ["GET", "HEAD", "POST", "PATCH", "DELETE", "OPTIONS"] {
+        for m in ["HEAD", "POST", "PATCH", "DELETE", "OPTIONS"] {
             assert_eq!(dispatch_under(m, "/api/reasoning-settings", on), None);
         }
-        assert_eq!(
-            dispatch_under("PUT", "/api/reasoning-settings", on),
-            Some(Native::ReasoningSettings)
-        );
+        for m in ["GET", "PUT"] {
+            assert_eq!(
+                dispatch_under(m, "/api/reasoning-settings", on),
+                Some(Native::ReasoningSettings)
+            );
+        }
     }
 
     // #1071: only these two context methods are permanently native.

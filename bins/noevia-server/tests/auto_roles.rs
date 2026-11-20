@@ -331,7 +331,7 @@ async fn a_missing_or_damaged_roles_file_is_not_configured_and_each_read_is_fres
 }
 
 #[tokio::test]
-async fn the_first_request_of_an_account_makes_its_directory_and_only_the_get_is_the_fronts() {
+async fn the_first_request_of_an_account_makes_its_directory_and_no_method_reaches_node() {
     let dir = data();
     std::fs::remove_dir(dir.path().join("users").join(B)).unwrap();
     fresh(dir.path(), CATALOGUE);
@@ -339,7 +339,8 @@ async fn the_first_request_of_an_account_makes_its_directory_and_only_the_get_is
     let r = call(addr, "GET", "/api/auto-roles", COOKIE_B).await;
     assert_eq!(r.text, r#"{"configured":false,"roles":null,"missing":[]}"#);
     assert!(dir.path().join("users").join(B).is_dir());
-    // The native PUT rejects an empty body; unsupported methods still proxy to Node (dead here).
+    // The native PUT rejects an empty body; unsupported methods and shapes get Node's recorded
+    // 404 from the front's residual (Node, dead here, is never asked).
     assert_eq!(
         call(addr, "PUT", "/api/auto-roles", COOKIE_A).await.status,
         400
@@ -347,13 +348,13 @@ async fn the_first_request_of_an_account_makes_its_directory_and_only_the_get_is
     for method in ["POST", "DELETE"] {
         assert_eq!(
             call(addr, method, "/api/auto-roles", COOKIE_A).await.status,
-            502,
+            404,
             "{method}"
         );
     }
     assert_eq!(
         call(addr, "GET", "/api/auto-roles/", COOKIE_A).await.status,
-        502
+        404
     );
 }
 

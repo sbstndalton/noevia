@@ -154,11 +154,37 @@ struct CoreState {
     node_owns: bool,
     leases: Vec<String>,
     released: Vec<String>,
+    /// The leases asked for a gate (`{"gate": …}`: the chat gate's), by id.
+    gates: Vec<String>,
+    /// Leases core said had ended (a renewal answered 404): lost (the front still sends its DELETE).
+    ended: Vec<String>,
+    /// The TTL core grants a gate's lease (default 30 s): short, it is renewed often.
+    gate_ttl_ms: Option<u64>,
+    /// From the start's engine-facts call on, core ends every gate lease at its next renewal
+    /// (core restarted, or stopped holding it) while that start is still running.
+    end_gates_at_engine: bool,
+    end_gates: bool,
+    /// How long core takes to answer the engine facts (the start's one core call).
+    engine_delay: Duration,
+    /// Engine-facts calls that have come in (counted on arrival, before the answer).
+    engine_began: usize,
 }
 
 fn core_handler(state: Arc<Mutex<CoreState>>) -> Handler {
     Arc::new(move |method, path, body| {
         let ok = |v: Value| (200, "application/json", v.to_string());
+        if path == "/internal/code/engine" {
+            let delay = {
+                let mut st = state.lock().unwrap();
+                st.engine_began += 1;
+                if st.end_gates_at_engine {
+                    st.end_gates = true;
+                }
+                st.engine_delay
+            };
+            // A slow core: this connection's own task waits (the stub serves each one apart).
+            std::thread::sleep(delay);
+        }
         let mut st = state.lock().unwrap();
         match path {
             "/internal/tasks/facts" if st.node_owns => ok(json!({"enabled": true, "facts": {}})),
@@ -187,10 +213,26 @@ fn core_handler(state: Arc<Mutex<CoreState>>) -> Handler {
                 match method {
                     "PUT" => {
                         st.leases.push(id.clone());
+                        let ttl = if body.get("gate").is_some() {
+                            st.gates.push(id.clone());
+                            st.gate_ttl_ms.unwrap_or(30_000)
+                        } else {
+                            30_000
+                        };
                         (
                             201,
                             "application/json",
-                            json!({"lease": id, "ttlMs": 30_000, "headers": {}}).to_string(),
+                            json!({"lease": id, "ttlMs": ttl, "headers": {}}).to_string(),
+                        )
+                    }
+                    "POST" if st.end_gates && st.gates.contains(&id) => {
+                        if !st.ended.contains(&id) {
+                            st.ended.push(id);
+                        }
+                        (
+                            404,
+                            "application/json",
+                            json!({"error": "QA: the lease has ended."}).to_string(),
                         )
                     }
                     "DELETE" => {
@@ -362,17 +404,17 @@ async fn sandbox(mode: Arc<Mutex<Agent>>, state: Arc<Mutex<Sandbox>>) -> SocketA
 
 #[derive(Clone, Copy, Default)]
 struct Opts {
-    executor: bool,
+    /// The retired `NOEVIA_CODE_EXECUTOR` value, set as given (the front ignores it).
+    retired: Option<&'static str>,
     pipeline: bool,
     review: bool,
     /// Track R11: `NOEVIA_RUST_ENGINE_FACTS`.
     facts: Option<&'static str>,
     /// The registry puts the Code role on an inference machine.
     code_machine: bool,
-    /// `NOEVIA_FEATURE_CODE_HARNESS=true` (the chat edge reads it for a Cowork start).
-    harness: bool,
-    /// `NOEVIA_RUST_COWORK=1`: the front answers a Cowork start.
-    cowork: bool,
+    /// `NOEVIA_FEATURE_CODE_HARNESS=false` (on otherwise: the front reads the Code flag itself, area cw;
+    /// the chat edge reads it for a Cowork start).
+    harness_off: bool,
 }
 
 struct Rig {
@@ -483,9 +525,12 @@ async fn rig(o: Opts) -> Rig {
         ("CODE_HARNESS_ENDPOINT", sandbox_addr.to_string()),
         ("CODE_HARNESS_VERSION", "0.0.0-qa".into()),
         ("CODE_VERIFY_ENDPOINT", verify_addr.to_string()),
+        // The default provider the front's engine facts name for the role engine (core's
+        // `codeRoleEndpoint`): the synthetic model endpoint.
+        ("INFERENCE_BASE_URL", format!("http://{model_addr}")),
     ]);
-    if o.executor {
-        env.insert("NOEVIA_CODE_EXECUTOR", "rust".into());
+    if let Some(v) = o.retired {
+        env.insert("NOEVIA_CODE_EXECUTOR", v.into());
     }
     if o.pipeline {
         env.insert("NOEVIA_FEATURE_CODE_HARNESS", "true".into());
@@ -494,11 +539,9 @@ async fn rig(o: Opts) -> Rig {
     if o.review {
         env.insert("NOEVIA_FEATURE_PLANNER_REVIEW", "true".into());
     }
-    if o.harness {
-        env.insert("NOEVIA_FEATURE_CODE_HARNESS", "true".into());
-    }
-    if o.cowork {
-        env.insert("NOEVIA_RUST_COWORK", "1".into());
+    if !o.pipeline {
+        let on = if o.harness_off { "false" } else { "true" };
+        env.insert("NOEVIA_FEATURE_CODE_HARNESS", on.into());
     }
     if let Some(mode) = o.facts {
         env.insert("NOEVIA_RUST_ENGINE_FACTS", mode.into());
@@ -641,13 +684,16 @@ impl Rig {
         git(&self.repo, &["rev-parse", "main"])
     }
 
-    /// Every lease the tasks took was given back, and every sandbox connection closed.
+    /// Every lease the tasks took was given back (or core ended it), and every sandbox connection
+    /// closed.
     async fn quiet(&self) {
         let deadline = Instant::now() + DEADLINE;
         loop {
             let (leases, released) = {
                 let c = self.core.lock().unwrap();
-                (c.leases.clone(), c.released.clone())
+                let mut done = c.released.clone();
+                done.extend(c.ended.iter().cloned());
+                (c.leases.clone(), done)
             };
             let open = self.sandbox.lock().unwrap().open;
             if open == 0 && leases.iter().all(|l| released.contains(l)) {
@@ -712,50 +758,44 @@ async fn within(f: impl std::future::Future<Output = ()>) {
 const RUN: &str = "QA: run the tests.";
 const GREET: &str = "QA: add the greeting.";
 
-// ── 1. switch unset ─────────────────────────────────────────────────────────────────────────
+// ── 1. the front is the only Code executor ──────────────────────────────────────────────────
 
+/// No switch is read any more: with `NOEVIA_CODE_EXECUTOR` unset or `node` the actions are still
+/// the front's, never relayed to core (core has no Code routes), and core is not even asked who
+/// owns Code (the flag is the front's own, area cw) even when it would say it runs Code itself.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn switch_unset_the_actions_are_relayed_to_core_as_before() {
+async fn the_actions_are_never_relayed_to_core() {
     within(async {
-        let r = rig(Opts::default()).await;
         let task = "0123abcd-0123-4abc-8def-0123456789ab";
-        let start = json!({"repository": "qa-repo", "prompt": RUN});
+        let start = json!({"repository": "qa-none", "prompt": RUN});
         let decide = json!({"decision": "approve", "approvalId": "qa-card"});
-        for (path, body) in [
-            (r.code(""), Some(start.clone())),
-            (r.code(&format!("/{task}/approve")), Some(decide.clone())),
-            (r.code(&format!("/{task}/cancel")), None),
-        ] {
-            let (status, answer) = r.call(OWNER, "POST", &path, body.clone()).await;
-            assert_eq!(
-                (status, &answer),
-                (202, &json!({"relayed": path})),
-                "{path}"
-            );
-            let relayed: Vec<Value> = r
-                .core_seen
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|(m, p, _)| m == "POST" && *p == path)
-                .map(|(_, _, b)| b.clone())
-                .collect();
-            assert_eq!(
-                relayed,
-                vec![body.unwrap_or(Value::Null)],
-                "{path}: relayed once, the body as sent"
-            );
+        for retired in [None, Some("node")] {
+            let r = rig(Opts {
+                retired,
+                ..Opts::default()
+            })
+            .await;
+            r.core.lock().unwrap().node_owns = true;
+            for (path, body, want) in [
+                (r.code(""), Some(start.clone()), 400),
+                (
+                    r.code(&format!("/{task}/approve")),
+                    Some(decide.clone()),
+                    404,
+                ),
+                (r.code(&format!("/{task}/cancel")), None, 404),
+            ] {
+                let (status, answer) = r.call(OWNER, "POST", &path, body.clone()).await;
+                assert_eq!(status, want, "{retired:?} {path}: {answer}");
+                let seen = r.core_seen.lock().unwrap().clone();
+                assert!(
+                    seen.iter()
+                        .all(|(_, p, _)| *p != path && p != "/internal/tasks/facts"),
+                    "{retired:?} {path}: core asked {seen:?}"
+                );
+            }
+            assert_eq!(r.sandbox.lock().unwrap().prompts, 0);
         }
-        // Nothing was answered natively: no facts, no engine, no lease, no sandbox.
-        let seen = r.core_seen.lock().unwrap().clone();
-        let native = |p: &str| {
-            p.starts_with("/internal/code/")
-                || p == "/internal/tasks/facts"
-                || p.starts_with(LEASE_PATH)
-        };
-        assert!(seen.iter().all(|(_, p, _)| !native(p)), "{seen:?}");
-        assert_eq!(r.sandbox.lock().unwrap().prompts, 0);
-        assert!(!r.data.join("users").join(OWNER).join("jobs").exists());
     })
     .await;
 }
@@ -765,11 +805,7 @@ async fn switch_unset_the_actions_are_relayed_to_core_as_before() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_direct_task_runs_cancels_and_stays_in_its_tenant() {
     within(async {
-        let r = rig(Opts {
-            executor: true,
-            ..Opts::default()
-        })
-        .await;
+        let r = rig(Opts { ..Opts::default() }).await;
         *r.agent.lock().unwrap() = Agent::Ask;
         let recorded = &fixture(SERVICE)["scenarios"]["cancel-while-waiting"];
         let answers = recorded["answers"].as_array().unwrap();
@@ -921,7 +957,7 @@ async fn a_direct_task_runs_cancels_and_stays_in_its_tenant() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_planner_plans_runs_verifies_reviews_and_is_accepted_or_cancelled() {
     within(async {
-        let r = rig(Opts { executor: true, pipeline: true, ..Opts::default() }).await;
+        let r = rig(Opts { pipeline: true, ..Opts::default() }).await;
         let recorded = fixture(PIPELINE);
         let flow = &recorded["scenarios"]["planner-flow"];
         let answers = flow["answers"].as_array().unwrap();
@@ -1092,7 +1128,7 @@ async fn the_planner_plans_runs_verifies_reviews_and_is_accepted_or_cancelled() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_reviewed_direct_task_that_is_denied_is_not_accepted() {
     within(async {
-        let r = rig(Opts { executor: true, review: true, ..Opts::default() }).await;
+        let r = rig(Opts { review: true, ..Opts::default() }).await;
         let recorded = fixture(GATE);
         // Node's run of the same: the reviewer approves, the owner denies the card.
         let denied = &recorded["scenarios"]["reviewed-and-denied"];
@@ -1151,7 +1187,7 @@ async fn a_reviewed_direct_task_that_is_denied_is_not_accepted() {
     .await;
 }
 
-// ── 5. track R11: the engine facts from the front (NOEVIA_RUST_ENGINE_FACTS) ─────────────────
+// ── 5. track R11: the engine facts are the front's (NOEVIA_RUST_ENGINE_FACTS retired) ────────
 
 impl Rig {
     /// Starts a direct task and waits until its turn has run (a card waits, or it ended); then
@@ -1187,54 +1223,50 @@ impl Rig {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_front_s_engine_facts_ask_core_only_for_the_tune_state() {
+async fn the_front_s_engine_facts_ask_core_only_for_the_tune_state_whatever_the_old_switch_says() {
     within(async {
-        // Unset, core's answer decides: its `machine: false` runs the task although the registry
-        // puts the Code role on a machine.
-        let r = rig(Opts {
-            executor: true,
-            code_machine: true,
-            ..Opts::default()
-        })
-        .await;
-        let (status, started) = r.run_once().await;
-        assert_eq!(status, 202, "{started}");
-        assert_eq!(r.engine_asked(), 1);
+        // Whatever the retired switch says (unset, `core`, `rust`), the front reads the registry
+        // itself and refuses the machine's Code role before asking core anything.
+        for mode in [None, Some("core"), Some("rust")] {
+            let r = rig(Opts {
+                code_machine: true,
+                facts: mode,
+                ..Opts::default()
+            })
+            .await;
+            let (status, refused) = r.run_once().await;
+            assert_eq!(status, 409, "{mode:?}: {refused}");
+            assert!(
+                refused.to_string().contains("inference machine"),
+                "{refused}"
+            );
+            assert_eq!(
+                r.engine_asked(),
+                0,
+                "{mode:?}: no engine facts asked of core"
+            );
+        }
 
-        // `rust`: the front reads the registry itself and refuses the machine's Code role before
-        // asking core anything.
-        let r = rig(Opts {
-            executor: true,
-            code_machine: true,
-            facts: Some("rust"),
-            ..Opts::default()
-        })
-        .await;
-        let (status, refused) = r.run_once().await;
-        assert_eq!(status, 409, "{refused}");
-        assert!(
-            refused.to_string().contains("inference machine"),
-            "{refused}"
-        );
-        assert_eq!(r.engine_asked(), 0, "no engine facts asked of core");
-
-        // `rust` with the Code role here, and `shadow`: core is asked once (the tune state; the
-        // comparison) and the task runs.
+        // The Code role here (unset, `rust`, the old `shadow`): core is asked once (the tune state)
+        // and the task runs.
         // The model the task's admission lease names tells whose facts decided: core's synthetic
         // answer names `qa-model`; the account's roles file names another (or none, when the last
         // loaded model, core's, decides).
         for (mode, roles, want) in [
             (
-                "rust",
+                Some("rust"),
                 Some(r#"{"code":"qa-front-model"}"#),
                 "qa-front-model",
             ),
-            ("rust", None, "qa-model"),
-            ("shadow", Some(r#"{"code":"qa-front-model"}"#), "qa-model"),
+            (None, None, "qa-model"),
+            (
+                Some("shadow"),
+                Some(r#"{"code":"qa-front-model"}"#),
+                "qa-front-model",
+            ),
         ] {
             let r = rig(Opts {
-                executor: true,
-                facts: Some(mode),
+                facts: mode,
                 ..Opts::default()
             })
             .await;
@@ -1246,9 +1278,9 @@ async fn the_front_s_engine_facts_ask_core_only_for_the_tune_state() {
                 .unwrap();
             }
             let (status, started) = r.run_once().await;
-            assert_eq!(status, 202, "{mode}: {started}");
-            assert_eq!(r.sandbox.lock().unwrap().prompts, 1, "{mode}");
-            assert_eq!(r.engine_asked(), 1, "{mode}");
+            assert_eq!(status, 202, "{mode:?}: {started}");
+            assert_eq!(r.sandbox.lock().unwrap().prompts, 1, "{mode:?}");
+            assert_eq!(r.engine_asked(), 1, "{mode:?}");
             let leased: Vec<Value> = r
                 .core_seen
                 .lock()
@@ -1257,10 +1289,10 @@ async fn the_front_s_engine_facts_ask_core_only_for_the_tune_state() {
                 .filter(|(m, p, _)| m == "PUT" && p.starts_with(LEASE_PATH))
                 .map(|(_, _, b)| b["model"].clone())
                 .collect();
-            assert!(!leased.is_empty(), "{mode}: no lease");
+            assert!(!leased.is_empty(), "{mode:?}: no lease");
             assert!(
                 leased.iter().all(|m| m == want),
-                "{mode} {roles:?}: {leased:?}"
+                "{mode:?} {roles:?}: {leased:?}"
             );
         }
     })
@@ -1293,13 +1325,7 @@ impl Rig {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cowork_start_from_chat_is_the_front_s_task_with_node_s_answers() {
     within(async {
-        let r = rig(Opts {
-            executor: true,
-            harness: true,
-            cowork: true,
-            ..Opts::default()
-        })
-        .await;
+        let r = rig(Opts { ..Opts::default() }).await;
         *r.agent.lock().unwrap() = Agent::Ask;
         let recorded = &fixture(SERVICE)["scenarios"];
         let refusals = &recorded["refusals"]["answers"];
@@ -1416,57 +1442,25 @@ async fn a_cowork_start_from_chat_is_the_front_s_task_with_node_s_answers() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_cowork_start_goes_to_core_unless_the_front_owns_code() {
+async fn a_cowork_start_is_the_front_s_and_never_asks_core_who_owns_code() {
     within(async {
         let body = cowork(PROJECT, json!("qa-repo"), json!(RUN));
-        // Executor switch unset (NOEVIA_RUST_COWORK set): core's, as before, the body as sent.
-        let unset = rig(Opts {
-            harness: true,
-            cowork: true,
-            ..Opts::default()
-        })
-        .await;
-        // Both switches on, but core still runs Code tasks (no `owner: 'front'`): never a second writer.
-        let node = rig(Opts {
-            executor: true,
-            harness: true,
-            cowork: true,
-            ..Opts::default()
-        })
-        .await;
+        // A core that would say it runs Code tasks itself is not asked (area cw: the flag is the front's).
+        let node = rig(Opts::default()).await;
         node.core.lock().unwrap().node_owns = true;
-        // The executor's switch on and NOEVIA_RUST_COWORK unset: core's, as today in production.
-        let unflipped = rig(Opts {
-            executor: true,
-            harness: true,
-            ..Opts::default()
-        })
-        .await;
-        for (what, r) in [
-            ("switch unset", &unset),
-            ("core owns Code", &node),
-            ("NOEVIA_RUST_COWORK unset", &unflipped),
-        ] {
-            assert_eq!(
-                r.chat(body.clone()).await,
-                (202, json!({"relayed": "/internal/chat/cowork"})),
-                "{what}"
-            );
-            assert_eq!(r.asked("/internal/chat/cowork"), vec![body.clone()], "{what}");
-            assert_eq!(r.engine_asked(), 0, "{what}");
-            assert_eq!(r.sandbox.lock().unwrap().prompts, 0, "{what}");
-            assert!(
-                !r.data.join("users").join(OWNER).join("jobs").exists(),
-                "{what}: no journal"
-            );
-            r.quiet().await;
-        }
+        *node.agent.lock().unwrap() = Agent::Ask;
+        let (status, answer) = node.chat(body.clone()).await;
+        assert_eq!(status, 202, "{answer}");
+        assert_eq!(answer["mode"], json!("cowork"), "{answer}");
+        assert!(node.asked("/internal/chat/cowork").is_empty());
+        assert!(node.asked("/internal/tasks/facts").is_empty());
+        let task = node.only_journal(OWNER).await;
+        node.cancel_and_quiet(&task).await;
         // The edge's refusals stay the edge's, whoever owns Code: a member, the harness off.
         let (status, member) = node.call(MEMBER, "POST", "/api/chat", Some(body.clone())).await;
         assert_eq!(status, 403, "{member}");
         let off = rig(Opts {
-            executor: true,
-            cowork: true,
+            harness_off: true,
             ..Opts::default()
         })
         .await;
@@ -1478,6 +1472,211 @@ async fn a_cowork_start_goes_to_core_unless_the_front_owns_code() {
             )
         );
         assert!(off.asked("/internal/chat/cowork").is_empty());
+    })
+    .await;
+}
+
+// ── Cowork start: the chat gate's lease and the tenant (noevia#2675 item 1, noevia#2701) ────────
+
+impl Rig {
+    /// The leases asked for the chat gate, and every other lease (the tasks' own), as core saw them.
+    fn gate_and_task_leases(&self) -> (Vec<String>, Vec<String>) {
+        let c = self.core.lock().unwrap();
+        let tasks = c
+            .leases
+            .iter()
+            .filter(|l| !c.gates.contains(*l))
+            .cloned()
+            .collect();
+        (c.gates.clone(), tasks)
+    }
+
+    /// Whether core has this lease back: given back, or ended by core itself.
+    fn back(&self, lease: &str) -> bool {
+        let c = self.core.lock().unwrap();
+        c.released.iter().chain(c.ended.iter()).any(|l| l == lease)
+    }
+
+    /// The one task journal under `user`'s `jobs/` folder, once it is there (within the deadline).
+    async fn only_journal(&self, user: &str) -> String {
+        let jobs = self.data.join("users").join(user).join("jobs");
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            let names: Vec<String> = std::fs::read_dir(&jobs)
+                .map(|d| {
+                    d.filter_map(|e| e.ok())
+                        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+                        .filter_map(|n| n.strip_suffix(".jsonl").map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let [one] = names.as_slice() {
+                return one.clone();
+            }
+            assert!(names.len() < 2, "more than one journal: {names:?}");
+            assert!(Instant::now() < deadline, "no task journal under {user}");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    /// Cancels `task` (the owner's, in [`PROJECT`]), waits until it has ended and everything is back.
+    async fn cancel_and_quiet(&self, task: &str) {
+        let (status, cancelled) = self
+            .call(OWNER, "POST", &self.code(&format!("/{task}/cancel")), None)
+            .await;
+        assert_eq!(status, 200, "{cancelled}");
+        assert_eq!(self.ended(task).await["status"], json!("cancelled"));
+        self.quiet().await;
+    }
+}
+
+fn cowork_rig() -> Opts {
+    Opts { ..Opts::default() }
+}
+
+/// noevia#2701 item 2: the chat gate's lease is given back before the client reads the 202, while
+/// the task's own lease stays open for its run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cowork_start_gives_the_chat_gate_back_by_its_202_and_its_task_keeps_its_own_lease() {
+    within(async {
+        let r = rig(cowork_rig()).await;
+        *r.agent.lock().unwrap() = Agent::Ask;
+        let (status, answer) = r.chat(cowork(PROJECT, json!("qa-repo"), json!(RUN))).await;
+        assert_eq!(status, 202, "{answer}");
+        let task = answer["task"]["taskId"].as_str().unwrap().to_string();
+        let (gates, _) = r.gate_and_task_leases();
+        assert_eq!(
+            gates.len(),
+            1,
+            "the start took the chat gate once: {gates:?}"
+        );
+        assert!(
+            r.core.lock().unwrap().released.contains(&gates[0]),
+            "the chat gate's lease was given back before the 202 was answered"
+        );
+
+        // The run holds the task's own lease, still open while its card waits.
+        r.card(&task, "execute_command").await;
+        let (gates_now, own) = r.gate_and_task_leases();
+        assert_eq!(gates_now, gates, "nothing took the chat gate again");
+        assert!(!own.is_empty(), "the task's run took a lease of its own");
+        assert!(
+            own.iter().all(|l| !r.back(l)),
+            "the task's lease is open while it runs: {own:?}"
+        );
+        r.cancel_and_quiet(&task).await;
+    })
+    .await;
+}
+
+/// noevia#2675 item 1 (the named difference in code_routes.rs): core ends the chat gate's lease
+/// while the start is running; the start still runs to its end and is answered with its task,
+/// which runs under its own lease and is the Code panel's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cowork_start_whose_chat_gate_is_lost_midway_still_answers_with_its_task() {
+    within(async {
+        let r = rig(cowork_rig()).await;
+        *r.agent.lock().unwrap() = Agent::Ask;
+        {
+            let mut c = r.core.lock().unwrap();
+            // Renewed every 300 ms (a margin against a loaded runner before the start); ended from
+            // the start's engine-facts call on, which takes 2.5 s.
+            c.gate_ttl_ms = Some(900);
+            c.end_gates_at_engine = true;
+            c.engine_delay = Duration::from_millis(2500);
+        }
+        let (status, answer) = r.chat(cowork(PROJECT, json!("qa-repo"), json!(RUN))).await;
+        assert_eq!(status, 202, "{answer}");
+        assert_eq!(keys(&answer), ["mode", "task"]);
+        let task = answer["task"]["taskId"].as_str().unwrap().to_string();
+        let (gates, _) = r.gate_and_task_leases();
+        assert_eq!(gates.len(), 1, "{gates:?}");
+        assert!(
+            r.core.lock().unwrap().ended.contains(&gates[0]),
+            "core ended the chat gate's lease during the start"
+        );
+        assert_eq!(r.engine_asked(), 1);
+
+        // The task is the front's and runs: on the Code panel, at its card, under its own lease.
+        r.card(&task, "execute_command").await;
+        let (status, view) = r.view(OWNER, &task).await;
+        assert_eq!(status, 200, "{view}");
+        let (_, own) = r.gate_and_task_leases();
+        assert!(!own.is_empty() && own.iter().all(|l| !r.back(l)), "{own:?}");
+        assert!(r.asked("/internal/chat/cowork").is_empty());
+        r.cancel_and_quiet(&task).await;
+    })
+    .await;
+}
+
+/// noevia#2675 item 1: a client that leaves while the start is running does not stop it; the task
+/// is made, runs, is on the Code panel, and every lease (the gate's included) comes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_that_leaves_mid_cowork_start_leaves_its_task_on_the_code_panel() {
+    within(async {
+        let r = rig(cowork_rig()).await;
+        *r.agent.lock().unwrap() = Agent::Ask;
+        r.core.lock().unwrap().engine_delay = Duration::from_millis(1500);
+        let body = cowork(PROJECT, json!("qa-repo"), json!(RUN)).to_string();
+        let mut s = TcpStream::connect(r.addr).await.unwrap();
+        let req = format!(
+            "POST /api/chat HTTP/1.1\r\nHost: {a}\r\nConnection: close\r\nCookie: {c}\r\nOrigin: http://{a}\r\nX-CSRF-Token: qa-csrf\r\nContent-Type: application/json\r\nContent-Length: {n}\r\n\r\n{body}",
+            a = r.addr,
+            c = cookie(OWNER),
+            n = body.len()
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        // The start is under way (its engine-facts call came in, not yet answered); the client
+        // hangs up.
+        let deadline = Instant::now() + DEADLINE;
+        while r.core.lock().unwrap().engine_began == 0 {
+            assert!(Instant::now() < deadline, "the start never asked for the engine");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        drop(s);
+
+        let task = r.only_journal(OWNER).await;
+        r.card(&task, "execute_command").await;
+        assert_eq!(r.sandbox.lock().unwrap().prompts, 1, "the harness ran it once");
+        assert!(r.asked("/internal/chat/cowork").is_empty());
+        let (gates, _) = r.gate_and_task_leases();
+        assert_eq!(gates.len(), 1, "{gates:?}");
+        r.cancel_and_quiet(&task).await;
+    })
+    .await;
+}
+
+/// A project only the other account has.
+const THEIRS: &str = "qa-other-only";
+
+/// noevia#2701 item 1: a project id that exists only under another account is not found: 404,
+/// no journal under either account, nothing asked of the engine or the harness.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cowork_start_for_another_account_s_project_is_not_found() {
+    within(async {
+        let r = rig(cowork_rig()).await;
+        let file = r.data.join("users").join(OTHER).join("projects.json");
+        let mut doc: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let mut theirs = doc["projects"][0].clone();
+        theirs["id"] = json!(THEIRS);
+        doc["projects"].as_array_mut().unwrap().push(theirs);
+        std::fs::write(&file, doc.to_string()).unwrap();
+
+        assert_eq!(
+            r.chat(cowork(THEIRS, json!("qa-repo"), json!(RUN))).await,
+            (404, json!({"error": "project not found", "mode": "cowork"}))
+        );
+        assert_eq!(r.engine_asked(), 0, "the engine was asked nothing");
+        assert_eq!(r.sandbox.lock().unwrap().prompts, 0);
+        for user in [OWNER, OTHER] {
+            assert!(
+                !r.data.join("users").join(user).join("jobs").exists(),
+                "{user}: no journal"
+            );
+        }
+        assert!(r.asked("/internal/chat/cowork").is_empty());
+        r.quiet().await;
     })
     .await;
 }

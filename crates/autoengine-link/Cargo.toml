@@ -1,0 +1,16 @@
+[package]
+name = "autoengine-link"
+version = "0.1.0"
+description = "Noevia's thin link to the autoengine planner: runs `ae-plan plan` with a fixed argv under a deadline, reads its plan, and turns the chosen candidate plus a card's recommended sampling into preset options"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+model-card-settings = { path = "../model-card-settings" }
+rustix = { version = "=1.1.5", features = ["process"] }
+serde_json = "1"

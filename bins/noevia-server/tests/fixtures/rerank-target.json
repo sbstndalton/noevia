@@ -1,0 +1,572 @@
+{
+  "core": "df93c6238e1aece214b3a9a70f8f8622802b0ccd",
+  "cases": [
+    {
+      "kind": "settings",
+      "name": "deployment-tei",
+      "env": {
+        "RERANK_BACKEND": "tei",
+        "RERANK_BASE_URL": "http://synthetic-rerank:8080",
+        "RERANK_MODEL": "synthetic-tei",
+        "NOEVIA_FEATURE_RAG_RERANK": "true"
+      },
+      "saved": null,
+      "view": {
+        "enabled": true,
+        "choice": "tei",
+        "source": "deployment",
+        "options": [
+          {
+            "id": "tei",
+            "backend": "tei",
+            "model": "synthetic-tei"
+          }
+        ]
+      },
+      "effective": {
+        "RERANK_BACKEND": "tei",
+        "RERANK_BASE_URL": "http://synthetic-rerank:8080",
+        "RERANK_MODEL": "synthetic-tei",
+        "NOEVIA_FEATURE_RAG_RERANK": "true"
+      },
+      "target": {
+        "enabled": true,
+        "backend": "tei",
+        "baseUrl": "http://synthetic-rerank:8080",
+        "model": "synthetic-tei",
+        "shared": false,
+        "reason": null
+      }
+    },
+    {
+      "kind": "settings",
+      "name": "deployment-tei-off",
+      "env": {
+        "RERANK_BACKEND": "tei",
+        "RERANK_BASE_URL": "http://synthetic-rerank:8080",
+        "RERANK_MODEL": "synthetic-tei",
+        "NOEVIA_FEATURE_RAG_RERANK": "false"
+      },
+      "saved": null,
+      "view": {
+        "enabled": false,
+        "choice": "tei",
+        "source": "deployment",
+        "options": [
+          {
+            "id": "tei",
+            "backend": "tei",
+            "model": "synthetic-tei"
+          }
+        ]
+      },
+      "effective": {
+        "RERANK_BACKEND": "tei",
+        "RERANK_BASE_URL": "http://synthetic-rerank:8080",
+        "RERANK_MODEL": "synthetic-tei",
+        "NOEVIA_FEATURE_RAG_RERANK": "false"
+      },
+      "target": {
+        "enabled": false,
+        "backend": "tei",
+        "baseUrl": "http://synthetic-rerank:8080",
+        "model": "synthetic-tei",
+        "shared": false,
+        "reason": null
+      }
+    },
+    {
+      "kind": "settings",
+      "name": "deployment-llamacpp",
+      "env": {
+        "RERANK_BACKEND": "llamacpp",
+        "RERANK_BASE_URL": "http://synthetic-rerank-llama:8081",
+        "RERANK_MODEL": "synthetic-reranker",
+        "NOEVIA_FEATURE_RAG_RERANK": "true"
+      },
+      "saved": null,
+      "view": {
+        "enabled": true,
+        "choice": "llamacpp:synthetic-reranker",
+        "source": "deployment",
+        "options": []
+      },
+      "effective": {
+        "RERANK_BACKEND": "llamacpp",
+        "RERANK_BASE_URL": "http://synthetic-rerank-llama:8081",
+        "RERANK_MODEL": "synthetic-reranker",
+        "NOEVIA_FEATURE_RAG_RERANK": "true"
+      },
+      "target": {
+        "enabled": true,
+        "backend": "llamacpp",
+        "baseUrl": "http://synthetic-rerank-llama:8081",
+        "model": "synthetic-reranker",
+        "shared": false,
+        "reason": null
+      }
+    },
+    {
+      "kind": "settings",
+      "name": "saved-llamacpp",
+      "env": {
+        "RERANK_BACKEND": "llamacpp",
+        "RERANK_BASE_URL": "http://synthetic-rerank-llama:8081",
+        "RERANK_MODEL": "synthetic-reranker",
+        "NOEVIA_FEATURE_RAG_RERANK": "false"
+      },
+      "saved": {
+        "enabled": true,
+        "choice": "llamacpp:synthetic-reranker"
+      },
+      "view": {
+        "enabled": true,
+        "choice": "llamacpp:synthetic-reranker",
+        "source": "admin",
+        "options": []
+      },
+      "effective": {
+        "RERANK_BACKEND": "llamacpp",
+        "RERANK_BASE_URL": "http://synthetic-rerank-llama:8081",
+        "RERANK_MODEL": "synthetic-reranker",
+        "NOEVIA_FEATURE_RAG_RERANK": "true"
+      },
+      "target": {
+        "enabled": true,
+        "backend": "llamacpp",
+        "baseUrl": "http://synthetic-rerank-llama:8081",
+        "model": "synthetic-reranker",
+        "shared": false,
+        "reason": null
+      }
+    },
+    {
+      "kind": "settings",
+      "name": "saved-tei-unavailable",
+      "env": {
+        "RERANK_BACKEND": "llamacpp",
+        "RERANK_BASE_URL": "http://synthetic-rerank-llama:8081",
+        "RERANK_MODEL": "synthetic-reranker",
+        "NOEVIA_FEATURE_RAG_RERANK": "false"
+      },
+      "saved": {
+        "enabled": true,
+        "choice": "tei"
+      },
+      "view": {
+        "enabled": false,
+        "choice": "tei",
+        "source": "admin",
+        "options": []
+      },
+      "effective": {
+        "RERANK_BACKEND": "llamacpp",
+        "RERANK_BASE_URL": "http://synthetic-rerank-llama:8081",
+        "RERANK_MODEL": "synthetic-reranker",
+        "NOEVIA_FEATURE_RAG_RERANK": "false"
+      },
+      "target": {
+        "enabled": false,
+        "backend": "llamacpp",
+        "baseUrl": "http://synthetic-rerank-llama:8081",
+        "model": "synthetic-reranker",
+        "shared": false,
+        "reason": null
+      }
+    },
+    {
+      "kind": "settings",
+      "name": "saved-off-keeps-choice",
+      "env": {
+        "RERANK_BACKEND": "llamacpp",
+        "RERANK_BASE_URL": "http://synthetic-rerank-llama:8081",
+        "RERANK_MODEL": "synthetic-reranker",
+        "NOEVIA_FEATURE_RAG_RERANK": "true"
+      },
+      "saved": {
+        "enabled": false,
+        "choice": "llamacpp:synthetic-reranker"
+      },
+      "view": {
+        "enabled": false,
+        "choice": "llamacpp:synthetic-reranker",
+        "source": "admin",
+        "options": []
+      },
+      "effective": {
+        "RERANK_BACKEND": "llamacpp",
+        "RERANK_BASE_URL": "http://synthetic-rerank-llama:8081",
+        "RERANK_MODEL": "synthetic-reranker",
+        "NOEVIA_FEATURE_RAG_RERANK": "false"
+      },
+      "target": {
+        "enabled": false,
+        "backend": "llamacpp",
+        "baseUrl": "http://synthetic-rerank-llama:8081",
+        "model": "synthetic-reranker",
+        "shared": false,
+        "reason": null
+      }
+    },
+    {
+      "kind": "settings",
+      "name": "saved-tei-on-tei",
+      "env": {
+        "RERANK_BACKEND": "tei",
+        "RERANK_BASE_URL": "http://synthetic-rerank:8080",
+        "NOEVIA_FEATURE_RAG_RERANK": "false"
+      },
+      "saved": {
+        "enabled": true,
+        "choice": "tei"
+      },
+      "view": {
+        "enabled": true,
+        "choice": "tei",
+        "source": "admin",
+        "options": [
+          {
+            "id": "tei",
+            "backend": "tei",
+            "model": "gte-multilingual-reranker-base"
+          }
+        ]
+      },
+      "effective": {
+        "RERANK_BACKEND": "tei",
+        "RERANK_BASE_URL": "http://synthetic-rerank:8080",
+        "NOEVIA_FEATURE_RAG_RERANK": "true",
+        "RERANK_MODEL": "gte-multilingual-reranker-base"
+      },
+      "target": {
+        "enabled": true,
+        "backend": "tei",
+        "baseUrl": "http://synthetic-rerank:8080",
+        "model": "gte-multilingual-reranker-base",
+        "shared": false,
+        "reason": null
+      }
+    },
+    {
+      "kind": "settings",
+      "name": "saved-null-choice",
+      "env": {
+        "RERANK_BACKEND": "llamacpp",
+        "NOEVIA_FEATURE_RAG_RERANK": "true"
+      },
+      "saved": {
+        "enabled": true,
+        "choice": null
+      },
+      "view": {
+        "enabled": true,
+        "choice": null,
+        "source": "admin",
+        "options": []
+      },
+      "effective": {
+        "RERANK_BACKEND": "llamacpp",
+        "NOEVIA_FEATURE_RAG_RERANK": "true"
+      },
+      "target": {
+        "enabled": false,
+        "backend": "llamacpp",
+        "baseUrl": null,
+        "model": null,
+        "shared": false,
+        "reason": null
+      }
+    },
+    {
+      "kind": "settings",
+      "name": "saved-shared-looking",
+      "env": {
+        "RERANK_BACKEND": "llamacpp",
+        "RERANK_BASE_URL": "http://synthetic-engine:9000",
+        "RERANK_MODEL": "synthetic-reranker",
+        "NOEVIA_FEATURE_RAG_RERANK": "false"
+      },
+      "saved": {
+        "enabled": true,
+        "choice": "llamacpp:synthetic-reranker"
+      },
+      "view": {
+        "enabled": true,
+        "choice": "llamacpp:synthetic-reranker",
+        "source": "admin",
+        "options": []
+      },
+      "effective": {
+        "RERANK_BACKEND": "llamacpp",
+        "RERANK_BASE_URL": "http://synthetic-engine:9000",
+        "RERANK_MODEL": "synthetic-reranker",
+        "NOEVIA_FEATURE_RAG_RERANK": "true"
+      },
+      "target": {
+        "enabled": true,
+        "backend": "llamacpp",
+        "baseUrl": "http://synthetic-engine:9000",
+        "model": "synthetic-reranker",
+        "shared": false,
+        "reason": null
+      }
+    },
+    {
+      "kind": "target",
+      "name": "tei-default-address-off",
+      "env": {
+        "RERANK_BACKEND": "tei"
+      },
+      "target": {
+        "enabled": false,
+        "backend": "tei",
+        "baseUrl": "http://rerank:8080",
+        "model": null,
+        "shared": false,
+        "reason": null
+      }
+    },
+    {
+      "kind": "target",
+      "name": "flag-yes-is-off",
+      "env": {
+        "NOEVIA_FEATURE_RAG_RERANK": "yes",
+        "RERANK_BACKEND": "tei",
+        "RERANK_BASE_URL": "http://synthetic-rerank:8080"
+      },
+      "target": {
+        "enabled": false,
+        "backend": "tei",
+        "baseUrl": "http://synthetic-rerank:8080",
+        "model": null,
+        "shared": false,
+        "reason": null
+      }
+    },
+    {
+      "kind": "target",
+      "name": "flag-padded-tei-default",
+      "env": {
+        "NOEVIA_FEATURE_RAG_RERANK": " TRUE ",
+        "RERANK_BACKEND": "tei"
+      },
+      "target": {
+        "enabled": true,
+        "backend": "tei",
+        "baseUrl": "http://rerank:8080",
+        "model": null,
+        "shared": false,
+        "reason": null
+      }
+    },
+    {
+      "kind": "target",
+      "name": "backend-unknown-reason",
+      "env": {
+        "NOEVIA_FEATURE_RAG_RERANK": "on",
+        "RERANK_BASE_URL": "http://synthetic-rerank:8080",
+        "RERANK_BACKEND": "vllm"
+      },
+      "target": {
+        "enabled": false,
+        "backend": null,
+        "baseUrl": "http://synthetic-rerank:8080",
+        "model": null,
+        "shared": false,
+        "reason": "RERANK_BACKEND must be tei or llamacpp. Retrieval uses cosine ranking."
+      }
+    },
+    {
+      "kind": "target",
+      "name": "backend-unknown-flag-off-no-reason",
+      "env": {
+        "RERANK_BACKEND": "vllm",
+        "RERANK_BASE_URL": "http://synthetic-rerank:8080"
+      },
+      "target": {
+        "enabled": false,
+        "backend": null,
+        "baseUrl": "http://synthetic-rerank:8080",
+        "model": null,
+        "shared": false,
+        "reason": null
+      }
+    },
+    {
+      "kind": "target",
+      "name": "backend-alias-padded",
+      "env": {
+        "NOEVIA_FEATURE_RAG_RERANK": "1",
+        "RERANK_BACKEND": " Llama.CPP ",
+        "RERANK_BASE_URL": " http://synthetic-rerank-llama:8081/v1/rerank ",
+        "RERANK_MODEL": "  synthetic-reranker  "
+      },
+      "target": {
+        "enabled": true,
+        "backend": "llamacpp",
+        "baseUrl": "http://synthetic-rerank-llama:8081/v1/rerank",
+        "model": "synthetic-reranker",
+        "shared": false,
+        "reason": null
+      }
+    },
+    {
+      "kind": "target",
+      "name": "backend-empty-is-llamacpp",
+      "env": {
+        "NOEVIA_FEATURE_RAG_RERANK": "true",
+        "RERANK_BASE_URL": "http://synthetic-rerank-llama:8081"
+      },
+      "target": {
+        "enabled": true,
+        "backend": "llamacpp",
+        "baseUrl": "http://synthetic-rerank-llama:8081",
+        "model": null,
+        "shared": false,
+        "reason": null
+      }
+    },
+    {
+      "kind": "target",
+      "name": "no-address-off",
+      "env": {
+        "NOEVIA_FEATURE_RAG_RERANK": "true",
+        "RERANK_BACKEND": "llamacpp"
+      },
+      "target": {
+        "enabled": false,
+        "backend": "llamacpp",
+        "baseUrl": null,
+        "model": null,
+        "shared": false,
+        "reason": null
+      }
+    },
+    {
+      "kind": "target",
+      "name": "model-blank-is-null",
+      "env": {
+        "NOEVIA_FEATURE_RAG_RERANK": "true",
+        "RERANK_BACKEND": "tei",
+        "RERANK_MODEL": "   "
+      },
+      "target": {
+        "enabled": true,
+        "backend": "tei",
+        "baseUrl": "http://rerank:8080",
+        "model": null,
+        "shared": false,
+        "reason": null
+      }
+    },
+    {
+      "kind": "target",
+      "name": "shared-engine-blocked",
+      "env": {
+        "NOEVIA_FEATURE_RAG_RERANK": "true",
+        "RERANK_BACKEND": "llamacpp",
+        "RERANK_BASE_URL": "HTTP://SYNTHETIC-ENGINE:9000/v1/rerank",
+        "INFERENCE_BASE_URL": "http://synthetic-engine:9000/v1"
+      },
+      "target": {
+        "enabled": false,
+        "backend": "llamacpp",
+        "baseUrl": "HTTP://SYNTHETIC-ENGINE:9000/v1/rerank",
+        "model": null,
+        "shared": true,
+        "reason": "RERANK_BASE_URL points at the shared inference engine, which holds one model within the inference memory budget; run the reranker on its own endpoint (compose.rerank.yaml) or set RERANK_SHARED_ENGINE=allow. Retrieval uses cosine ranking."
+      }
+    },
+    {
+      "kind": "target",
+      "name": "shared-engine-allowed",
+      "env": {
+        "NOEVIA_FEATURE_RAG_RERANK": "true",
+        "RERANK_BACKEND": "llamacpp",
+        "RERANK_BASE_URL": "HTTP://SYNTHETIC-ENGINE:9000/v1/rerank",
+        "INFERENCE_BASE_URL": "http://synthetic-engine:9000/v1",
+        "RERANK_SHARED_ENGINE": " Allow "
+      },
+      "target": {
+        "enabled": true,
+        "backend": "llamacpp",
+        "baseUrl": "HTTP://SYNTHETIC-ENGINE:9000/v1/rerank",
+        "model": null,
+        "shared": true,
+        "reason": null
+      }
+    },
+    {
+      "kind": "target",
+      "name": "shared-engine-other-port-not-shared",
+      "env": {
+        "NOEVIA_FEATURE_RAG_RERANK": "true",
+        "RERANK_BACKEND": "llamacpp",
+        "RERANK_BASE_URL": "http://synthetic-engine:9001",
+        "INFERENCE_BASE_URL": "http://synthetic-engine:9000"
+      },
+      "target": {
+        "enabled": true,
+        "backend": "llamacpp",
+        "baseUrl": "http://synthetic-engine:9001",
+        "model": null,
+        "shared": false,
+        "reason": null
+      }
+    },
+    {
+      "kind": "target",
+      "name": "shared-lemonade-origin-blocked",
+      "env": {
+        "NOEVIA_FEATURE_RAG_RERANK": "true",
+        "RERANK_BACKEND": "llamacpp",
+        "RERANK_BASE_URL": "http://synthetic-lemonade:8000/x",
+        "LEMONADE_BASE_URL": "http://synthetic-lemonade:8000"
+      },
+      "target": {
+        "enabled": false,
+        "backend": "llamacpp",
+        "baseUrl": "http://synthetic-lemonade:8000/x",
+        "model": null,
+        "shared": true,
+        "reason": "RERANK_BASE_URL points at the shared inference engine, which holds one model within the inference memory budget; run the reranker on its own endpoint (compose.rerank.yaml) or set RERANK_SHARED_ENGINE=allow. Retrieval uses cosine ranking."
+      }
+    },
+    {
+      "kind": "target",
+      "name": "shared-scheme-only-origin",
+      "env": {
+        "NOEVIA_FEATURE_RAG_RERANK": "true",
+        "RERANK_BACKEND": "tei",
+        "RERANK_BASE_URL": "synthetic:rerank",
+        "INFERENCE_BASE_URL": "synthetic:engine"
+      },
+      "target": {
+        "enabled": false,
+        "backend": "tei",
+        "baseUrl": "synthetic:rerank",
+        "model": null,
+        "shared": true,
+        "reason": "RERANK_BASE_URL points at the shared inference engine, which holds one model within the inference memory budget; run the reranker on its own endpoint (compose.rerank.yaml) or set RERANK_SHARED_ENGINE=allow. Retrieval uses cosine ranking."
+      }
+    },
+    {
+      "kind": "target",
+      "name": "unparseable-address-not-shared",
+      "env": {
+        "NOEVIA_FEATURE_RAG_RERANK": "true",
+        "RERANK_BACKEND": "tei",
+        "RERANK_BASE_URL": "not a url",
+        "INFERENCE_BASE_URL": "not a url"
+      },
+      "target": {
+        "enabled": true,
+        "backend": "tei",
+        "baseUrl": "not a url",
+        "model": null,
+        "shared": false,
+        "reason": null
+      }
+    }
+  ]
+}

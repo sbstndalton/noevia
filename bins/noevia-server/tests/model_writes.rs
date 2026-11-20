@@ -183,6 +183,11 @@ async fn front(dir: &Path, node: u16, extra: &[(&str, String)]) -> SocketAddr {
     addr
 }
 
+fn off() -> (&'static str, String) {
+    // The default is the front; the Node relay is the explicit rollback.
+    ("NOEVIA_RUST_MODEL_WRITES", "node".to_owned())
+}
+
 fn on() -> (&'static str, String) {
     ("NOEVIA_RUST_MODEL_WRITES", "rust".to_owned())
 }
@@ -207,11 +212,11 @@ fn audits(db: &Connection, action: &str) -> Vec<(String, String)> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn switch_unset_both_puts_stay_node_s() {
+async fn switch_node_both_puts_stay_node_s() {
     let dir = tempfile::tempdir().unwrap();
     let db = seed(dir.path());
     let (node_port, seen) = node(16.0).await;
-    let addr = front(dir.path(), node_port, &[]).await;
+    let addr = front(dir.path(), node_port, &[off()]).await;
     for path in ["/api/models/inference-budget", "/api/models/idle-unload"] {
         let (status, body) = put(addr, path, ADMIN, r#"{"budgetGib":2,"seconds":600}"#).await;
         assert_eq!((status, body), (202, json!({"relayed": true})), "{path}");

@@ -249,7 +249,16 @@ async fn hardware_without_a_model_manager_is_nodes_404() {
 async fn residual_methods_are_native_and_substantive_routes_keep_their_owner() {
     let d = tempfile::tempdir().unwrap();
     let _db = seed_database(d.path());
-    let (addr, stop) = start(d.path(), &[]).await;
+    // Those writers are Node's (502, dead upstream) only under the explicit rollback; unset now
+    // means the front answers them.
+    let (addr, stop) = start(
+        d.path(),
+        &[
+            ("NOEVIA_RUST_MODEL_WRITES", "node"),
+            ("NOEVIA_RUST_MODEL_MANAGER", "node"),
+        ],
+    )
+    .await;
     let csrf = format!(
         "{}X-CSRF-Token: csrf\r\nOrigin: http://{addr}\r\n",
         cookie(ADMIN)

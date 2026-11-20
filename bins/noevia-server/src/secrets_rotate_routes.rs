@@ -1,5 +1,5 @@
-//! Track R12: `POST /api/admin/secrets/rotate` answered by the front, with NOEVIA_RUST_SECRETS_ROTATE=1
-//! (lib.rs dispatch guard; unset, or any value but `1`: the request goes to Node as before). Core
+//! Track R12: `POST /api/admin/secrets/rotate` answered by the front, always (NOEVIA_RUST_SECRETS_ROTATE is
+//! retired; core no longer has the route). Core
 //! routes/auth.cjs + secrets-rotate.cjs `runRotation`, in Node's order (crates/secrets-rotate):
 //!
 //! 1. the provider keys' pass (provider_reseal.rs, scope `all`) and 2. the MCP credentials' pass
@@ -19,6 +19,8 @@
 //! or answered.
 //!
 //! Differences from Node:
+//! - one rotation at a time, admitted before anything starts: a second request while one runs is a
+//!   429 ([`BUSY`]) at once, never queued (Node's in-process rotations could interleave);
 //! - the keys are read from disk at the rotation (Node's own copy was read at its start, so
 //!   `previousKey` and step 4 now see a retired key added since);
 //! - the 500 for a pass that cannot run, or for an audit row that cannot be written, names it in the
@@ -40,7 +42,7 @@
 //! compare-and-swap then reports the row as changed), instead of the refresh finding its row re-sealed
 //! and keeping the old, possibly spent, tokens.
 //!
-//! Rollback (switch unset again): everything written here is in the formats Node writes and reads
+//! Rollback (the previous image): everything written here is in the formats Node writes and reads
 //! (`enc:v2:` bound to the account under the current `secrets.key`, the same audit row), so Node's
 //! own rotation and every Node reader carry on as before (given the precondition above); keep
 //! `secrets.key.previous` until a rotation reports no failures, as with Node's.
@@ -61,8 +63,6 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 
 pub const ROUTE: &str = "/api/admin/secrets/rotate";
-/// The deployment switch.
-pub const SWITCH: &str = "NOEVIA_RUST_SECRETS_ROTATE";
 
 /// noevia#2791: per data folder, a digest of the current key this process read at its start; `None`
 /// where none could be read then (a key Node made after the front started is not checked).
@@ -83,7 +83,7 @@ fn current_digest(keys: &SecretKeys) -> [u8; 32] {
 
 /// Remembers the current key of `data_dir` as this process starts (main.rs, before it serves).
 pub fn remember_start_keys(data_dir: &Path) {
-    let digest = crate::provider_routes::load_keys(data_dir).map(|k| current_digest(&k));
+    let digest = crate::provider_deployment::load_keys(data_dir).map(|k| current_digest(&k));
     let mut started = START_KEYS.lock().unwrap_or_else(|e| e.into_inner());
     if !started.iter().any(|(d, _)| d == data_dir) {
         started.push((data_dir.to_path_buf(), digest));
@@ -104,8 +104,11 @@ fn swapped_since_start(data_dir: &Path, now: &SecretKeys) -> bool {
 pub const RESTART_FIRST: &str =
     "the secrets key on disk is not the one noevia started with; restart noevia, then rotate";
 
-/// One rotation at a time (a second waits for the first).
-static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// One rotation at a time per data directory (a second, while one runs, is refused with [`BUSY`]).
+type RotationLock = std::sync::Arc<tokio::sync::Mutex<()>>;
+static RUNNING: std::sync::Mutex<Vec<(PathBuf, RotationLock)>> = std::sync::Mutex::new(Vec::new());
+/// The answer to a rotation asked for while one is running (429, nothing started).
+pub const BUSY: &str = "A secrets rotation is already running; try again when it has finished.";
 
 fn error(status: StatusCode, message: &str) -> Response<Body> {
     reply::error(status, message, true)
@@ -364,6 +367,23 @@ impl Table for DriveFiles {
     }
 }
 
+/// The one-at-a-time admission for `data_dir`: its lock, or none while a rotation holds it (never a
+/// wait).
+fn admit(data_dir: &Path) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    let lock = {
+        let mut all = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        match all.iter().find(|(d, _)| d == data_dir) {
+            Some((_, lock)) => std::sync::Arc::clone(lock),
+            None => {
+                let lock = RotationLock::default();
+                all.push((data_dir.to_path_buf(), std::sync::Arc::clone(&lock)));
+                lock
+            }
+        }
+    };
+    lock.try_lock_owned().ok()
+}
+
 fn internal(message: &str) -> Response<Body> {
     error(StatusCode::INTERNAL_SERVER_ERROR, message)
 }
@@ -383,12 +403,25 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
     if id.user.role != server_auth::Role::Admin {
         return error(StatusCode::FORBIDDEN, "administrator required");
     }
+    // Admission before any work is detached: one rotation at a time, and a request that finds one
+    // running is answered 429 at once instead of queueing (no unbounded wait behind the lock).
+    let Some(data_dir) = app.config.data_dir.clone() else {
+        return internal("secrets rotation is not available");
+    };
+    let Some(one) = admit(&data_dir) else {
+        return error(StatusCode::TOO_MANY_REQUESTS, BUSY);
+    };
     // The rotation runs to its end in its own task, whatever happens to this request (a client that
     // goes away, a proxy timeout): the passes, the audit row and the one-at-a-time lock all belong to
     // the work, not to the connection.
     let app = Arc::clone(app);
     let actor = id.user.id.clone();
-    match tokio::spawn(async move { run(app, actor).await }).await {
+    match tokio::spawn(async move {
+        let _one = one;
+        run(app, actor).await
+    })
+    .await
+    {
         Ok(response) => response,
         Err(_) => internal("secrets rotation could not finish"),
     }
@@ -402,11 +435,10 @@ async fn run(app: Arc<App>, actor: String) -> Response<Body> {
     let Some(mcp) = app.mcp.as_ref().map(Arc::clone) else {
         return internal("the Rust front's MCP credential re-seal is not available");
     };
-    let _one = RUNNING.lock().await;
     // noevia#2791: nothing is re-sealed under a key the running processes do not hold.
     let dir = data_dir.clone();
     let swapped = tokio::task::spawn_blocking(move || {
-        crate::provider_routes::load_keys(&dir).is_some_and(|k| swapped_since_start(&dir, &k))
+        crate::provider_deployment::load_keys(&dir).is_some_and(|k| swapped_since_start(&dir, &k))
     })
     .await
     .unwrap_or(false);
@@ -416,7 +448,7 @@ async fn run(app: Arc<App>, actor: String) -> Response<Body> {
     // 1. The provider keys.
     let dir = data_dir.clone();
     let providers = tokio::task::spawn_blocking(move || {
-        let keys = crate::provider_routes::load_keys(&dir)?;
+        let keys = crate::provider_deployment::load_keys(&dir)?;
         let report = crate::provider_reseal::run(
             &dir,
             &crate::provider_reseal::Scope::All,
@@ -463,7 +495,7 @@ async fn run(app: Arc<App>, actor: String) -> Response<Body> {
     // 4 and 5: this process's tables, the merge, the audit row.
     let done = tokio::task::spawn_blocking(move || -> Result<String, &'static str> {
         let keys = DiskKeys(
-            crate::provider_routes::load_keys(&data_dir)
+            crate::provider_deployment::load_keys(&data_dir)
                 .ok_or("secrets rotation could not finish (credential store unavailable)")?,
         );
         let report = own_tables(&app, &data_dir, &keys);
@@ -517,6 +549,20 @@ fn own_tables(app: &App, data_dir: &Path, keys: &DiskKeys) -> secrets_rotate::Re
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_rotation_is_refused_while_one_runs_never_queued() {
+        let (a, b) = (Path::new("/qa/rotation-a"), Path::new("/qa/rotation-b"));
+        let first = admit(a);
+        assert!(first.is_some(), "idle: admitted");
+        assert!(admit(a).is_none(), "busy: refused at once");
+        assert!(
+            admit(b).is_some(),
+            "another data directory has its own turn"
+        );
+        drop(first);
+        assert!(admit(a).is_some(), "finished: admitted again");
+    }
 
     #[test]
     fn pass_reading_follows_core_clients() {

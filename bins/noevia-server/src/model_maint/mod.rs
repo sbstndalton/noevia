@@ -298,7 +298,8 @@ impl Maint {
                     budget_watch::NodeBridge::new(
                         first(get, &["NOEVIA_LEGACY_UPSTREAM"]).as_deref(),
                         get("NOEVIA_PROJECT_STORE_TOKEN").as_deref(),
-                    )?,
+                    )?
+                    .with_budget_source(crate::inference_budget::source(get)),
                 ),
             )
         } else {

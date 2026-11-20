@@ -74,6 +74,16 @@ pub async fn serve(
     if parts.method != Method::GET {
         return error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
     }
+    // The autoengine tuner lists models with no autoengine tune recorded for their current file.
+    if let Some(tuner) = app.config.autoengine.as_ref() {
+        return match tuner.untuned().await {
+            Ok(answer) => match wtf16::stringify(&answer) {
+                Some(text) => reply::json_text(StatusCode::OK, text, true),
+                None => unavailable(),
+            },
+            Err(message) => error(StatusCode::BAD_GATEWAY, message),
+        };
+    }
     let Some((status, bytes)) = crate::autotune_runner::call(
         app,
         FACTS,

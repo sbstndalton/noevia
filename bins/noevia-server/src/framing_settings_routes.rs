@@ -23,7 +23,7 @@ use std::sync::Arc;
 pub const PATH: &str = "/api/admin/framing-settings";
 /// The switch: `1` answers the path in the front.
 pub const SWITCH: &str = "NOEVIA_RUST_FRAMING_SETTINGS";
-/// core `SETTINGS_KEY`; owned by Rust (server-store `OWNED_SETTING_KEYS`).
+/// core `SETTINGS_KEY`; written by Rust behind the switch (server-store `SWITCHED_SETTING_KEYS`).
 const KEY: &str = "framing:roles";
 const ROLE_MAX: usize = 200;
 const BRAIN_MIN: f64 = 0.0;
@@ -117,6 +117,18 @@ async fn read_value(body: Body) -> Result<JValue, Box<Response<Body>>> {
             true,
         ))),
     }
+}
+
+/// core `framingSettings.get().framingReasonerModel` for this process's own reasoner
+/// (chat_framing_native.rs): '' when unset or when the store cannot be read (the reasoner then skips).
+/// Blocking: one store read.
+pub(crate) fn reasoner_model(app: &App) -> String {
+    app.identity
+        .store_blocking()
+        .and_then(|s| s.read(|r| Ok(view(&saved(r)?))))
+        .ok()
+        .and_then(|v| v.get("framingReasonerModel").as_str().map(str::to_string))
+        .unwrap_or_default()
 }
 
 /// core `saved`: `JSON.parse(store.get(KEY) || 'null')`; a row that does not parse reads as null.

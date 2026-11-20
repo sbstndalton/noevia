@@ -186,9 +186,11 @@ async fn rig(switch: bool, loader_answers: Vec<(&'static str, Answer)>, with_loa
         ));
         env.push(("MODEL_LOADER_TOKEN".into(), LOADER_TOKEN.into()));
     }
-    if switch {
-        env.push(("NOEVIA_RUST_MODEL_MANAGER".into(), "rust".into()));
-    }
+    // Unset now means the front; the relay under test is the explicit `node` rollback.
+    env.push((
+        "NOEVIA_RUST_MODEL_MANAGER".into(),
+        if switch { "rust" } else { "node" }.into(),
+    ));
     let (addr, stop) = start(d.path(), &env).await;
     Rig {
         addr,
@@ -224,7 +226,7 @@ fn j(text: &str) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn switch_unset_every_method_is_relayed_to_node() {
+async fn switch_node_every_method_is_relayed_to_node() {
     let r = rig(false, vec![], true).await;
     for (method, path) in [
         ("GET", "/api/model-manager/benchmark/runs"),
