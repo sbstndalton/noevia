@@ -158,7 +158,7 @@ test('#1901: the compact wording gets route labels that name short simple tasks 
 });
 
 // Row 53: route.source and the sealed decision deadline.
-const { routeSource, decisionDeadlineMs, DECISION_DEADLINE_CAP_MS, ROUTE_SOURCES } = require('./system-one-router.cjs');
+const { routeSource, ROUTE_SOURCES } = require('./system-one-router.cjs');
 function sourceOf(over, backendDecide, extra = {}) {
   const router = createSystemOneRouter({ enabled: () => true, roles: () => ({ fast: 'a', smart: 'b' }), fallback: async () => 'fast',
     env: { NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS: '50' }, log: () => {}, precheck: false, backend: { supports: () => true, locality: 'local', decide: backendDecide }, ...extra });
