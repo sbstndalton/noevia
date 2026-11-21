@@ -400,6 +400,9 @@ async fn server_main() -> ExitCode {
     }
     // #1071: permanent; NOEVIA_RUST_PROJECTS is retired (a leftover value is reported above).
     println!("noevia-server: Rust owns the project routes, projects.json and free-chats.json");
+    if app.config.framing_settings {
+        println!("{}", noevia_server::framing_settings_routes::STARTUP_LOG);
+    }
     if noevia_server::inference_budget::is_native(app.config.inference_budget.as_ref()) {
         println!("{}", noevia_server::inference_budget::STARTUP_LOG);
     }
