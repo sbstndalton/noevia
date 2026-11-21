@@ -811,6 +811,38 @@ diary_pin_ref=""; diary_pin_sum="$(printf 'e%.0s' $(seq 1 64))"
 diary_native_try dn-pin-sum
 check "Diary native: a Diary Dockerfile with another noevia-rs checksum than the lock is refused" 'refused "NOEVIA_RS_SHA256 differs from release/versions.lock"'
 diary_pin_sum=""
+# --- NOEVIA_SERVICES_RS_REF/SHA256: a release that leaves the Services pin alone pairs the Diary with the older rs
+srs_ref="$(printf '5%.0s' $(seq 1 40))"; srs_sum="$(printf '6%.0s' $(seq 1 64))"
+srs_lock() { printf 'NOEVIA_SERVICES_RS_REF=%s\nNOEVIA_SERVICES_RS_SHA256=%s\n' "${srs_r-$srs_ref}" "${srs_s-$srs_sum}" >> "$repo/release/versions.lock"; diary_write_df; }
+srs_try() { try_hook=srs_lock; try_routes "$1" </dev/null; try_hook=; }
+diary_pin_ref="$srs_ref"; diary_pin_sum="$srs_sum"
+srs_try dn-srs-ok
+check "Diary native: services rs keys pair the Diary Dockerfile with NOEVIA_SERVICES_RS_REF/SHA256" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+diary_pin_ref=""; diary_pin_sum=""
+srs_try dn-srs-df-at-main
+check "Diary native: with services rs keys, a Diary Dockerfile at the main rs pin is refused" 'refused "NOEVIA_RS_REF differs from release/versions.lock.*NOEVIA_SERVICES_RS keys"'
+diary_pin_ref="$srs_ref"; diary_pin_sum="$(printf '7%.0s' $(seq 1 64))"
+srs_try dn-srs-sum
+check "Diary native: with services rs keys, a mismatched Diary checksum is refused" 'refused "NOEVIA_RS_SHA256 differs from release/versions.lock.*NOEVIA_SERVICES_RS keys"'
+diary_pin_ref="$srs_ref"; diary_pin_sum="$srs_sum"
+srs_s="" srs_try dn-srs-nosum
+check "Diary native: NOEVIA_SERVICES_RS_REF without its SHA256 is refused" 'refused "must both be set"'
+srs_r="" srs_try dn-srs-noref
+check "Diary native: NOEVIA_SERVICES_RS_SHA256 without its REF is refused" 'refused "must both be set"'
+srs_s="short" srs_try dn-srs-badsum
+check "Diary native: a malformed NOEVIA_SERVICES_RS_SHA256 is refused" 'refused "must both be set"'
+diary_pin_ref=""; diary_pin_sum=""
+srs_r="$rref" srs_s="$rsum" srs_try dn-srs-redundant
+check "Diary native: services rs keys that repeat the main rs keys are refused" 'refused "repeat NOEVIA_RS_REF/SHA256"'
+# Services pin moved against the first parent: the parent lock names another NOEVIA_SERVICES_REF.
+printf 'NOEVIA_SERVICES_REF=%s\n' "$(printf '8%.0s' $(seq 1 40))" > "$repo/release/versions.lock"
+g add -A && g commit -qm srs-parent-moved
+diary_pin_ref="$srs_ref"; diary_pin_sum="$srs_sum"
+srs_try dn-srs-svc-moved
+check "Diary native: services rs keys when NOEVIA_SERVICES_REF moved against the first parent are refused" 'refused "NOEVIA_SERVICES_REF moved"'
+diary_pin_ref=""; diary_pin_sum=""
+diary_native_try dn-srs-after
+check "Diary native: without services rs keys the Diary still pairs with NOEVIA_RS_REF" '[ $rc -eq 0 ]'
 # --- template drift: any change to the build stage or the install shape is refused, however harmless it looks
 dn_raw dn-drift-pkg "RUN ${dn_build} -p diary-corpus-parse && mkdir /out && $dn_cp"
 check "Diary native: template drift: an extra cargo package is refused" "$dn_drift"

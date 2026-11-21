@@ -357,13 +357,31 @@ if [ -f "$tree/services/diary/agent/rust_forward.py" ]; then
       || die "Diary native packaging: services/diary forwards to the Rust Diary server but noevia-rs (NOEVIA_RS_REF in versions.lock at $sha) has no $diary_native"
   done
   # The image (and the overlay, which reads these two ARGs) builds the Rust tree it will be paired with: the
-  # Dockerfile pin is the lock pin.
-  for diary_arg in NOEVIA_RS_REF:"$rs_ref" NOEVIA_RS_SHA256:"$rs_sum"; do
+  # Dockerfile pin is the lock pin, or the lock's NOEVIA_SERVICES_RS_REF/SHA256 when a release that leaves the
+  # Services pin alone declares that the Services tree was built against an older noevia-rs (release/README.md,
+  # deploy/tools/check-services-rs-pins.sh). Those keys must both be well formed, must not merely repeat the main
+  # rs keys, and NOEVIA_SERVICES_REF must equal the one in the lock at <noevia-sha>'s first parent.
+  diary_ref="$rs_ref"; diary_sum="$rs_sum"; diary_src=NOEVIA_RS
+  s_rs_ref="$(lock_value NOEVIA_SERVICES_RS_REF)"; s_rs_sum="$(lock_value NOEVIA_SERVICES_RS_SHA256)"
+  if [ -n "$s_rs_ref$s_rs_sum" ]; then
+    [[ "$s_rs_ref" =~ ^[0-9a-f]{40}$ && "$s_rs_sum" =~ ^[0-9a-f]{64}$ ]] \
+      || die "Diary native packaging: NOEVIA_SERVICES_RS_REF and NOEVIA_SERVICES_RS_SHA256 in versions.lock at $sha must both be set (40-hex ref, 64-hex sha256) or both absent"
+    { [ "$s_rs_ref" != "$rs_ref" ] || [ "$s_rs_sum" != "$rs_sum" ]; } \
+      || die "Diary native packaging: NOEVIA_SERVICES_RS_REF/SHA256 in versions.lock at $sha repeat NOEVIA_RS_REF/SHA256; remove the redundant services rs keys"
+    s_base_lock="$(git -C "$repo" show "$full_sha^1:release/versions.lock" 2>/dev/null)" \
+      || die "Diary native packaging: versions.lock at $sha declares NOEVIA_SERVICES_RS_REF but its first parent has no release/versions.lock, so an unchanged NOEVIA_SERVICES_REF cannot be shown"
+    s_cur="$(lock_value NOEVIA_SERVICES_REF)"
+    s_old="$(printf '%s\n' "$s_base_lock" | sed -n 's/^NOEVIA_SERVICES_REF=//p' | tail -n 1)"
+    [ "${s_cur:-self}" = "${s_old:-self}" ] \
+      || die "Diary native packaging: versions.lock at $sha declares NOEVIA_SERVICES_RS_REF, which is only for releases that leave the Services pin alone, but NOEVIA_SERVICES_REF moved (${s_old:-self} -> ${s_cur:-self}); drop the services rs keys and bump the Services Dockerfiles to NOEVIA_RS_REF"
+    diary_ref="$s_rs_ref"; diary_sum="$s_rs_sum"; diary_src=NOEVIA_SERVICES_RS
+  fi
+  for diary_arg in NOEVIA_RS_REF:"$diary_ref" NOEVIA_RS_SHA256:"$diary_sum"; do
     [ "$(sed -n "s/^ARG ${diary_arg%%:*}=//p" "$tree/services/diary/Dockerfile" | head -1)" = "${diary_arg#*:}" ] \
-      || die "Diary native packaging: services/diary/Dockerfile ${diary_arg%%:*} differs from release/versions.lock at $sha"
+      || die "Diary native packaging: services/diary/Dockerfile ${diary_arg%%:*} differs from release/versions.lock at $sha (${diary_src} keys)"
   done
   # And the whole build and install shape is the reviewed template (an allow-list, see diary_dockerfile_check).
-  diary_verdict="$(diary_dockerfile_check "$tree/noevia/deploy/tools/diary-dockerfile.template" "$rs_ref" "$rs_sum" "$tree/services/diary/Dockerfile")"
+  diary_verdict="$(diary_dockerfile_check "$tree/noevia/deploy/tools/diary-dockerfile.template" "$diary_ref" "$diary_sum" "$tree/services/diary/Dockerfile")"
   [ "$diary_verdict" = ok ] \
     || die "Diary native packaging: services/diary/Dockerfile deviates from deploy/tools/diary-dockerfile.template: ${diary_verdict#bad: }"
 fi
