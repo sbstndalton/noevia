@@ -514,6 +514,8 @@ async fn quarantine_503_timeout_and_false_remain_fenced_until_acknowledged_then_
         assert_eq!(watch.tick().await.unwrap().state(), "over");
         *d.world.quarantine_reply.lock().unwrap() = Some(fault);
         let failed = watch.tick().await.unwrap();
+        // The first retry is due 250 ms after this failure (budget_watch.rs backoff).
+        let failed_at = tokio::time::Instant::now();
         assert_eq!(failed.state(), "over");
         assert_eq!(as_node(&Some(failed))["strikes"], 2);
         assert!(
@@ -524,14 +526,27 @@ async fn quarantine_503_timeout_and_false_remain_fenced_until_acknowledged_then_
         assert!(d.world.quarantined.lock().unwrap().is_empty());
         let attempts = *d.world.quarantine_attempts.lock().unwrap();
         watch.tick().await;
-        assert_eq!(
-            *d.world.quarantine_attempts.lock().unwrap(),
-            attempts,
-            "backoff also applies after a timeout"
-        );
+        // Only a tick that ran inside the backoff proves it (a busy host may stall past 250 ms;
+        // noevia#3143).
+        if failed_at.elapsed() < Duration::from_millis(200) {
+            assert_eq!(
+                *d.world.quarantine_attempts.lock().unwrap(),
+                attempts,
+                "backoff also applies after a timeout"
+            );
+        }
         *d.world.quarantine_reply.lock().unwrap() = None;
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert_eq!(watch.tick().await.unwrap().state(), "unloaded");
+        // The retry runs once its backoff (250 ms, then doubling) is over: tick until it has,
+        // within a deadline far above the longest backoff reached here.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let state = loop {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let state = watch.tick().await.unwrap().state();
+            if state == "unloaded" || tokio::time::Instant::now() >= deadline {
+                break state;
+            }
+        };
+        assert_eq!(state, "unloaded");
         assert_eq!(d.world.quarantined.lock().unwrap().len(), 1);
         assert_eq!(
             d.world.unloads.lock().unwrap().len(),

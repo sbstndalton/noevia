@@ -210,6 +210,35 @@ async fn a_lease_ends_when_idle_and_its_requests_are_then_refused() {
     assert_eq!(json_of(r).await["error"]["code"], "lease_unknown");
 }
 
+/// What lets one budget check stand for a whole lease (noevia-server `admission_latch`): a lease is of
+/// one model, and a request for another model under it is refused before anything is loaded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lease_runs_no_request_for_another_model_and_loads_nothing_for_it() {
+    let (router, gate) = setup(
+        &[(CODE, St::Loaded, false), (SMART, St::Unloaded, false)],
+        FakeConfig::default(),
+    )
+    .await;
+    let lease = acquire_lease(&gate, CODE).await.unwrap();
+    let r = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("x-noevia-lease", &lease)
+        .body(chat_body(SMART, 1, 10))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 400);
+    assert_eq!(json_of(r).await["error"]["code"], "lease_model_mismatch");
+    assert_eq!(router.loads_of(SMART), 0, "the other model was not loaded");
+    assert_eq!(router.status(CODE), St::Loaded);
+    assert!(router.cuts().is_empty());
+    // The lease is still of its own model.
+    let (status, body) = chat(&gate, CODE, 1, 10, Some(&lease)).await;
+    assert_eq!(status, 200);
+    assert!(done(&body));
+    assert_eq!(release_lease(&gate, &lease).await, 204);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_queued_lease_reports_its_position_then_is_granted() {
     let (_router, gate) = setup(

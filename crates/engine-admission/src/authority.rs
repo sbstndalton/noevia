@@ -44,6 +44,9 @@ pub const MAX_WAIT: Duration = Duration::from_millis(120_000);
 pub const SESSION_ROUTE: &str = "/v1/inference-admission/session";
 /// The body limit of [`SESSION_ROUTE`].
 pub const BODY_LIMIT: usize = 4096;
+/// The incarnation of a ticket for this process's own latch ([`crate::latch`], sbstndalton/noevia#2972):
+/// no Node start is ever issued it (theirs count from 1), and no Node start ends it.
+pub const NATIVE_INCARNATION: u64 = 0;
 
 /// A Node start's session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,7 +174,7 @@ impl Authority {
                 let stale = state
                     .leases
                     .values()
-                    .filter(|e| e.incarnation != incarnation)
+                    .filter(|e| e.incarnation != incarnation && e.incarnation != NATIVE_INCARNATION)
                     .count();
                 drop(state);
                 if stale > 0 {
@@ -210,16 +213,36 @@ impl Authority {
         })
     }
 
-    /// Whether lease `id` still holds: issued here, not ended, bound to the active Node start and
-    /// before its hard cap.
+    /// Issues a lease id for this process's own latch ([`crate::latch`]): bound to no Node start, so
+    /// it needs none and a Node restart does not end it. It ends when it is given back, at its hard
+    /// cap, or with this process.
+    pub fn issue_native(&self) -> Ticket {
+        let now = Instant::now();
+        let id = random_hex();
+        self.lock().leases.insert(
+            id.clone(),
+            Entry {
+                incarnation: NATIVE_INCARNATION,
+                hard_at: now + self.inner.hard,
+            },
+        );
+        Ticket {
+            id,
+            epoch: self.inner.epoch.clone(),
+            incarnation: NATIVE_INCARNATION,
+        }
+    }
+
+    /// Whether lease `id` still holds: issued here, not ended, bound to the active Node start (or to
+    /// this process's own latch) and before its hard cap.
     pub fn covers(&self, id: &str) -> bool {
         let now = Instant::now();
         let state = self.lock();
         let active = state.node.as_ref().map(|n| n.incarnation);
-        state
-            .leases
-            .get(id)
-            .is_some_and(|e| Some(e.incarnation) == active && now < e.hard_at)
+        state.leases.get(id).is_some_and(|e| {
+            (e.incarnation == NATIVE_INCARNATION || Some(e.incarnation) == active)
+                && now < e.hard_at
+        })
     }
 
     /// When lease `id` reaches its hard cap.
@@ -320,6 +343,21 @@ mod tests {
         let t = a.issue().unwrap();
         assert!(a.covers(&t.id));
         tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(!a.covers(&t.id));
+    }
+
+    #[test]
+    fn a_native_ticket_needs_no_node_start_and_outlives_one() {
+        let a = Authority::new();
+        let t = a.issue_native();
+        assert_eq!(t.incarnation, NATIVE_INCARNATION);
+        assert!(a.covers(&t.id));
+        assert_eq!(a.node_session("a", 10).unwrap().incarnation, 1);
+        assert!(
+            a.covers(&t.id),
+            "a Node start does not end this process's own latch"
+        );
+        assert!(a.end(&t.id));
         assert!(!a.covers(&t.id));
     }
 

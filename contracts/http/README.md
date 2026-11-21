@@ -297,6 +297,32 @@ container restarts (a set written by another start names nothing). It is never t
 record cannot be missing from the set while it runs. Fixing it would mean failing the finished exchange
 or retrying in a timer, and a stale name only costs a delayed dismissal.
 
+**Built, off: the inference admission latch registry (`NOEVIA_RUST_ADMISSION_LATCH`, sbstndalton/noevia#2972).**
+Not a public route: `PUT`/`DELETE /internal/inference-admission/lease/{id}` and `POST …/{id}/renew` are loopback
+calls this front makes to Node around every inference step (the first thing that breaks when Node is away), so
+`routes.toml` has no row for them and none changes. The registry behind them (core `inference-admission-lease.cjs`:
+`createLatches`, `createAdmission` and the route's decisions) is ported as crates/engine-admission `latch`. Unset or
+anything but `rust` (the default), every lease is latched by Node exactly as before and none of the port runs. With
+`NOEVIA_RUST_ADMISSION_LATCH=rust` the front latches its own leases in process (ticket incarnation 0, which no Node
+start is issued and no Node start ends), needs no Node session for them and makes no lease call to Node, except for a
+machine's turn (`{role, machine, model}`), whose assignment, readiness and turn count are still Node's memory. Oracle:
+`crates/engine-admission/tests/fixtures/inference-admission-latch-node.v2.json`, recorded by
+`tools/gen-admission-latch-oracle.cjs` from Node's route over loopback (49 synthetic schedules, 153 steps: grant,
+renewal, give-back, expiry, the queue's and the gate's refusals, a caller that leaves, a ticket given back while
+queued, no session, another epoch or incarnation, a restarted front's new epoch, a retired start, covered calls and
+their settle bound), replayed step by step against the Rust registry by `tests/latch_oracle.rs` (status, body, the
+two refusal headers, the holds taken and given back in order, latches left). What a lease holds in the front
+(bins/noevia-server `model_maint/admission_latch.rs`): the maintenance exclusion, both ways, in the maintenance
+lease authority (an inference is refused while a lease is held, and no lease is granted, to the front or to Node,
+while a front-latched inference runs), and the inference gate's lease for an engine step. The memory budget check
+before a load stays Node's decision: every engine step asks `/internal/model-maintenance/load-refusal` before the
+queue; Node's refusal is the step's (409, its words and code), and with no answer from Node the step is refused (503),
+so no load is unchecked. An engine address with no inference gate (its lease path answers 404, as the live engine
+stack's router does) runs the step as Node does: on that budget check, with no queue lease, the router's own queue
+deciding; any other answer from the lease path refuses the step (502). Not held there yet, and therefore reasons not to set the switch in production:
+the auto-tuner's owed re-read (Node's `prepareLoad` → `flushReload`), the backfill's pause during a Diary exchange, and
+Node's own view of the front's counts (Node's titles and background work no longer see a front turn as busy).
+
 **Moved: the Diary local exchange (`/api/diary/local-exchange`, capability `rust-diary-local-exchange`).**
 #2206 kept it on Node because it holds two pieces of Node memory for the whole life of its response: the
 60 per minute model throttle chat shares (`llmRateLimited`, one bucket per account for both routes) and
