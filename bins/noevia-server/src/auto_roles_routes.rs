@@ -30,11 +30,28 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub const PATH: &str = "/api/auto-roles";
+/// Switch enabling the native Node-free path for `GET`/`PUT /api/auto-roles` and role cleanup
+/// (`unset`/`""`/`0` = off, `1` = on; any other value refuses startup).
+pub const NATIVE_SWITCH: &str = "NOEVIA_RUST_AUTO_ROLES_NATIVE";
 pub const SNAPSHOT_FILE: &str = "auto-roles-snapshot.json";
 pub const SNAPSHOT_KIND: &str = "auto-roles";
 const FILE: &str = "auto-roles.json";
 /// core auto-roles-check.cjs `LABELS`, in its key order.
 const ROLES: [&str; 5] = ["fast", "smart", "vision", "code", "creative"];
+/// core chat-machines.cjs `CHAT_ROLES`, in its key order (differs from `ROLES`: `vision` is last).
+const CHAT_ROLES: [&str; 5] = ["fast", "smart", "code", "creative", "vision"];
+/// core models.cjs `folderScanFiles` bounded scan wait.
+const NATIVE_SCAN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Strict parser for [`NATIVE_SWITCH`]: unset, empty or `0` is off; `1` is on; anything else
+/// refuses startup.
+pub fn parse_native_switch(raw: Option<&str>) -> Result<bool, String> {
+    match raw {
+        None | Some("") | Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        Some(_) => Err(format!("{NATIVE_SWITCH} must be unset, 0 or 1")),
+    }
+}
 
 /// In-process state of the single native writer. Lookups never hold the map across I/O;
 /// distinct users have distinct commit mutexes. Generations are checked after file reads
@@ -254,13 +271,19 @@ pub async fn serve(
         )
         .await;
     }
-    // Asks Node to publish (the demand marker); when it was idle the snapshot is waited for, up to
-    // two seconds, while the roles file is read.
-    let published_dir = data_dir.clone();
-    let state = app.demand.read(data_dir.clone(), move |now| {
-        published_checked(&published_dir, now)
-    });
-    let state = state.await.unwrap_or_default();
+    let state = if app.config.auto_roles_native {
+        published_native(app, &data_dir).await
+    } else {
+        // Asks Node to publish (the demand marker); when it was idle the snapshot is waited for, up to
+        // two seconds, while the roles file is read.
+        let published_dir = data_dir.clone();
+        app.demand
+            .read(data_dir.clone(), move |now| {
+                published_checked(&published_dir, now)
+            })
+            .await
+            .unwrap_or_default()
+    };
     let writer = app.auto_roles.user(&user);
     let done = tokio::task::spawn_blocking(move || {
         let dir = server_projects::store::user_dir(&data_dir, &user).ok()?;
@@ -482,6 +505,287 @@ async fn put(
         .await
         .unwrap_or_else(|_| unavailable())
 }
+/// Pure composition of `Published` from the native served catalogue rows (`(name, missing_file)`)
+/// and the `inference:machines` registry state. Matches core `rust-auto-roles.cjs` `autoRolesState`
+/// and `chat-machines.cjs` `remoteRoles` / `machineModels` (including `#1855` filtering against all
+/// catalogue names before `missingFile` removal and `CHAT_ROLES` order).
+pub fn native_published(
+    catalogue_rows: Option<&[(String, bool)]>,
+    machines_state: &serde_json::Value,
+) -> Published {
+    let catalogue = catalogue_rows.map(|rows| {
+        rows.iter()
+            .filter(|(_, missing_file)| !*missing_file)
+            .map(|(name, _)| name.clone())
+            .collect()
+    });
+    let all_served: std::collections::HashSet<&str> = catalogue_rows
+        .into_iter()
+        .flatten()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let mut machine_roles = Vec::new();
+    let mut grouped: Vec<(String, String, String, Vec<String>)> = Vec::new();
+    for role in CHAT_ROLES {
+        let target = crate::inference_machines::target(machines_state, role);
+        if target.is_null() {
+            continue;
+        }
+        machine_roles.push(role.to_owned());
+        let Some(model) = target.get("model").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(m_id) = target
+            .pointer("/machine/id")
+            .and_then(serde_json::Value::as_str)
+        else {
+            continue;
+        };
+        let Some(m_name) = target
+            .pointer("/machine/name")
+            .and_then(serde_json::Value::as_str)
+        else {
+            continue;
+        };
+        if let Some((_, _, _, roles)) = grouped
+            .iter_mut()
+            .find(|(m, id, _, _)| m == model && id == m_id)
+        {
+            roles.push(role.to_owned());
+        } else {
+            grouped.push((
+                model.to_owned(),
+                m_id.to_owned(),
+                m_name.to_owned(),
+                vec![role.to_owned()],
+            ));
+        }
+    }
+    let machine_models = grouped
+        .into_iter()
+        .filter(|(model, _, _, _)| !all_served.contains(model.as_str()))
+        .map(|(model, id, name, roles)| {
+            JValue::obj([
+                ("model", JValue::Str(model)),
+                (
+                    "machine",
+                    JValue::obj([("id", JValue::Str(id)), ("name", JValue::Str(name))]),
+                ),
+                (
+                    "roles",
+                    JValue::Arr(roles.into_iter().map(JValue::Str).collect()),
+                ),
+            ])
+        })
+        .collect();
+    Published {
+        catalogue,
+        machine_roles,
+        machine_models,
+    }
+}
+
+fn is_truthy_flag(v: &str) -> bool {
+    let t = v.trim();
+    t.eq_ignore_ascii_case("1") || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("on")
+}
+
+/// Native sidecar model names for `missingFile` calculation (core `model-system.cjs`
+/// `sidecarModelNames`). Returns `Err(())` only if reranker settings cannot be read from SQLite.
+fn sidecar_names_native(
+    app: &App,
+    data_dir: &Path,
+) -> Result<std::collections::HashSet<String>, ()> {
+    let mut names: std::collections::HashSet<String> = app
+        .config
+        .embedding_admin
+        .sidecar_env_names()
+        .into_iter()
+        .collect();
+    // Embedding config file (active / next / previous model names).
+    if let Ok(bytes) = std::fs::read(data_dir.join("embedding-config.json")) {
+        if let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+            for slot in ["active", "next", "previous"] {
+                if let Some(model) = doc
+                    .get(slot)
+                    .and_then(|v| v.get("model"))
+                    .and_then(serde_json::Value::as_str)
+                {
+                    let trimmed = model.trim();
+                    if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("default") {
+                        names.insert(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    // Deployment reranker seed env.
+    if app
+        .config
+        .reranker
+        .0
+        .get("NOEVIA_FEATURE_RAG_RERANK")
+        .is_some_and(|v| is_truthy_flag(v))
+    {
+        if let Some(model) = app.config.reranker.0.get("RERANK_MODEL") {
+            let trimmed = model.trim();
+            if !trimmed.is_empty() {
+                names.insert(trimmed.to_owned());
+            }
+        }
+    }
+    // Effective reranker settings from SQLite (fail closed to Err if DB cannot be read, matching
+    // core `rerankModelNames`).
+    let effective = crate::reranker_routes::effective_env(app).map_err(|_| ())?;
+    if effective
+        .get("NOEVIA_FEATURE_RAG_RERANK")
+        .is_some_and(|v| is_truthy_flag(v))
+    {
+        if let Some(model) = effective.get("RERANK_MODEL") {
+            let trimmed = model.trim();
+            if !trimmed.is_empty() {
+                names.insert(trimmed.to_owned());
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// Served catalogue built natively for `PUT /api/auto-roles` validation: `Null` when the model
+/// manager is disabled or the router listing cannot be read, else `[{ name, labels }]` filtered
+/// identically to core `modelsInstalledFresh` (no 32-40 hex hash ids, no `long_of` variants).
+async fn served_catalogue_for_put(app: &App) -> JValue {
+    let sizing = Arc::clone(&app.config.sizing);
+    if sizing.kind() != server_stats::Kind::LlamaCpp {
+        return JValue::Null;
+    }
+    let listing = sizing.listing().await;
+    if crate::model_state_routes::data_rows(&listing).is_none() {
+        return JValue::Null;
+    }
+    tokio::task::spawn_blocking(move || {
+        let Some(raw) = crate::model_state_routes::data_rows(&listing) else {
+            return JValue::Null;
+        };
+        let rows: Vec<_> = raw
+            .iter()
+            .filter(|r| crate::model_state_routes::id_of(r).is_some())
+            .collect();
+        let presets = sizing
+            .presets_path()
+            .and_then(|p| crate::model_sizing::read_presets(p).ok());
+        let pairs = crate::model_state_routes::long_pairs(raw, presets.as_ref());
+        let long_of: std::collections::HashSet<&str> =
+            pairs.iter().map(|(l, _)| l.as_str()).collect();
+        let out = rows
+            .into_iter()
+            .filter_map(|row| {
+                let id = crate::model_state_routes::id_of(row)?;
+                if crate::model_state_routes::hash_id(&id) || long_of.contains(id.as_str()) {
+                    return None;
+                }
+                let labels = crate::model_state_routes::native_labels(row);
+                Some(JValue::obj([
+                    ("name", JValue::Str(id)),
+                    ("labels", crate::model_state_routes::labels_json(&labels)),
+                ]))
+            })
+            .collect();
+        JValue::Arr(out)
+    })
+    .await
+    .unwrap_or(JValue::Null)
+}
+
+/// Native `Published` state for `GET /api/auto-roles` (core `rust-auto-roles.cjs` `autoRolesState`
+/// without Node or `auto-roles-snapshot.json`).
+async fn published_native(app: &Arc<App>, data_dir: &Path) -> Published {
+    let Ok(machines_state) = crate::machine_service::read(app).await else {
+        // Core `machinesUnavailable` fails the snapshot build -> default Published (nothing
+        // reported missing, no machineModels).
+        return Published::default();
+    };
+    let sizing = Arc::clone(&app.config.sizing);
+    let catalogue_rows = if sizing.kind() != server_stats::Kind::LlamaCpp {
+        None
+    } else {
+        let listing = sizing.listing().await;
+        match crate::model_state_routes::data_rows(&listing) {
+            None => None,
+            Some(raw) => {
+                let has_preset = raw.iter().any(|r| {
+                    crate::model_state_routes::string_at(r, "source").as_deref() == Some("preset")
+                });
+                let scan = if has_preset && app.config.model_manager_scan.configured() {
+                    tokio::time::timeout(
+                        NATIVE_SCAN_TIMEOUT,
+                        app.config.model_manager_scan.fresh_scan(),
+                    )
+                    .await
+                    .ok()
+                    .flatten()
+                    .filter(|files| !files.is_empty())
+                } else {
+                    None
+                };
+                let app_for_block = Arc::clone(app);
+                let data_dir_for_block = data_dir.to_path_buf();
+                let sizing_for_block = Arc::clone(&sizing);
+                tokio::task::spawn_blocking(move || {
+                    let sidecars =
+                        sidecar_names_native(&app_for_block, &data_dir_for_block).ok()?;
+                    let raw = crate::model_state_routes::data_rows(&listing)?;
+                    let presets = sizing_for_block
+                        .presets_path()
+                        .and_then(|p| crate::model_sizing::read_presets(p).ok());
+                    let section_roles =
+                        crate::model_kind::roles_beside(sizing_for_block.presets_path());
+                    let pairs = crate::model_state_routes::long_pairs(raw, presets.as_ref());
+                    let long_of: std::collections::HashSet<&str> =
+                        pairs.iter().map(|(l, _)| l.as_str()).collect();
+                    let scan_slice = scan.as_deref();
+                    let out: Vec<(String, bool)> = raw
+                        .iter()
+                        .filter_map(|row| {
+                            let id = crate::model_state_routes::id_of(row)?;
+                            if crate::model_state_routes::hash_id(&id)
+                                || long_of.contains(id.as_str())
+                            {
+                                return None;
+                            }
+                            let preset = crate::model_state_routes::string_at(row, "source")
+                                .as_deref()
+                                == Some("preset");
+                            let no_file = scan_slice.is_some()
+                                && preset
+                                && crate::model_state_routes::file_for(scan_slice, &id).is_none();
+                            let args = crate::model_state_routes::args_of(row);
+                            let system = crate::model_kind::is_system_model_at(
+                                &section_roles,
+                                &id,
+                                crate::model_state_routes::model_path(&args),
+                            );
+                            let sidecar = sidecars.contains(id.trim());
+                            // Algebraic identity with core models.cjs: whenever `sidecar` is true,
+                            // `missingFile` is always false regardless of live sidecar state.
+                            let elsewhere = preset
+                                && ((system && (scan_slice.is_none() || no_file))
+                                    || (no_file && sidecar));
+                            let missing_file = no_file && !elsewhere;
+                            Some((id, missing_file))
+                        })
+                        .collect();
+                    Some(out)
+                })
+                .await
+                .ok()
+                .flatten()
+            }
+        }
+    };
+    native_published(catalogue_rows.as_deref(), &machines_state)
+}
+
 async fn save(
     app: &Arc<App>,
     data_dir: &Path,
@@ -492,6 +796,30 @@ async fn save(
     let Ok(dir) = server_projects::store::user_dir(data_dir, user) else {
         return unavailable();
     };
+    if app.config.auto_roles_native {
+        let catalogue = served_catalogue_for_put(app).await;
+        let writer = app.auto_roles.user(user);
+        let presets = app.config.sizing.presets_path().map(Path::to_path_buf);
+        let roles = match tokio::task::spawn_blocking(move || {
+            let section_roles = crate::model_kind::roles_beside(presets.as_deref());
+            commit_roles(&writer, &dir, &body, &catalogue, &section_roles)
+        })
+        .await
+        {
+            Ok(Ok(roles)) => roles,
+            Ok(Err(Some(error))) => return bad(&error),
+            _ => return unavailable(),
+        };
+        return reply::json_text(
+            StatusCode::OK,
+            wtf16::stringify(&JValue::obj([
+                ("configured", JValue::Bool(true)),
+                ("roles", roles),
+            ]))
+            .unwrap_or_default(),
+            true,
+        );
+    }
     if node(app, "invalidate", &serde_json::json!({}))
         .await
         .is_none()
@@ -693,9 +1021,10 @@ pub async fn clear_role_references(
     user: &str,
     name: &str,
 ) -> Result<Vec<String>, ()> {
-    if node(app, "invalidate", &serde_json::json!({}))
-        .await
-        .is_none()
+    if !app.config.auto_roles_native
+        && node(app, "invalidate", &serde_json::json!({}))
+            .await
+            .is_none()
     {
         return Err(());
     }
@@ -705,9 +1034,10 @@ pub async fn clear_role_references(
         clear_all(&writer_app.auto_roles, &data_dir, &user, &name)
     })
     .await;
-    if node(app, "invalidate", &serde_json::json!({}))
-        .await
-        .is_none()
+    if !app.config.auto_roles_native
+        && node(app, "invalidate", &serde_json::json!({}))
+            .await
+            .is_none()
     {
         return Err(());
     }

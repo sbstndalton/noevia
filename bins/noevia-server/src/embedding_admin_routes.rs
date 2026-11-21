@@ -202,6 +202,25 @@ impl Settings {
         keys.iter()
             .find_map(|k| self.get(k).filter(|v| !v.is_empty()))
     }
+
+    /// Deployment embedding model names (`EMBEDDING_MODEL` / `EMBED_MODEL`, `EMBEDDING_NEXT_MODEL`),
+    /// trimmed and excluding `"default"` (core `model-system.cjs` `sidecarModelNames`).
+    pub(crate) fn sidecar_env_names(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for raw in [
+            self.first(["EMBEDDING_MODEL", "EMBED_MODEL"]),
+            self.get("EMBEDDING_NEXT_MODEL"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("default") {
+                out.push(trimmed.to_owned());
+            }
+        }
+        out
+    }
 }
 
 /// What the route keeps between requests: the turn every POST takes (core's single event loop and
