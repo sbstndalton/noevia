@@ -39,6 +39,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.core.outputs.sha }}
           path: core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -55,6 +56,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.legacy-claim.outputs.sha }}
           path: legacy-claim-oracle
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91
