@@ -13,9 +13,11 @@ from pathlib import Path, PurePosixPath
 import re
 import sys
 import tarfile
+import urllib.parse
 import urllib.request
 
 MAX_ARCHIVE = 64 * 1024 * 1024
+BUILDKIT_SECRET_PATH = '/run/secrets/gh_read'
 MAX_EXPANDED = 128 * 1024 * 1024
 MAX_ENTRIES = 20000
 MAX_CONTENT = 128 * 1024 * 1024
@@ -147,6 +149,52 @@ def extract(data, prefix, expected, destination):
     return digest
 
 
+def read_token():
+    # noevia-rs is private: the read-only token is the BuildKit secret gh_read in the image build,
+    # else NOEVIA_READ_TOKEN or the host token file. It is sent as a header, never logged.
+    token = os.environ.get('NOEVIA_READ_TOKEN', '').strip()
+    for path in (BUILDKIT_SECRET_PATH,
+                 os.environ.get('NOEVIA_READ_TOKEN_FILE') or os.path.expanduser('~/.config/noevia/github-read-token')):
+        if token:
+            break
+        try:
+            with open(path, encoding='ascii') as stream:
+                token = stream.read().strip()
+        except OSError:
+            pass
+    if not token or '\r' in token or '\n' in token:
+        raise ValueError('no GitHub read token (BuildKit secret gh_read, NOEVIA_READ_TOKEN or the host token file)')
+    return token
+
+
+class SameOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        old = urllib.parse.urlsplit(req.full_url)
+        new = urllib.parse.urlsplit(new_req.full_url)
+        if new.scheme != 'https':
+            raise ValueError('refused non-https redirect')
+        if (new.scheme, new.hostname, new.port) != (old.scheme, old.hostname, old.port):
+            for bag in (new_req.headers, new_req.unredirected_hdrs):
+                for key in [k for k in bag if k.lower() == 'authorization']:
+                    del bag[key]
+        return new_req
+
+
+def fetch_archive(ref, opener=None):
+    if re.fullmatch('[0-9a-f]{40}', ref) is None:
+        raise ValueError('invalid reviewed ref')
+    token = read_token()
+    request = urllib.request.Request(
+        'https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/' + ref,
+        headers={'Authorization': 'Bearer ' + token})
+    client = opener if opener is not None else urllib.request.build_opener(SameOriginRedirectHandler())
+    with client.open(request, timeout=30) as stream:
+        return bounded(stream, MAX_ARCHIVE)
+
+
 def main(args):
     if len(args) == 3 and args[0] == 'digest':
         with open(args[1], 'rb') as stream:
@@ -156,12 +204,7 @@ def main(args):
             print(extract(bounded(stream, MAX_EXPANDED), args[2], args[3], args[4]))
     elif len(args) == 4 and args[0] == 'fetch':
         ref, expected, destination = args[1:]
-        if re.fullmatch('[0-9a-f]{40}', ref) is None:
-            raise ValueError('invalid reviewed ref')
-        with urllib.request.urlopen(
-                'https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/' + ref,
-                timeout=30) as stream:
-            data = bounded(stream, MAX_ARCHIVE)
+        data = fetch_archive(ref)
         print(extract(data, 'noevia-rs-' + ref, expected, destination))
     else:
         raise ValueError('invalid source verifier arguments')

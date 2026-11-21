@@ -34,9 +34,11 @@ jobs:
       # The native source: the noevia-rs#112 merge commit (core#126 corpus, #1806), not a runtime
       # release pin. Independently downloaded twice; byte-identical archive hash.
       - name: Fetch verified native source
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
-          curl -fsSL https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/fa8661143c9b3b55f5e7d111ff458254424ddb42 -o "$RUNNER_TEMP/native-rs.tgz"
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" --proto '=https' -o "$RUNNER_TEMP/native-rs.tgz" https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/fa8661143c9b3b55f5e7d111ff458254424ddb42
           echo "9d011cb54e46479b729723a9482e79131d87ed2df0092728b41b3f33112716a6  $RUNNER_TEMP/native-rs.tgz" | sha256sum -c -
           mkdir rs
           tar -xzf "$RUNNER_TEMP/native-rs.tgz" --strip-components=1 -C rs
@@ -53,12 +55,13 @@ jobs:
         run: node --test routes/models.test.cjs
       - name: Build the oracle core's pinned server WASM
         env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' oracle-core/server/dav-parse.lock)"
           [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]]
-          curl -fsSL "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/wasm-rs.tgz"
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" --proto '=https' -o "$RUNNER_TEMP/wasm-rs.tgz" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF"
           echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/wasm-rs.tgz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/wasm-rs"
           tar -xzf "$RUNNER_TEMP/wasm-rs.tgz" --strip-components=1 -C "$RUNNER_TEMP/wasm-rs"
