@@ -1946,3 +1946,9 @@ test('a held approval without its fence, expired or revoked, and an unfenced wri
   for (const bad of [{ held: 'yes' }, { turnFence: { chat, token, approvedAt: 'now' } }, { turnFence: { chat, token, approvedAt: -1 } }])
     assert.equal((await call(native.EXECUTE_PATH, { ...base, ...bad })).status, 400, JSON.stringify(bad));
 });
+
+test('row 53: the prepared frame carries route.source, and an unknown one reads as default', () => {
+  const f = (routeSource) => native.preparedTurn({ startedAt: 1, model: 'qa-model', effort: 'default', providerId: 'qa-provider', messages: [], tools: [], routes: [], writes: [], public: [], routeSource }).route;
+  for (const s of ['decision_model', 'decision_model_unavailable', 'decision_model_timeout', 'manual', 'role_pin', 'default']) assert.deepEqual(f(s), { source: s });
+  for (const bad of [undefined, 'x', 7, null]) assert.deepEqual(f(bad), { source: 'default' });
+});
