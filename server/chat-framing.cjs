@@ -83,6 +83,19 @@ function createFramingSettings({ store, audit = () => {}, env = process.env }) {
     return { framingRouterModel: current?.framingRouterModel || '', framingReasonerModel: current?.framingReasonerModel || '',
       brainContextChars: brainChars(current?.brainContextChars) };
   };
+  // A save that omits brainContextChars keeps the stored value. It reads the row fresh and never falls
+  // back to the default when writing: a failed read or an unreadable/oversize row refuses the save
+  // (503) instead of storing 2000 over the real value. No row at all is the default, as before.
+  const currentBrainCharsForWrite = () => {
+    const unreadable = () => Object.assign(Error('The current framing settings could not be read; nothing was saved. Try again.'), { status: 503 });
+    let raw;
+    try { raw = store.get(SETTINGS_KEY); } catch { throw unreadable(); }
+    if (raw === undefined || raw === null) return BRAIN_CONTEXT_CHARS.default;
+    if (typeof raw !== 'string' || raw.length > MAX_SETTINGS_CHARS) throw unreadable();
+    const row = parse(raw);
+    if (!row || typeof row !== 'object') throw unreadable();
+    return brainChars(row.brainContextChars);
+  };
   return {
     get,
     save(value, actor) {
@@ -99,7 +112,7 @@ function createFramingSettings({ store, audit = () => {}, env = process.env }) {
         const n = value.brainContextChars;
         if (!Number.isInteger(n) || n < BRAIN_CONTEXT_CHARS.min || n > BRAIN_CONTEXT_CHARS.max) throw Object.assign(Error(`brainContextChars must be a whole number from ${BRAIN_CONTEXT_CHARS.min} to ${BRAIN_CONTEXT_CHARS.max}.`), { status: 400 });
         next.brainContextChars = n;
-      } else next.brainContextChars = get().brainContextChars;
+      } else next.brainContextChars = currentBrainCharsForWrite();
       store.set(SETTINGS_KEY, JSON.stringify(next));
       saved.invalidate();
       audit('framing.roles', actor, next);

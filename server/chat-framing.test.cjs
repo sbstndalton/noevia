@@ -415,3 +415,27 @@ test('#1778: a project/tag error that is not a deadline is logged once', async (
   await make(decide, { deadlineMs: () => 2000, log: (e) => logged.push(e) }).suggest({ message: 'tomato garden', projects, chats });
   assert.equal(logged.filter((e) => e.failed === 'project-tag').length, 1);
 });
+
+test('a save that omits brainContextChars never writes the default over the stored value when the row cannot be read (R1)', () => {
+  const data = new Map([['framing:roles', JSON.stringify({ framingRouterModel: 'r', framingReasonerModel: '', brainContextChars: 9000 })]]);
+  let failReads = false;
+  const writes = [];
+  const store = { get: (k) => { if (failReads) throw new Error('db busy'); return data.get(k); }, set: (k, v) => { writes.push(v); data.set(k, v); } };
+  const s = createFramingSettings({ store, env: {} });
+  assert.equal(s.get().brainContextChars, 9000);
+  failReads = true;
+  assert.throws(() => s.save({ framingRouterModel: 'r2', framingReasonerModel: '' }, 'u1'), (e) => e.status === 503);
+  failReads = false;
+  assert.equal(writes.length, 0);
+  assert.equal(JSON.parse(data.get('framing:roles')).brainContextChars, 9000);
+  // An oversize row is unreadable too: refused, not overwritten with 2000.
+  const big = JSON.stringify({ framingRouterModel: 'r', framingReasonerModel: '', brainContextChars: 7000, pad: 'x'.repeat(70 * 1024) });
+  data.set('framing:roles', big);
+  assert.throws(() => s.save({ framingRouterModel: 'r3', framingReasonerModel: '' }, 'u1'), (e) => e.status === 503);
+  assert.equal(data.get('framing:roles'), big);
+  // A readable row keeps its value; no row at all is the default.
+  data.set('framing:roles', JSON.stringify({ framingRouterModel: 'r', framingReasonerModel: '', brainContextChars: 6000 }));
+  assert.equal(s.save({ framingRouterModel: 'r4', framingReasonerModel: '' }, 'u1').brainContextChars, 6000);
+  data.delete('framing:roles');
+  assert.equal(s.save({ framingRouterModel: 'r5', framingReasonerModel: '' }, 'u1').brainContextChars, 2000);
+});
