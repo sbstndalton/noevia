@@ -134,6 +134,11 @@ pub struct Config {
     /// NOEVIA_RUST_FRAMING_SETTINGS=1: the front answers GET and PUT /api/admin/framing-settings
     /// (framing_settings_routes.rs). Unset (anything but `1`): Node's.
     pub framing_settings: bool,
+    /// NOEVIA_RUST_AUTO_ROLES_NATIVE=1: GET/PUT /api/auto-roles and deletion role cleanup run
+    /// natively against the engine listing, local presets/scan and inference:machines without
+    /// calling Node's `/internal/auto-roles/*` bridge or waiting on `auto-roles-snapshot.json`.
+    /// Strict: unset, empty or `0` is off; `1` is on; any other value refuses startup.
+    pub auto_roles_native: bool,
     /// The default provider row and engine variables GET /api/reasoning-settings reads, from the
     /// same environment core index.cjs and reasoning-effort.cjs read.
     pub reasoning_defaults: server_reasoning_settings::read::Defaults,
@@ -458,6 +463,9 @@ impl Config {
         let chat_routed_local = crate::chat_native::RoutedLocal::parse(
             get("NOEVIA_RUST_CHAT_ROUTED_LOCAL").as_deref(),
         )?;
+        let auto_roles_native = crate::auto_roles_routes::parse_native_switch(
+            get(crate::auto_roles_routes::NATIVE_SWITCH).as_deref(),
+        )?;
         let research = std::sync::Arc::new(crate::research_routes::Research::new(
             crate::research_routes::Settings::from_lookup(
                 &get,
@@ -563,6 +571,7 @@ impl Config {
             model_pull_hub: crate::model_pull_routes::Hub::default(),
             model_manager: crate::model_manager_routes::Settings::from_lookup(&get),
             framing_settings: get(crate::framing_settings_routes::SWITCH).as_deref() == Some("1"),
+            auto_roles_native,
             reasoning_defaults: server_reasoning_settings::read::Defaults::from_lookup(&get),
             start_id,
             rust_chatgpt_status,
@@ -1186,6 +1195,32 @@ mod export_tests {
                     Some(crate::routes::Native::Projects)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn auto_roles_native_switch_is_strict_and_off_by_default() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(!lookup(&base).unwrap().auto_roles_native);
+        for off in ["", "0"] {
+            let mut pairs = base.to_vec();
+            pairs.push((crate::auto_roles_routes::NATIVE_SWITCH, off));
+            assert!(!lookup(&pairs).unwrap().auto_roles_native, "{off:?}");
+        }
+        let mut on = base.to_vec();
+        on.push((crate::auto_roles_routes::NATIVE_SWITCH, "1"));
+        assert!(lookup(&on).unwrap().auto_roles_native);
+        for bad in ["true", "on", "yes", "2", " 1", "1 ", "rust"] {
+            let mut pairs = base.to_vec();
+            pairs.push((crate::auto_roles_routes::NATIVE_SWITCH, bad));
+            let err = lookup(&pairs).unwrap_err();
+            assert!(
+                err.contains(crate::auto_roles_routes::NATIVE_SWITCH),
+                "{bad:?}: {err}"
+            );
         }
     }
 }

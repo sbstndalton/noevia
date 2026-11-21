@@ -193,14 +193,14 @@ fn text(units: &[u16]) -> String {
         .collect()
 }
 
-fn string_at(row: &Value, key: &str) -> Option<String> {
+pub(crate) fn string_at(row: &Value, key: &str) -> Option<String> {
     match row.get(key) {
         Some(Value::Str(s)) if !s.is_empty() => Some(text(s)),
         _ => None,
     }
 }
 
-fn id_of(row: &Value) -> Option<String> {
+pub(crate) fn id_of(row: &Value) -> Option<String> {
     string_at(row, "id")
 }
 
@@ -213,7 +213,7 @@ fn available(row: &Value) -> bool {
     matches!(status_value(row).as_deref(), Some("loaded" | "sleeping"))
 }
 
-fn args_of(row: &Value) -> Vec<String> {
+pub(crate) fn args_of(row: &Value) -> Vec<String> {
     match row.get("status").and_then(|s| s.get("args")) {
         Some(Value::Arr(items)) => items
             .iter()
@@ -227,7 +227,7 @@ fn args_of(row: &Value) -> Vec<String> {
 }
 
 /// llamacpp-manager.cjs `nativeLabels`.
-fn native_labels(row: &Value) -> Vec<&'static str> {
+pub(crate) fn native_labels(row: &Value) -> Vec<&'static str> {
     let args = args_of(row);
     let has = |names: [&str; 2]| args.iter().any(|a| names.contains(&a.as_str()));
     let mut labels = Vec::new();
@@ -252,7 +252,7 @@ fn native_labels(row: &Value) -> Vec<&'static str> {
     labels
 }
 
-fn labels_json(labels: &[&str]) -> JValue {
+pub(crate) fn labels_json(labels: &[&str]) -> JValue {
     JValue::Arr(
         labels
             .iter()
@@ -262,7 +262,7 @@ fn labels_json(labels: &[&str]) -> JValue {
 }
 
 /// model-system.cjs `modelPathFromArgs`.
-fn model_path(args: &[String]) -> Option<&str> {
+pub(crate) fn model_path(args: &[String]) -> Option<&str> {
     let at = args.iter().position(|a| a == "--model" || a == "-m")?;
     args.get(at + 1)
         .map(String::as_str)
@@ -276,7 +276,7 @@ fn meta_number(row: &Value, key: &str) -> Option<f64> {
     }
 }
 
-fn data_rows(listing: &Read) -> Option<&[Value]> {
+pub(crate) fn data_rows(listing: &Read) -> Option<&[Value]> {
     match listing.ok_body()?.get("data") {
         Some(Value::Arr(rows)) => Some(rows),
         _ => None,
@@ -344,12 +344,12 @@ enum ListFault {
     Node,
 }
 
-fn hash_id(id: &str) -> bool {
+pub(crate) fn hash_id(id: &str) -> bool {
     (32..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// `[(long profile id, its base)]`, long-profile.cjs `pairsOf`.
-fn long_pairs(rows: &[Value], presets: Option<&Presets>) -> Vec<(String, String)> {
+pub(crate) fn long_pairs(rows: &[Value], presets: Option<&Presets>) -> Vec<(String, String)> {
     let mut seen = HashSet::new();
     let mut input = Vec::new();
     for row in rows {
@@ -372,7 +372,7 @@ fn long_pairs(rows: &[Value], presets: Option<&Presets>) -> Vec<(String, String)
 }
 
 /// A scanned file for `id` (models.cjs `fileFor`: by the section name or model id the scan reports).
-fn file_for<'a>(scan: Option<&'a [JValue]>, id: &str) -> Option<&'a JValue> {
+pub(crate) fn file_for<'a>(scan: Option<&'a [JValue]>, id: &str) -> Option<&'a JValue> {
     scan?.iter().find(|f| {
         f.get("modelId").as_str() == Some(id)
             || matches!(f.get("sections"), JValue::Arr(s) if s.iter().any(|x| x.as_str() == Some(id)))
