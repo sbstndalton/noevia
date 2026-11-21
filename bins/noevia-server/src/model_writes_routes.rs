@@ -49,6 +49,10 @@ pub const IDLE: &str = crate::idle_unload_read::PATH;
 pub const PRESET: &str = crate::preset_read_routes::PATH;
 /// fetchJson's answer cap (http.cjs `DEFAULT_MAX_RESPONSE_BYTES`).
 const MANAGER_ANSWER_CAP: usize = 8 * 1024 * 1024;
+/// Same 503 Core's `rust-model-writes.cjs` returns when an unsupported JSON body cannot be handled.
+const MODEL_WRITES_OWNED_ERROR: &str =
+    "The model writes, MTP artifact check and pull are owned by the Rust front.";
+const MODEL_WRITES_OWNED_CODE: &str = "RUST_MODEL_WRITES_OWNED";
 
 /// The switch and what the answers read of the environment.
 #[derive(Clone, Default)]
@@ -142,16 +146,20 @@ pub async fn serve(
         Err(_) => return identity::Rejection::Unavailable.into_response(),
     };
     let admin = id.user.role == server_auth::Role::Admin;
+    let native_budget = crate::inference_budget::is_native(app.config.inference_budget.as_ref());
     // routes/models.cjs's prelude, before the administrator check and whatever the outcome.
-    let _ = app
-        .config
-        .research
-        .node_call(
-            "/internal/auto-roles/invalidate",
-            &serde_json::json!({}),
-            Duration::from_secs(2),
-        )
-        .await;
+    // Under NOEVIA_RUST_INFERENCE_BUDGET=1 the front runs without Node bridges.
+    if !native_budget {
+        let _ = app
+            .config
+            .research
+            .node_call(
+                "/internal/auto-roles/invalidate",
+                &serde_json::json!({}),
+                Duration::from_secs(2),
+            )
+            .await;
+    }
     if path == PRESET {
         if !admin {
             return answer(403, &model_writes::body::administrator_required());
@@ -178,6 +186,15 @@ pub async fn serve(
                 .map_err(|_| ()),
         );
         let Some(put) = budget::put(admin, within, default, host) else {
+            if native_budget {
+                return answer(
+                    503,
+                    &JValue::obj([
+                        ("error", JValue::from(MODEL_WRITES_OWNED_ERROR)),
+                        ("code", JValue::from(MODEL_WRITES_OWNED_CODE)),
+                    ]),
+                );
+            }
             return forward(bytes).await;
         };
         if let Some(n) = put.save {
@@ -234,7 +251,19 @@ pub async fn serve(
     .await;
     match work {
         Ok(Some(put)) => answer(put.status, &put.body),
-        Ok(None) => forward(bytes).await,
+        Ok(None) => {
+            if native_budget {
+                answer(
+                    503,
+                    &JValue::obj([
+                        ("error", JValue::from(MODEL_WRITES_OWNED_ERROR)),
+                        ("code", JValue::from(MODEL_WRITES_OWNED_CODE)),
+                    ]),
+                )
+            } else {
+                forward(bytes).await
+            }
+        }
         // A panic in the flow (its hold released as the host drops): core's answer to a throw.
         Err(_) => answer(
             500,
@@ -279,6 +308,15 @@ async fn preset(
             return preset_answer(&thrown(Some(400), "invalid JSON"))
         }
         model_writes::body::Read::Unsupported => {
+            if crate::inference_budget::is_native(app.config.inference_budget.as_ref()) {
+                return answer(
+                    503,
+                    &JValue::obj([
+                        ("error", JValue::from(MODEL_WRITES_OWNED_ERROR)),
+                        ("code", JValue::from(MODEL_WRITES_OWNED_CODE)),
+                    ]),
+                );
+            }
             let req = Request::from_parts(parts, Body::from(bytes));
             return app.proxy.forward(conn.peer, req).await;
         }
@@ -306,12 +344,9 @@ async fn preset(
 /// and logs when it is not the saved one: a core that reads the row only at its start (older than
 /// track R11) keeps the old figure until it restarts, which the switch must not be paired with.
 async fn core_sees(app: &Arc<App>, n: f64) {
-    // NOEVIA_RUST_INFERENCE_BUDGET=native: this front reads the figure it enforces itself
-    // (crate::inference_budget); there may be no core to ask.
-    if matches!(
-        crate::inference_budget::shared(),
-        Some((crate::inference_budget::Mode::Native, _))
-    ) {
+    // NOEVIA_RUST_INFERENCE_BUDGET=1: this front reads the figure it enforces itself
+    // (app.config.inference_budget); there may be no core to ask.
+    if crate::inference_budget::is_native(app.config.inference_budget.as_ref()) {
         return;
     }
     let asked = app

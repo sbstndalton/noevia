@@ -400,6 +400,13 @@ async fn server_main() -> ExitCode {
     }
     // #1071: permanent; NOEVIA_RUST_PROJECTS is retired (a leftover value is reported above).
     println!("noevia-server: Rust owns the project routes, projects.json and free-chats.json");
+    if let Some((noevia_server::inference_budget::Mode::Native, reader)) =
+        app.config.inference_budget.as_ref()
+    {
+        println!("{}", noevia_server::inference_budget::STARTUP_LOG);
+        let reader = std::sync::Arc::clone(reader);
+        let _ = tokio::task::spawn_blocking(move || reader.start()).await;
+    }
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     // #697: the memory watchdog (Core's inference-budget-watch.cjs, which Core no longer starts:
     // rust-budget-watch). Its first reading is one interval from now; it stops with the server.

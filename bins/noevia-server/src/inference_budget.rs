@@ -9,14 +9,14 @@
 //! host clamp), and [`Reader`] runs it over `cowork.db`'s `settings` row, `INFERENCE_MEMORY_BUDGET_GIB` and
 //! `/proc/meminfo`, with one memory per process as core has one `createInferenceBudget`.
 //!
-//! Switch [`SWITCH`] (`NOEVIA_RUST_INFERENCE_BUDGET`), read once per process:
-//! - unset or any other value: today, core's answer only. Nothing here runs.
-//! - `shadow`: core's answer is used; the native figure is computed beside it, off the caller's path, and
-//!   a difference is logged by field name only, once per change.
-//! - `native`: the figure is this front's. Beside core this changes nothing the owner sees (same row,
-//!   same host); in a front without core (no `NOEVIA_LEGACY_UPSTREAM`) it is what lets the watchdog run
-//!   at all (p9-4 CONTINUE 4): see [`crate::model_maint::budget_watch::NodeBridge`] for what it then does
-//!   with the maintenance state and the quarantine.
+//! Switch [`SWITCH`] (`NOEVIA_RUST_INFERENCE_BUDGET`), parsed strictly at startup:
+//! - unset, empty, or `0`: off (default), core's answer only. Nothing here runs.
+//! - `1`: native mode — this front answers `GET /api/models/inference-budget`, sizing reads, the memory
+//!   watchdog, the load admission fence, and Node-free `PUT /api/models/{inference-budget,idle-unload,preset}`
+//!   directly without calling Node bridges (`/internal/models/facts`, `/internal/auto-roles/invalidate`).
+//! - any other value: refuses startup without echoing the value.
+//!
+//! `Mode::Shadow` remains available to unit tests comparing core and native figures side by side.
 //!
 //! Named differences from core's process:
 //! - A row whose JSON `JSON.parse` reads but this port cannot hold (a number outside the `f64` range, very
@@ -33,33 +33,38 @@ use server_store::{Store, StoreError};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// The switch.
+/// The switch: `1` enables native inference-budget reads and Node-free model writes; unset, empty
+/// or `0` leaves them on the default Core-backed path; any other value refuses startup.
 pub const SWITCH: &str = "NOEVIA_RUST_INFERENCE_BUDGET";
+/// Startup line printed once when `NOEVIA_RUST_INFERENCE_BUDGET=1` (no secrets).
+pub const STARTUP_LOG: &str =
+    "noevia-server: Rust owns inference-budget reads and Node-free model writes (NOEVIA_RUST_INFERENCE_BUDGET=1)";
 const PROC_MEMINFO: &str = "/proc/meminfo";
 
 /// Where the figure comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    /// Core's answer (today).
+    /// Core's answer (default when switch is unset/empty/0).
     Core,
-    /// Core's answer, the native figure compared beside it.
+    /// Core's answer, the native figure compared beside it (test/diagnostic mode).
     Shadow,
-    /// This front's figure.
+    /// This front's figure (`NOEVIA_RUST_INFERENCE_BUDGET=1`).
     Native,
 }
 
-impl Mode {
-    pub fn from_value(value: Option<&str>) -> Mode {
-        match value {
-            Some("native") => Mode::Native,
-            Some("shadow") => Mode::Shadow,
-            _ => Mode::Core,
-        }
+/// Strict opt-in parser for [`SWITCH`]: unset, empty or `0` is off (`Mode::Core`); `1` is on
+/// (`Mode::Native`); any other value refuses startup without echoing the value.
+pub fn parse_switch(raw: Option<&str>) -> Result<Mode, String> {
+    match raw {
+        None | Some("") | Some("0") => Ok(Mode::Core),
+        Some("1") => Ok(Mode::Native),
+        Some(_) => Err(format!("{SWITCH} must be unset, 0 or 1")),
     }
+}
 
-    pub fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Mode {
-        Mode::from_value(get(SWITCH).as_deref())
-    }
+/// True when `source` is enabled in [`Mode::Native`].
+pub fn is_native(source: Option<&(Mode, Arc<Reader>)>) -> bool {
+    matches!(source, Some((Mode::Native, _)))
 }
 
 /// The settings row's source.
@@ -142,6 +147,14 @@ pub struct Reader {
     log: Log,
     /// The field names the last shadow comparison found different (`None`: none made yet).
     shadow: Mutex<Option<Vec<String>>>,
+}
+
+impl std::fmt::Debug for Reader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reader")
+            .field("default_gib", &self.default_gib)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Reader {
@@ -268,32 +281,23 @@ pub fn differing_fields(core: Option<&JValue>, native: Option<&JValue>) -> Vec<S
         .collect()
 }
 
-static SHARED: OnceLock<Arc<Reader>> = OnceLock::new();
-
-/// The figure's source for a caller built from `get`: `None` when the switch is off (today), else the mode
-/// and this process's reader (one memory per process, as core has one `createInferenceBudget`; built from
-/// the first caller's `UI_DATA_DIR` and `INFERENCE_MEMORY_BUDGET_GIB`).
-pub fn source(get: &impl Fn(&str) -> Option<String>) -> Option<(Mode, Arc<Reader>)> {
-    let mode = Mode::from_lookup(get);
+/// Builds the per-server figure source from `get` (one [`Reader`] per `Config`/`Maint`, with its
+/// own `lastKnown` memory and `UI_DATA_DIR`). Returns `Ok(None)` when [`SWITCH`] is off, `Ok(Some)`
+/// when `1`, and `Err` on any other value.
+pub fn build_source(
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<(Mode, Arc<Reader>)>, String> {
+    let mode = parse_switch(get(SWITCH).as_deref())?;
     if mode == Mode::Core {
-        return None;
+        return Ok(None);
     }
-    let reader = SHARED.get_or_init(|| {
-        let dir = get("UI_DATA_DIR")
-            .filter(|d| !d.is_empty())
-            .map(PathBuf::from);
-        Arc::new(Reader::new(Box::new(DbRows::new(dir)), get))
-    });
-    Some((mode, Arc::clone(reader)))
-}
-
-static PROCESS: OnceLock<Option<(Mode, Arc<Reader>)>> = OnceLock::new();
-
-/// [`source`] over the process environment, read once.
-pub fn shared() -> Option<(Mode, Arc<Reader>)> {
-    PROCESS
-        .get_or_init(|| source(&|k: &str| std::env::var(k).ok()))
-        .clone()
+    let dir = get("UI_DATA_DIR")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from);
+    Ok(Some((
+        mode,
+        Arc::new(Reader::new(Box::new(DbRows::new(dir)), get)),
+    )))
 }
 
 #[cfg(test)]
@@ -379,13 +383,30 @@ mod tests {
     const HOST_64: &str = "MemTotal:       67108864 kB\n";
 
     #[test]
-    fn the_switch_has_three_values_and_defaults_to_core() {
-        assert_eq!(Mode::from_value(None), Mode::Core);
-        assert_eq!(Mode::from_value(Some("")), Mode::Core);
-        assert_eq!(Mode::from_value(Some("1")), Mode::Core);
-        assert_eq!(Mode::from_value(Some("Native")), Mode::Core);
-        assert_eq!(Mode::from_value(Some("shadow")), Mode::Shadow);
-        assert_eq!(Mode::from_value(Some("native")), Mode::Native);
+    fn the_switch_is_strict_and_defaults_to_core() {
+        assert_eq!(parse_switch(None).unwrap(), Mode::Core);
+        assert_eq!(parse_switch(Some("")).unwrap(), Mode::Core);
+        assert_eq!(parse_switch(Some("0")).unwrap(), Mode::Core);
+        assert_eq!(parse_switch(Some("1")).unwrap(), Mode::Native);
+        for bad in [
+            "true",
+            "on",
+            "yes",
+            "native",
+            "Native",
+            "shadow",
+            "2",
+            " 1",
+            "1 ",
+            "secret-val",
+        ] {
+            let err = parse_switch(Some(bad)).unwrap_err();
+            assert!(err.contains(SWITCH), "{bad:?}: {err}");
+            assert!(
+                !err.contains("secret-val"),
+                "error must not echo value: {err}"
+            );
+        }
     }
 
     #[test]

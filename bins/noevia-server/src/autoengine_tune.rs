@@ -742,15 +742,21 @@ impl Tuner {
         }
         self.update(|job| set(job, "phase", JValue::from("apply")));
         let research = Arc::clone(&self.research);
+        let budget_source = self.maint.inference_budget.clone();
         let answer = self
             .maint
             .apply_tuned_preset(
                 model,
-                &crate::model_maint::preset::Planned { file: path.to_owned(), revision },
+                &crate::model_maint::preset::Planned {
+                    file: path.to_owned(),
+                    revision,
+                },
                 &options,
                 move || async move {
-                crate::model_state_routes::sizing_budget_via(&research).await
-            })
+                    crate::model_state_routes::sizing_budget_via(&research, budget_source.as_ref())
+                        .await
+                },
+            )
             .await;
         if answer.status != 200 {
             let message = wtf16::parse(&answer.body)

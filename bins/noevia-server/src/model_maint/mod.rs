@@ -231,6 +231,12 @@ pub struct Maint {
     pub(crate) recheck: evidence_recheck::Recheck,
     /// Who decides this front's loads (`NOEVIA_RUST_LOAD_REFUSAL`; unset = Core, as today).
     pub(crate) loads: load_refusal::Loads,
+    /// `NOEVIA_RUST_INFERENCE_BUDGET=1`: native budget reader shared across HTTP reads, sizing,
+    /// watchdog and load fence.
+    pub(crate) inference_budget: Option<(
+        crate::inference_budget::Mode,
+        Arc<crate::inference_budget::Reader>,
+    )>,
 }
 
 impl std::fmt::Debug for Maint {
@@ -291,6 +297,7 @@ impl Maint {
                 "LEMONADE_API_KEY",
             ],
         );
+        let inference_budget = crate::inference_budget::build_source(get)?;
         let llama = kind == server_stats::Kind::LlamaCpp;
         let router = if llama {
             Some(
@@ -303,7 +310,7 @@ impl Maint {
                         first(get, &["NOEVIA_LEGACY_UPSTREAM"]).as_deref(),
                         get("NOEVIA_PROJECT_STORE_TOKEN").as_deref(),
                     )?
-                    .with_budget_source(crate::inference_budget::source(get)),
+                    .with_budget_source(inference_budget.clone()),
                 ),
             )
         } else {
@@ -396,6 +403,7 @@ impl Maint {
             suffix,
             recheck: evidence_recheck::Recheck::new(get)?,
             loads: load_refusal::Loads::from_lookup(get)?,
+            inference_budget,
         })
     }
 

@@ -905,7 +905,7 @@ impl NativeIo {
                 .as_deref(),
             get("NOEVIA_PROJECT_STORE_TOKEN").as_deref(),
         )?
-        .with_budget_source(crate::inference_budget::source(get));
+        .with_budget_source(maint.inference_budget.clone());
         Ok(Some(NativeIo {
             gate: maint.gate.clone(),
             maint: Arc::clone(&maint),
