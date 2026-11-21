@@ -3,12 +3,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createChatFramingRoutes } = require('./chat-framing.cjs');
 
-function harness({ body = {} } = {}) {
+function harness({ body = {}, env = {} } = {}) {
   const saved = [];
   const routes = createChatFramingRoutes({
     json: (res, status, payload) => { res.status = status; res.body = payload; },
     readJson: async () => body,
     settings: { get: () => ({ framingRouterModel: '', framingReasonerModel: '' }), save: (v) => { saved.push(v); return v; } },
+    env,
   });
   return { routes, saved };
 }
@@ -74,4 +75,31 @@ test('early native preference refusal precedes authentication and workspace cons
   const early=source.indexOf('.refuseOwnedPreferences(',start);
   assert.ok(early>start && early<source.indexOf('const preAuth = requestAuth.authenticate(req)',start));
   assert.ok(early<source.indexOf('workspaceStore.get(',start));
+});
+
+
+test('admin framing-settings route refuses every method when NOEVIA_RUST_FRAMING_SETTINGS=1 before reading body or store', async () => {
+  const routes = createChatFramingRoutes({
+    json: (res, status, body) => Object.assign(res, { status, body }),
+    readJson: async () => { throw Error('must not read body when Rust owns framing settings'); },
+    settings: {
+      get: () => { throw Error('must not read settings via Node route when Rust owns framing settings'); },
+      save: () => { throw Error('must not save settings via Node route when Rust owns framing settings'); },
+    },
+    env: { NOEVIA_RUST_FRAMING_SETTINGS: '1' },
+  });
+  for (const method of ['GET', 'PUT', 'POST', 'DELETE', 'HEAD', 'OPTIONS']) {
+    for (const authn of [null, user, admin]) {
+      const res = {};
+      assert.equal(await routes({ method }, res, { path: '/api/admin/framing-settings', authn }), true);
+      assert.equal(res.status, 503);
+      assert.equal(res.body.code, 'RUST_FRAMING_SETTINGS_OWNED');
+    }
+  }
+  for (const val of [undefined, '', '0', 'true', ' 1']) {
+    const { routes: offRoutes } = harness({ body: { framingRouterModel: 'ok' }, env: val === undefined ? {} : { NOEVIA_RUST_FRAMING_SETTINGS: val } });
+    const res = {};
+    await offRoutes({ method: 'PUT' }, res, { path: '/api/admin/framing-settings', authn: admin });
+    assert.equal(res.status, 200, String(val));
+  }
 });

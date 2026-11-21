@@ -156,6 +156,76 @@ test('framing settings: model-agnostic role ids, validated and audited', () => {
   assert.equal(createFramingSettings({ store: { get: (k) => data.get(k), set() {} } }).get().framingRouterModel, 'router-a.gguf');
 });
 
+test('framing settings re-read external writes without restart, recover from errors, and guard writes under NOEVIA_RUST_FRAMING_SETTINGS=1', () => {
+  const data = new Map();
+  let failReads = false;
+  const store = {
+    get: (k) => { if (failReads) throw new Error('db busy'); return data.get(k); },
+    set: (k, v) => data.set(k, v),
+  };
+  const s = createFramingSettings({ store, env: {} });
+  assert.deepEqual(s.get(), { framingRouterModel: '', framingReasonerModel: '', brainContextChars: 2000 });
+
+  // Simulate a Rust front write directly to SQLite after Node startup.
+  data.set('framing:roles', JSON.stringify({ framingRouterModel: 'rust-router', framingReasonerModel: 'rust-reasoner', brainContextChars: 8192 }));
+  assert.deepEqual(s.get(), { framingRouterModel: 'rust-router', framingReasonerModel: 'rust-reasoner', brainContextChars: 8192 });
+
+  // External update to a new value is picked up immediately; delete and corruption reset to defaults.
+  data.set('framing:roles', JSON.stringify({ framingRouterModel: '', framingReasonerModel: 'rust-reasoner-2', brainContextChars: 4096 }));
+  assert.deepEqual(s.get(), { framingRouterModel: '', framingReasonerModel: 'rust-reasoner-2', brainContextChars: 4096 });
+  data.set('framing:roles', '{not valid json');
+  assert.deepEqual(s.get(), { framingRouterModel: '', framingReasonerModel: '', brainContextChars: 2000 });
+  data.set('framing:roles', 'x'.repeat(70000));
+  assert.deepEqual(s.get(), { framingRouterModel: '', framingReasonerModel: '', brainContextChars: 2000 });
+  data.delete('framing:roles');
+  assert.deepEqual(s.get(), { framingRouterModel: '', framingReasonerModel: '', brainContextChars: 2000 });
+
+  // Read error fails open to defaults and forgets the token so recovery re-reads cleanly.
+  data.set('framing:roles', JSON.stringify({ framingRouterModel: 'r1', framingReasonerModel: 'r2', brainContextChars: 3333 }));
+  assert.equal(s.get().brainContextChars, 3333);
+  failReads = true;
+  assert.deepEqual(s.get(), { framingRouterModel: '', framingReasonerModel: '', brainContextChars: 2000 });
+  failReads = false;
+  assert.deepEqual(s.get(), { framingRouterModel: 'r1', framingReasonerModel: 'r2', brainContextChars: 3333 });
+
+  // With NOEVIA_RUST_FRAMING_SETTINGS=1, Node still re-reads Rust writes but refuses Node saves.
+  const audits = [];
+  const frontOwned = createFramingSettings({ store, audit: (...a) => audits.push(a), env: { NOEVIA_RUST_FRAMING_SETTINGS: '1' } });
+  assert.deepEqual(frontOwned.get(), { framingRouterModel: 'r1', framingReasonerModel: 'r2', brainContextChars: 3333 });
+  assert.throws(() => frontOwned.save({ framingRouterModel: 'node-write' }, 'u1'), (e) => e.status === 503 && e.code === 'RUST_FRAMING_SETTINGS_OWNED');
+  assert.equal(audits.length, 0);
+  assert.equal(frontOwned.get().framingRouterModel, 'r1');
+
+  // Non-"1" values do not enable the switch.
+  for (const val of ['', '0', 'true', ' 1', '1 ']) {
+    const sOff = createFramingSettings({ store, env: { NOEVIA_RUST_FRAMING_SETTINGS: val } });
+    assert.equal(sOff.save({ framingRouterModel: 'off-ok', framingReasonerModel: '' }, 'u1').framingRouterModel, 'off-ok', val);
+  }
+});
+
+test('framing settings re-read cross-connection SQLite WAL writes via settingsStore', (t) => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const Database = require('better-sqlite3');
+  const { settingsStore } = require('./features.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-framing-wal-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dbPath = path.join(dir, 'cowork.db');
+  const nodeDb = new Database(dbPath);
+  const rustDb = new Database(dbPath);
+  t.after(() => { rustDb.close(); nodeDb.close(); });
+  nodeDb.pragma('journal_mode = WAL');
+  nodeDb.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)');
+
+  const s = createFramingSettings({ store: settingsStore(nodeDb), env: { NOEVIA_RUST_FRAMING_SETTINGS: '1' } });
+  assert.deepEqual(s.get(), { framingRouterModel: '', framingReasonerModel: '', brainContextChars: 2000 });
+
+  // Second connection writes framing:roles (as noevia-server does).
+  rustDb.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES('framing:roles',?)").run(
+    JSON.stringify({ framingRouterModel: 'wal-router', framingReasonerModel: 'wal-reasoner', brainContextChars: 12345 }),
+  );
+  assert.deepEqual(s.get(), { framingRouterModel: 'wal-router', framingReasonerModel: 'wal-reasoner', brainContextChars: 12345 });
+});
+
 test('framing preferences live in the user directory, default off, and refuse non-booleans (#738)', () => {
   const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
   const { readPreferences } = require('./chat-framing.cjs');
