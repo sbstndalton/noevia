@@ -10,16 +10,17 @@
 //!
 //! Same directory mode, temp name, file mode (on create), truncation and rename, and the same
 //! bytes as `JSON.stringify` ([`Format::Pretty`] = `(value, null, 2)`, [`Format::Compact`] =
-//! `(value)`). Differences, all stricter: the temp file is fsynced before the rename, writers in
-//! this process are serialised (Node is single-threaded, threads here would share the temp
-//! name), and numbers `JSON.stringify` would print in exponent form (|x| < 1e-6 or >= 1e21) are
-//! refused rather than formatted. Object keys are written in the `serde_json::Map` order.
+//! `(value)`). Differences, all stricter: the temp file is fsynced before the rename, writers of
+//! one file in this process are serialised (Node is single-threaded, threads here would share the
+//! temp name) with a bounded wait ([`JsonError::Busy`]; writes of other files never wait), and
+//! numbers `JSON.stringify` would print in exponent form (|x| < 1e-6 or >= 1e21) are refused
+//! rather than formatted. Object keys are written in the `serde_json::Map` order.
 
 use serde_json::Value;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::Path;
-use std::sync::Mutex;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -35,6 +36,11 @@ pub enum JsonError {
     NotOwned(String),
     /// A number `JSON.stringify` would write in exponent form.
     Unsupported,
+    /// A checked write's check, asked holding the writer lock, said no: nothing written.
+    Refused,
+    /// Another write of the same file held it for the whole bounded wait, or too many were already
+    /// waiting for it: nothing written, the caller may retry.
+    Busy,
     Io(std::io::Error),
 }
 
@@ -43,6 +49,8 @@ impl std::fmt::Display for JsonError {
         match self {
             JsonError::NotOwned(n) => write!(f, "Rust does not own {n}"),
             JsonError::Unsupported => write!(f, "number out of the supported range"),
+            JsonError::Refused => write!(f, "write refused"),
+            JsonError::Busy => write!(f, "file busy"),
             JsonError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -56,7 +64,38 @@ impl From<std::io::Error> for JsonError {
     }
 }
 
-static WRITE_LOCK: Mutex<()> = Mutex::new(());
+/// How long a write waits for another write of the same file (noevia-rs#566 review: a checked
+/// write holds its file over core's fence round trip, up to 6 s; nobody queues behind it unbounded).
+pub const WRITE_WAIT: Duration = Duration::from_millis(1500);
+/// At most this many writes wait for one file; one more is [`JsonError::Busy`] at once.
+pub const MAX_WRITES_WAITING: usize = 4;
+
+/// The writer lock, per destination file: writes of different files (other accounts', other pages)
+/// never wait for each other.
+static WRITES: crate::keyed::KeyedLocks =
+    crate::keyed::KeyedLocks::new(WRITE_WAIT, MAX_WRITES_WAITING);
+
+#[cfg(feature = "test-hooks")]
+static QUEUE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Holds every owned write before it takes its file's lock (a test hook: the write queues while the
+/// guard lives, then asks its check once it holds its file).
+#[cfg(feature = "test-hooks")]
+pub fn hold_writes() -> std::sync::MutexGuard<'static, ()> {
+    QUEUE.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Holds `file`'s writer lock (a test hook: another write of it waits, then is [`JsonError::Busy`]).
+#[cfg(feature = "test-hooks")]
+pub fn hold_file(file: &Path) -> Result<crate::keyed::KeyGuard<'static>, JsonError> {
+    WRITES.lock(file).map_err(|_| JsonError::Busy)
+}
+
+fn lock_file(file: &Path) -> Result<crate::keyed::KeyGuard<'static>, JsonError> {
+    #[cfg(feature = "test-hooks")]
+    drop(QUEUE.lock().unwrap_or_else(|p| p.into_inner()));
+    WRITES.lock(file).map_err(|_| JsonError::Busy)
+}
 
 /// `JSON.stringify` of `value`, see the module docs.
 pub fn stringify(value: &Value, format: Format) -> Result<String, JsonError> {
@@ -182,7 +221,7 @@ fn quote(s: &str) -> String {
 /// The write itself; callers outside this crate go through [`write_owned`].
 pub(crate) fn write_atomic(file: &Path, value: &Value, format: Format) -> Result<(), JsonError> {
     let text = stringify(value, format)?;
-    write_text_atomic(file, &text, Parent::Create)
+    write_text_atomic(file, &text, Parent::Create, || true)
 }
 
 /// Whether a write may create the directory it writes into.
@@ -195,8 +234,20 @@ enum Parent {
     MustExist,
 }
 
-fn write_text_atomic(file: &Path, text: &str, parent: Parent) -> Result<(), JsonError> {
-    let _guard = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+/// The write, after `check` (asked holding `file`'s writer lock, so nothing it allowed is overtaken
+/// while queued there) said yes; no is [`JsonError::Refused`] with nothing written. Only this file
+/// is held over the check: a slow check delays other writes of it (bounded, [`JsonError::Busy`]),
+/// never writes of other files.
+fn write_text_atomic(
+    file: &Path,
+    text: &str,
+    parent: Parent,
+    check: impl FnOnce() -> bool,
+) -> Result<(), JsonError> {
+    let _guard = lock_file(file)?;
+    if !check() {
+        return Err(JsonError::Refused);
+    }
     if let Some(dir) = file
         .parent()
         .filter(|d| !d.as_os_str().is_empty() && parent == Parent::Create)
@@ -250,10 +301,22 @@ pub fn write_owned_text(
     dir: &Path,
     name: &str,
     text: &str,
+    switch: crate::RustAuth,
+) -> Result<(), JsonError> {
+    write_owned_text_checked(dir, name, text, switch, || true)
+}
+
+/// [`write_owned_text`] that asks `check` holding the file's writer lock, right before writing:
+/// `false` is [`JsonError::Refused`], nothing written.
+pub fn write_owned_text_checked(
+    dir: &Path,
+    name: &str,
+    text: &str,
     _switch: crate::RustAuth,
+    check: impl FnOnce() -> bool,
 ) -> Result<(), JsonError> {
     owned_name(crate::OWNED_JSON_FILES, name)?;
-    write_text_atomic(&dir.join(name), text, Parent::Create)
+    write_text_atomic(&dir.join(name), text, Parent::Create, check)
 }
 
 /// Writes `dir/name` (a [`crate::SHARED_PROJECT_FILES`] name) atomically with text the caller
@@ -269,7 +332,7 @@ pub fn write_shared_projects(
     _switch: crate::RustProjects,
 ) -> Result<(), JsonError> {
     owned_name(crate::SHARED_PROJECT_FILES, name)?;
-    write_text_atomic(&dir.join(name), text, Parent::MustExist)
+    write_text_atomic(&dir.join(name), text, Parent::MustExist, || true)
 }
 
 /// A role save whose bytes and fsync are prepared before entering the commit fence.
@@ -325,6 +388,7 @@ pub fn write_root_shared_providers(
         &data_dir.join(crate::ROOT_PROVIDER_FILE),
         text,
         Parent::MustExist,
+        || true,
     )
 }
 
@@ -347,12 +411,24 @@ pub fn write_owned_page(
     dir: &Path,
     name: &str,
     text: &str,
+    switch: crate::RustAuth,
+) -> Result<(), JsonError> {
+    write_owned_page_checked(dir, name, text, switch, || true)
+}
+
+/// [`write_owned_page`] that asks `check` holding the file's writer lock, right before writing:
+/// `false` is [`JsonError::Refused`], nothing written.
+pub fn write_owned_page_checked(
+    dir: &Path,
+    name: &str,
+    text: &str,
     _switch: crate::RustAuth,
+    check: impl FnOnce() -> bool,
 ) -> Result<(), JsonError> {
     if !page_file_name(name) {
         return Err(JsonError::NotOwned(name.chars().take(64).collect()));
     }
-    write_text_atomic(&dir.join(name), text, Parent::Create)
+    write_text_atomic(&dir.join(name), text, Parent::Create, check)
 }
 
 /// `fs.rmSync(dir/<uuid>.md, { force: true })`: a missing page is not an error.
@@ -364,8 +440,9 @@ pub fn remove_owned_page(
     if !page_file_name(name) {
         return Err(JsonError::NotOwned(name.chars().take(64).collect()));
     }
-    let _guard = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    match std::fs::remove_file(dir.join(name)) {
+    let file = dir.join(name);
+    let _guard = lock_file(&file)?;
+    match std::fs::remove_file(&file) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(JsonError::Io(e)),
         _ => Ok(()),
     }
@@ -374,8 +451,9 @@ pub fn remove_owned_page(
 /// `fs.rmSync(dir/name, { force: true })` for an owned file: a missing file is not an error.
 pub fn remove_owned(dir: &Path, name: &str, _switch: crate::RustAuth) -> Result<(), JsonError> {
     owned_name(crate::OWNED_JSON_FILES, name)?;
-    let _guard = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    match std::fs::remove_file(dir.join(name)) {
+    let file = dir.join(name);
+    let _guard = lock_file(&file)?;
+    match std::fs::remove_file(&file) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(JsonError::Io(e)),
         _ => Ok(()),
     }

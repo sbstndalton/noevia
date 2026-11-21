@@ -35,7 +35,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::{Request, Response};
 use js_json::{wtf16, JValue};
-use noevia_server::chat_native::Approvals;
+use noevia_server::chat_native::{Approvals, CardAnswer};
 use noevia_server::config::Config;
 use noevia_server::serve::{serve, Limits};
 use server_store::rusqlite::Connection;
@@ -181,6 +181,14 @@ struct Script {
     /// Run once, by the fake Core, while it answers the next target check (a change in the chat during the
     /// gate's own awaits, after a card was approved).
     on_target: Option<Box<dyn FnOnce() + Send>>,
+    /// noevia-rs#566: the token handed off in `chat.turnFence` (`None`: an older core, which hands off none).
+    turn_fence: Option<String>,
+    /// Run once, by the fake Core, while it answers the next execute call (after every check the front made).
+    on_execute: Option<OnExecute>,
+    /// Set: core's turn fence for the chat is closed (a newer turn started there), as turn-fence.cjs answers.
+    fence_closed: bool,
+    /// The `turnFence` of every execute call.
+    fenced: Vec<JValue>,
     /// The chats core's revoke bridge was asked to revoke (Node's revokeChatGrant).
     revokes: Vec<String>,
     /// Set: core's revoke bridge fails, so the front revokes at its own registry instead.
@@ -192,7 +200,12 @@ struct Script {
     /// Track R16: the events core's diary-journal op was fed, in order, and whether it was finished.
     journal: Vec<JValue>,
     journal_finished: bool,
+    /// noevia#2805: the chat's partial file as a `probePartial` chunk read it mid-reply (`null`: none).
+    partials: Vec<JValue>,
 }
+
+/// A change the fake Core makes while it answers an execute call ([`Script::on_execute`]).
+type OnExecute = Box<dyn FnOnce(&mut Script) + Send>;
 
 impl Default for Script {
     fn default() -> Self {
@@ -218,12 +231,17 @@ impl Default for Script {
             held: Vec::new(),
             leaving: Arc::default(),
             on_target: None,
+            turn_fence: None,
+            on_execute: None,
+            fence_closed: false,
+            fenced: Vec::new(),
             revokes: Vec::new(),
             revoke_fails: false,
             condense_fails: false,
             reasoned: 0,
             journal: Vec::new(),
             journal_finished: false,
+            partials: Vec::new(),
         }
     }
 }
@@ -249,6 +267,11 @@ fn model_lease_released(sc: &Script) -> bool {
 
 /// The handle the fake core's grant bridge gives (one per case is enough: each is redeemed at once).
 const GRANT_HANDLE: &str = "0123456789abcdef0123456789abcdef";
+/// noevia-rs#566: the newest-turn token the fake Core hands off in `chat.turnFence` (core turn-fence.cjs).
+const TURN_FENCE: &str = "fedcba9876543210fedcba9876543210";
+/// What core's executor answers for a write its closed fence refused (tool-write-fence.cjs).
+const FENCE_REFUSAL: &str =
+    "ERROR: The permission changed before the write was sent; tool was not run. Ask again.";
 
 fn ok_granted(granted: bool) -> Response<UpBody> {
     json(
@@ -279,6 +302,11 @@ const REGISTRY_CASES: &[(&str, &str)] = &[
     ("approval_left", "leave_resent"),
     // noevia#2954: the same, but sent while the approved call's own target check is still being answered.
     ("approval_left", "leave_raced"),
+    // noevia-rs#566: the same, but sent while the approved call is in flight to core (after every check here):
+    // core's turn fence refuses it at the outbound write; nothing is written, the call is recorded as not run.
+    ("approval_left", "leave_inflight"),
+    // noevia-rs#566: an older core that hands off no turn fence: the late approval runs nothing.
+    ("approval_left", "leave_unfenced"),
     // #2446: approve_all on the coworker page save's once card approves that call only, no grant is stored.
     ("page_save_approved", "approve_all"),
 ];
@@ -386,6 +414,11 @@ fn handoff(sc: &Script) -> Response<UpBody> {
     let mut prepared = wtf16::parse(last.trim_end()).unwrap();
     js::set(&mut prepared, "upstreamUrl", js::s(sc.engine.clone()));
     js::set(&mut prepared, "startedAt", js::n(sc.started));
+    if let Some(token) = &sc.turn_fence {
+        let mut chat = prepared.get("chat").clone();
+        js::set(&mut chat, "turnFence", js::s(token.clone()));
+        js::set(&mut prepared, "chat", chat);
+    }
     lines.push(format!("{}\n", js::stringify(&prepared)));
     let (mut tx, b) = http_body_util::channel::Channel::<Bytes, std::io::Error>::new(64);
     tokio::spawn(async move {
@@ -479,6 +512,88 @@ async fn a_client_leaving_while_core_is_quiet_ends_cores_stream(
             return Err("quiet core: the front kept core's stream after the client left".into());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok(())
+}
+
+/// noevia#2805 (follow-up of #2750): the recorded `plain` turn, its reply held still for 4.8 s after its first words.
+/// Core's saver left a partial at the cut (another text, this start); the front clears it at the turn's start and its
+/// own 4 s saver goes on, so mid-reply the chat's partial is this reply's first words, marked running under this
+/// start; after `done` it is gone (the end state is the recording's, which has no partial). If the start of the turn
+/// closed the saver again, no partial would be there mid-reply; if it did not clear core's, the old text would be.
+async fn a_reply_past_the_savers_tick_has_its_partial(
+    fixture: &JValue,
+    cases: &[JValue],
+    current: &Arc<Mutex<Option<Shared>>>,
+) -> Result<(), String> {
+    let mut case = cases
+        .iter()
+        .find(|c| c.get("name").as_str() == Some("plain"))
+        .ok_or("partial saver: no recorded plain turn")?
+        .clone();
+    let chat = case
+        .get("input")
+        .get("body")
+        .get("chatId")
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    let JValue::Obj(input) = &mut case else {
+        return Err("partial saver: the case".into());
+    };
+    let Some(JValue::Obj(fields)) = input.iter_mut().find(|(k, _)| k == "input").map(|(_, v)| v)
+    else {
+        return Err("partial saver: no input".into());
+    };
+    let Some(JValue::Arr(rounds)) = fields
+        .iter_mut()
+        .find(|(k, _)| k == "chunks")
+        .map(|(_, v)| v)
+    else {
+        return Err("partial saver: no chunks".into());
+    };
+    let Some(JValue::Arr(first)) = rounds.first_mut() else {
+        return Err("partial saver: no first round".into());
+    };
+    // After the role frame and "Hello from ".
+    first.insert(2, js::obj([("probePartial", JValue::Num(4800.0))]));
+    let stale = js::obj([
+        ("role", js::s("assistant")),
+        ("content", js::s("QA partial core left at the cut")),
+        ("interrupted", JValue::Bool(true)),
+        ("running", js::obj([("start", js::s(START))])),
+    ]);
+    let name = server_projects::partial::file_for(Path::new(""), &chat)
+        .display()
+        .to_string();
+    let mut handoff = case.get("handoff").clone();
+    let mut files = match handoff.get("files") {
+        JValue::Obj(_) => handoff.get("files").clone(),
+        _ => js::obj::<&str>([]),
+    };
+    js::set(&mut files, &name, stale);
+    js::set(&mut handoff, "files", files);
+    js::set(&mut case, "handoff", handoff);
+    run_case(fixture, &case, current, None, false, false)
+        .await
+        .map_err(|e| format!("partial saver: {e}"))?;
+    let partials = current
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|s| s.lock().unwrap().partials.clone())
+        .unwrap_or_default();
+    let [mid] = partials.as_slice() else {
+        return Err(format!("partial saver: read {} times", partials.len()));
+    };
+    if mid.get("content").as_str() != Some("Hello from ")
+        || mid.get("running").get("start").as_str() != Some(START)
+        || mid.get("interrupted") != &JValue::Bool(true)
+    {
+        return Err(format!(
+            "partial saver: mid-reply the partial is {}",
+            js::stringify(mid)
+        ));
     }
     Ok(())
 }
@@ -866,6 +981,39 @@ async fn core_service(
             ok(js::obj([("revoked", JValue::Bool(true))]))
         }
         "/internal/chat/tools/execute" => {
+            // noevia-rs#566: core checks a held call's turn fence as it arrives and at its outbound write; this fake
+            // answers as that write's refusal does once the fence closed (toolboxes.cjs: not run, not counted).
+            if let Some(run) = sc.on_execute.take() {
+                run(&mut sc);
+            }
+            let fence = sent.get("turnFence").clone();
+            if fence != JValue::Undefined {
+                // A held call says so and carries its approval's time (core refuses it without both); no other
+                // call carries either. `fenced` keeps the held calls' fences, as chat and token.
+                let held = sent.get("held") == &JValue::Bool(true);
+                let approved = matches!(fence.get("approvedAt"), JValue::Num(n) if *n > 0.0);
+                let unheld = sent.get("held") == &JValue::Undefined
+                    && fence.get("approvedAt") == &JValue::Undefined;
+                if fence.get("token").as_str() != sc.turn_fence.as_deref()
+                    || !((held && approved) || unheld)
+                {
+                    sc.errors
+                        .push(format!("execute: turnFence {}", js::stringify(&fence)));
+                }
+                if held {
+                    sc.fenced.push(js::obj([
+                        ("chat", fence.get("chat").clone()),
+                        ("token", fence.get("token").clone()),
+                    ]));
+                }
+                if sc.fence_closed {
+                    return ok(js::obj([
+                        ("text", js::s(FENCE_REFUSAL)),
+                        ("failed", JValue::Bool(true)),
+                        ("notRun", JValue::Bool(true)),
+                    ]));
+                }
+            }
             if sent.get("grant").is_object() {
                 if sent.get("grant").get("handle").as_str() != Some(GRANT_HANDLE) {
                     sc.errors.push(format!(
@@ -1052,6 +1200,30 @@ async fn engine_service(
                     return;
                 }
                 JValue::Str(_) => return,
+                // noevia#2805: the reply holds still past the 4 s saver's tick, and the chat's partial file is read.
+                _ if c.get("probePartial").as_num().is_some() => {
+                    let ms = c.get("probePartial").as_num().unwrap_or(0.0).max(0.0);
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    tokio::time::sleep(Duration::from_millis(ms as u64)).await;
+                    let mut sc = s2.lock().unwrap();
+                    let chat = sc
+                        .case
+                        .get("input")
+                        .get("body")
+                        .get("chatId")
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string();
+                    let read = server_projects::store::user_dir(&sc.data, &sc.user)
+                        .ok()
+                        .and_then(|dir| {
+                            std::fs::read_to_string(server_projects::partial::file_for(&dir, &chat))
+                                .ok()
+                        })
+                        .and_then(|t| wtf16::parse(&t).ok())
+                        .unwrap_or(JValue::Null);
+                    sc.partials.push(read);
+                }
                 // The recorder's clock moves on (a skill check is due once a second): so does this one.
                 _ if c.get("tick").as_num().is_some() => {
                     let ms = c.get("tick").as_num().unwrap_or(0.0).max(0.0);
@@ -1116,7 +1288,7 @@ impl Approvals for TestApprovals {
         &self,
         _user: &str,
         request: &JValue,
-    ) -> Pin<Box<dyn std::future::Future<Output = String> + Send>> {
+    ) -> Pin<Box<dyn std::future::Future<Output = CardAnswer> + Send>> {
         let s = self.script();
         let mut sc = s.lock().unwrap();
         sc.asked.push(request.clone());
@@ -1129,7 +1301,7 @@ impl Approvals for TestApprovals {
             let leaving = Arc::clone(&sc.leaving);
             return Box::pin(async move {
                 leaving.wait_gone().await;
-                "timeout".to_string()
+                CardAnswer::new("timeout", None)
             });
         }
         // A policy that changes while the card is open (`input.policy[tool]: [before, after]`).
@@ -1141,7 +1313,8 @@ impl Approvals for TestApprovals {
             }
         }
         let answer = stub.get("answer").as_str().unwrap_or("approve").to_string();
-        Box::pin(async move { answer })
+        let at = Some(noevia_server::identity::now_ms());
+        Box::pin(async move { CardAnswer::new(&answer, at) })
     }
 
     fn cancel(&self, _user: &str, _id: &str) {}
@@ -1723,6 +1896,11 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
         if let Err(e) = a_client_leaving_while_core_is_quiet_ends_cores_stream(&cases[0]).await {
             failures.push(e);
         }
+        if let Err(e) =
+            a_reply_past_the_savers_tick_has_its_partial(&fixture, &cases, &current).await
+        {
+            failures.push(e);
+        }
     }
     eprintln!("ran and matched ({}): {ran:?}", ran.len());
     assert!(
@@ -1757,9 +1935,20 @@ async fn run_case(
 ) -> Result<(), String> {
     let input = case.get("input").clone();
     // With the front's registry its cards are the registry's: their recorded stubs are not asked for.
+    // noevia#2575, a named difference: no grant is asked for a call asked about anyway (a provenance hit,
+    // an Automatic-only write); those recorded checks are not answered.
+    let automatic_only = arr(case
+        .get("handoff")
+        .get("prepared")
+        .get("automaticOnlyWrites"));
     let stubs = arr(case.get("stubs"))
         .into_iter()
         .filter(|s| ANSWERED.contains(&s.get("op").as_str().unwrap_or("")))
+        .filter(|s| {
+            s.get("op").as_str() != Some("chatWideApproved")
+                || !(s.get("askedAnyway") == &JValue::Bool(true)
+                    || automatic_only.iter().any(|n| n == s.get("tool")))
+        })
         .filter(|s| {
             decide.is_none()
                 || !matches!(s.get("op").as_str(), Some("openApproval" | "awaitApproval"))
@@ -1782,6 +1971,7 @@ async fn run_case(
         round: pre_cut_requests(case),
         revoke_fails,
         condense_fails,
+        turn_fence: (decide != Some("leave_unfenced")).then(|| TURN_FENCE.to_string()),
         ..Script::default()
     }));
     *current.lock().unwrap() = Some(Arc::clone(&script));
@@ -1936,6 +2126,12 @@ async fn run_case(
         }
         if decision == "leave_resent" {
             return approved_after_resend(&f, &script, &decided, chat_id.as_deref()).await;
+        }
+        if decision == "leave_inflight" {
+            return approved_then_resent_in_flight(&f, &script, &decided, chat_id.as_deref()).await;
+        }
+        if decision == "leave_unfenced" {
+            return approved_without_a_fence(&f, &script, &decided, chat_id.as_deref()).await;
         }
         if decision == "leave_raced" {
             return approved_then_resent_during_the_check(
@@ -2370,6 +2566,10 @@ async fn approved_after_leaving(
                 sc.engine_bodies.len()
             ));
         }
+        let want = js::obj([("chat", js::s(chat)), ("token", js::s(TURN_FENCE))]);
+        if sc.fenced != [want] {
+            return Err(format!("the held call's turn fence: {:?}", sc.fenced));
+        }
         if !f
             .approvals
             .open_in(&f.user, chat)
@@ -2483,6 +2683,182 @@ async fn approved_then_resent_during_the_check(
             sc.executions,
             sc.errors,
             texts(&sc.bridge, "", (0.0, 0.0))
+        ));
+    }
+    Ok(())
+}
+
+/// noevia-rs#566 (review of noevia-rs#566 @8279d07d): the client left while the card was open and another tab approves
+/// it; every check the front makes passes, and the same text is sent again in that chat WHILE the approved call is in
+/// flight to core (after the last check here). The front carries the turn's fence to core's execute bridge; core's
+/// fence, closed by the newer turn, refuses the write at its outbound boundary (the fake answers as that refusal does).
+/// Nothing is written and nothing is counted; the old turn records the call as not run.
+async fn approved_then_resent_in_flight(
+    f: &Front,
+    script: &Shared,
+    decided: &[(String, u16)],
+    chat: Option<&str>,
+) -> Result<(), String> {
+    let chat = chat.ok_or("no chat")?;
+    let [(id, _)] = decided else {
+        return Err(format!("cards: {decided:?}"));
+    };
+    let before =
+        server_projects::transcript::read(&f.data, &f.user, chat).map_err(|e| format!("{e:?}"))?;
+    let mut history = arr(&before.history);
+    let last = history.last().cloned().unwrap_or(JValue::Null);
+    if last.get("role").as_str() != Some("user") {
+        return Err(format!(
+            "the transcript before: {}",
+            js::stringify(&before.history)
+        ));
+    }
+    history.push(last);
+    let raced = Arc::new(AtomicBool::new(false));
+    {
+        let mut sc = script.lock().unwrap();
+        sc.bridge.push(js::obj([
+            ("op", js::s("target")),
+            ("name", js::s("drive_trash_file")),
+            ("args", js::s("{\"fileId\":\"qa-file-14\"}")),
+            (
+                "found",
+                js::obj([
+                    ("target", js::s("QA file qa-file-14 (id qa-file-14)")),
+                    ("kind", js::s("drive")),
+                ]),
+            ),
+        ]));
+        let (data, user, chat, resent, raced) = (
+            f.data.clone(),
+            f.user.clone(),
+            chat.to_string(),
+            history.clone(),
+            Arc::clone(&raced),
+        );
+        sc.on_execute = Some(Box::new(move |sc: &mut Script| {
+            let written = server_projects::transcript::write(
+                &data,
+                &user,
+                &chat,
+                &resent,
+                &server_projects::transcript::Base::Any,
+                None,
+            );
+            // The newer turn starts in core, which moves the chat's newest-turn token (turn-fence.cjs start).
+            sc.fence_closed = true;
+            raced.store(written.is_ok(), std::sync::atomic::Ordering::SeqCst);
+        }));
+    }
+    let status = decide_card(f, id, "approve").await;
+    if status != 200 {
+        return Err(format!("approved from another tab: {status}"));
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let now = loop {
+        let now = server_projects::transcript::read(&f.data, &f.user, chat)
+            .map_err(|e| format!("{e:?}"))?;
+        if arr(&now.history).len() > history.len() || tokio::time::Instant::now() >= deadline {
+            break arr(&now.history);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    if !raced.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("the execute call was not sent after the approval (no race happened)".into());
+    }
+    let call = now
+        .last()
+        .map(|kept| arr(kept.get("toolCalls")))
+        .and_then(|calls| calls.first().cloned())
+        .unwrap_or(JValue::Null);
+    if now.len() != history.len() + 1
+        || now.get(..history.len()) != Some(history.as_slice())
+        || call.get("status").as_str() == Some("done")
+        || !call
+            .get("result")
+            .as_str()
+            .is_some_and(|r| r.contains("tool was not run"))
+    {
+        return Err(format!(
+            "the transcript after: {}",
+            js::stringify(&JValue::Arr(now))
+        ));
+    }
+    let sc = script.lock().unwrap();
+    let want = js::obj([("chat", js::s(chat)), ("token", js::s(TURN_FENCE))]);
+    if sc.fenced != [want]
+        || !sc.executions.is_empty()
+        || !sc.errors.is_empty()
+        || !sc.bridge.is_empty()
+    {
+        return Err(format!(
+            "fenced {:?}, ran {:?}, errors {:?}, left over {:?}",
+            sc.fenced,
+            sc.executions,
+            sc.errors,
+            texts(&sc.bridge, "", (0.0, 0.0))
+        ));
+    }
+    Ok(())
+}
+
+/// noevia-rs#566: a core that hands off no turn fence (older than the `turn-fence` capability) cannot refuse a held
+/// call in flight, so the front sends none: approved from another tab after the client left, the call is not run and
+/// the turn ends as stopped, as for a superseded approval.
+async fn approved_without_a_fence(
+    f: &Front,
+    script: &Shared,
+    decided: &[(String, u16)],
+    chat: Option<&str>,
+) -> Result<(), String> {
+    let chat = chat.ok_or("no chat")?;
+    let [(id, _)] = decided else {
+        return Err(format!("cards: {decided:?}"));
+    };
+    let before =
+        server_projects::transcript::read(&f.data, &f.user, chat).map_err(|e| format!("{e:?}"))?;
+    let history = arr(&before.history);
+    script.lock().unwrap().bridge.push(js::obj([
+        ("op", js::s("target")),
+        ("name", js::s("drive_trash_file")),
+        ("args", js::s("{\"fileId\":\"qa-file-14\"}")),
+        (
+            "found",
+            js::obj([
+                ("target", js::s("QA file qa-file-14 (id qa-file-14)")),
+                ("kind", js::s("drive")),
+            ]),
+        ),
+    ]));
+    let status = decide_card(f, id, "approve").await;
+    if status != 200 {
+        return Err(format!("approved from another tab: {status}"));
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let now = loop {
+        let now = server_projects::transcript::read(&f.data, &f.user, chat)
+            .map_err(|e| format!("{e:?}"))?;
+        if arr(&now.history).len() > history.len() || tokio::time::Instant::now() >= deadline {
+            break arr(&now.history);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let call = now
+        .last()
+        .map(|kept| arr(kept.get("toolCalls")))
+        .and_then(|calls| calls.first().cloned())
+        .unwrap_or(JValue::Null);
+    if now.len() != history.len() + 1 || call.get("status").as_str() != Some("stopped") {
+        return Err(format!(
+            "the transcript after: {}",
+            js::stringify(&JValue::Arr(now))
+        ));
+    }
+    let sc = script.lock().unwrap();
+    if !sc.fenced.is_empty() || !sc.executions.is_empty() || !sc.errors.is_empty() {
+        return Err(format!(
+            "fenced {:?}, ran {:?}, errors {:?}",
+            sc.fenced, sc.executions, sc.errors
         ));
     }
     Ok(())

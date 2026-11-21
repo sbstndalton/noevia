@@ -36,9 +36,7 @@ pub use pages::{PageList, PagePut, PageRow, PageWrite};
 
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 pub const MAX_SPECIALISTS: usize = 24;
 pub const MAX_SPACES: usize = 50;
@@ -80,6 +78,12 @@ pub enum Error {
     },
     /// A Space with pages, deleted without `withPages`.
     SpaceNotEmpty,
+    /// noevia-rs#566: the write's fence was closed when asked, under the account's lock, right before the
+    /// write: nothing was written.
+    Fenced,
+    /// The account's lock or the file's writer lock stayed held for the whole bounded wait (another
+    /// save asking core's fence, up to 6 s), or too many were already waiting: nothing done, retry.
+    Busy,
     /// A store file this code cannot read; it is never overwritten.
     Corrupt(String),
     Io(std::io::Error),
@@ -95,6 +99,8 @@ impl Error {
             Error::PageTooLarge => "page_too_large",
             Error::Stale { .. } => "stale_revision",
             Error::SpaceNotEmpty => "space_not_empty",
+            Error::Fenced => "fenced",
+            Error::Busy => "busy",
             Error::Corrupt(_) | Error::Io(_) => "internal",
         }
     }
@@ -108,6 +114,11 @@ impl std::fmt::Display for Error {
             Error::PageTooLarge => write!(f, "Page is larger than {} KiB", MAX_PAGE_BYTES / 1024),
             Error::Stale { .. } => write!(f, "Changed since you loaded it"),
             Error::SpaceNotEmpty => write!(f, "Space has pages; pass withPages to delete them"),
+            Error::Fenced => write!(
+                f,
+                "The permission changed before the write; nothing was saved"
+            ),
+            Error::Busy => write!(f, "Busy with another save; try again"),
             Error::Corrupt(name) => write!(f, "{name} is unreadable"),
             Error::Io(e) => write!(f, "{e}"),
         }
@@ -126,6 +137,8 @@ impl From<server_store::json::JsonError> for Error {
     fn from(e: server_store::json::JsonError) -> Self {
         match e {
             server_store::json::JsonError::Io(e) => Error::Io(e),
+            server_store::json::JsonError::Refused => Error::Fenced,
+            server_store::json::JsonError::Busy => Error::Busy,
             other => Error::Io(std::io::Error::other(other.to_string())),
         }
     }
@@ -171,7 +184,14 @@ pub(crate) fn clean_line(what: &str, s: &str, max: usize) -> Result<String, Erro
     Ok(t.to_owned())
 }
 
-static LOCKS: Mutex<Option<HashMap<PathBuf, Arc<Mutex<()>>>>> = Mutex::new(None);
+/// How long an account's work waits for its lock: longer than core's fence round trip (6 s) that a
+/// save may hold it for, so ordinary contention never fails, and bounded (noevia-rs#566 review).
+pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+/// At most this many of an account's requests wait for its lock; one more is [`Error::Busy`] at once.
+pub const MAX_LOCK_WAITING: usize = 32;
+
+static LOCKS: server_store::keyed::KeyedLocks =
+    server_store::keyed::KeyedLocks::new(LOCK_WAIT, MAX_LOCK_WAITING);
 
 /// One account's stores. Cheap to make; the lock is shared by every `Store` of the same directory.
 #[derive(Debug, Clone)]
@@ -218,17 +238,9 @@ impl Store {
         &self.dir
     }
 
-    /// Runs `f` holding the account's lock.
+    /// Runs `f` holding the account's lock; [`Error::Busy`] when it is not had within [`LOCK_WAIT`].
     pub(crate) fn locked<T>(&self, f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
-        let lock = {
-            let mut all = LOCKS.lock().unwrap_or_else(|p| p.into_inner());
-            Arc::clone(
-                all.get_or_insert_with(HashMap::new)
-                    .entry(self.dir.clone())
-                    .or_default(),
-            )
-        };
-        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = LOCKS.lock(&self.dir).map_err(|_| Error::Busy)?;
         f()
     }
 
@@ -252,9 +264,27 @@ impl Store {
         name: &str,
         value: &T,
     ) -> Result<(), Error> {
+        self.write_checked(dir, name, value, || true)
+    }
+
+    /// [`Store::write`] that asks `may_write` holding the store's writer lock, right before
+    /// writing: `false` is [`Error::Fenced`], nothing written.
+    pub(crate) fn write_checked<T: serde::Serialize>(
+        &self,
+        dir: &Path,
+        name: &str,
+        value: &T,
+        may_write: impl FnOnce() -> bool,
+    ) -> Result<(), Error> {
         let text =
             serde_json::to_string_pretty(value).map_err(|_| Error::Corrupt(name.to_owned()))?;
-        server_store::json::write_owned_text(dir, name, &text, server_store::RustAuth::owned())?;
+        server_store::json::write_owned_text_checked(
+            dir,
+            name,
+            &text,
+            server_store::RustAuth::owned(),
+            may_write,
+        )?;
         Ok(())
     }
 

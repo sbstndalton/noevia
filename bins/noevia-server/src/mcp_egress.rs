@@ -135,6 +135,9 @@ pub struct Egress {
     /// [`LIST_DEADLINE`] and [`LIST_QUEUE_WAIT`] (shortened by the unit tests).
     list_deadline: Duration,
     list_queue_wait: Duration,
+    /// Tests: runs as the address guard finishes (a revoke landing while a name resolves).
+    #[cfg(test)]
+    after_guard: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Egress {
@@ -153,6 +156,8 @@ impl Egress {
             listings: tokio::sync::Semaphore::new(LIST_PERMITS),
             list_deadline: LIST_DEADLINE,
             list_queue_wait: LIST_QUEUE_WAIT,
+            #[cfg(test)]
+            after_guard: None,
         }))
     }
 
@@ -187,6 +192,8 @@ impl Egress {
             listings: tokio::sync::Semaphore::new(LIST_PERMITS),
             list_deadline: LIST_DEADLINE,
             list_queue_wait: LIST_QUEUE_WAIT,
+            #[cfg(test)]
+            after_guard: None,
         })
     }
 
@@ -198,6 +205,15 @@ impl Egress {
     /// loopback stand-in). A name that does not resolve, or resolves to anything not public, is
     /// refused.
     pub async fn url_allowed(&self, url: &str) -> bool {
+        let allowed = self.guard(url).await;
+        #[cfg(test)]
+        if let Some(hook) = &self.after_guard {
+            hook();
+        }
+        allowed
+    }
+
+    async fn guard(&self, url: &str) -> bool {
         if self.unrestricted {
             return url.starts_with("http://") || url.starts_with("https://");
         }
@@ -768,6 +784,7 @@ async fn exchange(
     method: &str,
     params: Option<JValue>,
     deadline: Duration,
+    gate: Option<&crate::write_fence::WriteFence>,
 ) -> Result<Option<JValue>, RpcFailure> {
     let until = tokio::time::Instant::now() + deadline;
     let mut pairs = vec![("jsonrpc", JValue::Str("2.0".into()))];
@@ -789,7 +806,27 @@ async fn exchange(
     if let Some(s) = session.as_deref() {
         request = request.header("mcp-session-id", s);
     }
-    let request = request.body(js_json::stringify(&JValue::obj(pairs)).unwrap_or_default());
+    let bytes = js_json::stringify(&JValue::obj(pairs)).unwrap_or_default();
+    let request = match gate {
+        None => request.body(bytes),
+        // noevia-rs#566: the fence is asked as the body is about to be written, i.e. after the address guard,
+        // the connect-time resolution and the connection: closed, the request ends before its body, so the
+        // server never has a call to run. The length is declared so the body is not sent chunked.
+        Some(fence) => {
+            let fence = fence.clone();
+            request
+                .header("content-length", bytes.len())
+                .body(reqwest::Body::wrap_stream(futures_util::stream::once(
+                    async move {
+                        if fence.open().await {
+                            Ok(bytes)
+                        } else {
+                            Err(std::io::Error::other(crate::write_fence::FENCED))
+                        }
+                    },
+                )))
+        }
+    };
     let (head, mut response) = match tokio::time::timeout_at(until, egress.head(request, url)).await
     {
         Err(_) => return Err(RpcFailure::TimedOut),
@@ -878,6 +915,9 @@ pub enum CallFailure {
     Rpc(RpcFailure),
     /// The caller went away first (core: the chat's abort signal). The session is still closed.
     Stopped,
+    /// noevia-rs#566: the call's write fence was closed right before `tools/call` (write_fence.rs): nothing was
+    /// called. The session is still closed.
+    Fenced,
 }
 
 impl CallFailure {
@@ -886,6 +926,10 @@ impl CallFailure {
         match self {
             CallFailure::Rpc(f) => f.call_text(),
             CallFailure::Stopped => "This operation was aborted".into(),
+            CallFailure::Fenced => {
+                "The permission changed before the write was sent; tool was not run. Ask again."
+                    .into()
+            }
         }
     }
 }
@@ -897,6 +941,9 @@ impl CallFailure {
 /// server's credential (never the reserved names). `Ok(result)` is the JSON-RPC `result` as the server
 /// sent it (`undefined` when it had none); an `isError` result is a result, not a failure. Every request
 /// is checked against the client's address rules first (and, for the guarded client, at connect time).
+/// `fence` (noevia-rs#566, core's write fence for the call) is asked as the `tools/call` body is written, after
+/// the handshake, the address guard and the connection: closed, the call is not sent ([`CallFailure::Fenced`]).
+#[allow(clippy::too_many_arguments)]
 pub async fn call_tool(
     egress: &Egress,
     url: &str,
@@ -905,6 +952,7 @@ pub async fn call_tool(
     arguments: &JValue,
     next_id: &std::sync::atomic::AtomicI64,
     stopped: impl std::future::Future<Output = ()>,
+    fence: Option<&crate::write_fence::WriteFence>,
 ) -> Result<JValue, CallFailure> {
     let mut session: Option<String> = None;
     let arguments = if arguments.truthy() {
@@ -938,8 +986,10 @@ pub async fn call_tool(
                 "initialize",
                 Some(initialize),
                 RPC_DEADLINE,
+                None,
             )
-            .await?;
+            .await
+            .map_err(CallFailure::Rpc)?;
             exchange(
                 egress,
                 url,
@@ -949,8 +999,10 @@ pub async fn call_tool(
                 "notifications/initialized",
                 None,
                 RPC_DEADLINE,
+                None,
             )
-            .await?;
+            .await
+            .map_err(CallFailure::Rpc)?;
             let params = JValue::obj([
                 ("name", JValue::Str(name.to_owned())),
                 ("arguments", arguments),
@@ -964,13 +1016,18 @@ pub async fn call_tool(
                 "tools/call",
                 Some(params),
                 CALL_DEADLINE,
+                fence,
             )
-            .await?;
+            .await
+            .map_err(|e| match fence {
+                Some(f) if f.refused() => CallFailure::Fenced,
+                _ => CallFailure::Rpc(e),
+            })?;
             Ok(result.unwrap_or(JValue::Undefined))
         };
         tokio::pin!(work);
         tokio::select! {
-            r = &mut work => r.map_err(CallFailure::Rpc),
+            r = &mut work => r,
             () = &mut stopped => {
                 gone = true;
                 Err(CallFailure::Stopped)
@@ -1197,6 +1254,7 @@ mod tests {
             listings: tokio::sync::Semaphore::new(LIST_PERMITS),
             list_deadline: deadline,
             list_queue_wait: queue_wait,
+            after_guard: None,
         }
     }
 
@@ -1493,8 +1551,114 @@ mod tests {
             &JValue::Null,
             &AtomicI64::new(0),
             never(),
+            None,
         )
         .await
+    }
+
+    /// noevia-rs#566: the write fence is asked after the handshake, right before `tools/call`: closed then (a
+    /// revoke during the handshake), the call is never sent, and the session is still closed.
+    #[tokio::test]
+    async fn a_fence_closed_during_the_handshake_sends_no_tools_call() {
+        let (url, seen) = serve_call(on_call(|id| {
+            Act::Send(plain_reply(
+                "",
+                &format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{}}}}"#),
+            ))
+        }))
+        .await;
+        let asked = Arc::new(AtomicI64::new(0));
+        let counted = Arc::clone(&asked);
+        let fence = crate::write_fence::WriteFence::new(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { false })
+        });
+        let r = call_tool(
+            &egress(),
+            &url,
+            &[],
+            "nc_notes_create_note",
+            &JValue::Null,
+            &AtomicI64::new(0),
+            never(),
+            Some(&fence),
+        )
+        .await;
+        assert_eq!(r, Err(CallFailure::Fenced));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(fence.refused());
+        assert_eq!(deleted(&seen).await, 1, "the session is still closed");
+        let rpcs: Vec<String> = seen.lock().unwrap().iter().map(|s| s.rpc()).collect();
+        assert!(rpcs.iter().any(|r| r == "initialize"), "{rpcs:?}");
+        assert!(!rpcs.iter().any(|r| r == "tools/call"), "{rpcs:?}");
+        // Open, the same call goes through.
+        let open = crate::write_fence::WriteFence::new(|| Box::pin(async { true }));
+        let (url, seen) = serve_call(on_call(|id| {
+            Act::Send(plain_reply(
+                "",
+                &format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{}}}}"#),
+            ))
+        }))
+        .await;
+        let r = call_tool(
+            &egress(),
+            &url,
+            &[],
+            "t",
+            &JValue::Null,
+            &AtomicI64::new(0),
+            never(),
+            Some(&open),
+        )
+        .await;
+        assert!(r.is_ok(), "{r:?}");
+        assert!(seen.lock().unwrap().iter().any(|s| s.rpc() == "tools/call"));
+        assert!(!open.refused());
+    }
+
+    /// noevia-rs#566 (review B2): a revoke that lands while the `tools/call` address is guarded (a name still
+    /// resolving) closes the fence before anything is sent: the fence is asked after the guard, as the body is
+    /// written, not before the guard's awaits.
+    #[tokio::test]
+    async fn a_revoke_during_the_address_guard_sends_no_tools_call() {
+        let (url, seen) = serve_call(on_call(|id| {
+            Act::Send(plain_reply(
+                "",
+                &format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{}}}}"#),
+            ))
+        }))
+        .await;
+        let revoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let guards = Arc::new(AtomicI64::new(0));
+        let mut slow = egress();
+        let (r2, g2) = (Arc::clone(&revoked), Arc::clone(&guards));
+        // The third guard is `tools/call`'s (initialize, initialized, then the call): the revoke lands in it.
+        slow.after_guard = Some(Arc::new(move || {
+            if g2.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 2 {
+                r2.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }));
+        let r3 = Arc::clone(&revoked);
+        let fence = crate::write_fence::WriteFence::new(move || {
+            let open = !r3.load(std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move { open })
+        });
+        let r = call_tool(
+            &slow,
+            &url,
+            &[],
+            "nc_notes_create_note",
+            &JValue::Null,
+            &AtomicI64::new(0),
+            never(),
+            Some(&fence),
+        )
+        .await;
+        assert_eq!(r, Err(CallFailure::Fenced));
+        assert!(guards.load(std::sync::atomic::Ordering::SeqCst) >= 3);
+        assert_eq!(deleted(&seen).await, 1, "the session is still closed");
+        let rpcs: Vec<String> = seen.lock().unwrap().iter().map(|s| s.rpc()).collect();
+        assert!(!rpcs.iter().any(|r| r == "tools/call"), "{rpcs:?}");
     }
 
     #[tokio::test]
@@ -1518,6 +1682,7 @@ mod tests {
             &args,
             &counter,
             never(),
+            None,
         )
         .await
         .unwrap();
@@ -1603,7 +1768,7 @@ mod tests {
             JValue::Bool(false),
             JValue::Str(String::new()),
         ] {
-            let r = call_tool(&egress(), &url, &[], "t", &args, &counter, never()).await;
+            let r = call_tool(&egress(), &url, &[], "t", &args, &counter, never(), None).await;
             assert_eq!(r, Ok(JValue::Undefined));
         }
         let calls: Vec<String> = seen
@@ -1738,7 +1903,7 @@ mod tests {
             let got = call(&url).await.unwrap_err();
             let mut got = match got {
                 CallFailure::Rpc(f) => f,
-                CallFailure::Stopped => RpcFailure::Refused,
+                CallFailure::Stopped | CallFailure::Fenced => RpcFailure::Refused,
             };
             // The request id is whatever the counter gave; compare the rest.
             if let RpcFailure::Mismatch { id, .. } = &mut got {
@@ -1790,6 +1955,7 @@ mod tests {
             &JValue::Null,
             &AtomicI64::new(0),
             tokio::time::sleep(Duration::from_millis(300)),
+            None,
         )
         .await;
         assert_eq!(r, Err(CallFailure::Stopped));
@@ -1822,6 +1988,7 @@ mod tests {
             "tools/call",
             Some(JValue::obj::<&str>([])),
             Duration::from_millis(500),
+            None,
         )
         .await;
         assert_eq!(
@@ -1846,6 +2013,7 @@ mod tests {
             &JValue::Null,
             &AtomicI64::new(0),
             tokio::time::sleep(Duration::from_millis(300)),
+            None,
         )
         .await;
         assert_eq!(r, Err(CallFailure::Stopped));
@@ -1883,6 +2051,7 @@ mod tests {
             &JValue::Null,
             &AtomicI64::new(0),
             tokio::time::sleep(Duration::from_millis(300)),
+            None,
         )
         .await;
         assert!(r.is_ok(), "{r:?}");
@@ -1906,6 +2075,7 @@ mod tests {
             "tools/call",
             Some(JValue::obj::<&str>([])),
             Duration::from_millis(300),
+            None,
         )
         .await;
         assert_eq!(r, Err(RpcFailure::TimedOut));
@@ -1926,6 +2096,7 @@ mod tests {
             &JValue::Null,
             &AtomicI64::new(0),
             never(),
+            None,
         )
         .await;
         assert_eq!(r, Err(CallFailure::Rpc(RpcFailure::Refused)));

@@ -853,18 +853,19 @@ pub fn router_with_app(
         );
     }
     // sbstndalton/noevia#2446 slice 4b: the coworker conversation's `space_page_save` tool, same secret.
-    let page_store = store.clone();
+    let (page_store, page_app) = (store.clone(), app.clone());
     router = router.route(
         "/v1/specialists/page-save",
         // The layer above only wraps the routes added before it; a page of 512 KiB of control characters is
         // 3 MiB of JSON, past the extractor's own 2 MiB default.
         post(move |headers: HeaderMap, raw: Bytes| {
-            let store = page_store.clone();
+            let (store, app) = (page_store.clone(), page_app.clone());
             async move {
                 if !authorised(&store, &headers) {
                     return error(StatusCode::UNAUTHORIZED, "unauthorised");
                 }
-                crate::specialists_routes::page_save_internal(store.data_dir.clone(), &raw).await
+                crate::specialists_routes::page_save_internal(app, store.data_dir.clone(), &raw)
+                    .await
             }
         })
         .layer(DefaultBodyLimit::max(BODY_LIMIT)),

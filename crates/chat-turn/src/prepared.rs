@@ -90,6 +90,10 @@ pub struct Prepared {
     pub grant_scope: String,
     pub grant_holder: JValue,
     pub recent_writes: Vec<String>,
+    /// noevia-rs#566: core's token for this turn as the chat's newest (`chat.turnFence`, 32 hex; core turn-fence.cjs),
+    /// carried to the execute bridge with a call a card answered after the client left. `None` from an older core,
+    /// which hands off no fence: such a call is then not run.
+    pub turn_fence: Option<String>,
     pub title: Title,
     pub message: String,
     pub space_id: Option<String>,
@@ -338,6 +342,20 @@ impl Prepared {
             grant_scope: text(chat, "grantScope")?,
             grant_holder: need(chat, "grantHolder")?.clone(),
             recent_writes: names(chat, "recentWrites")?,
+            turn_fence: match chat.get("turnFence") {
+                JValue::Undefined | JValue::Null => None,
+                JValue::Str(t)
+                    if t.len() == 32
+                        && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+                {
+                    Some(t.clone())
+                }
+                _ => {
+                    return Err(Unreadable(
+                        "prepared.chat.turnFence is not 32 lowercase hex".into(),
+                    ))
+                }
+            },
             title: Title {
                 chat_id: text(title, "chatId")?,
                 list_id: opt_text(title, "listId"),

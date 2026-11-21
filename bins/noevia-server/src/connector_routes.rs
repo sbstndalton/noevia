@@ -547,8 +547,17 @@ pub async fn internal_op(app: Option<Arc<App>>, op: &str, raw: &[u8]) -> Respons
             JValue::Null | JValue::Undefined => None,
             _ => return internal(400, &JValue::obj([("error", s("invalid user"))])),
         };
-        return match crate::gdrive_tools::op(drive, op, user, &body).await {
+        let fence = match crate::write_fence::WriteFence::from_body(Some(Arc::clone(&app)), &body) {
+            Ok(fence) => fence,
+            Err(why) => return internal(400, &JValue::obj([("error", s(why))])),
+        };
+        return match crate::gdrive_tools::op(drive, fence, op, user, &body).await {
             Ok(answer) => internal_text(200, answer),
+            // noevia-rs#566: a request refused at the call's closed write fence; core reads it as not run.
+            Err(crate::write_fence::FENCED) => internal(
+                crate::write_fence::FENCED_STATUS,
+                &JValue::obj([("fenced", JValue::Bool(true))]),
+            ),
             Err(why) => internal(400, &JValue::obj([("error", s(why))])),
         };
     }

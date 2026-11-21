@@ -11,7 +11,7 @@ use crate::{
     MAX_PAGES, MAX_PAGE_BYTES, MAX_QUERY_CHARS, MAX_TITLE_CHARS, SAVED_BY_YOU, SEARCH_BYTE_BUDGET,
 };
 use serde::{Deserialize, Serialize};
-use server_store::json::{remove_owned_page, write_owned_page};
+use server_store::json::{remove_owned_page, write_owned_page_checked};
 use server_store::RustAuth;
 
 const INDEX: &str = "index.json";
@@ -240,10 +240,12 @@ impl Store {
             .as_deref()
             .map(|t| clean_line("title", t, MAX_TITLE_CHARS))
             .transpose()?;
-        self.locked(|| self.put_page_held(space, page, put, title, saved_by))
+        self.locked(|| self.put_page_held(space, page, put, title, saved_by, || true))
     }
 
     /// [`Store::put_page`] after its checks, with the account's lock already held by the caller.
+    /// `may_write` is asked holding the store's writer lock, right before the first write:
+    /// `false` is [`Error::Fenced`], nothing written. A put that writes nothing does not ask.
     pub(crate) fn put_page_held(
         &self,
         space: &str,
@@ -251,6 +253,7 @@ impl Store {
         put: PagePut,
         title: Option<String>,
         saved_by: &str,
+        may_write: impl FnOnce() -> bool,
     ) -> Result<PageWrite, Error> {
         {
             self.require_space(space)?;
@@ -281,7 +284,13 @@ impl Store {
                     updated_at: now,
                     saved_by: saved_by.to_owned(),
                 };
-                write_owned_page(&dir, &file_name(page), &put.content, RustAuth::owned())?;
+                write_owned_page_checked(
+                    &dir,
+                    &file_name(page),
+                    &put.content,
+                    RustAuth::owned(),
+                    may_write,
+                )?;
                 index.pages.push(row.clone());
                 self.write_index(space, &index)?;
                 return Ok(PageWrite {
@@ -308,7 +317,7 @@ impl Store {
                     if let Some(slot) = index.pages.get_mut(at) {
                         *slot = row.clone();
                     }
-                    self.write_index(space, &index)?;
+                    self.write_checked(&dir, INDEX, &index, may_write)?;
                 }
                 return Ok(PageWrite {
                     page: row,
@@ -332,7 +341,13 @@ impl Store {
             if let Some(slot) = index.pages.get_mut(at) {
                 *slot = row.clone();
             }
-            write_owned_page(&dir, &file_name(page), &put.content, RustAuth::owned())?;
+            write_owned_page_checked(
+                &dir,
+                &file_name(page),
+                &put.content,
+                RustAuth::owned(),
+                may_write,
+            )?;
             self.write_index(space, &index)?;
             Ok(PageWrite {
                 page: row,

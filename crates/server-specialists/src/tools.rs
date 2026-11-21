@@ -108,6 +108,20 @@ impl Store {
         chat_id: &str,
         req: &SavePage,
     ) -> Result<Saved, Error> {
+        self.space_page_save_checked(project_id, chat_id, req, || true)
+    }
+
+    /// [`Store::space_page_save`] that asks `may_write` (noevia-rs#566: core's write fence) holding the
+    /// account's lock and the store's writer lock, right before the first thing it writes: `false` is
+    /// [`Error::Fenced`], nothing written. A save that finds its page already made writes nothing and
+    /// does not ask.
+    pub fn space_page_save_checked(
+        &self,
+        project_id: &str,
+        chat_id: &str,
+        req: &SavePage,
+        may_write: impl FnOnce() -> bool,
+    ) -> Result<Saved, Error> {
         let title = clean_line("title", &req.title, MAX_TITLE_CHARS)?;
         if req.content.trim().is_empty() {
             return Err(Error::Invalid("content must not be empty".into()));
@@ -149,7 +163,7 @@ impl Store {
                 .find(|p| p.saved_by == who.id && p.title == title && p.version == version)
             {
                 let (page, row) = (row.id.clone(), row.clone());
-                remember(self, &mut ledger, key, space, &page)?;
+                remember(self, &mut ledger, key, space, &page, may_write)?;
                 return Ok(saved(&row, space, false));
             }
             let put = crate::PagePut {
@@ -158,8 +172,8 @@ impl Store {
                 version: None,
             };
             let page = crate::new_id();
-            let written = self.put_page_held(space, &page, put, Some(title), &who.id)?;
-            remember(self, &mut ledger, key, space, &written.page.id)?;
+            let written = self.put_page_held(space, &page, put, Some(title), &who.id, may_write)?;
+            remember(self, &mut ledger, key, space, &written.page.id, || true)?;
             Ok(saved(&written.page, space, true))
         })
     }
@@ -188,6 +202,7 @@ fn remember(
     key: String,
     space: &str,
     page: &str,
+    may_write: impl FnOnce() -> bool,
 ) -> Result<(), Error> {
     ledger
         .saves
@@ -201,5 +216,5 @@ fn remember(
         let extra = ledger.saves.len() - MAX_LEDGER;
         ledger.saves.drain(..extra);
     }
-    store.write(store.dir(), LEDGER, &*ledger)
+    store.write_checked(store.dir(), LEDGER, &*ledger, may_write)
 }

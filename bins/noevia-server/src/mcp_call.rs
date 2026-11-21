@@ -63,6 +63,8 @@ pub struct Request {
     pub write: bool,
     /// core `mcpAuthHeaders()` for this scope: the Nextcloud pass-through, or `None`.
     pub nextcloud: Option<Vec<(String, String)>>,
+    /// noevia-rs#566: core's lease for the call's write fence (write_fence.rs), asked before each `tools/call`.
+    pub write_fence: Option<String>,
 }
 
 impl Request {
@@ -103,6 +105,7 @@ impl Request {
             edit_target: optional("editTarget")?,
             write: body.get("write").as_bool() == Some(true),
             nextcloud,
+            write_fence: crate::write_fence::WriteFence::lease(body)?,
         })
     }
 }
@@ -594,6 +597,8 @@ struct AppBackend {
     servers: Vec<ServerSpec>,
     /// Fires when the caller (Node's request) has gone.
     stop: tokio::sync::watch::Receiver<bool>,
+    /// The call's write fence, when core sent one.
+    fence: Option<crate::write_fence::WriteFence>,
 }
 
 impl Backend for AppBackend {
@@ -786,6 +791,7 @@ impl Backend for AppBackend {
             arguments,
             &self.mcp.rpc_id,
             stopped,
+            self.fence.as_ref(),
         )
         .await
         .map_err(|f| Failed {
@@ -830,12 +836,17 @@ pub async fn op(app: &Arc<App>, mcp: &Arc<Mcp>, body: &JValue) -> Response<Body>
     };
     let servers = crate::mcp_discovery_backend::server_specs(app).await;
     let (gone, stop) = tokio::sync::watch::channel(false);
+    let fence = request
+        .write_fence
+        .clone()
+        .map(|id| crate::write_fence::WriteFence::of_core(Some(Arc::clone(app)), id));
     let backend = AppBackend {
         app: Arc::clone(app),
         mcp: Arc::clone(mcp),
         calls,
         servers,
         stop,
+        fence: fence.clone(),
     };
     let task = tokio::spawn(async move {
         let answer = execute(&backend, &backend.calls.limits, &request).await;
@@ -845,6 +856,16 @@ pub async fn op(app: &Arc<App>, mcp: &Arc<Mcp>, body: &JValue) -> Response<Body>
     // Held until the answer is in: dropping this handler (the caller went away) drops `gone`.
     let answer = task.await;
     drop(gone);
+    // noevia-rs#566: a tools/call refused at the call's closed write fence; core reads it as not run.
+    if fence
+        .as_ref()
+        .is_some_and(crate::write_fence::WriteFence::refused)
+    {
+        return internal(
+            crate::write_fence::FENCED_STATUS,
+            &JValue::obj([("fenced", JValue::Bool(true))]),
+        );
+    }
     match answer {
         Ok(a) => internal(
             200,

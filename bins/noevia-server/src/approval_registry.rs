@@ -264,9 +264,10 @@ struct Pending {
     /// What the card shows (#2936, #2490): another or a reloaded tab of the chat shows the card again from it.
     card: Option<Value>,
     expires: Instant,
-    sender: Option<oneshot::Sender<Outcome>>,
+    /// The outcome and when [`Registry::decide`] accepted it (ms since the epoch).
+    sender: Option<oneshot::Sender<(Outcome, i64)>>,
     /// Taken by the one wait; `Some` until Node attaches.
-    receiver: Option<oneshot::Receiver<Outcome>>,
+    receiver: Option<oneshot::Receiver<(Outcome, i64)>>,
 }
 
 struct Grant {
@@ -587,7 +588,9 @@ impl Registry {
         let attached = match s.pending.get_mut(id) {
             Some(p) => {
                 if let Some(tx) = p.sender.take() {
-                    let _ = tx.send(outcome);
+                    // noevia-rs#566: the acceptance time, stamped under the lock that accepts the answer, is the
+                    // held approval's time: a revoke after it wins, and a late delivery cannot extend it.
+                    let _ = tx.send((outcome, crate::identity::now_ms()));
                 }
                 p.receiver.is_none()
             }
@@ -629,6 +632,17 @@ impl Registry {
     /// future, its request gone) the question removed. `Err` when there is no such question for
     /// this user, or it is already being waited for.
     pub async fn wait(&self, user: &str, id: &str) -> Result<Outcome, DecideError> {
+        self.wait_answered(user, id)
+            .await
+            .map(|(outcome, _)| outcome)
+    }
+
+    /// [`Self::wait`], with the time (ms since the epoch) the answer was accepted, `None` for a timeout.
+    pub async fn wait_answered(
+        &self,
+        user: &str,
+        id: &str,
+    ) -> Result<(Outcome, Option<i64>), DecideError> {
         let (receiver, expires) = {
             let mut s = self.state.lock().map_err(|_| DecideError::Unavailable)?;
             let p = s
@@ -645,8 +659,8 @@ impl Registry {
             armed: true,
         };
         let outcome = tokio::select! {
-            got = receiver => got.unwrap_or(Outcome::Timeout),
-            () = tokio::time::sleep_until(expires) => Outcome::Timeout,
+            got = receiver => got.map_or((Outcome::Timeout, None), |(o, at)| (o, Some(at))),
+            () = tokio::time::sleep_until(expires) => (Outcome::Timeout, None),
         };
         // Answered or timed out: the entry goes either way (decide removed an attached one).
         drop(
@@ -1160,6 +1174,36 @@ mod tests {
         r.decide(OWNER, "w", "deny", false, None).unwrap();
         assert_eq!(waiter.await.unwrap(), Ok(Outcome::Deny));
         assert_eq!(r.pending_len(), 0);
+    }
+
+    /// noevia-rs#566: the answer's time is when it was accepted, not when the wait reads it: an answer accepted
+    /// before the wait attaches, read later, keeps its acceptance time (a late delivery cannot extend a held
+    /// approval), and a timeout has none.
+    #[tokio::test]
+    async fn the_answer_carries_its_acceptance_time() {
+        let r = Registry::new(None);
+        r.open(write_q("w", OWNER, None, None, None)).unwrap();
+        let before = crate::identity::now_ms();
+        r.decide(OWNER, "w", "approve", false, None).unwrap();
+        let accepted = crate::identity::now_ms();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let (outcome, at) = r.wait_answered(OWNER, "w").await.unwrap();
+        assert_eq!(outcome, Outcome::Approve);
+        let at = at.unwrap();
+        assert!(
+            before <= at && at <= accepted,
+            "{before} <= {at} <= {accepted}"
+        );
+        assert!(
+            crate::identity::now_ms() - at >= 50,
+            "not the delivery's time"
+        );
+        let r = Registry::with_times(None, Duration::from_millis(10), GRANT_TTL);
+        r.open(write_q("t", OWNER, None, None, None)).unwrap();
+        assert_eq!(
+            r.wait_answered(OWNER, "t").await,
+            Ok((Outcome::Timeout, None))
+        );
     }
 
     #[tokio::test]

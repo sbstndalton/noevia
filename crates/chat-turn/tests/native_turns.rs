@@ -183,6 +183,7 @@ impl Script {
             _ => Vec::new(),
         };
         let (recorded_bridge, recorded_stubs) = (recorded("bridge"), recorded("stubs"));
+        let recorded_stubs = without_asked_anyway_grants(&case, recorded_stubs);
         let (skip, before) = before_cut(&case);
         let earlier = recorded("stores")
             .iter()
@@ -293,6 +294,31 @@ impl Script {
         *self.left.lock().unwrap() = true;
         self.release_lease();
     }
+}
+
+/// noevia#2575, a named difference: the native gate asks no grant for a call it asks about anyway (a
+/// provenance hit, an Automatic-only write), where chat.cjs asks the front for a ticket and drops it.
+/// Those recorded grant checks are not answered here (record_turns.cjs marks each with its tool and, for
+/// a provenance hit, `askedAnyway`).
+fn without_asked_anyway_grants(case: &JValue, stubs: Vec<JValue>) -> Vec<JValue> {
+    let automatic_only: Vec<&str> = match case
+        .get("handoff")
+        .get("prepared")
+        .get("automaticOnlyWrites")
+    {
+        JValue::Arr(names) => names.iter().filter_map(|n| n.as_str()).collect(),
+        _ => Vec::new(),
+    };
+    stubs
+        .into_iter()
+        .filter(|s| {
+            s.get("op").as_str() != Some("chatWideApproved")
+                || !(s.get("askedAnyway") == &JValue::Bool(true)
+                    || s.get("tool")
+                        .as_str()
+                        .is_some_and(|t| automatic_only.contains(&t)))
+        })
+        .collect()
 }
 
 impl Host for Script {
@@ -1328,8 +1354,8 @@ fn the_native_continuation_is_node_after_the_cut() {
         ran.push(name);
     }
     eprintln!("native replay ran: {ran:?}");
-    // R15's 158, and track R16's four: a deleted chat, two Diary turns, a Diary extras preparation.
-    assert_eq!(ran.len(), 162, "{ran:?}");
+    // R15's 158, and track R16's five: a deleted chat, two Diary turns, two Diary extras preparations.
+    assert_eq!(ran.len(), 163, "{ran:?}");
 }
 
 /// A tool the account blocks is not offered: no request lists it, and the model's call of it anyway is
@@ -1443,6 +1469,101 @@ fn an_edit_the_bridge_cannot_resolve_after_the_card_is_refused_without_revoking(
         );
         assert!(script.executions.lock().unwrap().is_empty(), "{at}");
     }
+}
+
+/// noevia#1550 under the replay (review of noevia-rs#566 @8279d07d): the recorded "Allow for this chat" write
+/// (`tool_chat_wide_grant`), with its tool reachable only through a box Automatic added (the frame's
+/// `automaticOnlyWrites`, as chat.cjs names it). The grant does not cover it: the gate asks no grant
+/// (Node's recorded `chatWideApproved` question is dropped, [`without_asked_anyway_grants`], and asking it would fail
+/// the replay), opens its own card, and once approved runs the call without the grant's handle (unfenced, no redeem).
+#[test]
+fn an_automatic_only_write_under_the_chat_grant_asks_its_own_card() {
+    let f = fixture();
+    let JValue::Arr(cases) = f.get("cases") else {
+        panic!()
+    };
+    let base = cases
+        .iter()
+        .find(|c| c.get("name").as_str() == Some("tool_chat_wide_grant"))
+        .unwrap();
+    let mut case = base.clone();
+    let mut handoff = case.get("handoff").clone();
+    let mut prepared = handoff.get("prepared").clone();
+    js::set(
+        &mut prepared,
+        "automaticOnlyWrites",
+        JValue::Arr(vec![js::s("drive_trash_file")]),
+    );
+    js::set(&mut handoff, "prepared", prepared);
+    js::set(&mut case, "handoff", handoff);
+    let JValue::Arr(stubs) = case.get("stubs").clone() else {
+        panic!()
+    };
+    let mut stubs: Vec<JValue> = stubs
+        .into_iter()
+        .filter(|s| s.get("op").as_str() != Some("redeemChatGrant"))
+        .collect();
+    assert_eq!(
+        stubs
+            .iter()
+            .filter(|s| s.get("op").as_str() == Some("chatWideApproved"))
+            .count(),
+        1,
+        "the recording asks its grant once"
+    );
+    stubs.push(js::obj([
+        ("op", js::s("openApproval")),
+        ("answer", JValue::Bool(true)),
+    ]));
+    stubs.push(js::obj([
+        ("op", js::s("awaitApproval")),
+        ("answer", js::s("approve")),
+    ]));
+    js::set(&mut case, "stubs", JValue::Arr(stubs));
+    let JValue::Arr(mut bridge) = case.get("bridge").clone() else {
+        panic!()
+    };
+    let execute = bridge
+        .iter()
+        .position(|b| b.get("op").as_str() == Some("execute"))
+        .unwrap();
+    assert_eq!(bridge[execute].get("fenced"), &JValue::Bool(true));
+    js::set(&mut bridge[execute], "fenced", JValue::Bool(false));
+    js::set(&mut case, "bridge", JValue::Arr(bridge));
+
+    let (script, _) = replay(&f, &case);
+    let approvals = script.approvals.lock().unwrap().clone();
+    assert_eq!(approvals.len(), 1, "its own card: {approvals:?}");
+    assert!(
+        approvals[0].contains(r#""chatId":"qa-chat-1","scope":"project:qa-project""#),
+        "{approvals:?}"
+    );
+    assert_eq!(
+        *script.executions.lock().unwrap(),
+        ["drive_trash_file"],
+        "approved, the call runs"
+    );
+    let left: Vec<String> = script
+        .stubs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.get("op").as_str(),
+                Some("chatWideApproved" | "redeemChatGrant" | "openApproval" | "awaitApproval")
+            )
+        })
+        .map(js::stringify)
+        .collect();
+    assert!(left.is_empty(), "asked: {left:?}");
+    let events = script.events.lock().unwrap().clone();
+    let result = events
+        .iter()
+        .map(|e| wtf16::parse(e).unwrap())
+        .find(|e| e.get("type").as_str() == Some("tool_result"))
+        .unwrap_or_else(|| panic!("no tool_result in {events:?}"));
+    assert_eq!(result.get("name").as_str(), Some("drive_trash_file"));
 }
 
 /// Named differences (skills.rs): a skills bridge that gives no answer fails closed, ending the turn with the

@@ -1549,10 +1549,16 @@ impl Drive {
 
     /// One Drive API request for the chat's tools (gdrive_tools.rs) with the access token given (the tools
     /// handle a refused token themselves), on the same client, address rules and transfer budget.
+    ///
+    /// noevia-rs#566: with `gate`, a request that carries a body asks the call's write fence as that body is about
+    /// to be written, i.e. after the connection is acquired (DNS, connect, TLS), on every send the retry included.
+    /// Closed, the request ends before its body is complete, so Google never has a write to run: a declared length
+    /// left short, or (an empty body) a chunked body left without its last chunk. This client speaks HTTP/1.1 only.
     pub(crate) async fn tool_send(
         &self,
         req: crate::gdrive_tools::Http,
         bearer: &str,
+        gate: Option<&crate::write_fence::WriteFence>,
     ) -> Result<crate::gdrive_tools::Reply, ()> {
         let client = self.client.as_ref().ok_or(())?;
         let method = reqwest::Method::from_bytes(req.method.as_bytes()).map_err(|_| ())?;
@@ -1567,8 +1573,24 @@ impl Drive {
             let value = reqwest::header::HeaderValue::from_bytes(&bytes).map_err(|_| ())?;
             builder = builder.header(k.as_str(), value);
         }
-        if let Some(body) = req.body {
-            builder = builder.body(body);
+        match (req.body, gate) {
+            (None, _) => {}
+            (Some(body), None) => builder = builder.body(body),
+            (Some(body), Some(fence)) => {
+                let fence = fence.clone();
+                if !body.is_empty() {
+                    builder = builder.header(reqwest::header::CONTENT_LENGTH, body.len());
+                }
+                builder = builder.body(reqwest::Body::wrap_stream(futures_util::stream::once(
+                    async move {
+                        if fence.open().await {
+                            Ok(body)
+                        } else {
+                            Err(std::io::Error::other(crate::write_fence::FENCED))
+                        }
+                    },
+                )));
+            }
         }
         let (status, body, capped) = self.send(builder, req.cap, Budget::Transfer).await?;
         Ok(crate::gdrive_tools::Reply {

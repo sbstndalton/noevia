@@ -41,7 +41,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -156,18 +156,38 @@ pub trait Approvals: Send + Sync {
     fn binding(&self, user: &str, chat: &str, scope: &str, holder: &JValue) -> Option<JValue>;
     /// Opens the card's question (S9 `openApproval`) before the card is shown: false when it could not be.
     fn open(&self, user: &str, request: &JValue) -> bool;
-    /// Waits for the opened question's answer: "approve", "deny", "timeout" or "unavailable". Dropping the
-    /// future (the client left) withdraws the question, as Node's dropped long-poll does (#679).
+    /// Waits for the opened question's answer: "approve", "deny", "timeout" or "unavailable", with the time the
+    /// registry accepted it ([`CardAnswer::at`]). Dropping the future (the client left) withdraws the question, as
+    /// Node's dropped long-poll does (#679).
     fn wait(
         &self,
         user: &str,
         request: &JValue,
-    ) -> Pin<Box<dyn std::future::Future<Output = String> + Send>>;
+    ) -> Pin<Box<dyn std::future::Future<Output = CardAnswer> + Send>>;
     /// Withdraws an opened question the turn will not wait for any more (S9 `cancel`: the turn stopped).
     fn cancel(&self, user: &str, id: &str);
     /// Keeps what the open question's card shows (its `tool_pending` event), so another or a reloaded tab
     /// of the chat can show the card again (#2936, #2490). Nothing by default.
     fn show(&self, _user: &str, _id: &str, _event: &JValue) {}
+}
+
+/// A card's answer ([`Approvals::wait`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardAnswer {
+    pub outcome: String,
+    /// When the registry accepted the answer (ms since the epoch); `None` when none was (a timeout, no question).
+    /// noevia-rs#566: a held approval's `turnFence.approvedAt`, so a revoke after the acceptance ends it and a
+    /// late delivery of the answer cannot extend it.
+    pub at: Option<i64>,
+}
+
+impl CardAnswer {
+    pub fn new(outcome: &str, at: Option<i64>) -> Self {
+        Self {
+            outcome: outcome.to_string(),
+            at,
+        }
+    }
 }
 
 /// The front's own registry (`App::approvals`) and grant contexts (server-projects chat_move).
@@ -233,18 +253,18 @@ impl Approvals for Registry {
         &self,
         user: &str,
         request: &JValue,
-    ) -> Pin<Box<dyn std::future::Future<Output = String> + Send>> {
+    ) -> Pin<Box<dyn std::future::Future<Output = CardAnswer> + Send>> {
         use crate::approval_registry::Outcome;
         let app = Arc::clone(&self.app);
         let user = user.to_string();
         let id = request.get("id").as_str().unwrap_or("").to_string();
         Box::pin(async move {
-            match app.approvals.wait(&user, &id).await {
-                Ok(Outcome::Approve) => "approve".into(),
-                Ok(Outcome::Deny) => "deny".into(),
-                Ok(Outcome::Timeout) => "timeout".into(),
+            match app.approvals.wait_answered(&user, &id).await {
+                Ok((Outcome::Approve, at)) => CardAnswer::new("approve", at),
+                Ok((Outcome::Deny, at)) => CardAnswer::new("deny", at),
+                Ok((Outcome::Timeout, _)) => CardAnswer::new("timeout", None),
                 // A routing answer to a write question, or no such question: not an approval.
-                Ok(_) | Err(_) => "unavailable".into(),
+                Ok(_) | Err(_) => CardAnswer::new("unavailable", None),
             }
         })
     }
@@ -607,6 +627,8 @@ async fn drive(
         client: engine_client(),
         hold: tokio::sync::watch::Sender::new(false),
         answers,
+        turn_fence: p.turn_fence.clone(),
+        approved_at: AtomicI64::new(0),
     });
     for v in &forwarded {
         host.observe(v, false);
@@ -1041,6 +1063,13 @@ pub(crate) struct FrontHost {
     /// The [`TurnMark`] says whether a newer native turn started in that chat since (any retry, regenerate or
     /// resend, whatever its text).
     answers: Option<(String, String, Option<usize>, Arc<TurnMark>)>,
+    /// noevia-rs#566: core's newest-turn token for the chat (prepared `chat.turnFence`). A held call carries it to
+    /// core's execute bridge, which refuses the call, up to its outbound write, once a newer turn started in the chat
+    /// or the chat was deleted: the front's own checks ([`Self::held_call_current`]) end before the call is sent.
+    turn_fence: Option<String>,
+    /// noevia-rs#566: when the held card was approved (ms since the epoch, 0: none). A held call carries it to core
+    /// (`turnFence.approvedAt`), which refuses it once that approval expired or the chat's grants were revoked since.
+    approved_at: AtomicI64,
 }
 
 /// The transcript's length when its last entry is the user message `message` (#2936): a newer message, even
@@ -1222,7 +1251,7 @@ impl FrontHost {
     async fn wait_after_leaving(
         &self,
         id: &str,
-        wait: Pin<Box<dyn std::future::Future<Output = String> + Send>>,
+        wait: Pin<Box<dyn std::future::Future<Output = CardAnswer> + Send>>,
     ) -> String {
         let Some((chat, message, at, mark)) = self.answers.clone() else {
             drop(wait);
@@ -1230,8 +1259,13 @@ impl FrontHost {
             return "aborted".into();
         };
         self.hold.send_replace(true);
-        let answer = wait.await;
-        if answer == "approve" {
+        let CardAnswer {
+            outcome: answer,
+            at: accepted,
+        } = wait.await;
+        // noevia-rs#566: the approval's time is the registry's acceptance, never this delivery's (an answer without
+        // one approves nothing).
+        if let (true, Some(accepted)) = (answer == "approve", accepted.filter(|t| *t > 0)) {
             let (data, user) = (self.data_dir.clone(), self.user.clone());
             let now =
                 tokio::task::spawn_blocking(move || ends_with_user(&data, &user, &chat, &message))
@@ -1240,6 +1274,7 @@ impl FrontHost {
                     .flatten();
             let last = at.is_some() && now == at && mark.latest();
             if last {
+                self.approved_at.store(accepted, Ordering::SeqCst);
                 return answer;
             }
         }
@@ -1258,7 +1293,8 @@ impl FrontHost {
         if !*self.hold.borrow() {
             return true;
         }
-        let current = match self.answers.clone() {
+        // noevia-rs#566: without core's turn fence the call could not be refused in flight, so it is not run.
+        let current = match self.answers.clone().filter(|_| self.turn_fence.is_some()) {
             Some((chat, message, at, mark)) => {
                 let (data, user) = (self.data_dir.clone(), self.user.clone());
                 let now = tokio::task::spawn_blocking(move || {
@@ -2088,7 +2124,7 @@ impl Host for FrontHost {
         }
         // #2936, #2490: the client leaving while the card is open no longer withdraws it at once.
         let answer = tokio::select! {
-            d = &mut wait => d,
+            d = &mut wait => d.outcome,
             () = closed(&self.tx) => self.wait_after_leaving(&id, wait).await,
         };
         if answer == "aborted" {
@@ -2208,6 +2244,32 @@ impl FrontHost {
                 run.edit_target.clone().map_or(JValue::Null, js::s),
             ),
         ];
+        // noevia-rs#566: every call carries core's turn fence when the turn has one (core refuses a write in a fenced
+        // chat without it, up to its outbound write). A call a card answered after the client left is `held`, with
+        // the time it was approved: core refuses it without both; [`Self::held_call_current`] already stopped one
+        // without a fence.
+        let held = *self.hold.borrow();
+        let chat = self
+            .answers
+            .as_ref()
+            .map(|(chat, ..)| chat.clone())
+            .or_else(|| run.chat_key.clone().filter(|_| !held));
+        match (chat, &self.turn_fence) {
+            (Some(chat), Some(token)) => {
+                let mut fence = vec![("chat", js::s(chat)), ("token", js::s(token.clone()))];
+                if held {
+                    let at = self.approved_at.load(Ordering::SeqCst);
+                    if at <= 0 {
+                        return Ran::Aborted;
+                    }
+                    fence.push(("approvedAt", JValue::Num(at as f64)));
+                    body.push(("held", JValue::Bool(true)));
+                }
+                body.push(("turnFence", js::obj(fence)));
+            }
+            _ if held => return Ran::Aborted,
+            _ => {}
+        }
         if let Some(g) = &run.grant {
             body.push((
                 "grant",

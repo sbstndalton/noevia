@@ -105,6 +105,26 @@ async fn the_loop_saves_a_page_for_the_conversations_coworker_only() {
     };
     let ok = call(A, &project, &chat, json!({}));
 
+    // noevia-rs#566: a save carrying core's write-fence lease is written only once core answers it open, asked
+    // right before the write. This store has no bridge to core, so the fence is closed: 409, nothing written; a
+    // malformed lease is refused before that.
+    let lease = "0123456789abcdef0123456789abcdef";
+    let (status, body) = post(
+        addr,
+        Some(TOKEN),
+        &call(A, &project, &chat, json!({"writeFence": lease})),
+    )
+    .await;
+    assert_eq!((status, body), (409, json!({"fenced": true})));
+    assert_eq!(mine.list_pages(&space, None, None, 0).unwrap().total, 0);
+    let (status, _) = post(
+        addr,
+        Some(TOKEN),
+        &call(A, &project, &chat, json!({"writeFence": "ABC"})),
+    )
+    .await;
+    assert_eq!(status, 400);
+
     // The secret first; the body is never looked at without it.
     assert_eq!(post(addr, None, &ok).await.0, 401);
     assert_eq!(
@@ -202,4 +222,154 @@ async fn the_loop_saves_a_page_for_the_conversations_coworker_only() {
         (status, body["code"].as_str()),
         (413, Some("page_too_large"))
     );
+    // The fence as core answers it: asked once, right before the write; closed, nothing; open, the page.
+    for open in [false, true] {
+        let before = mine.list_pages(&space, None, None, 0).unwrap().total;
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&asked);
+        let raw = call(
+            A,
+            &project,
+            &chat,
+            json!({"writeFence": lease, "title": "QA fenced"}),
+        )
+        .to_string();
+        let res = noevia_server::specialists_routes::page_save_fenced(
+            dir.path().to_path_buf(),
+            raw.as_bytes(),
+            move |id| {
+                assert_eq!(id, lease);
+                noevia_server::write_fence::WriteFence::new(move || {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Box::pin(async move { open })
+                })
+            },
+        )
+        .await;
+        let after = mine.list_pages(&space, None, None, 0).unwrap().total;
+        assert_eq!(res.status().as_u16(), if open { 200 } else { 409 });
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        if !open {
+            assert_eq!(after, before, "nothing written");
+        }
+    }
+}
+
+/// noevia-rs#566 review: a page save takes a place before the blocking pool. One account's saves held by a slow
+/// fence fill only that account's places: its next save is 503 at once, another account's save is still answered,
+/// and with every place taken any save is 503 at once. Nothing waits for a place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_fence_fills_only_its_accounts_places() {
+    use noevia_server::specialists_routes::{page_save_admitted, PageSaveAdmission};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    const C: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    let dir = tempfile::tempdir().unwrap();
+    let coworker = |id: &str| {
+        let store = account(dir.path(), id);
+        let space = store
+            .create_space(NewSpace {
+                name: "QA notes".into(),
+            })
+            .unwrap()
+            .1
+            .id;
+        let who = store
+            .create_specialist(NewSpecialist {
+                name: "QA writer".into(),
+                spaces: Some(vec![space.clone()]),
+                default_space: Some(space),
+                ..Default::default()
+            })
+            .unwrap()
+            .1;
+        (who.project_id.unwrap(), who.chat_id.unwrap())
+    };
+    let (a, b, c) = (coworker(A), coworker(B), coworker(C));
+    let lease = "0123456789abcdef0123456789abcdef";
+    // Each save is its own draft (a repeated draft is the page already made: no write, no ask).
+    let drafts = AtomicUsize::new(0);
+    let call = |user: &str, ids: &(String, String), fenced: bool| {
+        let title = format!("QA plan {}", drafts.fetch_add(1, Ordering::SeqCst));
+        let mut body = json!({"user": user, "projectId": ids.0, "chatId": ids.1, "title": title, "content": "# QA\nbody"});
+        if fenced {
+            body["writeFence"] = json!(lease);
+        }
+        body.to_string()
+    };
+    let admission = PageSaveAdmission::new(3, 2);
+    // A fence that answers open only once the test lets it.
+    let (release, gate) = tokio::sync::watch::channel(false);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let held = |raw: String| {
+        let (admission, root) = (Arc::clone(&admission), dir.path().to_path_buf());
+        let (gate, asked) = (gate.clone(), Arc::clone(&asked));
+        tokio::spawn(async move {
+            page_save_admitted(&admission, root, raw.as_bytes(), move |_| {
+                noevia_server::write_fence::WriteFence::new(move || {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    let mut gate = gate.clone();
+                    Box::pin(async move { gate.wait_for(|open| *open).await.is_ok() })
+                })
+            })
+            .await
+            .status()
+            .as_u16()
+        })
+    };
+    let now = |raw: String| {
+        let (admission, root) = (Arc::clone(&admission), dir.path().to_path_buf());
+        async move {
+            let started = Instant::now();
+            let res = page_save_admitted(&admission, root, raw.as_bytes(), |_| {
+                noevia_server::write_fence::WriteFence::new(|| Box::pin(async { true }))
+            })
+            .await;
+            let retry = res.headers().get("retry-after").is_some();
+            (res.status().as_u16(), retry, started.elapsed())
+        }
+    };
+    let soon = Duration::from_secs(2);
+
+    let slow = [held(call(A, &a, true)), held(call(A, &a, true))];
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while admission.in_flight() < 2 || asked.load(Ordering::SeqCst) < 1 {
+        assert!(Instant::now() < deadline, "the slow saves never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // The account's own next save: turned away at once, with a retry.
+    let (status, retry, took) = now(call(A, &a, true)).await;
+    assert_eq!((status, retry), (503, true));
+    assert!(took < soon, "{took:?}");
+    // Another account's save is answered while those are held.
+    let (status, _, took) = now(call(B, &b, false)).await;
+    assert_eq!(status, 200);
+    assert!(took < soon, "{took:?}");
+    assert_eq!(admission.in_flight(), 2);
+
+    // Every place taken: any account is turned away at once, before its store is opened.
+    let third = held(call(B, &b, true));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while admission.in_flight() < 3 {
+        assert!(Instant::now() < deadline, "the third save never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let (status, retry, took) = now(call(C, &c, false)).await;
+    assert_eq!((status, retry), (503, true));
+    assert!(took < soon, "{took:?}");
+
+    // The fence answers: the held saves land and give their places back.
+    release.send(true).unwrap();
+    for save in slow.into_iter().chain([third]) {
+        let status = tokio::time::timeout(Duration::from_secs(20), save)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, 200);
+    }
+    assert_eq!(admission.in_flight(), 0);
+    assert_eq!(now(call(C, &c, false)).await.0, 200);
 }

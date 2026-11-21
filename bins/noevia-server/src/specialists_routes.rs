@@ -125,13 +125,23 @@ fn method_not_allowed(allowed: &[Method]) -> Response<Body> {
 
 /// The store error as the answer. A stale write carries what the client needs to resolve it.
 fn answer(e: &Error) -> Response<Body> {
+    if matches!(e, Error::Fenced) {
+        // core reads the fence's refusal as 409 `{fenced: true}` (write_fence.rs): not run.
+        let mut res = Response::new(Body::from(r#"{"fenced":true}"#));
+        *res.status_mut() = StatusCode::CONFLICT;
+        res.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        return res;
+    }
     let mut body = serde_json::Map::new();
     body.insert("error".into(), json!(e.to_string()));
     body.insert("code".into(), json!(e.code()));
     let status = match e {
         Error::NotFound => StatusCode::NOT_FOUND,
         Error::Invalid(_) => StatusCode::BAD_REQUEST,
-        Error::Limit { .. } | Error::SpaceNotEmpty => StatusCode::CONFLICT,
+        Error::Limit { .. } | Error::SpaceNotEmpty | Error::Fenced => StatusCode::CONFLICT,
         Error::PageTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         Error::Stale { revision, version } => {
             if let Some(r) = revision {
@@ -141,6 +151,13 @@ fn answer(e: &Error) -> Response<Body> {
                 body.insert("version".into(), json!(v));
             }
             StatusCode::CONFLICT
+        }
+        // noevia-rs#566 review: a bounded wait for a lock held by another save ran out; nothing done.
+        Error::Busy => {
+            let mut res = reply::json(StatusCode::SERVICE_UNAVAILABLE, &Value::Object(body), true);
+            res.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+            return res;
         }
         Error::Corrupt(_) | Error::Io(_) => {
             return reply::error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error", true)
@@ -532,25 +549,168 @@ async fn known_toolboxes(_app: &Arc<App>) -> Option<Vec<String>> {
 /// the same-draft rule are all in `server_specialists::tools`. `user` is the account the chat loop
 /// already authenticated; the ids are checked against that account's own record, so another
 /// account's ids resolve to nothing (404).
-pub async fn page_save_internal(data_dir: std::path::PathBuf, raw: &[u8]) -> Response<Body> {
+///
+/// noevia-rs#566: a save carrying `writeFence` (core's lease for the call's write fence, write_fence.rs) is
+/// written only if core still holds that fence open when asked right before the write; else 409 `{fenced: true}`.
+pub async fn page_save_internal(
+    app: Option<Arc<App>>,
+    data_dir: std::path::PathBuf,
+    raw: &[u8],
+) -> Response<Body> {
+    page_save_fenced(data_dir, raw, |lease| {
+        crate::write_fence::WriteFence::of_core(app.clone(), lease)
+    })
+    .await
+}
+
+/// The longest a page save waits under the writer lock for core's fence answer (its own check gives up at 5 s).
+const UNDER_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// Page saves in flight at once, over all accounts and for one account. Sealed: no request or setting raises them.
+const PAGE_SAVES: usize = 32;
+const PAGE_SAVES_PER_ACCOUNT: usize = 4;
+
+/// noevia-rs#566 review: the page saves admitted to the blocking pool. A save may wait there for its account's
+/// lock, its file's lock and core's fence answer, so it takes a place here first, without waiting: none free for
+/// its account or at all is 503 at once, nothing queued. One account can fill only its own places, so its slow
+/// saves never hold up another account's.
+#[derive(Debug)]
+pub struct PageSaveAdmission {
+    all: usize,
+    per_account: usize,
+    held: std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, usize>>,
+}
+
+/// One admitted save's place, given back when the blocking work ends (dropped there, not with the request).
+#[derive(Debug)]
+struct PageSavePlace {
+    of: Arc<PageSaveAdmission>,
+    account: std::path::PathBuf,
+}
+
+impl PageSaveAdmission {
+    pub fn new(all: usize, per_account: usize) -> Arc<Self> {
+        Arc::new(Self {
+            all,
+            per_account,
+            held: std::sync::Mutex::default(),
+        })
+    }
+
+    fn held(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<std::path::PathBuf, usize>> {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The saves holding a place now.
+    pub fn in_flight(&self) -> usize {
+        self.held().values().sum()
+    }
+
+    fn admit(self: &Arc<Self>, account: &std::path::Path) -> Option<PageSavePlace> {
+        let mut held = self.held();
+        let mine = held.get(account).copied().unwrap_or(0);
+        if mine >= self.per_account || held.values().sum::<usize>() >= self.all {
+            return None;
+        }
+        held.insert(account.to_path_buf(), mine + 1);
+        Some(PageSavePlace {
+            of: Arc::clone(self),
+            account: account.to_path_buf(),
+        })
+    }
+}
+
+impl Drop for PageSavePlace {
+    fn drop(&mut self) {
+        let mut held = self.of.held();
+        match held.get_mut(&self.account) {
+            Some(n) if *n > 1 => *n -= 1,
+            _ => {
+                held.remove(&self.account);
+            }
+        }
+    }
+}
+
+fn page_saves() -> &'static Arc<PageSaveAdmission> {
+    static ALL: std::sync::OnceLock<Arc<PageSaveAdmission>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| PageSaveAdmission::new(PAGE_SAVES, PAGE_SAVES_PER_ACCOUNT))
+}
+
+/// [`page_save_internal`] with the fence a lease names made by `fence_of` (the tests' fence).
+pub async fn page_save_fenced(
+    data_dir: std::path::PathBuf,
+    raw: &[u8],
+    fence_of: impl FnOnce(String) -> crate::write_fence::WriteFence,
+) -> Response<Body> {
+    page_save_admitted(page_saves(), data_dir, raw, fence_of).await
+}
+
+/// [`page_save_fenced`] admitted by `admission` (the server's own, or a test's).
+pub async fn page_save_admitted(
+    admission: &Arc<PageSaveAdmission>,
+    data_dir: std::path::PathBuf,
+    raw: &[u8],
+    fence_of: impl FnOnce(String) -> crate::write_fence::WriteFence,
+) -> Response<Body> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Call {
         user: String,
         project_id: String,
         chat_id: String,
+        #[serde(default)]
+        write_fence: Option<String>,
         #[serde(flatten)]
         page: server_specialists::tools::SavePage,
     }
     let Ok(call) = serde_json::from_slice::<Call>(raw) else {
         return invalid("invalid request");
     };
+    if call
+        .write_fence
+        .as_deref()
+        .is_some_and(|id| !crate::write_fence::is_lease(id))
+    {
+        return invalid("invalid writeFence");
+    }
+    let lease = call.write_fence.clone();
     let Ok(dir) = server_projects::store::user_dir(&data_dir, &call.user) else {
         return invalid("invalid user");
     };
+    // Before the blocking pool and before the fence is made: no place, no work.
+    let Some(place) = admission.admit(&dir) else {
+        return answer(&Error::Busy);
+    };
+    let fence = lease.map(fence_of);
+    let runtime = tokio::runtime::Handle::current();
     let store = Store::new(dir);
     run(store, move |s| {
-        let saved = s.space_page_save(&call.project_id, &call.chat_id, &call.page)?;
+        let _place = place;
+        // Review B1: asked on the blocking thread holding the account's lock and the destination file's writer
+        // lock, right before the write, so a save queued behind another (or behind either lock) cannot land after
+        // a revoke. Only that account and that file are held over the ask, and every wait for them is bounded
+        // (503 busy). The ask runs on the runtime and is waited for with a deadline that needs no runtime; no
+        // answer by then is closed.
+        let may_write = || match &fence {
+            Some(fence) => {
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                let fence = fence.clone();
+                let ask = runtime.spawn(async move {
+                    let _ = tx.send(fence.open().await);
+                });
+                let open = rx.recv_timeout(UNDER_LOCK_WAIT).unwrap_or(false);
+                ask.abort();
+                open
+            }
+            None => true,
+        };
+        let saved =
+            s.space_page_save_checked(&call.project_id, &call.chat_id, &call.page, may_write)?;
         Ok((
             StatusCode::OK,
             serde_json::to_value(saved).unwrap_or(Value::Null),
@@ -640,6 +800,37 @@ mod tests {
         ] {
             assert_eq!(target(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_busy_lock_is_a_503_with_a_retry() {
+        let res = answer(&Error::Busy);
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            res.headers().get(header::RETRY_AFTER),
+            Some(&HeaderValue::from_static("1"))
+        );
+    }
+
+    #[test]
+    fn a_page_save_takes_a_place_or_is_turned_away() {
+        let all = PageSaveAdmission::new(3, 2);
+        let (a, b, c) = (
+            std::path::Path::new("a"),
+            std::path::Path::new("b"),
+            std::path::Path::new("c"),
+        );
+        let (first, second) = (all.admit(a), all.admit(a));
+        assert!(first.is_some() && second.is_some());
+        assert!(all.admit(a).is_none(), "the account's places are taken");
+        let other = all.admit(b);
+        assert!(other.is_some());
+        assert!(all.admit(c).is_none(), "every place is taken");
+        assert_eq!(all.in_flight(), 3);
+        drop(first);
+        assert_eq!(all.in_flight(), 2);
+        assert!(all.admit(c).is_some());
+        assert_eq!(all.in_flight(), 2, "a place dropped is given back");
     }
 
     #[test]
