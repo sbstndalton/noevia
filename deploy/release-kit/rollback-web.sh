@@ -72,7 +72,7 @@ later=$(env_keys_differing "$B/.env" "$W/env" | tr '\n' ' ')
 
 # ---- switches the target cannot run ----
 # The side(s) web-switches.txt names read the key in the target's code lines, and its switch-code.txt rows hold (lib.sh).
-unsup=; stale=
+unsup=; stale=; pre=
 cp "$OVR" "$W/ovr"
 while read -r k _ side _ || [ -n "$k" ]; do
   case "$k" in '' | '#'*) continue ;; esac
@@ -81,10 +81,14 @@ while read -r k _ side _ || [ -n "$k" ]; do
     ovr_block "$OVR" web | grep -qxF -- "$(ovr_line "$k")" && stale="$stale$k "
     continue
   fi
+  # noevia#3173: a key the pre-cutover .env already held with this value ran on the target before the cutover; putting the
+  # pre-cutover state back cannot make it unsupported (the live 4097695 web ran NOEVIA_RUST_USAGE_WRITES=1).
   kit_reads "$TT" "$k" "${side:-}" && kit_row_holds "$TT" "$HERE/switch-code.txt" "$k" && continue
+  if [ "$(env_get "$B/.env" "$k")" = "$v" ]; then pre="$pre$k "; continue; fi
   unsup="$unsup$k "
   if [ $DROP = 1 ]; then env_put "$W/env" "$k" - >"$W/env.n"; mv "$W/env.n" "$W/env"; ovr_drop "$W/ovr" web "$k" >"$W/ovr.n"; mv "$W/ovr.n" "$W/ovr"; fi
 done <"$HERE/web-switches.txt"
+[ -z "$pre" ] || echo "rollback_keeps_pre_cutover_switches=[$pre] (same value as before the cutover: the target ran with them)"
 [ -z "$stale" ] || echo "stale_override_lines=[$stale] (no .env line: they resolve to empty = off; rollback-switch.sh cannot remove them, edit by hand only with the owner)"
 if [ -n "$unsup" ]; then
   if [ $DROP = 1 ]; then echo "rollback_drops_unsupported_switches=[$unsup] (.env line and web override line removed: off on ${OV:0:7}; update LIVE-SWITCHES.md)"
