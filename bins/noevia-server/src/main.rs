@@ -380,6 +380,8 @@ async fn server_main() -> ExitCode {
     app.config.maint.spawn_inbox();
     // #2641: the settle driver, with NOEVIA_RUST_LEASE_COVERAGE=node only.
     app.config.maint.spawn_recoveries();
+    // sbstndalton/noevia#2972: this front's own admission latch, with NOEVIA_RUST_ADMISSION_LATCH=rust only.
+    noevia_server::model_maint::admission_latch::install(&app.config.maint);
     // #2303: a calibration interrupted by a restart restores the preset it was testing (Core's boot
     // `modelManager.calibration?.recover()`, which is off now that the worker is native).
     // The recovery takes the launch slot before the routes serve, so no launch races it.

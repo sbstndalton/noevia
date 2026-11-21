@@ -210,7 +210,7 @@ pub enum LeaseEnd {
     Released,
     Idle,
     HardLimit,
-    /// An admin forced its model out.
+    /// An admin forced its model out, forced a preset reload, or its model was restarted under it.
     Forced,
 }
 
@@ -649,12 +649,23 @@ impl Scheduler {
         let id = self.canon(model);
         let model = id.as_str();
         if let Some(key) = lease {
-            let Some(held) = self.leases.get_mut(&key) else {
+            let Some(held) = self.leases.get(&key) else {
                 return self.refuse(Refusal::LeaseUnknown);
             };
             if held.model != model || kind == WaitKind::Lease {
                 return self.refuse(Refusal::LeaseModelMismatch);
             }
+            // The lease was granted for its model as it was then: a preset reload, an unload of
+            // that model or another model taking the slot may restart it, and whatever approved
+            // the lease no longer holds. The lease ends and the caller asks again.
+            let resident = self.exempt(model) || self.holder.as_deref() == Some(model);
+            if self.in_maintenance() || self.switch_model() == Some(model) || !resident {
+                self.end_leases(|k, _| k == key, LeaseEnd::Forced);
+                return self.refuse(Refusal::LeaseUnknown);
+            }
+            let Some(held) = self.leases.get_mut(&key) else {
+                return self.refuse(Refusal::LeaseUnknown);
+            };
             held.active += 1;
             held.last = now;
             return self.admit_request(model, Some(key));
@@ -1176,20 +1187,7 @@ impl Scheduler {
         }
         if force && self.active(model) {
             self.counters.unloads_forced += 1;
-            let ended: Vec<LeaseKey> = self
-                .leases
-                .iter()
-                .filter(|(_, l)| l.model == model)
-                .map(|(k, _)| *k)
-                .collect();
-            for lease in ended {
-                self.leases.remove(&lease);
-                self.counters.leases_ended += 1;
-                self.actions.push(Action::LeaseEnded {
-                    lease,
-                    end: LeaseEnd::Forced,
-                });
-            }
+            self.end_leases(|_, l| l.model == model, LeaseEnd::Forced);
         }
         let holds_slot = self.holder.as_deref() == Some(model)
             || (!self.exempt(model)
@@ -1211,7 +1209,7 @@ impl Scheduler {
 
     /// A router preset reload starts. The router unloads every model whose preset changed, busy or
     /// not, so it is allowed only while nothing is in flight, no lease is live and no switch runs
-    /// (an admin may force it past work in flight). On `Ok` the scheduler is in maintenance: no
+    /// (an admin may force it past work in flight; that ends every live lease). On `Ok` the scheduler is in maintenance: no
     /// new work is admitted (it queues) until [`Scheduler::end_maintenance`], which the caller must
     /// report however the reload ends.
     pub fn begin_maintenance(&mut self, now: u64, force: bool) -> Result<(), Refusal> {
@@ -1245,8 +1243,28 @@ impl Scheduler {
             self.reject_count(Refusal::EngineBusy);
             return Err(Refusal::EngineBusy);
         }
+        // A forced reload may restart any model, so no lease outlives it: each was approved for
+        // its model as it was loaded before the reload.
+        if force {
+            self.end_leases(|_, _| true, LeaseEnd::Forced);
+        }
         self.switch = Switch::Maintenance { since: now };
         Ok(())
+    }
+
+    /// Ends the leases `which` picks, as `end`, and reports each.
+    fn end_leases(&mut self, which: impl Fn(LeaseKey, &Lease) -> bool, end: LeaseEnd) {
+        let ended: Vec<LeaseKey> = self
+            .leases
+            .iter()
+            .filter(|(k, l)| which(**k, l))
+            .map(|(k, _)| *k)
+            .collect();
+        for lease in ended {
+            self.leases.remove(&lease);
+            self.counters.leases_ended += 1;
+            self.actions.push(Action::LeaseEnded { lease, end });
+        }
     }
 
     /// The preset reload ended (answered, failed or timed out).
