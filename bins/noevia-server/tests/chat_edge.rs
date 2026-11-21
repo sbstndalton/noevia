@@ -825,16 +825,21 @@ async fn concurrent_callers_are_counted_in_the_order_the_gate_lets_them_in() {
 async fn the_budget_comes_after_authentication_and_before_the_body() {
     let f = front(&[("LLM_RATE_LIMIT", "1")]).await;
     assert_eq!(turn(&f, br#"{"message":"hi"}"#).await.status, 200);
-    // Signed out, or without CSRF: Node's 401/403 before its budget (the gate taken and given back), nothing counted.
-    for (who, status, body) in [
-        (Who::SignedOut, 401, r#"{"error":"unauthorized"}"#),
-        (Who::BadCsrf, 403, r#"{"error":"invalid CSRF token"}"#),
-    ] {
-        f.clear();
-        let got = send(&f, "POST", "/api/chat", b"{}".to_vec(), who).await;
-        assert_eq!((got.status, got.text().as_str()), (status, body));
-        assert_eq!(f.hits(), [HOLD]);
+    // Signed out, or without CSRF: 401/403 before the gate and before the budget, nothing counted
+    // and no call to Node (even when the gate is refusing).
+    for mode in [GateMode::Open, GateMode::Refuse] {
+        f.gate(mode);
+        for (who, status, body) in [
+            (Who::SignedOut, 401, r#"{"error":"unauthorized"}"#),
+            (Who::BadCsrf, 403, r#"{"error":"invalid CSRF token"}"#),
+        ] {
+            f.clear();
+            let got = send(&f, "POST", "/api/chat", b"{}".to_vec(), who).await;
+            assert_eq!((got.status, got.text().as_str()), (status, body));
+            assert!(f.hits().is_empty(), "{mode:?} {status} {:?}", f.hits());
+        }
     }
+    f.gate(GateMode::Open);
     // Over the budget, a body over the cap or not JSON is still the 429: the body is never read.
     for body in [vec![b'a'; CAP + 1], b"{nope".to_vec()] {
         f.clear();

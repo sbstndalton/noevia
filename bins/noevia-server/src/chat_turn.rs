@@ -6,11 +6,10 @@
 //! that did not come through here.
 //!
 //! In order:
-//! 1. Node's request gate, as identity.rs answers it: 401 signed out, 403 `invalid CSRF token`, 403
-//!    `browser_session_required`.
-//!    Node's inference gate answered before these, so the front first takes the gate
-//!    (chat_admission.rs) and gives it straight back: when the gate refuses, its 503 (`Retry-After: 3`
-//!    and the retryable body) is the answer, as Node gave it; otherwise the refusal.
+//! 1. The request gate, as identity.rs answers it: 401 signed out, 403 `invalid CSRF token`, 403
+//!    `browser_session_required`, or 503 if sign-in is unavailable. Answered here before any
+//!    admission lease or Node hand-off, so an unauthenticated call never touches Node and still
+//!    answers 401/403 when Node is away.
 //! 2. Node's inference gate, taken for this call with an admission lease (chat_admission.rs): its 503,
 //!    or the lease held while the rest is decided and until the answer has ended.
 //! 3. The edge (chat_edge.rs), the gate held: the shared `llm:` budget (429), counted only now, the
@@ -77,9 +76,6 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     let gated = tokio::task::spawn_blocking(move || layer.gate_blocking(&creds, &path, now)).await;
     let authn = match gated {
         Ok(Ok(id)) => id,
-        Ok(Err(rejection @ identity::Rejection::Refused(_))) => {
-            return refused(app, chat_admission::Gate::Chat, rejection.into_response()).await;
-        }
         Ok(Err(rejection)) => return rejection.into_response(),
         Err(_) => return identity::Rejection::Unavailable.into_response(),
     };
@@ -243,23 +239,6 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         unavailable()
     } else {
         chat_admission::hold_until_end(res, lease, chat_admission::OnLoss::Abort)
-    }
-}
-
-/// A refusal of the session gate's, after Core's inference gate (taken for `gate` and given straight
-/// back): the gate's 503 when it refuses, else `answer` (also when Node does not answer).
-pub(crate) async fn refused(
-    app: &Arc<App>,
-    gate: chat_admission::Gate,
-    answer: Response<Body>,
-) -> Response<Body> {
-    match chat_admission::admit(app, gate).await {
-        Ok(lease) => {
-            lease.release().await;
-            answer
-        }
-        Err(gate_answer) if gate_answer.status() == StatusCode::SERVICE_UNAVAILABLE => *gate_answer,
-        Err(_) => answer,
     }
 }
 

@@ -20,9 +20,9 @@
 //! lease, renewed, until the call's answer has ended or the client has gone ([`hold_until_end`]), and gives
 //! it back then; a front that dies stops renewing it and Node ends it by itself.
 //!
-//! This replaces the S6 gate hold (`/internal/chat/gate?hold=1`) and the gate probe for a request the
-//! front refuses (`/internal/chat/gate`): the order stays Node's, the gate first, then the `llm:`
-//! budget, then the checks (chat_turn.rs, chat_edge.rs).
+//! This replaces the S6 gate hold (`/internal/chat/gate?hold=1`): for an authenticated call, the
+//! order stays the gate first, then the `llm:` budget, then the checks (chat_turn.rs, chat_edge.rs).
+//! Session-gate refusals (401/403) are answered before touching the gate or Node.
 use crate::{reply, App};
 use axum::{
     body::{Body, Bytes},
