@@ -9,11 +9,13 @@
 # sandbox-bridge.wasm (#999): the Rust/WebAssembly port of the bridge's framing, toolCallFor, start
 # line and containment decision, used only with SANDBOX_BRIDGE_IMPL=rust. sandbox-bridge.lock pins the
 # noevia-rs ref, its tarball sha256 and the module sha256; the tarball is checked before anything is
-# built and the module after (the same recipe as the web image's dav-parse.wasm).
+# built and the module after (the same recipe as the web image's dav-parse.wasm). noevia-rs is
+# private: every fetch below reads the BuildKit secret gh_read (build with --secret
+# id=gh_read,src=$HOME/.config/noevia/github-read-token); the token never reaches an ARG, ENV or layer.
 FROM node:22-bookworm-slim AS sandbox-bridge-src
 COPY sandbox-bridge.lock /lock
-RUN set -e; eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256)=[0-9a-f]+$' /lock)"; \
-    node -e 'fetch(process.argv[1]).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.arrayBuffer()}).then(b=>require("fs").writeFileSync("/rs.tgz",Buffer.from(b))).catch(e=>{console.error(e.message);process.exit(1)})' \
+RUN --mount=type=secret,id=gh_read,required=true set -e; eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256)=[0-9a-f]+$' /lock)"; \
+    node -e 'const t=require("fs").readFileSync("/run/secrets/gh_read","utf8").trim();if(!t){console.error("empty gh_read secret");process.exit(1)}fetch(process.argv[1],{headers:{Authorization:"Bearer "+t}}).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.arrayBuffer()}).then(b=>require("fs").writeFileSync("/rs.tgz",Buffer.from(b))).catch(e=>{console.error(e.message);process.exit(1)})' \
       "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF"; \
     echo "$NOEVIA_RS_SHA256  /rs.tgz" | sha256sum -c -; \
     mkdir /rs && tar -xzf /rs.tgz --strip-components=1 -C /rs && rm /rs.tgz
@@ -33,10 +35,10 @@ RUN set -e; rustup target add wasm32-unknown-unknown; \
 FROM node:22-bookworm-slim AS native-supervisor-src
 ARG NATIVE_SUPERVISOR_RS_REF=120533acc5362a81a2c24483320534873d402f9d
 ARG NATIVE_SUPERVISOR_RS_SHA256=18add3ce17a73666a3673ea16d94b5b4d88b81a204cad214ffd8a4e1cbe8026c
-RUN set -eu; \
+RUN --mount=type=secret,id=gh_read,required=true set -eu; \
     printf '%s\n' "$NATIVE_SUPERVISOR_RS_REF" | grep -Eq '^[0-9a-f]{40}$'; \
     printf '%s\n' "$NATIVE_SUPERVISOR_RS_SHA256" | grep -Eq '^[0-9a-f]{64}$'; \
-    node -e 'fetch(process.argv[1]).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.arrayBuffer()}).then(b=>require("fs").writeFileSync("/native-rs.tgz",Buffer.from(b))).catch(e=>{console.error(e.message);process.exit(1)})' \
+    node -e 'const t=require("fs").readFileSync("/run/secrets/gh_read","utf8").trim();if(!t){console.error("empty gh_read secret");process.exit(1)}fetch(process.argv[1],{headers:{Authorization:"Bearer "+t}}).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.arrayBuffer()}).then(b=>require("fs").writeFileSync("/native-rs.tgz",Buffer.from(b))).catch(e=>{console.error(e.message);process.exit(1)})' \
       "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NATIVE_SUPERVISOR_RS_REF"; \
     echo "$NATIVE_SUPERVISOR_RS_SHA256  /native-rs.tgz" | sha256sum -c -; \
     mkdir /native-rs && tar -xzf /native-rs.tgz --strip-components=1 -C /native-rs && rm /native-rs.tgz
@@ -56,7 +58,7 @@ FROM python:3.12-slim-bookworm AS native-verifier-src
 ARG NATIVE_VERIFIER_RS_REF=e21b92a219c5266429d8d3cff1fe9df76003ce3c
 ARG NATIVE_VERIFIER_SOURCE_SHA256=a4dd45eb2e475a9762efbaf568c398b60bfe4fb1fa9ce5b6afae4385ad64ffe3
 COPY verify-native-source.py /verify-native-source.py
-RUN python3 /verify-native-source.py fetch "$NATIVE_VERIFIER_RS_REF" "$NATIVE_VERIFIER_SOURCE_SHA256" /verifier-rs
+RUN --mount=type=secret,id=gh_read,required=true python3 /verify-native-source.py fetch "$NATIVE_VERIFIER_RS_REF" "$NATIVE_VERIFIER_SOURCE_SHA256" /verifier-rs
 
 FROM rust:1.99-slim-bookworm AS native-verifier
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=2
