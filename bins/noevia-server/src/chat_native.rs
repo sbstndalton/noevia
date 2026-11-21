@@ -1111,14 +1111,23 @@ pub(crate) struct EngineBody {
 
 impl FrontHost {
     /// One engine request; its `x-noevia-lease` is the turn's current lease (a renewed one replaces
-    /// the value the turn put in).
-    async fn send_engine(&self, request: &EngineRequest) -> Result<reqwest::Response, String> {
+    /// the value the turn put in). Also answers the lease value this request actually carried, which is
+    /// the one a `lease_unknown` refusal is about (sbstndalton/noevia-rs#609 review: after a renewal
+    /// the request's own header still names the first lease).
+    async fn send_engine(
+        &self,
+        request: &EngineRequest,
+    ) -> Result<(reqwest::Response, Option<String>), String> {
         let current = self.lease_token.lock().ok().and_then(|t| t.clone());
         let mut r = self.client.post(&request.url).body(request.body.clone());
+        let mut sent = None;
         for (k, v) in &request.headers {
-            match &current {
-                Some(token) if k.eq_ignore_ascii_case(LEASE_HEADER) => r = r.header(k, token),
-                _ => r = r.header(k, v),
+            if k.eq_ignore_ascii_case(LEASE_HEADER) {
+                let value = current.clone().unwrap_or_else(|| v.clone());
+                r = r.header(k, &value);
+                sent = Some(value);
+            } else {
+                r = r.header(k, v);
             }
         }
         if let Some(ms) = request.timeout_ms {
@@ -1126,7 +1135,7 @@ impl FrontHost {
         }
         let send = send_bounded(r, request.first_byte_ms);
         tokio::select! {
-            a = send => a,
+            a = send => a.map(|a| (a, sent)),
             () = closed(&self.tx) => Err("This operation was aborted".into()),
         }
     }
@@ -1494,7 +1503,6 @@ impl Host for FrontHost {
     async fn request(&self, request: &EngineRequest) -> Result<Answer<EngineBody>, String> {
         self.end_hold();
         let answer = with_lease_renewal(
-            carried_lease(request),
             || self.send_engine(request),
             |sent| async move { self.renew_lease(&sent).await },
         )
@@ -2342,30 +2350,22 @@ const LEASE_HEADER: &str = "x-noevia-lease";
 const GATE_REFUSAL_HEADER: &str = "x-noevia-gate-refusal";
 
 /// The lease value a request carried, if any.
-fn carried_lease(request: &EngineRequest) -> Option<String> {
-    request
-        .headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(LEASE_HEADER))
-        .map(|(_, v)| v.clone())
-}
-
 /// inference-gate-client.cjs `fetch`: a request the gate answers 409 `lease_unknown` (a forced reload
 /// or unload ended the lease, or it idled out) takes a new lease (`renew`, given the value it carried)
-/// and is sent again once. Without a lease it carried, or when the renewal is refused, the gate's
-/// answer goes back as it is.
+/// and is sent again once. `send` answers the lease value the request carried (the turn's current
+/// lease, not the one its headers were built with); that value is what `renew` is given. Without a
+/// lease it carried, or when the renewal is refused, the gate's answer goes back as it is.
 async fn with_lease_renewal<S, SF, R, RF>(
-    carried: Option<String>,
     mut send: S,
     renew: R,
 ) -> Result<reqwest::Response, String>
 where
     S: FnMut() -> SF,
-    SF: std::future::Future<Output = Result<reqwest::Response, String>>,
+    SF: std::future::Future<Output = Result<(reqwest::Response, Option<String>), String>>,
     R: FnOnce(String) -> RF,
     RF: std::future::Future<Output = bool>,
 {
-    let answer = send().await?;
+    let (answer, carried) = send().await?;
     let unknown = answer.status() == reqwest::StatusCode::CONFLICT
         && answer
             .headers()
@@ -2375,7 +2375,7 @@ where
         Some(sent) if unknown => {
             if renew(sent).await {
                 drop(answer);
-                send().await
+                send().await.map(|(a, _)| a)
             } else {
                 Ok(answer)
             }
@@ -2724,16 +2724,17 @@ mod tests {
         for (n, (carried, first, granted, want)) in cases.into_iter().enumerate() {
             let (sends, renewals) = (AtomicUsize::new(0), AtomicUsize::new(0));
             let got = with_lease_renewal(
-                carried.clone(),
                 || {
                     let k = sends.fetch_add(1, Ordering::SeqCst);
+                    let carried = carried.clone();
                     async move {
                         // The resend is answered; a second lease_unknown would not be renewed again.
-                        if k == 0 {
+                        let a = if k == 0 {
                             gate_answer(first.0, first.1)
                         } else {
                             gate_answer(200, None)
-                        }
+                        };
+                        a.map(|a| (a, carried))
                     }
                 },
                 |sent| {
@@ -2754,6 +2755,63 @@ mod tests {
                 "case {n}"
             );
         }
+    }
+
+    /// sbstndalton/noevia-rs#609 review BLOCKER: two lease losses on separate requests of one turn.
+    /// Every request was built with the turn's first lease (T1) in its headers; after the first loss
+    /// the turn holds T2, and the next request carries T2. When T2 ends too, the renewal must be about
+    /// T2 (and take T3), not about T1, which `renew_lease` reads as "renewed meanwhile" and would answer
+    /// by sending the dead T2 again. Mirrors `send_engine` (current lease replaces the header) and
+    /// `renew_lease` (a stale value is not renewed again).
+    #[tokio::test]
+    async fn a_second_lost_lease_in_one_turn_is_renewed_again() {
+        use std::sync::Mutex as M;
+        let current = M::new(Some("T1".to_owned()));
+        let dead = M::new(vec!["T1".to_owned()]);
+        let renewed_for = M::new(Vec::<String>::new());
+        let next = M::new(2u32);
+        let send = || {
+            let sent = current
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| "T1".into());
+            let lost = dead.lock().unwrap().contains(&sent);
+            async move {
+                let a = if lost {
+                    gate_answer(409, Some("lease_unknown"))
+                } else {
+                    gate_answer(200, None)
+                };
+                a.map(|a| (a, Some(sent)))
+            }
+        };
+        let renew = |sent: String| {
+            renewed_for.lock().unwrap().push(sent.clone());
+            let mut c = current.lock().unwrap();
+            let ok = if c.as_deref() != Some(sent.as_str()) {
+                c.is_some()
+            } else {
+                let mut n = next.lock().unwrap();
+                *c = Some(format!("T{n}"));
+                *n += 1;
+                true
+            };
+            async move { ok }
+        };
+        // Request A: T1 was ended by a forced reload.
+        let a = with_lease_renewal(send, renew).await.unwrap();
+        assert_eq!(a.status().as_u16(), 200);
+        // Request B (its headers still say T1): the turn's T2 is ended too.
+        dead.lock().unwrap().push("T2".into());
+        let b = with_lease_renewal(send, renew).await.unwrap();
+        assert_eq!(
+            b.status().as_u16(),
+            200,
+            "the second loss takes a new lease"
+        );
+        assert_eq!(*renewed_for.lock().unwrap(), ["T1", "T2"]);
+        assert_eq!(current.lock().unwrap().as_deref(), Some("T3"));
     }
 
     #[test]
