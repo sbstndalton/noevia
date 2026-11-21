@@ -667,8 +667,7 @@ mod tests {
             >,
         > {
             assert!(!force, "warm discovery must not force");
-            self.calls
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let snap = self.current();
             Box::pin(async move { Ok(snap) })
         }
@@ -701,8 +700,11 @@ mod tests {
             calls: std::sync::atomic::AtomicUsize::new(0),
             internal_error: Some("fetch failed".into()),
         });
-        super::warm_source(std::sync::Arc::clone(&stub) as std::sync::Arc<dyn super::Source>, 0)
-            .await;
+        super::warm_source(
+            std::sync::Arc::clone(&stub) as std::sync::Arc<dyn super::Source>,
+            0,
+        )
+        .await;
         assert_eq!(stub.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
@@ -712,8 +714,11 @@ mod tests {
             calls: std::sync::atomic::AtomicUsize::new(0),
             internal_error: None,
         });
-        super::warm_source(std::sync::Arc::clone(&stub) as std::sync::Arc<dyn super::Source>, 0)
-            .await;
+        super::warm_source(
+            std::sync::Arc::clone(&stub) as std::sync::Arc<dyn super::Source>,
+            0,
+        )
+        .await;
         assert_eq!(stub.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }
