@@ -30,6 +30,41 @@ const ROUTE_LABELS = Object.freeze({
 // Conservative: anything that also asks to explain, compare, plan, reason or touch code is left to the model.
 const SIMPLE_TASK_RE = /^\s*(please\s+)?(can you\s+|could you\s+)?(count\b|list\b|spell\b|tell me (a|another) (short )?joke\b|(write|give me|make|compose) (me )?(a|an|another)\s+(short\s+|quick\s+|funny\s+|little\s+|tiny\s+|\d{1,2}[- ]line\s+|\d{2,3}[- ]word\s+)*(poem|haiku|limerick|rhyme|joke|story|riddle)\b)/i;
 const NOT_SIMPLE_RE = /\b(explain|why|how|compare|plan|analy[sz]e|reason|prove|derive|step[- ]by[- ]step|in detail|detailed|essay|code|function|script|program|regex|sql|debug|bug)\b|```/i;
+// The decision call's deadline (owner-delegated 2026-11-18 06:47Z): a sealed constant, 250 ms by default. Only the
+// env NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS, read once at startup, moves it (50..2000); no request and no setting can.
+// To be set from the measured p95 after the live proof (chat.cjs logs the per-turn latency, milliseconds only).
+const DECISION_DEADLINE_DEFAULT_MS = 250;
+const DECISION_DEADLINE_MIN_MS = 50;
+const DECISION_DEADLINE_MAX_MS = 2000;
+const DECISION_DEADLINE_ENV = 'NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS';
+/** The deadline for this process: the default, or the env value when it is a plain integer in range. Anything else throws (startup refuses). */
+function decisionDeadlineFromEnv(env = process.env) {
+  const raw = env[DECISION_DEADLINE_ENV];
+  if (raw === undefined) return DECISION_DEADLINE_DEFAULT_MS;
+  const n = /^[0-9]{1,5}$/.test(String(raw)) ? Number(raw) : NaN;
+  if (!Number.isInteger(n) || n < DECISION_DEADLINE_MIN_MS || n > DECISION_DEADLINE_MAX_MS) {
+    throw new Error(`${DECISION_DEADLINE_ENV} must be an integer from ${DECISION_DEADLINE_MIN_MS} to ${DECISION_DEADLINE_MAX_MS}; refusing to start`);
+  }
+  return n;
+}
+const ROUTE_SOURCES = Object.freeze(['decision_model', 'decision_model_unavailable', 'decision_model_timeout', 'manual', 'role_pin', 'default']);
+/**
+ * Who chose this turn's role, for the prepared frame's `route.source` (the native front reads it; text-free):
+ * manual (not an Automatic turn), role_pin (a routing mode moved the turn to a cloud row), decision_model (it answered),
+ * decision_model_unavailable (not configured, no roles, or no backend answered), decision_model_timeout (missed the
+ * deadline), default (the pre-check, a low-confidence or rejected answer, a legacy classifier, or a later role move).
+ */
+function routeSource({ wantsAuto, routeTarget, classification, effectiveRole } = {}) {
+  if (!wantsAuto) return 'manual';
+  if (routeTarget && routeTarget.row) return 'role_pin';
+  const d = classification && typeof classification === 'object' ? classification.routingDecision : null;
+  if (!d || (effectiveRole && classification.role !== effectiveRole)) return 'default';
+  if (d.status === 'accepted') return d.backend === 'legacy' ? 'default' : 'decision_model';
+  // The decision layer reports a missed deadline as fellBack no-backend-answered with the cause 'deadline' (routing-modes.cjs).
+  if (d.fallbackReason === 'deadline' || d.fallbackCause === 'deadline') return 'decision_model_timeout';
+  if (['disabled', 'no-backend', 'missing-roles', 'no-backend-answered'].includes(d.fallbackReason)) return 'decision_model_unavailable';
+  return 'default';
+}
 function clearlySimple(message) {
   const m = String(message || '');
   if (!m.trim() || m.length > 160 || /\n/.test(m.trim()) || !SIMPLE_TASK_RE.test(m) || NOT_SIMPLE_RE.test(m)) return false;
@@ -37,8 +72,9 @@ function clearlySimple(message) {
   return !words || Number(words[1]) <= 400;
 }
 
-function createSystemOneRouter({ enabled, roles, fallback, env = process.env, backend, getBackend = null, getDeadlineMs = null, deadlineMs = 1500, precheck = true,
+function createSystemOneRouter({ enabled, roles, fallback, env = process.env, backend, getBackend = null, precheck = true,
   log = (entry) => console.info('[system-one] route', JSON.stringify(entry)) }) {
+  const decisionDeadlineMs = decisionDeadlineFromEnv(env);
   const config = configuration(env);
   const candidate = backend || (config.baseUrl ? llamaLogitBackend({ baseUrl: config.baseUrl,
     fetchImpl: (url, init) => serviceFetch(url, { ...init, redirect: 'error' }) }) : null);
@@ -71,7 +107,7 @@ function createSystemOneRouter({ enabled, roles, fallback, env = process.env, ba
     const result = await routing.decisions.decide({ kind: 'choice', purpose: 'model.route',
       question: 'Which configured model role should answer this user message?',
       context: { cloud: 'forbidden', stateText: String(message).slice(0, 1000) }, options,
-      constraints: { deadlineMs: getDeadlineMs ? getDeadlineMs() : deadlineMs }, fallback: { selected: null, scores: {} } });
+      constraints: { deadlineMs: decisionDeadlineMs }, fallback: { selected: null, scores: {} } });
     const accepted = result.source !== 'fallback' && options.some(o => o.id === result.selected);
     const scores = accepted ? Object.fromEntries(options.filter(o => Number.isFinite(result.scores?.[o.id]))
       .map(o => [o.id, result.scores[o.id]])) : {};
@@ -97,4 +133,4 @@ function createSystemOneRouter({ enabled, roles, fallback, env = process.env, ba
     async classify(message) { return (await classifyWithDetails(message)).role; },
   };
 }
-module.exports = { configuration, createSystemOneRouter, clearlySimple, ROUTE_LABELS };
+module.exports = { DECISION_DEADLINE_DEFAULT_MS, decisionDeadlineFromEnv, ROUTE_SOURCES, routeSource, configuration, createSystemOneRouter, clearlySimple, ROUTE_LABELS };

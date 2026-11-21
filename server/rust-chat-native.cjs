@@ -408,6 +408,7 @@ function frameTooLarge(json) {
   return typeof json !== 'string' || Buffer.byteLength(json, 'utf8') > PREPARED_CAP;
 }
 
+const { ROUTE_SOURCES } = require('./system-one-router.cjs');
 /** The `prepared` frame: everything the native executor needs from here on. No provider key is in it. */
 function preparedTurn(t) {
   return {
@@ -415,6 +416,9 @@ function preparedTurn(t) {
     // When this process began the turn (Date.now()): the reply's time to first token counts from it.
     startedAt: t.startedAt,
     model: t.model, role: t.role || null, auto: t.auto === true,
+    // Who chose the role (system-one-router.cjs routeSource): the native front uses its own pick only for the two
+    // decision_model_* sources. Text-free.
+    route: { source: ROUTE_SOURCES.includes(t.routeSource) ? t.routeSource : 'default' },
     effort: t.effort, thinkingOff: t.thinkingOff === true, sampling: t.sampling || {},
     provider: { id: t.providerId, label: t.providerLabel || t.providerId, localEngine: t.providerLocalEngine === true, capabilities: t.providerCapabilities || null },
     upstreamUrl: t.upstreamUrl,
