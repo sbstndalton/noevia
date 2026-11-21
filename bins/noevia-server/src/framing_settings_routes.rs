@@ -5,8 +5,8 @@
 //! runs (contracts/http/routes.toml). The gate, the administrator check and the method check run
 //! in core's order, and a body is read only for a PUT.
 //!
-//! Node loads the row once at its start-up and keeps that copy for its chat-time readers, so a save
-//! made here reaches them only after Node restarts. Flip the switch with that in mind.
+//! Node's `createFramingSettings` re-reads the `framing:roles` row through `shared-reread.cjs`, so
+//! saves written here are picked up by Node's chat-time readers without a restart.
 use crate::{
     decision_settings_routes::{js_trim, read_body, BodyError},
     identity, reply, App,
@@ -21,8 +21,22 @@ use server_store::{rusqlite::types::Value, Reader, StoreError, WriteTx};
 use std::sync::Arc;
 
 pub const PATH: &str = "/api/admin/framing-settings";
-/// The switch: `1` answers the path in the front.
+/// The switch: `1` answers the path in the front; unset, empty or `0` leaves it to Node; any other
+/// value refuses startup.
 pub const SWITCH: &str = "NOEVIA_RUST_FRAMING_SETTINGS";
+/// Startup line printed once when `NOEVIA_RUST_FRAMING_SETTINGS=1` (no secrets).
+pub const STARTUP_LOG: &str =
+    "noevia-server: Rust owns /api/admin/framing-settings (NOEVIA_RUST_FRAMING_SETTINGS=1)";
+
+/// Strict opt-in parser for [`SWITCH`]: unset, empty or `0` is off; `1` is on; any other value
+/// refuses startup without echoing the value.
+pub fn parse_switch(raw: Option<&str>) -> Result<bool, String> {
+    match raw {
+        None | Some("") | Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        Some(_) => Err(format!("{SWITCH} must be unset, 0 or 1")),
+    }
+}
 /// core `SETTINGS_KEY`; written by Rust behind the switch (server-store `SWITCHED_SETTING_KEYS`).
 const KEY: &str = "framing:roles";
 const ROLE_MAX: usize = 200;
@@ -122,7 +136,7 @@ async fn read_value(body: Body) -> Result<JValue, Box<Response<Body>>> {
 /// core `framingSettings.get().framingReasonerModel` for this process's own reasoner
 /// (chat_framing_native.rs): '' when unset or when the store cannot be read (the reasoner then skips).
 /// Blocking: one store read.
-pub(crate) fn reasoner_model(app: &App) -> String {
+pub fn reasoner_model(app: &App) -> String {
     app.identity
         .store_blocking()
         .and_then(|s| s.read(|r| Ok(view(&saved(r)?))))
