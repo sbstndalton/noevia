@@ -58,12 +58,15 @@ pub fn build(
     let text = std::fs::read_to_string(&state_file).ok();
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let research = Arc::clone(research);
+    let budget_source = maint.inference_budget.clone();
     let read_facts: ReadFacts = Arc::new(move || {
         let research = Arc::clone(&research);
+        let budget_source = budget_source.clone();
         Box::pin(async move {
-            let budget = crate::model_state_routes::sizing_budget_via(&research)
-                .await
-                .unwrap_or(0.0);
+            let budget =
+                crate::model_state_routes::sizing_budget_via(&research, budget_source.as_ref())
+                    .await
+                    .unwrap_or(0.0);
             let sidecars = crate::model_state_routes::sidecar_names_via(&research).await;
             (budget, sidecars)
         })

@@ -40,6 +40,8 @@ const FACTS_PATH: &str = "/internal/models/facts";
 const BUDGET_DEADLINE: Duration = Duration::from_secs(5);
 /// Node's own bounds behind this call: 4 s for the sidecar backends, then 8 s for the folder scan.
 const INSTALLED_DEADLINE: Duration = Duration::from_secs(15);
+/// core models.cjs `folderScanFiles` bounded scan wait when `NOEVIA_RUST_INFERENCE_BUDGET=1`.
+const NATIVE_SCAN_TIMEOUT: Duration = Duration::from_secs(8);
 const ADMIN_REQUIRED: &str = "Administrator required for shared model profiles";
 const LIST_FAILED: &str = "Could not list installed models.";
 const BUDGET_UNAVAILABLE: &str =
@@ -83,12 +85,19 @@ async fn node_facts_via(
 
 /// Shared with the sizing reads: never re-read a row that admission may not enforce.
 pub(crate) async fn sizing_budget(app: &crate::App) -> Option<f64> {
-    sizing_budget_via(&app.config.research).await
+    sizing_budget_via(&app.config.research, app.config.inference_budget.as_ref()).await
 }
 
-/// [`sizing_budget`] with only the bridge to Core (the native auto-tune runner's facts).
-pub(crate) async fn sizing_budget_via(research: &crate::research_routes::Research) -> Option<f64> {
-    budget_figure(research)
+/// [`sizing_budget`] with the bridge to Core and optional native reader (the native auto-tune
+/// runner's facts).
+pub(crate) async fn sizing_budget_via(
+    research: &crate::research_routes::Research,
+    source: Option<&(
+        crate::inference_budget::Mode,
+        Arc<crate::inference_budget::Reader>,
+    )>,
+) -> Option<f64> {
+    budget_figure(research, source)
         .await?
         .get("budgetGib")
         .as_num()
@@ -96,16 +105,21 @@ pub(crate) async fn sizing_budget_via(research: &crate::research_routes::Researc
 }
 
 /// Core's `inferenceBudget.get()` object (`/internal/models/facts {want:'budget'}`), or, with
-/// `NOEVIA_RUST_INFERENCE_BUDGET=native`, this front's own (`crate::inference_budget`); at `shadow`, core's,
-/// with the native figure compared in the background. Unset: core's only, as before.
-async fn budget_figure(research: &crate::research_routes::Research) -> Option<JValue> {
-    let source = crate::inference_budget::shared();
-    if let Some((crate::inference_budget::Mode::Native, reader)) = &source {
+/// `NOEVIA_RUST_INFERENCE_BUDGET=1`, this front's own (`crate::inference_budget`); at `shadow`,
+/// core's, with the native figure compared in the background. Unset/0: core's only, as before.
+async fn budget_figure(
+    research: &crate::research_routes::Research,
+    source: Option<&(
+        crate::inference_budget::Mode,
+        Arc<crate::inference_budget::Reader>,
+    )>,
+) -> Option<JValue> {
+    if let Some((crate::inference_budget::Mode::Native, reader)) = source {
         return Some(reader.get_async().await?.to_json());
     }
     let facts = node_facts_via(research, &json!({ "want": "budget" }), BUDGET_DEADLINE).await;
     let figure = facts.as_ref().map(|f| f.get("budget").clone());
-    if let Some((_, reader)) = &source {
+    if let Some((_, reader)) = source {
         reader.shadow(figure.clone());
     }
     figure
@@ -130,11 +144,82 @@ pub async fn serve(app: &Arc<crate::App>, path: &str, admin: bool) -> Response<B
     }
 }
 
+/// Native missing-file model ids for `#1708` filtering on `GET /api/models/inference-budget` when
+/// `NOEVIA_RUST_INFERENCE_BUDGET=1`. Mirrors `installed_list_with`'s `missingFile` calculation
+/// without calling Node (`/internal/models/facts`). Returns empty on any scan/store fault so rows
+/// are left as they are (matching `installed_list` returning `Err(_)`).
+async fn missing_file_names_native(
+    app: &Arc<crate::App>,
+    sizing: &Arc<Sizing>,
+    listing: &Read,
+) -> HashSet<String> {
+    let Some(data_dir) = app.config.data_dir.clone() else {
+        return HashSet::new();
+    };
+    let Some(raw) = data_rows(listing) else {
+        return HashSet::new();
+    };
+    let has_preset = raw
+        .iter()
+        .any(|r| string_at(r, "source").as_deref() == Some("preset"));
+    let scan = if has_preset && app.config.model_manager_scan.configured() {
+        tokio::time::timeout(
+            NATIVE_SCAN_TIMEOUT,
+            app.config.model_manager_scan.fresh_scan(),
+        )
+        .await
+        .ok()
+        .flatten()
+        .filter(|files| !files.is_empty())
+    } else {
+        None
+    };
+    let app_for_block = Arc::clone(app);
+    let sizing_for_block = Arc::clone(sizing);
+    let listing_for_block = listing.clone();
+    tokio::task::spawn_blocking(move || {
+        let Ok(sidecars) =
+            crate::auto_roles_routes::sidecar_names_native(&app_for_block, &data_dir)
+        else {
+            return HashSet::new();
+        };
+        let Some(raw) = data_rows(&listing_for_block) else {
+            return HashSet::new();
+        };
+        let presets = sizing_for_block
+            .presets_path()
+            .and_then(|p| read_presets(p).ok());
+        let roles = crate::model_kind::roles_beside(sizing_for_block.presets_path());
+        let pairs = long_pairs(raw, presets.as_ref());
+        let long_of: HashSet<&str> = pairs.iter().map(|(l, _)| l.as_str()).collect();
+        let scan_slice = scan.as_deref();
+        raw.iter()
+            .filter_map(|row| {
+                let id = id_of(row)?;
+                if hash_id(&id) || long_of.contains(id.as_str()) {
+                    return None;
+                }
+                let preset = string_at(row, "source").as_deref() == Some("preset");
+                let file = file_for(scan_slice, &id);
+                let no_file = scan_slice.is_some() && preset && file.is_none();
+                let sidecar = sidecars.contains(id.trim());
+                let system =
+                    crate::model_kind::is_system_model_at(&roles, &id, model_path(&args_of(row)));
+                let elsewhere = preset
+                    && ((system && (scan_slice.is_none() || no_file)) || (no_file && sidecar));
+                (no_file && !elsewhere).then_some(id)
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
 async fn budget(app: &Arc<crate::App>, admin: bool) -> Response<Body> {
     if !admin {
         return reply::error(StatusCode::FORBIDDEN, ADMIN_REQUIRED, true);
     }
-    let figure = budget_figure(&app.config.research).await;
+    let figure = budget_figure(&app.config.research, app.config.inference_budget.as_ref()).await;
     let Some(JValue::Obj(mut body)) = figure.filter(|b| b.get("budgetGib").as_num().is_some())
     else {
         return reply::error(StatusCode::SERVICE_UNAVAILABLE, BUDGET_UNAVAILABLE, true);
@@ -151,14 +236,19 @@ async fn budget(app: &Arc<crate::App>, admin: bool) -> Response<Body> {
             Some(rows) => {
                 // #1708: a model whose file was deleted is not in the table, as in the Models tab. An unreadable
                 // list leaves the rows as they are.
-                let gone: HashSet<String> = match installed_list(app, &sizing, &listing).await {
-                    Ok(list) => list
-                        .iter()
-                        .filter(|m| m.get("missingFile").as_bool() == Some(true))
-                        .filter_map(|m| m.get("name").as_str().map(str::to_owned))
-                        .collect(),
-                    Err(_) => HashSet::new(),
-                };
+                let gone: HashSet<String> =
+                    if crate::inference_budget::is_native(app.config.inference_budget.as_ref()) {
+                        missing_file_names_native(app, &sizing, &listing).await
+                    } else {
+                        match installed_list(app, &sizing, &listing).await {
+                            Ok(list) => list
+                                .iter()
+                                .filter(|m| m.get("missingFile").as_bool() == Some(true))
+                                .filter_map(|m| m.get("name").as_str().map(str::to_owned))
+                                .collect(),
+                            Err(_) => HashSet::new(),
+                        }
+                    };
                 JValue::Arr(
                     rows.into_iter()
                         .filter(|r| r.get("model").as_str().is_none_or(|m| !gone.contains(m)))

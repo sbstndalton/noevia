@@ -592,7 +592,7 @@ fn is_truthy_flag(v: &str) -> bool {
 
 /// Native sidecar model names for `missingFile` calculation (core `model-system.cjs`
 /// `sidecarModelNames`). Returns `Err(())` only if reranker settings cannot be read from SQLite.
-fn sidecar_names_native(
+pub(crate) fn sidecar_names_native(
     app: &App,
     data_dir: &Path,
 ) -> Result<std::collections::HashSet<String>, ()> {

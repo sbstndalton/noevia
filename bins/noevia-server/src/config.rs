@@ -140,6 +140,14 @@ pub struct Config {
     /// calling Node's `/internal/auto-roles/*` bridge or waiting on `auto-roles-snapshot.json`.
     /// Strict: unset, empty or `0` is off; `1` is on; any other value refuses startup.
     pub auto_roles_native: bool,
+    /// NOEVIA_RUST_INFERENCE_BUDGET=1: GET /api/models/inference-budget, sizing reads, the memory
+    /// watchdog, the load admission fence, and PUT /api/models/{inference-budget,idle-unload,preset}
+    /// run natively without Node bridges (`/internal/models/facts`, `/internal/auto-roles/invalidate`).
+    /// Strict: unset, empty or `0` is off; `1` is on; any other value refuses startup.
+    pub inference_budget: Option<(
+        crate::inference_budget::Mode,
+        std::sync::Arc<crate::inference_budget::Reader>,
+    )>,
     /// The default provider row and engine variables GET /api/reasoning-settings reads, from the
     /// same environment core index.cjs and reasoning-effort.cjs read.
     pub reasoning_defaults: server_reasoning_settings::read::Defaults,
@@ -488,6 +496,7 @@ impl Config {
             }
         };
         let autotune = crate::autotune_runner::build(&maint, &research, &runner_get);
+        let inference_budget = maint.inference_budget.clone();
         Ok(Config {
             chat_executor,
             chat_prepare,
@@ -576,6 +585,7 @@ impl Config {
             model_manager: crate::model_manager_routes::Settings::from_lookup(&get),
             framing_settings,
             auto_roles_native,
+            inference_budget,
             reasoning_defaults: server_reasoning_settings::read::Defaults::from_lookup(&get),
             start_id,
             rust_chatgpt_status,
@@ -1199,6 +1209,51 @@ mod export_tests {
                     Some(crate::routes::Native::Projects)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn inference_budget_switch_is_strict_and_off_by_default() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(lookup(&base).unwrap().inference_budget.is_none());
+        for off in ["", "0"] {
+            let mut pairs = base.to_vec();
+            pairs.push((crate::inference_budget::SWITCH, off));
+            assert!(
+                lookup(&pairs).unwrap().inference_budget.is_none(),
+                "{off:?}"
+            );
+        }
+        let mut on = base.to_vec();
+        on.push((crate::inference_budget::SWITCH, "1"));
+        assert!(crate::inference_budget::is_native(
+            lookup(&on).unwrap().inference_budget.as_ref()
+        ));
+        for bad in [
+            "true",
+            "on",
+            "yes",
+            "native",
+            "shadow",
+            "2",
+            " 1",
+            "1 ",
+            "secret-val",
+        ] {
+            let mut pairs = base.to_vec();
+            pairs.push((crate::inference_budget::SWITCH, bad));
+            let err = lookup(&pairs).unwrap_err();
+            assert!(
+                err.contains(crate::inference_budget::SWITCH),
+                "{bad:?}: {err}"
+            );
+            assert!(
+                !err.contains("secret-val"),
+                "error must not echo switch value: {err}"
+            );
         }
     }
 

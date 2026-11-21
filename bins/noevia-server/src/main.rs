@@ -403,6 +403,9 @@ async fn server_main() -> ExitCode {
     if app.config.framing_settings {
         println!("{}", noevia_server::framing_settings_routes::STARTUP_LOG);
     }
+    if noevia_server::inference_budget::is_native(app.config.inference_budget.as_ref()) {
+        println!("{}", noevia_server::inference_budget::STARTUP_LOG);
+    }
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     // #697: the memory watchdog (Core's inference-budget-watch.cjs, which Core no longer starts:
     // rust-budget-watch). Its first reading is one interval from now; it stops with the server.

@@ -167,15 +167,40 @@ pub fn handle(app: &Arc<App>) -> Option<&Arc<Handle>> {
         .as_ref()
 }
 
+/// Runs the initial warm discovery and, if the paired in-process (`internal`) MCP listener was not
+/// bound yet when the front started, schedules one bounded follow-up after the failure cooldown.
+/// Without this, removing background Node bridge traffic (such as `NOEVIA_RUST_INFERENCE_BUDGET=1`
+/// on the watchdog) leaves an idle front stuck on the initial empty snapshot until a request arrives
+/// and hits `DISCOVERY_WAIT`.
+async fn warm_source(source: Arc<dyn Source>, fail_ttl_ms: u64) {
+    let Ok(snap) = source.discover(false).await else {
+        return;
+    };
+    let internal_down = snap
+        .servers
+        .iter()
+        .any(|f| f.spec.auth == "internal" && f.error.is_some());
+    if internal_down {
+        let wait_ms = if snap.boxes.is_empty() {
+            fail_ttl_ms.saturating_add(250)
+        } else {
+            1_000
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+        let _ = source.discover(false).await;
+    }
+}
+
 /// Starts the first listing in the background (no waiting: a server still starting is retried by the
-/// cadence).
+/// cadence, with one bounded follow-up when the paired in-process MCP listener was still binding).
 pub fn warm(app: &Arc<App>) {
     let Some(handle) = handle(app) else {
         return;
     };
-    let handle = Arc::clone(handle);
+    let fail_ttl_ms = timing(&app.config.mcp).fail_ttl_ms.max(0) as u64;
+    let source = Arc::clone(&handle.source);
     tokio::spawn(async move {
-        let _ = handle.source.discover(false).await;
+        warm_source(source, fail_ttl_ms).await;
     });
 }
 
@@ -619,5 +644,81 @@ mod tests {
         assert!(!value(None, None, None));
         assert!(!value(Some(false), Some(true), None));
         assert!(!value(None, Some(false), None));
+    }
+
+    struct StubSource {
+        calls: std::sync::atomic::AtomicUsize,
+        internal_error: Option<String>,
+    }
+
+    impl super::Source for StubSource {
+        fn discover<'a>(
+            &'a self,
+            force: bool,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<
+                            std::sync::Arc<crate::mcp_discovery_actor::Snapshot>,
+                            crate::mcp_discovery_actor::Unavailable,
+                        >,
+                    > + Send
+                    + 'a,
+            >,
+        > {
+            assert!(!force, "warm discovery must not force");
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let snap = self.current();
+            Box::pin(async move { Ok(snap) })
+        }
+
+        fn current(&self) -> std::sync::Arc<crate::mcp_discovery_actor::Snapshot> {
+            std::sync::Arc::new(crate::mcp_discovery_actor::Snapshot {
+                generation: 1,
+                servers: vec![crate::mcp_discovery_actor::Found {
+                    spec: crate::mcp_discovery_actor::ServerSpec {
+                        id: "noevia".into(),
+                        url: "http://127.0.0.1:8022/mcp".into(),
+                        auth: "internal".into(),
+                        directory: false,
+                        title: None,
+                        added_by: None,
+                        token_env: None,
+                    },
+                    error: self.internal_error.clone(),
+                    discovered_at: 1,
+                    tool_count: 0,
+                }],
+                ..crate::mcp_discovery_actor::Snapshot::default()
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn warm_retries_once_when_internal_server_failed_at_boot() {
+        let stub = std::sync::Arc::new(StubSource {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            internal_error: Some("fetch failed".into()),
+        });
+        super::warm_source(
+            std::sync::Arc::clone(&stub) as std::sync::Arc<dyn super::Source>,
+            0,
+        )
+        .await;
+        assert_eq!(stub.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn warm_does_not_retry_when_internal_server_succeeded() {
+        let stub = std::sync::Arc::new(StubSource {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            internal_error: None,
+        });
+        super::warm_source(
+            std::sync::Arc::clone(&stub) as std::sync::Arc<dyn super::Source>,
+            0,
+        )
+        .await;
+        assert_eq!(stub.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }
