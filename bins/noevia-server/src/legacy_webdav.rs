@@ -145,6 +145,25 @@ pub fn verdict(admin: bool, diary: bool, migration: bool, local: Option<bool>) -
     }
 }
 
+/// The once-per-process check marker: the first account this gate looked at, and what it found
+/// (`no`, `configured` or `save`; no account, path or secret). It proves the gate ran on live
+/// traffic even when no account needs the setup (the success line then never appears).
+pub const CHECK_PREFIX: &str = "[storage] native_check=legacy_webdav verdict=";
+
+fn check_line(v: Verdict) -> String {
+    let word = match v {
+        Verdict::No => "no",
+        Verdict::Configured => "configured",
+        Verdict::Save => "save",
+    };
+    format!("{CHECK_PREFIX}{word}")
+}
+
+fn check_once(v: Verdict) {
+    static DONE: std::sync::Once = std::sync::Once::new();
+    DONE.call_once(|| eprintln!("{}", check_line(v)));
+}
+
 /// The marker line, only when this gate wrote the row (not when it was already configured).
 fn success_line(saved: bool) -> Option<&'static str> {
     saved.then_some(SUCCESS_LINE)
@@ -186,7 +205,9 @@ pub fn nudge(app: &App, user: &str) {
     let (admin, diary, local) = facts(role.as_ref(), diary.as_ref(), kind.as_ref());
     let migration = server_projects::store::user_dir(&data_dir, user)
         .is_ok_and(|dir| dir.join("migration.json").exists());
-    match verdict(admin, diary, migration, local) {
+    let v = verdict(admin, diary, migration, local);
+    check_once(v);
+    match v {
         Verdict::No => {}
         Verdict::Configured => settle(user),
         Verdict::Save => {
@@ -226,6 +247,23 @@ pub fn nudge(app: &App, user: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_check_marker_names_only_the_verdict() {
+        assert_eq!(
+            check_line(Verdict::No),
+            "[storage] native_check=legacy_webdav verdict=no"
+        );
+        assert_eq!(
+            check_line(Verdict::Configured),
+            "[storage] native_check=legacy_webdav verdict=configured"
+        );
+        assert_eq!(
+            check_line(Verdict::Save),
+            "[storage] native_check=legacy_webdav verdict=save"
+        );
+        assert!(!check_line(Verdict::Save).contains(SUCCESS_LINE));
+    }
 
     #[test]
     fn only_an_admin_with_the_diary_and_a_migration_on_local_storage_is_set_up() {
