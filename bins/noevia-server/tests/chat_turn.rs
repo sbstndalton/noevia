@@ -1237,9 +1237,10 @@ async fn the_web_client_reads_every_recorded_turn_through_the_front() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refused_request_meets_cores_gate_first_as_node_answered_it() {
+async fn unauthenticated_and_bad_csrf_requests_are_refused_before_any_node_handoff() {
     let f = front().await;
-    // Signed out, and signed in without CSRF: Node's gate ran before authentication.
+    // Signed out (401), and signed in without CSRF (403): the front answers before taking
+    // the inference gate or handing off to Node, whether Node is open, holding maintenance, or away.
     for (signed_in, extra, status, body) in [
         (false, vec![], 401, r#"{"error":"unauthorized"}"#),
         (
@@ -1249,29 +1250,51 @@ async fn a_refused_request_meets_cores_gate_first_as_node_answered_it() {
             r#"{"error":"invalid CSRF token"}"#,
         ),
     ] {
-        *f.core.gate.lock().unwrap() = Gate::Open;
-        f.core.seen.lock().unwrap().hits.clear();
-        let mut c = Vec::new();
-        let (res, client) = call(&f, "POST", "/api/chat", &extra, TURN.to_vec(), signed_in).await;
-        c.push(client);
-        assert_eq!(res.status(), status);
-        assert_eq!(text(res).await, body);
-        {
-            // The gate taken and given straight back, before the refusal: Node's order.
+        for mode in ["open", "held", "node-off"] {
+            *f.core.admission_reply.lock().unwrap() = None;
+            match mode {
+                "open" => *f.core.gate.lock().unwrap() = Gate::Open,
+                "held" => *f.core.gate.lock().unwrap() = Gate::Held,
+                "node-off" => {
+                    *f.core.admission_reply.lock().unwrap() = Some((
+                        503,
+                        r#"{"error":"QA rehearsal: Node is off","code":"QA_NODE_OFF"}"#.into(),
+                        None,
+                        None,
+                        false,
+                    ));
+                }
+                _ => unreachable!(),
+            }
+            {
+                let mut seen = f.core.seen.lock().unwrap();
+                seen.hits.clear();
+                seen.asks.clear();
+            }
+            let (res, _c) = call(&f, "POST", "/api/chat", &extra, TURN.to_vec(), signed_in).await;
+            assert_eq!(res.status(), status, "mode={mode}");
+            assert_eq!(res.headers()["x-noevia-api"], "1", "mode={mode}");
+            if status == 401 {
+                assert_eq!(
+                    res.headers()["www-authenticate"],
+                    r#"Bearer realm="cowork""#,
+                    "mode={mode}"
+                );
+            }
+            assert_eq!(text(res).await, body, "mode={mode}");
             let seen = f.core.seen.lock().unwrap();
-            assert_eq!(seen.hits, [format!("POST {ADMISSION}")]);
-            assert_eq!(
-                seen.asks.last().unwrap(),
-                &(r#"{"gate":"chat"}"#.to_owned(), true)
-            );
-            assert_eq!(seen.live, 0, "given back before the answer");
+            assert!(seen.hits.is_empty(), "mode={mode} hits={:?}", seen.hits);
+            assert!(seen.asks.is_empty(), "mode={mode} asks={:?}", seen.asks);
+            assert_eq!(seen.live, 0, "mode={mode}");
         }
-        *f.core.gate.lock().unwrap() = Gate::Held;
-        let (res, _c) = call(&f, "POST", "/api/chat", &extra, TURN.to_vec(), signed_in).await;
-        assert_eq!(res.status(), 503);
-        assert_eq!(res.headers()["retry-after"], "3");
-        assert_eq!(text(res).await, BUSY);
     }
+    // Authenticated calls still meet the inference gate first.
+    *f.core.admission_reply.lock().unwrap() = None;
+    *f.core.gate.lock().unwrap() = Gate::Held;
+    let (res, _c) = call(&f, "POST", "/api/chat", &[], TURN.to_vec(), true).await;
+    assert_eq!(res.status(), 503);
+    assert_eq!(res.headers()["retry-after"], "3");
+    assert_eq!(text(res).await, BUSY);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1456,9 +1479,11 @@ async fn a_core_that_does_not_know_the_gate_ask_is_the_proxys_502_and_no_turn_ru
         f.core.seen.lock().unwrap().hits,
         [format!("POST {ADMISSION}")]
     );
-    // A refusal of the front's own stands when the gate gives no answer of its own.
+    // A signed-out call is answered 401 by the front without contacting Node.
+    f.core.seen.lock().unwrap().hits.clear();
     let (res, _c) = call(&f, "POST", "/api/chat", &[], TURN.to_vec(), false).await;
     assert_eq!(res.status(), 401);
+    assert!(f.core.seen.lock().unwrap().hits.is_empty());
 }
 
 // Review P2-1: a lease Node ended (or stopped hearing renewals for) stops the call it covered, while
