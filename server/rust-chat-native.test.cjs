@@ -808,13 +808,16 @@ function bridge(overrides = {}) {
     writeTargetFor: async (name, args, { user, chatKey }) => { calls.push(['target', name, args, user, chatKey]); return name === 'qa_write' ? { target: 'QA file', kind: 'drive' } : null; },
     recordToolUse: (ws, name) => calls.push(['recordToolUse', ws, name]), currentWorkspace: () => 'qa-ws', currentUser: () => ({ id: 'qa-user' }),
     recordUsage: (ws, model, reported) => calls.push(['recordUsage', ws, model, reported]), recordSample: (...a) => calls.push(['recordSample', ...a]),
+    // No call here is a write unless a test says so (noevia-rs#566: a write in a fenced chat needs that chat's fence).
+    isWriteTool: () => false,
     ...overrides,
   });
-  const call = async (url, body, { trusted = true, method = 'POST' } = {}) => {
+  const call = async (url, body, { trusted = true, method = 'POST', onRes = null } = {}) => {
     const req = new EventEmitter();
     Object.assign(req, { url, method, body, socket: { remoteAddress: trusted ? '127.0.0.1' : '10.0.0.9' }, headers: { 'x-noevia-store-token': SECRET } });
     const res = new EventEmitter();
     res.end = () => {};
+    onRes?.(res);
     const handled = await handle(req, res);
     return { handled, status: res.status ?? res.statusCode, body: res.body };
   };
@@ -1734,6 +1737,214 @@ test('a turn hands off its turn fence only to a front naming the capability', ()
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, 'chat.cjs'), 'utf8');
   assert.match(src, /turnFence: handoffCaps\.has\(native\.TURN_FENCE_CAP\) \? execution\.turnFence : null/);
   assert.match(src, /execution\.turnFence = require\('\.\/turn-fence\.cjs'\)\.start\(authn\?\.user\?\.id/);
+});
+
+// noevia-rs#566 (review P1/P2): the execute bridge feeding the REAL executor (toolboxes.cjs executeToolCall) and the
+// real delegated dispatchers: the coworker page save (specialist-page-save.cjs), Drive through the front
+// (gdrive-tools.cjs) and MCP through the front (mcp-wiring.cjs). Each turn is superseded, cancelled or revoked after
+// the bridge's last check and the dispatch check, just before that dispatcher's own outbound write: nothing is sent.
+// The front is the effect boundary of all three: it gets the call's lease (`writeFence`), awaits its own credentials,
+// then asks the fence bridge (FENCE_PATH) and writes only on `open: true`, else answers 409 {fenced: true}, as the
+// front does (noevia-rs write_fence.rs). So each closer also runs at the front, after core's send: nothing is written.
+test('a held approval is fenced at every real write dispatch: page save, Drive and MCP', async (t) => {
+  const { AsyncLocalStorage } = require('node:async_hooks');
+  const turnFence = require('./turn-fence.cjs');
+  const { createToolboxes } = require('./toolboxes.cjs');
+  const { createPageSave, PROJECT_PREFIX } = require('./specialist-page-save.cjs');
+  const { createDriveTools } = require('./gdrive-tools.cjs');
+  const { createMcpWiring, createCredentialOriginCheck } = require('./mcp-wiring.cjs');
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-turn-fence-dispatch-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const scope = new AsyncLocalStorage();
+  const sent = [];
+  // Runs once each dispatcher has started, before its outbound write (a check of its own, read synchronously).
+  let during = null;
+  const hook = () => { const f = during; during = null; f?.(); };
+  // Runs at the front, after core sent the write and after the front's own awaits, before it asks the fence.
+  let atFront = null;
+  let bridgeCall = null;
+  const front = async (name, payload, ok) => {
+    if (!writeFences.LEASE.test(payload?.writeFence ?? '')) { sent.push(`${name}: no lease`); return ok; }
+    await new Promise((r) => setTimeout(r, 1));
+    const f = atFront; atFront = null; f?.();
+    const asked = await bridgeCall(native.FENCE_PATH, { id: payload.writeFence });
+    if (asked.status !== 200 || asked.body?.open !== true) return { status: 409, body: { fenced: true } };
+    sent.push(name);
+    return ok;
+  };
+  const writeFences = require('./tool-write-fence.cjs');
+  const pageSave = createPageSave({ store: { specialistPageSave: (payload) => front('space_page_save', payload, { status: 200, body: { pageId: 'qa-page', spaceId: 'qa-space', title: 'QA', link: '/qa' } }) } });
+  const drive = createDriveTools({ accounts: { forUser: () => { throw Error('QA: Drive runs at the front'); } }, warn() {},
+    native: { enabled: () => { hook(); return true; }, tool: (payload) => front(payload.name, payload, { status: 200, body: { text: 'QA saved' } }), async target() { return { status: 200, body: {} }; } } });
+  const offers = [{ name: 'project_edit_file', server: 'noevia', readOnly: null, tool: { type: 'function', function: { name: 'project_edit_file', description: 'QA', parameters: { type: 'object', properties: {} } } } }];
+  const wiring = createMcpWiring({
+    servers: [{ id: 'noevia', url: 'http://127.0.0.1:9/mcp', auth: 'internal' }],
+    mcp: { resultToText: () => 'QA', async connect() { throw Error('QA: MCP runs at the front'); }, async callTool() {}, async disconnect() {} },
+    discovery: { discover: async () => ({ version: 1, incarnation: 'qa', generation: 1, enabled: true, error: null, discoveredAt: 1, failedAt: 0, remoteFailStreak: 0,
+      servers: [{ id: 'noevia', url: 'http://127.0.0.1:9/mcp', auth: 'internal', error: null, discoveredAt: 1, toolCount: 1 }], offers, boxes: [] }) },
+    directoryMcp: { asServers: () => [], boxFor: () => null, headersFor: () => ({}), signal: () => 's' },
+    mcpOAuth: { connected: () => true, tokenFor: async () => null, session: async () => null },
+    mcpKeys: { hasKey: () => false, headers: async () => ({}) },
+    directoryUrlAllowed: async () => true, credentialOriginAllowed: createCredentialOriginCheck('https://cloud.example.test'),
+    scope, storageFor: () => null, isWriteTool: () => true, internal: { mintToken: () => 'qa-minted' }, internalKey: 'k',
+    reduceToolResult: (text) => ({ text, reduced: false }), resultCap: 8000, logger: { log() {}, warn() {} }, directoryCheckMs: 0,
+    nativeCalls: { enabled: () => { hook(); return true; }, call: (payload) => front(payload.name, payload, { status: 200, body: { text: 'QA edited', reduce: false } }) },
+  });
+  await wiring.discoverMcpTools(true);
+  const boxes = createToolboxes({ scope, driveTools: drive, specialistTools: pageSave, mcpTools: () => new Map([['project_edit_file', {}]]),
+    executeMcp: (name, args, signal, serverId) => wiring.executeMcpToolCall(name, args, signal, serverId) });
+  const project = { id: `${PROJECT_PREFIX}qa` };
+  // The page save reads the account first: the hook runs there, after the dispatch check.
+  const user = { get id() { hook(); return 'qa-user'; } };
+  const { call } = bridge({
+    currentWorkspace: () => ({ dir, userId: 'qa-user' }),
+    getProject: (id) => (id === project.id ? project : null),
+    asUser: async (_u, fn) => scope.run({ workspace: { userId: 'qa-user' }, authn: { user }, internalCallProject: null, internalEditTarget: null }, fn),
+    executeToolCall: boxes.executeToolCall,
+    isWriteTool: () => true,
+  });
+  bridgeCall = call;
+  const chat = 'qa-chat-dispatch';
+  const ARGS = { space_page_save: { title: 'QA', content: 'QA' }, drive_update_file: { fileId: 'qa', content: 'QA' }, project_edit_file: { name: 'qa.md' } };
+  const body = (name, token, extra = {}) => ({ user: 'qa-user', projectId: project.id, name, args: JSON.stringify(ARGS[name]), allowed: [name], routes: [],
+    chatKey: chat, exchangeKey: `qa-x-${name}`, held: true, turnFence: { chat, token, approvedAt: Date.now() }, ...extra });
+
+  for (const name of Object.keys(ARGS)) {
+    // Still the newest turn, approved just now: the write is sent.
+    await new Promise((r) => setTimeout(r, 2));
+    let token = turnFence.start('qa-user', chat);
+    let r = await call(native.EXECUTE_PATH, body(name, token));
+    assert.equal(r.status, 200, `${name}: ${JSON.stringify(r.body)}`);
+    assert.notEqual(r.body.notRun, true, `${name}: ${JSON.stringify(r.body)}`);
+    assert.deepEqual(sent, [name], name);
+    sent.length = 0;
+
+    // A newer turn, the chat's grants revoked, or the chat deleted, just before the dispatcher's outbound write.
+    const closers = {
+      superseded: () => { turnFence.start('qa-user', chat); },
+      revoked: () => { turnFence.revoke('qa-user', chat); },
+      deleted: () => { fs.writeFileSync(path.join(dir, 'deleted-chats.json'), JSON.stringify([require('./chat-lists.cjs').safeChatId(chat)])); },
+    };
+    for (const where of ['dispatch', 'front']) {
+      for (const [why, close] of Object.entries(closers)) {
+        // Answered after any revoke of the step before.
+        await new Promise((r) => setTimeout(r, 2));
+        token = turnFence.start('qa-user', chat);
+        const approvedAt = Date.now();
+        if (where === 'dispatch') during = close; else atFront = close;
+        r = await call(native.EXECUTE_PATH, body(name, token, { turnFence: { chat, token, approvedAt } }));
+        assert.equal(r.status, 200, `${name} ${why} at ${where}`);
+        assert.equal(r.body.notRun, true, `${name} ${why} at ${where}: ${JSON.stringify(r.body)}`);
+        assert.deepEqual(sent, [], `${name} ${why} at ${where}: nothing was written`);
+        fs.rmSync(path.join(dir, 'deleted-chats.json'), { force: true });
+      }
+
+      // Cancelled (the call's signal aborted: the front's call gone) just before the write: nothing is written.
+      await new Promise((r) => setTimeout(r, 2));
+      token = turnFence.start('qa-user', chat);
+      let res = null;
+      const cancel = () => { res.emit('close'); };
+      if (where === 'dispatch') during = cancel; else atFront = cancel;
+      r = await call(native.EXECUTE_PATH, body(name, token), { onRes: (x) => { res = x; } });
+      assert.equal(r.body.notRun, true, `${name} cancelled at ${where}: ${JSON.stringify(r.body)}`);
+      assert.deepEqual(sent, [], `${name} cancelled at ${where}: nothing was written`);
+    }
+  }
+  during = null;
+  atFront = null;
+  // Every lease ended with its send; one that ended is closed.
+  assert.equal(writeFences.leases(), 0);
+  assert.deepEqual((await call(native.FENCE_PATH, { id: '0'.repeat(32) })).body, { open: false });
+  assert.deepEqual((await call(native.FENCE_PATH, { id: 'not-a-lease' })).body, { open: false });
+});
+
+// noevia-rs#566 (review P1): every revoke this process learns of closes a held approval answered up to it, as the native
+// revoke bridge does: the front's acknowledged revoke (approval-revocation.cjs, a chat's or, for a project deletion,
+// all the account's) and core's own revokeChatGrant (rust-approval-registry.cjs, as chat.cjs revokes after a failed
+// target check). Through the real route and registry to the execute bridge.
+test('a held approval lapses on the front\'s acknowledged revoke and on core\'s own revoke', async (t) => {
+  const http = require('node:http');
+  const turnFence = require('./turn-fence.cjs');
+  const { createApprovalRegistry, REGISTRY_PROTOCOL } = require('./rust-approval-registry.cjs');
+  const { createRevocationRoute, PREFIX } = require('./approval-revocation.cjs');
+  const { json, readJson } = require('./http.cjs');
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-turn-fence-revoke-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const registry = createApprovalRegistry({ approvals: async (op) => ({ status: 200, body: op === 'revoke' ? { revoked: true } : {} }) });
+  const route = createRevocationRoute({ secret: SECRET, registry, json, readJson });
+  const server = http.createServer((req, res) => route(req, res));
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise((r) => server.close(r)));
+  const ack = (chat) => fetch(`http://127.0.0.1:${server.address().port}${PREFIX}`, { method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-noevia-store-token': SECRET }, body: JSON.stringify({ user: 'qa-user', chat, protocol: REGISTRY_PROTOCOL }) });
+  const ran = [];
+  const { call } = bridge({ currentWorkspace: () => ({ dir, userId: 'qa-user' }), executeToolCall: async (_p, name) => { ran.push(name); return 'QA'; },
+    isWriteTool: () => true, revokeChatGrant: registry.revokeChatGrant });
+  const run = (chat, token, approvedAt) => call(native.EXECUTE_PATH, { user: 'qa-user', projectId: 'qa-project', name: 'qa_write', args: '{}', allowed: ['qa_write'],
+    routes: [], chatKey: chat, exchangeKey: 'qa-x-revoke', held: true, turnFence: { chat, token, approvedAt } });
+  const settle = () => new Promise((r) => setTimeout(r, 2));
+  const revokes = {
+    'the front\'s chat revoke': async (chat) => { assert.equal((await ack(chat)).status, 200); },
+    'the front\'s account-wide revoke': async () => { assert.equal((await ack(null)).status, 200); },
+    'core\'s own revoke': async (chat) => { assert.equal(await registry.revokeChatGrant('qa-user', chat), true); },
+  };
+  for (const [why, revoke] of Object.entries(revokes)) {
+    const chat = `qa-chat-revoke-${Object.keys(revokes).indexOf(why)}`;
+    await settle();
+    const token = turnFence.start('qa-user', chat);
+    const approvedAt = Date.now();
+    await settle();
+    await revoke(chat);
+    assert.deepEqual((await run(chat, token, approvedAt)).body, { redeem: 'aborted' }, why);
+    // An approval answered after the revoke still runs.
+    await settle();
+    assert.equal((await run(chat, token, Date.now())).body.text, 'QA', why);
+  }
+  assert.deepEqual(ran, ['qa_write', 'qa_write', 'qa_write']);
+});
+
+test('a held approval without its fence, expired or revoked, and an unfenced write in a fenced chat run nothing', async (t) => {
+  const turnFence = require('./turn-fence.cjs');
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-turn-fence-held-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const ran = [];
+  const { call } = bridge({
+    currentWorkspace: () => ({ dir, userId: 'qa-user' }),
+    executeToolCall: async (_p, name) => { ran.push(name); return 'QA'; },
+    isWriteTool: (name) => name === 'qa_write',
+  });
+  const chat = 'qa-chat-held';
+  const token = turnFence.start('qa-user', chat);
+  const base = { user: 'qa-user', projectId: 'qa-project', name: 'qa_write', args: '{}', allowed: ['qa_write', 'qa_read'], routes: [], chatKey: chat, exchangeKey: 'qa-x-held' };
+  const aborted = { redeem: 'aborted' };
+  // Held, with no fence or a null one, or a fence without the approval's time: refused, not run (an older front).
+  assert.deepEqual((await call(native.EXECUTE_PATH, { ...base, held: true })).body, aborted);
+  assert.deepEqual((await call(native.EXECUTE_PATH, { ...base, held: true, turnFence: null })).body, aborted);
+  assert.deepEqual((await call(native.EXECUTE_PATH, { ...base, held: true, turnFence: { chat, token } })).body, aborted);
+  // Expired, or answered in the future.
+  assert.deepEqual((await call(native.EXECUTE_PATH, { ...base, held: true, turnFence: { chat, token, approvedAt: Date.now() - turnFence.HELD_TTL_MS - 1000 } })).body, aborted);
+  assert.deepEqual((await call(native.EXECUTE_PATH, { ...base, held: true, turnFence: { chat, token, approvedAt: Date.now() + 10 * 60 * 1000 } })).body, aborted);
+  // Revoked at or after the answer (the revoke bridge).
+  const approvedAt = Date.now() - 5;
+  await call(native.REVOKE_PATH, { user: 'qa-user', chat });
+  assert.deepEqual((await call(native.EXECUTE_PATH, { ...base, held: true, turnFence: { chat, token, approvedAt } })).body, aborted);
+  // A write in a chat fenced here with no fence, or another chat's fence: refused. A read still runs unfenced.
+  assert.deepEqual((await call(native.EXECUTE_PATH, base)).body, aborted);
+  const other = turnFence.start('qa-user', 'qa-chat-held-other');
+  assert.deepEqual((await call(native.EXECUTE_PATH, { ...base, turnFence: { chat: 'qa-chat-held-other', token: other } })).body, aborted);
+  assert.deepEqual(ran, []);
+  assert.equal((await call(native.EXECUTE_PATH, { ...base, name: 'qa_read' })).body.text, 'QA');
+  // Answered after the revoke, the newest turn's held approval runs; so does its unheld write with the fence.
+  await new Promise((r) => setTimeout(r, 2));
+  assert.equal((await call(native.EXECUTE_PATH, { ...base, held: true, turnFence: { chat, token, approvedAt: Date.now() } })).body.text, 'QA');
+  assert.equal((await call(native.EXECUTE_PATH, { ...base, turnFence: { chat, token } })).body.text, 'QA');
+  assert.deepEqual(ran, ['qa_read', 'qa_write', 'qa_write']);
+  // Malformed: 400.
+  for (const bad of [{ held: 'yes' }, { turnFence: { chat, token, approvedAt: 'now' } }, { turnFence: { chat, token, approvedAt: -1 } }])
+    assert.equal((await call(native.EXECUTE_PATH, { ...base, ...bad })).status, 400, JSON.stringify(bad));
 });
 
 test('row 53: the prepared frame carries route.source, and an unknown one reads as default', () => {

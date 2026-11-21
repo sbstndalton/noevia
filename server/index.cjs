@@ -941,6 +941,8 @@ const chatNativeTools = require('./rust-chat-native.cjs').createToolBridge({ sec
   modelManager, templateToolsGate: require('./chat-template-caps.cjs').toolsGate,
   // The chat-wide grants: the one registry instance chat.cjs uses, whose epochs the front's revokes move.
   chatWideApproved, redeemChatGrant, revokeChatGrant,
+  // chat.cjs's write test: the coworker page save is always a write there (#2446); the turn fence uses it.
+  isWriteTool: (name) => require('./specialist-page-save.cjs').neverStanding(name) || isWriteTool(name),
   chatTitles: { save: (projectId, chatId, title, firstMessage) => projectStore.setChatTitle(projectId, chatId, title, firstMessage),
     autoNamed: (projectId, chatId, firstMessage) => projectStore.chatAutoNamed(projectId, chatId, firstMessage) },
   chatBodyCap: STORED_HISTORY_BYTES });

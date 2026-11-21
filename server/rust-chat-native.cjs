@@ -49,7 +49,7 @@
 // framing reasoner would condense ('framing-reasoner'), a chat deleted meanwhile ('deleted'), a Diary turn ('diary')
 // and a recoverable Diary extras preparation ('diary-recovery'). The header is removed either way.
 //
-//   POST /internal/chat/tools/execute  {user, projectId, name, args, allowed, routes, chatKey, exchangeKey, editTarget?, grant?, turnFence?}
+//   POST /internal/chat/tools/execute  {user, projectId, name, args, allowed, routes, chatKey, exchangeKey, editTarget?, grant?, turnFence?, held?}
 //        -> 200 {text, failed} | {text, failed, notRun: true} | {redeem: 'refused' | 'unavailable' | 'aborted'}
 //                                        one tool call through the toolboxes (index.cjs executeToolCall), as the
 //                                        user, counted as chat.cjs counts it (recordToolUse). `editTarget`: an
@@ -73,7 +73,13 @@
 //                                        call runs only while that turn is still the chat's newest here and the
 //                                        chat is not deleted: checked as the call arrives (`aborted`, not run)
 //                                        and again at its outbound write (`notRun`), whatever the front checked
-//                                        before it sent the call.
+//                                        before it sent the call. The call's cancellation (its signal aborted)
+//                                        closes it too. `held: true` (the call a card answered after the client
+//                                        left) needs a `turnFence` with `approvedAt` (ms, when the card was
+//                                        answered): without one it is `aborted`, and it lapses HELD_TTL_MS after
+//                                        that time or once the chat's grants are revoked at or after it (the
+//                                        revoke bridge). A write in a chat this process holds a turn token for
+//                                        needs that chat's `turnFence` (an older front sends none): `aborted`.
 //   POST /internal/chat/tools/grant    {user, chat, scope, binding, exchangeKey}
 //        -> 200 {granted: false} | {granted: true, handle}   whether a chat-wide grant ("Allow for this chat")
 //                                        covers this write (chatWideApproved, asked of the front), as chat.cjs
@@ -86,6 +92,11 @@
 //        -> 200 {revoked} | 503 {error}  revokeChatGrant, as chat.cjs revokes a chat's grant after a target or
 //                                        permission check fails (Node's epoch moves first; an unconfirmed revoke is
 //                                        retried there). 503 when this process has no approval registry.
+//   POST /internal/chat/tools/fence    {id}
+//        -> 200 {open}                   whether the write fence lease `id` (tool-write-fence.cjs, sent to the front as
+//                                        `writeFence` with a Drive, page-save or MCP write) is still open: the front
+//                                        asks right before every effect of that write, each retry included, and
+//                                        performs it only on `open: true` (else it answers 409 {fenced: true})
 //   POST /internal/chat/tools/target   {user, name, args, chatKey}
 //        -> 200 {target, kind} | {error} | {}   what a write would change (writeTargetFor, #659), before its card
 //   POST /internal/chat/tools/abort    {user, exchangeKey}
@@ -191,6 +202,8 @@ const ABORT_PATH = '/internal/chat/tools/abort';
 const EDIT_TARGET_PATH = '/internal/chat/tools/edit-target';
 const GRANT_PATH = '/internal/chat/tools/grant';
 const REVOKE_PATH = '/internal/chat/tools/revoke';
+const writeFences = require('./tool-write-fence.cjs');
+const FENCE_PATH = writeFences.FENCE_PATH;
 const DIGEST = /^[0-9a-f]{64}$/;
 const GRANT_HANDLE = /^[0-9a-f]{32}$/;
 // A grant handle's life, and how many may wait to be redeemed (per account and in all).
@@ -524,6 +537,8 @@ function createAsUser({ userRow, runAs, currentWorkspace }) {
 function createToolBridge({ secret, json, readJson, asUser, getProject, executeToolCall, writeTargetFor, recordToolUse, currentWorkspace, currentUser,
   editStorageAccount = () => null, recordUsage = () => {}, recordSample = () => {}, modelManager = null, templateToolsGate = null, chatTitles = null, chatBodyCap = CHAT_BODY_CAP,
   skillLedger = null, chatWideApproved = null, redeemChatGrant = null, revokeChatGrant = null, stepSupervision = null,
+  // chat.cjs's write test, for the turn fence below; without one every tool is a write (fail closed).
+  isWriteTool = () => true,
   now = () => Date.now(),
   log = (line) => console.warn(line) }) {
   // Execute calls in progress by `${user}\u0000${exchangeKey}`: the abort bridge aborts their signals.
@@ -717,7 +732,7 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
     const op = path.startsWith(NATIVE_PREFIX) ? path.slice(NATIVE_PREFIX.length) : null;
     const skill = path.startsWith(SKILLS_PREFIX) && SKILL_OPS.has(path.slice(SKILLS_PREFIX.length)) ? path.slice(SKILLS_PREFIX.length) : null;
     if (path !== EXECUTE_PATH && path !== TARGET_PATH && path !== ABORT_PATH && path !== EDIT_TARGET_PATH && path !== GRANT_PATH && path !== REVOKE_PATH
-      && path !== USAGE_PATH && path !== PREFILL_PATH && !NATIVE_OPS.has(op) && !skill) return false;
+      && path !== FENCE_PATH && path !== USAGE_PATH && path !== PREFILL_PATH && !NATIVE_OPS.has(op) && !skill) return false;
     if (!trustedFront(req, secret) || req.method !== 'POST') { json(res, 404, { error: 'Not found' }); return true; }
     let body;
     // A title bridge carries the chat's first message, which may be as long as a chat request; a skill read its tool
@@ -747,6 +762,11 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
       }
       return true;
     }
+    if (path === FENCE_PATH) {
+      // Synchronous from the lease lookup to the answer: nothing awaited between the fence's check and the reply.
+      json(res, 200, { open: writeFences.leaseOpen(body?.id) });
+      return true;
+    }
     if (path === ABORT_PATH) {
       const who = text(body?.user, USER_CAP), key = text(body?.exchangeKey, 200);
       if (!who || !key) { json(res, 400, { error: 'user and exchangeKey are required.' }); return true; }
@@ -757,6 +777,8 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
       const who = text(body?.user, USER_CAP), chat = text(body?.chat, CHAT_ID_CAP);
       if (!who || !chat) { json(res, 400, { error: 'user and chat are required.' }); return true; }
       if (path === REVOKE_PATH) {
+        // noevia-rs#566: a held approval of this chat answered up to now lapses, whatever the grant registry answers.
+        turnFence.revoke(who, require('./chat-lists.cjs').safeChatId(chat), now());
         if (typeof revokeChatGrant !== 'function') { json(res, 503, { error: 'chat-wide grants are not available' }); return true; }
         try {
           const revoked = await asUser(who, async () => (await revokeChatGrant(who, chat)) === true);
@@ -858,12 +880,21 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
         asked = { handle: g.handle, ...fields };
       }
       let held = null;
+      if (body.held !== undefined && body.held !== null && typeof body.held !== 'boolean') { json(res, 400, { error: 'held is invalid.' }); return true; }
       if (body.turnFence !== undefined && body.turnFence !== null) {
         const t = body.turnFence;
         const chat = plain(t) ? text(t.chat, CHAT_ID_CAP) : null;
         if (!chat || typeof t.token !== 'string' || !turnFence.TOKEN.test(t.token)) { json(res, 400, { error: 'turnFence is invalid (chat and token).' }); return true; }
-        held = { chat: require('./chat-lists.cjs').safeChatId(chat), token: t.token };
+        if (t.approvedAt !== undefined && t.approvedAt !== null && !(Number.isSafeInteger(t.approvedAt) && t.approvedAt > 0)) { json(res, 400, { error: 'turnFence.approvedAt is invalid.' }); return true; }
+        held = { chat: require('./chat-lists.cjs').safeChatId(chat), token: t.token, approvedAt: t.approvedAt ?? null };
       }
+      // noevia-rs#566: a held approval (`held`, answered after its client left) runs only inside its turn's fence, with
+      // the time its card was answered; and a write in a chat whose turns this process fences runs only with that
+      // chat's fence (an older front sends none). Either refusal runs nothing (`aborted`), after the grant handle is
+      // taken out below.
+      const keyChat = chatKey ? require('./chat-lists.cjs').safeChatId(chatKey) : null;
+      const unfenced = (body.held === true && (!held || held.approvedAt === null))
+        || (keyChat && turnFence.known(user, keyChat) && isWriteTool(name) !== false && (!held || held.chat !== keyChat));
       // A grant handle is single use: taken out before anything else, whatever happens next. One that is unknown,
       // expired or not this call's (user, chat, scope, exchange) never runs the call.
       let entry = null;
@@ -878,6 +909,8 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
         // A grant is never run unfenced.
         if (typeof redeemChatGrant !== 'function') { json(res, 200, { redeem: 'unavailable' }); return true; }
       }
+      if (unfenced) { json(res, 200, { redeem: 'aborted' }); return true; }
+      const heldAt = body.held === true ? { approvedAt: held.approvedAt } : null;
       const controller = new AbortController();
       const signal = callerGone(req, res, controller);
       const runKey = exchangeKey ? `${user}\u0000${exchangeKey}` : null;
@@ -893,7 +926,7 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
             // noevia-rs#566: the late approval's turn, fenced up to the outbound write (a newer turn or a delete ends it).
             const dir = (() => { try { return currentWorkspace()?.dir || null; } catch { return null; } })();
             deleted = () => !dir || require('./chat-lists.cjs').readTombstones(dir).has(held.chat);
-            if (!turnFence.fence(user, held.chat, held.token, { deleted }).open()) return { redeem: 'aborted' };
+            if (!turnFence.fence(user, held.chat, held.token, { deleted, signal, held: heldAt, now }).open()) return { redeem: 'aborted' };
           }
           if (entry) {
             // chat.cjs: redeemed at the front after the final checks, with the call's final binding; the fence is
@@ -910,7 +943,7 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
           }
           if (held) {
             // Checked again after the redeem's await; the grant's fence, if any, stays inside this one.
-            fence = turnFence.fence(user, held.chat, held.token, { deleted, inner: fence });
+            fence = turnFence.fence(user, held.chat, held.token, { deleted, inner: fence, signal, held: heldAt, now });
             if (!fence.open()) { fence.started(); return { redeem: 'aborted' }; }
           }
           const outcome = { failed: false };
@@ -940,4 +973,4 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
   };
 }
 
-module.exports = { HANDOFF_HEADER, CAPS_HEADER, ROUTED_LOCAL_CAP, routeTargetKept, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, plainProviderRow, signinRowFacts, signinRow, frontRow, SIGNIN_CAP, SIGNIN_SWITCH, TURN_FENCE_CAP, SIGNIN_EGRESS_AT_BRIDGE, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };
+module.exports = { HANDOFF_HEADER, CAPS_HEADER, ROUTED_LOCAL_CAP, routeTargetKept, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, FENCE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, plainProviderRow, signinRowFacts, signinRow, frontRow, SIGNIN_CAP, SIGNIN_SWITCH, TURN_FENCE_CAP, SIGNIN_EGRESS_AT_BRIDGE, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };

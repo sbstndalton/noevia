@@ -1,4 +1,5 @@
 'use strict';
+const writeFence = require('./tool-write-fence.cjs');
 // The coworker conversation's one native tool, `space_page_save` (sbstndalton/noevia#2446, slice 4b).
 // Registration only: the tool's definition, where it is offered, and the loopback call to the Rust
 // front, which owns every grant, limit and the same-draft rule (noevia-rs server-specialists
@@ -54,11 +55,17 @@ function createPageSave({ store }) {
     if (args.spaceId !== undefined && typeof args.spaceId !== 'string') return refusal('spaceId must be a text id');
     let res;
     try {
-      res = await store.specialistPageSave({
+      // The call's write fence (tool-write-fence.cjs) is checked as the save is sent to the front, and its lease
+      // travels with it: the front checks it again right before it writes the page.
+      res = await writeFence.send((lease) => store.specialistPageSave({
         user: userId, projectId: project.id, chatId: chatKey,
-        ...(args.spaceId ? { spaceId: args.spaceId } : {}), title: args.title, content: args.content,
-      });
-    } catch { return unknown('The page store did not answer in time'); }
+        ...(args.spaceId ? { spaceId: args.spaceId } : {}), title: args.title, content: args.content, ...writeFence.field(lease),
+      }));
+    } catch (error) {
+      if (error?.code === writeFence.CODE) throw error;
+      return unknown('The page store did not answer in time');
+    }
+    if (writeFence.refusedByFront(res)) throw writeFence.closed();
     const body = res && res.body;
     if (res && res.status === 200 && body && typeof body.pageId === 'string' && typeof body.link === 'string') {
       return JSON.stringify({ pageId: body.pageId, spaceId: body.spaceId, title: body.title, link: body.link });

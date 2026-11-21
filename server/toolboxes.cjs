@@ -446,7 +446,9 @@ function createToolboxes({
     const fail = (text) => { flagged = true; return text; };
     let text;
     try {
-      text = await require('./tool-write-fence.cjs').run(options?.writeFence, () => runToolCall(project, name, rawArgs, allowed, signal, fail, options || {}));
+      // The fence is checked as the call is dispatched, and again at each delegated executor's outbound write.
+      const fence = require('./tool-write-fence.cjs');
+      text = await fence.run(options?.writeFence, () => fence.send(() => runToolCall(project, name, rawArgs, allowed, signal, fail, options || {})));
     } catch (e) {
       if (e?.code !== require('./tool-write-fence.cjs').CODE) throw e;
       outcome.notRun = true;

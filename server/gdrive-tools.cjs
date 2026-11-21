@@ -77,6 +77,7 @@ function createDriveTools({ accounts, cap = 8000, now = Date.now, native = null,
       nativeOffUntil = now() + NATIVE_RECHECK_MS;
       return NOT_NATIVE;
     }
+    if (require('./tool-write-fence.cjs').refusedByFront(answer)) return { fenced: true };
     if (answer && answer.status === 400) return { failed: NATIVE_REFUSED };
     if (answer && answer.status === 503) return { failed: NATIVE_UNAVAILABLE };
     if (!answer || answer.status !== 200 || !answer.body || typeof answer.body !== 'object') return { failed: NATIVE_UNKNOWN };
@@ -153,7 +154,11 @@ function createDriveTools({ accounts, cap = 8000, now = Date.now, native = null,
 
   async function execute(user, name, args, { chatKey = null, exchangeKey = null } = {}) {
     if (nativeOn()) {
-      const r = await askNative('tool', { ...who(user), name, arguments: args ?? {}, chatKey, exchangeKey, cap });
+      // The call's write fence (tool-write-fence.cjs) is checked as the call is sent to the front, and its lease
+      // travels with it: the front checks it again before each request to Drive, each retry included.
+      const writeFence = require('./tool-write-fence.cjs');
+      const r = await writeFence.send((lease) => askNative('tool', { ...who(user), name, arguments: args ?? {}, chatKey, exchangeKey, cap, ...writeFence.field(lease) }));
+      if (r?.fenced) throw writeFence.closed();
       if (r !== NOT_NATIVE) {
         if (r.failed) return r.failed;
         return typeof r.body.text === 'string' ? r.body.text : NATIVE_UNKNOWN;

@@ -27,6 +27,7 @@
 // failure drops its waits, which withdraws its questions; a front failure fails Node's waits, which
 // end as 'unavailable' (the tool is not run).
 const { safeId } = require('./chat-grant-context.cjs');
+const turnFence = require('./turn-fence.cjs');
 
 // The grant protocol (front capability registry-executor-v3; the release and startup pairing guards
 // look for this line). Named on every grant check and redeem: a front that does not answer in it is
@@ -51,6 +52,9 @@ function createApprovalRegistry({ approvals, timeoutMs = 5 * 60 * 1000, log = ()
   monotonic = () => performance.now(), dispatchWindowMs = DISPATCH_WINDOW_MS,
   // The largest revocation generation (tests lower it to reach the limit).
   maxGeneration = Number.MAX_SAFE_INTEGER,
+  // The held-approval fences (turn-fence.cjs) every revoke closes, and their clock (the wall clock the front's
+  // answer times are in).
+  fences = turnFence, fenceNow = Date.now,
   // How a retry is scheduled: (fn, ms) -> handle with clear(). Injected by the tests to run retries
   // deterministically.
   schedule = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return { clear: () => clearTimeout(t) }; } } = {}) {
@@ -163,6 +167,8 @@ function createApprovalRegistry({ approvals, timeoutMs = 5 * 60 * 1000, log = ()
   // removed from the front. A conservative user-wide invalidation avoids a stale holder snapshot.
   function frontRevoked(userId, chatId = null) {
     if (!text(userId) || (chatId !== null && !safeId(chatId))) return false;
+    // noevia-rs#566: the same invalidation as the native revoke bridge, so a held approval answered up to now lapses.
+    fences.revoke(userId, chatId === null ? null : safeId(chatId), fenceNow());
     const epoch = bump(revokeKey(userId, chatId || '_all'));
     if (chatId === null) userEpochs.set(userId, epoch);
     return true;
@@ -282,6 +288,7 @@ function createApprovalRegistry({ approvals, timeoutMs = 5 * 60 * 1000, log = ()
     // The epoch moves and the record exists before the front is asked, so a grant check racing this
     // revoke is already denied.
     const generation = bump(key);
+    fences.revoke(userId, safeId(chatId), fenceNow());
     let entry = pendingRevokes.get(key);
     if (!entry) {
       entry = { user: userId, chat: chatId, latest: 0, since: 0, delay: revokeRetry.firstMs, timer: null, trying: false };
