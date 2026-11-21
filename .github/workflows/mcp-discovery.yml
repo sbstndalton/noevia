@@ -38,6 +38,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.core.outputs.sha }}
           path: core
       - name: Read the tool oracles' core pin (track R5)
@@ -52,6 +53,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.core_r5.outputs.sha }}
           path: core-r5
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -111,6 +113,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.core_r5_drive.outputs.sha }}
           path: core-r5-drive
       - name: Core's Drive tools reproduce the committed steps, and the front replays them (track R5)
@@ -134,6 +137,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.core_r5_live.outputs.sha }}
           path: core-r5-live
       - name: Core's real wiring, store client and Drive tools hand their calls to the real front (track R5)

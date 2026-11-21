@@ -88,6 +88,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.model-kind-core.outputs.sha }}
           path: .ci-model-kind-core
       - name: The committed model-kind fixture is the pinned core's output
@@ -267,6 +268,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-web
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.ref.outputs.sha }}
           path: web
       - run: python3 -m unittest tools/contracts/test_routes_check.py
@@ -275,6 +277,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-web
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           path: web-main
       - name: Advisory, noevia-web main
         continue-on-error: true
@@ -305,6 +308,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.ref.outputs.sha }}
           path: core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -399,6 +403,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.ref.outputs.sha }}
           path: core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -447,6 +452,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-web
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.webref.outputs.sha }}
           path: web
       # Chat port S7: tests/chat_turn.rs replays tests/fixtures/node-chat-wire.v1.json, the paired Core's own
@@ -525,6 +531,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.ref.outputs.sha }}
           path: core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -570,6 +577,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.guard_ref.outputs.sha }}
           path: core-guard
       - name: Node's guard refuses exactly the tables and keys server-store owns
@@ -651,6 +659,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.ref.outputs.sha }}
           path: core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -862,6 +871,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.ref.outputs.sha }}
           path: core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -905,6 +915,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.ref.outputs.sha }}
           path: core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -941,12 +952,14 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ff8f314d7496e83d3b2d229089f8aabb4ddf67f9
           path: legacy-services
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           # noevia#2127: the oracle is recorded against services main (merged code). services#121 (role-key reader, changes ini.py) re-records it when it merges.
           ref: 0efed4e7cfb1f44aa7d4e5fb02252500ac03137a
           path: sections-services
@@ -1004,12 +1017,14 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 2360cb51f6475122ba0aa3d32272849a63028d66
           path: prompts-services
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 6c233f4a05730ed5dccd7997ae601e9999eaa6d7
           path: prompts-runtime
       - name: Read actual merged core pin
@@ -1023,6 +1038,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.prompts-core.outputs.sha }}
           path: prompts-core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -1125,6 +1141,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 26b4aa91eb0945602b63ad491668817802574bc4
           path: settings-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1173,6 +1190,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: bf552c19c761510d7353bcbeb5b8a7cd81ddf0da
           path: downloads-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1215,6 +1233,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           # noevia#1964/#1966: services#81 (no flat fallback, partial downloads count as models).
           ref: 54b8b51f2facbe85804e89cd944114fc7cd9d612
           path: model-delete-services
@@ -1264,6 +1283,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           # noevia#1318 slice 12: services feat/1318-native-draft-heads (the guard; routes unchanged).
           ref: 1c966cde911f9f0946b47052ffc039e5fc776495
           path: draft-heads-services
@@ -1319,6 +1339,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           # noevia#1318 slice 14: services feat/1318-native-search (the guard and the two private
           # calls; the routes are unchanged).
           ref: 2bbe5e1bd4ecbbc6c11b70c21f5af15953970fc0
@@ -1376,6 +1397,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: d475f427ffe6e0b9d44a3d1be2926eb7851801ea
           path: benchmark-overview-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1422,6 +1444,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: d475f427ffe6e0b9d44a3d1be2926eb7851801ea
           path: check-updates-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1469,6 +1492,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: d475f427ffe6e0b9d44a3d1be2926eb7851801ea
           path: bench-runner-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1523,6 +1547,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 1d44f5eefff4706b3a62788a0401fe676e770f1a
           path: validation-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1558,6 +1583,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 8db7b082e5c248900fdf75f07c0ed722c8743895
           path: settings-write-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1606,12 +1632,14 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 0a885dbb491af663279b5852b977f57c24103019
           path: backends-services
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 03ace5835f86b4457baef8c60510e9eb0e95bfbd
           path: fit-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1661,6 +1689,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 8ae55c97cad3d16137d0306040d5be22d224f916
           path: backend-control-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1709,6 +1738,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 42065fa0f173cd9f0d03d899b2a92e6b7db5a87b
           path: model-updates-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1761,6 +1791,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 419a72bdb3acc386baad6407ed02a634997d3abf
           path: model-detail-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1815,6 +1846,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 0863a9d63b664e70f40daa32a2ec239d8e2cca2f
           path: model-list-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1869,6 +1901,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 5f50d65f505140e0f71f6b9fa51b8d0a89a49f8b
           path: section-autoconfig-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1933,6 +1966,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: e5f0c045a17a0331f4d660d4d0147fca11dc67dc
           path: telemetry-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1978,12 +2012,14 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: e5f0c045a17a0331f4d660d4d0147fca11dc67dc
           path: observe-services
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 2360cb51f6475122ba0aa3d32272849a63028d66
           path: observe-prompts-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -2030,6 +2066,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 1d44f5eefff4706b3a62788a0401fe676e770f1a
           path: download-targets-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -2082,6 +2119,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 641c9c342256de69251097d4839d05ee41044fe0
           path: badges-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -2137,12 +2175,14 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 641c9c342256de69251097d4839d05ee41044fe0
           path: bench-runs-services
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 60764e67f390ea9dad5c91c3f41aad865d757823
           path: bench-paths-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -2199,12 +2239,14 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ff8f314d7496e83d3b2d229089f8aabb4ddf67f9
           path: section-writes-services
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 60764e67f390ea9dad5c91c3f41aad865d757823
           path: startup-ready-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -2264,6 +2306,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: d890ab476d1f1a8b6de799d6428e45b6af42a473
           path: diagnose-services
       - name: Read unchanged actual core pin
@@ -2277,6 +2320,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.diagnose-core.outputs.sha }}
           path: diagnose-core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -2443,6 +2487,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: bbed9b8a5af9f66ea3133fd8ee5495013d11d6c7
           path: legacy-services
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
@@ -2481,6 +2526,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.ref.outputs.sha }}
           path: core
       - name: OCR front fixtures (synthetic-pdfs ocr-front vs core fixtures.py)
@@ -2520,6 +2566,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.core.outputs.sha }}
           path: core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -2607,6 +2654,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 32596e012c4e637427f70628c2bf861613302e1a
           path: telemetry-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -2641,6 +2689,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: eefbcbaeebd3f806c62dd5aea48036da8b20bfbf
           path: token-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
@@ -2682,6 +2731,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: eefbcbaeebd3f806c62dd5aea48036da8b20bfbf
           path: db-init-services
       # Existing prompt-store reader probes are bound to their own older actual Python source.
@@ -2689,6 +2739,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 2360cb51f6475122ba0aa3d32272849a63028d66
           path: db-init-prompts-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -2726,6 +2777,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 60764e67f390ea9dad5c91c3f41aad865d757823
           path: safe-defaults-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -2773,18 +2825,21 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 2360cb51f6475122ba0aa3d32272849a63028d66
           path: integration-prompts-services
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 60764e67f390ea9dad5c91c3f41aad865d757823
           path: integration-startup-services
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: d890ab476d1f1a8b6de799d6428e45b6af42a473
           path: integration-diagnose-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -2827,6 +2882,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: e5f0c045a17a0331f4d660d4d0147fca11dc67dc
           path: download-plan-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
@@ -2864,6 +2920,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-services
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 60764e67f390ea9dad5c91c3f41aad865d757823
           path: routing-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065

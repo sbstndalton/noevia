@@ -30,6 +30,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: 21c65f2039632a77a3827533429ff87c4a936f7b
           path: selected-core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020

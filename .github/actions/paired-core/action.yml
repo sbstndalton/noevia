@@ -24,6 +24,7 @@ runs:
       with:
         repository: sbstndalton/noevia-core
         token: ${{ inputs.read-token }}
+        persist-credentials: false
         ref: ${{ steps.ref.outputs.sha }}
         path: front-core
     - shell: bash

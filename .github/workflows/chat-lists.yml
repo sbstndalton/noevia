@@ -38,6 +38,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.core.outputs.sha }}
           path: core
       - name: Read the chat saves oracle's core pin (council p31-1)
@@ -52,6 +53,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.saves.outputs.sha }}
           path: core-saves
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020

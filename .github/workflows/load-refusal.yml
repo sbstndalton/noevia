@@ -37,6 +37,7 @@ jobs:
         with:
           repository: sbstndalton/noevia-core
           token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.oracle.outputs.sha }}
           path: oracle-core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
