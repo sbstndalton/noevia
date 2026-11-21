@@ -12,31 +12,35 @@
 
 use std::collections::BTreeSet;
 
-/// The quoted names inside `NAME = Object.freeze(new Set([ ... ]))`.
-fn js_set(src: &str, name: &str) -> BTreeSet<String> {
-    let start = src
-        .find(&format!("const {name} = Object.freeze(new Set(["))
-        .unwrap_or_else(|| panic!("{name} not found in rust-auth.cjs"));
-    let rest = &src[start..];
-    let end = rest.find("]))").unwrap();
-    rest[..end]
-        .split('\'')
-        .skip(1)
-        .step_by(2)
-        .map(str::to_string)
-        .collect()
-}
-
 #[test]
 fn node_refuses_exactly_what_rust_owns() {
     let Ok(core) = std::env::var("NOEVIA_CORE_CHECKOUT") else {
         eprintln!("NOEVIA_CORE_CHECKOUT not set: skipped");
         return;
     };
-    let src =
-        std::fs::read_to_string(std::path::Path::new(&core).join("server/rust-auth.cjs")).unwrap();
-    let node_tables = js_set(&src, "OWNED_TABLES");
-    let node_keys = js_set(&src, "OWNED_SETTING_KEYS");
+    let module = std::path::Path::new(&core).join("server/rust-auth.cjs");
+    let script = r#"
+      const { OWNED_TABLES, OWNED_SETTING_KEYS, FRONT_SETTING_KEYS } = require(process.argv[1]);
+      process.stdout.write(JSON.stringify([
+        [...OWNED_TABLES],
+        [...OWNED_SETTING_KEYS],
+        Object.keys(FRONT_SETTING_KEYS),
+      ]));
+    "#;
+    let out = std::process::Command::new("node")
+        .arg("-e")
+        .arg(script)
+        .arg(&module)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("node runs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let [node_tables, node_keys, front_keys]: [BTreeSet<String>; 3] =
+        serde_json::from_slice(&out.stdout).expect("Node guard exports three lists of names");
     // Shared on purpose: audit_events (both append). diary_connectors is the front's alone since
     // sbstndalton/noevia#2206, but core refuses it through FRONT_TABLES (even inside exempt()), not
     // OWNED_TABLES, as it does storage_connections, chatgpt_oauth_tokens and tool_policies; the
@@ -53,6 +57,16 @@ fn node_refuses_exactly_what_rust_owns() {
         .collect();
     assert_eq!(node_tables, rust_tables, "tables");
     assert_eq!(node_keys, rust_keys, "settings keys");
+    // Node must still be able to write switched keys while the Rust switch is off.
+    let flipped: Vec<&str> = server_store::SWITCHED_SETTING_KEYS
+        .iter()
+        .copied()
+        .filter(|k| node_keys.contains(*k) || front_keys.contains(*k))
+        .collect();
+    assert!(
+        flipped.is_empty(),
+        "core refuses switched settings keys {flipped:?} while Node still owns the switch-off path"
+    );
 }
 
 /// Every statement shape that writes an owned table must be recognised by Node's guard, not just
