@@ -23,7 +23,7 @@ use std::sync::Arc;
 pub const PATH: &str = "/api/admin/framing-settings";
 /// The switch: `1` answers the path in the front.
 pub const SWITCH: &str = "NOEVIA_RUST_FRAMING_SETTINGS";
-/// core `SETTINGS_KEY`; owned by Rust (server-store `OWNED_SETTING_KEYS`).
+/// core `SETTINGS_KEY`; written by Rust behind the switch (server-store `SWITCHED_SETTING_KEYS`).
 const KEY: &str = "framing:roles";
 const ROLE_MAX: usize = 200;
 const BRAIN_MIN: f64 = 0.0;
