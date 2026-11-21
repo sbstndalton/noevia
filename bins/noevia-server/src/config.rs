@@ -152,8 +152,8 @@ pub struct Config {
     /// (`NOEVIA_CHAT_PREPARE`, chat_prepare_shadow.rs); off by default, logs only.
     pub chat_prepare: crate::chat_prepare_shadow::Switch,
     /// Whether a handed-off Automatic turn is also read by the model decider, beside core's pick
-    /// (`NOEVIA_RUST_MODEL_DECIDER`, model_decider.rs); off by default, logs only. A value it cannot read
-    /// refuses startup.
+    /// (`NOEVIA_RUST_MODEL_DECIDER`, model_decider.rs); on unless `0`, and its pick is used when core's decision
+    /// model did not choose. A value it cannot read turns it off with one log line.
     pub model_decider: crate::model_decider::Switch,
     /// council p31-1: the native turn's title and usage saves answered by the front
     /// (`NOEVIA_RUST_CHAT_SAVES`, chat_saves.rs); off by default, a bad value refuses the start.
@@ -445,8 +445,12 @@ impl Config {
             crate::chat_native::Switch::parse(get("NOEVIA_CHAT_EXECUTOR").as_deref())?;
         let chat_prepare =
             crate::chat_prepare_shadow::Switch::parse(get("NOEVIA_CHAT_PREPARE").as_deref())?;
-        let model_decider =
-            crate::model_decider::Switch::parse(get(crate::model_decider::SWITCH).as_deref())?;
+        let (model_decider, readable) =
+            crate::model_decider::Switch::parse(get(crate::model_decider::SWITCH).as_deref());
+        if !readable {
+            // Fail closed to off; the value is not repeated.
+            eprintln!("model decider: the switch is not unset, 0 or 1; the decider is off");
+        }
         let chat_saves = crate::chat_saves::Switch::parse(
             get(crate::chat_saves::SWITCH).as_deref(),
             get(crate::chat_saves::USAGE_SWITCH).as_deref(),
@@ -857,27 +861,27 @@ mod front_routes_tests {
         ]
     }
 
-    /// `NOEVIA_RUST_MODEL_DECIDER` is off unless it says 1, and a value it cannot read refuses startup; it changes
-    /// no other switch.
+    /// `NOEVIA_RUST_MODEL_DECIDER` is on when unset or 1, off for 0, and a value it cannot read (an empty one too)
+    /// fails closed to off without refusing startup; it changes no other switch.
     #[test]
-    fn model_decider_is_off_by_default_and_a_bad_value_refuses_startup() {
+    fn model_decider_is_on_by_default_and_a_bad_value_fails_closed_to_off() {
         use crate::model_decider::Switch;
-        let off = lookup(&[UP, DATA]).unwrap();
-        assert_eq!(off.model_decider, Switch::Off);
+        let unset = lookup(&[UP, DATA]).unwrap();
+        assert_eq!(unset.model_decider, Switch::On);
         for (v, want) in [
-            ("", Switch::Off),
+            ("1", Switch::On),
             ("0", Switch::Off),
-            ("1", Switch::Observe),
+            ("", Switch::Off),
+            ("true", Switch::Off),
+            ("on", Switch::Off),
+            (" 1", Switch::Off),
+            ("2", Switch::Off),
         ] {
             let c = lookup(&[UP, DATA, ("NOEVIA_RUST_MODEL_DECIDER", v)]).unwrap();
             assert_eq!(c.model_decider, want, "{v:?}");
-            assert_eq!(c.chat_executor, off.chat_executor, "{v:?}");
-            assert_eq!(c.chat_prepare, off.chat_prepare, "{v:?}");
-            assert_eq!(c.switches(), off.switches(), "{v:?}");
-        }
-        for v in ["true", "on", "shadow"] {
-            let err = lookup(&[UP, DATA, ("NOEVIA_RUST_MODEL_DECIDER", v)]).unwrap_err();
-            assert!(err.contains("NOEVIA_RUST_MODEL_DECIDER"), "{v:?}: {err}");
+            assert_eq!(c.chat_executor, unset.chat_executor, "{v:?}");
+            assert_eq!(c.chat_prepare, unset.chat_prepare, "{v:?}");
+            assert_eq!(c.switches(), unset.switches(), "{v:?}");
         }
     }
 
