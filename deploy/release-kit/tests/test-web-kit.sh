@@ -242,6 +242,12 @@ check "a later switch the target's front does not name is refused too (a stale l
 sed -i '/^NOEVIA_RUST_DRIVE_TOOLS=/d' "$A/config/.env"; rbw "$B"
 check "an override line without its .env line is named as stale" '[ $rc = 0 ] && grep -qF "stale_override_lines=[NOEVIA_RUST_DRIVE_TOOLS ]" <<<"$out"'
 
+# noevia#3173: a switch already live (same value) before the cutover is put back, even if the target tree does not name it.
+cutover r5b; printf 'NOEVIA_RUST_DRIVE_TOOLS=1\n' >>"$B/.env"; cp -p "$B/.env" "$A/config/.env.bak.before-${V:0:7}"; (cd "$B" && sha256sum .env key-before.sha256 >SHA256SUMS); later NOEVIA_RUST_DRIVE_TOOLS 1 web; rbw "$B"
+check "a switch with its pre-cutover value is not refused (#3173) and is named" '[ $rc = 0 ] && grep -qF "rollback_keeps_pre_cutover_switches=[NOEVIA_RUST_DRIVE_TOOLS ]" <<<"$out" && grep -qx "NOEVIA_RUST_DRIVE_TOOLS=1" "$A/config/.env" && grep -q "^rollback=verified" <<<"$out"'
+cutover r5c; printf 'NOEVIA_RUST_DRIVE_TOOLS=1\n' >>"$B/.env"; cp -p "$B/.env" "$A/config/.env.bak.before-${V:0:7}"; (cd "$B" && sha256sum .env key-before.sha256 >SHA256SUMS); later NOEVIA_RUST_DRIVE_TOOLS shadow web; rbw "$B"
+check "a switch whose value changed after the cutover is still checked against the target (#3173)" '[ $rc != 0 ] && grep -qF "target_cannot_run_switches=[NOEVIA_RUST_DRIVE_TOOLS ]" <<<"$out"'
+
 cutover r6; sed -i "s/^COWORK_VERSION=.*/COWORK_VERSION=$OV/" "$A/config/.env"; rbw "$B"
 check "a live .env that does not name the release is refused" '[ $rc != 0 ] && grep -q "live_env_not_release_1111111" <<<"$out"'
 cutover r7; echo tampered >>"$B/.env"; rbw "$B"
