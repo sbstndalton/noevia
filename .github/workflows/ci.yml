@@ -58,16 +58,20 @@ jobs:
         with:
           node-version: 22
       - name: Verify merged Docling worker oracle (#1322)
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
-          curl -fsSL -o /tmp/docling-services.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/bbed9b8a5af9f66ea3133fd8ee5495013d11d6c7
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" -o /tmp/docling-services.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/bbed9b8a5af9f66ea3133fd8ee5495013d11d6c7
           echo 'd35a0351a98514411a0e87f112d041e53096b1cda6d3e3b409a4765f9601d9bb  /tmp/docling-services.tgz' | sha256sum -c -
           mkdir .ci-docling
           tar -xzf /tmp/docling-services.tgz -C .ci-docling --strip-components=1
       - name: Verify merged Laya worker oracle (#1326)
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
-          curl -fsSL -o /tmp/laya-services.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/920d57d82d8f4c817760255cff602e15ccc64448
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" -o /tmp/laya-services.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/920d57d82d8f4c817760255cff602e15ccc64448
           echo '540e14cf3e495e74387cb6f39b12395615b31e8737bf304e757a0d3ab8976ffd  /tmp/laya-services.tgz' | sha256sum -c -
           mkdir .ci-laya
           tar -xzf /tmp/laya-services.tgz -C .ci-laya --strip-components=1
@@ -83,6 +87,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: ${{ steps.model-kind-core.outputs.sha }}
           path: .ci-model-kind-core
       - name: The committed model-kind fixture is the pinned core's output
@@ -149,10 +154,12 @@ jobs:
           # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
           save-if: ${{ github.event_name == 'push' }}
       - name: Verify actual merged worker and production interpreter
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
           python3 -c 'import sys; assert sys.version_info[:2] == (3, 12)'
-          curl -fsSL -o /tmp/laya-services.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/920d57d82d8f4c817760255cff602e15ccc64448
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" -o /tmp/laya-services.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/920d57d82d8f4c817760255cff602e15ccc64448
           echo '540e14cf3e495e74387cb6f39b12395615b31e8737bf304e757a0d3ab8976ffd  /tmp/laya-services.tgz' | sha256sum -c -
           mkdir .ci-laya
           tar -xzf /tmp/laya-services.tgz -C .ci-laya --strip-components=1
@@ -192,10 +199,12 @@ jobs:
           # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
           save-if: ${{ github.event_name == 'push' }}
       - name: Verify actual merged worker and production interpreter
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
           python3 -c 'import sys; assert sys.version_info[:2] == (3, 12)'
-          curl -fsSL -o /tmp/docling-services.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/bbed9b8a5af9f66ea3133fd8ee5495013d11d6c7
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" -o /tmp/docling-services.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/bbed9b8a5af9f66ea3133fd8ee5495013d11d6c7
           echo 'd35a0351a98514411a0e87f112d041e53096b1cda6d3e3b409a4765f9601d9bb  /tmp/docling-services.tgz' | sha256sum -c -
           mkdir .ci-docling
           tar -xzf /tmp/docling-services.tgz -C .ci-docling --strip-components=1
@@ -206,13 +215,15 @@ jobs:
       # The retired extraction policy (extract.py, synthetic_pdfs.py) at the last services main that had
       # it, and the engine half the native policy drives (engine.py, isolated_worker.py).
       - name: Fetch the retired Python policy and the retained engine half
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
-          curl -fsSL -o /tmp/docling-policy.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/53b30a6a30a81690f3508b4b8dbe02ed616e4f34
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" -o /tmp/docling-policy.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/53b30a6a30a81690f3508b4b8dbe02ed616e4f34
           echo '9e128f2204b1b1e9d3a1ad06916c6bd93b8e2a83b64104b0b42b0e4c5ebe9f06  /tmp/docling-policy.tgz' | sha256sum -c -
           mkdir .ci-docling-policy
           tar -xzf /tmp/docling-policy.tgz -C .ci-docling-policy --strip-components=1
-          curl -fsSL -o /tmp/docling-engine.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/35b90f04b4964d550c21dd4fab80c06c50513fcf
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" -o /tmp/docling-engine.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/35b90f04b4964d550c21dd4fab80c06c50513fcf
           echo '39e63210788c75f5fdc5e8630000215f94fc56124b8065e127bc59ed54f6bce4  /tmp/docling-engine.tgz' | sha256sum -c -
           mkdir .ci-docling-engine
           tar -xzf /tmp/docling-engine.tgz -C .ci-docling-engine --strip-components=1
@@ -255,6 +266,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-web
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: ${{ steps.ref.outputs.sha }}
           path: web
       - run: python3 -m unittest tools/contracts/test_routes_check.py
@@ -262,6 +274,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-web
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           path: web-main
       - name: Advisory, noevia-web main
         continue-on-error: true
@@ -291,6 +304,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: ${{ steps.ref.outputs.sha }}
           path: core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -305,11 +319,13 @@ jobs:
       # (server/dav-parse.lock); build that ref, checksum-verified, as core's own CI does.
       - name: Build dav-parse.wasm at core's pinned noevia-rs ref
         working-directory: core
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
           eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' server/dav-parse.lock)"
           [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::dav-parse.lock NOEVIA_RS_REF is not a 40-char SHA"; exit 1; }
-          curl -fsSL "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
           echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/rs.tgz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/rs-pin" && tar -xzf "$RUNNER_TEMP/rs.tgz" --strip-components=1 -C "$RUNNER_TEMP/rs-pin"
           "$RUNNER_TEMP/rs-pin/tools/build-dav-parse-wasm.sh" "$PWD/server/wasm/dav-parse.wasm"
@@ -382,6 +398,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: ${{ steps.ref.outputs.sha }}
           path: core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -394,17 +411,21 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: Build dav-parse.wasm at core's pinned noevia-rs ref
         working-directory: core
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
           eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' server/dav-parse.lock)"
           [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::dav-parse.lock NOEVIA_RS_REF is not a 40-char SHA"; exit 1; }
-          curl -fsSL "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
           echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/rs.tgz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/rs-pin" && tar -xzf "$RUNNER_TEMP/rs.tgz" --strip-components=1 -C "$RUNNER_TEMP/rs-pin"
           "$RUNNER_TEMP/rs-pin/tools/build-dav-parse-wasm.sh" "$PWD/server/wasm/dav-parse.wasm"
           echo "$DAV_PARSE_WASM_SHA256  server/wasm/dav-parse.wasm" | sha256sum -c -
       # Front replays run behind the Core generation paired with this front (front-core.ref).
       - uses: ./.github/actions/paired-core
+        with:
+          read-token: ${{ secrets.NOEVIA_READ_TOKEN }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         if: runner.environment == 'github-hosted'
         with:
@@ -425,6 +446,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-web
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: ${{ steps.webref.outputs.sha }}
           path: web
       # Chat port S7: tests/chat_turn.rs replays tests/fixtures/node-chat-wire.v1.json, the paired Core's own
@@ -502,6 +524,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: ${{ steps.ref.outputs.sha }}
           path: core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -514,17 +537,21 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: Build dav-parse.wasm at core's pinned noevia-rs ref
         working-directory: core
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
           eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' server/dav-parse.lock)"
           [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::dav-parse.lock NOEVIA_RS_REF is not a 40-char SHA"; exit 1; }
-          curl -fsSL "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
           echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/rs.tgz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/rs-pin" && tar -xzf "$RUNNER_TEMP/rs.tgz" --strip-components=1 -C "$RUNNER_TEMP/rs-pin"
           "$RUNNER_TEMP/rs-pin/tools/build-dav-parse-wasm.sh" "$PWD/server/wasm/dav-parse.wasm"
           echo "$DAV_PARSE_WASM_SHA256  server/wasm/dav-parse.wasm" | sha256sum -c -
       # Front replays run behind the Core generation paired with this front (front-core.ref).
       - uses: ./.github/actions/paired-core
+        with:
+          read-token: ${{ secrets.NOEVIA_READ_TOKEN }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         if: runner.environment == 'github-hosted'
         with:
@@ -542,6 +569,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: ${{ steps.guard_ref.outputs.sha }}
           path: core-guard
       - name: Node's guard refuses exactly the tables and keys server-store owns
@@ -622,6 +650,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: ${{ steps.ref.outputs.sha }}
           path: core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -634,17 +663,21 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: Build dav-parse.wasm at core's pinned noevia-rs ref
         working-directory: core
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
           eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' server/dav-parse.lock)"
           [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::dav-parse.lock NOEVIA_RS_REF is not a 40-char SHA"; exit 1; }
-          curl -fsSL "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
           echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/rs.tgz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/rs-pin" && tar -xzf "$RUNNER_TEMP/rs.tgz" --strip-components=1 -C "$RUNNER_TEMP/rs-pin"
           "$RUNNER_TEMP/rs-pin/tools/build-dav-parse-wasm.sh" "$PWD/server/wasm/dav-parse.wasm"
           echo "$DAV_PARSE_WASM_SHA256  server/wasm/dav-parse.wasm" | sha256sum -c -
       # Front replays run behind the Core generation paired with this front (front-core.ref).
       - uses: ./.github/actions/paired-core
+        with:
+          read-token: ${{ secrets.NOEVIA_READ_TOKEN }}
       - name: The committed chat-list fixture is core.ref's route output (sbstndalton/noevia#1411)
         run: |
           set -euo pipefail
@@ -828,6 +861,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: ${{ steps.ref.outputs.sha }}
           path: core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -870,6 +904,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: ${{ steps.ref.outputs.sha }}
           path: core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -905,11 +940,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: ff8f314d7496e83d3b2d229089f8aabb4ddf67f9
           path: legacy-services
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           # noevia#2127: the oracle is recorded against services main (merged code). services#121 (role-key reader, changes ini.py) re-records it when it merges.
           ref: 0efed4e7cfb1f44aa7d4e5fb02252500ac03137a
           path: sections-services
@@ -966,11 +1003,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 2360cb51f6475122ba0aa3d32272849a63028d66
           path: prompts-services
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 6c233f4a05730ed5dccd7997ae601e9999eaa6d7
           path: prompts-runtime
       - name: Read actual merged core pin
@@ -983,6 +1022,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: ${{ steps.prompts-core.outputs.sha }}
           path: prompts-core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -1016,11 +1056,13 @@ jobs:
           python3 -m pip install -r prompts-runtime/model-manager/requirements.txt
           python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
       - name: Build independently pinned actual-core WASM prerequisite
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
           eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' prompts-core/server/dav-parse.lock)"
           [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]]
-          curl -fsSL "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/prompts-wasm.tgz"
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/prompts-wasm.tgz"
           echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/prompts-wasm.tgz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/prompts-wasm"
           tar -xzf "$RUNNER_TEMP/prompts-wasm.tgz" --strip-components=1 -C "$RUNNER_TEMP/prompts-wasm"
@@ -1082,6 +1124,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 26b4aa91eb0945602b63ad491668817802574bc4
           path: settings-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1129,6 +1172,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: bf552c19c761510d7353bcbeb5b8a7cd81ddf0da
           path: downloads-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1170,6 +1214,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           # noevia#1964/#1966: services#81 (no flat fallback, partial downloads count as models).
           ref: 54b8b51f2facbe85804e89cd944114fc7cd9d612
           path: model-delete-services
@@ -1218,6 +1263,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           # noevia#1318 slice 12: services feat/1318-native-draft-heads (the guard; routes unchanged).
           ref: 1c966cde911f9f0946b47052ffc039e5fc776495
           path: draft-heads-services
@@ -1272,6 +1318,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           # noevia#1318 slice 14: services feat/1318-native-search (the guard and the two private
           # calls; the routes are unchanged).
           ref: 2bbe5e1bd4ecbbc6c11b70c21f5af15953970fc0
@@ -1328,6 +1375,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: d475f427ffe6e0b9d44a3d1be2926eb7851801ea
           path: benchmark-overview-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1373,6 +1421,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: d475f427ffe6e0b9d44a3d1be2926eb7851801ea
           path: check-updates-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1419,6 +1468,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: d475f427ffe6e0b9d44a3d1be2926eb7851801ea
           path: bench-runner-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1472,6 +1522,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 1d44f5eefff4706b3a62788a0401fe676e770f1a
           path: validation-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1506,6 +1557,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 8db7b082e5c248900fdf75f07c0ed722c8743895
           path: settings-write-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1553,11 +1605,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 0a885dbb491af663279b5852b977f57c24103019
           path: backends-services
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 03ace5835f86b4457baef8c60510e9eb0e95bfbd
           path: fit-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1606,6 +1660,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 8ae55c97cad3d16137d0306040d5be22d224f916
           path: backend-control-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1653,6 +1708,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 42065fa0f173cd9f0d03d899b2a92e6b7db5a87b
           path: model-updates-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1704,6 +1760,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 419a72bdb3acc386baad6407ed02a634997d3abf
           path: model-detail-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1757,6 +1814,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 0863a9d63b664e70f40daa32a2ec239d8e2cca2f
           path: model-list-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1810,6 +1868,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 5f50d65f505140e0f71f6b9fa51b8d0a89a49f8b
           path: section-autoconfig-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1873,6 +1932,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: e5f0c045a17a0331f4d660d4d0147fca11dc67dc
           path: telemetry-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1917,11 +1977,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: e5f0c045a17a0331f4d660d4d0147fca11dc67dc
           path: observe-services
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 2360cb51f6475122ba0aa3d32272849a63028d66
           path: observe-prompts-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -1967,6 +2029,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 1d44f5eefff4706b3a62788a0401fe676e770f1a
           path: download-targets-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -2018,6 +2081,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 641c9c342256de69251097d4839d05ee41044fe0
           path: badges-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -2072,11 +2136,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 641c9c342256de69251097d4839d05ee41044fe0
           path: bench-runs-services
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 60764e67f390ea9dad5c91c3f41aad865d757823
           path: bench-paths-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -2132,11 +2198,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: ff8f314d7496e83d3b2d229089f8aabb4ddf67f9
           path: section-writes-services
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 60764e67f390ea9dad5c91c3f41aad865d757823
           path: startup-ready-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -2195,6 +2263,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: d890ab476d1f1a8b6de799d6428e45b6af42a473
           path: diagnose-services
       - name: Read unchanged actual core pin
@@ -2207,6 +2276,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: ${{ steps.diagnose-core.outputs.sha }}
           path: diagnose-core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -2235,11 +2305,13 @@ jobs:
           git -C diagnose-core show '${{ steps.diagnose-core.outputs.sha }}:server/package-lock.json' > "$dependency_root/package-lock.json"
           npm ci --prefix "$dependency_root" --no-fund --no-audit
       - name: Build unchanged actual-core WASM prerequisite
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
           eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' diagnose-core/server/dav-parse.lock)"
           [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]]
-          curl -fsSL "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/diagnose-wasm.tgz"
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/diagnose-wasm.tgz"
           echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/diagnose-wasm.tgz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/diagnose-wasm"
           tar -xzf "$RUNNER_TEMP/diagnose-wasm.tgz" --strip-components=1 -C "$RUNNER_TEMP/diagnose-wasm"
@@ -2370,6 +2442,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: bbed9b8a5af9f66ea3133fd8ee5495013d11d6c7
           path: legacy-services
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
@@ -2407,6 +2480,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: ${{ steps.ref.outputs.sha }}
           path: core
       - name: OCR front fixtures (synthetic-pdfs ocr-front vs core fixtures.py)
@@ -2445,6 +2519,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: ${{ steps.core.outputs.sha }}
           path: core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -2462,11 +2537,13 @@ jobs:
           # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
           save-if: ${{ github.event_name == 'push' }}
       - name: Build the independently checksum-pinned actual-core WASM
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
           eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' core/server/dav-parse.lock)"
           [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]]
-          curl -fsSL "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/reasoning-wasm.tgz"
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/reasoning-wasm.tgz"
           echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/reasoning-wasm.tgz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/reasoning-wasm"
           tar -xzf "$RUNNER_TEMP/reasoning-wasm.tgz" --strip-components=1 -C "$RUNNER_TEMP/reasoning-wasm"
@@ -2474,6 +2551,8 @@ jobs:
           echo "$DAV_PARSE_WASM_SHA256  core/server/wasm/dav-parse.wasm" | sha256sum -c -
       # Front replays run behind the Core generation paired with this front (front-core.ref).
       - uses: ./.github/actions/paired-core
+        with:
+          read-token: ${{ secrets.NOEVIA_READ_TOKEN }}
       - name: Checked-in corpus retains strict request-anchored calendar checks
         run: cargo test --locked -p replay calendar
       - name: Regenerate actual Node SQLite oracle and require its full contract
@@ -2527,6 +2606,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 32596e012c4e637427f70628c2bf861613302e1a
           path: telemetry-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -2560,6 +2640,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: eefbcbaeebd3f806c62dd5aea48036da8b20bfbf
           path: token-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
@@ -2600,12 +2681,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: eefbcbaeebd3f806c62dd5aea48036da8b20bfbf
           path: db-init-services
       # Existing prompt-store reader probes are bound to their own older actual Python source.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 2360cb51f6475122ba0aa3d32272849a63028d66
           path: db-init-prompts-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -2642,6 +2725,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 60764e67f390ea9dad5c91c3f41aad865d757823
           path: safe-defaults-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -2688,16 +2772,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 2360cb51f6475122ba0aa3d32272849a63028d66
           path: integration-prompts-services
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 60764e67f390ea9dad5c91c3f41aad865d757823
           path: integration-startup-services
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: d890ab476d1f1a8b6de799d6428e45b6af42a473
           path: integration-diagnose-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -2739,6 +2826,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: e5f0c045a17a0331f4d660d4d0147fca11dc67dc
           path: download-plan-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
@@ -2775,6 +2863,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
           ref: 60764e67f390ea9dad5c91c3f41aad865d757823
           path: routing-services
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065

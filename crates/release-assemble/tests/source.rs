@@ -320,6 +320,7 @@ fn fetch_remote_matches_the_shell() {
         let sh = shell(&tail, &[("work", &sh_work), ("dest", &sh_dest)], Some(&bin));
         let mut src = ProcessSource::new(repo.clone(), "qa".into(), full.clone(), rs_work);
         src.curl = curl.clone().into_os_string();
+        src.read_token = Some("qa-synthetic-read-token".into());
         let rs = src
             .fetch("noevia-web", &reference, sum, &rs_dest)
             .map_err(|e| format!("assemble-release: {e}"));
@@ -327,6 +328,20 @@ fn fetch_remote_matches_the_shell() {
         assert_eq!(walk(&rs_dest), walk(&sh_dest), "case {i}");
     }
     std::env::remove_var("CURL_FAIL");
+    // The repos are private: no read token is a refusal before any download, never an anonymous fetch.
+    let mut src = ProcessSource::new(
+        repo.clone(),
+        "qa".into(),
+        full.clone(),
+        d.path().join("wnt"),
+    );
+    src.curl = curl.into_os_string();
+    src.read_token = None;
+    let got = src.fetch("noevia-web", &reference, &good, &d.path().join("fnt"));
+    assert!(
+        matches!(&got, Err(e) if e.contains("no GitHub read token")),
+        "{got:?}"
+    );
 }
 
 /// The whole component step over a pre-cutover lock (everything `self`) against the real git repo.
