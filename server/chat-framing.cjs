@@ -9,6 +9,7 @@
 // structures tool output. Empty means "the configured decision service".
 const { cosine } = require('./tool-router.cjs');
 const { chatDestination } = require('./project-modes.cjs');
+const { createReread } = require('./shared-reread.cjs');
 
 const KINDS = Object.freeze(['search', 'action', 'idea', 'question', 'code']);
 const KIND_LABELS = Object.freeze({
@@ -51,21 +52,56 @@ function existingTags(chats) {
 }
 
 const SETTINGS_KEY = 'framing:roles';
+const MAX_SETTINGS_CHARS = 65536;
+const SETTINGS_OWNED_REFUSAL = Object.freeze({ error: 'Framing settings are owned by the Rust front.', code: 'RUST_FRAMING_SETTINGS_OWNED' });
 const ROLE_RE = /^[A-Za-z0-9._:/@+-]{0,200}$/;
 // #742: how many characters of linked chats' brain summaries one answer may get (features.brainContext).
 // The upgrade knob for bigger hardware: raise it, nothing else is hard-wired.
 const BRAIN_CONTEXT_CHARS = Object.freeze({ default: 2000, min: 0, max: 200000 });
 const brainChars = (v) => (Number.isInteger(v) && v >= BRAIN_CONTEXT_CHARS.min && v <= BRAIN_CONTEXT_CHARS.max ? v : BRAIN_CONTEXT_CHARS.default);
 /** framingRouterModel / framingReasonerModel: model ids, any provider, empty = default.
- *  brainContextChars: integer 0..200000, default 2000; omitted on save keeps the current value. */
-function createFramingSettings({ store, audit = () => {} }) {
-  let saved;
-  try { saved = JSON.parse(store.get(SETTINGS_KEY) || 'null'); } catch { saved = null; }
-  const get = () => ({ framingRouterModel: saved?.framingRouterModel || '', framingReasonerModel: saved?.framingReasonerModel || '',
-    brainContextChars: brainChars(saved?.brainContextChars) });
+ *  brainContextChars: integer 0..200000, default 2000; omitted on save keeps the current value.
+ *  Re-reads the settings row through shared-reread.cjs so writes from the Rust front
+ *  (NOEVIA_RUST_FRAMING_SETTINGS=1) take effect immediately without a Node restart. */
+function createFramingSettings({ store, audit = () => {}, env = process.env }) {
+  const parse = (raw) => {
+    try { return JSON.parse(raw || 'null'); } catch { return null; }
+  };
+  const saved = createReread({
+    signal: () => {
+      const raw = store.get(SETTINGS_KEY);
+      if (raw === undefined || raw === null) return 'u:';
+      if (typeof raw !== 'string') return 'o:';
+      if (raw.length > MAX_SETTINGS_CHARS) return 'oversize:';
+      return `s:${raw}`;
+    },
+    load: (token) => (token.startsWith('s:') ? parse(token.slice(2)) : null),
+    fallback: () => null,
+  });
+  const get = () => {
+    const current = saved.current();
+    return { framingRouterModel: current?.framingRouterModel || '', framingReasonerModel: current?.framingReasonerModel || '',
+      brainContextChars: brainChars(current?.brainContextChars) };
+  };
+  // A save that omits brainContextChars keeps the stored value. It reads the row fresh and never falls
+  // back to the default when writing: a failed read or an unreadable/oversize row refuses the save
+  // (503) instead of storing 2000 over the real value. No row at all is the default, as before.
+  const currentBrainCharsForWrite = () => {
+    const unreadable = () => Object.assign(Error('The current framing settings could not be read; nothing was saved. Try again.'), { status: 503 });
+    let raw;
+    try { raw = store.get(SETTINGS_KEY); } catch { throw unreadable(); }
+    if (raw === undefined || raw === null) return BRAIN_CONTEXT_CHARS.default;
+    if (typeof raw !== 'string' || raw.length > MAX_SETTINGS_CHARS) throw unreadable();
+    const row = parse(raw);
+    if (!row || typeof row !== 'object') throw unreadable();
+    return brainChars(row.brainContextChars);
+  };
   return {
     get,
     save(value, actor) {
+      if (env?.NOEVIA_RUST_FRAMING_SETTINGS === '1') {
+        throw Object.assign(Error(SETTINGS_OWNED_REFUSAL.error), { status: 503, code: SETTINGS_OWNED_REFUSAL.code });
+      }
       const next = {};
       for (const key of ['framingRouterModel', 'framingReasonerModel']) {
         const v = value?.[key] ?? '';
@@ -76,9 +112,9 @@ function createFramingSettings({ store, audit = () => {} }) {
         const n = value.brainContextChars;
         if (!Number.isInteger(n) || n < BRAIN_CONTEXT_CHARS.min || n > BRAIN_CONTEXT_CHARS.max) throw Object.assign(Error(`brainContextChars must be a whole number from ${BRAIN_CONTEXT_CHARS.min} to ${BRAIN_CONTEXT_CHARS.max}.`), { status: 400 });
         next.brainContextChars = n;
-      } else next.brainContextChars = get().brainContextChars;
+      } else next.brainContextChars = currentBrainCharsForWrite();
       store.set(SETTINGS_KEY, JSON.stringify(next));
-      saved = next;
+      saved.invalidate();
       audit('framing.roles', actor, next);
       return get();
     },
@@ -215,4 +251,4 @@ function readPreferences(dir) {
   return Object.fromEntries(PREFERENCE_KEYS.map((k) => [k, data?.[k] === true]));
 }
 
-module.exports = { createChatFraming, createFramingSettings, normalizeFrame, existingTags, readPreferences, KINDS, NONE };
+module.exports = { createChatFraming, createFramingSettings, normalizeFrame, existingTags, readPreferences, KINDS, NONE, SETTINGS_OWNED_REFUSAL };

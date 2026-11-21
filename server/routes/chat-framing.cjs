@@ -7,6 +7,7 @@
 //   GET/PUT /api/admin/framing-settings   { framingRouterModel, framingReasonerModel }    admin
 // Returns true when it handled the request. Auth and CSRF run before routes are mounted.
 
+const { SETTINGS_OWNED_REFUSAL } = require('../chat-framing.cjs');
 const PREFERENCES_PATH = '/api/chat-framing/preferences';
 const PREFERENCES_REFUSAL = Object.freeze({ error: 'Chat framing preferences are owned by the Rust front.', code: 'RUST_FRAMING_PREFERENCES_OWNED' });
 // Runs before authentication/workspace initialization in index.cjs. Invalid URLs
@@ -22,7 +23,7 @@ function refuseOwnedPreferences(req, res, { parseRequestUrl, json }) {
  * @param {object} deps
  * @param {{ get: Function, save: Function }} deps.settings
  */
-function createChatFramingRoutes({ json, readJson, settings }) {
+function createChatFramingRoutes({ json, readJson, settings, env = process.env }) {
   return async function chatFramingRoutes(req, res, { path, authn }) {
     if (path === '/api/chat-framing/suggest') {
       if (!authn) return json(res, 401, { error: 'Sign in required' }), true;
@@ -36,6 +37,7 @@ function createChatFramingRoutes({ json, readJson, settings }) {
       return json(res, 503, PREFERENCES_REFUSAL), true;
     }
     if (path === '/api/admin/framing-settings') {
+      if (env?.NOEVIA_RUST_FRAMING_SETTINGS === '1') return json(res, 503, SETTINGS_OWNED_REFUSAL), true;
       if (!authn || authn.user.role !== 'admin') return json(res, 403, { error: 'Administrator required' }), true;
       if (!['GET', 'PUT'].includes(req.method)) return json(res, 405, { error: 'method not allowed' }), true;
       try {
