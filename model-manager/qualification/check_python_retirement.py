@@ -74,7 +74,7 @@ class Retirement(unittest.TestCase):
         self.assertTrue(all(Path(name).name == name and name.endswith(".py")
                             for name in manifest["files"]))
         docker = (HERE.parent / "Dockerfile").read_text()
-        self.assertIn("--checksum=sha256:" + manifest["sha256"], docker)
+        self.assertIn('echo "' + manifest["sha256"] + '  /tmp/python-oracle.tar.gz" | sha256sum -c -', docker)
         self.assertIn("/tar.gz/" + manifest["ref"], docker)
 
     def test_production_has_no_oracle_dependency(self):

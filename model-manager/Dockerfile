@@ -16,7 +16,11 @@ ARG NOEVIA_RS_SHA256=e9a8f9bffa84e3363ebcc97aee0e70710dd5fd6a1a1a2ff8511fec68817
 # toolchain so the build never downloads components it does not need.
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=8
 WORKDIR /src
-ADD https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/${NOEVIA_RS_REF} /tmp/noevia-rs.tar.gz
+RUN --mount=type=secret,id=gh_read,required=true apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends curl >/dev/null \
+ && printf 'Authorization: Bearer %s\n' "$(cat /run/secrets/gh_read)" \
+  | curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -H @- -o /tmp/noevia-rs.tar.gz \
+    "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/${NOEVIA_RS_REF}"
 RUN echo "${NOEVIA_RS_SHA256}  /tmp/noevia-rs.tar.gz" | sha256sum -c - \
  && tar -xzf /tmp/noevia-rs.tar.gz --strip-components=1 \
  && rm /tmp/noevia-rs.tar.gz \
@@ -65,7 +69,11 @@ ARG LEGACY_ORACLE_REF=76a8e682a8cb0f02f9df5363281bbe0ede381d5b
 ARG LEGACY_ORACLE_SHA256=f2725e2a564b0a920ac5645ed81d2427b08d927749a0e842e5784e4996a6dd5c
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=8
 WORKDIR /src
-ADD https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/${LEGACY_ORACLE_REF} /tmp/legacy-oracle.tar.gz
+RUN --mount=type=secret,id=gh_read,required=true apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends curl >/dev/null \
+ && printf 'Authorization: Bearer %s\n' "$(cat /run/secrets/gh_read)" \
+  | curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -H @- -o /tmp/legacy-oracle.tar.gz \
+    "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/${LEGACY_ORACLE_REF}"
 RUN echo "${LEGACY_ORACLE_SHA256}  /tmp/legacy-oracle.tar.gz" | sha256sum -c - \
  && tar -xzf /tmp/legacy-oracle.tar.gz --strip-components=1 \
  && rm /tmp/legacy-oracle.tar.gz \
@@ -82,8 +90,11 @@ COPY --from=legacy-builder /src/target/release/model-files /usr/local/bin/model-
 COPY --from=legacy-builder /src/target/release/model-autoconfig /usr/local/bin/model-autoconfig
 COPY --from=legacy-builder /src/target/release/noevia-model-manager /usr/local/bin/noevia-model-manager
 COPY LICENSE ./
-# Historical source is fetched only in this test-only stage, never kept as application code.
-ADD --checksum=sha256:f3c62670d50380937377a4a1cb06bf8b2bed2cbe0acd14d169a7998a0355f225 https://codeload.github.com/sbstndalton/noevia-services/tar.gz/ce1af82e055397df715ae837fa7cd393f02281c7 /tmp/python-oracle.tar.gz
+# Historical source is fetched only in this test-only stage, never kept as application code. The repo is private:
+# the fetch reads the BuildKit secret gh_read (never an ARG, ENV or layer), then the pinned sha256 is checked.
+RUN --mount=type=secret,id=gh_read,required=true python -c "import sys, urllib.request; t = open('/run/secrets/gh_read').read().strip(); r = urllib.request.urlopen(urllib.request.Request(sys.argv[1], headers={'Authorization': 'Bearer ' + t}), timeout=120); open('/tmp/python-oracle.tar.gz', 'wb').write(r.read())" \
+    https://codeload.github.com/sbstndalton/noevia-services/tar.gz/ce1af82e055397df715ae837fa7cd393f02281c7 \
+ && echo "f3c62670d50380937377a4a1cb06bf8b2bed2cbe0acd14d169a7998a0355f225  /tmp/python-oracle.tar.gz" | sha256sum -c -
 COPY qualification/restore_python_oracle.py qualification/python-oracle.json ./qualification/
 RUN python qualification/restore_python_oracle.py /tmp/python-oracle.tar.gz /srv \
  && rm /tmp/python-oracle.tar.gz

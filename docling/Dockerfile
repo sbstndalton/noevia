@@ -4,7 +4,11 @@ ARG NOEVIA_RS_REF=31152ee3eb12372ac8bd6be2e5cd9ed0be0c51c4
 ARG NOEVIA_RS_SHA256=e9a8f9bffa84e3363ebcc97aee0e70710dd5fd6a1a1a2ff8511fec68817af19f
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 WORKDIR /src
-ADD https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/${NOEVIA_RS_REF} /tmp/noevia-rs.tar.gz
+RUN --mount=type=secret,id=gh_read,required=true apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends curl >/dev/null \
+ && printf 'Authorization: Bearer %s\n' "$(cat /run/secrets/gh_read)" \
+  | curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -H @- -o /tmp/noevia-rs.tar.gz \
+    "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/${NOEVIA_RS_REF}"
 RUN echo "${NOEVIA_RS_SHA256}  /tmp/noevia-rs.tar.gz" | sha256sum -c - \
  && tar -xzf /tmp/noevia-rs.tar.gz --strip-components=1 \
  && rm /tmp/noevia-rs.tar.gz \
