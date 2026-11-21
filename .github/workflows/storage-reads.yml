@@ -38,6 +38,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
           ref: ${{ steps.core.outputs.sha }}
           path: core
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -101,17 +103,21 @@ jobs:
         working-directory: core/server
       - name: Build dav-parse.wasm at core's pinned noevia-rs ref
         working-directory: core
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
           eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' server/dav-parse.lock)"
           [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]]
-          curl -fsSL "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
           echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/rs.tgz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/rs-pin" && tar -xzf "$RUNNER_TEMP/rs.tgz" --strip-components=1 -C "$RUNNER_TEMP/rs-pin"
           "$RUNNER_TEMP/rs-pin/tools/build-dav-parse-wasm.sh" "$PWD/server/wasm/dav-parse.wasm"
           echo "$DAV_PARSE_WASM_SHA256  server/wasm/dav-parse.wasm" | sha256sum -c -
       # Front replays run behind the Core generation paired with this front (front-core.ref).
       - uses: ./.github/actions/paired-core
+        with:
+          read-token: ${{ secrets.NOEVIA_READ_TOKEN }}
       - name: "List/read differential: native routes vs core routes/storage.cjs on synthetic DAV + S3"
         # Real gate, row projection, endpoint policy, engine and owned outbound child (release
         # build: the child's pre-READY limits cap its address space) against the actual Node route
