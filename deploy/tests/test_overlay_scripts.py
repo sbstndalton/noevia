@@ -392,6 +392,10 @@ exec "@REAL_SED@" "$@"
         for name in ('MISSING_RUNNING_DIR', 'FAIL_TOOL', 'FAIL_PWD', 'FAIL_MODE', 'TRUNCATED_MANIFEST'):
             environ.pop(name, None)
         environ.pop('INJECT_GZIP_FAILURE', None)
+        # A synthetic read token file: an rs stage is built with it as the gh_read BuildKit secret, by path.
+        token = self.temp / 'gh-read-token'
+        token.write_text('qa-synthetic-read-token\n')
+        environ['NOEVIA_READ_TOKEN_FILE'] = str(token)
         environ.update(env or {})
         return subprocess.run(['bash', str(self.script), self.NEW], env=environ, capture_output=True, text=True, timeout=60)
 
@@ -1093,7 +1097,11 @@ class RsStage(unittest.TestCase):
         result, df = self.stage(f'FROM rust AS x\nARG NOEVIA_RS_REF={self.REF}\nARG NOEVIA_RS_SHA256={self.SUM}\nRUN pip install evil\n')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('STAGE 1', result.stdout)
-        self.assertIn(f'tar.gz/{self.REF} ', df)
+        self.assertIn(f'tar.gz/{self.REF}"\n', df)
+        # noevia-rs is private: the fetch reads the gh_read BuildKit secret, header on curl's stdin (never an ARG/ADD).
+        self.assertIn('RUN --mount=type=secret,id=gh_read,required=true apt-get update -qq \\\n', df)
+        self.assertIn("printf 'Authorization: Bearer %s\\n' \"$(cat /run/secrets/gh_read)\"", df)
+        self.assertNotIn('ADD ', df)
         self.assertIn(f'echo "{self.SUM}  /tmp/noevia-rs.tar.gz" | sha256sum -c - \\\n', df)
         self.assertIn('cargo build --release --locked -p tenant-assertion-cli', df)
         # The builder image is pinned by registry digest, not a movable tag (#1145).
@@ -1133,9 +1141,10 @@ class RsStage(unittest.TestCase):
 
     @staticmethod
     def rust_run(df):
-        """The Rust stage's single RUN instruction, continuation lines joined as Docker joins them."""
+        """The Rust stage's build RUN instruction (after the authenticated fetch RUN), continuation lines joined as
+        Docker joins them."""
         stage = df.split('\nFROM cowork-diary:rollback-before-diary-overlay\n')[0]
-        run = stage[stage.index('\nRUN ') + 5:]
+        run = stage[stage.index('\nRUN echo ') + 5:]
         return run.replace('\\\n', ' ')
 
     def test_a_release_with_the_leaf_smoke_builds_every_declared_leaf_into_the_bundle(self):
@@ -1156,7 +1165,8 @@ class RsStage(unittest.TestCase):
         self.assertEqual(checked.returncode, 0, checked.stderr)
         self.assertEqual([l for l in df.splitlines() if l.startswith('COPY --from=')],
                          ['COPY --from=tenant-assertion /out/ /usr/local/bin/'])
-        self.assertEqual(df.count('\nRUN '), 3, df)  # the Rust stage RUN, the stale-binary rm and the overlay's rm -rf
+        # the Rust stage's authenticated fetch and build RUNs, the stale-binary rm and the overlay's rm -rf
+        self.assertEqual(df.count('\nRUN '), 4, df)
         self.assertTrue(df.rstrip().endswith(OVERLAY_TAIL.rstrip()), df)
         self.assertNotIn('pip', df)
 
