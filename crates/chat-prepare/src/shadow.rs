@@ -78,6 +78,36 @@ pub struct ShadowTurn<'a> {
     pub catalogue: Option<Catalogue<'a>>,
 }
 
+/// `chat.cjs` `CODE_ROUTE_NOTE` (#1604): appended to the system message of a non-compaction turn
+/// routed to the `code` role.
+pub const CODE_ROUTE_NOTE: &str = "For commands and code: before answering, check that it does exactly what was asked and nothing more (for example, when files are asked for, directories must not appear in the output). When asked why something can mislead or fail, name the concrete mechanism in one sentence.";
+
+/// Retrieval facts supplied to [`compare_with`] for a project with knowledge files.
+#[derive(Clone, Copy)]
+pub struct ShadowRetrieval<'a> {
+    pub files_block: Option<&'a str>,
+    pub not_ready: &'a [crate::sources::NotReady],
+    pub partial_reads: &'a [crate::sources::Partial],
+    pub reply_sources: &'a [JValue],
+    pub injected_sources: &'a [JValue],
+}
+
+/// Optional inputs that lift the corresponding [`Verdict::Skip`] reasons in [`compare_with`] while
+/// keeping [`compare`] unchanged for callers that only pass [`ShadowTurn`].
+#[derive(Default, Clone, Copy)]
+pub struct ShadowExtras<'a> {
+    /// When true, a turn routed to `code` appends [`CODE_ROUTE_NOTE`] instead of skipping `code-route`.
+    pub code_route: bool,
+    /// Project Code tasks for a project with `sharedContext` enabled (`None`: skip `shared-context`).
+    pub code_tasks: Option<&'a [JValue]>,
+    /// Free chat attachments project (`getProject(chatProjectId(body.chatId))`; `None`: skip `context-project`).
+    pub context_project: Option<&'a JValue>,
+    /// Pre-computed retrieval facts for a project with knowledge files (`None`: skip `files`).
+    pub retrieval: Option<ShadowRetrieval<'a>>,
+    /// Served `(base, longVariant)` pairs for `Context: High` (`None`: skip `context-profile`).
+    pub long_pairs: Option<&'a [(String, String)]>,
+}
+
 /// The settings table's `reasoning_effort_default` and `auto_sampling_presets_enabled` values
 /// (`undefined`: no row; `null`: SQL NULL), see [`crate::route::RouteTurn`].
 #[derive(Debug, Clone, Copy)]
@@ -147,9 +177,12 @@ impl Verdict {
     }
 }
 
-/// Why a turn is not covered, read from core's frame and the request, or the chat frame block it
-/// carries (`Ok(None)`: none).
-fn covered(t: &ShadowTurn<'_>) -> Result<Option<(PartKind, String)>, &'static str> {
+/// Why a turn is not covered, read from core's frame and the request, or the trailing parts it
+/// carries (the confirmed chat frame block, and when enabled `CODE_ROUTE_NOTE`).
+fn covered(
+    t: &ShadowTurn<'_>,
+    extras: &ShadowExtras<'_>,
+) -> Result<Vec<(PartKind, String)>, &'static str> {
     let (body, frame) = (t.body, t.frame);
     let turn = frame.get("turn");
     if !turn.is_object() || !matches!(frame.get("messages"), JValue::Arr(_)) {
@@ -158,15 +191,15 @@ fn covered(t: &ShadowTurn<'_>) -> Result<Option<(PartKind, String)>, &'static st
     if turn.get("compactOnly") == &JValue::Bool(true) || body.get("compactOnly").truthy() {
         return Err("compact");
     }
-    let project = project_of(t)?;
+    let project = project_of(t, extras)?;
     match project {
         // P7c: a project with no skills (frame.skills as chat.cjs builds it for none).
         Some(_) if text(frame.get("skills")) != NO_SKILLS => return Err("skills"),
         None if !frame.get("skills").is_nullish() => return Err("skills"),
         _ => {}
     }
-    // An Automatic turn routed to the Code role carries chat.cjs's CODE_ROUTE_NOTE (not built here).
-    if frame.get("role").as_str() == Some("code") {
+    let is_code_route = frame.get("role").as_str() == Some("code");
+    if is_code_route && !extras.code_route {
         return Err("code-route");
     }
     let space = body.get("spaceId");
@@ -201,11 +234,20 @@ fn covered(t: &ShadowTurn<'_>) -> Result<Option<(PartKind, String)>, &'static st
             free_chats: free,
         }),
     });
+    let mut trailing = Vec::new();
     match (stored, t.chat_framing, t.brain_context) {
-        (None, _, _) => Ok(None),
-        (Some(f), Some(true), Some(false)) => Ok(frame::frame_part(Some(&f))),
-        _ => Err("frame"),
+        (None, _, _) => {}
+        (Some(f), Some(true), Some(false)) => {
+            if let Some(p) = frame::frame_part(Some(&f)) {
+                trailing.push(p);
+            }
+        }
+        _ => return Err("frame"),
     }
+    if is_code_route {
+        trailing.push((PartKind::Other("codeRoute"), CODE_ROUTE_NOTE.to_string()));
+    }
+    Ok(trailing)
 }
 
 /// `frame.skills` of a project turn with no instruction skills.
@@ -220,7 +262,10 @@ fn text(v: &JValue) -> String {
 /// ran in (`turn.projectId`); covered is the request's own stored project (not a free chat's
 /// attachments project) with no knowledge files (no retrieval, no source waits or notes), no
 /// sharing into Chat (no Code tasks part), no attached images (no vision step).
-fn project_of<'a>(t: &ShadowTurn<'a>) -> Result<Option<&'a JValue>, &'static str> {
+fn project_of<'a>(
+    t: &ShadowTurn<'a>,
+    extras: &ShadowExtras<'a>,
+) -> Result<Option<&'a JValue>, &'static str> {
     let id = t.frame.get("turn").get("projectId");
     if id.is_nullish() {
         return if t.body.get("projectId").truthy() {
@@ -229,17 +274,21 @@ fn project_of<'a>(t: &ShadowTurn<'a>) -> Result<Option<&'a JValue>, &'static str
             Ok(None)
         };
     }
-    if !t.body.get("projectId").truthy() {
-        return Err("context-project");
-    }
-    let project = t
-        .project
-        .filter(|p| p.get("id") == id && t.body.get("projectId") == id)
-        .ok_or("project-store")?;
-    if matches!(project.get("files"), JValue::Arr(f) if !f.is_empty()) {
+    let project = if t.body.get("projectId").truthy() {
+        t.project
+            .filter(|p| p.get("id") == id && t.body.get("projectId") == id)
+            .ok_or("project-store")?
+    } else {
+        extras
+            .context_project
+            .filter(|p| p.get("id") == id)
+            .ok_or("context-project")?
+    };
+    if matches!(project.get("files"), JValue::Arr(f) if !f.is_empty()) && extras.retrieval.is_none()
+    {
         return Err("files");
     }
-    if crate::shared::read(project).0 {
+    if crate::shared::read(project).0 && extras.code_tasks.is_none() {
         return Err("shared-context");
     }
     if matches!(project.get("assets"), JValue::Arr(a) if !a.is_empty()) {
@@ -259,12 +308,17 @@ fn first_difference(a: &str, b: &str) -> usize {
 
 /// Builds the messages natively and compares them with core's frame.
 pub fn compare(t: &ShadowTurn<'_>) -> Verdict {
-    let trailing: Vec<(PartKind, String)> = match covered(t) {
-        Ok(part) => part.into_iter().collect(),
+    compare_with(t, &ShadowExtras::default())
+}
+
+/// Like [`compare`], with optional [`ShadowExtras`] for code-route, shared-context, context-project,
+/// knowledge-file retrieval, and high-context profile turns.
+pub fn compare_with(t: &ShadowTurn<'_>, extras: &ShadowExtras<'_>) -> Verdict {
+    let trailing = match covered(t, extras) {
+        Ok(parts) => parts,
         Err(reason) => return Verdict::Skip(reason),
     };
-    // Covered: the request's own stored project, or none.
-    let project = project_of(t).ok().flatten();
+    let project = project_of(t, extras).ok().flatten();
     let Some(now) = t.frame.get("startedAt").as_num() else {
         return Verdict::Skip("frame");
     };
@@ -279,6 +333,7 @@ pub fn compare(t: &ShadowTurn<'_>) -> Verdict {
     };
     let instructions = account::read(t.instructions);
     let memory = memory::read(t.memory);
+    let ret = extras.retrieval;
     let turn = Turn {
         instructions: &instructions,
         memory: &memory,
@@ -291,10 +346,10 @@ pub fn compare(t: &ShadowTurn<'_>) -> Verdict {
         known_tool,
         project: project.map(|project| ProjectTurn {
             project,
-            code_tasks: &[],
-            files_block: None,
-            not_ready: &[],
-            partial_reads: &[],
+            code_tasks: extras.code_tasks.unwrap_or(&[]),
+            files_block: ret.and_then(|r| r.files_block),
+            not_ready: ret.map_or(&[], |r| r.not_ready),
+            partial_reads: ret.map_or(&[], |r| r.partial_reads),
             skills: &[],
         }),
         trailing: &trailing,
@@ -325,12 +380,12 @@ pub fn compare(t: &ShadowTurn<'_>) -> Verdict {
         }
     }
     if ours.len() == core.len() {
-        let (chat, turn) = chat_and_turn(t, project);
+        let (chat, turn) = chat_and_turn(t, project, extras);
         let mut fields = vec![("chat", chat), ("turn", turn)];
         if let Some(settings) = t.settings {
             fields.extend(route_fields(t, settings, project.unwrap_or(&JValue::Null)));
         }
-        if let Ok(model) = model_field(t, project) {
+        if let Ok(model) = model_field(t, project, extras) {
             fields.push(("model", model));
         }
         if let Some(c) = &t.catalogue {
@@ -354,7 +409,7 @@ pub fn compare(t: &ShadowTurn<'_>) -> Verdict {
         return Verdict::Skip("settings");
     }
     if ours.len() == core.len() {
-        if let Err(reason) = model_field(t, project) {
+        if let Err(reason) = model_field(t, project, extras) {
             // The same for the model: everything compared is core's, the model was not.
             return Verdict::Skip(reason);
         }
@@ -397,13 +452,18 @@ fn or<'v>(a: &'v JValue, b: &'v JValue) -> &'v JValue {
 /// (recent-writes.cjs, in first-seen order), the title facts (chat-title.cjs), and the turn's
 /// message, space, record flag (#679), idle limit (createChatHandler's default 120 s) and its
 /// empty sources (no retrieval without a project).
-fn chat_and_turn(t: &ShadowTurn<'_>, project: Option<&JValue>) -> (JValue, JValue) {
+fn chat_and_turn(
+    t: &ShadowTurn<'_>,
+    project: Option<&JValue>,
+    extras: &ShadowExtras<'_>,
+) -> (JValue, JValue) {
     let body = t.body;
     let null = JValue::Null;
+    let explicit_project = body.get("projectId").truthy() && project.is_some();
     // A project turn without a chat id gets a new one (chat.cjs: `p-${Date.now()}-${Math.random()...}`):
     // core's, read from its frame (the random part cannot be made again here).
     let chat_id = match project {
-        Some(_) if !body.get("chatId").truthy() => {
+        Some(_) if explicit_project && !body.get("chatId").truthy() => {
             let made = t.frame.get("chat").get("id");
             if new_chat_id(made, t.frame.get("startedAt")) {
                 made
@@ -441,19 +501,20 @@ fn chat_and_turn(t: &ShadowTurn<'_>, project: Option<&JValue>) -> (JValue, JValu
         (
             "grantScope",
             JValue::from(match project_id.as_str() {
-                // `${body.projectId ? 'project' : 'context'}:${project.id}`: a covered project is the request's.
-                Some(id) => format!("project:{id}"),
+                Some(id) if explicit_project => format!("project:{id}"),
+                Some(id) => format!("context:{id}"),
                 None => format!("space:{}", space_text.unwrap_or("free")),
             }),
         ),
         (
             "grantHolder",
-            match project {
-                Some(_) => obj(vec![
+            if explicit_project {
+                obj(vec![
                     ("kind", JValue::from("project")),
                     ("id", project_id.clone()),
-                ]),
-                None => obj(vec![("kind", JValue::from("free"))]),
+                ])
+            } else {
+                obj(vec![("kind", JValue::from("free"))])
             },
         ),
         ("recentWrites", JValue::Arr(writes)),
@@ -464,7 +525,14 @@ fn chat_and_turn(t: &ShadowTurn<'_>, project: Option<&JValue>) -> (JValue, JValu
                     "chatId",
                     JValue::from(body.get("chatId").as_str().unwrap_or("")),
                 ),
-                ("listId", project_id.clone()),
+                (
+                    "listId",
+                    if explicit_project {
+                        project_id.clone()
+                    } else {
+                        null.clone()
+                    },
+                ),
                 (
                     "firstMessage",
                     JValue::from(chat_turn::title::first_user_message(history, message)),
@@ -481,6 +549,10 @@ fn chat_and_turn(t: &ShadowTurn<'_>, project: Option<&JValue>) -> (JValue, JValu
         && !diary
         && !body.get("compactOnly").truthy()
         && t.workspace;
+    let (reply_sources, injected_sources) = match extras.retrieval {
+        Some(r) => (r.reply_sources.to_vec(), r.injected_sources.to_vec()),
+        None => (Vec::new(), Vec::new()),
+    };
     let turn = obj(vec![
         ("message", JValue::from(message)),
         ("spaceId", or(space, &null).clone()),
@@ -492,8 +564,8 @@ fn chat_and_turn(t: &ShadowTurn<'_>, project: Option<&JValue>) -> (JValue, JValu
         (
             "sources",
             obj(vec![
-                ("reply", JValue::Arr(Vec::new())),
-                ("injected", JValue::Arr(Vec::new())),
+                ("reply", JValue::Arr(reply_sources)),
+                ("injected", JValue::Arr(injected_sources)),
             ]),
         ),
     ]);
@@ -531,25 +603,44 @@ fn new_chat_id(id: &JValue, started_at: &JValue) -> bool {
 /// with Context: High (`context-profile`: the long-context pick), an Automatic turn whose roles
 /// were not read or name no model for the role (`roles`). Known limit: auto-roles.json saved
 /// between core's read and this one shows as a `model` diff.
-fn model_field(t: &ShadowTurn<'_>, project: Option<&JValue>) -> Result<JValue, &'static str> {
-    // long-profile.cjs normalizeProfile(project?.contextProfile) === 'high' (only that moves the model).
-    if project.is_some_and(crate::reroute::context_high) {
+fn model_field(
+    t: &ShadowTurn<'_>,
+    project: Option<&JValue>,
+    extras: &ShadowExtras<'_>,
+) -> Result<JValue, &'static str> {
+    let high = project.is_some_and(crate::reroute::context_high);
+    if high && extras.long_pairs.is_none() {
         return Err("context-profile");
     }
-    if t.frame.get("auto") == &JValue::Bool(true) {
+    let base = if t.frame.get("auto") == &JValue::Bool(true) {
         let role = t.frame.get("role").as_str().ok_or("roles")?;
         let model = t.roles.ok_or("roles")?.get(role);
-        return if model.truthy() {
-            Ok(model.clone())
+        if model.truthy() {
+            model.clone()
         } else {
-            Err("roles")
-        };
+            return Err("roles");
+        }
+    } else {
+        match project.map(|p| p.get("model")) {
+            Some(model) if model.truthy() => model.clone(),
+            // chat.cjs: no project model on the local default provider: `lastLoadedModel()`.
+            _ => t.last_loaded.map(JValue::from).ok_or("manual-default")?,
+        }
+    };
+    if high {
+        if let (Some(base_str), Some(pairs)) = (base.as_str(), extras.long_pairs) {
+            let lp: Vec<long_profile::Pair> = pairs
+                .iter()
+                .map(|(b, l)| long_profile::Pair {
+                    base: b.clone(),
+                    long: l.clone(),
+                })
+                .collect();
+            let picked = long_profile::pick(base_str, long_profile::Profile::High, &lp);
+            return Ok(JValue::from(picked.model));
+        }
     }
-    match project.map(|p| p.get("model")) {
-        Some(model) if model.truthy() => Ok(model.clone()),
-        // chat.cjs: no project model on the local default provider: `lastLoadedModel()`.
-        _ => t.last_loaded.map(JValue::from).ok_or("manual-default"),
-    }
+    Ok(base)
 }
 
 /// The frame's per-tool facts for the tools core offered (`tools`, in its order; P7f): `writes`

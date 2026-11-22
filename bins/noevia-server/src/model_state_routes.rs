@@ -299,7 +299,7 @@ fn status_value(row: &Value) -> Option<String> {
 }
 
 /// llamacpp-manager.cjs `isAvailable`.
-fn available(row: &Value) -> bool {
+pub(crate) fn available(row: &Value) -> bool {
     matches!(status_value(row).as_deref(), Some("loaded" | "sleeping"))
 }
 

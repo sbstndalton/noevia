@@ -162,6 +162,32 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     }
     // Track R8: an account the native executor runs (chat_native.rs; NOEVIA_CHAT_EXECUTOR, off by default).
     let native = target == TURN_PATH && crate::chat_native::wanted(app, &authn.user.id);
+    // Port worker 6: native chat turn preparation (NOEVIA_RUST_CHAT_PREPARE=1, strict opt-in).
+    // Covered turns prepare and run entirely in the Rust front without calling Node; uncovered
+    // turns return Defer and fall through cleanly to Core's `/internal/chat/turn`.
+    if native && app.config.chat_prepare_native {
+        let preparing = crate::chat_prepare_native::try_serve(app, &authn, &bytes);
+        let Some(outcome) = chat_admission::until_lost(&lease, preparing).await else {
+            return chat_admission::lost_answer(chat_admission::Gate::Chat);
+        };
+        if let crate::chat_prepare_native::Outcome::Response(res) = outcome {
+            return if chat_wire::is_ndjson(res.headers()) {
+                let Some((stream, completed)) =
+                    chat_admission::until_lost(&lease, chat_wire::stream_with_completion(res))
+                        .await
+                else {
+                    return chat_admission::lost_answer(chat_admission::Gate::Chat);
+                };
+                chat_admission::hold_until_end(
+                    stream,
+                    lease,
+                    chat_admission::OnLoss::FrameUnless(FAILED_FRAME, completed),
+                )
+            } else {
+                chat_admission::hold_until_end(res, lease, chat_admission::OnLoss::Abort)
+            };
+        }
+    }
     // Track R8 P7a: the request body again (shared, not copied), for the native preparation in
     // shadow (logs only).
     let bytes = bytes::Bytes::from(bytes);

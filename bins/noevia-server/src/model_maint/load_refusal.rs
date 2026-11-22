@@ -973,9 +973,15 @@ impl super::Maint {
         if !self.loads.rust {
             return self.node.load_refusal(model).await;
         }
-        let budget = match &self.loads.budget {
-            Some(bridge) => bridge.budget().await,
-            None => None,
+        let budget = if let Some((crate::inference_budget::Mode::Native, reader)) =
+            self.inference_budget.as_ref()
+        {
+            reader.budget_gib().await
+        } else {
+            match &self.loads.budget {
+                Some(bridge) => bridge.budget().await,
+                None => None,
+            }
         };
         decide(
             self,

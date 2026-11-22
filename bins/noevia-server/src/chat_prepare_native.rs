@@ -1,0 +1,1863 @@
+//! Native chat turn preparation (`NOEVIA_RUST_CHAT_PREPARE=1`, port worker 6): prepares covered
+//! `POST /api/chat` turns directly in the Rust front and hands the resulting `Prepared` frame and
+//! pre-handoff NDJSON events straight to [`crate::chat_native::serve_prepared`] without calling
+//! Node's `/internal/chat/turn`.
+//!
+//! Strict opt-in, default OFF:
+//! - unset, `""`, or `"0"` => OFF (100% unchanged Node hand-off);
+//! - `"1"` => ON (requires `NOEVIA_CHAT_EXECUTOR` to be `native` or `native:<account id>,...`;
+//!   refuses startup if `NOEVIA_CHAT_EXECUTOR` is `node`);
+//! - any other value => refuses startup without echoing the value.
+//!
+//! Fail-closed scope boundary:
+//! - Covers local default-provider turns (`DEFAULT_PROVIDER_ID`, no bearer key) when `compactOnly`
+//!   is falsy, `spaceId` does not start with `diary`, no external/ChatGPT/machine provider is
+//!   active, `routingModes`/`stepSupervision`/`toolGate` are off, `systemOneRouting` is off (or
+//!   unavailable), no `brainContext` block is owed on a framed chat, no attached images or
+//!   instruction skills exist on the project, no write/once-only tools are offered (write tools
+//!   defer to Core so chat-wide grant checks and rs#566 held-approval turn fences remain on Core),
+//!   and the tool list is not narrowed (`more_tools`).
+//! - Handles free-chat turns (Automatic & Manual, including Manual-default via engine `/v1/models`
+//!   adoption and confirmed `chatFrame`), project turns (no files, readable text files via native
+//!   `filesContext`, `sharedContext` Code tasks, `Context: High` long-profile pick, and free-chat
+//!   attachments context projects), pre-stream JSON refusals (404 missing project, 400 missing
+//!   auto roles / no model, 409 stale roles / non-chat model), and `CODE_ROUTE_NOTE`.
+//! - Any uncovered feature or unreadable required store returns [`Outcome::Defer`] so `chat_turn`
+//!   falls back cleanly to Core's `/internal/chat/turn`.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::{Duration, Instant};
+
+use axum::body::Body;
+use axum::http::{Response, StatusCode};
+use chat_prepare::offer::{self, OfferInput, ToolTurn};
+use chat_prepare::retrieval::{self, Answer as RetrievalAnswer, Loaded};
+use chat_prepare::roles::{
+    creative_move_is_free, is_chat_generation_model, missing_roles, stale_roles_error, Role,
+};
+use chat_prepare::shadow::{ShadowRetrieval, CODE_ROUTE_NOTE};
+use chat_prepare::toolboxes::{Toolbox, Writes};
+use chat_prepare::tools_mode::{is_public_tool_name, PRIVATE_CORE_TOOLS};
+use chat_prepare::{account, effort, frame, history, memory, prepare, router, sampling, sources};
+use chat_prepare::{PartKind, ProjectTurn, Turn};
+use js_json::{wtf16, JValue};
+use project_retrieval::context::{self as ret_ctx, FileIn};
+use server_auth::Identity;
+use server_features::Feature;
+use sha2::{Digest, Sha256};
+
+use crate::{reply, App};
+
+/// Environment switch for native chat turn preparation (strict opt-in, default OFF).
+pub const SWITCH: &str = "NOEVIA_RUST_CHAT_PREPARE";
+/// Secret-free static startup log emitted once when native chat prepare is enabled.
+pub const STARTUP_LOG: &str = "chat prepare: native (NOEVIA_RUST_CHAT_PREPARE=1)";
+
+/// Core `index.cjs` `HISTORY_CAP`.
+const HISTORY_CAP: usize = 1000;
+/// Core `chat.cjs` `createChatHandler` default `streamIdleMs`.
+const STREAM_IDLE_MS: f64 = 120_000.0;
+/// Core `rust-chat-native.cjs` `PREPARED_VERSION`.
+const PREPARED_VERSION: f64 = 1.0;
+/// Core `llamacpp-manager.cjs` `load()` launch/readiness bounds.
+const LOAD_START_TIMEOUT: Duration = Duration::from_secs(120);
+const LOAD_READY_TIMEOUT: Duration = Duration::from_secs(120);
+const LOAD_POLL_INTERVAL: Duration = Duration::from_millis(200);
+/// Core `llamacpp-manager.cjs` `health()` `/props` request timeout and concurrency bound.
+const PROPS_TIMEOUT: Duration = Duration::from_secs(8);
+const PROPS_CONCURRENCY: usize = 4;
+/// Bound on the in-process unsupported-tools model set (CRIT bounded state).
+const MAX_UNSUPPORTED_MODELS: usize = 256;
+
+/// Strict parser for [`SWITCH`]: unset, empty or `0` is off; `1` is on; anything else refuses
+/// startup without echoing the invalid value.
+pub fn parse_switch(raw: Option<&str>) -> Result<bool, String> {
+    match raw.map(str::trim) {
+        None | Some("") | Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        Some(_) => Err(format!("{SWITCH} must be unset, 0 or 1")),
+    }
+}
+
+/// What [`try_serve`] decided.
+pub enum Outcome {
+    /// Answered natively (200 NDJSON stream or 400/404/409 JSON refusal).
+    Response(Response<Body>),
+    /// Uncovered feature or unreadable input: fall back to Node `/internal/chat/turn`.
+    Defer(&'static str),
+}
+
+/// One row of the local engine's served catalogue (`servedCatalogue()`), built without Node.
+#[derive(Debug, Clone)]
+pub struct CatalogueRow {
+    pub name: String,
+    pub labels: Vec<String>,
+    pub loaded: bool,
+    pub long_variant: Option<String>,
+    pub long_loaded: bool,
+}
+
+/// Native served catalogue snapshot plus the first loaded chat model (for `last_loaded` adoption).
+#[derive(Debug, Clone)]
+pub struct EngineCatalogue {
+    pub rows: Vec<CatalogueRow>,
+    pub first_loaded: Option<String>,
+}
+
+impl EngineCatalogue {
+    pub fn as_jvalue(&self) -> JValue {
+        JValue::Arr(
+            self.rows
+                .iter()
+                .map(|r| {
+                    let mut fields = vec![
+                        ("name".to_string(), JValue::Str(r.name.clone())),
+                        (
+                            "labels".to_string(),
+                            JValue::Arr(r.labels.iter().map(|l| JValue::Str(l.clone())).collect()),
+                        ),
+                        ("loaded".to_string(), JValue::Bool(r.loaded)),
+                    ];
+                    if let Some(lv) = &r.long_variant {
+                        fields.push(("longVariant".to_string(), JValue::Str(lv.clone())));
+                        fields.push(("longLoaded".to_string(), JValue::Bool(r.long_loaded)));
+                    }
+                    JValue::Obj(fields)
+                })
+                .collect(),
+        )
+    }
+
+    pub fn long_pairs(&self) -> Vec<(String, String)> {
+        self.rows
+            .iter()
+            .filter_map(|r| {
+                r.long_variant
+                    .as_ref()
+                    .map(|lv| (r.name.clone(), lv.clone()))
+            })
+            .collect()
+    }
+}
+
+/// Builds the local engine's served catalogue directly from `app.config.sizing.listing()` (no Node
+/// call) and adopts the first loaded chat model into `app.config.maint` if none is recorded yet.
+pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
+    let sizing = Arc::clone(&app.config.sizing);
+    if sizing.kind() != server_stats::Kind::LlamaCpp {
+        return None;
+    }
+    let listing = sizing.listing().await;
+    crate::model_state_routes::data_rows(&listing)?;
+    let cat = tokio::task::spawn_blocking(move || {
+        let raw = crate::model_state_routes::data_rows(&listing)?;
+        let rows: Vec<_> = raw
+            .iter()
+            .filter(|r| crate::model_state_routes::id_of(r).is_some())
+            .collect();
+        let presets = sizing
+            .presets_path()
+            .and_then(|p| crate::model_sizing::read_presets(p).ok());
+        let pairs = crate::model_state_routes::long_pairs(raw, presets.as_ref());
+        let long_of: HashSet<&str> = pairs.iter().map(|(l, _)| l.as_str()).collect();
+        let long_for: HashMap<&str, &str> = pairs
+            .iter()
+            .map(|(l, b)| (b.as_str(), l.as_str()))
+            .collect();
+        let router_loaded: HashSet<String> = rows
+            .iter()
+            .filter(|r| crate::model_state_routes::available(r))
+            .filter_map(|r| crate::model_state_routes::id_of(r))
+            .collect();
+        let mut out = Vec::new();
+        let mut first_loaded: Option<String> = None;
+        for row in rows {
+            let Some(id) = crate::model_state_routes::id_of(row) else {
+                continue;
+            };
+            if crate::model_state_routes::hash_id(&id) || long_of.contains(id.as_str()) {
+                continue;
+            }
+            let labels: Vec<String> = crate::model_state_routes::native_labels(row)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            let loaded = router_loaded.contains(&id);
+            let serving = labels.iter().any(|l| l == "embeddings" || l == "reranking");
+            if loaded && !serving && first_loaded.is_none() {
+                first_loaded = Some(id.clone());
+            }
+            let long_variant = long_for.get(id.as_str()).map(|s| (*s).to_owned());
+            let long_loaded = long_variant
+                .as_deref()
+                .is_some_and(|lv| router_loaded.contains(lv));
+            out.push(CatalogueRow {
+                name: id,
+                labels,
+                loaded,
+                long_variant,
+                long_loaded,
+            });
+        }
+        Some(EngineCatalogue {
+            rows: out,
+            first_loaded,
+        })
+    })
+    .await
+    .ok()
+    .flatten()?;
+    if let Some(first) = &cat.first_loaded {
+        app.config.maint.adopt_last_loaded(first);
+    }
+    Some(cat)
+}
+
+/// Returns the front's `last_loaded` model, adopting the first loaded chat model from the local
+/// engine's `/v1/models` if none has been recorded yet (fixes `skip manual-default` on fresh boot).
+pub async fn resolve_last_loaded(app: &App) -> Option<String> {
+    if let Some(existing) = app.config.maint.last_loaded() {
+        return Some(existing);
+    }
+    let cat = served_catalogue_and_loaded(app).await?;
+    app.config.maint.last_loaded().or(cat.first_loaded)
+}
+
+/// Native port of core `llamacpp-manager.cjs` `health()`: queries the local llama.cpp router's
+/// `/models` and per-loaded-model `/props?model=<id>&autoload=false` (bounded concurrency 4) and
+/// returns `{ manager: "llamacpp", version: null, all_models_loaded: [...] }`.
+pub async fn engine_health(app: &App) -> Option<JValue> {
+    let router = app.config.maint.router.as_ref()?;
+    let reply = router.models(None).await.ok()?;
+    if !reply.ok {
+        return None;
+    }
+    let data = crate::model_maint::router::rows(&reply.body)?;
+    let loaded: Vec<(
+        String,
+        bool,
+        Option<serde_json::Value>,
+        Option<serde_json::Value>,
+    )> = data
+        .iter()
+        .filter(|m| {
+            matches!(
+                m.get("status")
+                    .and_then(|s| s.get("value"))
+                    .and_then(serde_json::Value::as_str),
+                Some("loaded" | "sleeping")
+            )
+        })
+        .filter_map(|m| {
+            let id = m.get("id").and_then(serde_json::Value::as_str)?.to_owned();
+            let sleeping = m
+                .get("status")
+                .and_then(|s| s.get("value"))
+                .and_then(serde_json::Value::as_str)
+                == Some("sleeping");
+            let args = m.get("status").and_then(|s| s.get("args")).cloned();
+            let meta = m.get("meta").cloned();
+            Some((id, sleeping, args, meta))
+        })
+        .collect();
+
+    let mut entries = Vec::with_capacity(loaded.len());
+    for chunk in loaded.chunks(PROPS_CONCURRENCY) {
+        let futs = chunk.iter().map(|(id, sleeping, args, meta)| async move {
+            let q = format!(
+                "/props?model={}&autoload=false",
+                crate::gdrive::encode_uri_component(id)
+            );
+            let props = router.get(&q, None, PROPS_TIMEOUT).await.ok();
+            let props_ok = props.as_ref().is_some_and(|p| p.ok);
+            let body = props.and_then(|p| p.body);
+            let ctx = if props_ok {
+                body.as_ref()
+                    .and_then(|b| b.pointer("/default_generation_settings/n_ctx"))
+                    .and_then(serde_json::Value::as_i64)
+                    .filter(|n| *n > 0)
+            } else {
+                None
+            };
+            let slots = if props_ok {
+                body.as_ref()
+                    .and_then(|b| b.get("total_slots"))
+                    .and_then(serde_json::Value::as_i64)
+                    .filter(|n| *n > 0)
+            } else {
+                None
+            };
+            let build_info = if props_ok {
+                body.as_ref()
+                    .and_then(|b| b.get("build_info"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            } else {
+                None
+            };
+            let profile_json = serde_json::json!([id, args, meta]).to_string();
+            let profile_hash = sha256_hex(profile_json.as_bytes());
+            let mut recipe = vec![("native_profile".to_string(), JValue::Str(profile_hash))];
+            if let Some(c) = ctx {
+                #[allow(clippy::cast_precision_loss)]
+                recipe.push(("ctx_size".to_string(), JValue::Num(c as f64)));
+            }
+            let mut row = vec![
+                ("model_name".to_string(), JValue::Str(id.clone())),
+                ("loaded".to_string(), JValue::Bool(true)),
+            ];
+            if *sleeping {
+                row.push(("sleeping".to_string(), JValue::Bool(true)));
+            }
+            row.push(("backend_alive".to_string(), JValue::Bool(props_ok)));
+            row.push(("recipe_options".to_string(), JValue::Obj(recipe)));
+            #[allow(clippy::cast_precision_loss)]
+            row.push((
+                "slots".to_string(),
+                slots.map_or(JValue::Null, |s| JValue::Num(s as f64)),
+            ));
+            row.push((
+                "engineVersion".to_string(),
+                build_info.map_or(JValue::Null, JValue::Str),
+            ));
+            JValue::Obj(row)
+        });
+        let chunk_out = futures_util::future::join_all(futs).await;
+        entries.extend(chunk_out);
+    }
+
+    Some(JValue::obj([
+        ("manager", JValue::Str("llamacpp".into())),
+        ("version", JValue::Null),
+        ("all_models_loaded", JValue::Arr(entries)),
+    ]))
+}
+
+/// Native port of core `llamacpp-manager.cjs` `load(model, {}, signal, { lease })` for a turn
+/// that already holds its admission lease.
+pub async fn engine_load(app: &App, model: &str, lease_token: Option<&str>) -> bool {
+    let Some(router) = app.config.maint.router.as_ref() else {
+        return false;
+    };
+    if let Ok(before) = router.models(None).await {
+        if before.ok {
+            if let Some(rows) = crate::model_maint::router::rows(&before.body) {
+                let sleeping = rows.iter().any(|m| {
+                    m.get("id").and_then(serde_json::Value::as_str) == Some(model)
+                        && m.get("status")
+                            .and_then(|s| s.get("value"))
+                            .and_then(serde_json::Value::as_str)
+                            == Some("sleeping")
+                });
+                if sleeping {
+                    app.config.maint.adopt_last_loaded(model);
+                    return true;
+                }
+            }
+        }
+    }
+    let payload = serde_json::json!({ "model": model });
+    let mut headers: Vec<(axum::http::header::HeaderName, axum::http::HeaderValue)> = Vec::new();
+    if let Some(token) = lease_token {
+        if let Ok(val) = axum::http::HeaderValue::from_str(token) {
+            headers.push((
+                axum::http::header::HeaderName::from_static("x-noevia-lease"),
+                val,
+            ));
+        }
+    }
+    let Ok(started) = router
+        .request_with(
+            reqwest::Method::POST,
+            "/models/load",
+            Some(&payload),
+            None,
+            &headers,
+            LOAD_START_TIMEOUT,
+        )
+        .await
+    else {
+        return false;
+    };
+    let already_running = started.status == 400
+        && started.body.as_ref().is_some_and(|b| {
+            b.to_string()
+                .to_ascii_lowercase()
+                .contains("already running")
+        });
+    if !started.ok && !already_running {
+        return false;
+    }
+    let deadline = Instant::now() + LOAD_READY_TIMEOUT;
+    while Instant::now() < deadline {
+        let Ok(listing) = router.models(None).await else {
+            return false;
+        };
+        if !listing.ok {
+            return false;
+        }
+        let Some(rows) = crate::model_maint::router::rows(&listing.body) else {
+            return false;
+        };
+        let entry = rows
+            .iter()
+            .find(|m| m.get("id").and_then(serde_json::Value::as_str) == Some(model));
+        let Some(entry) = entry else {
+            return false;
+        };
+        let val = entry
+            .get("status")
+            .and_then(|s| s.get("value"))
+            .and_then(serde_json::Value::as_str);
+        if matches!(val, Some("loaded" | "sleeping")) {
+            app.config.maint.adopt_last_loaded(model);
+            return true;
+        }
+        let failed = entry
+            .get("status")
+            .and_then(|s| s.get("failed"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        if failed || val == Some("unloaded") {
+            return false;
+        }
+        tokio::time::sleep(LOAD_POLL_INTERVAL).await;
+    }
+    false
+}
+
+/// In-process set of models whose chat template was observed to reject tools (bounded to
+/// [`MAX_UNSUPPORTED_MODELS`]), replacing `/internal/chat/native/tools-allowed` and
+/// `/internal/chat/native/tools-unsupported` under native chat prepare.
+fn unsupported_tools_set() -> &'static RwLock<HashSet<String>> {
+    static SET: OnceLock<RwLock<HashSet<String>>> = OnceLock::new();
+    SET.get_or_init(|| RwLock::new(HashSet::new()))
+}
+
+pub fn template_allows_tools(model: &str) -> bool {
+    unsupported_tools_set()
+        .read()
+        .ok()
+        .is_none_or(|s| !s.contains(model))
+}
+
+pub fn mark_tools_unsupported(model: &str) {
+    if model.is_empty() || model.len() > 256 {
+        return;
+    }
+    if let Ok(mut s) = unsupported_tools_set().write() {
+        if s.len() < MAX_UNSUPPORTED_MODELS {
+            s.insert(model.to_owned());
+        }
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    let digest = h.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+/// Full toolbox catalogue with complete OpenAI tool schemas for [`chat_prepare::offer`].
+pub struct FullCatalogue {
+    pub boxes: Vec<Toolbox>,
+    pub writes: HashSet<String>,
+    pub oauth_ids: Vec<String>,
+}
+
+#[cfg(feature = "rust-storage-reads")]
+fn mcp_configured_in_env() -> bool {
+    ["MCP_SERVERS", "MCP_SERVER_URL"]
+        .iter()
+        .any(|k| std::env::var(k).ok().is_some_and(|v| !v.trim().is_empty()))
+}
+
+#[cfg(feature = "rust-storage-reads")]
+async fn load_full_catalogue(app: &Arc<App>) -> Option<FullCatalogue> {
+    let handle = crate::mcp_discovery_backend::handle(app);
+    let facts = if crate::chat_facts_native::native() || app.config.chat_prepare_native {
+        match crate::chat_facts_native::facts(app).await {
+            Some(f) => f,
+            None if handle.is_none() && !mcp_configured_in_env() => {
+                let a = Arc::clone(app);
+                tokio::task::spawn_blocking(move || {
+                    let harness_enabled = crate::code_routes::feature(&a, Feature::CodeHarness);
+                    let has_repositories =
+                        !code_harness::service::parse_repos(&a.config.code.repos).is_empty();
+                    Arc::new(crate::chat_facts_native::build(
+                        &crate::chat_facts_native::Inputs {
+                            kiwix: false,
+                            offered: &|_| true,
+                            harness_enabled,
+                            has_repositories,
+                        },
+                    ))
+                })
+                .await
+                .ok()?
+            }
+            None => return None,
+        }
+    } else {
+        let dir = app.config.data_dir.clone()?;
+        let file = dir.join(crate::mcp_discovery::FACTS_FILE);
+        let snap = tokio::task::spawn_blocking(move || {
+            crate::snapshot::read(
+                &file,
+                crate::mcp_discovery::FACTS_KIND,
+                crate::identity::now_ms(),
+            )
+            .ok()
+        })
+        .await
+        .ok()
+        .flatten()?;
+        let parsed = wtf16::parse(std::str::from_utf8(&snap.raw).ok()?).ok()?;
+        Arc::new(parsed)
+    };
+    let snap = match handle {
+        Some(h) => Some((h, crate::mcp_discovery::discovered(h).await?)),
+        None if !mcp_configured_in_env() => None,
+        None => return None,
+    };
+    let mut boxes: Vec<Toolbox> = Vec::new();
+    let mut writes: HashSet<String> = HashSet::new();
+    let mut oauth_ids: Vec<String> = Vec::new();
+
+    if let JValue::Arr(builtin) = facts.get("builtin") {
+        for b in builtin {
+            let Some(tb) = parse_toolbox(b, false) else {
+                continue;
+            };
+            collect_writes(&tb, &mut writes);
+            boxes.push(tb);
+        }
+    }
+    // Collect MCP boxes from discovery snapshot (complete OpenAI tool schemas).
+    if let Some((handle, snap)) = snap {
+        let internal_id = snap
+            .servers
+            .iter()
+            .find(|s| s.spec.auth == "internal")
+            .map(|s| s.spec.id.as_str());
+        for s in &snap.servers {
+            if s.spec.auth == "oauth" {
+                oauth_ids.push(s.spec.id.clone());
+            }
+        }
+        for b in &snap.boxes {
+            let Some(id) = b.get("id").as_str() else {
+                continue;
+            };
+            if !handle.offered(id) {
+                continue;
+            }
+            let Some(mut tb) = parse_toolbox(b, true) else {
+                continue;
+            };
+            if internal_id.is_some() && tb.server.as_deref() == internal_id {
+                tb.in_app = true;
+            }
+            collect_writes(&tb, &mut writes);
+            boxes.push(tb);
+        }
+    }
+
+    Some(FullCatalogue {
+        boxes,
+        writes,
+        oauth_ids,
+    })
+}
+
+#[cfg(not(feature = "rust-storage-reads"))]
+async fn load_full_catalogue(_app: &Arc<App>) -> Option<FullCatalogue> {
+    None
+}
+
+#[cfg(feature = "rust-storage-reads")]
+fn parse_toolbox(v: &JValue, mcp_default_source: bool) -> Option<Toolbox> {
+    let id = v.get("id").as_str()?.to_owned();
+    let label = v.get("label").as_str().unwrap_or(&id).to_owned();
+    let source = v
+        .get("source")
+        .as_str()
+        .unwrap_or(if mcp_default_source { "mcp" } else { "builtin" })
+        .to_owned();
+    let in_app = v.get("inApp") == &JValue::Bool(true)
+        || v.get("in_app") == &JValue::Bool(true)
+        || source == "builtin";
+    let server = v.get("server").as_str().map(str::to_owned);
+    let tools = match v.get("tools") {
+        JValue::Arr(list) => list.clone(),
+        _ => Vec::new(),
+    };
+    let reads = match v.get("reads") {
+        JValue::Arr(list) => list
+            .iter()
+            .filter_map(|x| x.as_str().map(str::to_owned))
+            .collect(),
+        _ => Vec::new(),
+    };
+    Some(Toolbox {
+        id,
+        label,
+        source,
+        in_app,
+        server,
+        tools,
+        reads,
+    })
+}
+
+#[cfg(feature = "rust-storage-reads")]
+fn collect_writes(tb: &Toolbox, out: &mut HashSet<String>) {
+    for tool in &tb.tools {
+        let Some(name) = tool.get("function").get("name").as_str() else {
+            continue;
+        };
+        let is_read = tb.reads.iter().any(|r| r == name);
+        if !is_read || chat_prepare::toolboxes::never_standing(name) {
+            out.insert(name.to_owned());
+        }
+    }
+}
+
+/// Prepared native project retrieval output (owned, for both native prepare and shadow compare).
+pub struct PreparedRetrieval {
+    pub loaded: Loaded,
+    pub files_block: Option<String>,
+    pub not_ready: Vec<sources::NotReady>,
+    pub partial_reads: Vec<sources::Partial>,
+    pub reply_sources: Vec<JValue>,
+    pub injected_sources: Vec<JValue>,
+    pub coverage_warning: String,
+}
+
+impl PreparedRetrieval {
+    pub fn as_shadow(&self) -> ShadowRetrieval<'_> {
+        ShadowRetrieval {
+            files_block: self.files_block.as_deref(),
+            not_ready: &self.not_ready,
+            partial_reads: &self.partial_reads,
+            reply_sources: &self.reply_sources,
+            injected_sources: &self.injected_sources,
+        }
+    }
+}
+
+/// Runs native verbatim/non-indexed `filesContext` for a project's readable text files.
+/// Returns `Err(reason)` (fail closed to Node) if any file is waiting/processing, has document
+/// notices, has an active RAG vector index (multi-file large RAG stays on Node unless small/verbatim),
+/// or cannot be read cleanly.
+pub fn prepare_project_files(
+    user_dir: &Path,
+    project: &JValue,
+    message: &str,
+    user_id: &str,
+    multimodal_enabled: bool,
+) -> Result<Option<PreparedRetrieval>, &'static str> {
+    let files = retrieval::items(project.get("files"));
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let project_id = project.get("id").as_str().ok_or("files")?;
+    // Fail closed if any file is waiting/processing (source jobs live in Core) or has
+    // document-specific extraction notices (document-sources.cjs).
+    for f in files {
+        if sources::is_waiting(f).map_err(|_| "files")? {
+            return Err("files-waiting");
+        }
+        if f.get("document").is_object() || f.get("pdf").is_object() {
+            return Err("files-document");
+        }
+    }
+    if multimodal_enabled {
+        return Err("files-multimodal");
+    }
+    // Load external source texts via symlink-safe bounded reader (`server_projects::sources::text`).
+    let mut external_texts: HashMap<String, String> = HashMap::new();
+    for f in files {
+        if let Some(r) = f.get("textRef").as_str() {
+            if r.len() == 64 && r.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                if let Ok(t) = server_projects::sources::text(user_dir, project_id, f) {
+                    external_texts.insert(r.to_owned(), t);
+                }
+            }
+        }
+    }
+    let loaded =
+        retrieval::load(project, &|r| external_texts.get(r).cloned()).map_err(|_| "files")?;
+    // If the project has any instruction-skill candidate, defer to Core's skills router.
+    if !chat_prepare::skills::list(&loaded.stored)
+        .map_err(|_| "skills")?
+        .is_empty()
+    {
+        return Err("skills");
+    }
+    let Some(req) = retrieval::request(&loaded, message, user_id, false).map_err(|_| "files")?
+    else {
+        return Ok(None);
+    };
+    // If any readable file is larger than DIRECT_INJECT_MAX AND a RAG vector index exists for
+    // this project, defer to Core so vector retrieval runs instead of verbatim head truncation.
+    let has_large = req.files.iter().any(|s| {
+        let len = s
+            .file
+            .get("content")
+            .as_str()
+            .map_or(0, |c| c.encode_utf16().count());
+        len > ret_ctx::DIRECT_INJECT_MAX
+    });
+    if has_large {
+        let safe_id: String = project_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        let idx = user_dir.join(format!("rag-{safe_id}.sqlite"));
+        if idx.exists() {
+            return Err("files-rag-index");
+        }
+    }
+    let file_ins: Vec<FileIn> = req
+        .files
+        .iter()
+        .map(|s| FileIn {
+            name: s.file.get("name").as_str().unwrap_or_default().to_owned(),
+            content: s
+                .file
+                .get("content")
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            notice: None,
+            attachment_reason: s
+                .file
+                .get("attachment")
+                .get("reason")
+                .as_str()
+                .map(str::to_owned),
+        })
+        .collect();
+    let max_chars = ret_ctx::max_chars(std::env::var("FILES_CONTEXT_MAX_CHARS").ok().as_deref());
+    let answer = match ret_ctx::files_context(&ret_ctx::Input {
+        query: message,
+        files: &file_ins,
+        excerpts: &[],
+        attached: req.attached,
+        max_chars,
+    }) {
+        Some(ctx) => {
+            let to_jv = |list: &[ret_ctx::Source]| {
+                JValue::Arr(
+                    list.iter()
+                        .map(|s| {
+                            let mut fields = vec![
+                                ("file".to_string(), JValue::Str(s.file.clone())),
+                                ("body".to_string(), JValue::Str(s.body.clone())),
+                                ("kind".to_string(), JValue::Str(s.kind.to_owned())),
+                            ];
+                            if let Some(sc) = s.score {
+                                fields.push(("score".to_string(), JValue::Num(sc)));
+                            }
+                            JValue::Obj(fields)
+                        })
+                        .collect(),
+                )
+            };
+            RetrievalAnswer::Answered {
+                block: Some(ctx.text),
+                reported: Some((to_jv(&ctx.placed), to_jv(&ctx.injected))),
+            }
+        }
+        None => RetrievalAnswer::Answered {
+            block: None,
+            reported: None,
+        },
+    };
+    let ret = retrieval::retrieved(Some(&req), answer).map_err(|_| "files")?;
+    let sources_obj = retrieval::injected_sources(
+        &ret.injected,
+        &ret.placed,
+        &ret.readable,
+        &ret.reply_sources,
+    )
+    .map_err(|_| "files")?;
+    let reply_sources = match sources_obj.get("reply") {
+        JValue::Arr(a) => a.clone(),
+        _ => Vec::new(),
+    };
+    let injected_sources = match sources_obj.get("injected") {
+        JValue::Arr(a) => a.clone(),
+        _ => Vec::new(),
+    };
+    let coverage_warning = retrieval::coverage_warning(&ret.partial_reads);
+    Ok(Some(PreparedRetrieval {
+        loaded,
+        files_block: ret.files_block,
+        not_ready: Vec::new(),
+        partial_reads: ret.partial_reads,
+        reply_sources,
+        injected_sources,
+        coverage_warning,
+    }))
+}
+
+/// Reads SQLite settings rows `reasoning_effort_default` and `auto_sampling_presets_enabled` fresh.
+fn settings_rows(app: &App) -> Option<(JValue, JValue)> {
+    let read = |key: &str| -> Option<JValue> {
+        let row = app
+            .writes
+            .writer()
+            .ok()?
+            .read(|r| {
+                r.row(
+                    "SELECT typeof(value), CAST(value AS TEXT) FROM settings WHERE key=?1",
+                    [key],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+                )
+            })
+            .ok()?;
+        match row {
+            None => Some(JValue::Undefined),
+            Some((kind, text)) => match (kind.as_str(), text) {
+                ("null", _) => Some(JValue::Null),
+                ("text", Some(t)) => Some(JValue::from(t)),
+                ("integer" | "real", Some(t)) => t.parse::<f64>().ok().map(JValue::Num),
+                _ => None,
+            },
+        }
+    };
+    Some((
+        read("reasoning_effort_default")?,
+        read("auto_sampling_presets_enabled")?,
+    ))
+}
+
+fn json_error(status: StatusCode, error: &str) -> Response<Body> {
+    let body = wtf16::stringify(&JValue::obj([("error", JValue::Str(error.to_owned()))]))
+        .unwrap_or_else(|| "{\"error\":\"Request failed\"}".to_owned());
+    reply::json_text(status, body, true)
+}
+
+fn non_nullish_str(v: &JValue) -> Option<&str> {
+    v.as_str().filter(|s| !s.is_empty())
+}
+
+fn or_val<'v>(a: &'v JValue, b: &'v JValue) -> &'v JValue {
+    if a.truthy() {
+        a
+    } else {
+        b
+    }
+}
+
+/// Attempts to prepare and serve a `POST /api/chat` turn entirely in the Rust front.
+/// Returns [`Outcome::Response`] if handled (200 NDJSON stream or 400/404/409 JSON refusal),
+/// or [`Outcome::Defer`] if the turn uses a feature not yet ported natively.
+/// Evaluate a feature flag with runtime availability matching core `index.cjs`
+/// `createReadOnlyFeatures` (`DecisionChoice` via `decision_settings_routes`, `SystemOne` via
+/// decision service or `COWORK_SYSTEM_ONE_URL`, `Static` always available). Returns `None` if the
+/// settings DB cannot be read (callers must fail closed and defer).
+fn read_chat_flags(app: &App) -> Option<(bool, bool, bool, bool, bool, bool, bool)> {
+    use crate::decision_settings_routes::{machine_url_for, parse_service_url, saved, view};
+    use server_features::{Availability, AvailabilityKind};
+
+    let writer = app.writes.writer().ok()?;
+    let decision_available = writer
+        .read(|r| {
+            let machine = machine_url_for(r, "decision")?;
+            let row = saved(r)?;
+            let v = view(&row, machine.as_deref(), &app.config.decision);
+            let url = v.get("url").as_str().unwrap_or("");
+            Ok(parse_service_url(url, true).is_some())
+        })
+        .ok()?;
+    let sys1_url_set = std::env::var("COWORK_SYSTEM_ONE_URL")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    let system_one_available = decision_available || sys1_url_set;
+
+    let eval = |feature: Feature| -> Option<bool> {
+        let env = Feature::ALL
+            .iter()
+            .position(|&f| f == feature)
+            .and_then(|i| app.config.feature_context_env.get(i).copied().flatten());
+        let stored = if env.is_some() {
+            None
+        } else {
+            writer
+                .read(|r| server_account::feature_context::startup::selected(r, feature))
+                .ok()?
+                .map(|on| if on { "true" } else { "false" })
+        };
+        let availability = match server_features::spec(feature).availability {
+            AvailabilityKind::Static => Availability::Available,
+            AvailabilityKind::DecisionChoice => {
+                if decision_available {
+                    Availability::Available
+                } else {
+                    Availability::Unavailable
+                }
+            }
+            AvailabilityKind::SystemOne => {
+                if system_one_available {
+                    Availability::Available
+                } else {
+                    Availability::Unavailable
+                }
+            }
+            _ => Availability::Unknown,
+        };
+        Some(
+            server_features::evaluate_with_context(feature, env, stored, availability, None)
+                .enabled,
+        )
+    };
+
+    let chat_framing = eval(Feature::ChatFraming)?;
+    let brain_context = chat_framing && eval(Feature::BrainContext)?;
+    let step_supervision = eval(Feature::StepSupervision)?;
+    let tool_gate = eval(Feature::ToolGate)?;
+    let routing_modes = eval(Feature::RoutingModes)?;
+    let system_one = eval(Feature::SystemOneRouting)?;
+    let provenance = eval(Feature::ProvenancePolicy)?;
+    Some((
+        chat_framing,
+        brain_context,
+        step_supervision,
+        tool_gate,
+        routing_modes,
+        system_one,
+        provenance,
+    ))
+}
+
+pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcome {
+    let started_at = crate::identity::now_ms();
+    let Some(data_dir) = app.config.data_dir.clone() else {
+        return Outcome::Defer("no-data-dir");
+    };
+    let Ok(user_dir) = server_projects::store::user_dir(&data_dir, &authn.user.id) else {
+        return Outcome::Defer("user-dir");
+    };
+    let Ok(raw_str) = std::str::from_utf8(bytes) else {
+        return Outcome::Defer("body-utf8");
+    };
+    let Ok(body) = wtf16::parse(raw_str) else {
+        return Outcome::Defer("body-json");
+    };
+    if !body.is_object() {
+        return Outcome::Defer("body-shape");
+    }
+    if body.get("compactOnly").truthy() {
+        return Outcome::Defer("compact");
+    }
+    if body.get("skillId").truthy() {
+        return Outcome::Defer("skills");
+    }
+    // chatId must be nullish or string (rust-chat-native.cjs `chat-id` refusal).
+    let raw_chat_id = body.get("chatId");
+    if !raw_chat_id.is_nullish() && raw_chat_id.as_str().is_none() {
+        return Outcome::Defer("chat-id");
+    }
+    let space = body.get("spaceId");
+    if !space.is_nullish() && space.as_str().is_none() {
+        return Outcome::Defer("space");
+    }
+    if space.as_str().is_some_and(|s| s.starts_with("diary")) {
+        return Outcome::Defer("diary");
+    }
+    let Some(message) = body.get("message").as_str().filter(|m| !m.is_empty()) else {
+        return Outcome::Defer("message");
+    };
+
+    // 1. Check feature flags & deployment settings.
+    let a = Arc::clone(app);
+    let flags_and_settings = tokio::task::spawn_blocking(move || {
+        let flags = read_chat_flags(&a)?;
+        let multimodal = std::env::var("NOEVIA_MULTIMODAL_RAG")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"));
+        let settings = settings_rows(&a)?;
+        Some((flags, multimodal, settings))
+    })
+    .await;
+    let Ok(Some((
+        (
+            chat_framing,
+            brain_context,
+            step_supervision,
+            tool_gate,
+            routing_modes,
+            system_one,
+            provenance,
+        ),
+        multimodal_enabled,
+        (effort_default, sampling_presets),
+    ))) = flags_and_settings
+    else {
+        return Outcome::Defer("flags");
+    };
+    if step_supervision {
+        return Outcome::Defer("supervision");
+    }
+    if tool_gate {
+        return Outcome::Defer("tool-gate");
+    }
+    if routing_modes {
+        return Outcome::Defer("routing-modes");
+    }
+    if system_one {
+        return Outcome::Defer("system-one");
+    }
+
+    // Check inference machines: if any chat role is assigned to a remote machine, defer to Core.
+    let Ok(machines_state) = crate::machine_service::read(app).await else {
+        return Outcome::Defer("machines");
+    };
+    for role in ["fast", "smart", "code", "creative", "vision"] {
+        if !crate::inference_machines::target(&machines_state, role).is_null() {
+            return Outcome::Defer("machines");
+        }
+    }
+
+    // Check default provider deployment (must be local default without bearer auth key, matching
+    // rust-chat-native.cjs `provider-key` refusal).
+    let mut dep = crate::provider_deployment::deployment_from(|k| std::env::var(k).ok());
+    if let Some(router) = app.config.maint.router.as_ref() {
+        dep.base_url = router.base().to_owned();
+        if app.config.sizing.kind() == server_stats::Kind::LlamaCpp {
+            dep.kind = "llamacpp".to_owned();
+            dep.manager_enabled = true;
+        }
+    }
+    if !dep.key.is_empty() && dep.key.as_str() != "local" {
+        return Outcome::Defer("provider-key");
+    }
+
+    // 2. Read account workspace files fresh (fail closed on I/O errors).
+    let explicit_project_id = body.get("projectId").as_str().map(str::to_owned);
+    if body.get("projectId").truthy() && explicit_project_id.is_none() {
+        return Outcome::Defer("project-id");
+    }
+    let chat_id_str = raw_chat_id.as_str().map(str::to_owned);
+    let space_str = space.as_str().map(str::to_owned);
+    let ud = user_dir.clone();
+    let uid = authn.user.id.clone();
+    let msg_owned = message.to_owned();
+    let ws_loaded = tokio::task::spawn_blocking(move || {
+        let read_opt = |name: &str| -> Result<Option<Vec<u8>>, &'static str> {
+            match std::fs::read(ud.join(name)) {
+                Ok(b) => Ok(Some(b)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(_) => Err("workspace-io"),
+            }
+        };
+        let instructions = read_opt("account-instructions.json")?;
+        let memory = read_opt("account-memory.json")?;
+        let free_chats = match std::fs::read(ud.join(server_projects::chats::FREE_CHATS_FILE)) {
+            Ok(b) => chat_prepare::js::parse_file(&b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(JValue::Arr(Vec::new())),
+            Err(_) => None,
+        };
+        if free_chats.is_none() && chat_framing {
+            return Err("free-list");
+        }
+        let projects_doc =
+            server_projects::store::read_json(&ud.join(server_projects::store::PROJECTS_FILE))
+                .map_err(|_| "project-store")?;
+        let find_project = |pid: &str| -> Option<JValue> {
+            let JValue::Arr(list) = projects_doc.as_ref()?.get("projects") else {
+                return None;
+            };
+            list.iter()
+                .find(|p| p.get("id").as_str() == Some(pid))
+                .cloned()
+        };
+        let (project, explicit_project) = if let Some(pid) = explicit_project_id.as_deref() {
+            match find_project(pid) {
+                Some(p) => (Some(p), true),
+                None => return Ok(WorkspaceLoad::ProjectNotFound),
+            }
+        } else if space_str.as_deref() == Some("free") {
+            let ctx_id = chat_id_str
+                .as_deref()
+                .and_then(|c| retrieval::chat_project_id(&JValue::Str(c.to_owned())));
+            match ctx_id.as_deref().and_then(find_project) {
+                Some(p) => (Some(p), false),
+                None => (None, false),
+            }
+        } else {
+            (None, false)
+        };
+        if let Some(p) = &project {
+            if p.get("id").as_str() == Some(retrieval::DIARY_EXTRAS_PROJECT) {
+                return Err("diary");
+            }
+            if explicit_project && chat_id_str.as_deref().is_none_or(str::is_empty) {
+                // Id-less project chat creates a new project chat entry (`saveChats`): defer.
+                return Err("new-project-chat");
+            }
+            if matches!(p.get("assets"), JValue::Arr(a) if !a.is_empty()) {
+                return Err("assets");
+            }
+        }
+        // Check retrieval if project has files.
+        let retrieval = match &project {
+            Some(p) => prepare_project_files(&ud, p, &msg_owned, &uid, multimodal_enabled)?,
+            None => None,
+        };
+        // Check tombstones: a tombstoned chat id stays on Core.
+        if let Some(cid) = chat_id_str.as_deref().filter(|c| !c.is_empty()) {
+            let safe = chat_turn::after::safe_chat_id(cid);
+            if !safe.is_empty()
+                && server_projects::transcript::tombstoned(&ud, &safe).unwrap_or(false)
+            {
+                return Err("deleted");
+            }
+        }
+        let roles = crate::auto_roles_routes::read_roles(&ud);
+        Ok(WorkspaceLoad::Loaded {
+            instructions,
+            memory,
+            free_chats: free_chats.unwrap_or_else(|| JValue::Arr(Vec::new())),
+            project,
+            explicit_project,
+            retrieval: retrieval.map(Box::new),
+            roles,
+        })
+    })
+    .await;
+
+    enum WorkspaceLoad {
+        ProjectNotFound,
+        Loaded {
+            instructions: Option<Vec<u8>>,
+            memory: Option<Vec<u8>>,
+            free_chats: JValue,
+            project: Option<JValue>,
+            explicit_project: bool,
+            retrieval: Option<Box<PreparedRetrieval>>,
+            roles: JValue,
+        },
+    }
+
+    let (instructions_bytes, memory_bytes, free_chats, project, explicit_project, ret_opt, roles) =
+        match ws_loaded {
+            Ok(Ok(WorkspaceLoad::ProjectNotFound)) => {
+                return Outcome::Response(json_error(StatusCode::NOT_FOUND, "no such project"));
+            }
+            Ok(Ok(WorkspaceLoad::Loaded {
+                instructions,
+                memory,
+                free_chats,
+                project,
+                explicit_project,
+                retrieval,
+                roles,
+            })) => (
+                instructions,
+                memory,
+                free_chats,
+                project,
+                explicit_project,
+                retrieval,
+                roles,
+            ),
+            Ok(Err(reason)) => return Outcome::Defer(reason),
+            Err(_) => return Outcome::Defer("workspace-task"),
+        };
+
+    // Check project provider: only default provider is covered natively.
+    if let Some(p) = &project {
+        if let Some(pid) = non_nullish_str(p.get("providerId")) {
+            if pid != dep.id {
+                return Outcome::Defer("provider");
+            }
+        }
+    }
+
+    // Shared Code context tasks (if project enables sharedContext).
+    let code_tasks: Vec<JValue> = if let Some(p) = &project {
+        if chat_prepare::shared::read(p).0 {
+            match load_project_code_tasks(app, &user_dir, p).await {
+                Some(tasks) => tasks,
+                None => return Outcome::Defer("shared-context"),
+            }
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
+    // Check confirmed chat frame.
+    let project_for_prep = ret_opt
+        .as_ref()
+        .map(|r| &r.loaded.project)
+        .or(project.as_ref());
+    if project_for_prep.is_some() && user_dir.join("skill-history.json").exists() {
+        return Outcome::Defer("skills-ledger");
+    }
+    if ret_opt
+        .as_ref()
+        .is_some_and(|r| !r.coverage_warning.is_empty())
+    {
+        return Outcome::Defer("files-partial");
+    }
+    let stored_frame = frame::chat_frame(&frame::FrameTurn {
+        compact_only: false,
+        diary_space: false,
+        lookup: Some(frame::Lookup {
+            enabled: chat_framing,
+            chat_id: raw_chat_id.as_str(),
+            project_id: project_for_prep.and_then(|p| p.get("id").as_str()),
+            project: project_for_prep.unwrap_or(&JValue::Null),
+            free_chats: &free_chats,
+        }),
+    });
+    if stored_frame.is_some() && brain_context {
+        return Outcome::Defer("brain-context");
+    }
+
+    // 3. Model & role selection (Automatic vs Manual).
+    let wants_auto = project_for_prep.is_none_or(|p| p.get("routing").as_str() == Some("auto"))
+        && roles.truthy();
+    let catalogue = served_catalogue_and_loaded(app).await;
+    let cat_jvalue = catalogue
+        .as_ref()
+        .map_or(JValue::Null, EngineCatalogue::as_jvalue);
+    let mut routed_role: Option<Role> = None;
+    let mut model: String;
+    let route_source: &'static str;
+
+    if wants_auto {
+        if !roles.truthy() {
+            return Outcome::Response(json_error(
+                StatusCode::BAD_REQUEST,
+                "Auto routing is not configured yet — pick Fast and Smart models in the model popup first.",
+            ));
+        }
+        let missing = match missing_roles(&roles, &cat_jvalue) {
+            Ok(m) => m,
+            Err(_) => return Outcome::Defer("roles-check"),
+        };
+        let creative_gone = missing.iter().any(|(r, _)| *r == Role::Creative);
+        let non_creative_missing: Vec<_> = missing
+            .into_iter()
+            .filter(|(r, _)| *r != Role::Creative)
+            .collect();
+        if let Ok(Some(err_msg)) = stale_roles_error(&non_creative_missing) {
+            return Outcome::Response(json_error(StatusCode::CONFLICT, &err_msg));
+        }
+        let mut role = match router::rules(&roles, message) {
+            router::Rules::Role(r) => r,
+            router::Rules::Ask { .. } => Role::Fast,
+        };
+        if !roles.get(role.as_str()).truthy() {
+            role = if roles.get("smart").truthy() {
+                Role::Smart
+            } else {
+                Role::Fast
+            };
+        }
+        if !creative_gone
+            && sampling::creative_route(Some(role.as_str()), message, &roles)
+            && creative_move_is_free(&roles, role, &cat_jvalue).unwrap_or(false)
+        {
+            role = Role::Creative;
+        }
+        let Some(chosen) = roles.get(role.as_str()).as_str().filter(|s| !s.is_empty()) else {
+            return Outcome::Response(json_error(
+                StatusCode::BAD_REQUEST,
+                "Auto routing is not configured yet — pick Fast and Smart models in the model popup first.",
+            ));
+        };
+        routed_role = Some(role);
+        model = chosen.to_owned();
+        route_source = if system_one {
+            "decision_model_unavailable"
+        } else {
+            "default"
+        };
+    } else {
+        route_source = "manual";
+        let project_model = project_for_prep
+            .and_then(|p| p.get("model").as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if let Some(pm) = project_model {
+            let labels = catalogue
+                .as_ref()
+                .and_then(|c| c.rows.iter().find(|r| r.name == pm))
+                .map(|r| JValue::Arr(r.labels.iter().map(|l| JValue::Str(l.clone())).collect()))
+                .unwrap_or(JValue::Undefined);
+            let sys_roles = crate::model_kind::roles_beside(app.config.sizing.presets_path());
+            if !is_chat_generation_model(&JValue::Str(pm.clone()), &labels, &sys_roles)
+                .unwrap_or(true)
+            {
+                return Outcome::Response(json_error(
+                    StatusCode::CONFLICT,
+                    &format!(
+                        "{pm} is an embedding, reranking or routing model and cannot answer chat messages — pick a chat model in the model popup."
+                    ),
+                ));
+            }
+            model = pm;
+        } else {
+            let Some(loaded) = app
+                .config
+                .maint
+                .last_loaded()
+                .or_else(|| catalogue.as_ref().and_then(|c| c.first_loaded.clone()))
+            else {
+                return Outcome::Response(json_error(
+                    StatusCode::BAD_REQUEST,
+                    "no model selected and none loaded — pick one in the model popup",
+                ));
+            };
+            model = loaded;
+        }
+    }
+
+    // Context: High long-profile pick (#1079).
+    let mut context_switch = false;
+    let mut context_profile: Option<&'static str> = None;
+    if project_for_prep.is_some_and(chat_prepare::reroute::context_high) {
+        let pairs_owned = catalogue
+            .as_ref()
+            .map(EngineCatalogue::long_pairs)
+            .unwrap_or_default();
+        let pairs: Vec<long_profile::Pair> = pairs_owned
+            .iter()
+            .map(|(b, l)| long_profile::Pair {
+                base: b.clone(),
+                long: l.clone(),
+            })
+            .collect();
+        let picked = long_profile::pick(&model, long_profile::Profile::High, &pairs);
+        context_profile = Some(if picked.long { "high" } else { "low" });
+        if picked.long && picked.model != model {
+            let long_loaded = catalogue
+                .as_ref()
+                .and_then(|c| c.rows.iter().find(|r| r.name == model))
+                .is_some_and(|r| r.long_loaded);
+            context_switch = !long_loaded;
+            model = picked.model;
+        }
+    }
+
+    // 4. Toolbox catalogue & offer (must be ready; write tools defer to Core for fence/grant safety).
+    let Some(cat) = load_full_catalogue(app).await else {
+        return Outcome::Defer("catalogue");
+    };
+    let connected = connected_boxes(app, authn).await;
+    let mapped_history = history::map_history(body.get("history"), HISTORY_CAP);
+    let known_tool =
+        |name: &str| PRIVATE_CORE_TOOLS.contains(&name) || cat.boxes.iter().any(|b| b.offers(name));
+    let carry_orphan = |name: &str| is_public_tool_name(Some(name), &cat.boxes);
+    let is_write = |name: &str| {
+        chat_prepare::toolboxes::never_standing(name)
+            || cat.writes.contains(name)
+            || !cat.boxes.iter().any(|b| b.offers(name))
+    };
+    let writes_ctx = Writes::new(&cat.boxes, &is_write);
+    let account_ready = |_id: &str| false;
+    let automatic_ready = |b: &Toolbox| {
+        b.source == "builtin"
+            || b.server
+                .as_deref()
+                .is_none_or(|s| !cat.oauth_ids.iter().any(|o| o == s))
+    };
+    let tool_turn = ToolTurn {
+        project: project_for_prep.unwrap_or(&JValue::Null),
+        diary_extras_id: Some(retrieval::DIARY_EXTRAS_PROJECT),
+        message,
+        history: &mapped_history,
+        turn_toolboxes: body.get("turnToolboxes"),
+        compact_only: false,
+        boxes: &cat.boxes,
+        connected: &connected,
+        diary_enabled: authn.user.diary_enabled,
+        oauth_ids: &cat.oauth_ids,
+        account_ready: &account_ready,
+        automatic_ready: &automatic_ready,
+        writes: &writes_ctx,
+        local: true,
+        strip_private: false,
+        cloud_ungranted: false,
+    };
+    let sel = offer::select(&tool_turn);
+    let app_for_policy = Arc::clone(app);
+    let user_for_policy = authn.user.id.clone();
+    let policy_blocks = move |name: &str, write: bool| {
+        crate::connector_routes::mode_of(&app_for_policy, &user_for_policy, name, write) == "block"
+    };
+    let no_prefill = |_m: &str, _s: Option<&str>| -> Option<f64> { None };
+    let offered = match offer::offer(
+        &tool_turn,
+        &sel,
+        OfferInput {
+            ranked: None,
+            model: &model,
+            prefill: &no_prefill,
+            machine_scope: None,
+            policy_blocks: &policy_blocks,
+            template_gate: dep.manager_enabled && dep.kind == "llamacpp",
+        },
+    ) {
+        Ok(o) => o,
+        Err(_) => return Outcome::Defer("offer"),
+    };
+
+    // SECURITY/APPROVAL GUARD: write tools and once-only tools require Core's chat-wide grant
+    // registry and rs#566 held-approval turn fence (`turnFence`). Fail closed to Node.
+    if !offered.writes.is_empty()
+        || offered.active_tools.iter().any(|t| {
+            t.get("function")
+                .get("name")
+                .as_str()
+                .is_some_and(chat_prepare::toolboxes::never_standing)
+        })
+    {
+        return Outcome::Defer("write-tools");
+    }
+    if offered.routing.narrowed {
+        return Outcome::Defer("narrowed");
+    }
+
+    // 5. Build system message and wire messages via `chat_prepare::prepare`.
+    let zone = crate::chat_prepare_shadow::server_time_zone();
+    let instructions = account::read(instructions_bytes.as_deref());
+    let mem = memory::read(memory_bytes.as_deref());
+    let mut trailing: Vec<(PartKind, String)> = Vec::new();
+    if let Some(f) = &stored_frame {
+        if let Some(p) = frame::frame_part(Some(f)) {
+            trailing.push(p);
+        }
+    }
+    if routed_role == Some(Role::Code) {
+        trailing.push((PartKind::Other("codeRoute"), CODE_ROUTE_NOTE.to_string()));
+    }
+    let prepared_msgs = match prepare(&Turn {
+        instructions: &instructions,
+        memory: &mem,
+        now_ms: started_at,
+        time_zone: &zone,
+        history: body.get("history"),
+        history_cap: HISTORY_CAP,
+        message: Some(message),
+        carry_orphan_tool: &carry_orphan,
+        known_tool: &known_tool,
+        project: project_for_prep.map(|p| ProjectTurn {
+            project: p,
+            code_tasks: &code_tasks,
+            files_block: ret_opt.as_ref().and_then(|r| r.files_block.as_deref()),
+            not_ready: ret_opt.as_ref().map_or(&[], |r| r.not_ready.as_slice()),
+            partial_reads: ret_opt.as_ref().map_or(&[], |r| r.partial_reads.as_slice()),
+            skills: &[],
+        }),
+        trailing: &trailing,
+    }) {
+        Ok(p) => p,
+        Err(_) => return Outcome::Defer("prepare-error"),
+    };
+
+    // 6. Effort, thinkingOff, sampling, upstreamUrl, limitScope, chat & turn metadata.
+    let project_ref = project_for_prep.unwrap_or(&JValue::Null);
+    let project_effort = project_ref.get("reasoningEffort");
+    let resolved_effort = effort::resolve_effort(project_ref, &effort_default);
+    let role_str = routed_role.map(Role::as_str);
+    let chosen_effort = if effort::valid_effort(project_effort) {
+        resolved_effort
+    } else {
+        effort::effort_for_route(resolved_effort, role_str.filter(|_| wants_auto))
+    };
+    let kind_env = std::env::var("MODEL_MANAGER_KIND")
+        .ok()
+        .or_else(|| dep.manager_enabled.then(|| dep.kind.clone()));
+    let base_env = std::env::var("INFERENCE_BASE_URL").ok().or_else(|| {
+        app.config
+            .maint
+            .router
+            .as_ref()
+            .map(|r| r.base().to_owned())
+    });
+    let local_engine = effort::local_engine(
+        &dep.row(),
+        &effort::Engine {
+            kind: kind_env.as_deref(),
+            inference_base_url: base_env.as_deref(),
+        },
+    );
+    let thinking_off =
+        effort::fast_route_thinking_off(wants_auto, role_str, project_effort) && local_engine;
+    let sampling_res = sampling::select(
+        role_str,
+        message,
+        project_ref.get("sampling"),
+        chat_prepare::route::sampling_auto_enabled(&sampling_presets),
+    );
+    let base_trimmed = dep
+        .base_url
+        .trim_end_matches('/')
+        .strip_suffix("/v1")
+        .unwrap_or_else(|| dep.base_url.trim_end_matches('/'));
+    let upstream_url = format!("{base_trimmed}/v1/chat/completions");
+    let manager_base = app
+        .config
+        .maint
+        .router
+        .as_ref()
+        .map(|r| r.base().to_owned())
+        .unwrap_or_else(|| dep.base_url.clone());
+    let limit_scope = {
+        let scope_json =
+            serde_json::json!([dep.base_url, dep.key.as_str(), manager_base]).to_string();
+        sha256_hex(scope_json.as_bytes())
+    };
+    let route_note = offered.route_note(&tool_turn, &sel, false);
+
+    // Recent writes fingerprints from history.
+    let mut recent_writes: Vec<JValue> = Vec::new();
+    for h in &mapped_history {
+        if h.applied {
+            let fp = JValue::from(chat_turn::gate::fingerprint(
+                h.name.as_deref().unwrap_or(""),
+                h.target.as_deref(),
+                h.args.as_deref().unwrap_or(""),
+            ));
+            if !recent_writes.contains(&fp) {
+                recent_writes.push(fp);
+            }
+        }
+    }
+
+    let null = JValue::Null;
+    let chat_id_val = or_val(raw_chat_id, &null);
+    let project_id_val = project_for_prep.map_or(&null, |p| p.get("id"));
+    let space_text = space.as_str().filter(|s| !s.is_empty());
+    let grant_scope = match project_id_val.as_str() {
+        Some(id) if explicit_project => format!("project:{id}"),
+        Some(id) => format!("context:{id}"),
+        None => format!("space:{}", space_text.unwrap_or("free")),
+    };
+    let grant_holder = if explicit_project {
+        JValue::obj([
+            ("kind", JValue::Str("project".into())),
+            ("id", project_id_val.clone()),
+        ])
+    } else {
+        JValue::obj([("kind", JValue::Str("free".into()))])
+    };
+    let title_list_id = if explicit_project {
+        project_id_val.clone()
+    } else {
+        JValue::Null
+    };
+    let record = raw_chat_id.as_str().is_some_and(|c| !c.is_empty());
+    let (reply_sources, injected_sources) = match &ret_opt {
+        Some(r) => (r.reply_sources.clone(), r.injected_sources.clone()),
+        None => (Vec::new(), Vec::new()),
+    };
+
+    // 7. Build pre-handoff NDJSON events (exact Core `chat.cjs` order & fields).
+    let mut pre_events: Vec<JValue> = Vec::with_capacity(6);
+    {
+        let mut meta = vec![
+            ("type".to_string(), JValue::Str("meta".into())),
+            ("model".to_string(), JValue::Str(model.clone())),
+        ];
+        if let Some(cid) = chat_id_val.as_str().filter(|c| !c.is_empty()) {
+            meta.push(("chatId".to_string(), JValue::Str(cid.to_owned())));
+        }
+        if let Some(r) = role_str {
+            meta.push(("route".to_string(), JValue::Str(r.to_owned())));
+        }
+        if let Some(cp) = context_profile {
+            meta.push(("contextProfile".to_string(), JValue::Str(cp.to_owned())));
+        }
+        if sampling_res.source != sampling::Source::None {
+            let mut sm = Vec::new();
+            if let Some(preset) = sampling_res.preset {
+                sm.push((
+                    "preset".to_string(),
+                    JValue::Str(preset.as_str().to_owned()),
+                ));
+            }
+            sm.push((
+                "source".to_string(),
+                JValue::Str(sampling_res.source.as_str().to_owned()),
+            ));
+            sm.push(("values".to_string(), sampling_res.params_value()));
+            meta.push(("sampling".to_string(), JValue::Obj(sm)));
+        }
+        pre_events.push(JValue::Obj(meta));
+    }
+    if !reply_sources.is_empty() {
+        pre_events.push(JValue::obj([
+            ("type", JValue::Str("sources".into())),
+            ("sources", JValue::Arr(reply_sources.clone())),
+        ]));
+    }
+    pre_events.push(JValue::obj([
+        ("type", JValue::Str("telemetry".into())),
+        ("phase", JValue::Str("waiting".into())),
+        ("model", JValue::Str(model.clone())),
+    ]));
+    if context_switch {
+        pre_events.push(JValue::obj([
+            ("type", JValue::Str("status".into())),
+            ("id", JValue::Str("loadingLongContext".into())),
+            (
+                "text",
+                JValue::Str(
+                    "Loading the high-context profile — switching models may take a moment…".into(),
+                ),
+            ),
+        ]));
+    } else {
+        pre_events.push(JValue::obj([
+            ("type", JValue::Str("status".into())),
+            ("id", JValue::Str("preparing".into())),
+            ("text", JValue::Str("Preparing response…".into())),
+        ]));
+    }
+    pre_events.push(JValue::obj([
+        ("type", JValue::Str("status".into())),
+        ("id", JValue::Str("generating".into())),
+        ("text", JValue::Str("Generating response…".into())),
+    ]));
+    if let Some(warn) = ret_opt
+        .as_ref()
+        .map(|r| r.coverage_warning.as_str())
+        .filter(|w| !w.is_empty())
+    {
+        pre_events.push(JValue::obj([
+            ("type", JValue::Str("warning".into())),
+            ("text", JValue::Str(warn.to_owned())),
+        ]));
+    }
+    pre_events.push(offered.scope.clone());
+
+    // 8. Build the `prepared` frame (matching rust-chat-native.cjs `preparedTurn`).
+    let mut frame_fields = vec![
+        ("type".to_string(), JValue::Str("prepared".into())),
+        ("v".to_string(), JValue::Num(PREPARED_VERSION)),
+        #[allow(clippy::cast_precision_loss)]
+        ("startedAt".to_string(), JValue::Num(started_at as f64)),
+        ("model".to_string(), JValue::Str(model)),
+        (
+            "role".to_string(),
+            role_str.map_or(JValue::Null, |r| JValue::Str(r.to_owned())),
+        ),
+        ("auto".to_string(), JValue::Bool(wants_auto)),
+        (
+            "route".to_string(),
+            JValue::obj([("source", JValue::Str(route_source.into()))]),
+        ),
+        (
+            "effort".to_string(),
+            JValue::Str(chosen_effort.as_str().to_owned()),
+        ),
+        ("thinkingOff".to_string(), JValue::Bool(thinking_off)),
+        ("sampling".to_string(), sampling_res.params_value()),
+        (
+            "provider".to_string(),
+            JValue::obj([
+                ("id", JValue::Str(dep.id.clone())),
+                ("label", JValue::Str(dep.label.clone())),
+                ("localEngine", JValue::Bool(local_engine)),
+                (
+                    "capabilities",
+                    if dep.kind == "llamacpp" {
+                        JValue::obj([("jsonSchemaParam", JValue::Bool(true))])
+                    } else {
+                        JValue::Null
+                    },
+                ),
+            ]),
+        ),
+        ("upstreamUrl".to_string(), JValue::Str(upstream_url)),
+        ("limitScope".to_string(), JValue::Str(limit_scope)),
+        ("messages".to_string(), JValue::Arr(prepared_msgs.messages)),
+    ];
+    for (k, v) in offered.frame_fields(route_note) {
+        if k == "onceTools" && matches!(&v, JValue::Arr(a) if a.is_empty()) {
+            continue;
+        }
+        frame_fields.push((k.to_string(), v));
+    }
+    if provenance {
+        frame_fields.push(("provenance".to_string(), JValue::Bool(true)));
+    }
+    frame_fields.push((
+        "managerEnabled".to_string(),
+        JValue::Bool(dep.manager_enabled),
+    ));
+    frame_fields.push(("modelLease".to_string(), JValue::Bool(dep.manager_enabled)));
+    frame_fields.push((
+        "chat".to_string(),
+        JValue::obj([
+            ("id", chat_id_val.clone()),
+            (
+                "contextId",
+                or_val(or_val(chat_id_val, space), &null).clone(),
+            ),
+            ("key", or_val(or_val(chat_id_val, space), &null).clone()),
+            ("grantScope", JValue::Str(grant_scope)),
+            ("grantHolder", grant_holder),
+            ("recentWrites", JValue::Arr(recent_writes)),
+            ("turnFence", JValue::Null),
+            (
+                "title",
+                JValue::obj([
+                    (
+                        "chatId",
+                        JValue::Str(raw_chat_id.as_str().unwrap_or("").to_owned()),
+                    ),
+                    ("listId", title_list_id),
+                    (
+                        "firstMessage",
+                        JValue::Str(chat_turn::title::first_user_message(
+                            body.get("history"),
+                            message,
+                        )),
+                    ),
+                    (
+                        "firstReply",
+                        JValue::Bool(chat_turn::title::first_reply(body.get("history"))),
+                    ),
+                    ("enabled", JValue::Bool(true)),
+                ]),
+            ),
+        ]),
+    ));
+    frame_fields.push((
+        "turn".to_string(),
+        JValue::obj([
+            ("message", JValue::Str(message.to_owned())),
+            ("spaceId", or_val(space, &null).clone()),
+            ("projectId", project_id_val.clone()),
+            ("declineEndsReply", JValue::Bool(true)),
+            ("record", JValue::Bool(record)),
+            ("streamIdleMs", JValue::Num(STREAM_IDLE_MS)),
+            ("compactOnly", JValue::Bool(false)),
+            (
+                "sources",
+                JValue::obj([
+                    ("reply", JValue::Arr(reply_sources)),
+                    ("injected", JValue::Arr(injected_sources)),
+                ]),
+            ),
+        ]),
+    ));
+
+    let frame = JValue::Obj(frame_fields);
+
+    match crate::chat_native::serve_prepared(
+        app,
+        authn.user.id.clone(),
+        user_dir,
+        data_dir,
+        pre_events,
+        frame,
+    ) {
+        Some(res) => Outcome::Response(res),
+        None => Outcome::Defer("serve-prepared"),
+    }
+}
+
+/// Returns connected connector toolbox ids for `authn` (`["gdrive"]` when Google Drive is
+/// connected for this account, else empty).
+async fn connected_boxes(app: &App, authn: &Identity) -> Vec<String> {
+    let Some(drive) = crate::gdrive::of(app) else {
+        return Vec::new();
+    };
+    let user = authn.user.id.clone();
+    let admin = authn.user.role == server_auth::Role::Admin;
+    let connected = tokio::task::spawn_blocking(move || {
+        let Ok(slot) = drive.slot_for(&user, admin) else {
+            return false;
+        };
+        drive.state(&slot).state == "connected"
+    })
+    .await
+    .unwrap_or(false);
+    if connected {
+        vec!["gdrive".to_owned()]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Reads recent Code tasks for a project that has `sharedContext` enabled.
+pub(crate) async fn load_project_code_tasks(
+    app: &Arc<App>,
+    user_dir: &Path,
+    project: &JValue,
+) -> Option<Vec<JValue>> {
+    let project_id = project.get("id").as_str()?.to_owned();
+    let svc = crate::code_routes::service(app);
+    let dir = user_dir.to_str()?.to_owned();
+    let facts = tokio::task::spawn_blocking(move || svc.facts(&dir).ok())
+        .await
+        .ok()
+        .flatten()?;
+    let JValue::Arr(tasks) = facts.get("tasks") else {
+        return Some(Vec::new());
+    };
+    Some(
+        tasks
+            .iter()
+            .filter(|t| t.get("projectId").as_str() == Some(project_id.as_str()))
+            .cloned()
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switch_is_strict_opt_in_and_never_echoes_invalid_value() {
+        assert_eq!(parse_switch(None), Ok(false));
+        assert_eq!(parse_switch(Some("")), Ok(false));
+        assert_eq!(parse_switch(Some("0")), Ok(false));
+        assert_eq!(parse_switch(Some(" 0 ")), Ok(false));
+        assert_eq!(parse_switch(Some("1")), Ok(true));
+        assert_eq!(parse_switch(Some(" 1 ")), Ok(true));
+        for bad in ["true", "on", "native", "yes", "2", "secret-token-xyz"] {
+            let err = parse_switch(Some(bad)).unwrap_err();
+            assert!(err.contains(SWITCH), "{err}");
+            assert!(!err.contains(bad), "must not echo invalid value: {err}");
+        }
+    }
+
+    #[test]
+    fn startup_log_is_static_and_secret_free() {
+        assert_eq!(
+            STARTUP_LOG,
+            "chat prepare: native (NOEVIA_RUST_CHAT_PREPARE=1)"
+        );
+    }
+
+    #[test]
+    fn template_tools_cache_tracks_unsupported_models() {
+        let name = format!("qa-unsupported-{}", std::process::id());
+        assert!(template_allows_tools(&name));
+        mark_tools_unsupported(&name);
+        assert!(!template_allows_tools(&name));
+    }
+}

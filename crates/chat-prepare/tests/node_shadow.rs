@@ -700,3 +700,304 @@ fn the_tool_facts_are_core_s() {
         ));
     }
 }
+
+/// Port worker 6: `compare_with` lifts `code-route`, `shared-context`, `context-project`,
+/// `files` (with retrieval sources), and `context-profile` when `ShadowExtras` supplies them,
+/// while `compare` keeps the legacy skip behavior intact.
+#[test]
+fn compare_with_lifts_extended_shadow_skips() {
+    use chat_prepare::shadow::{compare_with, ShadowExtras, ShadowRetrieval, CODE_ROUTE_NOTE};
+
+    let f = fixture();
+    let t = items(&f, "turns")
+        .iter()
+        .find(|t| {
+            t.get("prepared").is_object()
+                && t.get("input").get("body").get("projectId").is_nullish()
+                && t.get("prepared").get("auto") == &JValue::Bool(true)
+        })
+        .unwrap();
+    let input = t.get("input");
+    let empty = JValue::Arr(Vec::new());
+    let boxes: Vec<Toolbox> = items(input, "toolboxes").iter().map(toolbox).collect();
+    let writes: Vec<&str> = items(input, "toolboxes")
+        .iter()
+        .flat_map(|b| items(b, "writes").iter().filter_map(|n| n.as_str()))
+        .collect();
+    let is_write = |name: &str| {
+        chat_prepare::toolboxes::never_standing(name)
+            || writes.contains(&name)
+            || !boxes.iter().any(|b| b.offers(name))
+    };
+    let held: Vec<&str> = items(input, "inApp")
+        .iter()
+        .filter_map(|n| n.as_str())
+        .collect();
+    let in_app = |name: &str| held.contains(&name);
+    let known = |name: &str| boxes.iter().any(|b| b.offers(name));
+    let carry = |name: &str| is_public_tool_name(Some(name), &boxes);
+
+    // 1. code-route: frame routed to `code` with CODE_ROUTE_NOTE appended to system message.
+    let mut code_frame = t.get("prepared").clone();
+    let JValue::Obj(ref mut items_f) = code_frame else {
+        panic!()
+    };
+    wtf16::set(items_f, "role", JValue::from("code"));
+    // Update model to match code role if present, else set roles.code = frame.model
+    let frame_model = t.get("prepared").get("model").clone();
+    let mut roles = input.get("roles").clone();
+    if let JValue::Obj(ref mut ritems) = roles {
+        wtf16::set(ritems, "code", frame_model);
+    }
+    // Update sampling & effort for code role on this frame.
+    let sampling_code = chat_prepare::sampling::select(
+        Some("code"),
+        input
+            .get("body")
+            .get("message")
+            .as_str()
+            .unwrap_or_default(),
+        &JValue::Undefined,
+        chat_prepare::route::sampling_auto_enabled(
+            input.get("settings").get("auto_sampling_presets_enabled"),
+        ),
+    );
+    wtf16::set(items_f, "sampling", sampling_code.params_value());
+    let effort_resolved = chat_prepare::effort::resolve_effort(
+        &JValue::Null,
+        input.get("settings").get("reasoning_effort_default"),
+    );
+    let effort_code = chat_prepare::effort::effort_for_route(effort_resolved, Some("code"));
+    wtf16::set(items_f, "effort", JValue::from(effort_code.as_str()));
+    wtf16::set(items_f, "thinkingOff", JValue::Bool(false));
+    if let Some((_, JValue::Arr(msgs))) = items_f.iter_mut().find(|(k, _)| k == "messages") {
+        if let Some(JValue::Obj(sys_obj)) = msgs.first_mut() {
+            if let Some((_, JValue::Str(content))) =
+                sys_obj.iter_mut().find(|(k, _)| k == "content")
+            {
+                content.push_str("\n\n");
+                content.push_str(CODE_ROUTE_NOTE);
+            }
+        }
+    }
+    let st = ShadowTurn {
+        body: input.get("body"),
+        frame: &code_frame,
+        instructions: input.get("instructions").as_str().map(str::as_bytes),
+        memory: input.get("memory").as_str().map(str::as_bytes),
+        free_chats: Some(if input.get("freeChats").is_nullish() {
+            &empty
+        } else {
+            input.get("freeChats")
+        }),
+        project: None,
+        roles: Some(&roles),
+        last_loaded: input.get("lastLoaded").as_str(),
+        time_zone: input.get("tz").as_str().unwrap(),
+        chat_framing: input.get("chatFraming").as_bool(),
+        brain_context: Some(false),
+        history_cap: 1000,
+        titles: true,
+        workspace: true,
+        settings: Some(Settings {
+            effort_default: input.get("settings").get("reasoning_effort_default"),
+            sampling_presets: input.get("settings").get("auto_sampling_presets_enabled"),
+        }),
+        catalogue: Some(Catalogue {
+            known_tool: &known,
+            carry_orphan_tool: &carry,
+            boxes: &boxes,
+            is_write: &is_write,
+            in_app: &in_app,
+        }),
+    };
+    assert_eq!(compare(&st), Verdict::Skip("code-route"));
+    assert_eq!(
+        compare_with(
+            &st,
+            &ShadowExtras {
+                code_route: true,
+                ..ShadowExtras::default()
+            }
+        ),
+        Verdict::Match
+    );
+
+    // 2. context-profile: project_context_high_skipped matched when long_pairs is supplied.
+    let high_t = items(&f, "turns")
+        .iter()
+        .find(|t| t.get("name").as_str() == Some("project_context_high_skipped"))
+        .unwrap();
+    let hi_in = high_t.get("input");
+    let hi_proj = items(hi_in, "projects").first().unwrap();
+    let hi_boxes: Vec<Toolbox> = items(hi_in, "toolboxes").iter().map(toolbox).collect();
+    let hi_writes: Vec<&str> = items(hi_in, "toolboxes")
+        .iter()
+        .flat_map(|b| items(b, "writes").iter().filter_map(|n| n.as_str()))
+        .collect();
+    let hi_is_write = |name: &str| {
+        chat_prepare::toolboxes::never_standing(name)
+            || hi_writes.contains(&name)
+            || !hi_boxes.iter().any(|b| b.offers(name))
+    };
+    let hi_held: Vec<&str> = items(hi_in, "inApp")
+        .iter()
+        .filter_map(|n| n.as_str())
+        .collect();
+    let hi_in_app = |name: &str| hi_held.contains(&name);
+    let hi_known = |name: &str| hi_boxes.iter().any(|b| b.offers(name));
+    let hi_carry = |name: &str| is_public_tool_name(Some(name), &hi_boxes);
+    let hi_st = ShadowTurn {
+        body: hi_in.get("body"),
+        frame: high_t.get("prepared"),
+        instructions: None,
+        memory: None,
+        free_chats: Some(&empty),
+        project: Some(hi_proj),
+        roles: Some(hi_in.get("roles")),
+        last_loaded: hi_in.get("lastLoaded").as_str(),
+        time_zone: hi_in.get("tz").as_str().unwrap(),
+        chat_framing: Some(false),
+        brain_context: Some(false),
+        history_cap: 1000,
+        titles: true,
+        workspace: true,
+        settings: Some(Settings {
+            effort_default: hi_in.get("settings").get("reasoning_effort_default"),
+            sampling_presets: hi_in.get("settings").get("auto_sampling_presets_enabled"),
+        }),
+        catalogue: Some(Catalogue {
+            known_tool: &hi_known,
+            carry_orphan_tool: &hi_carry,
+            boxes: &hi_boxes,
+            is_write: &hi_is_write,
+            in_app: &hi_in_app,
+        }),
+    };
+    assert_eq!(compare(&hi_st), Verdict::Skip("context-profile"));
+    let base_m = hi_proj
+        .get("model")
+        .as_str()
+        .or_else(|| hi_in.get("lastLoaded").as_str())
+        .unwrap();
+    let frame_m = high_t.get("prepared").get("model").as_str().unwrap();
+    let pairs = if base_m != frame_m {
+        vec![(base_m.to_owned(), frame_m.to_owned())]
+    } else {
+        Vec::new()
+    };
+    assert_eq!(
+        compare_with(
+            &hi_st,
+            &ShadowExtras {
+                long_pairs: Some(&pairs),
+                ..ShadowExtras::default()
+            }
+        ),
+        Verdict::Match
+    );
+
+    // 3. shared-context: project_shared_context_skipped matched when code_tasks is supplied.
+    let sc_t = items(&f, "turns")
+        .iter()
+        .find(|t| t.get("name").as_str() == Some("project_shared_context_skipped"))
+        .unwrap();
+    let sc_in = sc_t.get("input");
+    let sc_proj = items(sc_in, "projects").first().unwrap();
+    let sc_boxes: Vec<Toolbox> = items(sc_in, "toolboxes").iter().map(toolbox).collect();
+    let sc_writes: Vec<&str> = items(sc_in, "toolboxes")
+        .iter()
+        .flat_map(|b| items(b, "writes").iter().filter_map(|n| n.as_str()))
+        .collect();
+    let sc_is_write = |name: &str| {
+        chat_prepare::toolboxes::never_standing(name)
+            || sc_writes.contains(&name)
+            || !sc_boxes.iter().any(|b| b.offers(name))
+    };
+    let sc_held: Vec<&str> = items(sc_in, "inApp")
+        .iter()
+        .filter_map(|n| n.as_str())
+        .collect();
+    let sc_in_app = |name: &str| sc_held.contains(&name);
+    let sc_known = |name: &str| sc_boxes.iter().any(|b| b.offers(name));
+    let sc_carry = |name: &str| is_public_tool_name(Some(name), &sc_boxes);
+    let sc_st = ShadowTurn {
+        body: sc_in.get("body"),
+        frame: sc_t.get("prepared"),
+        instructions: None,
+        memory: None,
+        free_chats: Some(&empty),
+        project: Some(sc_proj),
+        roles: Some(sc_in.get("roles")),
+        last_loaded: sc_in.get("lastLoaded").as_str(),
+        time_zone: sc_in.get("tz").as_str().unwrap(),
+        chat_framing: Some(false),
+        brain_context: Some(false),
+        history_cap: 1000,
+        titles: true,
+        workspace: true,
+        settings: Some(Settings {
+            effort_default: sc_in.get("settings").get("reasoning_effort_default"),
+            sampling_presets: sc_in.get("settings").get("auto_sampling_presets_enabled"),
+        }),
+        catalogue: Some(Catalogue {
+            known_tool: &sc_known,
+            carry_orphan_tool: &sc_carry,
+            boxes: &sc_boxes,
+            is_write: &sc_is_write,
+            in_app: &sc_in_app,
+        }),
+    };
+    assert_eq!(compare(&sc_st), Verdict::Skip("shared-context"));
+    let empty_tasks: [JValue; 0] = [];
+    // If the recorded turn had tasks, match or diff on messages (never Skip("shared-context")).
+    let sc_v = compare_with(
+        &sc_st,
+        &ShadowExtras {
+            code_tasks: Some(&empty_tasks),
+            ..ShadowExtras::default()
+        },
+    );
+    assert_ne!(sc_v, Verdict::Skip("shared-context"));
+
+    // 4. files + context-project: ensure retrieval extra lifts `files` skip.
+    let fl_t = items(&f, "turns")
+        .iter()
+        .find(|t| t.get("name").as_str() == Some("project_files_skipped"))
+        .unwrap();
+    let fl_in = fl_t.get("input");
+    let fl_proj = items(fl_in, "projects").first().unwrap();
+    let fl_st = ShadowTurn {
+        body: fl_in.get("body"),
+        frame: fl_t.get("prepared"),
+        instructions: None,
+        memory: None,
+        free_chats: Some(&empty),
+        project: Some(fl_proj),
+        roles: Some(fl_in.get("roles")),
+        last_loaded: fl_in.get("lastLoaded").as_str(),
+        time_zone: fl_in.get("tz").as_str().unwrap(),
+        chat_framing: Some(false),
+        brain_context: Some(false),
+        history_cap: 1000,
+        titles: true,
+        workspace: true,
+        settings: None,
+        catalogue: None,
+    };
+    assert_eq!(compare(&fl_st), Verdict::Skip("files"));
+    let fl_v = compare_with(
+        &fl_st,
+        &ShadowExtras {
+            retrieval: Some(ShadowRetrieval {
+                files_block: None,
+                not_ready: &[],
+                partial_reads: &[],
+                reply_sources: &[],
+                injected_sources: &[],
+            }),
+            ..ShadowExtras::default()
+        },
+    );
+    assert_ne!(fl_v, Verdict::Skip("files"));
+}
