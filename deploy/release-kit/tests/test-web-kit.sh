@@ -323,6 +323,12 @@ printf 'const T: &str = "NOEVIA_QA_TMOD";\n' >"$F7/backing_tests.rs"; mkdir -p "
 printf '#[cfg(test)] mod qb_tests; // test helpers\nmod real;\n#[cfg(test)] use std::fmt;\nmod inline {\n    pub const B: &str = "NOEVIA_QA_INL";\n}\n' >"$R/rs/crates/qb/src/lib.rs"; printf 'pub const R: &str = "NOEVIA_QA_REAL";\n' >"$R/rs/crates/qb/src/real.rs"
 printf 'NOEVIA_QA_REAL ^1$ front\nNOEVIA_QA_INL ^1$ front\n' >>"$S/ws.txt"; rows
 check "#2808: a declared test module (mod x;) does not end the file, its own file and an attributed test module do not count" '[ $rc = 1 ] && grep -q "^row ok NOEVIA_QA_DECL side=front" <<<"$out" && grep -q "^ROW_WRONG NOEVIA_QA_ATTR declared=front code_reads=none" <<<"$out" && grep -q "^ROW_WRONG NOEVIA_QA_TMOD declared=front code_reads=none" <<<"$out" && grep -q "^row ok NOEVIA_QA_REAL side=front" <<<"$out" && grep -q "^row ok NOEVIA_QA_INL side=front" <<<"$out"'
+# Optional chaining (core chat-framing.cjs: env?.NOEVIA_RUST_FRAMING_SETTINGS with env = process.env) is a read.
+tree c8; printf 'pub const S: &str = "NOEVIA_QA_OPT";\n' >>"$R/rs/bins/noevia-server/src/qa.rs"
+printf "const o = env?.NOEVIA_QA_OPT === '1';\nconst p = process.env?.NOEVIA_QA_PENV;\nconst x = env?.NOEVIA_QA_OPTXX;\n// env?.NOEVIA_QA_CMT\n" >"$R/core/server/opt.cjs"
+printf 'pub const P: &str = "NOEVIA_QA_PENV";\npub const C: &str = "NOEVIA_QA_CMT";\npub const X: &str = "NOEVIA_QA_OPTX";\n' >>"$R/rs/bins/noevia-server/src/qa.rs"
+printf 'NOEVIA_QA_OPT ^1$ both\nNOEVIA_QA_PENV ^1$ both\nNOEVIA_QA_OPTX ^1$ both\nNOEVIA_QA_CMT ^1$ both\n' >>"$S/ws.txt"; rows
+check "env?.KEY and process.env?.KEY are Core reads; env?.KEYX and a comment-only env?.KEY are not" '[ $rc = 1 ] && grep -q "^row ok NOEVIA_QA_OPT side=both" <<<"$out" && grep -q "^row ok NOEVIA_QA_PENV side=both" <<<"$out" && grep -q "^ROW_WRONG NOEVIA_QA_OPTX declared=both code_reads=front" <<<"$out" && grep -q "^ROW_WRONG NOEVIA_QA_CMT declared=both code_reads=front" <<<"$out"'
 run bash "$kit/check-switch-rows.sh" "$work/none"
 check "#2808: an unreadable tree is refused (exit 64)" '[ $rc = 64 ] && grep -q rows_error=tree_unreadable <<<"$out"'
 

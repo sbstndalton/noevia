@@ -166,7 +166,7 @@ kit_side_reads() {
   case "$3" in
     front) while IFS= read -r -d '' f; do ! kit_rs_test_file "$t/$f" || continue; kit_code_lines "$t/$f" 0 | grep -F -- "\"$k\"" >/dev/null && return 0
            done < <(cd "$t" 2>/dev/null && find rs/bins/noevia-server/src rs/crates/*/src -type f -name '*.rs' ! -name tests.rs ! -path '*/tests/*' -print0 2>/dev/null | xargs -0r grep -lZF -- "$k" 2>/dev/null) ;;
-    core)  while IFS= read -r -d '' f; do kit_code_lines "$t/$f" 1 | grep -E -- "[\"'\`]$k[\"'\`]|(^|[^A-Za-z0-9_\$])env\\.$k([^A-Za-z0-9_\$]|\$)" >/dev/null && return 0
+    core)  while IFS= read -r -d '' f; do kit_code_lines "$t/$f" 1 | grep -E -- "[\"'\`]$k[\"'\`]|(^|[^A-Za-z0-9_\$])env\\??\\.$k([^A-Za-z0-9_\$]|\$)" >/dev/null && return 0
            done < <(cd "$t" 2>/dev/null && find core/server -type f \( -name '*.cjs' -o -name '*.js' -o -name '*.mjs' \) ! -name '*.test.*' ! -name '*.spec.*' ! -path '*/test/*' ! -path '*/tests/*' ! -path '*/__tests__/*' ! -path '*/node_modules/*' -print0 2>/dev/null | xargs -0r grep -lZF -- "$k" 2>/dev/null) ;;
   esac
   return 1
