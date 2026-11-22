@@ -446,6 +446,11 @@ fn or<'v>(a: &'v JValue, b: &'v JValue) -> &'v JValue {
     }
 }
 
+/// turn-fence.cjs token shape: 32 lowercase hex.
+fn is_turn_fence(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// rust-chat-native.cjs `preparedTurn`'s `chat` and `turn` of a covered free-chat turn, from what
 /// chat.cjs passes it: `chatId = body.chatId || null`, `contextId` and `key` `chatId || spaceId`,
 /// the free space's grant scope and holder, the fingerprints of the history's applied writes
@@ -518,8 +523,21 @@ fn chat_and_turn(
             },
         ),
         ("recentWrites", JValue::Arr(writes)),
-        (
-            "title",
+    ]);
+    // noevia-rs#681: core's newest-turn token (turn-fence.cjs `start`: 32 random lowercase hex), present when
+    // the front names `turn-fence`, right after `recentWrites`. Random, so it cannot be made again here: core's
+    // is carried when it has that shape; any other value still shows as a diff.
+    let mut chat = match chat {
+        JValue::Obj(fields) => fields,
+        _ => Vec::new(),
+    };
+    if let Some(fence) = t.frame.get("chat").get("turnFence").as_str() {
+        if is_turn_fence(fence) {
+            chat.push(("turnFence".to_string(), JValue::from(fence)));
+        }
+    }
+    chat.push((
+            "title".to_string(),
             obj(vec![
                 (
                     "chatId",
@@ -543,8 +561,8 @@ fn chat_and_turn(
                 ),
                 ("enabled", JValue::Bool(t.titles)),
             ]),
-        ),
-    ]);
+    ));
+    let chat = JValue::Obj(chat);
     let record = body.get("chatId").as_str().is_some_and(|c| !c.is_empty())
         && !diary
         && !body.get("compactOnly").truthy()

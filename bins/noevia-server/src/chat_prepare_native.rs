@@ -1037,9 +1037,11 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
     else {
         return Outcome::Defer("flags");
     };
-    if step_supervision {
-        return Outcome::Defer("supervision");
-    }
+    // Step supervision is not a defer (noevia-rs#681 PB13). Core asks its supervisor after a tool round
+    // through the stateless `supervise` op, which the executor already names and asks for a turn core hands
+    // off (rust-chat-native.cjs: `supervise: true` when features.stepSupervision is on). So the frame says
+    // `supervise: true` below, as core's does. A Diary space (never supervised in core) is deferred above;
+    // a flag read that fails defers as `flags`.
     if tool_gate {
         return Outcome::Defer("tool-gate");
     }
@@ -1747,6 +1749,10 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
     }
     if provenance {
         frame_fields.push(("provenance".to_string(), JValue::Bool(true)));
+    }
+    // rust-chat-native.cjs preparedTurn: `supervise: true` right after `provenance`, only when on.
+    if step_supervision {
+        frame_fields.push(("supervise".to_string(), JValue::Bool(true)));
     }
     frame_fields.push((
         "managerEnabled".to_string(),
