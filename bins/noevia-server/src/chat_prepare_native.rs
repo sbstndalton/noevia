@@ -1879,12 +1879,13 @@ mod log_line_tests {
 
     #[test]
     fn lines_carry_only_outcome_status_and_reason() {
-        let res = Response::builder().status(200).body(Body::empty()).unwrap();
+        let res = Response::new(Body::empty());
         assert_eq!(
             Outcome::Response(res).log_line(),
             "chat_prepare: native status=200"
         );
-        let res = Response::builder().status(409).body(Body::empty()).unwrap();
+        let mut res = Response::new(Body::empty());
+        *res.status_mut() = StatusCode::CONFLICT;
         assert_eq!(
             Outcome::Response(res).log_line(),
             "chat_prepare: native status=409"
