@@ -376,6 +376,42 @@ fn a_difference_is_located_without_its_text() {
             other => panic!("{field}: {other:?}"),
         }
     }
+    // noevia-rs#681: a core that names `turn-fence` (newer than the oracle pin) puts its random token in
+    // `chat.turnFence`, right after `recentWrites`. That is carried, not a diff; any other shape still is.
+    let fenced = |fence: JValue| {
+        let JValue::Obj(mut items) = frame.clone() else {
+            panic!()
+        };
+        let JValue::Obj(chat) = frame.get("chat").clone() else {
+            panic!()
+        };
+        let mut out = Vec::new();
+        for (k, v) in chat {
+            let after = k == "recentWrites";
+            out.push((k, v));
+            if after {
+                out.push(("turnFence".to_string(), fence.clone()));
+            }
+        }
+        wtf16::set(&mut items, "chat", JValue::Obj(out));
+        JValue::Obj(items)
+    };
+    let plain = check(&frame);
+    assert!(!matches!(plain, Verdict::Diff(_)), "{plain:?}");
+    assert_eq!(
+        check(&fenced(JValue::from("0123456789abcdef0123456789abcdef"))),
+        plain
+    );
+    for bad in [
+        JValue::from("0123456789ABCDEF0123456789ABCDEF"),
+        JValue::from("qa-short"),
+        JValue::Null,
+    ] {
+        match check(&fenced(bad)) {
+            Verdict::Diff(d) => assert_eq!((d.field, d.message), ("chat", 0)),
+            other => panic!("{other:?}"),
+        }
+    }
 }
 
 /// What the recording cannot show: an Automatic turn routed to the Code role (chat.cjs adds its route
