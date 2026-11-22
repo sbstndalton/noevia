@@ -634,7 +634,9 @@ async fn native_prepare_serves_covered_turns_with_zero_node_hits_and_defers_unco
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dynamic_decision_flags_defer_to_node_when_enabled() {
+async fn supervision_is_native_and_tool_gate_defers() {
+    // noevia-rs#681: step supervision alone is served natively (the frame says `supervise: true` and the
+    // executor asks core's supervise op after a tool round); the tool gate still defers to Node.
     let f = spawn_front(
         true,
         true,
@@ -652,6 +654,34 @@ async fn dynamic_decision_flags_defer_to_node_when_enabled() {
         r#"{"chatId":"qa-sup-1","message":"QA synthetic: hi","history":[]}"#,
     )
     .await;
+    assert_eq!(st, 200, "{body}");
+    assert!(
+        !f.node
+            .hits
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|h| h == "POST /internal/chat/turn"),
+        "a supervised turn is native"
+    );
+    let f = spawn_front(
+        true,
+        true,
+        false,
+        &[
+            ("NOEVIA_FEATURE_STEP_SUPERVISION", "1"),
+            ("NOEVIA_FEATURE_TOOL_GATE", "1"),
+            ("COWORK_DECISION_URL", "http://127.0.0.1:18040"),
+        ],
+    )
+    .await;
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-gate-1","message":"QA synthetic: hi","history":[]}"#,
+    )
+    .await;
     assert_eq!(st, 503, "{body}");
     assert!(
         f.node
@@ -660,7 +690,7 @@ async fn dynamic_decision_flags_defer_to_node_when_enabled() {
             .unwrap()
             .iter()
             .any(|h| h == "POST /internal/chat/turn"),
-        "enabled stepSupervision must defer to Node"
+        "enabled toolGate must defer to Node"
     );
 }
 
