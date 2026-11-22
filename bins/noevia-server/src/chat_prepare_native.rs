@@ -89,6 +89,31 @@ pub enum Outcome {
     Defer(&'static str),
 }
 
+/// Reason logged when the switch is on but the account is not one the native executor runs
+/// (`NOEVIA_CHAT_EXECUTOR`): preparation is never tried, the turn goes to Core.
+pub const NOT_EXECUTOR: &str = "not-executor-account";
+
+impl Outcome {
+    /// The secret-free per-turn proof line (noevia-rs#681): only the outcome, the HTTP status of a
+    /// native answer, or the fixed defer reason code. Never message text, ids or settings values.
+    pub fn log_line(&self) -> String {
+        match self {
+            Outcome::Response(res) => native_line(res.status().as_u16()),
+            Outcome::Defer(reason) => deferred_line(reason),
+        }
+    }
+}
+
+/// `chat_prepare: native status=<code>`.
+pub fn native_line(status: u16) -> String {
+    format!("chat_prepare: native status={status}")
+}
+
+/// `chat_prepare: deferred reason=<code>`.
+pub fn deferred_line(reason: &str) -> String {
+    format!("chat_prepare: deferred reason={reason}")
+}
+
 /// One row of the local engine's served catalogue (`servedCatalogue()`), built without Node.
 #[derive(Debug, Clone)]
 pub struct CatalogueRow {
@@ -1846,6 +1871,34 @@ pub(crate) async fn load_project_code_tasks(
             .cloned()
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod log_line_tests {
+    use super::*;
+
+    #[test]
+    fn lines_carry_only_outcome_status_and_reason() {
+        let res = Response::new(Body::empty());
+        assert_eq!(
+            Outcome::Response(res).log_line(),
+            "chat_prepare: native status=200"
+        );
+        let mut res = Response::new(Body::empty());
+        *res.status_mut() = StatusCode::CONFLICT;
+        assert_eq!(
+            Outcome::Response(res).log_line(),
+            "chat_prepare: native status=409"
+        );
+        assert_eq!(
+            Outcome::Defer("classify-ask").log_line(),
+            "chat_prepare: deferred reason=classify-ask"
+        );
+        assert_eq!(
+            deferred_line(NOT_EXECUTOR),
+            "chat_prepare: deferred reason=not-executor-account"
+        );
+    }
 }
 
 #[cfg(test)]
