@@ -631,6 +631,9 @@ async fn native_prepare_serves_covered_turns_with_zero_node_hits_and_defers_unco
             .any(|h| h == "POST /internal/chat/turn"),
         "project turn with skill-history.json must defer to Node"
     );
+
+    // 10. port-6d: tool gate, routing modes and System One on (a second front on this latch).
+    tool_gate_routing_modes_and_system_one_native_where_core_makes_no_call().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -827,6 +830,7 @@ fn live_core_chat_prepare_parity_oracle() {
         fs.writeFileSync(path.join(wsDir, 'projects.json'), JSON.stringify({ projects }));
         if (c.roles) fs.writeFileSync(path.join(wsDir, 'auto-roles.json'), JSON.stringify(c.roles));
 
+        const logs = [];
         const handoffSecret = 'qa-oracle-handoff-secret-0123456789abcdef';
         const handler = createChatHandler({
           fs, path, crypto: require('node:crypto'), fetch: async () => { throw new Error('unexpected fetch'); },
@@ -854,7 +858,13 @@ fn live_core_chat_prepare_parity_oracle() {
           diaryHeaders: () => ({}),
           autoRoles: () => c.roles || null,
           lastLoadedModel: () => c.lastLoaded || null,
-          classifyFastOrSmart: async (msg) => {
+          // port-6d: the real System One router (enabled, a backend that must not be asked) and the real
+          // tool gate (enabled, a decision service that must not be asked), their text-free logs kept.
+          classifyFastOrSmart: c.systemOne ? (msg) => serverRequire('system-one-router.cjs').createSystemOneRouter({
+            enabled: () => true, roles: () => c.roles || null, getBackend: () => ({ id: 'decision-service', wording: 'standard',
+              decide: async () => { throw new Error('decision service must not be asked'); } }),
+            fallback: async (m) => serverRequire('auto-router.cjs').createAutoRouter({}).heuristicWantsSmart(m) ? 'smart' : 'fast',
+            log: (entry) => logs.push(['route', entry]) }).classifyWithDetails(msg) : async (msg) => {
             const ar = serverRequire('auto-router.cjs').createAutoRouter({});
             if (c.roles && c.roles.code && ar.heuristicWantsCode(msg)) return { role: 'code', routingDecision: null };
             if (ar.heuristicWantsSmart(msg)) return { role: 'smart', routingDecision: null };
@@ -882,7 +892,10 @@ fn live_core_chat_prepare_parity_oracle() {
           sourceJobs: { settle: async () => ({ notReady: [], aborted: false }) },
           chatTitles: { save() {}, autoNamed: () => true },
           grantContext: async () => ({ holder: { kind: 'absent' } }),
-          routingModes: { enabled: () => false },
+          routingModes: c.routingModes ? { enabled: () => true, settings: () => ({ mode: null, whenSensitive: 'ask', cloud: { providerId: '' } }),
+            sensitivity: async () => { throw new Error('sensitivity must not be asked'); }, log: (e) => logs.push(['routing', e]) } : { enabled: () => false },
+          toolGate: c.toolGate ? serverRequire('tool-gate.cjs').createToolGate({ enabled: () => true, isWriteTool: () => false,
+            decide: async () => { throw new Error('decision service must not be asked'); }, log: (entry) => logs.push(['tool-gate', entry]) }) : null,
           brainContext: { enabled: () => false, chats: () => [], read: () => null, maxChars: () => 2000 },
           nativeHandoff: { requested: () => true, capabilities: () => new Set(['skills', 'once']), supervising: () => false },
         });
@@ -896,7 +909,8 @@ fn live_core_chat_prepare_parity_oracle() {
         await handler.handleChat(req, res, c.body, { user: { id: 'qa-user', role: 'admin' } });
         const lines = res.chunks.join('').split('\n').map((l) => l.replace(/^data:\s*/, '').trim()).filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));
         const prepared = lines.find((e) => e.type === 'prepared') || null;
-        return { name: c.name, wsDir, status: res.status, jsonBody: res.jsonBody || null, prepared };
+        const meta = lines.find((e) => e.type === 'meta') || null;
+        return { name: c.name, wsDir, status: res.status, jsonBody: res.jsonBody || null, prepared, logs, meta };
       }
 
       const cases = [
@@ -906,6 +920,8 @@ fn live_core_chat_prepare_parity_oracle() {
         { name: 'framed_free', chatFraming: true, freeChats: [{ id: 'c4', title: 'QA', frame: { kind: 'search', tags: ['t1'], links: [], confirmed: true, source: 'user' } }], roles: { fast: 'good', smart: 'good' }, lastLoaded: 'good', body: { chatId: 'c4', message: 'find something', history: [] } },
         { name: 'project_files', roles: null, lastLoaded: 'good', projects: [{ id: 'p1', name: 'P1', routing: 'manual', model: 'good', files: [{ name: 'notes.md', content: 'QA alpha text.' }] }], body: { projectId: 'p1', chatId: 'pc1', message: 'Check notes.md please', history: [] } },
         { name: 'context_project', roles: { fast: 'good', smart: 'good' }, lastLoaded: 'good', projects: [{ id: 'cowork-chat-context-c6', name: 'Ctx', files: [{ name: 'a.txt', content: 'QA ctx text.' }] }], body: { spaceId: 'free', chatId: 'c6', message: 'Read a.txt', history: [] } },
+        { name: 'gated_no_tools', toolGate: true, routingModes: true, systemOne: true, roles: null, lastLoaded: 'good', projects: [{ id: 'p8', name: 'P8', routing: 'manual', model: 'good', toolsMode: 'manual', toolboxes: [], files: [] }], body: { projectId: 'p8', chatId: 'pc8', message: 'hello gated', history: [] } },
+        { name: 'system_one_precheck', toolGate: true, routingModes: true, systemOne: true, roles: { fast: 'good', smart: 'good' }, lastLoaded: 'good', projects: [{ id: 'p9', name: 'P9', routing: 'auto', toolsMode: 'manual', toolboxes: [], files: [] }], body: { projectId: 'p9', chatId: 'pc9', message: 'tell me a joke', history: [] } },
         { name: 'refuse_missing_project', roles: null, lastLoaded: 'good', projects: [], body: { projectId: 'missing', chatId: 'pm', message: 'hi', history: [] } },
         { name: 'refuse_no_model', roles: null, lastLoaded: null, body: { chatId: 'c7', message: 'hi', history: [] } },
       ];
@@ -982,6 +998,7 @@ fn live_core_chat_prepare_parity_oracle() {
         let ws_dir = Path::new(r.get("wsDir").as_str().unwrap());
         let frame = r.get("prepared");
         assert!(frame.is_object(), "{name}: expected prepared frame");
+        port6d_oracle_checks(name, r);
         let body_json = match name {
             "auto_fast" => r#"{"chatId":"c1","message":"hi there","history":[]}"#,
             "auto_code" => {
@@ -994,6 +1011,12 @@ fn live_core_chat_prepare_parity_oracle() {
             }
             "context_project" => {
                 r#"{"spaceId":"free","chatId":"c6","message":"Read a.txt","history":[]}"#
+            }
+            "gated_no_tools" => {
+                r#"{"projectId":"p8","chatId":"pc8","message":"hello gated","history":[]}"#
+            }
+            "system_one_precheck" => {
+                r#"{"projectId":"p9","chatId":"pc9","message":"tell me a joke","history":[]}"#
             }
             _ => unreachable!(),
         };
@@ -1025,5 +1048,219 @@ fn live_core_chat_prepare_parity_oracle() {
         matched += 1;
     }
     let _ = std::fs::remove_dir_all(&tmp_dir);
-    assert_eq!(matched, 6, "all 6 live Core turns must match byte-for-byte");
+    assert_eq!(matched, 8, "all 8 live Core turns must match byte-for-byte");
+}
+
+fn decision_lines(f: &TestFront) -> String {
+    std::fs::read_to_string(f._dir.path().join("system-one-decisions.jsonl")).unwrap_or_default()
+}
+
+fn node_turned(f: &TestFront) -> bool {
+    f.node
+        .hits
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|h| h == "POST /internal/chat/turn")
+}
+
+/// port-6d, run by the main native test once its front is up: the admission latch is process-wide and the first
+/// install wins, so this second front relies on the one that test installs.
+async fn tool_gate_routing_modes_and_system_one_native_where_core_makes_no_call() {
+    // port-6d: with toolGate, routingModes and systemOneRouting all on, a turn is native when core
+    // would make no decision-service call for it: no tools resolved (the gate's `no-tools`), no routing
+    // mode in force, and System One's precheck (or a manual turn). The rest still defers.
+    let f = spawn_front(
+        true,
+        true,
+        false,
+        &[
+            ("NOEVIA_FEATURE_TOOL_GATE", "1"),
+            ("NOEVIA_FEATURE_ROUTING_MODES", "1"),
+            ("NOEVIA_FEATURE_SYSTEM_ONE_ROUTING", "1"),
+            ("COWORK_DECISION_URL", "http://127.0.0.1:18040"),
+        ],
+    )
+    .await;
+    std::fs::write(
+        f.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[
+          {"id":"qa-proj-notools","name":"QA none","routing":"manual","model":"good","toolsMode":"manual","toolboxes":[],"files":[]},
+          {"id":"qa-proj-auto","name":"QA auto","routing":"auto","toolsMode":"manual","toolboxes":[],"files":[]},
+          {"id":"qa-proj-rm","name":"QA rm","routing":"auto","toolsMode":"manual","toolboxes":[],"files":[],"routingMode":{"mode":"local"}}
+        ]}"#,
+    )
+    .unwrap();
+
+    // Manual turn, no tools: native, and the gate's no-tools decision is logged as core logs it.
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-proj-notools","chatId":"qa-6d-1","message":"QA synthetic: hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert!(!node_turned(&f), "no-tools turn is native");
+    let log = decision_lines(&f);
+    assert!(
+        log.contains(r#""kind":"tool-gate""#) && log.contains(r#""reason":"no-tools""#),
+        "{log}"
+    );
+
+    // A free chat offers tools: the gate would run its rules and the decision service, so it defers.
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-6d-2","message":"QA synthetic: hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 503, "{body}");
+    assert!(node_turned(&f), "a gated turn with tools defers");
+
+    // Automatic, no mode set, System One precheck (a plainly simple ask): native, Fast, logged.
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good"}"#,
+    )
+    .unwrap();
+    f.node.hits.lock().unwrap().clear();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-proj-auto","chatId":"qa-6d-3","message":"tell me a joke","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert!(!node_turned(&f), "precheck turn is native");
+    // Automatic Fast with no project effort: thinking off, as core (fastRouteThinkingOff).
+    assert!(!body.contains("thinkingCap"), "{body}");
+    let log = decision_lines(&f);
+    assert!(
+        log.contains(r#""kind":"route""#) && log.contains(r#""precheck":true"#),
+        "{log}"
+    );
+
+    // A message System One would ask the decision service about defers.
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-proj-auto","chatId":"qa-6d-4","message":"QA synthetic: explain why the sky is blue","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 503, "{body}");
+    assert!(node_turned(&f), "a System One decision defers");
+
+    // A project routing mode, then an account routing mode, defer.
+    for (payload, file) in [
+        (
+            r#"{"projectId":"qa-proj-rm","chatId":"qa-6d-5","message":"tell me a joke","history":[]}"#,
+            false,
+        ),
+        (
+            r#"{"projectId":"qa-proj-auto","chatId":"qa-6d-6","message":"tell me a joke","history":[]}"#,
+            true,
+        ),
+    ] {
+        if file {
+            std::fs::write(f.user_dir.join("routing-mode.json"), r#"{"mode":"local"}"#).unwrap();
+        }
+        f.node.hits.lock().unwrap().clear();
+        let (st, body) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), payload).await;
+        assert_eq!(st, 503, "{payload} -> {body}");
+        assert!(node_turned(&f), "routing mode defers: {payload}");
+    }
+}
+
+/// port-6d: what core did on the gated turns, against what the native prepare writes for them: the
+/// handoff (no `gate`), no decision-service call (the stubs throw), the gate log `no-tools` and System
+/// One's precheck log, byte for byte as chat_prepare_native builds them, and the precheck's
+/// routingDecision as chat_prepare::system_one builds it.
+fn port6d_oracle_checks(name: &str, r: &js_json::JValue) {
+    use js_json::JValue;
+    let logs = match r.get("logs") {
+        JValue::Arr(a) => a.clone(),
+        _ => Vec::new(),
+    };
+    let at = |l: &JValue, i: usize| match l {
+        JValue::Arr(a) => a.get(i).cloned().unwrap_or(JValue::Null),
+        _ => JValue::Null,
+    };
+    let kinds: Vec<String> = logs
+        .iter()
+        .map(|l| at(l, 0).as_str().unwrap_or("").to_owned())
+        .collect();
+    let entry = |kind: &str| {
+        logs.iter()
+            .find(|l| at(l, 0).as_str() == Some(kind))
+            .map(|l| {
+                let mut e = at(l, 1);
+                // the gate's elapsed time is measured, not compared
+                if let JValue::Obj(items) = &mut e {
+                    for (k, v) in items.iter_mut() {
+                        if k == "ms" && kind == "tool-gate" {
+                            *v = JValue::Num(0.0);
+                        }
+                    }
+                }
+                chat_turn::js::stringify(&e)
+            })
+    };
+    match name {
+        "gated_no_tools" => {
+            assert!(
+                r.get("prepared").get("gate").is_nullish(),
+                "{name}: no gate"
+            );
+            assert_eq!(kinds, vec!["tool-gate"], "{name}: core logs only the gate");
+            assert_eq!(
+                entry("tool-gate").as_deref(),
+                Some(
+                    r#"{"event":"decision","source":"none","tool":"none","mode":null,"confidence":null,"offered":0,"ms":0,"reason":"no-tools"}"#
+                ),
+                "{name}"
+            );
+        }
+        "system_one_precheck" => {
+            assert!(
+                r.get("prepared").get("gate").is_nullish(),
+                "{name}: no gate"
+            );
+            assert_eq!(kinds, vec!["route", "tool-gate"], "{name}: route then gate");
+            assert_eq!(
+                entry("route").as_deref(),
+                Some(
+                    r#"{"selected":"fast","options":2,"margin":null,"ms":0,"fellBack":null,"cause":null,"precheck":true}"#
+                ),
+                "{name}"
+            );
+            let roles = js_json::wtf16::parse(r#"{"fast":"good","smart":"good"}"#).unwrap();
+            let wording = JValue::from("standard");
+            let id = JValue::from("decision-service");
+            let null = JValue::Null;
+            let router = chat_prepare::system_one::Router {
+                roles: &roles,
+                enabled: true,
+                backend: Some(chat_prepare::system_one::Backend {
+                    id: &id,
+                    wording: &wording,
+                }),
+                precheck: true,
+                deadline_ms: &null,
+                service_model: "",
+            };
+            let chat_prepare::system_one::Start::Simple(c) = router.start("tell me a joke") else {
+                panic!("{name}: expected the precheck");
+            };
+            assert_eq!(
+                chat_turn::js::stringify(r.get("meta").get("routingDecision")),
+                chat_turn::js::stringify(&c.decision),
+                "{name}: routingDecision"
+            );
+        }
+        _ => assert!(kinds.is_empty(), "{name}: no decision logs"),
+    }
 }
