@@ -435,7 +435,7 @@ async fn native_prepare_serves_covered_turns_with_zero_node_hits_and_defers_unco
         f.addr,
         Some(&f.jar),
         Some(&f.csrf),
-        r#"{"chatId":"qa-auto-smart","message":"QA synthetic: explain why the sky is blue","history":[]}"#,
+        r#"{"chatId":"qa-auto-smart","message":"QA synthetic: explain step by step why the sky is blue","history":[]}"#,
     )
     .await;
     assert_eq!(st, 200, "{sse}");
