@@ -20,7 +20,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use bytes::Bytes;
-use chat_prepare::shadow::{compare, Catalogue, Settings, ShadowTurn, Verdict};
+use chat_prepare::shadow::{
+    compare, compare_with, Catalogue, Settings, ShadowExtras, ShadowTurn, Verdict,
+};
 use chat_prepare::toolboxes::Toolbox;
 use chat_prepare::tools_mode::{is_public_tool_name, PRIVATE_CORE_TOOLS};
 use js_json::{wtf16, JValue};
@@ -107,9 +109,30 @@ pub(crate) fn spawn(app: Arc<App>, user_dir: PathBuf, body: Bytes, frame: JValue
         eprintln!("chat prepare shadow: skip busy");
         return;
     }
-    // What native preparation would answer a Manual turn with: the front's own copy, at hand-off.
-    let last_loaded = app.config.maint.last_loaded();
     drop(tokio::spawn(async move {
+        // Resolve last_loaded from the front's maint cache, adopting from `/v1/models` on fresh
+        // boot so Manual-default turns are compared rather than skipped.
+        let cat_engine = if app.config.maint.last_loaded().is_none()
+            || frame.get("turn").get("projectId").as_str().is_some()
+        {
+            crate::chat_prepare_native::served_catalogue_and_loaded(&app).await
+        } else {
+            None
+        };
+        let last_loaded = app
+            .config
+            .maint
+            .last_loaded()
+            .or_else(|| cat_engine.as_ref().and_then(|c| c.first_loaded.clone()));
+        let long_pairs = cat_engine
+            .as_ref()
+            .map(crate::chat_prepare_native::EngineCatalogue::long_pairs);
+        let code_tasks = if let Some(pid) = frame.get("turn").get("projectId").as_str() {
+            let fake_proj = JValue::obj([("id", JValue::Str(pid.to_owned()))]);
+            crate::chat_prepare_native::load_project_code_tasks(&app, &user_dir, &fake_proj).await
+        } else {
+            None
+        };
         let _ = tokio::task::spawn_blocking(move || {
             // allToolboxes(), as the front's catalogue stands (None: not current).
             let tools = quiet_tools(&app);
@@ -130,7 +153,14 @@ pub(crate) fn spawn(app: Arc<App>, user_dir: PathBuf, body: Bytes, frame: JValue
                 settings: settings.as_ref(),
                 last_loaded: last_loaded.as_deref(),
             };
-            let verdict = run(&user_dir, &body, &frame, facts);
+            let verdict = run_extended(
+                &user_dir,
+                &body,
+                &frame,
+                facts,
+                code_tasks.as_deref(),
+                long_pairs.as_deref(),
+            );
             drop(slot);
             eprintln!("chat prepare shadow: {}", verdict.line());
         })
@@ -394,6 +424,131 @@ pub fn run(user_dir: &Path, body: &[u8], frame: &JValue, facts: Facts<'_>) -> Ve
             in_app: &in_app,
         }),
     })
+}
+
+/// Extended shadow comparison: lifts `code-route`, `shared-context`, `context-project`,
+/// readable `files` (verbatim/non-indexed), and `context-profile` skips when inputs are available.
+pub fn run_extended(
+    user_dir: &Path,
+    body: &[u8],
+    frame: &JValue,
+    facts: Facts<'_>,
+    code_tasks: Option<&[JValue]>,
+    long_pairs: Option<&[(String, String)]>,
+) -> Verdict {
+    let Facts {
+        time_zone,
+        flags,
+        tools,
+        settings,
+        last_loaded,
+    } = facts;
+    let boxes = tools.map(|t| t.boxes.as_slice());
+    let Some(body) = std::str::from_utf8(body)
+        .ok()
+        .and_then(|t| wtf16::parse(t).ok())
+    else {
+        return Verdict::Skip("body");
+    };
+    let read = |name: &str| std::fs::read(user_dir.join(name)).ok();
+    let instructions = read("account-instructions.json");
+    let memory = read("account-memory.json");
+    let free_chats = match std::fs::read(user_dir.join(server_projects::chats::FREE_CHATS_FILE)) {
+        Ok(bytes) => chat_prepare::js::parse_file(&bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(JValue::Arr(Vec::new())),
+        Err(_) => None,
+    };
+    let known = |name: &str| {
+        PRIVATE_CORE_TOOLS.contains(&name)
+            || boxes.is_some_and(|b| b.iter().any(|b| b.offers(name)))
+    };
+    let carry = |name: &str| is_public_tool_name(Some(name), boxes.unwrap_or_default());
+    let is_write = |name: &str| {
+        chat_prepare::toolboxes::never_standing(name)
+            || tools.is_some_and(|t| t.writes.contains(name))
+            || !boxes.is_some_and(|b| b.iter().any(|b| b.offers(name)))
+    };
+    let in_app = |name: &str| tools.is_some_and(|t| t.in_app.contains(name));
+    let project_id = body.get("projectId").as_str();
+    let ctx_id = if project_id.is_none() {
+        chat_prepare::retrieval::chat_project_id(body.get("chatId"))
+    } else {
+        None
+    };
+    let projects = if project_id.is_some() || ctx_id.is_some() {
+        server_projects::store::read_json(&user_dir.join(server_projects::store::PROJECTS_FILE))
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let find = |id: &str| -> Option<&JValue> {
+        let JValue::Arr(list) = projects.as_ref()?.get("projects") else {
+            return None;
+        };
+        list.iter().find(|p| p.get("id").as_str() == Some(id))
+    };
+    let project = project_id.and_then(find);
+    let context_project = ctx_id.as_deref().and_then(find);
+    let active_project = project.or(context_project);
+    let prepared_ret = active_project.and_then(|p| {
+        if matches!(p.get("files"), JValue::Arr(f) if !f.is_empty()) {
+            let msg = body.get("message").as_str()?;
+            crate::chat_prepare_native::prepare_project_files(user_dir, p, msg, "", false)
+                .ok()
+                .flatten()
+        } else {
+            None
+        }
+    });
+    let effective_project = match (project, &prepared_ret) {
+        (Some(_), Some(r)) => Some(&r.loaded.project),
+        (Some(p), None) => Some(p),
+        (None, _) => None,
+    };
+    let effective_context_project = match (context_project, &prepared_ret) {
+        (Some(_), Some(r)) => Some(&r.loaded.project),
+        (Some(p), None) => Some(p),
+        (None, _) => None,
+    };
+    let roles = crate::auto_roles_routes::read_roles(user_dir);
+    let extras = ShadowExtras {
+        code_route: true,
+        code_tasks,
+        context_project: effective_context_project,
+        retrieval: prepared_ret.as_ref().map(|r| r.as_shadow()),
+        long_pairs,
+    };
+    compare_with(
+        &ShadowTurn {
+            body: &body,
+            project: effective_project,
+            roles: Some(&roles),
+            last_loaded,
+            frame,
+            instructions: instructions.as_deref(),
+            memory: memory.as_deref(),
+            free_chats: free_chats.as_ref(),
+            time_zone,
+            chat_framing: flags.chat_framing,
+            brain_context: flags.brain_context,
+            history_cap: HISTORY_CAP,
+            titles: true,
+            workspace: true,
+            settings: settings.map(|(effort_default, sampling_presets)| Settings {
+                effort_default,
+                sampling_presets,
+            }),
+            catalogue: boxes.map(|boxes| Catalogue {
+                known_tool: &known,
+                carry_orphan_tool: &carry,
+                boxes,
+                is_write: &is_write,
+                in_app: &in_app,
+            }),
+        },
+        &extras,
+    )
 }
 
 /// `serverTimeZone()`: what Node's ICU resolves for the process, as measured with Node 22 (the N5

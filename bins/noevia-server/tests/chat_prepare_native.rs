@@ -1,0 +1,999 @@
+//! Port worker 6 (`NOEVIA_RUST_CHAT_PREPARE=1`): end-to-end native chat turn preparation &
+//! Node-free execution tests, engine health/load tests, and live Core parity oracle.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::{Request, Response};
+use noevia_server::chat_prepare_native;
+use noevia_server::config::Config;
+use noevia_server::serve::{serve, Limits};
+use server_store::rusqlite::Connection;
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+const SCHEMA: &str = include_str!("../../../crates/server-store/tests/fixtures/node-schema.sql");
+const CODE: &str = "synthetic-port6-code";
+const ORIGIN: &str = "http://127.0.0.1:18021";
+const STORE_TOKEN: &str = "synthetic-store-token-0123456789abcdef";
+const START: &str = "0123456789abcdef0123456789abcdef";
+
+type UpBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
+
+fn json_res(status: u16, body: String) -> Response<UpBody> {
+    Response::builder()
+        .status(status)
+        .header("content-type", "application/json")
+        .body(Full::new(Bytes::from(body)).map_err(|e| match e {}).boxed())
+        .unwrap()
+}
+
+/// Stand-in Node upstream that records every request and refuses with 503 `QA_NODE_OFF` (proving
+/// native turns never touch Node, and uncovered / OFF turns fail closed to Node).
+struct DeadNode {
+    addr: SocketAddr,
+    hits: Mutex<Vec<String>>,
+}
+
+async fn dead_node() -> Arc<DeadNode> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let node = Arc::new(DeadNode {
+        addr: listener.local_addr().unwrap(),
+        hits: Mutex::new(Vec::new()),
+    });
+    let n = Arc::clone(&node);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let n = Arc::clone(&n);
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
+                    let n = Arc::clone(&n);
+                    async move {
+                        let line = format!("{} {}", req.method(), req.uri().path());
+                        n.hits.lock().unwrap().push(line);
+                        Ok::<_, std::io::Error>(json_res(
+                            503,
+                            r#"{"error":"node off","code":"QA_NODE_OFF"}"#.to_owned(),
+                        ))
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+    node
+}
+
+/// Mock local llama.cpp engine answering `/models`, `/props`, `/models/load`, `/gate/*` (404),
+/// and `/v1/chat/completions` (streaming SSE chunks + recording request payloads).
+struct MockEngine {
+    addr: SocketAddr,
+    loaded: AtomicBool,
+    sleeping: AtomicBool,
+    already_running_on_load: AtomicBool,
+    chat_requests: Mutex<Vec<serde_json::Value>>,
+    load_requests: Mutex<Vec<String>>,
+}
+
+async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let eng = Arc::new(MockEngine {
+        addr: listener.local_addr().unwrap(),
+        loaded: AtomicBool::new(loaded),
+        sleeping: AtomicBool::new(false),
+        already_running_on_load: AtomicBool::new(false),
+        chat_requests: Mutex::new(Vec::new()),
+        load_requests: Mutex::new(Vec::new()),
+    });
+    let e = Arc::clone(&eng);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let e = Arc::clone(&e);
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
+                    let e = Arc::clone(&e);
+                    async move {
+                        let method = req.method().as_str().to_owned();
+                        let path = req.uri().path().to_owned();
+                        let raw = req.collect().await.unwrap().to_bytes();
+                        if path.starts_with("/gate/") {
+                            return Ok::<_, std::io::Error>(json_res(
+                                404,
+                                r#"{"error":"no gate here"}"#.to_owned(),
+                            ));
+                        }
+                        if path == "/models" || path == "/v1/models" {
+                            let state = if e.sleeping.load(Ordering::SeqCst) {
+                                "sleeping"
+                            } else if e.loaded.load(Ordering::SeqCst) {
+                                "loaded"
+                            } else {
+                                "unloaded"
+                            };
+                            let body = serde_json::json!({
+                                "object": "list",
+                                "data": [
+                                    { "id": "good", "status": { "value": state, "args": [] } },
+                                    { "id": "nomic-embed-text", "status": { "value": "unloaded", "args": ["--embeddings"] } }
+                                ]
+                            })
+                            .to_string();
+                            return Ok(json_res(200, body));
+                        }
+                        if path == "/props" {
+                            return Ok(json_res(
+                                200,
+                                r#"{"n_ctx":16384,"default_generation_settings":{"n_ctx":16384},"total_slots":2,"build_info":"qa-stub"}"#.to_owned(),
+                            ));
+                        }
+                        if method == "POST" && path == "/models/load" {
+                            let v: serde_json::Value =
+                                serde_json::from_slice(&raw).unwrap_or_default();
+                            let m = v
+                                .get("model")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("")
+                                .to_owned();
+                            e.load_requests.lock().unwrap().push(m);
+                            e.loaded.store(true, Ordering::SeqCst);
+                            if e.already_running_on_load.load(Ordering::SeqCst) {
+                                return Ok(json_res(
+                                    400,
+                                    r#"{"error":"model already running"}"#.to_owned(),
+                                ));
+                            }
+                            return Ok(json_res(200, r#"{"success":true}"#.to_owned()));
+                        }
+                        if method == "POST" && path == "/v1/chat/completions" {
+                            let v: serde_json::Value =
+                                serde_json::from_slice(&raw).unwrap_or_default();
+                            e.chat_requests.lock().unwrap().push(v.clone());
+                            let model = v
+                                .get("model")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("good")
+                                .to_owned();
+                            let stream = v.get("stream").and_then(|x| x.as_bool()).unwrap_or(false);
+                            if !stream {
+                                return Ok(json_res(
+                                    200,
+                                    serde_json::json!({
+                                        "id": "qa-title",
+                                        "object": "chat.completion",
+                                        "created": 0,
+                                        "model": model,
+                                        "choices": [{ "index": 0, "message": { "role": "assistant", "content": "QA Synthetic Title" }, "finish_reason": "stop" }],
+                                        "usage": { "prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8 }
+                                    })
+                                    .to_string(),
+                                ));
+                            }
+                            let sse = format!(
+                                "data: {{\"id\":\"qa-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":\"Hello from native prepare.\"}},\"finish_reason\":null}}]}}\n\ndata: {{\"id\":\"qa-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}}}\n\ndata: [DONE]\n\n"
+                            );
+                            return Ok(Response::builder()
+                                .status(200)
+                                .header("content-type", "text/event-stream")
+                                .body(
+                                    Full::new(Bytes::from(sse))
+                                        .map_err(|err| match err {})
+                                        .boxed(),
+                                )
+                                .unwrap());
+                        }
+                        Ok(json_res(404, r#"{"error":"not found"}"#.to_owned()))
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+    eng
+}
+
+struct TestFront {
+    _dir: tempfile::TempDir,
+    user_dir: PathBuf,
+    addr: SocketAddr,
+    jar: String,
+    csrf: String,
+    node: Arc<DeadNode>,
+    engine: Arc<MockEngine>,
+    app: Arc<noevia_server::App>,
+}
+
+async fn spawn_front(
+    prepare_on: bool,
+    engine_loaded: bool,
+    install_latch: bool,
+    extra_env: &[(&str, &str)],
+) -> TestFront {
+    let node = dead_node().await;
+    let engine = mock_engine(engine_loaded).await;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().to_path_buf();
+    let c = Connection::open(server_store::db_path(&data)).unwrap();
+    c.execute_batch(SCHEMA).unwrap();
+    c.execute(
+        "INSERT INTO settings VALUES('setup_code_hash', ?1)",
+        [server_auth::js::digest(CODE)],
+    )
+    .unwrap();
+    let mut env: HashMap<&str, String> = HashMap::new();
+    env.insert("NOEVIA_LEGACY_UPSTREAM", format!("http://{}", node.addr));
+    env.insert("UI_PORT", "1".into());
+    env.insert("UI_DATA_DIR", data.display().to_string());
+    env.insert("NOEVIA_WEB_DIST", data.join("dist").display().to_string());
+    env.insert("PUBLIC_ORIGIN", ORIGIN.into());
+    env.insert("NOEVIA_START_ID", START.into());
+    env.insert("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into());
+    env.insert("MODEL_MANAGER_KIND", "llamacpp".into());
+    env.insert("INFERENCE_BASE_URL", format!("http://{}", engine.addr));
+    env.insert("NOEVIA_CHAT_EXECUTOR", "native".into());
+    env.insert(
+        "NOEVIA_RUST_CHAT_PREPARE",
+        if prepare_on { "1" } else { "0" }.into(),
+    );
+    env.insert("NOEVIA_RUST_ADMISSION_LATCH", "rust".into());
+    let ini_path = data.join("models.ini");
+    std::fs::write(
+        &ini_path,
+        "[good]\nmodel = /nonexistent/good.gguf\nctx-size = 16384\n",
+    )
+    .unwrap();
+    env.insert("LLAMACPP_PRESETS_PATH", ini_path.display().to_string());
+    env.insert("NOEVIA_RUST_LOAD_REFUSAL", "rust".into());
+    env.insert("NOEVIA_RUST_INFERENCE_BUDGET", "1".into());
+    env.insert("NOEVIA_RUST_CHAT_SAVES", "1".into());
+    env.insert("NOEVIA_RUST_USAGE_WRITES", "1".into());
+    for &(k, v) in extra_env {
+        env.insert(k, v.to_owned());
+    }
+    let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    if install_latch {
+        noevia_server::model_maint::admission_latch::install(&app.config.maint);
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(serve(
+        listener,
+        Arc::clone(&app),
+        Limits::default(),
+        std::future::pending(),
+    ));
+    let setup = format!(
+        r#"{{"setupCode":"{CODE}","username":"owner","password":"synthetic port6 password","diaryEnabled":false}}"#
+    );
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let req = format!("POST /api/setup/complete HTTP/1.1\r\nhost: front.test\r\nconnection: close\r\norigin: {ORIGIN}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{setup}", setup.len());
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).await.unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.starts_with("HTTP/1.1 201"), "{text}");
+    let cookies: Vec<String> = text
+        .lines()
+        .filter_map(|l| {
+            l.strip_prefix("set-cookie: ")
+                .map(|v| v.split(';').next().unwrap().to_string())
+        })
+        .collect();
+    let csrf = cookies[1].split_once('=').unwrap().1.to_string();
+    let jar = cookies.join("; ");
+    let user: String = c
+        .query_row("SELECT id FROM users", [], |r| r.get(0))
+        .unwrap();
+    let user_dir = server_projects::store::user_dir(&data, &user).unwrap();
+    std::fs::create_dir_all(&user_dir).unwrap();
+    node.hits.lock().unwrap().clear();
+    TestFront {
+        _dir: dir,
+        user_dir,
+        addr,
+        jar,
+        csrf,
+        node,
+        engine,
+        app,
+    }
+}
+
+fn all_system_text(reqs: &[serde_json::Value]) -> String {
+    reqs.iter()
+        .find(|r| r.get("stream").and_then(|s| s.as_bool()) == Some(true))
+        .and_then(|r| r.get("messages").and_then(|m| m.as_array()))
+        .map(|msgs| {
+            msgs.iter()
+                .filter(|m| m.get("role").and_then(|r| r.as_str()) == Some("system"))
+                .filter_map(|m| m.get("content").and_then(|c| c.as_str()))
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        })
+        .unwrap_or_default()
+}
+
+fn last_user_text(reqs: &[serde_json::Value]) -> String {
+    reqs.iter()
+        .find(|r| r.get("stream").and_then(|s| s.as_bool()) == Some(true))
+        .and_then(|r| r.get("messages").and_then(|m| m.as_array()))
+        .and_then(|msgs| {
+            msgs.iter()
+                .rev()
+                .find(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"))
+                .and_then(|m| m.get("content").and_then(|c| c.as_str()))
+        })
+        .unwrap_or_default()
+        .to_owned()
+}
+
+async fn post_chat(
+    addr: SocketAddr,
+    jar: Option<&str>,
+    csrf: Option<&str>,
+    body: &str,
+) -> (u16, String) {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let mut hdrs = format!(
+        "POST /api/chat HTTP/1.1\r\nhost: front.test\r\nconnection: close\r\norigin: {ORIGIN}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n",
+        body.len()
+    );
+    if let Some(j) = jar {
+        hdrs.push_str(&format!("cookie: {j}\r\n"));
+    }
+    if let Some(c) = csrf {
+        hdrs.push_str(&format!("x-csrf-token: {c}\r\n"));
+    }
+    hdrs.push_str("\r\n");
+    s.write_all(hdrs.as_bytes()).await.unwrap();
+    s.write_all(body.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).await.unwrap();
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let status: u16 = text
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let body_part = text
+        .split_once("\r\n\r\n")
+        .map_or("", |(_, b)| b)
+        .to_owned();
+    (status, body_part)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_prepare_serves_covered_turns_with_zero_node_hits_and_defers_uncovered() {
+    let f = spawn_front(
+        true,
+        true,
+        true,
+        &[
+            ("NOEVIA_FEATURE_CHAT_FRAMING", "1"),
+            ("COWORK_DECISION_URL", "http://127.0.0.1:18040"),
+        ],
+    )
+    .await;
+
+    // 1. Auth & CSRF refusals answered natively with 0 Node hits.
+    let (st, _) = post_chat(f.addr, None, None, r#"{"message":"hi","history":[]}"#).await;
+    assert_eq!(st, 401);
+    let (st, _) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        None,
+        r#"{"message":"hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 403);
+    assert!(f.node.hits.lock().unwrap().is_empty());
+
+    // 2. Manual-default free-chat turn on fresh boot (no auto-roles.json, last_loaded initially None):
+    //    adopts `good` from engine `/models` and streams SSE with 0 Node hits.
+    assert_eq!(f.app.config.maint.last_loaded(), None);
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-manual-1","message":"QA synthetic: hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(r#""type":"meta","model":"good""#), "{sse}");
+    assert!(sse.contains(r#""type":"tools_scope""#), "{sse}");
+    assert!(sse.contains("Hello from native prepare."), "{sse}");
+    assert!(sse.contains(r#""type":"done","model":"good""#), "{sse}");
+    assert_eq!(f.app.config.maint.last_loaded().as_deref(), Some("good"));
+    assert!(
+        f.node.hits.lock().unwrap().is_empty(),
+        "manual-default must not touch Node: {:?}",
+        *f.node.hits.lock().unwrap()
+    );
+
+    // 3. Automatic turns (fast + code with CODE_ROUTE_NOTE).
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good","code":"good"}"#,
+    )
+    .unwrap();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-auto-smart","message":"QA synthetic: explain step by step why the sky is blue","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(r#""route":"smart""#), "{sse}");
+    assert!(
+        sse.contains(r#""routingDecision":{"offered":[{"id":"fast""#)
+            && sse.contains(r#""effectiveRole":"smart","backend":"legacy""#)
+            && sse.contains(r#""status":"fallback","fallbackReason":"disabled""#),
+        "auto turns state Core's disabled-fallback routingDecision: {sse}"
+    );
+    assert!(f.node.hits.lock().unwrap().is_empty());
+
+    // A turn the rules leave to the Fast model's classifier call goes to Core (not ported).
+    let (st, _) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-auto-ask","message":"QA synthetic: hello there","history":[]}"#,
+    )
+    .await;
+    assert_ne!(st, 200, "deferred to the (dead) Node");
+    assert!(!f.node.hits.lock().unwrap().is_empty());
+    f.node.hits.lock().unwrap().clear();
+
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-auto-code","message":"Fix this bug:\n```rust\nfn main() { panic!(); }\n```","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(r#""route":"code""#), "{sse}");
+    let reqs = f.engine.chat_requests.lock().unwrap().clone();
+    let sys_text = all_system_text(&reqs);
+    assert!(
+        sys_text.contains(chat_prepare::shadow::CODE_ROUTE_NOTE),
+        "code route must include CODE_ROUTE_NOTE: {sys_text}"
+    );
+    assert!(f.node.hits.lock().unwrap().is_empty());
+
+    // auto-roles.json stays saved, so free-chat turns below are Automatic: their messages match a
+    // Smart rule (a classifier-ask turn defers to Core).
+
+    // 4. Confirmed chatFrame free-chat turn (`NOEVIA_FEATURE_CHAT_FRAMING=1`, `brainContext` off).
+    std::fs::write(
+        f.user_dir.join(server_projects::chats::FREE_CHATS_FILE),
+        r#"[{"id":"qa-framed-1","title":"QA framed","frame":{"kind":"search","tags":["qa-tag"],"links":[],"confirmed":true,"source":"user"}}]"#,
+    )
+    .unwrap();
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-framed-1","message":"QA synthetic: framed turn, step by step","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    let sys_text = all_system_text(&f.engine.chat_requests.lock().unwrap());
+    assert!(
+        sys_text.contains("Chat frame (set by the user)"),
+        "confirmed chatFrame must appear in system message: {sys_text}"
+    );
+    assert!(f.node.hits.lock().unwrap().is_empty());
+
+    // 5. Project turn with readable knowledge file (`files` native `filesContext` + `sources` event).
+    std::fs::write(
+        f.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[
+          {"id":"qa-proj-1","name":"QA Proj","routing":"manual","model":"good","files":[{"name":"notes.md","content":"Synthetic project note alpha."}]},
+          {"id":"qa-proj-bad-model","name":"QA Bad","routing":"manual","model":"nomic-embed-text","files":[]},
+          {"id":"qa-proj-assets","name":"QA Img","routing":"manual","model":"good","files":[],"assets":[{"id":"a1.png","name":"a1.png"}]},
+          {"id":"cowork-chat-context-qa-ctx-1","name":"Chat context","files":[{"name":"attach.txt","content":"Synthetic attachment beta."}]}
+        ]}"#,
+    )
+    .unwrap();
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-proj-1","chatId":"qa-pchat-1","message":"What is in notes.md?","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(r#""type":"sources""#), "{sse}");
+    let reqs = f.engine.chat_requests.lock().unwrap().clone();
+    let sys_text = all_system_text(&reqs);
+    assert!(
+        sys_text.contains("Synthetic project note alpha."),
+        "sys={sys_text:?} reqs={reqs:?} sse={sse}"
+    );
+    assert!(f.node.hits.lock().unwrap().is_empty());
+
+    // 6. Free-chat attachments context project (`spaceId: "free"`).
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"spaceId":"free","chatId":"qa-ctx-1","message":"Summarize attach.txt step by step","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    let user_msg = last_user_text(&f.engine.chat_requests.lock().unwrap());
+    assert!(
+        user_msg.contains("Synthetic attachment beta."),
+        "{user_msg}"
+    );
+    assert!(f.node.hits.lock().unwrap().is_empty());
+
+    // 7. Pre-stream refusals (404 missing project, 409 non-chat project model, 409 stale auto role).
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"no-such-project","chatId":"qa-404","message":"hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 404, "{body}");
+    assert!(body.contains("no such project"), "{body}");
+
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-proj-bad-model","chatId":"qa-409","message":"hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 409, "{body}");
+    assert!(body.contains("nomic-embed-text"), "{body}");
+
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"gone-model","smart":"good"}"#,
+    )
+    .unwrap();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-stale","message":"hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 409, "{body}");
+    assert!(body.contains("gone-model"), "{body}");
+    assert!(f.node.hits.lock().unwrap().is_empty());
+
+    // 8. Fail-closed deferral of uncovered turns (assets, compactOnly, skillId -> hits DeadNode 503).
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good"}"#,
+    )
+    .unwrap();
+    for payload in [
+        r#"{"projectId":"qa-proj-assets","chatId":"qa-img","message":"look","history":[]}"#,
+        r#"{"chatId":"qa-compact","message":"x","compactOnly":true,"history":[]}"#,
+        r#"{"chatId":"qa-skill","message":"x","skillId":"s1","history":[]}"#,
+    ] {
+        f.node.hits.lock().unwrap().clear();
+        let (st, body) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), payload).await;
+        assert_eq!(st, 503, "{payload} -> {body}");
+        assert!(
+            f.node
+                .hits
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|h| h == "POST /internal/chat/turn"),
+            "uncovered turn must defer to Node: {payload}"
+        );
+    }
+
+    // 9. Project turn with existing skill-history.json ledger must fail closed and defer to Core.
+    std::fs::write(f.user_dir.join("skill-history.json"), "{}").unwrap();
+    f.node.hits.lock().unwrap().clear();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-proj-1","chatId":"qa-pchat-ledger","message":"hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 503, "{body}");
+    assert!(
+        f.node
+            .hits
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|h| h == "POST /internal/chat/turn"),
+        "project turn with skill-history.json must defer to Node"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dynamic_decision_flags_defer_to_node_when_enabled() {
+    let f = spawn_front(
+        true,
+        true,
+        false,
+        &[
+            ("NOEVIA_FEATURE_STEP_SUPERVISION", "1"),
+            ("COWORK_DECISION_URL", "http://127.0.0.1:18040"),
+        ],
+    )
+    .await;
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-sup-1","message":"QA synthetic: hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 503, "{body}");
+    assert!(
+        f.node
+            .hits
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|h| h == "POST /internal/chat/turn"),
+        "enabled stepSupervision must defer to Node"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switch_off_relays_to_node_as_before() {
+    let f = spawn_front(false, true, false, &[]).await;
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-off-1","message":"QA synthetic: off","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 503, "{body}");
+    assert!(
+        f.node
+            .hits
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|h| h == "POST /internal/chat/turn"),
+        "switch OFF must relay to Node"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn engine_health_and_load_work_directly_against_llamacpp_router() {
+    let f = spawn_front(true, false, false, &[]).await;
+    // Unloaded initially: health returns empty all_models_loaded.
+    let h0 = chat_prepare_native::engine_health(&f.app).await.unwrap();
+    assert_eq!(
+        h0.get("all_models_loaded"),
+        &js_json::JValue::Arr(Vec::new())
+    );
+    // Load `good` -> router transitions to loaded and adopts last_loaded.
+    assert!(chat_prepare_native::engine_load(&f.app, "good", Some("lease-1")).await);
+    assert_eq!(f.app.config.maint.last_loaded().as_deref(), Some("good"));
+    let h1 = chat_prepare_native::engine_health(&f.app).await.unwrap();
+    let js_json::JValue::Arr(rows) = h1.get("all_models_loaded") else {
+        panic!("expected array");
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get("model_name").as_str(), Some("good"));
+    assert_eq!(rows[0].get("loaded"), &js_json::JValue::Bool(true));
+    assert_eq!(rows[0].get("backend_alive"), &js_json::JValue::Bool(true));
+    assert_eq!(
+        rows[0].get("recipe_options").get("ctx_size").as_num(),
+        Some(16384.0)
+    );
+
+    // Already-running 400 counts as ok.
+    f.engine
+        .already_running_on_load
+        .store(true, Ordering::SeqCst);
+    assert!(chat_prepare_native::engine_load(&f.app, "good", None).await);
+
+    // Sleeping model skips POST /models/load and reports sleeping=true in health.
+    f.engine.load_requests.lock().unwrap().clear();
+    f.engine.sleeping.store(true, Ordering::SeqCst);
+    assert!(chat_prepare_native::engine_load(&f.app, "good", None).await);
+    assert!(f.engine.load_requests.lock().unwrap().is_empty());
+    let h2 = chat_prepare_native::engine_health(&f.app).await.unwrap();
+    let js_json::JValue::Arr(rows2) = h2.get("all_models_loaded") else {
+        panic!("expected array");
+    };
+    assert_eq!(rows2[0].get("sleeping"), &js_json::JValue::Bool(true));
+}
+
+/// Live parity oracle against real `noevia-core`: compares `createChatHandler` (`server/chat.cjs`
+/// with `nativeHandoff`) against Rust `chat_prepare::shadow::compare_with` + `chat_prepare_native`
+/// across free-chat Auto (fast/smart/code), Manual-default, confirmed chatFrame, project with
+/// readable knowledge file, free-chat attachments context project, and pre-stream 404/409/400
+/// refusals. MUST FAIL (never skip!) when `NOEVIA_CORE_CHECKOUT` is unset or missing core files.
+#[test]
+#[ignore = "live: needs node and NOEVIA_CORE_CHECKOUT (run with --ignored; fails if checkout missing)"]
+fn live_core_chat_prepare_parity_oracle() {
+    let core = std::env::var_os("NOEVIA_CORE_CHECKOUT")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .expect("NOEVIA_CORE_CHECKOUT must point to a noevia-core checkout (oracle must not skip)");
+    for rel in [
+        "server/chat.cjs",
+        "server/rust-chat-native.cjs",
+        "server/rag.cjs",
+        "server/llamacpp-manager.cjs",
+    ] {
+        let p = core.join(rel);
+        assert!(
+            p.is_file(),
+            "NOEVIA_CORE_CHECKOUT={} is missing required file {}",
+            core.display(),
+            p.display()
+        );
+    }
+
+    let script = r#"
+      'use strict';
+      const path = require('node:path');
+      for (const k of ['log', 'info', 'warn', 'error', 'debug']) {
+        console[k] = (...a) => { process.stderr.write(a.map(String).join(' ') + '\n'); };
+      }
+      const fs = require('node:fs');
+      const os = require('node:os');
+      const { EventEmitter } = require('node:events');
+      const root = process.argv[1];
+      const serverRequire = (f) => require(path.join(root, 'server', f));
+      const { createChatHandler } = serverRequire('chat.cjs');
+      const toolboxesLib = serverRequire('toolboxes.cjs');
+      const { missingRoles, staleRolesError } = serverRequire('auto-roles-check.cjs');
+      const diaryExtras = serverRequire('diary-extras.cjs');
+      const ragLib = serverRequire('rag.cjs');
+      const nativeLib = serverRequire('rust-chat-native.cjs');
+
+      process.env.MODEL_MANAGER_KIND = 'llamacpp';
+      process.env.INFERENCE_BASE_URL = 'http://qa-engine.invalid';
+      process.env.TZ = 'UTC';
+
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'port6-oracle-'));
+      const tb = toolboxesLib.createToolboxes({
+        mcpBoxes: () => [],
+        offered: () => true,
+        prefill: { budgetFor: () => null, rateFor: () => null },
+      });
+      const coreBox = tb.allToolboxes()[0];
+
+      async function runCase(c) {
+        const wsDir = path.join(dir, c.name);
+        fs.mkdirSync(wsDir, { recursive: true });
+        if (c.instructions) fs.writeFileSync(path.join(wsDir, 'account-instructions.json'), c.instructions);
+        if (c.memory) fs.writeFileSync(path.join(wsDir, 'account-memory.json'), c.memory);
+        const freeChats = c.freeChats || [];
+        fs.writeFileSync(path.join(wsDir, 'free-chats.json'), JSON.stringify(freeChats));
+        const projects = c.projects || [];
+        fs.writeFileSync(path.join(wsDir, 'projects.json'), JSON.stringify({ projects }));
+        if (c.roles) fs.writeFileSync(path.join(wsDir, 'auto-roles.json'), JSON.stringify(c.roles));
+
+        const handoffSecret = 'qa-oracle-handoff-secret-0123456789abcdef';
+        const handler = createChatHandler({
+          fs, path, crypto: require('node:crypto'), fetch: async () => { throw new Error('unexpected fetch'); },
+          HISTORY_CAP: 1000, DEFAULT_PROVIDER_ID: 'default', DIARY_BASE: 'http://qa-diary.invalid', TOOL_RESULT_CAP: 8000,
+          reasoningEffort: serverRequire('reasoning-effort.cjs'),
+          diaryExtras,
+          createToolExchange: serverRequire('tool-exchange.cjs').createToolExchange,
+          rag: {
+            filesContext: (pid, files, query, uid, onSources, opts) =>
+              ragLib.filesContext(pid, files, query, uid, onSources, opts),
+          },
+          prefill: { recordSample() {}, budgetFor: () => null },
+          reduceToolResult: (t) => ({ text: String(t) }),
+          authService: { diaryEnabled: () => false, db: { prepare: () => ({ get: () => undefined }) } },
+          toolPolicy: { mode: () => 'allow' },
+          modelManager: { enabled: true, baseUrl: 'http://qa-engine.invalid', props: async () => ({}), acquireLease: async () => null },
+          requestScope: { getStore: () => ({ authn: { user: { id: 'qa-user', role: 'admin' } }, workspace: { userId: 'qa-user', dir: wsDir } }) },
+          currentWorkspace: () => ({ userId: 'qa-user', dir: wsDir, assetDir: () => wsDir }),
+          json: (res, status, payload) => { res.status = status; res.jsonBody = payload; res.writableEnded = true; },
+          getProject: (id) => projects.find((p) => p.id === id) || null,
+          getProvider: () => ({ id: 'default', label: 'Local inference', baseUrl: 'http://qa-engine.invalid', apiKey: '', shared: true, capabilities: { jsonSchemaParam: true } }),
+          providerHeaders: () => ({}),
+          saveChats: () => {},
+          endpointApproved: () => true,
+          diaryHeaders: () => ({}),
+          autoRoles: () => c.roles || null,
+          lastLoadedModel: () => c.lastLoaded || null,
+          classifyFastOrSmart: async (msg) => {
+            const ar = serverRequire('auto-router.cjs').createAutoRouter({});
+            if (c.roles && c.roles.code && ar.heuristicWantsCode(msg)) return { role: 'code', routingDecision: null };
+            if (ar.heuristicWantsSmart(msg)) return { role: 'smart', routingDecision: null };
+            return { role: 'fast', routingDecision: null };
+          },
+          servedCatalogue: async () => c.catalogue || [{ name: 'good', loaded: true, labels: [] }],
+          modelsInstalled: async () => c.catalogue || [{ name: 'good', loaded: true, labels: [] }],
+          missingRoles, staleRolesError,
+          visionProbe: { supportsImages: async () => false },
+          visionDescriptions: new Map(),
+          skillsIndexFor: () => [],
+          chatSkillRouter: { select: async () => ({ loaded: [] }) },
+          chatToolRouter: { select: async (ids) => ({ ids, routed: false }) },
+          chatFramingEnabled: () => c.chatFraming === true,
+          freeChats: () => freeChats,
+          DEFAULT_TOOLBOXES: ['core'], CONNECTOR_BOXES: new Set(['gdrive']),
+          connectedBoxes: () => [],
+          allToolboxes: () => [coreBox],
+          resolveTools: tb.resolveTools,
+          isWriteTool: () => false,
+          executeToolCall: async () => 'unused',
+          oauthServerIds: () => new Set(), accountReady: () => false,
+          chatWideApproved: () => false, awaitApproval: async () => 'deny',
+          recordUsage() {}, recordToolUse() {},
+          sourceJobs: { settle: async () => ({ notReady: [], aborted: false }) },
+          chatTitles: { save() {}, autoNamed: () => true },
+          grantContext: async () => ({ holder: { kind: 'absent' } }),
+          routingModes: { enabled: () => false },
+          brainContext: { enabled: () => false, chats: () => [], read: () => null, maxChars: () => 2000 },
+          nativeHandoff: { requested: () => true, capabilities: () => new Set(['skills', 'once']), supervising: () => false },
+        });
+
+        const res = new EventEmitter();
+        res.status = 200; res.chunks = []; res.headersSent = false; res.writableEnded = false;
+        res.writeHead = (s) => { res.status = s; res.headersSent = true; };
+        res.write = (chunk) => { res.chunks.push(String(chunk)); };
+        res.end = () => { res.writableEnded = true; };
+        const req = { headers: { 'x-noevia-chat-handoff': handoffSecret, 'x-noevia-chat-handoff-caps': 'skills,once' } };
+        await handler.handleChat(req, res, c.body, { user: { id: 'qa-user', role: 'admin' } });
+        const lines = res.chunks.join('').split('\n').map((l) => l.replace(/^data:\s*/, '').trim()).filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));
+        const prepared = lines.find((e) => e.type === 'prepared') || null;
+        return { name: c.name, wsDir, status: res.status, jsonBody: res.jsonBody || null, prepared };
+      }
+
+      const cases = [
+        { name: 'auto_fast', roles: { fast: 'good', smart: 'good', code: 'good' }, lastLoaded: 'good', body: { chatId: 'c1', message: 'hi there', history: [] } },
+        { name: 'auto_code', roles: { fast: 'good', smart: 'good', code: 'good' }, lastLoaded: 'good', body: { chatId: 'c2', message: 'Fix this bug:\n```rust\nfn main() { panic!(); }\n```', history: [] } },
+        { name: 'manual_default', roles: null, lastLoaded: 'good', body: { chatId: 'c3', message: 'hello manual', history: [] } },
+        { name: 'framed_free', chatFraming: true, freeChats: [{ id: 'c4', title: 'QA', frame: { kind: 'search', tags: ['t1'], links: [], confirmed: true, source: 'user' } }], roles: { fast: 'good', smart: 'good' }, lastLoaded: 'good', body: { chatId: 'c4', message: 'find something', history: [] } },
+        { name: 'project_files', roles: null, lastLoaded: 'good', projects: [{ id: 'p1', name: 'P1', routing: 'manual', model: 'good', files: [{ name: 'notes.md', content: 'QA alpha text.' }] }], body: { projectId: 'p1', chatId: 'pc1', message: 'Check notes.md please', history: [] } },
+        { name: 'context_project', roles: { fast: 'good', smart: 'good' }, lastLoaded: 'good', projects: [{ id: 'cowork-chat-context-c6', name: 'Ctx', files: [{ name: 'a.txt', content: 'QA ctx text.' }] }], body: { spaceId: 'free', chatId: 'c6', message: 'Read a.txt', history: [] } },
+        { name: 'refuse_missing_project', roles: null, lastLoaded: 'good', projects: [], body: { projectId: 'missing', chatId: 'pm', message: 'hi', history: [] } },
+        { name: 'refuse_no_model', roles: null, lastLoaded: null, body: { chatId: 'c7', message: 'hi', history: [] } },
+      ];
+
+      (async () => {
+        const out = [];
+        for (const c of cases) out.push(await runCase(c));
+        process.stdout.write(JSON.stringify({ dir, coreBox, out }));
+        process.exit(0);
+      })().catch((err) => { console.error(err); process.exit(1); });
+    "#;
+
+    let output = std::process::Command::new("node")
+        .arg("-e")
+        .arg(script)
+        .arg(&core)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("node must run chat prepare parity oracle");
+    assert!(
+        output.status.success(),
+        "node oracle failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let parsed = js_json::wtf16::parse(&String::from_utf8(output.stdout).unwrap()).unwrap();
+    let tmp_dir = parsed.get("dir").as_str().unwrap().to_owned();
+    let core_box = parsed.get("coreBox");
+    let tb = chat_prepare::toolboxes::Toolbox {
+        id: core_box.get("id").as_str().unwrap().to_owned(),
+        label: core_box.get("label").as_str().unwrap_or("Core").to_owned(),
+        source: "builtin".to_owned(),
+        in_app: true,
+        server: None,
+        tools: match core_box.get("tools") {
+            js_json::JValue::Arr(a) => a.clone(),
+            _ => Vec::new(),
+        },
+        reads: match core_box.get("reads") {
+            js_json::JValue::Arr(a) => a
+                .iter()
+                .filter_map(|x| x.as_str().map(str::to_owned))
+                .collect(),
+            _ => Vec::new(),
+        },
+    };
+    let tools = noevia_server::chat_prepare_shadow::Tools {
+        boxes: vec![tb],
+        writes: Default::default(),
+        in_app: Default::default(),
+    };
+    let js_json::JValue::Arr(results) = parsed.get("out") else {
+        panic!("expected out array");
+    };
+    let mut matched = 0usize;
+    for r in results {
+        let name = r.get("name").as_str().unwrap();
+        let status = r.get("status").as_num().unwrap() as u16;
+        if name == "refuse_missing_project" {
+            assert_eq!(status, 404, "{name}");
+            assert_eq!(
+                r.get("jsonBody").get("error").as_str(),
+                Some("no such project")
+            );
+            continue;
+        }
+        if name == "refuse_no_model" {
+            assert_eq!(status, 400, "{name}");
+            assert_eq!(
+                r.get("jsonBody").get("error").as_str(),
+                Some("no model selected and none loaded — pick one in the model popup")
+            );
+            continue;
+        }
+        let ws_dir = Path::new(r.get("wsDir").as_str().unwrap());
+        let frame = r.get("prepared");
+        assert!(frame.is_object(), "{name}: expected prepared frame");
+        let body_json = match name {
+            "auto_fast" => r#"{"chatId":"c1","message":"hi there","history":[]}"#,
+            "auto_code" => {
+                r#"{"chatId":"c2","message":"Fix this bug:\n```rust\nfn main() { panic!(); }\n```","history":[]}"#
+            }
+            "manual_default" => r#"{"chatId":"c3","message":"hello manual","history":[]}"#,
+            "framed_free" => r#"{"chatId":"c4","message":"find something","history":[]}"#,
+            "project_files" => {
+                r#"{"projectId":"p1","chatId":"pc1","message":"Check notes.md please","history":[]}"#
+            }
+            "context_project" => {
+                r#"{"spaceId":"free","chatId":"c6","message":"Read a.txt","history":[]}"#
+            }
+            _ => unreachable!(),
+        };
+        let rows = (js_json::JValue::Undefined, js_json::JValue::Undefined);
+        let facts = noevia_server::chat_prepare_shadow::Facts {
+            time_zone: "UTC",
+            flags: noevia_server::chat_prepare_shadow::Flags {
+                chat_framing: Some(name == "framed_free"),
+                brain_context: Some(false),
+            },
+            tools: Some(&tools),
+            settings: Some(&rows),
+            last_loaded: Some("good"),
+        };
+        let verdict = noevia_server::chat_prepare_shadow::run_extended(
+            ws_dir,
+            body_json.as_bytes(),
+            frame,
+            facts,
+            None,
+            None,
+        );
+        assert_eq!(
+            verdict,
+            chat_prepare::shadow::Verdict::Match,
+            "oracle mismatch on {name}: {}",
+            verdict.line()
+        );
+        matched += 1;
+    }
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    assert_eq!(matched, 6, "all 6 live Core turns must match byte-for-byte");
+}

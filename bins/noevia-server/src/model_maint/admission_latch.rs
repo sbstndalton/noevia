@@ -111,7 +111,7 @@ impl NativeHolds {
     async fn fits(&self, model: &str, gone: &Cancel) -> Result<(), Fault> {
         let decided = tokio::select! {
             () = gone.cancelled() => return Err(Fault::default()),
-            d = self.maint.node.load_refusal(model) => d,
+            d = self.maint.load_decision(model, None) => d,
         };
         match decided {
             LoadDecision::Proceed => Ok(()),

@@ -406,6 +406,9 @@ async fn server_main() -> ExitCode {
     if noevia_server::inference_budget::is_native(app.config.inference_budget.as_ref()) {
         println!("{}", noevia_server::inference_budget::STARTUP_LOG);
     }
+    if app.config.chat_prepare_native {
+        println!("{}", noevia_server::chat_prepare_native::STARTUP_LOG);
+    }
     if app.config.model_manager_scan_native {
         println!("{}", noevia_server::model_manager_scan::STARTUP_LOG);
     }

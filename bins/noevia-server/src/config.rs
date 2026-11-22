@@ -171,6 +171,9 @@ pub struct Config {
     /// Track R8 P7a: which accounts' handed-off turns are also prepared natively, in shadow
     /// (`NOEVIA_CHAT_PREPARE`, chat_prepare_shadow.rs); off by default, logs only.
     pub chat_prepare: crate::chat_prepare_shadow::Switch,
+    /// Native chat turn preparation (`NOEVIA_RUST_CHAT_PREPARE=1`, chat_prepare_native.rs);
+    /// strict opt-in default OFF; refuses startup if invalid or if `NOEVIA_CHAT_EXECUTOR` is node.
+    pub chat_prepare_native: bool,
     /// Whether a handed-off Automatic turn is also read by the model decider, beside core's pick
     /// (`NOEVIA_RUST_MODEL_DECIDER`, model_decider.rs); on unless `0`, and its pick is used when core's decision
     /// model did not choose. A value it cannot read turns it off with one log line.
@@ -465,6 +468,15 @@ impl Config {
             crate::chat_native::Switch::parse(get("NOEVIA_CHAT_EXECUTOR").as_deref())?;
         let chat_prepare =
             crate::chat_prepare_shadow::Switch::parse(get("NOEVIA_CHAT_PREPARE").as_deref())?;
+        let chat_prepare_native = crate::chat_prepare_native::parse_switch(
+            get(crate::chat_prepare_native::SWITCH).as_deref(),
+        )?;
+        if chat_prepare_native && chat_executor == crate::chat_native::Switch::Node {
+            return Err(
+                "NOEVIA_RUST_CHAT_PREPARE=1 requires NOEVIA_CHAT_EXECUTOR=native or native:<account id>,..."
+                    .into(),
+            );
+        }
         let (model_decider, readable) =
             crate::model_decider::Switch::parse(get(crate::model_decider::SWITCH).as_deref());
         if !readable {
@@ -527,6 +539,7 @@ impl Config {
         Ok(Config {
             chat_executor,
             chat_prepare,
+            chat_prepare_native,
             model_decider,
             chat_saves,
             chat_routed_local,
@@ -933,6 +946,46 @@ mod front_routes_tests {
             assert_eq!(c.chat_executor, unset.chat_executor, "{v:?}");
             assert_eq!(c.chat_prepare, unset.chat_prepare, "{v:?}");
             assert_eq!(c.switches(), unset.switches(), "{v:?}");
+        }
+    }
+
+    /// Port worker 6: `NOEVIA_RUST_CHAT_PREPARE` is strict opt-in (unset/""/0 = off, 1 = on);
+    /// any other value refuses startup without echoing the value, and `1` refuses split-brain
+    /// startup when `NOEVIA_CHAT_EXECUTOR` is node.
+    #[test]
+    fn chat_prepare_native_is_strict_opt_in_and_refuses_split_brain() {
+        let off = lookup(&[UP, DATA]).unwrap();
+        assert!(!off.chat_prepare_native);
+        for v in ["", "0", " 0 "] {
+            let c = lookup(&[UP, DATA, ("NOEVIA_RUST_CHAT_PREPARE", v)]).unwrap();
+            assert!(!c.chat_prepare_native, "{v:?}");
+        }
+        // Split-brain refusal: native prepare without native executor.
+        let split = lookup(&[UP, DATA, ("NOEVIA_RUST_CHAT_PREPARE", "1")]).unwrap_err();
+        assert!(split.contains("NOEVIA_RUST_CHAT_PREPARE"), "{split}");
+        assert!(split.contains("NOEVIA_CHAT_EXECUTOR"), "{split}");
+        // Allowed when executor is native or native:<id>.
+        for exec in ["native", "native:qa-1"] {
+            let c = lookup(&[
+                UP,
+                DATA,
+                ("NOEVIA_CHAT_EXECUTOR", exec),
+                ("NOEVIA_RUST_CHAT_PREPARE", "1"),
+            ])
+            .unwrap();
+            assert!(c.chat_prepare_native, "{exec}");
+        }
+        // Invalid values refuse startup without echoing the value.
+        for bad in ["true", "on", "native", "2", "secret-val-99"] {
+            let err = lookup(&[
+                UP,
+                DATA,
+                ("NOEVIA_CHAT_EXECUTOR", "native"),
+                ("NOEVIA_RUST_CHAT_PREPARE", bad),
+            ])
+            .unwrap_err();
+            assert!(err.contains("NOEVIA_RUST_CHAT_PREPARE"), "{err}");
+            assert!(!err.contains(bad), "must not echo invalid value: {err}");
         }
     }
 

@@ -421,6 +421,48 @@ where
     Some(Response::from_parts(parts, Body::new(Wire(rx, queued))))
 }
 
+/// Runs a turn prepared natively by [`crate::chat_prepare_native`] (no Core `/internal/chat/turn`
+/// relay): writes `pre_events` onto the NDJSON response stream, then runs [`chat_turn::native::run`]
+/// through the same [`FrontHost`] and [`Wire`] used for Core hand-offs.
+pub(crate) fn serve_prepared(
+    app: &Arc<App>,
+    user: String,
+    user_dir: PathBuf,
+    data_dir: PathBuf,
+    pre_events: Vec<JValue>,
+    frame: JValue,
+) -> Option<Response<Body>> {
+    let parsed = Prepared::read(&frame).ok()?;
+    let approvals = approvals(app);
+    let (tx, rx) = mpsc::unbounded_channel();
+    let queued = Arc::new(Queued::default());
+    for event in &pre_events {
+        let line = format!("{}\n", js::stringify(event));
+        if !push(&tx, &queued, Bytes::from(line)) {
+            return None;
+        }
+    }
+    let res = Response::builder()
+        .status(axum::http::StatusCode::OK)
+        .header(header::CONTENT_TYPE, crate::chat_wire::NDJSON_TYPE)
+        .body(Body::new(Wire(rx, Arc::clone(&queued))))
+        .ok()?;
+    tokio::spawn(drive_prepared(
+        Arc::clone(app),
+        user,
+        user_dir,
+        data_dir,
+        tx,
+        queued,
+        approvals,
+        pre_events,
+        frame,
+        parsed,
+        None,
+    ));
+    Some(res)
+}
+
 /// Strips a client's copy of the hand-off header (only the front may ask for one).
 pub(crate) fn strip_client_header(headers: &mut axum::http::HeaderMap) {
     headers.remove(HANDOFF_HEADER);
@@ -567,7 +609,7 @@ async fn drive(
         eprintln!("chat native: core's prepared frame does not parse");
         return failed(&tx);
     };
-    let mut p = match Prepared::read(&frame) {
+    let p = match Prepared::read(&frame) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("chat native: {}", e.0);
@@ -583,6 +625,26 @@ async fn drive(
         Journal::fail(&app, &user, p.diary_journal.clone());
         return failed(&tx);
     };
+    drive_prepared(
+        app, user, user_dir, data_dir, tx, queued, approvals, forwarded, frame, p, shadow,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn drive_prepared(
+    app: Arc<App>,
+    user: String,
+    user_dir: PathBuf,
+    data_dir: PathBuf,
+    tx: mpsc::UnboundedSender<Bytes>,
+    queued: Arc<Queued>,
+    approvals: Arc<dyn Approvals>,
+    forwarded: Vec<JValue>,
+    frame: JValue,
+    mut p: Prepared,
+    shadow: Option<Bytes>,
+) {
     // Track R8 P7a: the same turn prepared natively beside core's frame, compared and logged only.
     // The model decider reads the same turn beside core's pick (NOEVIA_RUST_MODEL_DECIDER; logged only).
     // Row 53: when core's decision model did not choose (not configured, not loaded, unreachable, or late), the
@@ -1316,6 +1378,9 @@ impl FrontHost {
     /// Whether core's Node is the one current_time's recording was made with (core's native op
     /// `runtime`, asked until it answers 200; current_time_tool.rs).
     async fn core_runtime_recorded(&self) -> bool {
+        if self.app.config.chat_prepare_native {
+            return true;
+        }
         if let Some(known) = crate::current_time_tool::runtime_known() {
             return known.recorded;
         }
@@ -1500,6 +1565,9 @@ impl Host for FrontHost {
     // Core answers health and load 409 `{enabled:false}` when the model manager is off; the turn
     // never asks then (the prepared frame's `managerEnabled`), and either is read as not ok.
     async fn health(&self) -> Option<JValue> {
+        if self.app.config.chat_prepare_native {
+            return crate::chat_prepare_native::engine_health(&self.app).await;
+        }
         let (status, v) = self
             .core(
                 "/internal/chat/native/health",
@@ -1512,6 +1580,10 @@ impl Host for FrontHost {
 
     async fn load(&self, model: &str) -> bool {
         let lease = self.lease_token.lock().ok().and_then(|t| t.clone());
+        if self.app.config.chat_prepare_native {
+            return crate::chat_prepare_native::engine_load(&self.app, model, lease.as_deref())
+                .await;
+        }
         let r = self
             .core(
                 "/internal/chat/native/load",
@@ -1527,6 +1599,9 @@ impl Host for FrontHost {
     }
 
     async fn template_allows_tools(&self, model: &str) -> bool {
+        if self.app.config.chat_prepare_native {
+            return crate::chat_prepare_native::template_allows_tools(model);
+        }
         // Unknown is yes, as the gate itself answers.
         let r = self
             .core(
@@ -1626,6 +1701,10 @@ impl Host for FrontHost {
     }
 
     fn mark_tools_unsupported(&self, model: &str) {
+        if self.app.config.chat_prepare_native {
+            crate::chat_prepare_native::mark_tools_unsupported(model);
+            return;
+        }
         self.core_later(
             "/internal/chat/native/tools-unsupported",
             js::obj([("user", js::s(self.user.clone())), ("model", js::s(model))]),
@@ -1656,6 +1735,9 @@ impl Host for FrontHost {
         // chat.cjs asks inferenceBusy(1): its turn is one count in core's gate. A native turn holds the
         // route's admission lease (S8) and, while it lasts, the model's lease: each is one count there.
         let own = 1 + usize::from(self.lease.lock().is_ok_and(|l| l.is_some()));
+        if self.app.config.chat_prepare_native && self.app.config.maint.admission_latch {
+            return self.app.config.maint.authority.inferences() > own;
+        }
         let r = self
             .core(
                 "/internal/chat/native/busy",
@@ -1847,6 +1929,9 @@ impl Host for FrontHost {
     }
 
     fn prefill_sample(&self, model: &str, prompt: f64, first_token_ms: f64) {
+        if self.app.config.chat_prepare_native {
+            return;
+        }
         self.core_later(
             "/internal/chat/prefill",
             js::obj([
