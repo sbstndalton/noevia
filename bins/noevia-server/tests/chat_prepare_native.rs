@@ -1069,7 +1069,7 @@ async fn tool_gate_routing_modes_and_system_one_native_where_core_makes_no_call(
     let f = spawn_front(
         true,
         true,
-        false,
+        true,
         &[
             ("NOEVIA_FEATURE_TOOL_GATE", "1"),
             ("NOEVIA_FEATURE_ROUTING_MODES", "1"),
@@ -1131,6 +1131,8 @@ async fn tool_gate_routing_modes_and_system_one_native_where_core_makes_no_call(
     .await;
     assert_eq!(st, 200, "{body}");
     assert!(!node_turned(&f), "precheck turn is native");
+    // Automatic Fast with no project effort: thinking off, as core (fastRouteThinkingOff).
+    assert!(!body.contains("thinkingCap"), "{body}");
     let log = decision_lines(&f);
     assert!(
         log.contains(r#""kind":"route""#) && log.contains(r#""precheck":true"#),

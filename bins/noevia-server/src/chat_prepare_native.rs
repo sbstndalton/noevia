@@ -1650,8 +1650,22 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
             .as_ref()
             .map(|r| r.base().to_owned())
     });
+    // reasoning-effort.cjs localEngine(provider) reads core's default row, whose baseUrl is the
+    // deployment's INFERENCE_BASE_URL (or LEMONADE_BASE_URL). The router base `dep` carries for the
+    // engine calls can differ from it (no `/v1`), which kept a native Automatic Fast turn's thinking on
+    // where core turns it off (port-6d sandbox). Only without that environment (tests) is `dep`'s own
+    // row the one core would read.
+    let core_row = if std::env::var("INFERENCE_BASE_URL")
+        .ok()
+        .or_else(|| std::env::var("LEMONADE_BASE_URL").ok())
+        .is_some_and(|v| !v.is_empty())
+    {
+        crate::provider_deployment::deployment_from(|k| std::env::var(k).ok()).row()
+    } else {
+        dep.row()
+    };
     let local_engine = effort::local_engine(
-        &dep.row(),
+        &core_row,
         &effort::Engine {
             kind: kind_env.as_deref(),
             inference_base_url: base_env.as_deref(),
