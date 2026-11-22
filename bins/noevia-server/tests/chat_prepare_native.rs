@@ -206,6 +206,10 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
     eng
 }
 
+/// The admission latch is process-wide (admission_latch::install): the tests that install it run one at a time,
+/// or a later install would send an earlier test turns to the wrong front.
+static LATCH_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct TestFront {
     _dir: tempfile::TempDir,
     user_dir: PathBuf,
@@ -379,6 +383,7 @@ async fn post_chat(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_prepare_serves_covered_turns_with_zero_node_hits_and_defers_uncovered() {
+    let _serial = LATCH_SERIAL.lock().await;
     let f = spawn_front(
         true,
         true,
@@ -1063,6 +1068,7 @@ fn node_turned(f: &TestFront) -> bool {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tool_gate_routing_modes_and_system_one_native_where_core_makes_no_call() {
+    let _serial = LATCH_SERIAL.lock().await;
     // port-6d: with toolGate, routingModes and systemOneRouting all on, a turn is native when core
     // would make no decision-service call for it: no tools resolved (the gate's `no-tools`), no routing
     // mode in force, and System One's precheck (or a manual turn). The rest still defers.
