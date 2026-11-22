@@ -108,6 +108,9 @@ long-profile = { path = "../../crates/long-profile" }
 preset-reload = { path = "../../crates/preset-reload" }
 gguf = { path = "../../crates/gguf" }
 prompt-framing = { path = "../../crates/prompt-framing" }
+# port-6e: the native chat prepare's tool gate and decision checks (chat_decision_native.rs).
+tool-gate = { path = "../../crates/tool-gate" }
+decision = { path = "../../crates/decision" }
 server-export = { path = "../../crates/server-export" }
 provider-egress = { path = "../../crates/provider-egress" }
 server-chatgpt-status = { path = "../../crates/server-chatgpt-status", optional = true }

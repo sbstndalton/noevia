@@ -206,6 +206,7 @@ fn trimmed(v: &Option<String>) -> &str {
 /// The shared configuration core's `get()` answers.
 struct Current {
     url: String,
+    timeout_ms: JValue,
     model: Option<String>,
     source: &'static str,
 }
@@ -229,6 +230,7 @@ impl DecisionState {
         let v = view(&saved(reader)?, machine.as_deref(), &deployment);
         Ok(Current {
             url: text(v.get("url")),
+            timeout_ms: v.get("timeoutMs").clone(),
             model: v.get("model").as_str().map(str::to_string),
             source: match v.get("source").as_str() {
                 Some("machine") => "machine",
@@ -264,6 +266,11 @@ impl DecisionState {
             None
         };
         Ok(backend_for(&base, model, key, current.source != "machine"))
+    }
+
+    /// core `get().timeoutMs`: the decision deadline every chat caller passes (port-6e).
+    pub fn timeout_ms(&self, reader: &Reader<'_>) -> Result<JValue, StoreError> {
+        Ok(self.current(reader)?.timeout_ms)
     }
 
     /// core `sensitivityBackend()`: its own service, else the shared one; never another service's
