@@ -165,11 +165,19 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     // Port worker 6: native chat turn preparation (NOEVIA_RUST_CHAT_PREPARE=1, strict opt-in).
     // Covered turns prepare and run entirely in the Rust front without calling Node; uncovered
     // turns return Defer and fall through cleanly to Core's `/internal/chat/turn`.
+    if !native && target == TURN_PATH && app.config.chat_prepare_native {
+        eprintln!(
+            "{}",
+            crate::chat_prepare_native::deferred_line(crate::chat_prepare_native::NOT_EXECUTOR)
+        );
+    }
     if native && app.config.chat_prepare_native {
         let preparing = crate::chat_prepare_native::try_serve(app, &authn, &bytes);
         let Some(outcome) = chat_admission::until_lost(&lease, preparing).await else {
             return chat_admission::lost_answer(chat_admission::Gate::Chat);
         };
+        // noevia-rs#681: one secret-free line per turn, the live proof of native vs deferred.
+        eprintln!("{}", outcome.log_line());
         if let crate::chat_prepare_native::Outcome::Response(res) = outcome {
             return if chat_wire::is_ndjson(res.headers()) {
                 let Some((stream, completed)) =
