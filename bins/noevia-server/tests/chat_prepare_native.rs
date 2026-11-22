@@ -478,6 +478,9 @@ async fn native_prepare_serves_covered_turns_with_zero_node_hits_and_defers_unco
     );
     assert!(f.node.hits.lock().unwrap().is_empty());
 
+    // auto-roles.json stays saved, so free-chat turns below are Automatic: their messages match a
+    // Smart rule (a classifier-ask turn defers to Core).
+
     // 4. Confirmed chatFrame free-chat turn (`NOEVIA_FEATURE_CHAT_FRAMING=1`, `brainContext` off).
     std::fs::write(
         f.user_dir.join(server_projects::chats::FREE_CHATS_FILE),
@@ -489,7 +492,7 @@ async fn native_prepare_serves_covered_turns_with_zero_node_hits_and_defers_unco
         f.addr,
         Some(&f.jar),
         Some(&f.csrf),
-        r#"{"chatId":"qa-framed-1","message":"QA synthetic: framed turn","history":[]}"#,
+        r#"{"chatId":"qa-framed-1","message":"QA synthetic: framed turn, step by step","history":[]}"#,
     )
     .await;
     assert_eq!(st, 200, "{sse}");
@@ -535,7 +538,7 @@ async fn native_prepare_serves_covered_turns_with_zero_node_hits_and_defers_unco
         f.addr,
         Some(&f.jar),
         Some(&f.csrf),
-        r#"{"spaceId":"free","chatId":"qa-ctx-1","message":"Summarize attach.txt","history":[]}"#,
+        r#"{"spaceId":"free","chatId":"qa-ctx-1","message":"Summarize attach.txt step by step","history":[]}"#,
     )
     .await;
     assert_eq!(st, 200, "{sse}");
