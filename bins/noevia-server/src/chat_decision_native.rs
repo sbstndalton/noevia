@@ -158,20 +158,14 @@ fn slice_units(s: &str, n: usize) -> Result<String, Unmatched> {
 fn js_space(c: char) -> bool {
     matches!(
         c,
-        '\t' | '\n'
-            | '\u{0b}'
-            | '\u{0c}'
-            | '\r'
-            | ' '
-            | '\u{a0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200a}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202f}'
-            | '\u{205f}'
-            | '\u{3000}'
-            | '\u{feff}'
+        '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
     )
 }
 
@@ -214,7 +208,8 @@ fn cause_ok(s: &str) -> bool {
     !b.is_empty()
         && b.len() <= 40
         && b.first().is_some_and(u8::is_ascii_lowercase)
-        && b.get(1..).unwrap_or_default()
+        && b.get(1..)
+            .unwrap_or_default()
             .iter()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
@@ -238,15 +233,14 @@ fn id_ok(id: &str) -> bool {
     !b.is_empty()
         && b.len() <= 32
         && b.first().is_some_and(u8::is_ascii_lowercase)
-        && b.get(1..).unwrap_or_default()
+        && b.get(1..)
+            .unwrap_or_default()
             .iter()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
 }
 
 /// `serviceOptions(options)`: the service's option ids (one-to-one) and labels, and the map back.
-pub fn service_options(
-    options: &[(String, String)],
-) -> Result<Shaped, Unmatched> {
+pub fn service_options(options: &[(String, String)]) -> Result<Shaped, Unmatched> {
     let mut to_caller: Vec<(String, String)> = Vec::with_capacity(options.len());
     let mut shaped_ids: Vec<(String, String)> = Vec::with_capacity(options.len());
     for (cid, _) in options {
@@ -809,8 +803,11 @@ pub async fn decide(backend: &Backend, r: &Request<'_>) -> Result<Decided, Unmat
                 .map(|(_, c)| c.clone())
                 .unwrap_or_default()
         };
-        match tokio::time::timeout_at(deadline, choice(backend, &state, &question, &shaped, deadline))
-            .await
+        match tokio::time::timeout_at(
+            deadline,
+            choice(backend, &state, &question, &shaped, deadline),
+        )
+        .await
         {
             Err(_) => {
                 if let Ok(mut m) = benches().lock() {
@@ -843,8 +840,7 @@ pub async fn decide(backend: &Backend, r: &Request<'_>) -> Result<Decided, Unmat
                     scores.into_iter().map(|(k, v)| (caller(&k), v)).collect();
                 // invalidResult: every score for an offered id, finite, the choice an option.
                 let offered = |id: &str| r.options.iter().any(|(i, _)| i == id);
-                if !offered(&selected)
-                    || scores.iter().any(|(k, v)| !offered(k) || !v.is_finite())
+                if !offered(&selected) || scores.iter().any(|(k, v)| !offered(k) || !v.is_finite())
                 {
                     return Ok(fallback(
                         "no-backend-answered".into(),
@@ -885,7 +881,11 @@ pub async fn system_one_decide(backend: &Backend, request: &JValue) -> Result<JV
     let r = Request {
         purpose: "model.route",
         question: request.get("question").as_str().unwrap_or(""),
-        state_text: request.get("context").get("stateText").as_str().unwrap_or(""),
+        state_text: request
+            .get("context")
+            .get("stateText")
+            .as_str()
+            .unwrap_or(""),
         options: &options,
         deadline_ms: request.get("constraints").get("deadlineMs"),
         temperature: None,
@@ -1179,7 +1179,12 @@ fn gate_decision_shape(d: &JValue) -> bool {
 }
 
 /// tool-gate.cjs `confined`: only an offered read-only tool, with its mode's arguments.
-fn confined(d: &JValue, offered: &[Offered], read_only: &(dyn Fn(&str) -> bool + Sync), what: &str) -> bool {
+fn confined(
+    d: &JValue,
+    offered: &[Offered],
+    read_only: &(dyn Fn(&str) -> bool + Sync),
+    what: &str,
+) -> bool {
     let tool = d.get("tool").as_str();
     let found = tool.and_then(|t| offered.iter().find(|o| o.name == t));
     let mode = d.get("mode").as_str();
@@ -1324,9 +1329,14 @@ pub async fn gate_evaluate(
     );
     let ruled = match ruled {
         Some(r)
-            if (exact_keys(&r, &["rule"]) && r.get("rule").is_nullish() && matches!(r.get("rule"), JValue::Null))
+            if (exact_keys(&r, &["rule"])
+                && r.get("rule").is_nullish()
+                && matches!(r.get("rule"), JValue::Null))
                 || (exact_keys(&r, &["rule", "decision"])
-                    && matches!(r.get("rule").as_str(), Some("url" | "search" | "diary" | "drive"))
+                    && matches!(
+                        r.get("rule").as_str(),
+                        Some("url" | "search" | "diary" | "drive")
+                    )
                     && gate_decision_shape(r.get("decision"))) =>
         {
             r
@@ -1407,7 +1417,9 @@ pub async fn gate_evaluate(
     let shaped = match shaped {
         Some(s)
             if exact_keys(&s, &["trimmed", "options"])
-                && s.get("trimmed").as_num().is_some_and(|n| n >= 0.0 && n.fract() == 0.0)
+                && s.get("trimmed")
+                    .as_num()
+                    .is_some_and(|n| n >= 0.0 && n.fract() == 0.0)
                 && matches!(s.get("options"), JValue::Arr(os) if os.iter().all(|o| exact_keys(o, &["id", "label"]) && o.get("id").as_str().is_some() && o.get("label").as_str().is_some())) =>
         {
             s
@@ -1420,7 +1432,12 @@ pub async fn gate_evaluate(
     let options: Vec<(String, String)> = match shaped.get("options") {
         JValue::Arr(os) => os
             .iter()
-            .filter_map(|o| Some((o.get("id").as_str()?.to_owned(), o.get("label").as_str()?.to_owned())))
+            .filter_map(|o| {
+                Some((
+                    o.get("id").as_str()?.to_owned(),
+                    o.get("label").as_str()?.to_owned(),
+                ))
+            })
             .collect(),
         _ => Vec::new(),
     };
@@ -1523,7 +1540,10 @@ pub async fn gate_evaluate(
     let read = match read {
         Some(r)
             if (exact_keys(&r, &["reason"])
-                && matches!(r.get("reason").as_str(), Some("none" | "not-offered" | "low-confidence")))
+                && matches!(
+                    r.get("reason").as_str(),
+                    Some("none" | "not-offered" | "low-confidence")
+                ))
                 || (exact_keys(&r, &["decision"]) && gate_decision_shape(r.get("decision"))) =>
         {
             r
@@ -1573,14 +1593,20 @@ mod tests {
         assert_eq!(ids, ["web_search", "web_search_2", "o_9lives", "o___"]);
         assert_eq!(shaped[0].1, "Search the web");
         assert_eq!(shaped[1].1, "web_search");
-        assert_eq!(back[1], ("web_search_2".to_owned(), "web_search".to_owned()));
+        assert_eq!(
+            back[1],
+            ("web_search_2".to_owned(), "web_search".to_owned())
+        );
     }
 
     #[test]
     fn cuts_never_split_a_surrogate_pair() {
         assert_eq!(slice_units("ab", 1).unwrap(), "a");
         assert_eq!(slice_units("a\u{1f600}", 3).unwrap(), "a\u{1f600}");
-        assert_eq!(slice_units("a\u{1f600}", 2), Err(Unmatched("decision-input")));
+        assert_eq!(
+            slice_units("a\u{1f600}", 2),
+            Err(Unmatched("decision-input"))
+        );
         assert_eq!(slice_units("a\u{1f600}", 1).unwrap(), "a");
     }
 
@@ -1595,29 +1621,42 @@ mod tests {
     fn route_source_follows_core_main() {
         let d = |s: &str| js_json::wtf16::parse(s).unwrap();
         assert_eq!(
-            route_source(&d(r#"{"status":"accepted","backend":"decision-service"}"#), true),
+            route_source(
+                &d(r#"{"status":"accepted","backend":"decision-service"}"#),
+                true
+            ),
             "decision_model"
         );
         assert_eq!(
-            route_source(&d(r#"{"status":"accepted","backend":"decision-service"}"#), false),
+            route_source(
+                &d(r#"{"status":"accepted","backend":"decision-service"}"#),
+                false
+            ),
             "default"
         );
         assert_eq!(
             route_source(
-                &d(r#"{"status":"fallback","fallbackReason":"no-backend-answered","fallbackCause":"deadline"}"#),
+                &d(
+                    r#"{"status":"fallback","fallbackReason":"no-backend-answered","fallbackCause":"deadline"}"#
+                ),
                 true
             ),
             "decision_model_timeout"
         );
         assert_eq!(
             route_source(
-                &d(r#"{"status":"fallback","fallbackReason":"no-backend-answered","fallbackCause":"http-503"}"#),
+                &d(
+                    r#"{"status":"fallback","fallbackReason":"no-backend-answered","fallbackCause":"http-503"}"#
+                ),
                 true
             ),
             "decision_model_unavailable"
         );
         assert_eq!(
-            route_source(&d(r#"{"status":"fallback","fallbackReason":"rejected"}"#), true),
+            route_source(
+                &d(r#"{"status":"fallback","fallbackReason":"rejected"}"#),
+                true
+            ),
             "default"
         );
     }
@@ -1635,13 +1674,23 @@ mod tests {
         assert_eq!(ok.0, "smart");
         assert_eq!(ok.2, Some(REPORTED_MODEL));
         for (bad, why) in [
-            (r#"{"selected":"fast","scores":{"fast":0.2,"smart":0.8}}"#, "invalid-result"),
-            (r#"{"selected":"smart","scores":{"fast":0.5,"smart":0.6}}"#, "invalid-result"),
+            (
+                r#"{"selected":"fast","scores":{"fast":0.2,"smart":0.8}}"#,
+                "invalid-result",
+            ),
+            (
+                r#"{"selected":"smart","scores":{"fast":0.5,"smart":0.6}}"#,
+                "invalid-result",
+            ),
             ("null", "exception"),
             ("nope", "parse"),
             ("  ", "empty-response"),
         ] {
-            assert_eq!(read_answer(bad, &ids, false, 1.0).unwrap_err().reason, why, "{bad}");
+            assert_eq!(
+                read_answer(bad, &ids, false, 1.0).unwrap_err().reason,
+                why,
+                "{bad}"
+            );
         }
         let ts = read_answer(
             r#"{"answers":{"d":{"probabilities":{"fast":0.3,"smart":0.7}}}}"#,

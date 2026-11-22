@@ -1420,25 +1420,25 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
                 crate::chat_decision_native::route_source(&c.decision, classified_role == role);
             routing_decision = Some(with_effective_role(c.decision, role));
         } else {
-        routing_decision = Some(match simple {
-            Some(c) => {
-                decision_logs.push((
-                    "route",
-                    JValue::obj([
-                        ("selected", JValue::from("fast")),
-                        ("options", JValue::Num(js_len(c.decision.get("offered")))),
-                        ("margin", JValue::Null),
-                        ("ms", JValue::Num(0.0)),
-                        ("fellBack", JValue::Null),
-                        ("cause", JValue::Null),
-                        ("precheck", JValue::Bool(true)),
-                    ]),
-                ));
-                with_effective_role(c.decision, role)
-            }
-            None => s1.fallback(fallback_reason, role).decision,
-        });
-        route_source = route_source_for(classified_role == role, was_simple);
+            routing_decision = Some(match simple {
+                Some(c) => {
+                    decision_logs.push((
+                        "route",
+                        JValue::obj([
+                            ("selected", JValue::from("fast")),
+                            ("options", JValue::Num(js_len(c.decision.get("offered")))),
+                            ("margin", JValue::Null),
+                            ("ms", JValue::Num(0.0)),
+                            ("fellBack", JValue::Null),
+                            ("cause", JValue::Null),
+                            ("precheck", JValue::Bool(true)),
+                        ]),
+                    ));
+                    with_effective_role(c.decision, role)
+                }
+                None => s1.fallback(fallback_reason, role).decision,
+            });
+            route_source = route_source_for(classified_role == role, was_simple);
         }
         model = chosen.to_owned();
     } else {
@@ -1525,81 +1525,82 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
     // The turn's tool closures (ToolTurn, Writes) are not Send: they live only in this block, so the
     // decision call below holds none of them.
     let (offered, route_note_none, route_note_some) = {
-    let writes_ctx = Writes::new(&cat.boxes, &is_write);
-    let account_ready = |_id: &str| false;
-    let automatic_ready = |b: &Toolbox| {
-        b.source == "builtin"
-            || b.server
-                .as_deref()
-                .is_none_or(|s| !cat.oauth_ids.iter().any(|o| o == s))
-    };
-    let tool_turn = ToolTurn {
-        project: project_for_prep.unwrap_or(&JValue::Null),
-        diary_extras_id: Some(retrieval::DIARY_EXTRAS_PROJECT),
-        message,
-        history: &mapped_history,
-        turn_toolboxes: body.get("turnToolboxes"),
-        compact_only: false,
-        boxes: &cat.boxes,
-        connected: &connected,
-        diary_enabled: authn.user.diary_enabled,
-        oauth_ids: &cat.oauth_ids,
-        account_ready: &account_ready,
-        automatic_ready: &automatic_ready,
-        writes: &writes_ctx,
-        local: true,
-        strip_private: false,
-        cloud_ungranted: false,
-    };
-    let sel = offer::select(&tool_turn);
-    let app_for_policy = Arc::clone(app);
-    let user_for_policy = authn.user.id.clone();
-    let policy_blocks = move |name: &str, write: bool| {
-        crate::connector_routes::mode_of(&app_for_policy, &user_for_policy, name, write) == "block"
-    };
-    let no_prefill = |_m: &str, _s: Option<&str>| -> Option<f64> { None };
-    let offered = match offer::offer(
-        &tool_turn,
-        &sel,
-        OfferInput {
-            ranked: None,
-            model: &model,
-            prefill: &no_prefill,
-            machine_scope: None,
-            policy_blocks: &policy_blocks,
-            template_gate: dep.manager_enabled && dep.kind == "llamacpp",
-        },
-    ) {
-        Ok(o) => o,
-        Err(_) => return Outcome::Defer("offer"),
-    };
+        let writes_ctx = Writes::new(&cat.boxes, &is_write);
+        let account_ready = |_id: &str| false;
+        let automatic_ready = |b: &Toolbox| {
+            b.source == "builtin"
+                || b.server
+                    .as_deref()
+                    .is_none_or(|s| !cat.oauth_ids.iter().any(|o| o == s))
+        };
+        let tool_turn = ToolTurn {
+            project: project_for_prep.unwrap_or(&JValue::Null),
+            diary_extras_id: Some(retrieval::DIARY_EXTRAS_PROJECT),
+            message,
+            history: &mapped_history,
+            turn_toolboxes: body.get("turnToolboxes"),
+            compact_only: false,
+            boxes: &cat.boxes,
+            connected: &connected,
+            diary_enabled: authn.user.diary_enabled,
+            oauth_ids: &cat.oauth_ids,
+            account_ready: &account_ready,
+            automatic_ready: &automatic_ready,
+            writes: &writes_ctx,
+            local: true,
+            strip_private: false,
+            cloud_ungranted: false,
+        };
+        let sel = offer::select(&tool_turn);
+        let app_for_policy = Arc::clone(app);
+        let user_for_policy = authn.user.id.clone();
+        let policy_blocks = move |name: &str, write: bool| {
+            crate::connector_routes::mode_of(&app_for_policy, &user_for_policy, name, write)
+                == "block"
+        };
+        let no_prefill = |_m: &str, _s: Option<&str>| -> Option<f64> { None };
+        let offered = match offer::offer(
+            &tool_turn,
+            &sel,
+            OfferInput {
+                ranked: None,
+                model: &model,
+                prefill: &no_prefill,
+                machine_scope: None,
+                policy_blocks: &policy_blocks,
+                template_gate: dep.manager_enabled && dep.kind == "llamacpp",
+            },
+        ) {
+            Ok(o) => o,
+            Err(_) => return Outcome::Defer("offer"),
+        };
 
-    // SECURITY/APPROVAL GUARD: write tools and once-only tools require Core's chat-wide grant
-    // registry and rs#566 held-approval turn fence (`turnFence`). Fail closed to Node.
-    if !offered.writes.is_empty()
-        || offered.active_tools.iter().any(|t| {
-            t.get("function")
-                .get("name")
-                .as_str()
-                .is_some_and(chat_prepare::toolboxes::never_standing)
-        })
-    {
-        return Outcome::Defer("write-tools");
-    }
-    if offered.routing.narrowed {
-        return Outcome::Defer("narrowed");
-    }
-    // Tool gate (tool-gate.cjs evaluate, features.toolGate) on the tools this request resolves: with none
-    // it answers 'none' at once and logs `no-tools`. With tools it runs its rules and then the decision
-    // service (chat_decision_native, port-6e); a read it decides on goes to the executor in the frame's
-    // `gate` (tool_choice, or the prefetch before the model), as rust-chat-native.cjs preparedTurn
-    // carries it. A decision that would move an Automatic turn to a tool-capable role (#1550), or a
-    // prefetch on a framed chat (the framing reasoner's condense), stays with core.
-    // The route note either way (#1786 gateNone), so nothing that borrows the turn's tool closures is
-    // held across the decision call below.
-    let route_note_none = offered.route_note(&tool_turn, &sel, true);
-    let route_note_some = offered.route_note(&tool_turn, &sel, false);
-    (offered, route_note_none, route_note_some)
+        // SECURITY/APPROVAL GUARD: write tools and once-only tools require Core's chat-wide grant
+        // registry and rs#566 held-approval turn fence (`turnFence`). Fail closed to Node.
+        if !offered.writes.is_empty()
+            || offered.active_tools.iter().any(|t| {
+                t.get("function")
+                    .get("name")
+                    .as_str()
+                    .is_some_and(chat_prepare::toolboxes::never_standing)
+            })
+        {
+            return Outcome::Defer("write-tools");
+        }
+        if offered.routing.narrowed {
+            return Outcome::Defer("narrowed");
+        }
+        // Tool gate (tool-gate.cjs evaluate, features.toolGate) on the tools this request resolves: with none
+        // it answers 'none' at once and logs `no-tools`. With tools it runs its rules and then the decision
+        // service (chat_decision_native, port-6e); a read it decides on goes to the executor in the frame's
+        // `gate` (tool_choice, or the prefetch before the model), as rust-chat-native.cjs preparedTurn
+        // carries it. A decision that would move an Automatic turn to a tool-capable role (#1550), or a
+        // prefetch on a framed chat (the framing reasoner's condense), stays with core.
+        // The route note either way (#1786 gateNone), so nothing that borrows the turn's tool closures is
+        // held across the decision call below.
+        let route_note_none = offered.route_note(&tool_turn, &sel, true);
+        let route_note_some = offered.route_note(&tool_turn, &sel, false);
+        (offered, route_note_none, route_note_some)
     };
     let mut gate_frame: Option<JValue> = None;
     let mut gate_none = false;
@@ -2246,6 +2247,3 @@ mod tests {
         assert!(!template_allows_tools(&name));
     }
 }
-
-
-

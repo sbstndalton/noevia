@@ -201,8 +201,13 @@ async fn stub(mode: String, delay_ms: u64) -> (String, Seen) {
         let mode = mode.clone();
         async move {
             let path = req.uri().path().to_owned();
-            let auth = req.headers().get("authorization").map(|v| v.to_str().unwrap_or("").to_owned());
-            let bytes = axum::body::to_bytes(req.into_body(), 1 << 20).await.unwrap();
+            let auth = req
+                .headers()
+                .get("authorization")
+                .map(|v| v.to_str().unwrap_or("").to_owned());
+            let bytes = axum::body::to_bytes(req.into_body(), 1 << 20)
+                .await
+                .unwrap();
             let body = String::from_utf8(bytes.to_vec()).unwrap();
             s.lock().unwrap().push((
                 path,
@@ -224,7 +229,10 @@ async fn stub(mode: String, delay_ms: u64) -> (String, Seen) {
 }
 
 /// `decisionSettings.backend()` and `get().timeoutMs` for one case, through the front's own store.
-fn backend_for(url: &str, case: &JValue) -> (Option<noevia_server::decision_state::Backend>, JValue) {
+fn backend_for(
+    url: &str,
+    case: &JValue,
+) -> (Option<noevia_server::decision_state::Backend>, JValue) {
     let dir = tempfile::tempdir().unwrap();
     let db = Connection::open(dir.path().join("cowork.db")).unwrap();
     db.execute_batch(include_str!(
@@ -266,7 +274,9 @@ fn untimed(v: &JValue) -> JValue {
             items
                 .iter()
                 .map(|(k, v)| {
-                    let v = if (k == "ms" || k == "latencyMs" || k == "elapsedMs") && v.as_num().is_some() {
+                    let v = if (k == "ms" || k == "latencyMs" || k == "elapsedMs")
+                        && v.as_num().is_some()
+                    {
                         JValue::Num(0.0)
                     } else {
                         untimed(v)
@@ -300,7 +310,11 @@ async fn run_native(case: &JValue) -> (Vec<(String, bool, bool, String)>, JValue
     let mode = case.get("mode").as_str().unwrap().to_owned();
     let delay = case.get("delayMs").as_num().unwrap_or(0.0) as u64;
     let (url, seen) = stub(mode, delay).await;
-    let url = if case.get("noBackend").truthy() { String::new() } else { url };
+    let url = if case.get("noBackend").truthy() {
+        String::new()
+    } else {
+        url
+    };
     let (backend, timeout) = backend_for(&url, case);
     let message = case.get("message").as_str().unwrap();
     let mut logs = Vec::new();
@@ -312,7 +326,10 @@ async fn run_native(case: &JValue) -> (Vec<(String, bool, bool, String)>, JValue
         let router = chat_prepare::system_one::Router {
             roles: &roles,
             enabled: true,
-            backend: Some(chat_prepare::system_one::Backend { id: &id, wording: &wording }),
+            backend: Some(chat_prepare::system_one::Backend {
+                id: &id,
+                wording: &wording,
+            }),
             precheck: true,
             deadline_ms: &timeout,
             service_model: native::REPORTED_MODEL,
@@ -460,5 +477,8 @@ async fn live_core_decision_client_parity_oracle() {
             "{name}: decision log"
         );
     }
-    assert!(asked >= 12, "the stubs must have been asked (asked {asked})");
+    assert!(
+        asked >= 12,
+        "the stubs must have been asked (asked {asked})"
+    );
 }

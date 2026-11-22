@@ -1163,7 +1163,8 @@ async fn tool_gate_routing_modes_and_system_one_native_where_core_makes_no_call(
     assert!(!node_turned(&f), "a System One decision is native now");
     let log = decision_lines(&f);
     assert!(
-        log.contains(r#""selected":"legacy""#) && log.contains(r#""fellBack":"no-backend-answered""#),
+        log.contains(r#""selected":"legacy""#)
+            && log.contains(r#""fellBack":"no-backend-answered""#),
         "{log}"
     );
     assert!(body.contains(r#""fallbackCause":"network""#), "{body}");
