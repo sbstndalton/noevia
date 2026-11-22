@@ -319,6 +319,9 @@ pub async fn run(app: &Arc<App>, user: &str, raw: &str) -> Answer {
         None => Vec::new(),
     };
     crate::auto_roles_routes::forget_model(app, name).await;
+    if app.config.model_manager_scan_native {
+        app.model_scan_cache.clear();
+    }
     let mut pairs = vec![
         ("ok", json!(true)),
         ("unloaded", json!(removed.unloaded)),

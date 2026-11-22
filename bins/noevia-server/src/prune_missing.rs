@@ -47,6 +47,9 @@ fn ordinary(row: &JValue) -> bool {
 
 /// `user` is the signed-in administrator (the roles cleared for that account are the ones Core reported).
 pub async fn run(app: &Arc<App>, user: &str) -> Answer {
+    if app.config.model_manager_scan_native {
+        app.model_scan_cache.clear();
+    }
     let loader = &app.config.model_manager_scan;
     let Some(scan) = loader.fresh_scan().await.filter(|s| !s.is_empty()) else {
         return refuse(409, SCAN_UNTRUSTED, Some("scanUntrusted"));
@@ -104,6 +107,9 @@ pub async fn run(app: &Arc<App>, user: &str) -> Answer {
     }
     for name in &removed {
         crate::auto_roles_routes::forget_model(app, name).await;
+    }
+    if app.config.model_manager_scan_native && !removed.is_empty() {
+        app.model_scan_cache.clear();
     }
     Answer {
         status: 200,
