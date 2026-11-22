@@ -1042,15 +1042,10 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
     // off (rust-chat-native.cjs: `supervise: true` when features.stepSupervision is on). So the frame says
     // `supervise: true` below, as core's does. A Diary space (never supervised in core) is deferred above;
     // a flag read that fails defers as `flags`.
-    if tool_gate {
-        return Outcome::Defer("tool-gate");
-    }
-    if routing_modes {
-        return Outcome::Defer("routing-modes");
-    }
-    if system_one {
-        return Outcome::Defer("system-one");
-    }
+    // Tool gate, routing modes and System One routing (noevia-rs#684, port-6d) are not blanket defers
+    // any more: each is checked where core runs it (routing modes after the project, System One in the
+    // Automatic classification, the tool gate on the resolved tools), and only the parts that need a
+    // decision-service call (or a route card) still defer, each with its own reason.
 
     // Check inference machines: if any chat role is assigned to a remote machine, defer to Core.
     let Ok(machines_state) = crate::machine_service::read(app).await else {
@@ -1268,8 +1263,37 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
     let cat_jvalue = catalogue
         .as_ref()
         .map_or(JValue::Null, EngineCatalogue::as_jvalue);
+    // #778 routing modes (chat.cjs: `wantsAuto && routingModes.enabled() && settings.mode`): with no mode
+    // in force core does nothing at all; any mode runs resolveRoute (a log, maybe the sensitivity check or
+    // a route card), which is not ported, so the turn goes to core. A project override (routingMode) of
+    // any shape and a settings file that cannot be read defer too (fail closed; core would read the
+    // malformed ones as "not chosen").
+    if routing_modes && wants_auto {
+        if !project_for_prep
+            .map_or(&JValue::Null, |p| p.get("routingMode"))
+            .is_nullish()
+        {
+            return Outcome::Defer("routing-modes");
+        }
+        let dd = data_dir.clone();
+        let uid = authn.user.id.clone();
+        let setting = tokio::task::spawn_blocking(move || {
+            let root = server_routing_mode::storage::Root::open(&dd).ok()?;
+            root.read(&uid, &std::sync::atomic::AtomicBool::new(false))
+                .ok()
+        })
+        .await;
+        match setting {
+            Ok(Some(s)) if s.mode.is_none() => {}
+            Ok(Some(_)) => return Outcome::Defer("routing-modes"),
+            _ => return Outcome::Defer("routing-modes-read"),
+        }
+    }
     let mut routed_role: Option<Role> = None;
     let mut routing_decision: Option<JValue> = None;
+    // Text-free decision-log entries core writes for this turn (decision-log.cjs record), written once the
+    // turn is served natively (a later defer leaves them to core, which writes its own).
+    let mut decision_logs: Vec<(&'static str, JValue)> = Vec::new();
     let mut model: String;
     let route_source: &'static str;
 
@@ -1292,12 +1316,70 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
         if let Ok(Some(err_msg)) = stale_roles_error(&non_creative_missing) {
             return Outcome::Response(json_error(StatusCode::CONFLICT, &err_msg));
         }
+        // System One (system-one-router.cjs classifyWithDetails, features.systemOneRouting): with a
+        // backend and Fast + Smart set, a plainly simple ask goes Fast with no call (precheck); any other
+        // message asks the decision service, which is not ported here: the turn goes to core.
+        let no_deadline = JValue::Null;
+        let s1_backend = if system_one {
+            let a = Arc::clone(app);
+            let wording = tokio::task::spawn_blocking(move || {
+                // The deployment URL as the front read it at start (config), the rest of the core
+                // decision environment as this process has it (one image, one environment).
+                let url = a.config.decision.url.clone();
+                let state = crate::decision_state::DecisionState::new(
+                    crate::decision_state::DecisionEnv::from_lookup(&|k| {
+                        if k == "COWORK_DECISION_URL" {
+                            Some(url.clone()).filter(|u| !u.is_empty())
+                        } else {
+                            std::env::var(k).ok()
+                        }
+                    }),
+                );
+                let writer = a.writes.writer().ok()?;
+                writer
+                    .read(|r| state.backend(r))
+                    .ok()
+                    .map(|b| b.map(|b| b.wording))
+            })
+            .await;
+            match wording {
+                Ok(Some(Some(w))) => Some(JValue::from(w)),
+                // No shared decision backend (only COWORK_SYSTEM_ONE_URL's own, or none) or a read error.
+                _ => return Outcome::Defer("system-one"),
+            }
+        } else {
+            None
+        };
+        let backend_id = JValue::from("decision-service");
+        let s1 = chat_prepare::system_one::Router {
+            roles: &roles,
+            enabled: system_one,
+            backend: s1_backend
+                .as_ref()
+                .map(|w| chat_prepare::system_one::Backend {
+                    id: &backend_id,
+                    wording: w,
+                }),
+            precheck: true,
+            deadline_ms: &no_deadline,
+            service_model: "",
+        };
+        let (fallback_reason, simple) = match s1.start(message) {
+            chat_prepare::system_one::Start::Fallback(r) => (r, None),
+            chat_prepare::system_one::Start::Simple(c) => ("", Some(c)),
+            chat_prepare::system_one::Start::Decide(_) => return Outcome::Defer("system-one"),
+        };
         // Rules::Ask: Core asks the Fast model to classify the turn; that model call is not
         // ported, so the turn goes to Core.
-        let mut role = match router::rules(&roles, message) {
-            router::Rules::Role(r) => r,
-            router::Rules::Ask { .. } => return Outcome::Defer("classify-ask"),
+        let mut role = if let Some(c) = &simple {
+            c.role
+        } else {
+            match router::rules(&roles, message) {
+                router::Rules::Role(r) => r,
+                router::Rules::Ask { .. } => return Outcome::Defer("classify-ask"),
+            }
         };
+        let classified_role = role;
         if !roles.get(role.as_str()).truthy() {
             role = if roles.get("smart").truthy() {
                 Role::Smart
@@ -1318,24 +1400,31 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
             ));
         };
         routed_role = Some(role);
-        // routingDecision: systemOneRouting is off on this path (it defers when on), so
-        // classifyWithDetails is its "disabled" fallback, effectiveRole the routed role.
-        let no_deadline = JValue::Null;
-        let s1 = chat_prepare::system_one::Router {
-            roles: &roles,
-            enabled: false,
-            backend: None,
-            precheck: true,
-            deadline_ms: &no_deadline,
-            service_model: "",
-        };
-        routing_decision = Some(s1.fallback("disabled", role).decision);
+        // routingDecision with effectiveRole the routed role (chat.cjs after the creative move), and
+        // core's routeSource (system-one-router.cjs): a moved role is `default`; an accepted legacy
+        // answer (the precheck) is `default`; disabled / no-backend / missing-roles is
+        // `decision_model_unavailable`.
+        let was_simple = simple.is_some();
+        routing_decision = Some(match simple {
+            Some(c) => {
+                decision_logs.push((
+                    "route",
+                    JValue::obj([
+                        ("selected", JValue::from("fast")),
+                        ("options", JValue::Num(js_len(c.decision.get("offered")))),
+                        ("margin", JValue::Null),
+                        ("ms", JValue::Num(0.0)),
+                        ("fellBack", JValue::Null),
+                        ("cause", JValue::Null),
+                        ("precheck", JValue::Bool(true)),
+                    ]),
+                ));
+                with_effective_role(c.decision, role)
+            }
+            None => s1.fallback(fallback_reason, role).decision,
+        });
+        route_source = route_source_for(classified_role == role, was_simple);
         model = chosen.to_owned();
-        route_source = if system_one {
-            "decision_model_unavailable"
-        } else {
-            "default"
-        };
     } else {
         route_source = "manual";
         let project_model = project_for_prep
@@ -1480,6 +1569,28 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
     }
     if offered.routing.narrowed {
         return Outcome::Defer("narrowed");
+    }
+    // Tool gate (tool-gate.cjs evaluate, features.toolGate) on the tools this request resolves: with none
+    // it answers 'none' at once and logs `no-tools`, which is the native turn below (no `gate` in the
+    // frame). With tools it runs its rules and then the decision service; neither the forced/prefetched
+    // read nor that call is ported here, so the turn goes to core.
+    if tool_gate {
+        if !offered.resolved.tools.is_empty() {
+            return Outcome::Defer("tool-gate");
+        }
+        decision_logs.push((
+            "tool-gate",
+            JValue::obj([
+                ("event", JValue::from("decision")),
+                ("source", JValue::from("none")),
+                ("tool", JValue::from("none")),
+                ("mode", JValue::Null),
+                ("confidence", JValue::Null),
+                ("offered", JValue::Num(0.0)),
+                ("ms", JValue::Num(0.0)),
+                ("reason", JValue::from("no-tools")),
+            ]),
+        ));
     }
 
     // 5. Build system message and wire messages via `chat_prepare::prepare`.
@@ -1818,6 +1929,7 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
 
     let frame = JValue::Obj(frame_fields);
 
+    let log_dir = data_dir.clone();
     match crate::chat_native::serve_prepared(
         app,
         authn.user.id.clone(),
@@ -1826,8 +1938,54 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
         pre_events,
         frame,
     ) {
-        Some(res) => Outcome::Response(res),
+        Some(res) => {
+            // A few small appends, as chat_framing_native writes them on its own path.
+            for (kind, entry) in &decision_logs {
+                crate::chat_framing_native::decision_log(&log_dir, kind, entry);
+            }
+            Outcome::Response(res)
+        }
         None => Outcome::Defer("serve-prepared"),
+    }
+}
+
+/// `options.length` of a routingDecision's `offered` list.
+#[allow(clippy::cast_precision_loss)]
+fn js_len(v: &JValue) -> f64 {
+    match v {
+        JValue::Arr(a) => a.len() as f64,
+        _ => 0.0,
+    }
+}
+
+/// chat.cjs `routingDecision = { ...routingDecision, effectiveRole: routedRole }`.
+fn with_effective_role(decision: JValue, role: Role) -> JValue {
+    match decision {
+        JValue::Obj(items) => JValue::Obj(
+            items
+                .into_iter()
+                .map(|(k, v)| {
+                    if k == "effectiveRole" {
+                        (k, JValue::from(role.as_str()))
+                    } else {
+                        (k, v)
+                    }
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// core system-one-router.cjs `routeSource` for an Automatic turn with no routing-mode row (the only
+/// kind served here): `same` = the classification's role is the routed one, `simple` = the precheck
+/// answered (accepted, backend legacy). Every other classification here is a fallback whose reason is
+/// disabled, no-backend or missing-roles.
+pub(crate) fn route_source_for(same: bool, simple: bool) -> &'static str {
+    if !same || simple {
+        "default"
+    } else {
+        "decision_model_unavailable"
     }
 }
 
@@ -1933,6 +2091,16 @@ mod tests {
             STARTUP_LOG,
             "chat prepare: native (NOEVIA_RUST_CHAT_PREPARE=1)"
         );
+    }
+
+    #[test]
+    fn route_source_follows_core_route_source() {
+        // system-one-router.cjs routeSource: a moved role and the precheck are `default`; a fallback
+        // (disabled, no-backend, missing-roles) that kept its role is `decision_model_unavailable`.
+        assert_eq!(route_source_for(true, false), "decision_model_unavailable");
+        assert_eq!(route_source_for(false, false), "default");
+        assert_eq!(route_source_for(true, true), "default");
+        assert_eq!(route_source_for(false, true), "default");
     }
 
     #[test]
