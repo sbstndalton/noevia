@@ -813,7 +813,11 @@ check "Diary native: a Diary Dockerfile with another noevia-rs checksum than the
 diary_pin_sum=""
 # --- NOEVIA_SERVICES_RS_REF/SHA256: a release that leaves the Services pin alone pairs the Diary with the older rs
 srs_ref="$(printf '5%.0s' $(seq 1 40))"; srs_sum="$(printf '6%.0s' $(seq 1 64))"
-srs_lock() { printf 'NOEVIA_SERVICES_RS_REF=%s\nNOEVIA_SERVICES_RS_SHA256=%s\n' "${srs_r-$srs_ref}" "${srs_s-$srs_sum}" >> "$repo/release/versions.lock"; diary_write_df; }
+# srs_dup=1 repeats the main rs keys as computed for THIS try (the rs tarball checksum changes per try).
+srs_lock() {
+  if [ "${srs_dup:-0}" = 1 ]; then srs_r="$rref"; srs_s="$rsum"; fi
+  printf 'NOEVIA_SERVICES_RS_REF=%s\nNOEVIA_SERVICES_RS_SHA256=%s\n' "${srs_r-$srs_ref}" "${srs_s-$srs_sum}" >> "$repo/release/versions.lock"; diary_write_df
+}
 srs_try() { try_hook=srs_lock; try_routes "$1" </dev/null; try_hook=; }
 diary_pin_ref="$srs_ref"; diary_pin_sum="$srs_sum"
 srs_try dn-srs-ok
@@ -832,7 +836,7 @@ check "Diary native: NOEVIA_SERVICES_RS_SHA256 without its REF is refused" 'refu
 srs_s="short" srs_try dn-srs-badsum
 check "Diary native: a malformed NOEVIA_SERVICES_RS_SHA256 is refused" 'refused "must both be set"'
 diary_pin_ref=""; diary_pin_sum=""
-srs_r="$rref" srs_s="$rsum" srs_try dn-srs-redundant
+srs_dup=1 srs_try dn-srs-redundant; unset srs_r srs_s
 check "Diary native: services rs keys that repeat the main rs keys are refused" 'refused "repeat NOEVIA_RS_REF/SHA256"'
 # Services pin moved against the first parent: the parent lock names another NOEVIA_SERVICES_REF.
 printf 'NOEVIA_SERVICES_REF=%s\n' "$(printf '8%.0s' $(seq 1 40))" > "$repo/release/versions.lock"
@@ -1118,6 +1122,9 @@ fi
 # changed ENTRYPOINT must still be refused.
 svc_df="$here/fixtures/services-diary-Dockerfile.e1aee174"
 lk_ref="$(sed -n 's/^NOEVIA_RS_REF=//p' "$here/../../release/versions.lock" | head -1)"; lk_sum="$(sed -n 's/^NOEVIA_RS_SHA256=//p' "$here/../../release/versions.lock" | head -1)"
+# A lock with NOEVIA_SERVICES_RS_REF/SHA256 (a release that leaves the Services pin alone) pairs the Diary with those.
+lk_sref="$(sed -n 's/^NOEVIA_SERVICES_RS_REF=//p' "$here/../../release/versions.lock" | head -1)"; lk_ssum="$(sed -n 's/^NOEVIA_SERVICES_RS_SHA256=//p' "$here/../../release/versions.lock" | head -1)"
+if [ -n "$lk_sref" ]; then lk_ref="$lk_sref"; lk_sum="$lk_ssum"; fi
 check "Diary native: the real template accepts the pinned services Diary Dockerfile (e1aee174) against the lock pin" \
   '[ "$(diary_dockerfile_check "$rtpl" "$lk_ref" "$lk_sum" "$svc_df")" = ok ]'
 sed 's/^ENTRYPOINT \["diary-entrypoint"\]$/COPY evil \/usr\/local\/bin\/evil\n&/' "$svc_df" > "$work/real-extra-copy.df"
