@@ -537,30 +537,30 @@ fn chat_and_turn(
         }
     }
     chat.push((
-            "title".to_string(),
-            obj(vec![
-                (
-                    "chatId",
-                    JValue::from(body.get("chatId").as_str().unwrap_or("")),
-                ),
-                (
-                    "listId",
-                    if explicit_project {
-                        project_id.clone()
-                    } else {
-                        null.clone()
-                    },
-                ),
-                (
-                    "firstMessage",
-                    JValue::from(chat_turn::title::first_user_message(history, message)),
-                ),
-                (
-                    "firstReply",
-                    JValue::Bool(chat_turn::title::first_reply(history)),
-                ),
-                ("enabled", JValue::Bool(t.titles)),
-            ]),
+        "title".to_string(),
+        obj(vec![
+            (
+                "chatId",
+                JValue::from(body.get("chatId").as_str().unwrap_or("")),
+            ),
+            (
+                "listId",
+                if explicit_project {
+                    project_id.clone()
+                } else {
+                    null.clone()
+                },
+            ),
+            (
+                "firstMessage",
+                JValue::from(chat_turn::title::first_user_message(history, message)),
+            ),
+            (
+                "firstReply",
+                JValue::Bool(chat_turn::title::first_reply(history)),
+            ),
+            ("enabled", JValue::Bool(t.titles)),
+        ]),
     ));
     let chat = JValue::Obj(chat);
     let record = body.get("chatId").as_str().is_some_and(|c| !c.is_empty())
