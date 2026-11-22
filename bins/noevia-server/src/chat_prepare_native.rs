@@ -1318,60 +1318,66 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
         }
         // System One (system-one-router.cjs classifyWithDetails, features.systemOneRouting): with a
         // backend and Fast + Smart set, a plainly simple ask goes Fast with no call (precheck); any other
-        // message asks the decision service, which is not ported here: the turn goes to core.
-        let no_deadline = JValue::Null;
-        let s1_backend = if system_one {
-            let a = Arc::clone(app);
-            let wording = tokio::task::spawn_blocking(move || {
-                // The deployment URL as the front read it at start (config), the rest of the core
-                // decision environment as this process has it (one image, one environment).
-                let url = a.config.decision.url.clone();
-                let state = crate::decision_state::DecisionState::new(
-                    crate::decision_state::DecisionEnv::from_lookup(&|k| {
-                        if k == "COWORK_DECISION_URL" {
-                            Some(url.clone()).filter(|u| !u.is_empty())
-                        } else {
-                            std::env::var(k).ok()
-                        }
-                    }),
-                );
-                let writer = a.writes.writer().ok()?;
-                writer
-                    .read(|r| state.backend(r))
-                    .ok()
-                    .map(|b| b.map(|b| b.wording))
-            })
-            .await;
-            match wording {
-                Ok(Some(Some(w))) => Some(JValue::from(w)),
+        // message asks the decision service (chat_decision_native, port-6e) with core's deadline, and a
+        // service that does not answer falls back to the auto router, as core does.
+        let decision_cfg = if system_one {
+            match read_decision(app).await {
+                Some((Some(b), t)) => Some((b, t)),
                 // No shared decision backend (only COWORK_SYSTEM_ONE_URL's own, or none) or a read error.
                 _ => return Outcome::Defer("system-one"),
             }
         } else {
             None
         };
+        let s1_wording = decision_cfg.as_ref().map(|(b, _)| JValue::from(b.wording));
+        let s1_deadline = decision_cfg
+            .as_ref()
+            .map_or(JValue::Null, |(_, t)| t.clone());
         let backend_id = JValue::from("decision-service");
         let s1 = chat_prepare::system_one::Router {
             roles: &roles,
             enabled: system_one,
-            backend: s1_backend
+            backend: s1_wording
                 .as_ref()
                 .map(|w| chat_prepare::system_one::Backend {
                     id: &backend_id,
                     wording: w,
                 }),
             precheck: true,
-            deadline_ms: &no_deadline,
-            service_model: "",
+            deadline_ms: &s1_deadline,
+            service_model: crate::chat_decision_native::REPORTED_MODEL,
         };
+        let mut decided: Option<(chat_prepare::roles::Classification, JValue)> = None;
         let (fallback_reason, simple) = match s1.start(message) {
             chat_prepare::system_one::Start::Fallback(r) => (r, None),
             chat_prepare::system_one::Start::Simple(c) => ("", Some(c)),
-            chat_prepare::system_one::Start::Decide(_) => return Outcome::Defer("system-one"),
+            chat_prepare::system_one::Start::Decide(request) => {
+                let Some((backend, _)) = &decision_cfg else {
+                    return Outcome::Defer("system-one");
+                };
+                let result =
+                    match crate::chat_decision_native::system_one_decide(backend, &request).await {
+                        Ok(r) => r,
+                        Err(u) => return Outcome::Defer(u.0),
+                    };
+                // An answer the service did not give falls back to the auto router; its Ask is a model
+                // call that is not ported, so that turn goes to core (which asks the service again).
+                let role = match s1.accepted(&result) {
+                    Some(r) => r,
+                    None => match router::rules(&roles, message) {
+                        router::Rules::Role(r) => r,
+                        router::Rules::Ask { .. } => return Outcome::Defer("classify-ask"),
+                    },
+                };
+                decided = Some((s1.decided(&result, role), result));
+                ("", None)
+            }
         };
         // Rules::Ask: Core asks the Fast model to classify the turn; that model call is not
         // ported, so the turn goes to Core.
         let mut role = if let Some(c) = &simple {
+            c.role
+        } else if let Some((c, _)) = &decided {
             c.role
         } else {
             match router::rules(&roles, message) {
@@ -1405,25 +1411,35 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
         // answer (the precheck) is `default`; disabled / no-backend / missing-roles is
         // `decision_model_unavailable`.
         let was_simple = simple.is_some();
-        routing_decision = Some(match simple {
-            Some(c) => {
-                decision_logs.push((
-                    "route",
-                    JValue::obj([
-                        ("selected", JValue::from("fast")),
-                        ("options", JValue::Num(js_len(c.decision.get("offered")))),
-                        ("margin", JValue::Null),
-                        ("ms", JValue::Num(0.0)),
-                        ("fellBack", JValue::Null),
-                        ("cause", JValue::Null),
-                        ("precheck", JValue::Bool(true)),
-                    ]),
-                ));
-                with_effective_role(c.decision, role)
-            }
-            None => s1.fallback(fallback_reason, role).decision,
-        });
-        route_source = route_source_for(classified_role == role, was_simple);
+        if let Some((c, result)) = decided {
+            decision_logs.push((
+                "route",
+                crate::chat_decision_native::system_one_log(&c.decision, &result),
+            ));
+            route_source =
+                crate::chat_decision_native::route_source(&c.decision, classified_role == role);
+            routing_decision = Some(with_effective_role(c.decision, role));
+        } else {
+            routing_decision = Some(match simple {
+                Some(c) => {
+                    decision_logs.push((
+                        "route",
+                        JValue::obj([
+                            ("selected", JValue::from("fast")),
+                            ("options", JValue::Num(js_len(c.decision.get("offered")))),
+                            ("margin", JValue::Null),
+                            ("ms", JValue::Num(0.0)),
+                            ("fellBack", JValue::Null),
+                            ("cause", JValue::Null),
+                            ("precheck", JValue::Bool(true)),
+                        ]),
+                    ));
+                    with_effective_role(c.decision, role)
+                }
+                None => s1.fallback(fallback_reason, role).decision,
+            });
+            route_source = route_source_for(classified_role == role, was_simple);
+        }
         model = chosen.to_owned();
     } else {
         route_source = "manual";
@@ -1506,91 +1522,160 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
             || cat.writes.contains(name)
             || !cat.boxes.iter().any(|b| b.offers(name))
     };
-    let writes_ctx = Writes::new(&cat.boxes, &is_write);
-    let account_ready = |_id: &str| false;
-    let automatic_ready = |b: &Toolbox| {
-        b.source == "builtin"
-            || b.server
-                .as_deref()
-                .is_none_or(|s| !cat.oauth_ids.iter().any(|o| o == s))
-    };
-    let tool_turn = ToolTurn {
-        project: project_for_prep.unwrap_or(&JValue::Null),
-        diary_extras_id: Some(retrieval::DIARY_EXTRAS_PROJECT),
-        message,
-        history: &mapped_history,
-        turn_toolboxes: body.get("turnToolboxes"),
-        compact_only: false,
-        boxes: &cat.boxes,
-        connected: &connected,
-        diary_enabled: authn.user.diary_enabled,
-        oauth_ids: &cat.oauth_ids,
-        account_ready: &account_ready,
-        automatic_ready: &automatic_ready,
-        writes: &writes_ctx,
-        local: true,
-        strip_private: false,
-        cloud_ungranted: false,
-    };
-    let sel = offer::select(&tool_turn);
-    let app_for_policy = Arc::clone(app);
-    let user_for_policy = authn.user.id.clone();
-    let policy_blocks = move |name: &str, write: bool| {
-        crate::connector_routes::mode_of(&app_for_policy, &user_for_policy, name, write) == "block"
-    };
-    let no_prefill = |_m: &str, _s: Option<&str>| -> Option<f64> { None };
-    let offered = match offer::offer(
-        &tool_turn,
-        &sel,
-        OfferInput {
-            ranked: None,
-            model: &model,
-            prefill: &no_prefill,
-            machine_scope: None,
-            policy_blocks: &policy_blocks,
-            template_gate: dep.manager_enabled && dep.kind == "llamacpp",
-        },
-    ) {
-        Ok(o) => o,
-        Err(_) => return Outcome::Defer("offer"),
-    };
+    // The turn's tool closures (ToolTurn, Writes) are not Send: they live only in this block, so the
+    // decision call below holds none of them.
+    let (offered, route_note_none, route_note_some) = {
+        let writes_ctx = Writes::new(&cat.boxes, &is_write);
+        let account_ready = |_id: &str| false;
+        let automatic_ready = |b: &Toolbox| {
+            b.source == "builtin"
+                || b.server
+                    .as_deref()
+                    .is_none_or(|s| !cat.oauth_ids.iter().any(|o| o == s))
+        };
+        let tool_turn = ToolTurn {
+            project: project_for_prep.unwrap_or(&JValue::Null),
+            diary_extras_id: Some(retrieval::DIARY_EXTRAS_PROJECT),
+            message,
+            history: &mapped_history,
+            turn_toolboxes: body.get("turnToolboxes"),
+            compact_only: false,
+            boxes: &cat.boxes,
+            connected: &connected,
+            diary_enabled: authn.user.diary_enabled,
+            oauth_ids: &cat.oauth_ids,
+            account_ready: &account_ready,
+            automatic_ready: &automatic_ready,
+            writes: &writes_ctx,
+            local: true,
+            strip_private: false,
+            cloud_ungranted: false,
+        };
+        let sel = offer::select(&tool_turn);
+        let app_for_policy = Arc::clone(app);
+        let user_for_policy = authn.user.id.clone();
+        let policy_blocks = move |name: &str, write: bool| {
+            crate::connector_routes::mode_of(&app_for_policy, &user_for_policy, name, write)
+                == "block"
+        };
+        let no_prefill = |_m: &str, _s: Option<&str>| -> Option<f64> { None };
+        let offered = match offer::offer(
+            &tool_turn,
+            &sel,
+            OfferInput {
+                ranked: None,
+                model: &model,
+                prefill: &no_prefill,
+                machine_scope: None,
+                policy_blocks: &policy_blocks,
+                template_gate: dep.manager_enabled && dep.kind == "llamacpp",
+            },
+        ) {
+            Ok(o) => o,
+            Err(_) => return Outcome::Defer("offer"),
+        };
 
-    // SECURITY/APPROVAL GUARD: write tools and once-only tools require Core's chat-wide grant
-    // registry and rs#566 held-approval turn fence (`turnFence`). Fail closed to Node.
-    if !offered.writes.is_empty()
-        || offered.active_tools.iter().any(|t| {
-            t.get("function")
-                .get("name")
-                .as_str()
-                .is_some_and(chat_prepare::toolboxes::never_standing)
-        })
-    {
-        return Outcome::Defer("write-tools");
-    }
-    if offered.routing.narrowed {
-        return Outcome::Defer("narrowed");
-    }
-    // Tool gate (tool-gate.cjs evaluate, features.toolGate) on the tools this request resolves: with none
-    // it answers 'none' at once and logs `no-tools`, which is the native turn below (no `gate` in the
-    // frame). With tools it runs its rules and then the decision service; neither the forced/prefetched
-    // read nor that call is ported here, so the turn goes to core.
-    if tool_gate {
-        if !offered.resolved.tools.is_empty() {
-            return Outcome::Defer("tool-gate");
+        // SECURITY/APPROVAL GUARD: write tools and once-only tools require Core's chat-wide grant
+        // registry and rs#566 held-approval turn fence (`turnFence`). Fail closed to Node.
+        if !offered.writes.is_empty()
+            || offered.active_tools.iter().any(|t| {
+                t.get("function")
+                    .get("name")
+                    .as_str()
+                    .is_some_and(chat_prepare::toolboxes::never_standing)
+            })
+        {
+            return Outcome::Defer("write-tools");
         }
-        decision_logs.push((
-            "tool-gate",
-            JValue::obj([
-                ("event", JValue::from("decision")),
-                ("source", JValue::from("none")),
-                ("tool", JValue::from("none")),
-                ("mode", JValue::Null),
-                ("confidence", JValue::Null),
-                ("offered", JValue::Num(0.0)),
-                ("ms", JValue::Num(0.0)),
-                ("reason", JValue::from("no-tools")),
-            ]),
-        ));
+        if offered.routing.narrowed {
+            return Outcome::Defer("narrowed");
+        }
+        // Tool gate (tool-gate.cjs evaluate, features.toolGate) on the tools this request resolves: with none
+        // it answers 'none' at once and logs `no-tools`. With tools it runs its rules and then the decision
+        // service (chat_decision_native, port-6e); a read it decides on goes to the executor in the frame's
+        // `gate` (tool_choice, or the prefetch before the model), as rust-chat-native.cjs preparedTurn
+        // carries it. A decision that would move an Automatic turn to a tool-capable role (#1550), or a
+        // prefetch on a framed chat (the framing reasoner's condense), stays with core.
+        // The route note either way (#1786 gateNone), so nothing that borrows the turn's tool closures is
+        // held across the decision call below.
+        let route_note_none = offered.route_note(&tool_turn, &sel, true);
+        let route_note_some = offered.route_note(&tool_turn, &sel, false);
+        (offered, route_note_none, route_note_some)
+    };
+    let mut gate_frame: Option<JValue> = None;
+    let mut gate_none = false;
+    if tool_gate {
+        if offered.resolved.tools.is_empty() {
+            gate_none = true;
+            decision_logs.push((
+                "tool-gate",
+                JValue::obj([
+                    ("event", JValue::from("decision")),
+                    ("source", JValue::from("none")),
+                    ("tool", JValue::from("none")),
+                    ("mode", JValue::Null),
+                    ("confidence", JValue::Null),
+                    ("offered", JValue::Num(0.0)),
+                    ("ms", JValue::Num(0.0)),
+                    ("reason", JValue::from("no-tools")),
+                ]),
+            ));
+        } else {
+            let Some((backend, timeout)) = read_decision(app).await else {
+                return Outcome::Defer("decision-read");
+            };
+            let read_only = |n: &str| !is_write(n) && !offered.writes.iter().any(|w| w == n);
+            let cfg = crate::chat_decision_native::GateConfig {
+                backend: backend.as_ref(),
+                timeout_ms: &timeout,
+                bias: frame::gate_bias(stored_frame.as_ref()),
+            };
+            let gate = match crate::chat_decision_native::gate_evaluate(
+                message,
+                &offered.resolved.tools,
+                &read_only,
+                &cfg,
+            )
+            .await
+            {
+                Ok(g) => g,
+                Err(u) => return Outcome::Defer(u.0),
+            };
+            match &gate.decision {
+                None => gate_none = true,
+                Some(d) => {
+                    let null = JValue::Null;
+                    if chat_prepare::reroute::tool_move_applies(&chat_prepare::reroute::MoveTurn {
+                        project: project_for_prep.unwrap_or(&null),
+                        wants_auto,
+                        compact_only: false,
+                        route_row: false,
+                        default_provider: true,
+                        local_tools_gate: true,
+                        gate_needs_tool: true,
+                    }) {
+                        return Outcome::Defer("tool-move");
+                    }
+                    let prefetch = d.get("mode").as_str() == Some("prefetch");
+                    if prefetch && stored_frame.is_some() {
+                        return Outcome::Defer("gate-reasoner");
+                    }
+                    let tool = d.get("tool").as_str().unwrap_or("");
+                    let active = offered
+                        .active_tools
+                        .iter()
+                        .any(|t| t.get("function").get("name").as_str() == Some(tool));
+                    if active && read_only(tool) {
+                        let mut g = vec![("tool".to_string(), JValue::from(tool))];
+                        if prefetch && d.get("args").truthy() {
+                            g.push(("prefetch".to_string(), d.get("args").clone()));
+                        }
+                        gate_frame = Some(JValue::Obj(g));
+                    }
+                }
+            }
+            decision_logs.push(("tool-gate", gate.log));
+        }
     }
 
     // 5. Build system message and wire messages via `chat_prepare::prepare`.
@@ -1697,7 +1782,11 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
             serde_json::json!([dep.base_url, dep.key.as_str(), manager_base]).to_string();
         sha256_hex(scope_json.as_bytes())
     };
-    let route_note = offered.route_note(&tool_turn, &sel, false);
+    let route_note = if gate_none {
+        route_note_none
+    } else {
+        route_note_some
+    };
 
     // Recent writes fingerprints from history.
     let mut recent_writes: Vec<JValue> = Vec::new();
@@ -1879,6 +1968,10 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
     if step_supervision {
         frame_fields.push(("supervise".to_string(), JValue::Bool(true)));
     }
+    // preparedTurn: `gate: {tool, prefetch?}` right after `supervise`, only when the gate decided.
+    if let Some(g) = gate_frame {
+        frame_fields.push(("gate".to_string(), g));
+    }
     frame_fields.push((
         "managerEnabled".to_string(),
         JValue::Bool(dep.manager_enabled),
@@ -1961,6 +2054,35 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
         }
         None => Outcome::Defer("serve-prepared"),
     }
+}
+
+/// core decision-settings `backend()` and `get().timeoutMs`, read once from the store with the
+/// deployment URL the front read at start; `None` on a read error.
+async fn read_decision(app: &Arc<App>) -> Option<(Option<crate::decision_state::Backend>, JValue)> {
+    let a = Arc::clone(app);
+    tokio::task::spawn_blocking(move || {
+        let url = a.config.decision.url.clone();
+        let state = crate::decision_state::DecisionState::new(
+            crate::decision_state::DecisionEnv::from_lookup(&|k| {
+                if k == "COWORK_DECISION_URL" {
+                    Some(url.clone()).filter(|u| !u.is_empty())
+                } else {
+                    std::env::var(k).ok()
+                }
+            }),
+        );
+        let writer = a.writes.writer().ok()?;
+        writer
+            .read(|r| {
+                let b = state.backend(r)?;
+                let t = state.timeout_ms(r)?;
+                Ok((b, t))
+            })
+            .ok()
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// `options.length` of a routingDecision's `offered` list.
