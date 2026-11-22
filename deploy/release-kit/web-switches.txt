@@ -24,3 +24,4 @@ NOEVIA_RUST_ENGINE_FACTS ^(shadow|rust)$ front
 NOEVIA_CHAT_PREPARE ^(shadow|shadow:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$ front
 NOEVIA_RUST_AUTO_ROLES_NATIVE ^1$ front
 NOEVIA_RUST_INFERENCE_BUDGET ^1$ front
+NOEVIA_RUST_FRAMING_SETTINGS ^1$ both
