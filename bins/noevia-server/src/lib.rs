@@ -691,6 +691,8 @@ pub struct App {
     pub approvals: Arc<approval_registry::Registry>,
     pub machines: Arc<machine_service::Service>,
     pub auto_roles: auto_roles_routes::Writer,
+    /// Native in-process folder-scan cache (`NOEVIA_RUST_MODEL_MANAGER_SCAN=1`).
+    pub model_scan_cache: Arc<model_manager_scan::ScanCache>,
     /// The demand marker and the wait for Node's published snapshots (snapshot.rs).
     pub demand: Arc<snapshot::Demand>,
     /// Google Drive's token authority (sbstndalton/noevia#2190 round 7); `None` without UI_DATA_DIR.
@@ -905,6 +907,7 @@ impl App {
             ),
             embedding_admin: embedding_admin_routes::State::default(),
             auto_roles: auto_roles_routes::Writer::default(),
+            model_scan_cache: Arc::new(model_manager_scan::ScanCache::default()),
             mtp_artifact: Arc::new(model_pull_routes::State::new(config.model_pull_hub.clone())),
             proxy: legacy_proxy::LegacyProxy::new(config.upstream.clone(), config.trust_proxy),
             statics: static_files::StaticFiles::new(config.dist.clone()),
