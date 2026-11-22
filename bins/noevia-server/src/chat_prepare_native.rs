@@ -949,6 +949,11 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
     let Ok(user_dir) = server_projects::store::user_dir(&data_dir, &authn.user.id) else {
         return Outcome::Defer("user-dir");
     };
+    // Core makes the workspace (and runs the legacy claim) on a first turn; the native turn only
+    // runs in one that is already there (the turn state is saved into it).
+    if !user_dir.is_dir() {
+        return Outcome::Defer("user-dir-absent");
+    }
     let Ok(raw_str) = std::str::from_utf8(bytes) else {
         return Outcome::Defer("body-utf8");
     };
@@ -1237,6 +1242,7 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
         .as_ref()
         .map_or(JValue::Null, EngineCatalogue::as_jvalue);
     let mut routed_role: Option<Role> = None;
+    let mut routing_decision: Option<JValue> = None;
     let mut model: String;
     let route_source: &'static str;
 
@@ -1259,9 +1265,11 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
         if let Ok(Some(err_msg)) = stale_roles_error(&non_creative_missing) {
             return Outcome::Response(json_error(StatusCode::CONFLICT, &err_msg));
         }
+        // Rules::Ask: Core asks the Fast model to classify the turn; that model call is not
+        // ported, so the turn goes to Core.
         let mut role = match router::rules(&roles, message) {
             router::Rules::Role(r) => r,
-            router::Rules::Ask { .. } => Role::Fast,
+            router::Rules::Ask { .. } => return Outcome::Defer("classify-ask"),
         };
         if !roles.get(role.as_str()).truthy() {
             role = if roles.get("smart").truthy() {
@@ -1283,6 +1291,18 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
             ));
         };
         routed_role = Some(role);
+        // routingDecision: systemOneRouting is off on this path (it defers when on), so
+        // classifyWithDetails is its "disabled" fallback, effectiveRole the routed role.
+        let no_deadline = JValue::Null;
+        let s1 = chat_prepare::system_one::Router {
+            roles: &roles,
+            enabled: false,
+            backend: None,
+            precheck: true,
+            deadline_ms: &no_deadline,
+            service_model: "",
+        };
+        routing_decision = Some(s1.fallback("disabled", role).decision);
         model = chosen.to_owned();
         route_source = if system_one {
             "decision_model_unavailable"
@@ -1582,6 +1602,9 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
         }
         if let Some(r) = role_str {
             meta.push(("route".to_string(), JValue::Str(r.to_owned())));
+        }
+        if let Some(d) = &routing_decision {
+            meta.push(("routingDecision".to_string(), d.clone()));
         }
         if let Some(cp) = context_profile {
             meta.push(("contextProfile".to_string(), JValue::Str(cp.to_owned())));

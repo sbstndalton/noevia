@@ -435,11 +435,30 @@ async fn native_prepare_serves_covered_turns_with_zero_node_hits_and_defers_unco
         f.addr,
         Some(&f.jar),
         Some(&f.csrf),
-        r#"{"chatId":"qa-auto-fast","message":"QA synthetic: hello there","history":[]}"#,
+        r#"{"chatId":"qa-auto-smart","message":"QA synthetic: explain why the sky is blue","history":[]}"#,
     )
     .await;
     assert_eq!(st, 200, "{sse}");
-    assert!(sse.contains(r#""route":"fast""#), "{sse}");
+    assert!(sse.contains(r#""route":"smart""#), "{sse}");
+    assert!(
+        sse.contains(r#""routingDecision":{"offered":[{"id":"fast""#)
+            && sse.contains(r#""effectiveRole":"smart","backend":"legacy""#)
+            && sse.contains(r#""status":"fallback","fallbackReason":"disabled""#),
+        "auto turns state Core's disabled-fallback routingDecision: {sse}"
+    );
+    assert!(f.node.hits.lock().unwrap().is_empty());
+
+    // A turn the rules leave to the Fast model's classifier call goes to Core (not ported).
+    let (st, _) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-auto-ask","message":"QA synthetic: hello there","history":[]}"#,
+    )
+    .await;
+    assert_ne!(st, 200, "deferred to the (dead) Node");
+    assert!(!f.node.hits.lock().unwrap().is_empty());
+    f.node.hits.lock().unwrap().clear();
 
     f.engine.chat_requests.lock().unwrap().clear();
     let (st, sse) = post_chat(
