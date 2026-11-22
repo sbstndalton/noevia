@@ -229,6 +229,8 @@ async fn rig_native(
     ];
     if let Some(v) = native {
         env.push((noevia_server::model_manager_scan::SWITCH, v.into()));
+        // The scan switch refuses startup unless auto-roles is native too (config.rs).
+        env.push((noevia_server::auto_roles_routes::NATIVE_SWITCH, "1".into()));
     }
     if configured {
         env.push(("MODEL_LOADER_URL", loader.base()));

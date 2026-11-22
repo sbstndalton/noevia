@@ -488,6 +488,16 @@ impl Config {
         let model_manager_scan_native = crate::model_manager_scan::parse_switch(
             get(crate::model_manager_scan::SWITCH).as_deref(),
         )?;
+        // Under the scan switch the front skips Node's /internal/auto-roles/invalidate; that is only
+        // safe when the front also serves /api/auto-roles (its model-read caches would go stale
+        // under Node otherwise), so the two switches flip together.
+        if model_manager_scan_native && !auto_roles_native {
+            return Err(format!(
+                "{} requires {}=1",
+                crate::model_manager_scan::SWITCH,
+                crate::auto_roles_routes::NATIVE_SWITCH
+            ));
+        }
         if model_manager_scan_native && !model_manager.on {
             return Err(format!(
                 "{} requires {} not set to node",
@@ -1317,8 +1327,23 @@ mod export_tests {
                 "expected off for {off:?}"
             );
         }
+        // Alone (auto-roles still served by Node) the scan switch refuses startup.
+        let mut alone = base.to_vec();
+        alone.push((crate::model_manager_scan::SWITCH, "1"));
+        let err = lookup(&alone).unwrap_err();
+        assert!(err.contains(crate::model_manager_scan::SWITCH), "{err}");
+        assert!(
+            err.contains(crate::auto_roles_routes::NATIVE_SWITCH),
+            "{err}"
+        );
+        for ar_off in ["", "0"] {
+            let mut pairs = alone.clone();
+            pairs.push((crate::auto_roles_routes::NATIVE_SWITCH, ar_off));
+            assert!(lookup(&pairs).is_err(), "auto-roles {ar_off:?} must refuse");
+        }
         let mut on = base.to_vec();
         on.push((crate::model_manager_scan::SWITCH, "1"));
+        on.push((crate::auto_roles_routes::NATIVE_SWITCH, "1"));
         assert!(lookup(&on).unwrap().model_manager_scan_native);
         for bad in ["true", "rust", "yes", "on", "2", "secret-val"] {
             let mut pairs = base.to_vec();
@@ -1332,6 +1357,7 @@ mod export_tests {
         }
         let mut split = base.to_vec();
         split.push((crate::model_manager_scan::SWITCH, "1"));
+        split.push((crate::auto_roles_routes::NATIVE_SWITCH, "1"));
         split.push((crate::model_manager_routes::SWITCH, "node"));
         let err = lookup(&split).unwrap_err();
         assert!(err.contains(crate::model_manager_scan::SWITCH), "{err}");

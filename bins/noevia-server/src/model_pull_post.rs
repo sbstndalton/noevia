@@ -221,6 +221,11 @@ impl Fetcher for FrontPull {
 
 impl model_pull::Host for FrontPull {
     fn invalidate_model_reads(&mut self) {
+        // NOEVIA_RUST_MODEL_MANAGER_SCAN=1 requires NOEVIA_RUST_AUTO_ROLES_NATIVE=1 (config.rs):
+        // the front serves /api/auto-roles itself, so Node has no model-read cache to clear.
+        if self.app.config.model_manager_scan_native {
+            return;
+        }
         let _ = self.node("/internal/auto-roles/invalidate", &serde_json::json!({}));
     }
 
