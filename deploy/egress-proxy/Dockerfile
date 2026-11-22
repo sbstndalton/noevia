@@ -7,8 +7,8 @@
 # in Actions); the token never reaches an ARG, ENV, layer or log. Dark: used only with CODE_EGRESS_IMPL=rust and
 # deploy/examples/code-egress-rust.override.yml. See docs/egress-grant-contract.md.
 FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS build
-ARG NOEVIA_RS_REF=9c4d2ed2b804c13677929e1bc88fa529400ec315
-ARG NOEVIA_RS_SHA256=5a022189e3ecdf4282a6de891248beb67919b0f4b2edba32bc7ef3504cb5e6af
+ARG NOEVIA_RS_REF=09bc7dd0057922b2621bf4b80a6cdd9400097e8b
+ARG NOEVIA_RS_SHA256=88a422e67be1ddca8652b52ac7114864bfb03c947c3056816c7e1f1395e3a7f2
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=2
 WORKDIR /src
 RUN --mount=type=secret,id=gh_read,required=true apt-get update -qq \
