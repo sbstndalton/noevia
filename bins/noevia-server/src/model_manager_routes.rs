@@ -217,6 +217,7 @@ pub async fn serve(
             reranker_env: None,
             sidecars: None,
             scan_token: None,
+            scan_generation: None,
             hold: None,
             clear_failed: false,
         };
@@ -337,8 +338,10 @@ struct FrontHost {
     reranker_env: Option<HashMap<String, String>>,
     /// Core's sidecar names, read once per request (`None` inside: core did not say).
     sidecars: Option<Option<HashSet<String>>>,
-    /// The scan snapshot's token a publish is conditional on.
+    /// The scan snapshot's token a publish is conditional on (Node bridge path).
     scan_token: Option<String>,
+    /// The scan snapshot's generation a publish is conditional on (`NOEVIA_RUST_MODEL_MANAGER_SCAN=1`).
+    scan_generation: Option<u64>,
     hold: Option<crate::model_maint::Hold>,
     /// A scan-cache clear core did not confirm: the forward that follows it is not sent.
     clear_failed: bool,
@@ -417,6 +420,9 @@ impl Host for FrontHost {
         }
     }
     fn invalidate_model_reads(&mut self) {
+        if self.app.config.model_manager_scan_native {
+            return;
+        }
         let app = Arc::clone(&self.app);
         self.rt.block_on(async move {
             let _ = app
@@ -500,6 +506,11 @@ impl Host for FrontHost {
     fn sweep_release(&mut self) {}
     fn sweep_watch(&mut self, _models: usize) {}
     fn scan_cache_get(&mut self) -> JValue {
+        if self.app.config.model_manager_scan_native {
+            let snap = self.app.model_scan_cache.snapshot();
+            self.scan_generation = Some(snap.generation);
+            return snap.hit.map_or(JValue::Undefined, |(_, body)| body);
+        }
         let app = Arc::clone(&self.app);
         let snapshot = self.rt.block_on(async move {
             crate::model_manager_scan::cache(&app, "snapshot", &serde_json::json!({})).await
@@ -514,6 +525,12 @@ impl Host for FrontHost {
         }
     }
     fn scan_cache_set(&mut self, body: &JValue) {
+        if self.app.config.model_manager_scan_native {
+            if let Some(generation) = self.scan_generation {
+                let _ = self.app.model_scan_cache.publish(generation, body.clone());
+            }
+            return;
+        }
         let (Some(token), Some(json)) = (self.scan_token.clone(), wtf16::stringify(body)) else {
             return;
         };
@@ -529,6 +546,11 @@ impl Host for FrontHost {
     }
     fn scan_cache_clear(&mut self) {
         self.scan_token = None;
+        self.scan_generation = None;
+        if self.app.config.model_manager_scan_native {
+            self.app.model_scan_cache.clear();
+            return;
+        }
         let app = Arc::clone(&self.app);
         let cleared = self.rt.block_on(async move {
             crate::model_manager_scan::cache(&app, "clear", &serde_json::json!({})).await

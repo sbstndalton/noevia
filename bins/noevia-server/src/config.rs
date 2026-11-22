@@ -131,6 +131,12 @@ pub struct Config {
     pub model_pull_hub: crate::model_pull_routes::Hub,
     /// Track R11 (S9b): the `/api/model-manager/*` proxy (`NOEVIA_RUST_MODEL_MANAGER`).
     pub model_manager: crate::model_manager_routes::Settings,
+    /// NOEVIA_RUST_MODEL_MANAGER_SCAN=1: the front owns the in-process model-manager scan cache
+    /// (`App::model_scan_cache`) and runs scan reads, clears and `/api/model-manager/*` scan-cache
+    /// operations without calling Node (`/internal/model-manager-scan/*`, `/internal/auto-roles/invalidate`).
+    /// Strict: unset, empty or `0` is off; `1` is on (requires `NOEVIA_RUST_MODEL_MANAGER` != `node`);
+    /// any other value refuses startup.
+    pub model_manager_scan_native: bool,
     /// NOEVIA_RUST_FRAMING_SETTINGS=1: the front answers GET and PUT /api/admin/framing-settings
     /// (framing_settings_routes.rs). Strict: unset, empty or `0` is off (Node's); `1` is on; any
     /// other value refuses startup.
@@ -478,6 +484,17 @@ impl Config {
         let framing_settings = crate::framing_settings_routes::parse_switch(
             get(crate::framing_settings_routes::SWITCH).as_deref(),
         )?;
+        let model_manager = crate::model_manager_routes::Settings::from_lookup(&get);
+        let model_manager_scan_native = crate::model_manager_scan::parse_switch(
+            get(crate::model_manager_scan::SWITCH).as_deref(),
+        )?;
+        if model_manager_scan_native && !model_manager.on {
+            return Err(format!(
+                "{} requires {} not set to node",
+                crate::model_manager_scan::SWITCH,
+                crate::model_manager_routes::SWITCH
+            ));
+        }
         let research = std::sync::Arc::new(crate::research_routes::Research::new(
             crate::research_routes::Settings::from_lookup(
                 &get,
@@ -582,7 +599,8 @@ impl Config {
             model_writes: crate::model_writes_routes::Settings::from_lookup(&get),
             embedding_admin: crate::embedding_admin_routes::Settings::from_lookup(&get),
             model_pull_hub: crate::model_pull_routes::Hub::default(),
-            model_manager: crate::model_manager_routes::Settings::from_lookup(&get),
+            model_manager,
+            model_manager_scan_native,
             framing_settings,
             auto_roles_native,
             inference_budget,
@@ -1281,6 +1299,43 @@ mod export_tests {
                 "{bad:?}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn model_manager_scan_switch_is_strict_off_by_default_and_requires_rust_proxy() {
+        let base = [
+            ("UI_DATA_DIR", "/data"),
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:8022"),
+            ("PUBLIC_ORIGIN", "http://127.0.0.1:8021"),
+        ];
+        assert!(!lookup(&base).unwrap().model_manager_scan_native);
+        for off in ["", "0"] {
+            let mut pairs = base.to_vec();
+            pairs.push((crate::model_manager_scan::SWITCH, off));
+            assert!(
+                !lookup(&pairs).unwrap().model_manager_scan_native,
+                "expected off for {off:?}"
+            );
+        }
+        let mut on = base.to_vec();
+        on.push((crate::model_manager_scan::SWITCH, "1"));
+        assert!(lookup(&on).unwrap().model_manager_scan_native);
+        for bad in ["true", "rust", "yes", "on", "2", "secret-val"] {
+            let mut pairs = base.to_vec();
+            pairs.push((crate::model_manager_scan::SWITCH, bad));
+            let err = lookup(&pairs).unwrap_err();
+            assert!(
+                err.contains(crate::model_manager_scan::SWITCH),
+                "err must name switch: {err}"
+            );
+            assert!(!err.contains(bad), "err must not echo raw value: {err}");
+        }
+        let mut split = base.to_vec();
+        split.push((crate::model_manager_scan::SWITCH, "1"));
+        split.push((crate::model_manager_routes::SWITCH, "node"));
+        let err = lookup(&split).unwrap_err();
+        assert!(err.contains(crate::model_manager_scan::SWITCH), "{err}");
+        assert!(err.contains(crate::model_manager_routes::SWITCH), "{err}");
     }
 
     #[test]

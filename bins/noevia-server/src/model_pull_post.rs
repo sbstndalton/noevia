@@ -225,6 +225,10 @@ impl model_pull::Host for FrontPull {
     }
 
     fn clear_model_scan(&mut self) -> Result<(), Answered> {
+        if self.app.config.model_manager_scan_native {
+            self.app.model_scan_cache.clear();
+            return Ok(());
+        }
         let app = Arc::clone(&self.app);
         let cleared = self.rt.block_on(async move {
             crate::model_manager_scan::cache(&app, "clear", &serde_json::json!({})).await
