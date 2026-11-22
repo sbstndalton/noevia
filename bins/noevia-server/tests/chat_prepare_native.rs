@@ -637,7 +637,7 @@ async fn native_prepare_serves_covered_turns_with_zero_node_hits_and_defers_unco
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn supervision_is_native_and_tool_gate_defers() {
+async fn supervision_and_tool_gate_are_native() {
     // noevia-rs#681: step supervision alone is served natively (the frame says `supervise: true` and the
     // executor asks core's supervise op after a tool round); the tool gate still defers to Node.
     let f = spawn_front(
@@ -685,15 +685,16 @@ async fn supervision_is_native_and_tool_gate_defers() {
         r#"{"chatId":"qa-gate-1","message":"QA synthetic: hi","history":[]}"#,
     )
     .await;
-    assert_eq!(st, 503, "{body}");
+    // port-6e: the gate with tools is native too (its decision call falls back: nothing listens).
+    assert_eq!(st, 200, "{body}");
     assert!(
-        f.node
+        !f.node
             .hits
             .lock()
             .unwrap()
             .iter()
             .any(|h| h == "POST /internal/chat/turn"),
-        "enabled toolGate must defer to Node"
+        "a gated turn is native"
     );
 }
 
@@ -1108,7 +1109,8 @@ async fn tool_gate_routing_modes_and_system_one_native_where_core_makes_no_call(
         "{log}"
     );
 
-    // A free chat offers tools: the gate would run its rules and the decision service, so it defers.
+    // port-6e: a free chat offers tools: the gate's Stage 2 asks the decision service natively; nothing
+    // listens there, so it falls back to no tool (as core: no-backend-answered, cause network).
     let (st, body) = post_chat(
         f.addr,
         Some(&f.jar),
@@ -1116,8 +1118,13 @@ async fn tool_gate_routing_modes_and_system_one_native_where_core_makes_no_call(
         r#"{"chatId":"qa-6d-2","message":"QA synthetic: hi","history":[]}"#,
     )
     .await;
-    assert_eq!(st, 503, "{body}");
-    assert!(node_turned(&f), "a gated turn with tools defers");
+    assert_eq!(st, 200, "{body}");
+    assert!(!node_turned(&f), "a gated turn with tools is native now");
+    let log = decision_lines(&f);
+    assert!(
+        log.contains(r#""reason":"no-backend-answered""#) && log.contains(r#""cause":"network""#),
+        "{log}"
+    );
 
     // Automatic, no mode set, System One precheck (a plainly simple ask): native, Fast, logged.
     std::fs::write(
@@ -1143,16 +1150,24 @@ async fn tool_gate_routing_modes_and_system_one_native_where_core_makes_no_call(
         "{log}"
     );
 
-    // A message System One would ask the decision service about defers.
+    // port-6e: a message System One asks the decision service about is native; the unanswered call
+    // falls back to the auto router's rules, logged as core logs it.
     let (st, body) = post_chat(
         f.addr,
         Some(&f.jar),
         Some(&f.csrf),
-        r#"{"projectId":"qa-proj-auto","chatId":"qa-6d-4","message":"QA synthetic: explain why the sky is blue","history":[]}"#,
+        r#"{"projectId":"qa-proj-auto","chatId":"qa-6d-4","message":"QA synthetic: explain step by step why the sky is blue, compare it with sunsets and reason it through in detail","history":[]}"#,
     )
     .await;
-    assert_eq!(st, 503, "{body}");
-    assert!(node_turned(&f), "a System One decision defers");
+    assert_eq!(st, 200, "{body}");
+    assert!(!node_turned(&f), "a System One decision is native now");
+    let log = decision_lines(&f);
+    assert!(
+        log.contains(r#""selected":"legacy""#) && log.contains(r#""fellBack":"no-backend-answered""#),
+        "{log}"
+    );
+    assert!(body.contains(r#""fallbackCause":"network""#), "{body}");
+    f.node.hits.lock().unwrap().clear();
 
     // A project routing mode, then an account routing mode, defer.
     for (payload, file) in [

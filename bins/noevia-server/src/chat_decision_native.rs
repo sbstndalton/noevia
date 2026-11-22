@@ -775,6 +775,13 @@ pub async fn decide(backend: &Backend, r: &Request<'_>) -> Result<Decided, Unmat
     } else {
         1.0
     };
+    // A TypeSafe profile tempers the scores with `s ** (1 / T)`: JavaScript's pow is correctly
+    // rounded (llvm-libc), the C library's is not always, so the scores (shown in routingDecision)
+    // could differ in the last bit. Such a backend stays with core; nothing is sent.
+    let profile = profile_for(backend.model);
+    if profile.protocol == Protocol::TypeSafe && profile.temperature != 1.0 {
+        return Err(Unmatched("decision-typesafe"));
+    }
     let key = bench_key(r.purpose, backend);
     let benched = benches()
         .lock()

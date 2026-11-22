@@ -1352,12 +1352,6 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
             chat_prepare::system_one::Start::Fallback(r) => (r, None),
             chat_prepare::system_one::Start::Simple(c) => ("", Some(c)),
             chat_prepare::system_one::Start::Decide(request) => {
-                // The auto router answers when the service does not; its Ask is a model call that is
-                // not ported, so such a message goes to core before anything is sent.
-                let fallback_role = match router::rules(&roles, message) {
-                    router::Rules::Role(r) => r,
-                    router::Rules::Ask { .. } => return Outcome::Defer("classify-ask"),
-                };
                 let Some((backend, _)) = &decision_cfg else {
                     return Outcome::Defer("system-one");
                 };
@@ -1366,7 +1360,15 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
                         Ok(r) => r,
                         Err(u) => return Outcome::Defer(u.0),
                     };
-                let role = s1.accepted(&result).unwrap_or(fallback_role);
+                // An answer the service did not give falls back to the auto router; its Ask is a model
+                // call that is not ported, so that turn goes to core (which asks the service again).
+                let role = match s1.accepted(&result) {
+                    Some(r) => r,
+                    None => match router::rules(&roles, message) {
+                        router::Rules::Role(r) => r,
+                        router::Rules::Ask { .. } => return Outcome::Defer("classify-ask"),
+                    },
+                };
                 decided = Some((s1.decided(&result, role), result));
                 ("", None)
             }
