@@ -2015,20 +2015,16 @@ if [ -f "$ex_rs_src/chat_native.rs" ]; then
   ce_paths="$(code_body "$ex_rs_src/chat_native.rs" | { grep -oE '"/internal/chat/[^"]*"' || true; } | tr -d '"' | sort -u)"
   [ -n "$ce_paths" ] || die "native chat executor pairing: the Rust front's chat_native.rs names no /internal/chat bridge path"
   ce_core_code="$(code_body "$ex_core/rust-chat-native.cjs")"
+  # ce_op_served <path>: true when <path> is <prefix><op>, rust-chat-native.cjs names the prefix and the op is in the
+  # op list that belongs to that prefix (NATIVE_OPS, SKILL_OPS), not in any list.
+  ce_op_served() { local p="${1%/*}/" op="${1##*/}" ops
+    case "$p" in /internal/chat/native/) ops=NATIVE_OPS ;; /internal/chat/skills/) ops=SKILL_OPS ;; *) return 1 ;; esac
+    grep -qF "'$p'" <<<"$ce_core_code" && ex_set_has "$ce_core_code" "$ops" "$op"; }
   while IFS= read -r ce_path; do
     [[ "$ce_path" =~ ^/internal/chat/[a-z0-9-]+(/[a-z0-9-]+)?$ ]] \
       || die "native chat executor pairing: the Rust front's chat_native.rs names a bridge path this guard cannot read: $ce_path"
-    if ! grep -qF "'$ce_path'" <<<"$ce_core_code"; then
-      ce_prefix="${ce_path%/*}/"; ce_op="${ce_path##*/}"
-      # The op must be in the op list that belongs to its prefix, not in any list.
-      case "$ce_prefix" in
-        /internal/chat/native/) ce_ops=NATIVE_OPS ;;
-        /internal/chat/skills/) ce_ops=SKILL_OPS ;;
-        *) ce_ops="" ;;
-      esac
-      { [ -n "$ce_ops" ] && grep -qF "'$ce_prefix'" <<<"$ce_core_code" && ex_set_has "$ce_core_code" "$ce_ops" "$ce_op"; } \
-        || die "native chat executor pairing: the Rust front's executor calls $ce_path but Core's rust-chat-native.cjs does not serve it (a Core from before the bridge: the call would answer 404)"
-    fi
+    grep -qF "'$ce_path'" <<<"$ce_core_code" || ce_op_served "$ce_path" \
+      || die "native chat executor pairing: the Rust front's executor calls $ce_path but Core's rust-chat-native.cjs does not serve it (a Core from before the bridge: the call would answer 404)"
   done <<<"$ce_paths"
   # A bridge call in a sibling module (#2609): every other /internal/chat/... literal in the front's source is one some
   # Core server module serves (the turn relay, the Cowork start, ...).
@@ -2036,7 +2032,8 @@ if [ -f "$ex_rs_src/chat_native.rs" ]; then
     [ "$ce_f" != "$ex_rs_src/chat_native.rs" ] || continue
     while IFS= read -r ce_path; do
       [ -n "$ce_path" ] || continue
-      ex_core_serves "$ce_path" \
+      # noevia-rs#688: a sibling (chat_prepare_native.rs) may call a native op (turn-fence) Core serves by op list.
+      ex_core_serves "$ce_path" || ce_op_served "$ce_path" \
         || die "native chat executor pairing: the Rust front calls $ce_path (${ce_f#"$tree"/rs/}) but no Core server module serves it (a Core from before the bridge: the call would answer 404)"
     done < <(code_body "$ce_f" | { grep -oE '"/internal/chat/[^"]*"' || true; } | tr -d '"' | sort -u)
   done < <(ex_front_files)
