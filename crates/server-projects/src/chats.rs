@@ -542,6 +542,90 @@ pub(crate) fn saved_reply(skipped: Vec<String>) -> Reply {
     Reply::json(200, wtf16::stringify(&JValue::Obj(out)).unwrap_or_default())
 }
 
+/// chat.cjs `if (project && !chatId)`: the id a project turn with no chat id gets,
+/// `p-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` (six base-36 characters, here from
+/// the OS generator).
+pub fn new_project_chat_id(now_ms: i64) -> String {
+    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut out = format!("p-{now_ms}-");
+    let mut n = 0;
+    while n < 6 {
+        let mut b = [0u8; 1];
+        rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut b);
+        // 252 = 7 * 36: rejection keeps every digit equally likely.
+        let [x] = b;
+        if x < 252 {
+            if let Some(&d) = DIGITS.get(usize::from(x) % 36) {
+                out.push(char::from(d));
+                n += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Why [`create_project_chat`] wrote nothing.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CreateChatFailure {
+    /// The store could not be read, locked or written ([`StoreError`]; nothing written).
+    Store,
+    /// No such project now, a list Node cannot hold, or the new id did not land in the list
+    /// (tombstoned, held by another list, or a stored list this port refuses): nothing written.
+    Refused,
+}
+
+/// chat.cjs `saveChats(projectId, [{ id: chatId, title: 'New task', updatedAt: Date.now(),
+/// preview: '' }])` for a project turn with no chat id, as the native chat preparation makes it:
+/// the same projects.cjs `getProject` + `saveChats` + `saveProjects` steps [`post`] runs for
+/// `POST /api/projects/{id}/chats` (heal, merge against the stored list, tombstones and the other
+/// lists, every project's skills reconciled), in one read-modify-write of projects.json read
+/// fresh under the lock shared with Node and written as every projects.json write is. The meta is
+/// Node's own object, not a normalised POST body meta. All or nothing: any failure, or a merge
+/// that leaves the new id out, writes nothing (the caller then lets core do the turn, so the
+/// chat is made once, by one of the two).
+pub fn create_project_chat(
+    ctx: Ctx<'_>,
+    project_id: &str,
+    chat_id: &str,
+) -> Result<(), CreateChatFailure> {
+    let dir = store::user_dir(ctx.data_dir, ctx.user_id).map_err(|_| CreateChatFailure::Store)?;
+    let meta = JValue::obj([
+        ("id", JValue::Str(chat_id.to_owned())),
+        ("title", JValue::Str("New task".to_owned())),
+        ("updatedAt", JValue::Num(ctx.now_ms as f64)),
+        ("preview", JValue::Str(String::new())),
+    ]);
+    let saved = store::update(&dir, ctx.switch, |projects| {
+        let Ok(Some(at)) = locate(projects, project_id) else {
+            return (Err(CreateChatFailure::Refused), false);
+        };
+        let Some(Ok(Effects { memory, saved })) = projects.get(at).map(get_project_effects) else {
+            return (Err(CreateChatFailure::Refused), false);
+        };
+        let mut next = projects.clone();
+        if let (Some(v), Some(slot)) = (saved, next.get_mut(at)) {
+            *slot = v;
+        }
+        match save_chats(&dir, &mut next, at, memory, std::slice::from_ref(&meta)) {
+            Ok(skipped) if skipped.is_empty() => {}
+            _ => return (Err(CreateChatFailure::Refused), false),
+        }
+        let landed = matches!(
+            next.get(at).map(|p| p.get("chats")),
+            Some(JValue::Arr(list)) if list.iter().any(|c| c.get("id").as_str() == Some(chat_id))
+        );
+        if !landed {
+            return (Err(CreateChatFailure::Refused), false);
+        }
+        *projects = next;
+        (Ok(()), true)
+    });
+    match saved {
+        Ok(r) => r,
+        Err(_) => Err(CreateChatFailure::Store),
+    }
+}
+
 /// POST /api/projects/{id}/chats. `body` was read up to [`BODY_LIMIT`]; `over` when it was
 /// longer; `admin`: the signed-in user's role is admin (`authn.user.role`).
 pub fn post(ctx: Ctx<'_>, raw_project: &str, body: &[u8], over: bool, admin: bool) -> Reply {
