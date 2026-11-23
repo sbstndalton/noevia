@@ -69,6 +69,8 @@ impl Settings {
             engine: get(ENGINE)
                 .map(|e| e.trim().to_string())
                 .filter(|e| !e.is_empty()),
+            // Set by config.rs from REFUSE_SWITCH (strict), not read here.
+            refuse: false,
         }
     }
 }
