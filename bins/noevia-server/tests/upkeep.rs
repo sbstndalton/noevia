@@ -151,15 +151,15 @@ async fn the_front_keeps_sessions_alive_like_node() {
     let _ = res.into_body().collect().await;
     assert_eq!(last_seen(&node, "live"), Some(before));
 
-    let res = get(addr, "/api/projects", "cowork_session=live").await;
+    let res = get(addr, "/api/projects/", "cowork_session=live").await;
     assert!(res.headers().get("x-upstream").is_some());
     let _ = res.into_body().collect().await;
     let after = last_seen(&node, "live").unwrap();
     assert!(after > before, "last_seen_at did not move");
 
     // A rejected session's row goes, before Node sees the request.
-    // (GET /api/health is the front's since #2190 close-out; /api/projects is still Node's.)
-    let res = get(addr, "/api/projects", "cowork_session=idle").await;
+    // (GET /api/health is the front's since #2190 close-out; /api/projects/ is still Node's; port 9: /api/projects is the refusal table's.)
+    let res = get(addr, "/api/projects/", "cowork_session=idle").await;
     assert!(res.headers().get("x-upstream").is_some());
     let _ = res.into_body().collect().await;
     assert_eq!(last_seen(&node, "idle"), None);
@@ -174,8 +174,8 @@ async fn a_leftover_retired_switch_still_keeps_sessions_alive() {
         let extra = [("NOEVIA_RUST_AUTH", value)];
         let addr = front(upstream().await, data.path(), &dist(data.path()), &extra).await;
         for (path, cookie) in [
-            ("/api/projects", "cowork_session=live"),
-            ("/api/projects", "cowork_session=idle"),
+            ("/api/projects/", "cowork_session=live"),
+            ("/api/projects/", "cowork_session=idle"),
         ] {
             let res = get(addr, path, cookie).await;
             assert!(res.headers().get("x-upstream").is_some());

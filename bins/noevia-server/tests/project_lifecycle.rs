@@ -553,15 +553,17 @@ async fn delete_is_tenant_scoped_and_other_methods_stay_nodes() {
     assert_eq!(status, 403);
     assert_eq!(projects(&f).as_array().unwrap().len(), 3);
     let h = headers(&f);
+    // Port 9: the methods the rows leave out are the refusal table's (core's 404).
     for (m, path) in [
         ("GET", "/api/projects"),
         ("PUT", "/api/projects/p1"),
         ("GET", "/api/projects/p1"),
-        ("POST", "/api/projects/p1/browser"),
     ] {
         let (status, _, _) = call(f.addr, m, path, &h, "").await;
-        assert_eq!(status, 502, "{m} {path} goes to Node");
+        assert_eq!(status, 404, "{m} {path}");
     }
+    let (status, _, _) = call(f.addr, "POST", "/api/projects/p1/browser", &h, "").await;
+    assert_eq!(status, 502, "the Browser task route goes to Node");
 }
 
 /// #1914: a delete whose save fails answers the save failure and removes nothing.
@@ -1258,9 +1260,10 @@ async fn import_is_tenant_scoped_and_post_only() {
         .join("free-chats.json")
         .exists());
     assert!(free_ids(&f).is_empty(), "the admin's lists are untouched");
+    // Port 9: the other methods are the refusal table's (core's 405).
     for m in ["GET", "PUT"] {
         let (status, _, _) = call(f.addr, m, "/api/import/conversations", &headers(&f), "").await;
-        assert_eq!(status, 502, "{m} goes to Node");
+        assert_eq!(status, 405, "{m}");
     }
     assert!(noevia_server::FEATURES.contains(&"rust-conversation-import"));
 }

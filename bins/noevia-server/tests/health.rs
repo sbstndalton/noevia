@@ -551,9 +551,10 @@ async fn only_the_get_is_the_fronts() {
     let provider = stand(Canned::ok()).await;
     set_provider(&provider.base, None);
     let addr = front(dir.path(), "http://127.0.0.1:9").await;
+    // Port 9: the other methods are the refusal table's (core's 404), not the (dead) Node's.
     for method in ["POST", "PUT", "DELETE"] {
         let r = call(addr, method, "/api/health", COOKIE_B).await;
-        assert_eq!(r.status, 502, "{method} went to the (dead) Node");
+        assert_eq!(r.status, 404, "{method}");
     }
     assert!(provider.seen().is_empty());
     // The table's trailing-slash tolerance is not Node's route.

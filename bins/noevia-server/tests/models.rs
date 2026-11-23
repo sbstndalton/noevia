@@ -307,7 +307,7 @@ async fn residual_methods_are_native_and_substantive_routes_keep_their_owner() {
         ("PUT", HARDWARE),
         ("GET", "/api/models/capabilities/"),
         ("GET", "/api/models/hardware/"),
-        // #2210: GET evidence is the front's; the other methods of its path are Node's.
+        // #2210: GET evidence is the front's; port 9: its other methods are the refusal table's.
         ("POST", "/api/models/evidence?model=m"),
         ("POST", "/api/models/estimate?model=m"),
         ("HEAD", "/api/models/preset/suggest?model=m"),
@@ -346,7 +346,7 @@ async fn residual_methods_are_native_and_substantive_routes_keep_their_owner() {
             s,
             if method_refusal {
                 405
-            } else if residual {
+            } else if residual || p.starts_with("/api/models/evidence?") {
                 404
             } else {
                 502

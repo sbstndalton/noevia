@@ -341,14 +341,14 @@ async fn every_node_route_reaches_node_and_every_rust_route_does_not() {
     assert!(node_routes >= 3, "{node_routes} node routes");
     // A rust route's other methods are Node's (Node answers POST /api/ready, HEAD on it, ...).
     for (m, p) in [
-        ("GET", "/api/tool-approvals/a"),
+        ("GET", "/api/tool-approvals/a/"),
         ("POST", "/api/tool-approvals/a/"),
         ("POST", "/api/models/autotune"),
         ("HEAD", "/api/models/autotune"),
         ("PATCH", "/api/models/autotune"),
         ("OPTIONS", "/api/models/autotune"),
-        ("POST", "/api/ready"),
-        ("HEAD", "/api/ready"),
+        // Port 9: POST and HEAD /api/ready are the refusal table's; the slash spelling is Node's.
+        ("POST", "/api/ready/"),
         // The model wildcard's substantive handlers stay Node's beside the residual fallback.
         ("POST", "/api/models/pull"),
         ("GET", "/api/models/mtp-artifact"),
@@ -357,6 +357,20 @@ async fn every_node_route_reaches_node_and_every_rust_route_does_not() {
     ] {
         let (res, _c) = call(front, m, p, &[], b"").await;
         assert!(res.headers().get("x-upstream").is_some(), "{m} {p}");
+    }
+    // Port 9: a method a row leaves out is the refusal table's, after the gate, and Node never sees
+    // it. This harness has no cowork.db, so the gate answers 503 (identity unavailable) here; signed
+    // out against a real store it is the gate's 401, as Node's (tests/fixtures/refusal-table).
+    for (m, p) in [
+        ("GET", "/api/tool-approvals/a"),
+        ("POST", "/api/ready"),
+        ("HEAD", "/api/ready"),
+        ("GET", "/api/projects"),
+        ("DELETE", "/api/projects/p1/config"),
+    ] {
+        let (res, _c) = call(front, m, p, &[], b"").await;
+        assert!(res.headers().get("x-upstream").is_none(), "{m} {p}");
+        assert_eq!(res.status(), 503, "{m} {p}");
     }
     let hits = up.hits.lock().unwrap().clone();
     assert!(

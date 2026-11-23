@@ -967,6 +967,24 @@ fn read_chat_flags(app: &App) -> Option<(bool, bool, bool, bool, bool, bool, boo
 }
 
 pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcome {
+    // port-10: a project turn with no chat id is prepared natively and its chat-list entry written
+    // last (see `NEW_PROJECT_CHAT`). Where such a turn would answer anything but the served stream
+    // (a refusal: core may make the chat before refusing), it goes to core instead, which then makes
+    // the chat (or not) itself: the entry is made once, by one of the two, and only core refuses.
+    let mut new_chat = false;
+    match serve(app, authn, bytes, &mut new_chat).await {
+        Outcome::Response(res) if new_chat && res.status() != StatusCode::OK => {
+            Outcome::Defer(NEW_PROJECT_CHAT)
+        }
+        outcome => outcome,
+    }
+}
+
+/// Defer reason for a new project chat this front does not make: a refusal (above), or a failed
+/// chat-list save.
+const NEW_PROJECT_CHAT: &str = "new-project-chat";
+
+async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bool) -> Outcome {
     let started_at = crate::identity::now_ms();
     let Some(data_dir) = app.config.data_dir.clone() else {
         return Outcome::Defer("no-data-dir");
@@ -1112,6 +1130,7 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
                 .find(|p| p.get("id").as_str() == Some(pid))
                 .cloned()
         };
+        let mut new_project_chat = false;
         let (project, explicit_project) = if let Some(pid) = explicit_project_id.as_deref() {
             match find_project(pid) {
                 Some(p) => (Some(p), true),
@@ -1132,10 +1151,9 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
             if p.get("id").as_str() == Some(retrieval::DIARY_EXTRAS_PROJECT) {
                 return Err("diary");
             }
-            if explicit_project && chat_id_str.as_deref().is_none_or(str::is_empty) {
-                // Id-less project chat creates a new project chat entry (`saveChats`): defer.
-                return Err("new-project-chat");
-            }
+            // chat.cjs `if (project && !chatId)` (chatId = body.chatId || null): an id-less project
+            // chat gets a new chat-list entry (`saveChats`), made at the end, once the turn is staged.
+            new_project_chat = explicit_project && chat_id_str.as_deref().is_none_or(str::is_empty);
             if matches!(p.get("assets"), JValue::Arr(a) if !a.is_empty()) {
                 return Err("assets");
             }
@@ -1163,6 +1181,7 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
             explicit_project,
             retrieval: retrieval.map(Box::new),
             roles,
+            new_project_chat,
         })
     })
     .await;
@@ -1177,34 +1196,51 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
             explicit_project: bool,
             retrieval: Option<Box<PreparedRetrieval>>,
             roles: JValue,
+            new_project_chat: bool,
         },
     }
 
-    let (instructions_bytes, memory_bytes, free_chats, project, explicit_project, ret_opt, roles) =
-        match ws_loaded {
-            Ok(Ok(WorkspaceLoad::ProjectNotFound)) => {
-                return Outcome::Response(json_error(StatusCode::NOT_FOUND, "no such project"));
-            }
-            Ok(Ok(WorkspaceLoad::Loaded {
-                instructions,
-                memory,
-                free_chats,
-                project,
-                explicit_project,
-                retrieval,
-                roles,
-            })) => (
-                instructions,
-                memory,
-                free_chats,
-                project,
-                explicit_project,
-                retrieval,
-                roles,
-            ),
-            Ok(Err(reason)) => return Outcome::Defer(reason),
-            Err(_) => return Outcome::Defer("workspace-task"),
-        };
+    let (
+        instructions_bytes,
+        memory_bytes,
+        free_chats,
+        project,
+        explicit_project,
+        ret_opt,
+        roles,
+        new_project_chat,
+    ) = match ws_loaded {
+        Ok(Ok(WorkspaceLoad::ProjectNotFound)) => {
+            return Outcome::Response(json_error(StatusCode::NOT_FOUND, "no such project"));
+        }
+        Ok(Ok(WorkspaceLoad::Loaded {
+            instructions,
+            memory,
+            free_chats,
+            project,
+            explicit_project,
+            retrieval,
+            roles,
+            new_project_chat,
+        })) => (
+            instructions,
+            memory,
+            free_chats,
+            project,
+            explicit_project,
+            retrieval,
+            roles,
+            new_project_chat,
+        ),
+        Ok(Err(reason)) => return Outcome::Defer(reason),
+        Err(_) => return Outcome::Defer("workspace-task"),
+    };
+    *new_chat = new_project_chat;
+    // The new chat's id, as chat.cjs makes it right after the project is known; the frame's chat id,
+    // context id, chat key and the meta event carry it (chat.cjs `chatId`), while what core reads from
+    // `body.chatId` (title, record, the turn fence, the write-tools check) still sees none.
+    let new_chat_id = new_project_chat
+        .then(|| server_projects::chats::new_project_chat_id(crate::identity::now_ms()));
 
     // Check project provider: only default provider is covered natively.
     if let Some(p) = &project {
@@ -1810,8 +1846,10 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
     }
 
     let null = JValue::Null;
-    let chat_id_val = or_val(raw_chat_id, &null);
+    let new_chat_val = new_chat_id.clone().map(JValue::Str);
+    let chat_id_val = new_chat_val.as_ref().unwrap_or(or_val(raw_chat_id, &null));
     let project_id_val = project_for_prep.map_or(&null, |p| p.get("id"));
+    let project_id_owned = project_id_val.as_str().map(str::to_owned);
     let space_text = space.as_str().filter(|s| !s.is_empty());
     let grant_scope = match project_id_val.as_str() {
         Some(id) if explicit_project => format!("project:{id}"),
@@ -2053,23 +2091,47 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
     let frame = JValue::Obj(frame_fields);
 
     let log_dir = data_dir.clone();
-    match crate::chat_native::serve_prepared(
+    let Some(staged) = crate::chat_native::stage_prepared(
         app,
         authn.user.id.clone(),
         user_dir,
-        data_dir,
+        data_dir.clone(),
         pre_events,
         frame,
-    ) {
-        Some(res) => {
-            // A few small appends, as chat_framing_native writes them on its own path.
-            for (kind, entry) in &decision_logs {
-                crate::chat_framing_native::decision_log(&log_dir, kind, entry);
-            }
-            Outcome::Response(res)
+    ) else {
+        return Outcome::Defer("serve-prepared");
+    };
+    // port-10: the new project chat's list entry, the last step: the turn is staged (nothing below can
+    // defer), so the entry is written once and the turn then runs. A failed or refused save writes
+    // nothing and the turn goes to core, which makes the chat itself.
+    if let Some(chat_id) = new_chat_id {
+        let Some(project_id) = project_id_owned else {
+            return Outcome::Defer(NEW_PROJECT_CHAT);
+        };
+        let uid = authn.user.id.clone();
+        let saved = tokio::task::spawn_blocking(move || {
+            server_projects::chats::create_project_chat(
+                server_projects::Ctx {
+                    data_dir: &data_dir,
+                    user_id: &uid,
+                    switch: server_store::RustProjects::owned(),
+                    now_ms: crate::identity::now_ms(),
+                },
+                &project_id,
+                &chat_id,
+            )
+        })
+        .await;
+        if !matches!(saved, Ok(Ok(()))) {
+            return Outcome::Defer(NEW_PROJECT_CHAT);
         }
-        None => Outcome::Defer("serve-prepared"),
     }
+    let res = staged.start();
+    // A few small appends, as chat_framing_native writes them on its own path.
+    for (kind, entry) in &decision_logs {
+        crate::chat_framing_native::decision_log(&log_dir, kind, entry);
+    }
+    Outcome::Response(res)
 }
 
 /// chat-lists.cjs safeChatId: the chat id as core keys its turn fences.
