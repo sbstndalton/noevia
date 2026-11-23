@@ -1003,6 +1003,8 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
     if !space.is_nullish() && space.as_str().is_none() {
         return Outcome::Defer("space");
     }
+    // port-6g: whether the offered tools hold a write or once-only tool (set where they are offered).
+    let write_turn: bool;
     if space.as_str().is_some_and(|s| s.starts_with("diary")) {
         return Outcome::Defer("diary");
     }
@@ -1575,16 +1577,18 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
             Err(_) => return Outcome::Defer("offer"),
         };
 
-        // SECURITY/APPROVAL GUARD: write tools and once-only tools require Core's chat-wide grant
-        // registry and rs#566 held-approval turn fence (`turnFence`). Fail closed to Node.
-        if !offered.writes.is_empty()
+        // SECURITY/APPROVAL GUARD (port-6g): a turn offering a write or once-only tool runs natively only
+        // with the turn fence core would have taken for it (rs#566, `turnFence` below, from core's own
+        // registry); without a chat to fence it stays with core. Core keeps the grant registry and checks
+        // every write against both at its execute bridge.
+        write_turn = !offered.writes.is_empty()
             || offered.active_tools.iter().any(|t| {
                 t.get("function")
                     .get("name")
                     .as_str()
                     .is_some_and(chat_prepare::toolboxes::never_standing)
-            })
-        {
+            });
+        if write_turn && safe_chat_id(raw_chat_id.as_str().unwrap_or("")).is_empty() {
             return Outcome::Defer("write-tools");
         }
         if offered.routing.narrowed {
@@ -2034,6 +2038,16 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
         ]),
     ));
 
+    // port-6g (noevia-rs#566): the turn's fence, taken last (no defer above it may follow a started
+    // fence) from core's registry exactly as chat.cjs takes its own turn's (op `turn-fence`). A write
+    // turn whose fence cannot be had goes to core; a turn without writes keeps serving without one, as
+    // before this op existed (it has no write for a fence to hold).
+    let fence = turn_fence(app, &authn.user.id, raw_chat_id.as_str().unwrap_or("")).await;
+    match fence_outcome(write_turn, fence) {
+        Ok(Some(token)) => set_turn_fence(&mut frame_fields, token),
+        Ok(None) => {}
+        Err(reason) => return Outcome::Defer(reason),
+    }
     let frame = JValue::Obj(frame_fields);
 
     let log_dir = data_dir.clone();
@@ -2053,6 +2067,73 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
             Outcome::Response(res)
         }
         None => Outcome::Defer("serve-prepared"),
+    }
+}
+
+/// chat-lists.cjs safeChatId: the chat id as core keys its turn fences.
+fn safe_chat_id(id: &str) -> String {
+    id.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect()
+}
+
+/// Bounded wait for core's fence op (a loopback call answered from memory).
+const TURN_FENCE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Core's turn-fence op (rust-chat-native.cjs `turn-fence`): the token chat.cjs's turn-fence.cjs
+/// `start` mints for a turn starting now in this chat, or `None` (no chat; core answered anything
+/// but 200 with a 32-hex token; unreachable; an older core without the op). Never logs.
+async fn turn_fence(app: &Arc<App>, user: &str, chat: &str) -> Option<String> {
+    let chat = safe_chat_id(chat);
+    if chat.is_empty() || user.is_empty() {
+        return None;
+    }
+    let mut id = [0u8; 16];
+    rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut id);
+    let turn: String = id.iter().map(|b| format!("{b:02x}")).collect();
+    let body = JValue::obj([
+        ("user", JValue::Str(user.to_owned())),
+        ("chat", JValue::Str(chat)),
+        ("turn", JValue::Str(turn)),
+    ]);
+    let (status, bytes) = app
+        .config
+        .research
+        .node_call_text(
+            "/internal/chat/native/turn-fence",
+            wtf16::stringify(&body)?,
+            TURN_FENCE_TIMEOUT,
+        )
+        .await?;
+    if status != 200 {
+        return None;
+    }
+    let v = wtf16::parse(std::str::from_utf8(&bytes).ok()?).ok()?;
+    let token = v.get("token").as_str()?;
+    is_turn_fence_token(token).then(|| token.to_owned())
+}
+
+/// What a turn does with core's answer: a token goes in the frame; without one a write turn defers
+/// (`turn-fence`) and a turn without writes is served unfenced, as before the op.
+fn fence_outcome(write_turn: bool, token: Option<String>) -> Result<Option<String>, &'static str> {
+    match token {
+        Some(t) => Ok(Some(t)),
+        None if write_turn => Err("turn-fence"),
+        None => Ok(None),
+    }
+}
+
+/// turn-fence.cjs TOKEN: 32 lowercase hex.
+fn is_turn_fence_token(t: &str) -> bool {
+    t.len() == 32 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The frame's `chat.turnFence`, where chat.cjs puts it.
+fn set_turn_fence(frame_fields: &mut [(String, JValue)], token: String) {
+    if let Some((_, JValue::Obj(chat))) = frame_fields.iter_mut().find(|(k, _)| k == "chat") {
+        if let Some((_, v)) = chat.iter_mut().find(|(k, _)| k == "turnFence") {
+            *v = JValue::Str(token);
+        }
     }
 }
 
@@ -2205,6 +2286,48 @@ mod log_line_tests {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    #[test]
+    fn port6g_turn_fence_helpers_fail_closed() {
+        let tok = "0123456789abcdef0123456789abcdef".to_owned();
+        assert_eq!(
+            fence_outcome(true, Some(tok.clone())),
+            Ok(Some(tok.clone()))
+        );
+        assert_eq!(fence_outcome(true, None), Err("turn-fence"));
+        assert_eq!(fence_outcome(false, None), Ok(None));
+        assert!(is_turn_fence_token(&tok));
+        for bad in [
+            "",
+            "0123456789ABCDEF0123456789abcdef",
+            "0123456789abcdef0123456789abcde",
+            "g123456789abcdef0123456789abcdef",
+        ] {
+            assert!(!is_turn_fence_token(bad), "{bad}");
+        }
+        assert_eq!(safe_chat_id("qa/chat.1-_x\u{e9}"), "qachat1-_x");
+        assert_eq!(safe_chat_id("///"), "");
+        let mut fields = vec![
+            ("x".to_owned(), js_json::JValue::Null),
+            (
+                "chat".to_owned(),
+                js_json::JValue::obj([
+                    ("id", js_json::JValue::Null),
+                    ("turnFence", js_json::JValue::Null),
+                ]),
+            ),
+        ];
+        set_turn_fence(&mut fields, tok.clone());
+        assert_eq!(
+            fields
+                .get(1)
+                .map(|f| &f.1)
+                .unwrap()
+                .get("turnFence")
+                .as_str(),
+            Some(tok.as_str())
+        );
+        assert!(fields.first().unwrap().1.is_nullish());
+    }
 
     #[test]
     fn switch_is_strict_opt_in_and_never_echoes_invalid_value() {
