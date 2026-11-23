@@ -873,6 +873,101 @@ fn json_error(status: StatusCode, error: &str) -> Response<Body> {
     reply::json_text(status, body, true)
 }
 
+/// chat-mode.cjs's `turnImageIds` check (its 400 stays core's): a list of at most 12 ids, each a
+/// string of 1..=80 UTF-16 units.
+pub fn valid_turn_image_ids(v: &JValue) -> bool {
+    match v {
+        JValue::Arr(ids) => {
+            ids.len() <= 12
+                && ids.iter().all(|id| {
+                    id.as_str()
+                        .is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 80)
+                })
+        }
+        _ => false,
+    }
+}
+
+/// port-11: chat.cjs's `projectImages` (#1512) for a native turn. `Ok(None)`: the project holds no
+/// images. `Ok(Some(images))`: it holds some and the turn's `turnImageIds` attaches none of them,
+/// so core reads no asset file and only names them (the unattached note); the native turn reads
+/// none either (the read seam is never answered). Every other case is core's, each with its reason:
+/// - `assets-shape`: `assets` is not a list, or an entry core would throw on (no id/name to read);
+/// - `assets-multimodal`: multimodal retrieval is on (core's asset plan and retrieved images);
+/// - `assets-unnamed`: no `turnImageIds` list (an older client): every image rides along;
+/// - `assets-attached`: the turn attaches an image (read, or missing): core's vision step needs the
+///   inference budget's admission (`prepareLoad`) before its probe or the Vision role's lease, which
+///   is core's decision, and reads the user's files.
+pub fn unattached_images(
+    project: &JValue,
+    body: &JValue,
+    multimodal: bool,
+) -> Result<Option<chat_prepare::vision::Images>, &'static str> {
+    match project.get("assets") {
+        JValue::Undefined | JValue::Null => return Ok(None),
+        JValue::Arr(a) if a.is_empty() => return Ok(None),
+        JValue::Arr(_) => {}
+        _ => return Err("assets-shape"),
+    }
+    if multimodal {
+        return Err("assets-multimodal");
+    }
+    if !matches!(body.get("turnImageIds"), JValue::Arr(_)) {
+        return Err("assets-unnamed");
+    }
+    let mut asked = false;
+    let images = chat_prepare::vision::images(project, body, &mut |_| {
+        asked = true;
+        None
+    })
+    .map_err(|_| "assets-shape")?;
+    if asked || !images.attached.is_empty() || !images.missing_names.is_empty() {
+        return Err("assets-attached");
+    }
+    Ok(Some(images))
+}
+
+/// chat.cjs's vision step for a turn without attached images: the unattached note, then the Code
+/// route note (#1604), on the wire `prepare` built. `None` (defer) on anything else (a throw, a
+/// warning, a seam).
+pub fn unattached_pass(
+    images: chat_prepare::vision::Images,
+    wire: Vec<JValue>,
+    code_route: bool,
+    message: &str,
+) -> Option<Vec<JValue>> {
+    use chat_prepare::vision::{Descriptions, Pass, PassTurn, Reply, Step};
+    let null = JValue::Null;
+    let mut cache = Descriptions::default();
+    let mut pass = Pass::new(
+        PassTurn {
+            images,
+            wire,
+            sys: true,
+            compact_only: false,
+            external: false,
+            off_box: false,
+            code_route,
+            provider: &null,
+            default_provider_id: "",
+            model: &null,
+            upstream_headers: &null,
+            message,
+            user_id: "",
+            project_id: &null,
+            stage_timeout_ms: 120_000.0, // vision::STAGE_TIMEOUT_MS (no seam is asked)
+            lease_hook: false,
+            evidence_hook: false,
+            now_ms: 0.0,
+        },
+        &mut cache,
+    );
+    match pass.step(Reply::Start) {
+        Step::Done { seen: Ok(seen), .. } if seen.image_warning.is_empty() => Some(seen.wire),
+        _ => None,
+    }
+}
+
 fn non_nullish_str(v: &JValue) -> Option<&str> {
     v.as_str().filter(|s| !s.is_empty())
 }
@@ -1154,9 +1249,6 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
             // chat.cjs `if (project && !chatId)` (chatId = body.chatId || null): an id-less project
             // chat gets a new chat-list entry (`saveChats`), made at the end, once the turn is staged.
             new_project_chat = explicit_project && chat_id_str.as_deref().is_none_or(str::is_empty);
-            if matches!(p.get("assets"), JValue::Arr(a) if !a.is_empty()) {
-                return Err("assets");
-            }
         }
         // Check retrieval if project has files.
         let retrieval = match &project {
@@ -1241,6 +1333,19 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     // `body.chatId` (title, record, the turn fence, the write-tools check) still sees none.
     let new_chat_id = new_project_chat
         .then(|| server_projects::chats::new_project_chat_id(crate::identity::now_ms()));
+
+    // port-11: a project's image assets. Only a turn that attaches none of them is native (it reads
+    // no asset file); every other case stays on core with its own reason (see `unattached_images`).
+    if body.get("turnImageIds") != &JValue::Undefined
+        && !valid_turn_image_ids(body.get("turnImageIds"))
+    {
+        return Outcome::Defer("turn-images");
+    }
+    if let Some(p) = &project {
+        if let Err(reason) = unattached_images(p, &body, multimodal_enabled) {
+            return Outcome::Defer(reason);
+        }
+    }
 
     // Check project provider: only default provider is covered natively.
     if let Some(p) = &project {
@@ -1730,7 +1835,15 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
             trailing.push(p);
         }
     }
-    if routed_role == Some(Role::Code) {
+    // The project's (unattached) images, from the project the turn is prepared with.
+    let asset_images =
+        match project_for_prep.map(|p| unattached_images(p, &body, multimodal_enabled)) {
+            Some(Ok(images)) => images,
+            Some(Err(reason)) => return Outcome::Defer(reason),
+            None => None,
+        };
+    // With images, chat.cjs's vision step writes the Code route note after its own (below).
+    if routed_role == Some(Role::Code) && asset_images.is_none() {
         trailing.push((PartKind::Other("codeRoute"), CODE_ROUTE_NOTE.to_string()));
     }
     let prepared_msgs = match prepare(&Turn {
@@ -1756,6 +1869,18 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         Ok(p) => p,
         Err(_) => return Outcome::Defer("prepare-error"),
     };
+    let mut wire_messages = prepared_msgs.messages;
+    if let Some(images) = asset_images {
+        match unattached_pass(
+            images,
+            wire_messages,
+            routed_role == Some(Role::Code),
+            message,
+        ) {
+            Some(wire) => wire_messages = wire,
+            None => return Outcome::Defer("assets-pass"),
+        }
+    }
 
     // 6. Effort, thinkingOff, sampling, upstreamUrl, limitScope, chat & turn metadata.
     let project_ref = project_for_prep.unwrap_or(&JValue::Null);
@@ -1997,7 +2122,7 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         ),
         ("upstreamUrl".to_string(), JValue::Str(upstream_url)),
         ("limitScope".to_string(), JValue::Str(limit_scope)),
-        ("messages".to_string(), JValue::Arr(prepared_msgs.messages)),
+        ("messages".to_string(), JValue::Arr(wire_messages)),
     ];
     for (k, v) in offered.frame_fields(route_note) {
         if k == "onceTools" && matches!(&v, JValue::Arr(a) if a.is_empty()) {
