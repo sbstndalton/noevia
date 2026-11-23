@@ -34,6 +34,15 @@ use std::sync::Arc;
 pub const SWITCH: &str = "NOEVIA_RUST_BROWSER";
 /// The browser engine the front drives; unset, Browser mode is unavailable.
 pub const ENGINE: &str = "NOEVIA_BROWSER_ENGINE";
+/// NOEVIA_RUST_BROWSER_REFUSE=1: while the front does not run Browser tasks, it answers the Browser
+/// task write methods (every method but GET, on the paths core's pattern matches) with core's 404
+/// "not enabled", so none of them reaches Node. This is the production state (no engine, no
+/// Playwright). Strict: unset, empty or `0` is off; `1` is on; any other value refuses startup
+/// without echoing it.
+pub const REFUSE_SWITCH: &str = "NOEVIA_RUST_BROWSER_REFUSE";
+/// Startup line printed once when [`REFUSE_SWITCH`] is `1` (no secrets).
+pub const REFUSE_STARTUP_LOG: &str =
+    "noevia-server: Rust answers the Browser task write methods with 404 (NOEVIA_RUST_BROWSER_REFUSE=1)";
 const UNAVAILABLE: &str = "Browser tasks are unavailable right now. Try again shortly.";
 /// core `readJson`'s limit.
 const BODY_LIMIT: usize = 1024 * 1024;
@@ -49,6 +58,8 @@ const BODY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(300);
 pub struct Settings {
     pub executor: bool,
     pub engine: Option<String>,
+    /// [`REFUSE_SWITCH`] = `1` (parsed strictly by config.rs with [`parse_refuse_switch`]).
+    pub refuse: bool,
 }
 
 impl Settings {
@@ -58,8 +69,40 @@ impl Settings {
             engine: get(ENGINE)
                 .map(|e| e.trim().to_string())
                 .filter(|e| !e.is_empty()),
+            // Set by config.rs from REFUSE_SWITCH (strict), not read here.
+            refuse: false,
         }
     }
+}
+
+/// Strict opt-in parser for [`REFUSE_SWITCH`]: unset, empty or `0` is off; `1` is on; any other
+/// value refuses startup without echoing the value.
+pub fn parse_refuse_switch(raw: Option<&str>) -> Result<bool, String> {
+    match raw {
+        None | Some("") | Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        Some(_) => Err(format!("{REFUSE_SWITCH} must be unset, 0 or 1")),
+    }
+}
+
+/// Whether a request is a Browser route's method the front refuses when it does not run Browser
+/// tasks: any method but GET, on a path core's pattern matches (GET is the task reads', task_routes.rs).
+pub fn refused_method(method: &str, path: &str) -> bool {
+    method != "GET" && browser::parse(path).is_some()
+}
+
+impl Settings {
+    /// Whether the front answers this request with core's 404 ([`refusal`]): the switch is on and
+    /// the front does not run Browser tasks (when it does, [`owns`] covers these methods instead).
+    pub fn refuses(&self, method: &str, path: &str) -> bool {
+        self.refuse && !self.executor && refused_method(method, path)
+    }
+}
+
+/// core's answer while Browser mode is off: 404 with `{"error":"Browser mode is not enabled on this server."}`
+/// (routes/browser.cjs, the flag check that runs before the session's role, the project and the body).
+pub fn refusal() -> Response<Body> {
+    reply::error(StatusCode::NOT_FOUND, browser::NOT_ENABLED, true)
 }
 
 /// Whether this request is a Browser task action the front answers when it owns them: everything
@@ -264,10 +307,13 @@ pub async fn facts(app: &Arc<App>, data_dir: &std::path::Path, user: &str) -> Op
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
 
     const T: &str = "0123abcd-0123-4abc-8def-0123456789ab";
+    /// core's recorded answers (tests/fixtures/browser-refusal/record-node.cjs, noevia-core 2cddd49).
+    const CASES: &str = include_str!("../tests/fixtures/browser-refusal/cases.json");
 
     #[test]
     fn the_actions_are_cores_pattern_less_the_reads() {
@@ -286,6 +332,88 @@ mod tests {
         assert!(!owns("GET", &format!("/api/projects/qa/browser/{T}")));
         assert!(!owns("POST", "/api/projects/qa/browserx"));
         assert!(!owns("POST", "/api/projects/qa/code"));
+    }
+
+    #[test]
+    fn the_refuse_switch_is_strict_and_off_by_default() {
+        assert_eq!(parse_refuse_switch(None), Ok(false));
+        assert_eq!(parse_refuse_switch(Some("")), Ok(false));
+        assert_eq!(parse_refuse_switch(Some("0")), Ok(false));
+        assert_eq!(parse_refuse_switch(Some("1")), Ok(true));
+        for bad in ["true", "yes", "2", "01", "rust"] {
+            let err = parse_refuse_switch(Some(bad)).unwrap_err();
+            assert!(err.contains(REFUSE_SWITCH), "{err}");
+            assert!(!err.contains(bad), "must not echo {bad:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn the_refused_methods_are_every_method_but_get_on_cores_paths() {
+        assert!(refused_method("POST", "/api/projects/qa/browser"));
+        for m in ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"] {
+            assert!(
+                refused_method(m, &format!("/api/projects/qa/browser/{T}/cancel")),
+                "{m}"
+            );
+        }
+        assert!(!refused_method("GET", "/api/projects/qa/browser"));
+        assert!(!refused_method("POST", "/api/projects/qa/browserx"));
+        assert!(!refused_method("POST", "/api/projects/qa/code"));
+    }
+
+    #[test]
+    fn the_refusal_needs_the_switch_and_no_executor() {
+        let on = Settings {
+            refuse: true,
+            ..Settings::default()
+        };
+        assert!(on.refuses("POST", "/api/projects/qa/browser"));
+        assert!(!Settings::default().refuses("POST", "/api/projects/qa/browser"));
+        let executor = Settings {
+            refuse: true,
+            executor: true,
+            ..Settings::default()
+        };
+        assert!(!executor.refuses("POST", "/api/projects/qa/browser"));
+        assert!(!on.refuses("GET", "/api/projects/qa/browser"));
+    }
+
+    #[tokio::test]
+    async fn the_refusal_is_cores_404_for_every_recorded_case() {
+        let doc: serde_json::Value = serde_json::from_str(CASES).unwrap();
+        let cases = doc["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 35);
+        let res = refusal();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            res.headers()["content-type"].to_str().unwrap(),
+            "application/json"
+        );
+        assert_eq!(res.headers()["cache-control"].to_str().unwrap(), "no-store");
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let mut replayed = 0;
+        for case in cases {
+            let (method, path) = (
+                case["method"].as_str().unwrap(),
+                case["path"].as_str().unwrap(),
+            );
+            let handled = case["handled"].as_bool().unwrap();
+            assert_eq!(refused_method(method, path), handled, "{method} {path}");
+            if handled {
+                replayed += 1;
+                assert_eq!(case["status"], 404, "{method} {path}");
+                assert_eq!(case["content_type"], "application/json");
+                assert_eq!(case["cache_control"], "no-store");
+                assert_eq!(
+                    case["body"].as_str().unwrap().as_bytes(),
+                    &body[..],
+                    "{method} {path}"
+                );
+            }
+        }
+        assert_eq!(replayed, 30);
     }
 
     #[test]

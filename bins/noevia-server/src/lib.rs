@@ -1031,6 +1031,14 @@ async fn handle(
             native = Some(routes::Native::Projects);
         }
     }
+    // Track R5 (port 7): with NOEVIA_RUST_BROWSER_REFUSE=1 and no Browser executor here, the Browser
+    // task write methods are the project routes' too, refused there with core's 404 (browser_routes.rs).
+    if native.is_none() {
+        let at = whatwg.as_deref().unwrap_or(&path);
+        if app.config.browser.refuses(req.method().as_str(), at) {
+            native = Some(routes::Native::Projects);
+        }
+    }
     // Track R11: with NOEVIA_RUST_MODEL_WRITES=rust the inference budget, idle unload and preset
     // PUTs, GET /api/models/mtp-artifact and POST /api/models/pull are the models routes' too
     // (model_writes_routes.rs, model_pull_routes.rs, model_pull_post.rs); unset, they stay Node's.

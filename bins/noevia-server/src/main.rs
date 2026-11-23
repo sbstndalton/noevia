@@ -408,6 +408,9 @@ async fn server_main() -> ExitCode {
     if app.config.framing_settings {
         println!("{}", noevia_server::framing_settings_routes::STARTUP_LOG);
     }
+    if app.config.browser.refuse {
+        println!("{}", noevia_server::browser_routes::REFUSE_STARTUP_LOG);
+    }
     if noevia_server::inference_budget::is_native(app.config.inference_budget.as_ref()) {
         println!("{}", noevia_server::inference_budget::STARTUP_LOG);
     }

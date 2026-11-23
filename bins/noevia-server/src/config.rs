@@ -498,6 +498,9 @@ impl Config {
         let auto_roles_native = crate::auto_roles_routes::parse_native_switch(
             get(crate::auto_roles_routes::NATIVE_SWITCH).as_deref(),
         )?;
+        let browser_refuse = crate::browser_routes::parse_refuse_switch(
+            get(crate::browser_routes::REFUSE_SWITCH).as_deref(),
+        )?;
         let framing_settings = crate::framing_settings_routes::parse_switch(
             get(crate::framing_settings_routes::SWITCH).as_deref(),
         )?;
@@ -625,7 +628,10 @@ impl Config {
             project_store,
             code_egress: crate::code_egress::Settings::from_lookup(&get)?,
             code: crate::code_routes::Settings::from_lookup(&get),
-            browser: crate::browser_routes::Settings::from_lookup(&get),
+            browser: crate::browser_routes::Settings {
+                refuse: browser_refuse,
+                ..crate::browser_routes::Settings::from_lookup(&get)
+            },
             task_facts: get(crate::task_routes::FACTS_SWITCH).as_deref() == Some("1"),
             kiwix: crate::kiwix_tools::Settings::from_lookup(&get),
             model_writes: crate::model_writes_routes::Settings::from_lookup(&get),
