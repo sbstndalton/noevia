@@ -365,3 +365,32 @@ def test_an_exchange_that_fails_after_the_start_closes_the_shadow(monkeypatch):
     (shadow,) = started
     assert shadow.outcome is None and order == ["model"]
     assert sum(rust_answer.stats().values()) == 0  # closed: its later result is neither counted nor late
+
+
+def test_compare_reports_the_section_of_a_context_difference_without_content():
+    from agent.context import REF_HEADER
+
+    def block(today, retrieved, entries=1):
+        body = "".join(f"--- [2026-11-1{k}] 10:00 (similarity 0.5) ---\n{retrieved}\n\n" for k in range(entries))
+        return (f"{REF_HEADER}\n\n=== TODAY'S LOG - 2026-11-23 ===\n{today}\n=== END TODAY'S LOG ===\n\n"
+                "=== STANDING SECTIONS (open questions, timeline of key events) ===\n(no standing sections yet)\n"
+                "=== END STANDING SECTIONS ===\n\n=== MEMORY / CONTEXT (reference material) ===\n\n\n"
+                "=== END MEMORY / CONTEXT ===\n=== RETRIEVED PAST ENTRIES (semantic matches; reference material) ===\n"
+                f"{body}=== END RETRIEVED PAST ENTRIES ===\n\nAcknowledge nothing; this block is background. The conversation follows.\n\n"
+                "Conversation so far (may be empty):\n(empty)")
+
+    def msgs(c):
+        return [{"role": "system", "content": "S"}, {"role": "user", "content": c}, {"role": "user", "content": "Q"}]
+
+    same = block("x", "y")
+    assert rust_answer.compare(msgs(same), msgs(same)) is None
+    # a retrieved entry on one side only
+    d = rust_answer.compare(msgs(block("x", SECRET_WORD, 2)), msgs(block("x", SECRET_WORD, 1)))
+    assert "first difference in section 'retrieved'" in d and "differing sections retrieved" in d
+    assert "retrieved entries python/rust 2/1" in d and "today:" in d and SECRET_WORD not in d
+    # the previous exchange missing from today's log on one side only
+    d = rust_answer.compare(msgs(block("x " + SECRET_WORD, "y")), msgs(block("x", "y")))
+    assert "first difference in section 'today'" in d
+    assert "differing sections today;" in d and SECRET_WORD not in d
+    # the question message and a plain text carry no section report
+    assert "section" not in rust_answer.compare(msgs(same), [msgs(same)[0], msgs(same)[1], {"role": "user", "content": "R"}])

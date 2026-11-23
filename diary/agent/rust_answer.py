@@ -44,6 +44,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 from typing import Callable, Optional
@@ -162,6 +163,65 @@ def _plain(messages) -> list:
     return [{"role": m.get("role"), "content": m.get("content")} for m in messages]
 
 
+# noevia-rs#699: where in the context message a difference falls. The context block (context.py
+# ContextAssembler.build) is a fixed run of marked sections; these are the line starts that open them.
+_SECTION_MARKS = (
+    ("today", "=== TODAY'S LOG"),
+    ("standing", "=== STANDING SECTIONS"),
+    ("memory", "=== MEMORY / CONTEXT"),
+    ("retrieved", "=== RETRIEVED PAST ENTRIES"),
+    ("fallback", "=== DIRECT PAST ENTRY FALLBACK"),
+    ("conversation", "Acknowledge nothing; this block is background."),
+)
+_ENTRY_LINE = re.compile(r"(?m)^--- \[\d{4}-\d{2}-\d{2}\] ")
+
+
+def _sections(content: str) -> list:
+    """[(name, start, end)] covering the whole text: "head" (before the first mark) and each mark found,
+    in order. Names and offsets only."""
+    cuts, pos = [], 0
+    for name, mark in _SECTION_MARKS:
+        at = content.find(mark, pos)
+        if at < 0 or (at > 0 and content[at - 1] != "\n"):
+            continue
+        cuts.append((name, at))
+        pos = at + len(mark)
+    names = [("head", 0)] + cuts
+    return [(n, a, names[k + 1][1] if k + 1 < len(names) else len(content)) for k, (n, a) in enumerate(names)]
+
+
+def _section_report(py: str, rust: str, at: int) -> str:
+    """Structure only, no content: the section each side has at the first differing character, the
+    length of each section on each side, which sections differ, and the retrieved-entry counts."""
+    try:
+        sp, sr = _sections(py), _sections(rust)
+        if len(sp) < 2 and len(sr) < 2:
+            return ""  # not a context block (the question message, the system prompt)
+
+        def holding(secs):
+            for name, a, b in secs:
+                if a <= at < b:
+                    return name
+            return secs[-1][0] if secs else "?"
+
+        rp = {n: (a, b) for n, a, b in sp}
+        rr = {n: (a, b) for n, a, b in sr}
+        order = [n for n, _, _ in sp] + [n for n, _, _ in sr if n not in rp]
+        lengths = ",".join(
+            f"{n}:{rp[n][1] - rp[n][0] if n in rp else '-'}/{rr[n][1] - rr[n][0] if n in rr else '-'}" for n in order)
+        differing = [n for n in order
+                     if n not in rp or n not in rr or py[rp[n][0]:rp[n][1]] != rust[rr[n][0]:rr[n][1]]]
+        counts = ""
+        if "retrieved" in rp or "retrieved" in rr:
+            cp = len(_ENTRY_LINE.findall(py[slice(*rp["retrieved"])])) if "retrieved" in rp else "-"
+            cr = len(_ENTRY_LINE.findall(rust[slice(*rr["retrieved"])])) if "retrieved" in rr else "-"
+            counts = f"; retrieved entries python/rust {cp}/{cr}"
+        return (f"; first difference in section {holding(sp)!r} (Rust layout {holding(sr)!r}); section lengths python/rust "
+                f"{lengths}; differing sections {','.join(differing) or 'none'}{counts}")
+    except Exception as exc:  # noqa: BLE001 - a diagnostic never hides the comparison's own result
+        return f"; (no section report: {type(exc).__name__})"
+
+
 def compare(python: list, rust) -> Optional[str]:
     """None when equal, else where they first differ: positions, roles and lengths, no content."""
     if not isinstance(rust, list):
@@ -177,7 +237,8 @@ def compare(python: list, rust) -> Optional[str]:
             if not isinstance(cb, str) or not isinstance(ca, str):
                 return f"message {i} ({a['role']}): content type differs"
             at = next((j for j, (x, y) in enumerate(zip(ca, cb)) if x != y), min(len(ca), len(cb)))
-            return f"message {i} ({a['role']}): content differs at character {at} (lengths {len(ca)} vs {len(cb)})"
+            return (f"message {i} ({a['role']}): content differs at character {at} (lengths {len(ca)} vs {len(cb)})"
+                    + _section_report(ca, cb, at))
     if len(py) != len(rust):
         return f"message counts differ ({len(py)} vs {len(rust)})"
     return None
