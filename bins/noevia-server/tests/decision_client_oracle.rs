@@ -37,7 +37,10 @@ const CASES: &str = r#"[
   {"name":"s1_http503","kind":"s1","message":"QA synthetic: plan a small garden","roles":{"fast":"good","smart":"good"},"timeoutMs":1500,"mode":"status:503"},
   {"name":"s1_invalid","kind":"s1","message":"QA synthetic: plan a small garden","roles":{"fast":"good","smart":"good"},"timeoutMs":1500,"mode":"raw:{\"selected\":\"smart\",\"scores\":{\"fast\":0.6,\"smart\":0.4}}"},
   {"name":"s1_null","kind":"s1","message":"QA synthetic: plan a small garden","roles":{"fast":"good","smart":"good"},"timeoutMs":1500,"mode":"raw:null"},
-  {"name":"s1_deadline","kind":"s1","message":"QA synthetic: plan a small garden","roles":{"fast":"good","smart":"good"},"timeoutMs":100,"mode":"pick:smart","delayMs":600},
+  {"name":"s1_deadline","kind":"s1","message":"QA synthetic: plan a small garden","roles":{"fast":"good","smart":"good"},"timeoutMs":1500,"deadlineEnv":"100","mode":"pick:smart","delayMs":600},
+  {"name":"s1_default_deadline","kind":"s1","message":"QA synthetic: plan a small garden","roles":{"fast":"good","smart":"good"},"timeoutMs":1500,"mode":"pick:smart","delayMs":600},
+  {"name":"s1_settings_do_not_lower","kind":"s1","message":"QA synthetic: plan a small garden","roles":{"fast":"good","smart":"good"},"timeoutMs":20,"mode":"pick:smart","delayMs":80},
+  {"name":"s1_env_raises","kind":"s1","message":"QA synthetic: plan a small garden","roles":{"fast":"good","smart":"good"},"timeoutMs":1500,"deadlineEnv":"900","mode":"pick:smart","delayMs":500},
   {"name":"s1_kev","kind":"s1","message":"QA synthetic: explain tides","roles":{"fast":"good","smart":"good"},"timeoutMs":1500,"mode":"pick:fast","model":"kev-0.8b","key":true},
   {"name":"gate_rule_url","kind":"gate","message":"QA synthetic: please read https://example.com/qa-page","timeoutMs":1500,"mode":"first"},
   {"name":"gate_require","kind":"gate","message":"QA synthetic: my kettle notes","timeoutMs":1500,"mode":"pick:qa_lookup_tool"},
@@ -161,8 +164,9 @@ async function runCase(c) {
   const logs = [];
   let out;
   if (c.kind === 's1') {
-    const router = createSystemOneRouter({ enabled: () => true, roles: () => c.roles, env: {}, getBackend: ds.backend,
-      getDeadlineMs: () => ds.get().timeoutMs, fallback: async () => 'fast', log: (e) => logs.push(['route', e]) });
+    // core main 0c6f99f: the deadline is the env's (read at construction), never the settings' timeoutMs.
+    const router = createSystemOneRouter({ enabled: () => true, roles: () => c.roles, getBackend: ds.backend,
+      env: c.deadlineEnv === undefined ? {} : { NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS: c.deadlineEnv }, fallback: async () => 'fast', log: (e) => logs.push(['route', e]) });
     out = await router.classifyWithDetails(c.message);
   } else {
     let tgBackend = null, tgDecisions = null;
@@ -331,7 +335,11 @@ async fn run_native(case: &JValue) -> (Vec<(String, bool, bool, String)>, JValue
                 wording: &wording,
             }),
             precheck: true,
-            deadline_ms: &timeout,
+            // noevia-rs#687: core main's sealed deadline, not the settings' timeoutMs.
+            deadline_ms: chat_prepare::system_one::decision_deadline_from_env(
+                case.get("deadlineEnv").as_str(),
+            )
+            .unwrap(),
             service_model: native::REPORTED_MODEL,
         };
         let chat_prepare::system_one::Start::Decide(request) = router.start(message) else {

@@ -178,6 +178,11 @@ pub struct Config {
     /// (`NOEVIA_RUST_MODEL_DECIDER`, model_decider.rs); on unless `0`, and its pick is used when core's decision
     /// model did not choose. A value it cannot read turns it off with one log line.
     pub model_decider: crate::model_decider::Switch,
+    /// The System One decision call's deadline in milliseconds (noevia-rs#687): core main
+    /// system-one-router.cjs `decisionDeadlineFromEnv`, 250 by default, `NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS`
+    /// moves it inside 50..=2000 and any other value refuses startup, as core refuses. No setting
+    /// or request moves it.
+    pub system_one_deadline_ms: u32,
     /// council p31-1: the native turn's title and usage saves answered by the front
     /// (`NOEVIA_RUST_CHAT_SAVES`, chat_saves.rs); off by default, a bad value refuses the start.
     pub chat_saves: crate::chat_saves::Switch,
@@ -536,7 +541,11 @@ impl Config {
         };
         let autotune = crate::autotune_runner::build(&maint, &research, &runner_get);
         let inference_budget = maint.inference_budget.clone();
+        let system_one_deadline_ms = chat_prepare::system_one::decision_deadline_from_env(
+            get(chat_prepare::system_one::DECISION_DEADLINE_ENV).as_deref(),
+        )?;
         Ok(Config {
+            system_one_deadline_ms,
             chat_executor,
             chat_prepare,
             chat_prepare_native,
@@ -923,6 +932,38 @@ mod front_routes_tests {
             c.rust_export,
             c.rust_chatgpt_status.is_some(),
         ]
+    }
+
+    /// noevia-rs#687: the System One deadline is core main's: 250 by default, the env moves it
+    /// inside 50..=2000, anything else refuses startup naming only the variable.
+    #[test]
+    fn system_one_deadline_is_cores_and_a_bad_value_refuses_startup() {
+        let env = chat_prepare::system_one::DECISION_DEADLINE_ENV;
+        assert_eq!(lookup(&[UP, DATA]).unwrap().system_one_deadline_ms, 250);
+        for (v, want) in [("50", 50), ("2000", 2000), ("700", 700), ("00250", 250)] {
+            assert_eq!(
+                lookup(&[UP, DATA, (env, v)])
+                    .unwrap()
+                    .system_one_deadline_ms,
+                want,
+                "{v:?}"
+            );
+        }
+        for v in [
+            "", "49", "2001", "1.5", "-5", " 100", "1e3", "100ms", "123456",
+        ] {
+            let r = lookup(&[UP, DATA, (env, v)]);
+            assert!(r.is_err(), "{v:?} was accepted");
+            let e = r.err().unwrap_or_default();
+            assert!(
+                e.contains(env) && e.contains("refusing to start"),
+                "{v:?}: {e}"
+            );
+            assert!(
+                v.is_empty() || !e.contains(v),
+                "{v:?}: the value is not echoed"
+            );
+        }
     }
 
     /// `NOEVIA_RUST_MODEL_DECIDER` is on when unset or 1, off for 0, and a value it cannot read (an empty one too)

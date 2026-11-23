@@ -38,42 +38,42 @@ const BLOCKS: [(&str, &str, [f64; 2]); 10] = [
     (
         "isWriteTool",
         "1ad2b7960d8488054c7ea945b8335a3ed94ccb5f2aeb5899002fb774fe5371b1",
-        [314.0, 318.0],
+        [316.0, 320.0],
     ),
     (
         "requestToolboxes",
         "9a4737d19f1840d1ce12535336cad93d3a55d3a9299d8e124b36c164fdc09e03",
-        [519.0, 543.0],
+        [532.0, 556.0],
     ),
     (
         "privateTools",
         "7e0e1165ea3aaf9464dae663e67308e347d3c552859f978423e7a3d27cb46a38",
-        [1184.0, 1231.0],
+        [1202.0, 1249.0],
     ),
     (
         "tools",
         "a06a9dd2df8e54425c6a347429f862e593ad5926c2d4c2b9bcc6808fc1b17c34",
-        [1270.0, 1333.0],
+        [1288.0, 1351.0],
     ),
     (
         "gate",
         "16afa2e03431d99a822151f4db6d2be8adafc726e6ce0d118d73a41dffcc8f4a",
-        [1337.0, 1337.0],
+        [1355.0, 1355.0],
     ),
     (
         "activeTools",
         "bfb281ab578bc44c987c84b91250f7019045c32aa219eba9bd472e1baec34251",
-        [1649.0, 1687.0],
+        [1667.0, 1705.0],
     ),
     (
         "names",
         "127722f1f10a0356f3aef18a9e51db2a86dcec688dae613228c174daa54ecce7",
-        [1758.0, 1758.0],
+        [1799.0, 1799.0],
     ),
     (
         "frame",
         "40b4dc2d1d28554d2626927af19fd2ff8e0bf0382a5c2ea5ef527ed170cfdba8",
-        [1766.0, 1769.0],
+        [1810.0, 1813.0],
     ),
 ];
 /// The modules the port follows, pinned: a change must be reviewed against the port.
@@ -84,7 +84,7 @@ const PINNED: [(&str, &str); 7] = [
     ),
     (
         "server/toolboxes.cjs",
-        "f2be13090ecb2efc3fb3e49c090108e94b7218e6dc3d6ff8b3224773f5d3b121",
+        "2461c9f8023df59c132abf77c8b13c3111fc8741ab275353063f93fa03530c00",
     ),
     (
         "server/tool-route-notes.cjs",
@@ -92,7 +92,7 @@ const PINNED: [(&str, &str); 7] = [
     ),
     (
         "server/specialist-page-save.cjs",
-        "e13bee695d3233a7016ac09db4ad31a24b1551a10fd6411c96f4311852039980",
+        "eeec04587710a3f39ced4d20fbe9b6c3e525976eac331887a6f94c647e080deb",
     ),
     (
         "server/toolbox-flags.cjs",
@@ -100,7 +100,7 @@ const PINNED: [(&str, &str); 7] = [
     ),
     (
         "server/project-edit-target.cjs",
-        "3f99c8fd3c2e6b948c3da827f07000bd543cb04508098446a6d10439fb721307",
+        "0b8c3f5be3b8538447f5799535646bf3ca53e3d5fab8d50d568135633d4b7fe2",
     ),
     (
         "server/chat-tool-routing.cjs",

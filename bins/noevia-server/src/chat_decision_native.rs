@@ -12,8 +12,9 @@
 //! - [`system_one_decide`]: system-one-router.cjs `classifyWithDetails`'s `decisions.decide` call
 //!   (purpose `model.route`); [`chat_prepare::system_one::Router`] reads its result.
 //!
-//! Deadlines are core's: the request's `deadlineMs` is decision-settings `timeoutMs` (System One
-//! as stored; the gate `Math.max(1, Number(timeoutMs) || 1500)`), a timer from the start of the
+//! Deadlines are core's: the request's `deadlineMs` is System One's sealed deadline (core main
+//! `decisionDeadlineFromEnv`, `Config::system_one_deadline_ms`, noevia-rs#687) and the gate's
+//! decision-settings `Math.max(1, Number(timeoutMs) || 1500)`, a timer from the start of the
 //! backend's work (the lane wait included), and a gate answer later than that plus 250 ms is the
 //! gate's own `deadline`. Three missed deadlines in a row bench the backend for 60 s, per caller
 //! (core keeps one decision layer for the gate and one for System One).

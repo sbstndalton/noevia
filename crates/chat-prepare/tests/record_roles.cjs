@@ -52,7 +52,8 @@ const serverRequire = (f) => require(path.join(root, 'server', f));
 // index.cjs is not loaded (it starts the server); the wiring the port follows is checked to be there.
 const indexText = fs.readFileSync(path.join(root, 'server/index.cjs'), 'utf8');
 for (const wiring of ['const classifyFastOrSmart = (message) => systemOneRouter.classifyWithDetails(message);',
-  '  fallback: message => autoRouter.classify(message),\n});', '  roles: () => autoRoles(),\n  provider: () => getProvider(DEFAULT_PROVIDER_ID),',
+  '  fallback: message => autoRouter.classify(message),\n}); } catch (e) { console.error(`[system-one] ${e.message}`); process.exit(1); }',
+  '  getBackend: decisionSettings.backend,\n  enabled: () => features.enabled(\'systemOneRouting\'),', '  roles: () => autoRoles(),\n  provider: () => getProvider(DEFAULT_PROVIDER_ID),',
   "const { missingRoles, staleRolesError } = require('./auto-roles-check.cjs');"]) {
   if (!indexText.includes(wiring)) throw new Error(`index.cjs no longer holds ${JSON.stringify(wiring.slice(0, 60))}`);
 }
@@ -194,11 +195,19 @@ const RESULTS = [{ source: 'configured', selected: 'smart', scores: { fast: 0.1,
   { selected: 'fast', scores: [0.5], metadata: 'qa' }, { selected: 'smart', scores: null, metadata: null },
   { source: 'configured', selected: 'fast', metadata: { cause: `a${'b'.repeat(40)}`, fellBack: 'deadline' } }];
 const systemOne = [];
+// system-one-router.cjs decisionDeadlineFromEnv: the value, or the startup refusal's message.
+const deadlines = [];
+const { decisionDeadlineFromEnv } = serverRequire('system-one-router.cjs');
+for (const raw of [undefined, '', '0', '49', '50', '51', '250', '1999', '2000', '2001', '00250', '00050', '99999', '123456', '1.5', '-5', '+100',
+  'x', '0x80', ' 100', '100 ', '1e3', '100ms', '\u0661\u0660\u0660', '\uff11\uff10\uff10', '250\n']) {
+  try { deadlines.push({ raw, ms: decisionDeadlineFromEnv(raw === undefined ? {} : { NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS: raw }) }); }
+  catch (e) { deadlines.push({ raw, thrown: true, message: e.message }); }
+}
 const addSystemOne = async (c) => {
   const t = viaJson(c);
   let fallbacks = 0;
-  const router = createSystemOneRouter({ enabled: () => t.enabled, roles: () => t.roles, env: {}, getBackend: () => t.backend,
-    getDeadlineMs: () => t.deadlineMs, precheck: t.precheck, log: () => {}, fallback: async () => { fallbacks += 1; return t.fallbackRole; } });
+  const router = createSystemOneRouter({ enabled: () => t.enabled, roles: () => t.roles, getBackend: () => t.backend,
+    env: t.deadlineEnv === undefined ? {} : { NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS: t.deadlineEnv }, precheck: t.precheck, log: () => {}, fallback: async () => { fallbacks += 1; return t.fallbackRole; } });
   decideCase = { result: t.result };
   const out = await router.classifyWithDetails(t.message);
   systemOne.push({ ...t, out, request: decideCase.request, fallbacks });
@@ -315,16 +324,16 @@ const turn = (extra) => ({ project: null, autoRoles: { fast: 'qa-fast', smart: '
   for (const roles of ROLE_SETS.slice(3, 5)) for (const admit of ADMITS) for (const replies of REPLIES) await addClassify(viaJson(roles), 'Say hello', viaJson(admit), viaJson(replies));
   for (const enabled of [true, false]) {
     for (const backend of BACKENDS) {
-      for (const roles of ROLE_SETS) await addSystemOne({ enabled, backend, roles, message: 'Explain QA', result: RESULTS[0], deadlineMs: 1500, fallbackRole: 'smart' });
+      for (const roles of ROLE_SETS) await addSystemOne({ enabled, backend, roles, message: 'Explain QA', result: RESULTS[0], fallbackRole: 'smart' });
     }
   }
   for (const result of RESULTS) {
     for (const roles of ROLE_SETS.slice(3, 5)) {
-      for (const backend of BACKENDS.slice(1)) for (const deadlineMs of [1500, undefined, '2000']) await addSystemOne({ enabled: true, backend, roles, message: 'Explain QA', result, deadlineMs, fallbackRole: 'fast' });
+      for (const backend of BACKENDS.slice(1)) for (const deadlineEnv of [undefined, '50', '2000']) await addSystemOne({ enabled: true, backend, roles, message: 'Explain QA', result, deadlineEnv, fallbackRole: 'fast' });
     }
   }
-  for (const message of MESSAGES.slice(0, 160)) await addSystemOne({ enabled: true, backend: BACKENDS[1], roles: ROLE_SETS[4], message, result: RESULTS[1], deadlineMs: 900, fallbackRole: 'code' });
-  await addSystemOne({ enabled: true, backend: BACKENDS[1], roles: ROLE_SETS[4], message: 'count to 3', result: RESULTS[0], deadlineMs: 900, fallbackRole: 'code', precheck: false });
+  for (const message of MESSAGES.slice(0, 160)) await addSystemOne({ enabled: true, backend: BACKENDS[1], roles: ROLE_SETS[4], message, result: RESULTS[1], deadlineEnv: '900', fallbackRole: 'code' });
+  await addSystemOne({ enabled: true, backend: BACKENDS[1], roles: ROLE_SETS[4], message: 'count to 3', result: RESULTS[0], deadlineEnv: '900', fallbackRole: 'code', precheck: false });
   // The turn: each axis on its own, then a generated corpus over everything at once.
   for (const project of TURN_PROJECTS) for (const autoRoles of [null, TURN_ROLES[2]]) for (const catalogue of TURN_CATALOGUES.slice(0, 3)) await addTurn(turn({ project, autoRoles, catalogue }));
   for (const autoRoles of TURN_ROLES) {
@@ -374,12 +383,12 @@ const turn = (extra) => ({ project: null, autoRoles: { fast: 'qa-fast', smart: '
     + `"sources":${JSON.stringify(sources)},\n"blocks":${JSON.stringify(blocks)},\n"defaultProviderId":${JSON.stringify(DEFAULT_PROVIDER_ID)},\n`
     + `"serviceModel":${JSON.stringify(DECISION_SERVICE_REPORTED_MODEL)},\n`
     + `"heuristics":[\n${lines(heuristics)}\n],\n"verdicts":[\n${lines(verdicts)}\n],\n"bodies":[\n${lines(bodies)}\n],\n`
-    + `"classify":[\n${lines(classify)}\n],\n"systemOne":[\n${lines(systemOne)}\n],\n"missing":[\n${lines(missing)}\n],\n`
+    + `"classify":[\n${lines(classify)}\n],\n"systemOne":[\n${lines(systemOne)}\n],\n"deadlines":[\n${lines(deadlines)}\n],\n"missing":[\n${lines(missing)}\n],\n`
     + `"creative":[\n${lines(creative)}\n],\n"chatModels":[\n${lines(chatModels)}\n],\n"turns":[\n${lines(turns)}\n],\n"differences":[]}\n`;
   const at = process.argv.indexOf('--check');
   const refused = turns.filter((c) => c.out.refusal).length, auto = turns.filter((c) => c.out.wantsAuto).length;
   const counts = `${heuristics.length} heuristics, ${verdicts.length} verdicts, ${bodies.length} bodies, ${classify.length} classify, `
-    + `${systemOne.length} systemOne, ${missing.length} missing, ${creative.length} creative, ${chatModels.length} chatModels, `
+    + `${systemOne.length} systemOne, ${deadlines.length} deadlines, ${missing.length} missing, ${creative.length} creative, ${chatModels.length} chatModels, `
     + `${turns.length} turns (${auto} Automatic, ${refused} refused)`;
   if (at > 0) {
     const committed = fs.readFileSync(process.argv[at + 1], 'utf8');

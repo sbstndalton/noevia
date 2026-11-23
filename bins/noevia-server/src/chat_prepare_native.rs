@@ -1320,7 +1320,7 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
         }
         // System One (system-one-router.cjs classifyWithDetails, features.systemOneRouting): with a
         // backend and Fast + Smart set, a plainly simple ask goes Fast with no call (precheck); any other
-        // message asks the decision service (chat_decision_native, port-6e) with core's deadline, and a
+        // message asks the decision service (chat_decision_native, port-6e) with core's sealed deadline, and a
         // service that does not answer falls back to the auto router, as core does.
         let decision_cfg = if system_one {
             match read_decision(app).await {
@@ -1332,9 +1332,6 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
             None
         };
         let s1_wording = decision_cfg.as_ref().map(|(b, _)| JValue::from(b.wording));
-        let s1_deadline = decision_cfg
-            .as_ref()
-            .map_or(JValue::Null, |(_, t)| t.clone());
         let backend_id = JValue::from("decision-service");
         let s1 = chat_prepare::system_one::Router {
             roles: &roles,
@@ -1346,7 +1343,9 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
                     wording: w,
                 }),
             precheck: true,
-            deadline_ms: &s1_deadline,
+            // noevia-rs#687: core main's sealed deadline (env-only, read at startup), not the
+            // decision settings' timeoutMs (that one is still the tool gate's).
+            deadline_ms: app.config.system_one_deadline_ms,
             service_model: crate::chat_decision_native::REPORTED_MODEL,
         };
         let mut decided: Option<(chat_prepare::roles::Classification, JValue)> = None;
@@ -1442,6 +1441,9 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
             });
             route_source = route_source_for(classified_role == role, was_simple);
         }
+        // core main chat.cjs (969e51d): each Automatic turn logs who chose the route and the decision
+        // call's milliseconds, nothing else (no content), so the live proof can measure its p95.
+        println!("{}", route_line(route_source, routing_decision.as_ref()));
         model = chosen.to_owned();
     } else {
         route_source = "manual";
@@ -2194,6 +2196,19 @@ fn with_effective_role(decision: JValue, role: Role) -> JValue {
     }
 }
 
+/// core main chat.cjs's per-Automatic-turn line: `[route] source=<source> decisionMs=<n|none>`,
+/// `n` being `Math.round(routingDecision.latencyMs)` when that is a finite number.
+fn route_line(source: &str, decision: Option<&JValue>) -> String {
+    match decision.map(|d| d.get("latencyMs")) {
+        Some(JValue::Num(n)) if n.is_finite() => {
+            // Math.round: halves go up (toward +infinity), also below zero.
+            let r = (n + 0.5).floor() + 0.0; // + 0.0: -0 prints as 0, as in JS
+            format!("[route] source={source} decisionMs={r}")
+        }
+        _ => format!("[route] source={source} decisionMs=none"),
+    }
+}
+
 /// core system-one-router.cjs `routeSource` for an Automatic turn with no routing-mode row (the only
 /// kind served here): `same` = the classification's role is the routed one, `simple` = the precheck
 /// answered (accepted, backend legacy). Every other classification here is a fallback whose reason is
@@ -2349,6 +2364,39 @@ mod tests {
         assert_eq!(
             STARTUP_LOG,
             "chat prepare: native (NOEVIA_RUST_CHAT_PREPARE=1)"
+        );
+    }
+
+    #[test]
+    fn route_line_is_cores() {
+        let d = |v: JValue| JValue::obj([("latencyMs", v)]);
+        assert_eq!(
+            route_line("decision_model", Some(&d(JValue::Num(14.4)))),
+            "[route] source=decision_model decisionMs=14"
+        );
+        assert_eq!(
+            route_line("decision_model_timeout", Some(&d(JValue::Num(250.5)))),
+            "[route] source=decision_model_timeout decisionMs=251"
+        );
+        assert_eq!(
+            route_line("default", Some(&d(JValue::Num(0.0)))),
+            "[route] source=default decisionMs=0"
+        );
+        assert_eq!(
+            route_line("default", Some(&d(JValue::Num(-0.4)))),
+            "[route] source=default decisionMs=0"
+        );
+        assert_eq!(
+            route_line("default", Some(&d(JValue::Null))),
+            "[route] source=default decisionMs=none"
+        );
+        assert_eq!(
+            route_line("default", Some(&d(JValue::Num(f64::NAN)))),
+            "[route] source=default decisionMs=none"
+        );
+        assert_eq!(
+            route_line("decision_model_unavailable", None),
+            "[route] source=decision_model_unavailable decisionMs=none"
         );
     }
 
