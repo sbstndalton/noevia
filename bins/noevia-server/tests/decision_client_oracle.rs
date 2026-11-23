@@ -427,16 +427,12 @@ async fn live_core_decision_client_parity_oracle() {
         let name = case.get("name").as_str().unwrap();
         assert_eq!(core_case.get("name").as_str(), Some(name));
         let (seen, out, logs) = run_native(case).await;
-        if out.as_str() == Some("decision-typesafe") {
-            // TypeSafe: native sends nothing and defers; core asked the service.
-            assert_eq!(case.get("model").as_str(), Some("kev-0.8b"), "{name}");
-            assert!(seen.is_empty(), "{name}: native must not ask");
-            assert!(
-                !matches!(core_case.get("requests"), JValue::Arr(a) if a.is_empty()),
-                "{name}"
-            );
-            continue;
-        }
+        // port-6f: TypeSafe (kev-0.8b) is native now; its tempered scores are compared below.
+        assert_ne!(
+            out.as_str(),
+            Some("decision-typesafe"),
+            "{name}: TypeSafe must not defer"
+        );
         // 1. The requests sent to the decision service: same path, key presence and bytes.
         let core_seen: Vec<(String, bool, bool, String)> = match core_case.get("requests") {
             JValue::Arr(rs) => rs

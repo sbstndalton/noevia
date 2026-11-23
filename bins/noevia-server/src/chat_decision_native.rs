@@ -47,6 +47,8 @@ const MAX_LABEL_UNITS: usize = 120;
 const MAX_CHOICE_CHARS: f64 = 360.0;
 const MAX_QUESTION_UNITS: usize = 500;
 const MAX_STATE_UNITS: usize = 4000;
+/// A `Failure` reason never passed on: a TypeSafe temper input js_pow does not cover.
+const TYPESAFE_UNSETTLED: &str = "typesafe-unsettled";
 /// decision-typesafe.cjs `TIE_EPSILON`.
 const TIE_EPSILON: f64 = 1e-9;
 /// decision/index.cjs: three deadline misses bench a backend for a minute.
@@ -560,10 +562,15 @@ fn read_answer(
         let selected = first.0.clone();
         // tempered(scores, T): T 1 or not positive leaves them as they are.
         let scores = if temperature.is_finite() && temperature > 0.0 && temperature != 1.0 {
-            let w: Vec<f64> = scores
-                .iter()
-                .map(|(_, s)| s.max(1e-9).powf(1.0 / temperature))
-                .collect();
+            // JavaScript `Math.max(s, 1e-9) ** (1 / T)` as V8 computes it (js_pow); an input
+            // outside what js_pow covers leaves the turn with core.
+            let mut w: Vec<f64> = Vec::with_capacity(scores.len());
+            for (_, s) in &scores {
+                w.push(
+                    crate::js_pow::js_pow(s.max(1e-9), 1.0 / temperature)
+                        .ok_or_else(|| failure(TYPESAFE_UNSETTLED))?,
+                );
+            }
             let mut z = 0.0;
             for x in &w {
                 z += x;
@@ -769,13 +776,6 @@ pub async fn decide(backend: &Backend, r: &Request<'_>) -> Result<Decided, Unmat
     } else {
         1.0
     };
-    // A TypeSafe profile tempers the scores with `s ** (1 / T)`: JavaScript's pow is correctly
-    // rounded (llvm-libc), the C library's is not always, so the scores (shown in routingDecision)
-    // could differ in the last bit. Such a backend stays with core; nothing is sent.
-    let profile = profile_for(backend.model);
-    if profile.protocol == Protocol::TypeSafe && profile.temperature != 1.0 {
-        return Err(Unmatched("decision-typesafe"));
-    }
     let key = bench_key(r.purpose, backend);
     let benched = benches()
         .lock()
@@ -819,6 +819,14 @@ pub async fn decide(backend: &Backend, r: &Request<'_>) -> Result<Decided, Unmat
                     }
                 }
                 cause = "deadline".into();
+            }
+            // port-6f: the TypeSafe temper got an input js_pow does not cover: core
+            // serves the turn (it asks the service again; the miss count resets as on core).
+            Ok(Err(f)) if f.reason == TYPESAFE_UNSETTLED => {
+                if let Ok(mut m) = benches().lock() {
+                    m.entry(key.clone()).or_default().misses = 0;
+                }
+                return Err(Unmatched("decision-typesafe"));
             }
             Ok(Err(f)) => {
                 cause = if cause_ok(&f.reason) {
