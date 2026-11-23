@@ -436,25 +436,32 @@ pub struct ExecuteFence {
     pub approved_at: Option<i64>,
 }
 
-/// An execute call's `held` and `turnFence` as the execute bridge reads them: `Err(())` is its 400.
+/// The execute bridge's 400 for a malformed `held` or `turnFence`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidFence;
+
+/// An execute call's `held` and `turnFence` as the execute bridge reads them: `Err` is its 400.
 /// Both absent (`None`) or JSON `null` are "not sent".
 pub fn parse_execute_fence(
     held: Option<&Value>,
     turn_fence: Option<&Value>,
-) -> Result<(bool, Option<ExecuteFence>), ()> {
+) -> Result<(bool, Option<ExecuteFence>), InvalidFence> {
     let held = match held {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
-        Some(_) => return Err(()),
+        Some(_) => return Err(InvalidFence),
     };
     let fence = match turn_fence {
         None | Some(Value::Null) => None,
         Some(t @ Value::Object(_)) => {
-            let chat = text_field(&t["chat"], CHAT_ID_CAP).ok_or(())?;
-            let token = t["token"].as_str().filter(|s| is_token(s)).ok_or(())?;
+            let chat = text_field(&t["chat"], CHAT_ID_CAP).ok_or(InvalidFence)?;
+            let token = t["token"]
+                .as_str()
+                .filter(|s| is_token(s))
+                .ok_or(InvalidFence)?;
             let approved_at = match t.get("approvedAt") {
                 None | Some(Value::Null) => None,
-                Some(v) => Some(positive_safe_ms(v).ok_or(())?),
+                Some(v) => Some(positive_safe_ms(v).ok_or(InvalidFence)?),
             };
             Some(ExecuteFence {
                 chat: safe_chat_id(chat),
@@ -462,7 +469,7 @@ pub fn parse_execute_fence(
                 approved_at,
             })
         }
-        Some(_) => return Err(()),
+        Some(_) => return Err(InvalidFence),
     };
     Ok((held, fence))
 }
@@ -569,6 +576,12 @@ pub fn admit_execute<G>(
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 mod tests {
     use super::*;
     use serde_json::json;

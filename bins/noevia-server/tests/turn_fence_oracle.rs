@@ -9,6 +9,12 @@
 //!
 //! Re-record and compare against a core checkout: NOEVIA_TURN_FENCE_ORACLE_CORE=<checkout>
 //! (a missing checkout fails the test; unset skips only that comparison).
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 use noevia_server::turn_fence::{
     admit_execute, is_token, parse_execute_fence, positive_safe_ms, safe_chat_id, text_field,
     Admission, ExecuteFacts, FenceCall, GrantAsk, GrantHandles, TurnFences, CAP, CHAT_ID_CAP,
