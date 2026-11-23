@@ -293,15 +293,16 @@ async fn signed_out_other_methods_and_spellings_are_not_answered_here() {
         assert_eq!(status, 200, "{path}");
         assert!(!body.is_empty());
     }
-    // Port 9: the methods the rows leave out are the refusal table's (core's 404, signed in).
-    for (method, path) in [
-        ("POST", "/api/chats/search"),
-        ("HEAD", "/api/chats/search"),
-        ("POST", "/api/chats/c1/export"),
-        ("DELETE", "/api/chats/c1/export"),
+    // Port 9: the methods the rows leave out are the refusal table's, after the gate: signed in,
+    // core's 404; an unsafe method without the CSRF token, the gate's 403 first (as Node's).
+    for (method, path, want) in [
+        ("HEAD", "/api/chats/search", 404),
+        ("OPTIONS", "/api/chats/c1/export", 404),
+        ("POST", "/api/chats/search", 403),
+        ("DELETE", "/api/chats/c1/export", 403),
     ] {
         let (status, head, _) = call(f.addr, method, path, Some(&f.jar)).await;
-        assert_eq!(status, 404, "{method} {path} {head}");
+        assert_eq!(status, want, "{method} {path} {head}");
     }
     // Every other spelling is Node's (nothing listens there: the proxy's 502).
     for (method, path) in [

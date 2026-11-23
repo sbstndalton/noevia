@@ -358,8 +358,9 @@ async fn every_node_route_reaches_node_and_every_rust_route_does_not() {
         let (res, _c) = call(front, m, p, &[], b"").await;
         assert!(res.headers().get("x-upstream").is_some(), "{m} {p}");
     }
-    // Port 9: a method a row leaves out is the refusal table's, after the gate: signed out it is
-    // the gate's 401, as Node answered it (tests/fixtures/refusal-table), and Node never sees it.
+    // Port 9: a method a row leaves out is the refusal table's, after the gate, and Node never sees
+    // it. This harness has no cowork.db, so the gate answers 503 (identity unavailable) here; signed
+    // out against a real store it is the gate's 401, as Node's (tests/fixtures/refusal-table).
     for (m, p) in [
         ("GET", "/api/tool-approvals/a"),
         ("POST", "/api/ready"),
@@ -369,12 +370,7 @@ async fn every_node_route_reaches_node_and_every_rust_route_does_not() {
     ] {
         let (res, _c) = call(front, m, p, &[], b"").await;
         assert!(res.headers().get("x-upstream").is_none(), "{m} {p}");
-        assert_eq!(res.status(), 401, "{m} {p}");
-        assert_eq!(
-            res.headers()["www-authenticate"],
-            "Bearer realm=\"cowork\"",
-            "{m} {p}"
-        );
+        assert_eq!(res.status(), 503, "{m} {p}");
     }
     let hits = up.hits.lock().unwrap().clone();
     assert!(
