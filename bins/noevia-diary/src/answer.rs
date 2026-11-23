@@ -12,8 +12,10 @@
 //! Authenticated like `/internal/fence` (the control token Python gives this process); the tenant
 //! is named by Python, which has resolved and recovered it. Absent `answer` start-up config: 404.
 //! Anything this side does not reproduce exactly is declined (421 + the decline header) so Python
-//! answers it: a tenant that is not a ready managed one, an INDEX.md tenant, a memory listing whose
-//! order is undetermined, an index that would need a legacy adoption, or a missing schema.
+//! answers it: a tenant that is not a ready managed one, an INDEX.md whose standing sections cannot
+//! be reproduced (a failed read, over the transform's caps), a memory listing whose order is
+//! undetermined, an index that would need a legacy adoption, or a missing schema. INDEX.md tenants
+//! are served (#695): the standing sections are read, never written (Python maintains INDEX.md).
 //!
 //! Request JSON (all from Python's own state for this exchange):
 //! `{"mode": "context" | "answer", "message", "turns": [...replayable turns], "day": "YYYY-MM-DD",
@@ -111,6 +113,8 @@ pub(crate) fn live_target(snapshot: &Value) -> Option<diary_retrieval::Target> {
 struct ContextStore<'a> {
     store: &'a Managed,
     layout: &'a Layout,
+    /// `CorpusStore.index_enabled` (`corpus::answer_layout`): the standing sections are read.
+    index_enabled: bool,
     memory: String,
 }
 
@@ -123,9 +127,11 @@ impl Store for ContextStore<'_> {
             max_chars,
         ))
     }
-    fn standing_sections_text(&self, _max_chars: i64) -> Result<String, StoreError> {
-        // A Layout describes no INDEX.md tenant (corpus::layout refuses those): nothing to show.
-        Ok(String::new())
+    fn standing_sections_text(&self, max_chars: i64) -> Result<String, StoreError> {
+        // A text this side does not reproduce is a store error: the context fails and the
+        // request is declined (Python answers), before any model call.
+        answer_store::standing_sections_text(self.store, self.layout, self.index_enabled, max_chars)
+            .map_err(|_| StoreError)
     }
     fn memory_text(&self) -> String {
         self.memory.clone()
@@ -252,7 +258,8 @@ fn serve(
     let Ok(Some((store, settings))) = managed::ready(&root, uid) else {
         return crate::server::decline();
     };
-    let Some(layout) = corpus::layout(&app.corpus, &settings) else {
+    // INDEX.md tenants too (#695): this half only reads the standing sections.
+    let Some((layout, index_enabled)) = corpus::answer_layout(&app.corpus, &settings) else {
         return crate::server::decline();
     };
     let Ok(memory) = answer_store::memory_text(&store) else {
@@ -309,6 +316,7 @@ fn serve(
     let context_store = ContextStore {
         store: &store,
         layout: &layout,
+        index_enabled,
         memory,
     };
     let assembler = Assembler {

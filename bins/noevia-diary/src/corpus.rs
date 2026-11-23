@@ -88,6 +88,18 @@ fn str_or(value: &Value, default: &str) -> Option<String> {
 /// then CorpusStore's defaulting. None for anything this side does not reproduce (an enabled
 /// INDEX.md, an invalid layout, non-string values): Python serves those tenants.
 pub fn layout(base: &BaseCorpus, tenant: &Settings) -> Option<Layout> {
+    match answer_layout(base, tenant)? {
+        (l, false) => Some(l),
+        (_, true) => None,
+    }
+}
+
+/// The layout plus `CorpusStore.index_enabled`, for the read-only answer half only
+/// (`/internal/answer`), which reproduces `get_standing_sections_text`
+/// (`answer_store::standing_sections_text`). Every other caller (the read routes, the writes,
+/// recovery) keeps `layout`, which declines an INDEX.md tenant: those do not reproduce the
+/// INDEX.md writes (`index_month`, the standing-section edits).
+pub fn answer_layout(base: &BaseCorpus, tenant: &Settings) -> Option<(Layout, bool)> {
     let pick = |key: &str, base_value: &Value| -> Value {
         tenant
             .get(key)
@@ -100,9 +112,6 @@ pub fn layout(base: &BaseCorpus, tenant: &Settings) -> Option<Layout> {
         Some(v) => truthy(v),
         None => truthy(&base.index_enabled),
     };
-    if enabled {
-        return None;
-    }
     let raw_layout = pick("entry_layout", &base.entry_layout);
     let layout_text = match &raw_layout {
         Value::Null => "monthly".to_string(),
@@ -126,7 +135,12 @@ pub fn layout(base: &BaseCorpus, tenant: &Settings) -> Option<Layout> {
         index_file: str_or(&pick("index_file", &base.index_file), "INDEX.md")?,
         month_file_template: template,
     };
-    template_supported(&l).then_some(l)
+    template_supported(&l).then_some((l, enabled))
+}
+
+/// `CorpusStore.index_path()` with remote_root "" (managed tenants).
+pub(crate) fn index_path(l: &Layout) -> String {
+    join(&[&l.monthly_prefix, &l.index_file])
 }
 
 /// CorpusStore._join with remote_root "" (managed tenants).
@@ -538,6 +552,17 @@ mod tests {
         let mut s = Settings::new();
         s.insert("index_enabled".into(), Value::Bool(true));
         assert!(layout(&base, &s).is_none());
+        assert!(answer_layout(&base, &s).is_some_and(|(l, on)| on && index_path(&l) == "INDEX.md"));
+        // Python truthiness of the stored value: the string "false" is truthy, 0 is not.
+        s.insert("index_enabled".into(), Value::String("false".into()));
+        assert!(answer_layout(&base, &s).is_some_and(|(_, on)| on));
+        s.insert("index_enabled".into(), Value::Number(0.into()));
+        assert!(answer_layout(&base, &s).is_some_and(|(_, on)| !on));
+        assert!(layout(&base, &s).is_some());
+        // An invalid layout is declined with INDEX.md on as well.
+        s.insert("index_enabled".into(), Value::Bool(true));
+        s.insert("entry_layout".into(), Value::String("weekly".into()));
+        assert!(answer_layout(&base, &s).is_none());
         let mut s = Settings::new();
         s.insert("entry_layout".into(), Value::String("weekly".into()));
         assert!(layout(&base, &s).is_none());
