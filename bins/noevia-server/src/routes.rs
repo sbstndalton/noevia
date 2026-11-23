@@ -1674,9 +1674,11 @@ mod tests {
             (PROJECT_CODE_APPROVE, &paths[2]),
             (PROJECT_CODE_CANCEL, &paths[3]),
         ] {
-            let row = route_for(want).expect(want);
-            assert_eq!(row.path, p);
-            assert!(row.methods.is_empty(), "{p} lists methods");
+            assert_eq!(
+                route_for(want).map(|r| (r.path, r.methods.is_empty())),
+                Some((p, true)),
+                "{p} is one row for every method"
+            );
         }
     }
 
