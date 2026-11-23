@@ -279,6 +279,8 @@ const PROJECT_ROUTES: &[&str] = &[
     CODE_ACTIVE,
     PROJECT_CODE,
     PROJECT_CODE_TASK,
+    PROJECT_CODE_APPROVE,
+    PROJECT_CODE_CANCEL,
     PROJECT_BROWSER,
     PROJECT_BROWSER_TASK,
     server_projects::import::ROUTE,
@@ -295,11 +297,15 @@ pub(crate) const RESEARCH_JOB: &str = "/api/projects/{projectId}/research/{job}"
 pub(crate) const RESEARCH_CANCEL: &str = "/api/projects/{projectId}/research/{job}/cancel";
 pub(crate) const RESEARCH_SAVE: &str = "/api/projects/{projectId}/research/{job}/save";
 
-/// The Code and Browser task reads, the front's under `rust-task-reads` (sbstndalton/noevia#2257); Node refuses
-/// them (core rust-task-reads.cjs) and keeps the POSTs: starting, approving, cancelling and the tasks themselves.
+/// The Code and Browser task reads, the front's under `rust-task-reads` (sbstndalton/noevia#2257). The Code
+/// task actions (start, approve, cancel, and core's 405 for any other method) are the front's too, on every
+/// method of these paths (code_routes.rs, track R7; core's routes/code.cjs is gone). The Browser POSTs stay
+/// Node's unless NOEVIA_RUST_BROWSER is on (browser_routes.rs).
 pub(crate) const CODE_ACTIVE: &str = "/api/code/active";
 pub(crate) const PROJECT_CODE: &str = "/api/projects/{projectId}/code";
 pub(crate) const PROJECT_CODE_TASK: &str = "/api/projects/{projectId}/code/{task}";
+pub(crate) const PROJECT_CODE_APPROVE: &str = "/api/projects/{projectId}/code/{task}/approve";
+pub(crate) const PROJECT_CODE_CANCEL: &str = "/api/projects/{projectId}/code/{task}/cancel";
 pub(crate) const PROJECT_BROWSER: &str = "/api/projects/{projectId}/browser";
 pub(crate) const PROJECT_BROWSER_TASK: &str = "/api/projects/{projectId}/browser/{task}";
 
@@ -1616,9 +1622,10 @@ mod tests {
         assert!(crate::FEATURES.contains(&"rust-project-reads"));
     }
 
-    /// sbstndalton/noevia#2257: the task reads are the front's; a task's start and supervision are not.
+    /// sbstndalton/noevia#2257: the task reads are the front's; the Browser task's start and supervision
+    /// are not (switch off).
     #[test]
-    fn task_reads_are_rusts_and_their_writes_are_nodes() {
+    fn task_reads_are_rusts_and_browser_writes_are_nodes() {
         let on = Switches::default();
         let task = "01234567-89ab-cdef-0123-456789abcdef";
         for (m, p) in [
@@ -1632,13 +1639,45 @@ mod tests {
             assert_eq!(dispatch_under(m, &p, on), Some(Native::Projects), "{m} {p}");
         }
         for (m, p) in [
-            ("POST", "/api/projects/p1/code".to_owned()),
-            ("POST", format!("/api/projects/p1/code/{task}/cancel")),
+            ("POST", "/api/projects/p1/browser".to_owned()),
             ("HEAD", "/api/projects/p1/browser".to_owned()),
         ] {
             assert_eq!(dispatch_under(m, &p, on), None, "{m} {p}");
         }
         assert!(crate::FEATURES.contains(&"rust-task-reads"));
+    }
+
+    /// Track R7: every Code task action is declared in routes.toml for every method, as code_routes.rs
+    /// answers it (core's routes/code.cjs is gone): the table and code_routes::parse agree.
+    #[test]
+    fn code_task_actions_are_declared_rusts_for_every_method() {
+        let on = Switches::default();
+        let task = "01234567-89ab-cdef-0123-456789abcdef";
+        let paths = [
+            "/api/projects/p1/code".to_owned(),
+            format!("/api/projects/p1/code/{task}"),
+            format!("/api/projects/p1/code/{task}/approve"),
+            format!("/api/projects/p1/code/{task}/cancel"),
+        ];
+        for p in &paths {
+            for m in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] {
+                assert_eq!(dispatch_under(m, p, on), Some(Native::Projects), "{m} {p}");
+                assert!(takes_exactly(m, p), "{m} {p}");
+                if m != "GET" {
+                    assert!(crate::code_routes::parse(m, p).is_some(), "{m} {p}");
+                }
+            }
+        }
+        for (p, want) in [
+            (PROJECT_CODE, &paths[0]),
+            (PROJECT_CODE_TASK, &paths[1]),
+            (PROJECT_CODE_APPROVE, &paths[2]),
+            (PROJECT_CODE_CANCEL, &paths[3]),
+        ] {
+            let row = route_for(want).expect(want);
+            assert_eq!(row.path, p);
+            assert!(row.methods.is_empty(), "{p} lists methods");
+        }
     }
 
     #[test]
@@ -1714,7 +1753,6 @@ mod tests {
             ),
             ("GET", "/api/projects/p1/skills/install"),
             ("POST", "/api/projects/p1/browser"),
-            ("POST", "/api/projects/p1/code"),
         ] {
             assert_eq!(dispatch_under(m, p, on), None, "{m} {p}");
         }
