@@ -1,0 +1,300 @@
+{
+  "core_head": "2cddd495167174394057c619e93b89201b70261b",
+  "cases": [
+    {
+      "method": "POST",
+      "path": "/api/projects/qa-project/browser",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/projects/qa-project/browser",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/projects/qa-project/browser",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/projects/qa-project/browser",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/api/projects/qa-project/browser",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "POST",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "POST",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/act",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/act",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/act",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/act",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/act",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "POST",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/approve",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/approve",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/approve",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/approve",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/approve",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "POST",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/finish",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/finish",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/finish",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/finish",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/finish",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "POST",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/cancel",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/cancel",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/cancel",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/cancel",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/cancel",
+      "handled": true,
+      "status": 404,
+      "content_type": "application/json",
+      "cache_control": "no-store",
+      "body": "{\"error\":\"Browser mode is not enabled on this server.\"}"
+    },
+    {
+      "method": "POST",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/unknown",
+      "handled": false
+    },
+    {
+      "method": "PUT",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/unknown",
+      "handled": false
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/unknown",
+      "handled": false
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/unknown",
+      "handled": false
+    },
+    {
+      "method": "OPTIONS",
+      "path": "/api/projects/qa-project/browser/00000000-0000-4000-8000-000000000001/unknown",
+      "handled": false
+    }
+  ]
+}

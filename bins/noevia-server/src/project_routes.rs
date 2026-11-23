@@ -178,6 +178,9 @@ pub enum Route {
     Code(crate::code_routes::Action),
     /// A Browser task action (browser_routes.rs), when the front owns them.
     Browser,
+    /// A Browser task write the front refuses while it runs no Browser tasks (browser_routes.rs,
+    /// NOEVIA_RUST_BROWSER_REFUSE=1): core's 404, answered after the session gate.
+    BrowserRefused,
 }
 
 /// Node's matchers, `^\/api\/projects\/([^/]+)\/assets$`, `...\/assets\/([^/]+)$` and
@@ -497,6 +500,12 @@ pub async fn serve(
             (app.config.browser.executor
                 && crate::browser_routes::owns(parts.method.as_str(), &path))
             .then_some(Route::Browser)
+        })
+        .or_else(|| {
+            app.config
+                .browser
+                .refuses(parts.method.as_str(), &path)
+                .then_some(Route::BrowserRefused)
         });
     let Some(route) = route else {
         return app
@@ -523,6 +532,10 @@ pub async fn serve(
             Ok(Err(rejection)) => return rejection.into_response(),
             Err(_) => return Rejection::Unavailable.into_response(),
         };
+    // Browser task writes the front refuses (browser_routes.rs): core's 404, before any workspace work.
+    if let Route::BrowserRefused = route {
+        return crate::browser_routes::refusal();
+    }
     // Node's workspace load makes the user's directory on their first request (see
     // [`ensure_account`]).
     if let Err(response) = ensure_account(
@@ -575,7 +588,11 @@ pub async fn serve(
         .await;
     }
     let limit = match &route {
-        Route::Research { .. } | Route::Tasks(_) | Route::Code(_) | Route::Browser => None,
+        Route::Research { .. }
+        | Route::Tasks(_)
+        | Route::Code(_)
+        | Route::Browser
+        | Route::BrowserRefused => None,
         Route::Upload { .. } => Some(assets::BODY_LIMIT),
         Route::SaveChats { .. } | Route::SaveFreeChats => Some(chats::BODY_LIMIT),
         Route::SaveHistory { .. } => Some(history::BODY_LIMIT),
@@ -1058,7 +1075,8 @@ pub async fn serve(
                 | Route::Research { .. }
                 | Route::Tasks(_)
                 | Route::Code(_)
-                | Route::Browser,
+                | Route::Browser
+                | Route::BrowserRefused,
                 _,
             ) => Reply::internal(),
             // Answered above (source_job_routes).
