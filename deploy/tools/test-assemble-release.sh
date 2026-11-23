@@ -1120,12 +1120,12 @@ fi
 # The REAL services Diary Dockerfile at the lock's NOEVIA_SERVICES_REF (e1aee174, a byte copy in fixtures/, 
 # 109299b3...). It must pass the template against the lock's own pin, and a Dockerfile with an extra unknown COPY or a
 # changed ENTRYPOINT must still be refused.
-svc_df="$here/fixtures/services-diary-Dockerfile.e1aee174"
+svc_df="$here/fixtures/services-diary-Dockerfile.0df1f198"
 lk_ref="$(sed -n 's/^NOEVIA_RS_REF=//p' "$here/../../release/versions.lock" | head -1)"; lk_sum="$(sed -n 's/^NOEVIA_RS_SHA256=//p' "$here/../../release/versions.lock" | head -1)"
 # A lock with NOEVIA_SERVICES_RS_REF/SHA256 (a release that leaves the Services pin alone) pairs the Diary with those.
 lk_sref="$(sed -n 's/^NOEVIA_SERVICES_RS_REF=//p' "$here/../../release/versions.lock" | head -1)"; lk_ssum="$(sed -n 's/^NOEVIA_SERVICES_RS_SHA256=//p' "$here/../../release/versions.lock" | head -1)"
 if [ -n "$lk_sref" ]; then lk_ref="$lk_sref"; lk_sum="$lk_ssum"; fi
-check "Diary native: the real template accepts the pinned services Diary Dockerfile (e1aee174) against the lock pin" \
+check "Diary native: the real template accepts the pinned services Diary Dockerfile (0df1f198) against the lock pin" \
   '[ "$(diary_dockerfile_check "$rtpl" "$lk_ref" "$lk_sum" "$svc_df")" = ok ]'
 sed 's/^ENTRYPOINT \["diary-entrypoint"\]$/COPY evil \/usr\/local\/bin\/evil\n&/' "$svc_df" > "$work/real-extra-copy.df"
 check "Diary native: the pinned services Dockerfile plus an unknown COPY is refused" \
