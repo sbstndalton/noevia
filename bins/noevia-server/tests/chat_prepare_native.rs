@@ -44,13 +44,22 @@ fn json_res(status: u16, body: String) -> Response<UpBody> {
 struct DeadNode {
     addr: SocketAddr,
     hits: Mutex<Vec<String>>,
+    /// port-6g: core's `turn-fence` op is answered (not counted in `hits`): each body asked, and
+    /// whether it answers [`FENCE_TOKEN`] (else 404, an older core without the op).
+    fences: Mutex<Vec<serde_json::Value>>,
+    fence_ok: AtomicBool,
 }
+
+/// The token the stand-in core's `turn-fence` op answers.
+const FENCE_TOKEN: &str = "0f0e0d0c0b0a09080706050403020100";
 
 async fn dead_node() -> Arc<DeadNode> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let node = Arc::new(DeadNode {
         addr: listener.local_addr().unwrap(),
         hits: Mutex::new(Vec::new()),
+        fences: Mutex::new(Vec::new()),
+        fence_ok: AtomicBool::new(true),
     });
     let n = Arc::clone(&node);
     tokio::spawn(async move {
@@ -60,6 +69,18 @@ async fn dead_node() -> Arc<DeadNode> {
                 let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
                     let n = Arc::clone(&n);
                     async move {
+                        if req.uri().path() == "/internal/chat/native/turn-fence" {
+                            let bytes = req.into_body().collect().await.unwrap().to_bytes();
+                            n.fences
+                                .lock()
+                                .unwrap()
+                                .push(serde_json::from_slice(&bytes).unwrap());
+                            return Ok::<_, std::io::Error>(if n.fence_ok.load(Ordering::SeqCst) {
+                                json_res(200, format!(r#"{{"token":"{FENCE_TOKEN}"}}"#))
+                            } else {
+                                json_res(404, r#"{"error":"Not found"}"#.to_owned())
+                            });
+                        }
                         let line = format!("{} {}", req.method(), req.uri().path());
                         n.hits.lock().unwrap().push(line);
                         Ok::<_, std::io::Error>(json_res(
@@ -775,6 +796,34 @@ fn live_core_chat_prepare_parity_oracle() {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .expect("NOEVIA_CORE_CHECKOUT must point to a noevia-core checkout (oracle must not skip)");
+    // port-6g: this oracle runs against the core named in chat-prepare-native-oracle-core.ref (one with the
+    // native turn-fence op, noevia-core#423), not the chat-prepare crate's older recording pin; the checkout
+    // must be that commit when it is a git checkout, and must carry the op either way.
+    let pin = include_str!("chat-prepare-native-oracle-core.ref").trim();
+    assert!(
+        pin.len() == 40 && pin.bytes().all(|b| b.is_ascii_hexdigit()),
+        "bad pin"
+    );
+    if core.join(".git").exists() {
+        let head = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&core)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .expect("git rev-parse");
+        assert_eq!(
+            String::from_utf8_lossy(&head.stdout).trim(),
+            pin,
+            "NOEVIA_CORE_CHECKOUT must be at the oracle pin"
+        );
+    }
+    let fence_src = std::fs::read_to_string(core.join("server/turn-fence.cjs")).unwrap_or_default();
+    let native_src =
+        std::fs::read_to_string(core.join("server/rust-chat-native.cjs")).unwrap_or_default();
+    assert!(
+        fence_src.contains("function startTurn(") && native_src.contains("'turn-fence'"),
+        "NOEVIA_CORE_CHECKOUT lacks the native turn-fence op"
+    );
     for rel in [
         "server/chat.cjs",
         "server/rust-chat-native.cjs",
@@ -898,7 +947,7 @@ fn live_core_chat_prepare_parity_oracle() {
           toolGate: c.toolGate ? serverRequire('tool-gate.cjs').createToolGate({ enabled: () => true, isWriteTool: () => false,
             decide: async () => { throw new Error('decision service must not be asked'); }, log: (entry) => logs.push(['tool-gate', entry]) }) : null,
           brainContext: { enabled: () => false, chats: () => [], read: () => null, maxChars: () => 2000 },
-          nativeHandoff: { requested: () => true, capabilities: () => new Set(['skills', 'once']), supervising: () => false },
+          nativeHandoff: { requested: () => true, capabilities: () => new Set(['skills', 'once', 'turn-fence']), supervising: () => false },
         });
 
         const res = new EventEmitter();
@@ -906,12 +955,17 @@ fn live_core_chat_prepare_parity_oracle() {
         res.writeHead = (s) => { res.status = s; res.headersSent = true; };
         res.write = (chunk) => { res.chunks.push(String(chunk)); };
         res.end = () => { res.writableEnded = true; };
-        const req = { headers: { 'x-noevia-chat-handoff': handoffSecret, 'x-noevia-chat-handoff-caps': 'skills,once' } };
+        const req = { headers: { 'x-noevia-chat-handoff': handoffSecret, 'x-noevia-chat-handoff-caps': 'skills,once,turn-fence' } };
         await handler.handleChat(req, res, c.body, { user: { id: 'qa-user', role: 'admin' } });
         const lines = res.chunks.join('').split('\n').map((l) => l.replace(/^data:\s*/, '').trim()).filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));
         const prepared = lines.find((e) => e.type === 'prepared') || null;
         const meta = lines.find((e) => e.type === 'meta') || null;
-        return { name: c.name, wsDir, status: res.status, jsonBody: res.jsonBody || null, prepared, logs, meta };
+        // port-6g: the token core handed off is its registry's newest for the chat (turn-fence.cjs), the one the
+        // native op answers for a turn the front prepares itself.
+        const fence = prepared?.chat?.turnFence ?? null;
+        const fenceLatest = fence === null ? null
+          : serverRequire('turn-fence.cjs').latest('qa-user', serverRequire('chat-lists.cjs').safeChatId(c.body.chatId), fence);
+        return { name: c.name, wsDir, status: res.status, jsonBody: res.jsonBody || null, prepared, logs, meta, fence, fenceLatest };
       }
 
       const cases = [
@@ -999,6 +1053,16 @@ fn live_core_chat_prepare_parity_oracle() {
         let ws_dir = Path::new(r.get("wsDir").as_str().unwrap());
         let frame = r.get("prepared");
         assert!(frame.is_object(), "{name}: expected prepared frame");
+        // port-6g: core hands off its newest-turn token (32 hex) and it is still the chat's newest.
+        let fence = frame.get("chat").get("turnFence").as_str().unwrap_or("");
+        assert!(
+            fence.len() == 32
+                && fence
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            "{name}: chat.turnFence {fence:?}"
+        );
+        assert_eq!(r.get("fenceLatest").as_bool(), Some(true), "{name}");
         port6d_oracle_checks(name, r);
         let body_json = match name {
             "auto_fast" => r#"{"chatId":"c1","message":"hi there","history":[]}"#,
@@ -1279,4 +1343,69 @@ fn port6d_oracle_checks(name: &str, r: &js_json::JValue) {
         }
         _ => assert!(kinds.is_empty(), "{name}: no decision logs"),
     }
+}
+
+/// port-6g (noevia-rs#566): every natively prepared turn with a chat asks core's registry for its
+/// turn fence (op `turn-fence`, once, with only the account, the chat as core keys it and a 32-hex
+/// turn id), as chat.cjs starts one for every turn (a newer turn ends an older turn's late
+/// approvals). A turn without writes is still served when core cannot answer (an older core). The
+/// write-turn branch (defer `turn-fence`) is the unit test port6g_turn_fence_helpers_fail_closed and
+/// the sandbox scenario (a Drive-like write toolbox needs a connected account).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_turns_take_core_s_turn_fence() {
+    let f = spawn_front(true, true, true, &[]).await;
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-fchat.1","message":"QA synthetic: hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(
+        f.node.hits.lock().unwrap().is_empty(),
+        "{:?}",
+        *f.node.hits.lock().unwrap()
+    );
+    {
+        let fences = f.node.fences.lock().unwrap();
+        assert_eq!(fences.len(), 1, "{fences:?}");
+        let asked = &fences[0];
+        assert_eq!(
+            asked["chat"], "qa-fchat1",
+            "the chat as core keys it (safeChatId)"
+        );
+        assert!(asked["user"].as_str().is_some_and(|u| !u.is_empty()));
+        let turn = asked["turn"].as_str().unwrap();
+        assert!(turn.len() == 32 && turn.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        assert_eq!(
+            asked.as_object().unwrap().len(),
+            3,
+            "user, chat and turn only: {asked}"
+        );
+    }
+
+    // Core cannot answer: a turn without writes is served as before.
+    f.node.fence_ok.store(false, Ordering::SeqCst);
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-fchat-2","message":"QA synthetic: hi again","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert_eq!(f.node.fences.lock().unwrap().len(), 2);
+    assert!(f.node.hits.lock().unwrap().is_empty());
+
+    // No chat: nothing to fence, nothing asked.
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"message":"QA synthetic: no chat","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert_eq!(f.node.fences.lock().unwrap().len(), 2);
 }
