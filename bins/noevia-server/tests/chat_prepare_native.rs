@@ -1408,3 +1408,105 @@ async fn native_turns_take_core_s_turn_fence() {
     assert_eq!(st, 200, "{sse}");
     assert_eq!(f.node.fences.lock().unwrap().len(), 2);
 }
+
+/// port-10: a project turn with no chat id is prepared natively: the turn streams with a new chat id
+/// of core's shape in its meta event, and the project's chat list holds core's entry for it (one write,
+/// nothing from Node). A turn core may refuse after making the chat (here: no model) goes to core with
+/// nothing written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_project_chat_is_native_and_writes_cores_entry_once() {
+    let f = spawn_front(true, true, true, &[]).await;
+    // Warm-up, as a fresh front's first turn adopts the loaded model.
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-warm","message":"QA synthetic: hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    let projects = r#"{"projects":[{"id":"proj-qa10","name":"QA port10","routing":"manual","model":"good","toolsMode":"manual","toolboxes":[],"files":[],"chats":[{"id":"qa-old","title":"QA old","updatedAt":5,"preview":""}],"instructionSkills":{}}]}"#;
+    std::fs::write(f.user_dir.join("projects.json"), projects).unwrap();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"proj-qa10","message":"QA synthetic: new project chat","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    // What the engine answers is not this test's (a second turn may meet the stub's lease, #691).
+    assert!(sse.contains(r#""type":"tools_scope""#), "{sse}");
+    assert!(
+        f.node.hits.lock().unwrap().is_empty(),
+        "a new project chat must not touch Node: {:?}",
+        *f.node.hits.lock().unwrap()
+    );
+    let meta = sse
+        .lines()
+        .find(|l| l.contains(r#""type":"meta""#))
+        .expect("meta event");
+    let meta = js_json::wtf16::parse(meta.trim().trim_start_matches("data:").trim()).unwrap();
+    let id = meta.get("chatId").as_str().expect("meta chatId").to_owned();
+    let rest = id.strip_prefix("p-").unwrap();
+    let (ms, tail) = rest.split_once('-').unwrap();
+    assert!(ms.parse::<i64>().is_ok() && tail.len() == 6, "{id}");
+    let stored =
+        js_json::wtf16::parse(&std::fs::read_to_string(f.user_dir.join("projects.json")).unwrap())
+            .unwrap();
+    let js_json::JValue::Arr(list) = stored.get("projects") else {
+        panic!("projects")
+    };
+    let js_json::JValue::Arr(chats) = list[0].get("chats").clone() else {
+        panic!("chats")
+    };
+    assert_eq!(chats.len(), 2, "{chats:?}");
+    let entry = &chats[0];
+    assert_eq!(entry.get("id").as_str(), Some(id.as_str()));
+    assert_eq!(entry.get("title").as_str(), Some("New task"));
+    assert_eq!(entry.get("preview").as_str(), Some(""));
+    assert!(entry.get("updatedAt").as_num().is_some());
+    let js_json::JValue::Obj(fields) = entry else {
+        panic!("entry")
+    };
+    let keys: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys, ["id", "title", "updatedAt", "preview"]);
+    assert_eq!(chats[1].get("id").as_str(), Some("qa-old"));
+
+    // An empty chat id is none too (chat.cjs `body.chatId || null`).
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"proj-qa10","chatId":"","message":"QA synthetic: second","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(f.node.hits.lock().unwrap().is_empty());
+    let stored = std::fs::read_to_string(f.user_dir.join("projects.json")).unwrap();
+    assert_eq!(stored.matches("\"New task\"").count(), 2, "{stored}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_project_chat_refusal_goes_to_core_with_nothing_written() {
+    let f = spawn_front(true, false, true, &[]).await;
+    let projects = r#"{"projects":[{"id":"proj-qa10","name":"QA port10","routing":"manual","toolsMode":"manual","toolboxes":[],"files":[],"chats":[],"instructionSkills":{}}]}"#;
+    std::fs::write(f.user_dir.join("projects.json"), projects).unwrap();
+    let (st, _) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"proj-qa10","message":"QA synthetic: no model","history":[]}"#,
+    )
+    .await;
+    assert_ne!(st, 200);
+    assert!(
+        !f.node.hits.lock().unwrap().is_empty(),
+        "the refusal must be core's"
+    );
+    assert_eq!(
+        std::fs::read_to_string(f.user_dir.join("projects.json")).unwrap(),
+        projects,
+        "nothing written by the front"
+    );
+}

@@ -421,17 +421,34 @@ where
     Some(Response::from_parts(parts, Body::new(Wire(rx, queued))))
 }
 
-/// Runs a turn prepared natively by [`crate::chat_prepare_native`] (no Core `/internal/chat/turn`
-/// relay): writes `pre_events` onto the NDJSON response stream, then runs [`chat_turn::native::run`]
-/// through the same [`FrontHost`] and [`Wire`] used for Core hand-offs.
-pub(crate) fn serve_prepared(
+/// A turn prepared natively by [`crate::chat_prepare_native`] (no Core `/internal/chat/turn` relay),
+/// checked and ready: `pre_events` are queued on the NDJSON response stream and [`Staged::start`] then
+/// runs [`chat_turn::native::run`] through the same [`FrontHost`] and [`Wire`] used for Core
+/// hand-offs. Everything that can fail is done (frame read, pre-handoff events queued, response built), nothing has run yet. Dropping it
+/// runs nothing; [`Staged::start`] cannot fail. The native preparation stages before a side effect
+/// it must not repeat (a new project chat's list entry), so nothing can defer after that effect.
+pub(crate) struct Staged {
+    app: Arc<App>,
+    user: String,
+    user_dir: PathBuf,
+    data_dir: PathBuf,
+    tx: mpsc::UnboundedSender<Bytes>,
+    queued: Arc<Queued>,
+    approvals: Arc<dyn Approvals>,
+    pre_events: Vec<JValue>,
+    frame: JValue,
+    parsed: Prepared,
+    res: Response<Body>,
+}
+
+pub(crate) fn stage_prepared(
     app: &Arc<App>,
     user: String,
     user_dir: PathBuf,
     data_dir: PathBuf,
     pre_events: Vec<JValue>,
     frame: JValue,
-) -> Option<Response<Body>> {
+) -> Option<Staged> {
     let parsed = Prepared::read(&frame).ok()?;
     let approvals = approvals(app);
     let (tx, rx) = mpsc::unbounded_channel();
@@ -447,8 +464,8 @@ pub(crate) fn serve_prepared(
         .header(header::CONTENT_TYPE, crate::chat_wire::NDJSON_TYPE)
         .body(Body::new(Wire(rx, Arc::clone(&queued))))
         .ok()?;
-    tokio::spawn(drive_prepared(
-        Arc::clone(app),
+    Some(Staged {
+        app: Arc::clone(app),
         user,
         user_dir,
         data_dir,
@@ -458,9 +475,28 @@ pub(crate) fn serve_prepared(
         pre_events,
         frame,
         parsed,
-        None,
-    ));
-    Some(res)
+        res,
+    })
+}
+
+impl Staged {
+    /// Runs the staged turn ([`chat_turn::native::run`] through [`FrontHost`] and [`Wire`]).
+    pub(crate) fn start(self) -> Response<Body> {
+        tokio::spawn(drive_prepared(
+            self.app,
+            self.user,
+            self.user_dir,
+            self.data_dir,
+            self.tx,
+            self.queued,
+            self.approvals,
+            self.pre_events,
+            self.frame,
+            self.parsed,
+            None,
+        ));
+        self.res
+    }
 }
 
 /// Strips a client's copy of the hand-off header (only the front may ask for one).
