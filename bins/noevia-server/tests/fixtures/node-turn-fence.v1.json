@@ -1,0 +1,3543 @@
+{
+ "coreRef": "2cddd495167174394057c619e93b89201b70261b",
+ "base": 1800000000000,
+ "consts": {
+  "CAP": 10000,
+  "HELD_TTL_MS": 300000,
+  "SKEW_MS": 60000
+ },
+ "cases": [
+  {
+   "name": "start: newest turn wins per account and chat",
+   "steps": [
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "out": "t1"
+    },
+    {
+     "op": "latest",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t1"
+     },
+     "out": true
+    },
+    {
+     "op": "known",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "out": true
+    },
+    {
+     "op": "known",
+     "user": "qa-user",
+     "chat": "qa-chat-2",
+     "out": false
+    },
+    {
+     "op": "known",
+     "user": "qa-user-2",
+     "chat": "qa-chat-1",
+     "out": false
+    },
+    {
+     "op": "latest",
+     "user": "qa-user-2",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t1"
+     },
+     "out": false
+    },
+    {
+     "op": "latest",
+     "user": "qa-user",
+     "chat": "qa-chat-2",
+     "token": {
+      "label": "t1"
+     },
+     "out": false
+    },
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "out": "t2"
+    },
+    {
+     "op": "latest",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t1"
+     },
+     "out": false
+    },
+    {
+     "op": "latest",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t2"
+     },
+     "out": true
+    },
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": "qa-chat-2",
+     "out": "t3"
+    },
+    {
+     "op": "latest",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t2"
+     },
+     "out": true
+    },
+    {
+     "op": "latest",
+     "user": "qa-user",
+     "chat": "qa-chat-2",
+     "token": {
+      "label": "t3"
+     },
+     "out": true
+    },
+    {
+     "op": "start",
+     "user": "qa-user-2",
+     "chat": "qa-chat-1",
+     "out": "t4"
+    },
+    {
+     "op": "latest",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t2"
+     },
+     "out": true
+    },
+    {
+     "op": "size",
+     "out": {
+      "size": 3,
+      "revocations": 0
+     }
+    }
+   ]
+  },
+  {
+   "name": "start: no account or no chat starts nothing",
+   "steps": [
+    {
+     "op": "start",
+     "user": "",
+     "chat": "qa-chat-1",
+     "out": null
+    },
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": "",
+     "out": null
+    },
+    {
+     "op": "start",
+     "user": null,
+     "chat": "qa-chat-1",
+     "out": null
+    },
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": null,
+     "out": null
+    },
+    {
+     "op": "start",
+     "user": 7,
+     "chat": "qa-chat-1",
+     "out": null
+    },
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": 7,
+     "out": null
+    },
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": [
+      "qa"
+     ],
+     "out": null
+    },
+    {
+     "op": "size",
+     "out": {
+      "size": 0,
+      "revocations": 0
+     }
+    },
+    {
+     "op": "known",
+     "user": "",
+     "chat": "",
+     "out": false
+    },
+    {
+     "op": "known",
+     "user": "qa-user",
+     "chat": null,
+     "out": false
+    }
+   ]
+  },
+  {
+   "name": "startTurn: idempotent only for the same turn while it is newest",
+   "steps": [
+    {
+     "op": "startTurn",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "out": "t1"
+    },
+    {
+     "op": "startTurn",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "out": "t1"
+    },
+    {
+     "op": "latest",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t1"
+     },
+     "out": true
+    },
+    {
+     "op": "startTurn",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "turn": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "out": "t2"
+    },
+    {
+     "op": "latest",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t1"
+     },
+     "out": false
+    },
+    {
+     "op": "startTurn",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "out": "t3"
+    },
+    {
+     "op": "startTurn",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "out": "t3"
+    },
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "out": "t4"
+    },
+    {
+     "op": "startTurn",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "out": "t5"
+    },
+    {
+     "op": "latest",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t4"
+     },
+     "out": false
+    },
+    {
+     "op": "latest",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t5"
+     },
+     "out": true
+    },
+    {
+     "op": "startTurn",
+     "user": "qa-user",
+     "chat": "qa-chat-2",
+     "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "out": "t6"
+    },
+    {
+     "op": "startTurn",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "out": "t5"
+    },
+    {
+     "op": "startTurn",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "turn": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+     "out": null
+    },
+    {
+     "op": "startTurn",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "out": null
+    },
+    {
+     "op": "startTurn",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "out": null
+    },
+    {
+     "op": "startTurn",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "turn": "gggggggggggggggggggggggggggggggg",
+     "out": null
+    },
+    {
+     "op": "startTurn",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+     "out": null
+    },
+    {
+     "op": "startTurn",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "turn": 7,
+     "out": null
+    },
+    {
+     "op": "startTurn",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "turn": null,
+     "out": null
+    },
+    {
+     "op": "startTurn",
+     "user": "",
+     "chat": "qa-chat-1",
+     "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "out": null
+    },
+    {
+     "op": "startTurn",
+     "user": "qa-user",
+     "chat": "",
+     "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "out": null
+    },
+    {
+     "op": "latest",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t5"
+     },
+     "out": true
+    },
+    {
+     "op": "size",
+     "out": {
+      "size": 2,
+      "revocations": 0
+     }
+    }
+   ]
+  },
+  {
+   "name": "latest: a malformed token is never the newest",
+   "steps": [
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "out": "t1"
+    },
+    {
+     "op": "latest",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "raw": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+     },
+     "out": false
+    },
+    {
+     "op": "latest",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "raw": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "out": false
+    },
+    {
+     "op": "latest",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "raw": 7
+     },
+     "out": false
+    },
+    {
+     "op": "latest",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "raw": null
+     },
+     "out": false
+    },
+    {
+     "op": "latest",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "raw": ""
+     },
+     "out": false
+    },
+    {
+     "op": "latest",
+     "user": "",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t1"
+     },
+     "out": false
+    },
+    {
+     "op": "latest",
+     "user": "qa-user",
+     "chat": "",
+     "token": {
+      "label": "t1"
+     },
+     "out": false
+    }
+   ]
+  },
+  {
+   "name": "restart: nothing survives",
+   "steps": [
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "out": "t1"
+    },
+    {
+     "op": "startTurn",
+     "user": "qa-user",
+     "chat": "qa-chat-2",
+     "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "out": "t2"
+    },
+    {
+     "op": "revoke",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "at": 1800000000010,
+     "out": null
+    },
+    {
+     "op": "size",
+     "out": {
+      "size": 2,
+      "revocations": 1
+     }
+    },
+    {
+     "op": "restart",
+     "out": null
+    },
+    {
+     "op": "known",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "out": false
+    },
+    {
+     "op": "latest",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t1"
+     },
+     "out": false
+    },
+    {
+     "op": "startTurn",
+     "user": "qa-user",
+     "chat": "qa-chat-2",
+     "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "out": "t3"
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "approvedAt": 1800000000005,
+     "now": 20,
+     "out": true
+    },
+    {
+     "op": "size",
+     "out": {
+      "size": 1,
+      "revocations": 0
+     }
+    }
+   ]
+  },
+  {
+   "name": "cap: past CAP chats the oldest is let go",
+   "steps": [
+    {
+     "op": "startTurn",
+     "user": "qa-user",
+     "chat": "qa-cap-turn",
+     "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "out": "t1"
+    },
+    {
+     "op": "startMany",
+     "user": "qa-user",
+     "prefix": "qa-cap-",
+     "n": 9999,
+     "out": null
+    },
+    {
+     "op": "size",
+     "out": {
+      "size": 10000,
+      "revocations": 0
+     }
+    },
+    {
+     "op": "known",
+     "user": "qa-user",
+     "chat": "qa-cap-turn",
+     "out": true
+    },
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": "qa-cap-0",
+     "out": "t2"
+    },
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": "qa-cap-new",
+     "out": "t3"
+    },
+    {
+     "op": "size",
+     "out": {
+      "size": 10000,
+      "revocations": 0
+     }
+    },
+    {
+     "op": "known",
+     "user": "qa-user",
+     "chat": "qa-cap-turn",
+     "out": false
+    },
+    {
+     "op": "known",
+     "user": "qa-user",
+     "chat": "qa-cap-0",
+     "out": true
+    },
+    {
+     "op": "known",
+     "user": "qa-user",
+     "chat": "qa-cap-1",
+     "out": true
+    },
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": "qa-cap-new-2",
+     "out": "t4"
+    },
+    {
+     "op": "known",
+     "user": "qa-user",
+     "chat": "qa-cap-1",
+     "out": false
+    },
+    {
+     "op": "known",
+     "user": "qa-user",
+     "chat": "qa-cap-2",
+     "out": true
+    },
+    {
+     "op": "latest",
+     "user": "qa-user",
+     "chat": "qa-cap-0",
+     "token": {
+      "label": "t2"
+     },
+     "out": true
+    },
+    {
+     "op": "startTurn",
+     "user": "qa-user",
+     "chat": "qa-cap-turn",
+     "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "out": "t5"
+    },
+    {
+     "op": "size",
+     "out": {
+      "size": 10000,
+      "revocations": 0
+     }
+    }
+   ]
+  },
+  {
+   "name": "held: lapses after HELD_TTL, refuses future answers past SKEW",
+   "steps": [
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "approvedAt": 1800000000000,
+     "now": 0,
+     "out": true
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "approvedAt": 1800000000000,
+     "now": 300000,
+     "out": true
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "approvedAt": 1800000000000,
+     "now": 300001,
+     "out": false
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "approvedAt": 1800000060000,
+     "now": 0,
+     "out": true
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "approvedAt": 1800000060001,
+     "now": 0,
+     "out": false
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "approvedAt": 0,
+     "now": 0,
+     "out": false
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "approvedAt": -1,
+     "now": 0,
+     "out": false
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "approvedAt": 1800000000000.5,
+     "now": 0,
+     "out": false
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "approvedAt": null,
+     "now": 0,
+     "out": false
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "approvedAt": "1800000000000",
+     "now": 0,
+     "out": false
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "approvedAt": 9007199254740992,
+     "now": 0,
+     "out": false
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "approvedAt": 1,
+     "now": -1799999999998,
+     "out": true
+    }
+   ]
+  },
+  {
+   "name": "revoke: ends every held approval answered at or before it",
+   "steps": [
+    {
+     "op": "revoke",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "at": 1800000000100,
+     "out": null
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "approvedAt": 1800000000099,
+     "now": 200,
+     "out": false
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "approvedAt": 1800000000100,
+     "now": 200,
+     "out": false
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "approvedAt": 1800000000101,
+     "now": 200,
+     "out": true
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-2",
+     "approvedAt": 1800000000099,
+     "now": 200,
+     "out": true
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user-2",
+     "chat": "qa-chat-1",
+     "approvedAt": 1800000000099,
+     "now": 200,
+     "out": true
+    },
+    {
+     "op": "revoke",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "at": 1800000000050,
+     "out": null
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "approvedAt": 1800000000060,
+     "now": 200,
+     "out": false
+    },
+    {
+     "op": "revoke",
+     "user": "qa-user",
+     "chat": null,
+     "at": 1800000000300,
+     "out": null
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-2",
+     "approvedAt": 1800000000250,
+     "now": 400,
+     "out": false
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-3",
+     "approvedAt": 1800000000300,
+     "now": 400,
+     "out": false
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-2",
+     "approvedAt": 1800000000301,
+     "now": 400,
+     "out": true
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user-2",
+     "chat": "qa-chat-2",
+     "approvedAt": 1800000000250,
+     "now": 400,
+     "out": true
+    },
+    {
+     "op": "size",
+     "out": {
+      "size": 0,
+      "revocations": 2
+     }
+    }
+   ]
+  },
+  {
+   "name": "revoke: a bad time is the clock now; a bad account or chat records nothing",
+   "steps": [
+    {
+     "op": "clock",
+     "at": 1000,
+     "out": null
+    },
+    {
+     "op": "revoke",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "at": 0,
+     "out": null
+    },
+    {
+     "op": "revoke",
+     "user": "qa-user",
+     "chat": "qa-chat-2",
+     "at": -5,
+     "out": null
+    },
+    {
+     "op": "revoke",
+     "user": "qa-user",
+     "chat": "qa-chat-3",
+     "at": 1800000000000.5,
+     "out": null
+    },
+    {
+     "op": "revoke",
+     "user": "qa-user",
+     "chat": "qa-chat-4",
+     "at": null,
+     "out": null
+    },
+    {
+     "op": "revoke",
+     "user": "qa-user",
+     "chat": "qa-chat-5",
+     "at": "default",
+     "out": null
+    },
+    {
+     "op": "revoke",
+     "user": "qa-user",
+     "chat": "qa-chat-6",
+     "at": "1800000005000",
+     "out": null
+    },
+    {
+     "op": "revoke",
+     "user": "qa-user",
+     "chat": "qa-chat-7",
+     "at": 9007199254740992,
+     "out": null
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "approvedAt": 1800000001000,
+     "now": 1500,
+     "out": false
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "approvedAt": 1800000001001,
+     "now": 1500,
+     "out": true
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-2",
+     "approvedAt": 1800000001000,
+     "now": 1500,
+     "out": false
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-3",
+     "approvedAt": 1800000001000,
+     "now": 1500,
+     "out": false
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-4",
+     "approvedAt": 1800000001001,
+     "now": 1500,
+     "out": true
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-5",
+     "approvedAt": 1800000001000,
+     "now": 1500,
+     "out": false
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-6",
+     "approvedAt": 1800000001000,
+     "now": 1500,
+     "out": false
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-chat-6",
+     "approvedAt": 1800000001001,
+     "now": 1500,
+     "out": true
+    },
+    {
+     "op": "size",
+     "out": {
+      "size": 0,
+      "revocations": 7
+     }
+    },
+    {
+     "op": "revoke",
+     "user": "",
+     "chat": "qa-chat-1",
+     "at": 1800000000000,
+     "out": null
+    },
+    {
+     "op": "revoke",
+     "user": "qa-user",
+     "chat": "",
+     "at": 1800000000000,
+     "out": null
+    },
+    {
+     "op": "revoke",
+     "user": 7,
+     "chat": "qa-chat-1",
+     "at": 1800000000000,
+     "out": null
+    },
+    {
+     "op": "revoke",
+     "user": "qa-user",
+     "chat": 7,
+     "at": 1800000000000,
+     "out": null
+    },
+    {
+     "op": "revoke",
+     "user": null,
+     "chat": null,
+     "at": 1800000000000,
+     "out": null
+    },
+    {
+     "op": "size",
+     "out": {
+      "size": 0,
+      "revocations": 7
+     }
+    }
+   ]
+  },
+  {
+   "name": "revoke cap: the oldest live revoke raises the floor",
+   "steps": [
+    {
+     "op": "revokeMany",
+     "user": "qa-user",
+     "prefix": "qa-rv-",
+     "n": 10001,
+     "at0": 1000,
+     "stepMs": 1,
+     "out": null
+    },
+    {
+     "op": "size",
+     "out": {
+      "size": 0,
+      "revocations": 10000
+     }
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user-9",
+     "chat": "qa-chat-1",
+     "approvedAt": 1800000001000,
+     "now": 20000,
+     "out": false
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user-9",
+     "chat": "qa-chat-1",
+     "approvedAt": 1800000001001,
+     "now": 20000,
+     "out": true
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-rv-0",
+     "approvedAt": 1800000001001,
+     "now": 20000,
+     "out": true
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-rv-1",
+     "approvedAt": 1800000001001,
+     "now": 20000,
+     "out": false
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-rv-1",
+     "approvedAt": 1800000001002,
+     "now": 20000,
+     "out": true
+    },
+    {
+     "op": "revoke",
+     "user": "qa-user",
+     "chat": "qa-rv-5",
+     "at": 1800000030000,
+     "out": null
+    },
+    {
+     "op": "revoke",
+     "user": "qa-user",
+     "chat": "qa-rv-new",
+     "at": 1800000030001,
+     "out": null
+    },
+    {
+     "op": "size",
+     "out": {
+      "size": 0,
+      "revocations": 10000
+     }
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user-9",
+     "chat": "qa-chat-1",
+     "approvedAt": 1800000001002,
+     "now": 30005,
+     "out": true
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user-9",
+     "chat": "qa-chat-1",
+     "approvedAt": 1800000001003,
+     "now": 30005,
+     "out": true
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-rv-5",
+     "approvedAt": 1800000029000,
+     "now": 30005,
+     "out": false
+    }
+   ]
+  },
+  {
+   "name": "revoke cap: revokes no approval can outlive are dropped, not floored",
+   "steps": [
+    {
+     "op": "revokeMany",
+     "user": "qa-user",
+     "prefix": "qa-old-",
+     "n": 10000,
+     "at0": 0,
+     "stepMs": 1,
+     "out": null
+    },
+    {
+     "op": "size",
+     "out": {
+      "size": 0,
+      "revocations": 10000
+     }
+    },
+    {
+     "op": "revoke",
+     "user": "qa-user",
+     "chat": "qa-late",
+     "at": 1800000370000,
+     "out": null
+    },
+    {
+     "op": "size",
+     "out": {
+      "size": 0,
+      "revocations": 1
+     }
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user-9",
+     "chat": "qa-chat-1",
+     "approvedAt": 1800000369989,
+     "now": 370004,
+     "out": true
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qa-old-9999",
+     "approvedAt": 1800000369989,
+     "now": 370004,
+     "out": true
+    },
+    {
+     "op": "revokeMany",
+     "user": "qa-user",
+     "prefix": "qa-mid-",
+     "n": 10000,
+     "at0": 360000,
+     "stepMs": 0,
+     "out": null
+    },
+    {
+     "op": "size",
+     "out": {
+      "size": 0,
+      "revocations": 10000
+     }
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user-9",
+     "chat": "qa-chat-1",
+     "approvedAt": 1800000360000,
+     "now": 360010,
+     "out": false
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user-9",
+     "chat": "qa-chat-1",
+     "approvedAt": 1800000360001,
+     "now": 360010,
+     "out": false
+    }
+   ]
+  },
+  {
+   "name": "fence: open only for the newest turn, not deleted, not aborted, held in force, inner open",
+   "steps": [
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "out": "t1"
+    },
+    {
+     "op": "fenceOpen",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t1"
+     },
+     "deleted": false,
+     "aborted": false,
+     "held": null,
+     "inner": null,
+     "now": 0,
+     "out": {
+      "open": true,
+      "innerStarted": false
+     }
+    },
+    {
+     "op": "fenceOpen",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t1"
+     },
+     "deleted": true,
+     "aborted": false,
+     "held": null,
+     "inner": null,
+     "now": 0,
+     "out": {
+      "open": false,
+      "innerStarted": false
+     }
+    },
+    {
+     "op": "fenceOpen",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t1"
+     },
+     "deleted": "throws",
+     "aborted": false,
+     "held": null,
+     "inner": null,
+     "now": 0,
+     "out": {
+      "open": false,
+      "innerStarted": false
+     }
+    },
+    {
+     "op": "fenceOpen",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t1"
+     },
+     "aborted": false,
+     "held": null,
+     "inner": null,
+     "now": 0,
+     "out": {
+      "open": false,
+      "innerStarted": false
+     }
+    },
+    {
+     "op": "fenceOpen",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t1"
+     },
+     "deleted": 0,
+     "aborted": false,
+     "held": null,
+     "inner": null,
+     "now": 0,
+     "out": {
+      "open": false,
+      "innerStarted": false
+     }
+    },
+    {
+     "op": "fenceOpen",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t1"
+     },
+     "deleted": false,
+     "aborted": true,
+     "held": null,
+     "inner": null,
+     "now": 0,
+     "out": {
+      "open": false,
+      "innerStarted": false
+     }
+    },
+    {
+     "op": "fenceOpen",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t1"
+     },
+     "deleted": false,
+     "aborted": false,
+     "held": {
+      "approvedAt": 1800000000000
+     },
+     "inner": null,
+     "now": 10,
+     "out": {
+      "open": true,
+      "innerStarted": false
+     }
+    },
+    {
+     "op": "fenceOpen",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t1"
+     },
+     "deleted": false,
+     "aborted": false,
+     "held": {
+      "approvedAt": 1800000000000
+     },
+     "inner": null,
+     "now": 300001,
+     "out": {
+      "open": false,
+      "innerStarted": false
+     }
+    },
+    {
+     "op": "fenceOpen",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t1"
+     },
+     "deleted": false,
+     "aborted": false,
+     "held": {
+      "approvedAt": null
+     },
+     "inner": null,
+     "now": 10,
+     "out": {
+      "open": false,
+      "innerStarted": false
+     }
+    },
+    {
+     "op": "fenceOpen",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t1"
+     },
+     "deleted": false,
+     "aborted": false,
+     "held": null,
+     "inner": true,
+     "now": 0,
+     "out": {
+      "open": true,
+      "innerStarted": true
+     }
+    },
+    {
+     "op": "fenceOpen",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t1"
+     },
+     "deleted": false,
+     "aborted": false,
+     "held": null,
+     "inner": false,
+     "now": 0,
+     "out": {
+      "open": false,
+      "innerStarted": true
+     }
+    },
+    {
+     "op": "revoke",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "at": 1800000000005,
+     "out": null
+    },
+    {
+     "op": "fenceOpen",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t1"
+     },
+     "deleted": false,
+     "aborted": false,
+     "held": {
+      "approvedAt": 1800000000000
+     },
+     "inner": null,
+     "now": 10,
+     "out": {
+      "open": false,
+      "innerStarted": false
+     }
+    },
+    {
+     "op": "fenceOpen",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t1"
+     },
+     "deleted": false,
+     "aborted": false,
+     "held": null,
+     "inner": null,
+     "now": 10,
+     "out": {
+      "open": true,
+      "innerStarted": false
+     }
+    },
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "out": "t2"
+    },
+    {
+     "op": "fenceOpen",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "label": "t1"
+     },
+     "deleted": false,
+     "aborted": false,
+     "held": null,
+     "inner": true,
+     "now": 0,
+     "out": {
+      "open": false,
+      "innerStarted": true
+     }
+    },
+    {
+     "op": "fenceOpen",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "token": {
+      "raw": "nope"
+     },
+     "deleted": false,
+     "aborted": false,
+     "held": null,
+     "inner": null,
+     "now": 0,
+     "out": {
+      "open": false,
+      "innerStarted": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "op turn-fence: the front-prepared turn takes core's token (safeChatId keyed)",
+   "steps": [
+    {
+     "op": "opTurnFence",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-1",
+      "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "out": {
+      "status": 200,
+      "token": "t1"
+     }
+    },
+    {
+     "op": "opTurnFence",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-1",
+      "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "out": {
+      "status": 200,
+      "token": "t1"
+     }
+    },
+    {
+     "op": "opTurnFence",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-1",
+      "turn": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "out": {
+      "status": 200,
+      "token": "t2"
+     }
+    },
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "out": "t3"
+    },
+    {
+     "op": "opTurnFence",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-1",
+      "turn": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "out": {
+      "status": 200,
+      "token": "t4"
+     }
+    },
+    {
+     "op": "opTurnFence",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa/chat.9",
+      "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "out": {
+      "status": 200,
+      "token": "t5"
+     }
+    },
+    {
+     "op": "latest",
+     "user": "qa-user",
+     "chat": "qachat9",
+     "token": {
+      "label": "t5"
+     },
+     "out": true
+    },
+    {
+     "op": "opTurnFence",
+     "body": {
+      "user": "qa-user",
+      "chat": "///",
+      "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "out": {
+      "status": 400,
+      "token": null
+     }
+    },
+    {
+     "op": "opTurnFence",
+     "body": {
+      "user": "qa-user",
+      "chat": "",
+      "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "out": {
+      "status": 400,
+      "token": null
+     }
+    },
+    {
+     "op": "opTurnFence",
+     "body": {
+      "user": "qa-user",
+      "chat": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "out": {
+      "status": 400,
+      "token": null
+     }
+    },
+    {
+     "op": "opTurnFence",
+     "body": {
+      "user": "qa-user",
+      "chat": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "out": {
+      "status": 200,
+      "token": "t6"
+     }
+    },
+    {
+     "op": "opTurnFence",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-1",
+      "turn": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+     },
+     "out": {
+      "status": 400,
+      "token": null
+     }
+    },
+    {
+     "op": "opTurnFence",
+     "body": {
+      "user": "",
+      "chat": "qa-chat-1",
+      "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "out": {
+      "status": 400,
+      "token": null
+     }
+    },
+    {
+     "op": "opTurnFence",
+     "body": {
+      "user": "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu",
+      "chat": "qa-chat-1",
+      "turn": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "out": {
+      "status": 400,
+      "token": null
+     }
+    },
+    {
+     "op": "opTurnFence",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-1"
+     },
+     "out": {
+      "status": 400,
+      "token": null
+     }
+    },
+    {
+     "op": "size",
+     "out": {
+      "size": 3,
+      "revocations": 0
+     }
+    }
+   ]
+  },
+  {
+   "name": "execute: a write runs only inside its chat's fence",
+   "steps": [
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    },
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "out": "t1"
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "out": {
+      "status": 200,
+      "redeem": "aborted",
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "name": "qa_read",
+      "allowed": [
+       "qa_read"
+      ]
+     },
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "name": "qa_maybe",
+      "allowed": [
+       "qa_maybe"
+      ]
+     },
+     "out": {
+      "status": 200,
+      "redeem": "aborted",
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      }
+     },
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1!"
+     },
+     "fence": {
+      "chat": "qa-chat-1?",
+      "token": {
+       "label": "t1"
+      }
+     },
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    },
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "out": "t2"
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      }
+     },
+     "out": {
+      "status": 200,
+      "redeem": "aborted",
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "raw": "00000000000000000000000000000000"
+      }
+     },
+     "out": {
+      "status": 200,
+      "redeem": "aborted",
+      "sent": 0
+     }
+    },
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": "qa-chat-2",
+     "out": "t3"
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": {
+      "chat": "qa-chat-2",
+      "token": {
+       "label": "t3"
+      }
+     },
+     "out": {
+      "status": 200,
+      "redeem": "aborted",
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-unknown"
+     },
+     "fence": {
+      "chat": "qa-chat-2",
+      "token": {
+       "label": "t3"
+      }
+     },
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-unknown"
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      }
+     },
+     "out": {
+      "status": 200,
+      "redeem": "aborted",
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {},
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": ""
+     },
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "///"
+     },
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "name": "qa_read",
+      "allowed": [
+       "qa_read"
+      ]
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      }
+     },
+     "out": {
+      "status": 200,
+      "redeem": "aborted",
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-other",
+      "user": "qa-user-2"
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t2"
+      }
+     },
+     "out": {
+      "status": 200,
+      "redeem": "aborted",
+      "sent": 0
+     }
+    }
+   ]
+  },
+  {
+   "name": "execute: a malformed fence or held is refused before anything runs",
+   "steps": [
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "out": "t1"
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": {
+      "chat": "qa-chat-1"
+     },
+     "out": {
+      "status": 400,
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "raw": "QA"
+      }
+     },
+     "out": {
+      "status": 400,
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": {
+      "token": {
+       "label": "t1"
+      }
+     },
+     "out": {
+      "status": 400,
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": "qa",
+     "out": {
+      "status": 400,
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": 7,
+     "out": {
+      "status": 400,
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": [],
+     "out": {
+      "status": 400,
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": {
+      "chat": "",
+      "token": {
+       "label": "t1"
+      }
+     },
+     "out": {
+      "status": 400,
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": {
+      "chat": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "token": {
+       "label": "t1"
+      }
+     },
+     "out": {
+      "status": 400,
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      },
+      "approvedAt": 0
+     },
+     "out": {
+      "status": 400,
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      },
+      "approvedAt": -1
+     },
+     "out": {
+      "status": 400,
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      },
+      "approvedAt": 1.5
+     },
+     "out": {
+      "status": 400,
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      },
+      "approvedAt": "5"
+     },
+     "out": {
+      "status": 400,
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      },
+      "approvedAt": 9007199254740992
+     },
+     "out": {
+      "status": 400,
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "held": "yes"
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      }
+     },
+     "out": {
+      "status": 400,
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "held": 1
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      }
+     },
+     "out": {
+      "status": 400,
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "held": false
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      }
+     },
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "held": null
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      },
+      "approvedAt": null
+     },
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": 7
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      }
+     },
+     "out": {
+      "status": 400,
+      "sent": 0
+     }
+    }
+   ]
+  },
+  {
+   "name": "execute held: an approval answered after its client left",
+   "steps": [
+    {
+     "op": "clock",
+     "at": 1000,
+     "out": null
+    },
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "out": "t1"
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "held": true
+     },
+     "out": {
+      "status": 200,
+      "redeem": "aborted",
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "held": true
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      }
+     },
+     "out": {
+      "status": 200,
+      "redeem": "aborted",
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "held": true
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      },
+      "approvedAt": null
+     },
+     "out": {
+      "status": 200,
+      "redeem": "aborted",
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "held": true
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      },
+      "approvedAt": 1800000000900
+     },
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-unknown",
+      "held": true
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      },
+      "approvedAt": 1800000000900
+     },
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "held": true
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      },
+      "approvedAt": 1800000000900
+     },
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "held": true
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      },
+      "approvedAt": 1799999700999
+     },
+     "out": {
+      "status": 200,
+      "redeem": "aborted",
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "held": true
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      },
+      "approvedAt": 1799999701000
+     },
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "held": true
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      },
+      "approvedAt": 1800000061001
+     },
+     "out": {
+      "status": 200,
+      "redeem": "aborted",
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "held": true
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      },
+      "approvedAt": 1800000061000
+     },
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    },
+    {
+     "op": "revokeBridge",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-1"
+     },
+     "out": {
+      "status": 200,
+      "body": {
+       "revoked": true
+      }
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "held": true
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      },
+      "approvedAt": 1800000001000
+     },
+     "out": {
+      "status": 200,
+      "redeem": "aborted",
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "held": true
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      },
+      "approvedAt": 1800000000900
+     },
+     "out": {
+      "status": 200,
+      "redeem": "aborted",
+      "sent": 0
+     }
+    },
+    {
+     "op": "clock",
+     "at": 1001,
+     "out": null
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "held": true
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      },
+      "approvedAt": 1800000001001
+     },
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    },
+    {
+     "op": "revoke",
+     "user": "qa-user",
+     "chat": null,
+     "at": 1800000001001,
+     "out": null
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "held": true
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      },
+      "approvedAt": 1800000001001
+     },
+     "out": {
+      "status": 200,
+      "redeem": "aborted",
+      "sent": 0
+     }
+    },
+    {
+     "op": "revokeBridge",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa/chat-2."
+     },
+     "out": {
+      "status": 200,
+      "body": {
+       "revoked": true
+      }
+     }
+    },
+    {
+     "op": "heldInForce",
+     "user": "qa-user",
+     "chat": "qachat-2",
+     "approvedAt": 1800000001001,
+     "now": 1001,
+     "out": false
+    },
+    {
+     "op": "revokeBridge",
+     "body": {
+      "user": "qa-user"
+     },
+     "out": {
+      "status": 400,
+      "body": {
+       "error": "user and chat are required."
+      }
+     }
+    },
+    {
+     "op": "revokeBridge",
+     "body": {
+      "user": "",
+      "chat": "qa-chat-1"
+     },
+     "out": {
+      "status": 400,
+      "body": {
+       "error": "user and chat are required."
+      }
+     }
+    },
+    {
+     "op": "size",
+     "out": {
+      "size": 1,
+      "revocations": 3
+     }
+    }
+   ]
+  },
+  {
+   "name": "execute: newer turn, delete or cancel while the call is in flight closes the write",
+   "steps": [
+    {
+     "op": "clock",
+     "at": 1000,
+     "out": null
+    },
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": "qa-chat-1",
+     "out": "t1"
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t1"
+      }
+     },
+     "during": {
+      "op": "start",
+      "user": "qa-user",
+      "chat": "qa-chat-1"
+     },
+     "out": {
+      "status": 200,
+      "notRun": true,
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t2"
+      }
+     },
+     "during": {
+      "op": "tombstone",
+      "chats": [
+       "qa-chat-1"
+      ]
+     },
+     "out": {
+      "status": 200,
+      "notRun": true,
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t2"
+      }
+     },
+     "out": {
+      "status": 200,
+      "redeem": "aborted",
+      "sent": 0
+     }
+    },
+    {
+     "op": "tombstone",
+     "chats": [],
+     "out": null
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t2"
+      }
+     },
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1"
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t2"
+      }
+     },
+     "during": {
+      "op": "abort"
+     },
+     "out": {
+      "status": 200,
+      "notRun": true,
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "held": true
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t2"
+      },
+      "approvedAt": 1800000000999
+     },
+     "during": {
+      "op": "revokeBridge",
+      "body": {
+       "user": "qa-user",
+       "chat": "qa-chat-1"
+      }
+     },
+     "out": {
+      "status": 200,
+      "notRun": true,
+      "sent": 0
+     }
+    },
+    {
+     "op": "clock",
+     "at": 1001,
+     "out": null
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "held": true
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t2"
+      },
+      "approvedAt": 1800000001001
+     },
+     "during": {
+      "op": "clock",
+      "at": 301002
+     },
+     "out": {
+      "status": 200,
+      "notRun": true,
+      "sent": 0
+     }
+    },
+    {
+     "op": "clock",
+     "at": 1002,
+     "out": null
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "held": true
+     },
+     "fence": {
+      "chat": "qa-chat-1",
+      "token": {
+       "label": "t2"
+      },
+      "approvedAt": 1800000001002
+     },
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-1",
+      "name": "qa_read",
+      "allowed": [
+       "qa_read"
+      ]
+     },
+     "during": {
+      "op": "start",
+      "user": "qa-user",
+      "chat": "qa-chat-1"
+     },
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    }
+   ]
+  },
+  {
+   "name": "grant handles: single use, bound to account, chat, scope and exchange",
+   "steps": [
+    {
+     "op": "grant",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-g"
+     },
+     "out": {
+      "status": 200,
+      "granted": true,
+      "handle": "h1"
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-g"
+     },
+     "grant": {
+      "handle": "h1"
+     },
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-g"
+     },
+     "grant": {
+      "handle": "h1"
+     },
+     "out": {
+      "status": 200,
+      "redeem": "refused",
+      "sent": 0
+     }
+    },
+    {
+     "op": "grant",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-g"
+     },
+     "out": {
+      "status": 200,
+      "granted": true,
+      "handle": "h2"
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-g",
+      "user": "qa-user-2"
+     },
+     "grant": {
+      "handle": "h2"
+     },
+     "out": {
+      "status": 200,
+      "redeem": "refused",
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-g"
+     },
+     "grant": {
+      "handle": "h2"
+     },
+     "out": {
+      "status": 200,
+      "redeem": "refused",
+      "sent": 0
+     }
+    },
+    {
+     "op": "grant",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-g"
+     },
+     "out": {
+      "status": 200,
+      "granted": true,
+      "handle": "h3"
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-g"
+     },
+     "grant": {
+      "handle": "h3",
+      "chat": "qa-chat-h"
+     },
+     "out": {
+      "status": 200,
+      "redeem": "refused",
+      "sent": 0
+     }
+    },
+    {
+     "op": "grant",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-g"
+     },
+     "out": {
+      "status": 200,
+      "granted": true,
+      "handle": "h4"
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-g"
+     },
+     "grant": {
+      "handle": "h4",
+      "scope": "qa-scope-2"
+     },
+     "out": {
+      "status": 200,
+      "redeem": "refused",
+      "sent": 0
+     }
+    },
+    {
+     "op": "grant",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-g"
+     },
+     "out": {
+      "status": 200,
+      "granted": true,
+      "handle": "h5"
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-g",
+      "exchangeKey": "qa-x-2"
+     },
+     "grant": {
+      "handle": "h5"
+     },
+     "out": {
+      "status": 200,
+      "redeem": "refused",
+      "sent": 0
+     }
+    },
+    {
+     "op": "grant",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-g"
+     },
+     "out": {
+      "status": 200,
+      "granted": true,
+      "handle": "h6"
+     }
+    },
+    {
+     "op": "clock",
+     "at": 300000,
+     "out": null
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-g"
+     },
+     "grant": {
+      "handle": "h6"
+     },
+     "out": {
+      "status": 200,
+      "redeem": "refused",
+      "sent": 0
+     }
+    },
+    {
+     "op": "grant",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-g"
+     },
+     "out": {
+      "status": 200,
+      "granted": true,
+      "handle": "h7"
+     }
+    },
+    {
+     "op": "clock",
+     "at": 599999,
+     "out": null
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-g"
+     },
+     "grant": {
+      "handle": "h7"
+     },
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    },
+    {
+     "op": "grant",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-g"
+     },
+     "out": {
+      "status": 200,
+      "granted": true,
+      "handle": "h8"
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-g",
+      "name": "space_page_save",
+      "allowed": [
+       "space_page_save"
+      ]
+     },
+     "grant": {
+      "handle": "h8"
+     },
+     "out": {
+      "status": 200,
+      "redeem": "refused",
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-g"
+     },
+     "grant": {
+      "handle": "h8"
+     },
+     "out": {
+      "status": 200,
+      "redeem": "refused",
+      "sent": 0
+     }
+    },
+    {
+     "op": "start",
+     "user": "qa-user",
+     "chat": "qa-chat-g",
+     "out": "t1"
+    },
+    {
+     "op": "grant",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-g"
+     },
+     "out": {
+      "status": 200,
+      "granted": true,
+      "handle": "h9"
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-g"
+     },
+     "grant": {
+      "handle": "h9"
+     },
+     "out": {
+      "status": 200,
+      "redeem": "aborted",
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-g"
+     },
+     "grant": {
+      "handle": "h9"
+     },
+     "fence": {
+      "chat": "qa-chat-g",
+      "token": {
+       "label": "t1"
+      }
+     },
+     "out": {
+      "status": 200,
+      "redeem": "refused",
+      "sent": 0
+     }
+    },
+    {
+     "op": "grant",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-g"
+     },
+     "out": {
+      "status": 200,
+      "granted": true,
+      "handle": "h10"
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-g"
+     },
+     "grant": {
+      "handle": "h10"
+     },
+     "fence": {
+      "chat": "qa-chat-g",
+      "token": {
+       "label": "t1"
+      }
+     },
+     "out": {
+      "status": 200,
+      "ran": true,
+      "failed": false,
+      "sent": 1
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-g"
+     },
+     "grant": {
+      "handle": "ffffffffffffffffffffffffffffffff"
+     },
+     "out": {
+      "status": 200,
+      "redeem": "refused",
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-g"
+     },
+     "grant": {
+      "handle": "QA"
+     },
+     "out": {
+      "status": 400,
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-g",
+      "exchangeKey": null
+     },
+     "grant": {
+      "handle": "ffffffffffffffffffffffffffffffff"
+     },
+     "out": {
+      "status": 400,
+      "sent": 0
+     }
+    },
+    {
+     "op": "grant",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-g"
+     },
+     "out": {
+      "status": 200,
+      "granted": true,
+      "handle": "h11"
+     }
+    },
+    {
+     "op": "restart",
+     "out": null
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-g"
+     },
+     "grant": {
+      "handle": "h11"
+     },
+     "out": {
+      "status": 200,
+      "redeem": "refused",
+      "sent": 0
+     }
+    },
+    {
+     "op": "grant",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-g",
+      "binding": "qa"
+     },
+     "out": {
+      "status": 400,
+      "granted": false,
+      "handle": null
+     }
+    },
+    {
+     "op": "grant",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-g",
+      "exchangeKey": ""
+     },
+     "out": {
+      "status": 400,
+      "granted": false,
+      "handle": null
+     }
+    },
+    {
+     "op": "grant",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-g",
+      "scope": "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+     },
+     "out": {
+      "status": 400,
+      "granted": false,
+      "handle": null
+     }
+    },
+    {
+     "op": "grant",
+     "body": {
+      "user": "qa-user",
+      "chat": ""
+     },
+     "out": {
+      "status": 400,
+      "granted": false,
+      "handle": null
+     }
+    }
+   ]
+  },
+  {
+   "name": "grant handles: room per account and in all",
+   "steps": [
+    {
+     "op": "grantMany",
+     "user": "qa-user",
+     "n": 65,
+     "out": {
+      "granted": 64
+     }
+    },
+    {
+     "op": "grant",
+     "body": {
+      "user": "qa-user-2",
+      "chat": "qa-chat-g"
+     },
+     "out": {
+      "status": 200,
+      "granted": true,
+      "handle": "h1"
+     }
+    },
+    {
+     "op": "grantMany",
+     "user": "qa-user-r0",
+     "n": 64,
+     "out": {
+      "granted": 64
+     }
+    },
+    {
+     "op": "grantMany",
+     "user": "qa-user-r1",
+     "n": 64,
+     "out": {
+      "granted": 64
+     }
+    },
+    {
+     "op": "grantMany",
+     "user": "qa-user-r2",
+     "n": 64,
+     "out": {
+      "granted": 64
+     }
+    },
+    {
+     "op": "grantMany",
+     "user": "qa-user-r3",
+     "n": 64,
+     "out": {
+      "granted": 64
+     }
+    },
+    {
+     "op": "grantMany",
+     "user": "qa-user-r4",
+     "n": 64,
+     "out": {
+      "granted": 64
+     }
+    },
+    {
+     "op": "grantMany",
+     "user": "qa-user-r5",
+     "n": 64,
+     "out": {
+      "granted": 64
+     }
+    },
+    {
+     "op": "grantMany",
+     "user": "qa-user-r6",
+     "n": 64,
+     "out": {
+      "granted": 64
+     }
+    },
+    {
+     "op": "grantMany",
+     "user": "qa-user-r7",
+     "n": 64,
+     "out": {
+      "granted": 64
+     }
+    },
+    {
+     "op": "grantMany",
+     "user": "qa-user-r8",
+     "n": 64,
+     "out": {
+      "granted": 64
+     }
+    },
+    {
+     "op": "grantMany",
+     "user": "qa-user-r9",
+     "n": 64,
+     "out": {
+      "granted": 64
+     }
+    },
+    {
+     "op": "grantMany",
+     "user": "qa-user-r10",
+     "n": 64,
+     "out": {
+      "granted": 64
+     }
+    },
+    {
+     "op": "grantMany",
+     "user": "qa-user-r11",
+     "n": 64,
+     "out": {
+      "granted": 64
+     }
+    },
+    {
+     "op": "grantMany",
+     "user": "qa-user-r12",
+     "n": 64,
+     "out": {
+      "granted": 64
+     }
+    },
+    {
+     "op": "grantMany",
+     "user": "qa-user-r13",
+     "n": 64,
+     "out": {
+      "granted": 64
+     }
+    },
+    {
+     "op": "grantMany",
+     "user": "qa-user-r14",
+     "n": 64,
+     "out": {
+      "granted": 63
+     }
+    },
+    {
+     "op": "grant",
+     "body": {
+      "user": "qa-user-r99",
+      "chat": "qa-chat-g"
+     },
+     "out": {
+      "status": 200,
+      "granted": false,
+      "handle": null
+     }
+    },
+    {
+     "op": "clock",
+     "at": 300000,
+     "out": null
+    },
+    {
+     "op": "grant",
+     "body": {
+      "user": "qa-user-r99",
+      "chat": "qa-chat-g"
+     },
+     "out": {
+      "status": 200,
+      "granted": true,
+      "handle": "h2"
+     }
+    },
+    {
+     "op": "grantMany",
+     "user": "qa-user",
+     "n": 65,
+     "out": {
+      "granted": 64
+     }
+    }
+   ]
+  },
+  {
+   "name": "execute: no redeem bridge answers unavailable, never unfenced",
+   "opts": {
+    "noRedeem": true
+   },
+   "steps": [
+    {
+     "op": "grant",
+     "body": {
+      "user": "qa-user",
+      "chat": "qa-chat-g"
+     },
+     "out": {
+      "status": 200,
+      "granted": true,
+      "handle": "h1"
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-g"
+     },
+     "grant": {
+      "handle": "h1"
+     },
+     "out": {
+      "status": 200,
+      "redeem": "unavailable",
+      "sent": 0
+     }
+    },
+    {
+     "op": "execute",
+     "body": {
+      "chatKey": "qa-chat-g"
+     },
+     "grant": {
+      "handle": "h1"
+     },
+     "out": {
+      "status": 200,
+      "redeem": "refused",
+      "sent": 0
+     }
+    }
+   ]
+  }
+ ]
+}
