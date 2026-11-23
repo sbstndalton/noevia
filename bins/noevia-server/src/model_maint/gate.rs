@@ -473,6 +473,11 @@ impl Gate {
             };
             buffer.push_str(&String::from_utf8_lossy(&chunk));
             while let Some(end) = buffer.find("\n\n") {
+                // The event's bytes, its blank line included, are bounded before the event is copied or
+                // parsed: an oversize event is not the gate's, so the lease fails closed (#3145).
+                if end + 2 > MAX_EVENT_BYTES {
+                    return Err(LeaseRefusal::unavailable());
+                }
                 let block: String = buffer.drain(..end + 2).collect();
                 let (mut event, mut data) = ("message", String::new());
                 for line in block.split('\n') {
@@ -1965,6 +1970,151 @@ mod tests {
         )
         .unwrap();
         assert!(!admin.busy());
+    }
+
+    /// The head of an event stream answer (`text/event-stream`), then the parts, each on its own write.
+    fn stream_head() -> Vec<u8> {
+        b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n".to_vec()
+    }
+
+    /// A server answering every request with `parts` written one at a time, with a short pause between
+    /// them, so each part can reach the client as its own chunk.
+    async fn paced_stream(parts: Vec<Vec<u8>>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let parts = parts.clone();
+                tokio::spawn(async move {
+                    let mut req = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let Ok(n) = sock.read(&mut buf).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        req.extend_from_slice(&buf[..n]);
+                        let text = String::from_utf8_lossy(&req).to_string();
+                        if let Some(end) = text.find("\r\n\r\n") {
+                            let len = text[..end]
+                                .lines()
+                                .find_map(|l| {
+                                    l.to_ascii_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                                })
+                                .unwrap_or(0);
+                            if req.len() >= end + 4 + len {
+                                break;
+                            }
+                        }
+                    }
+                    for part in parts {
+                        let _ = sock.write_all(&part).await;
+                        let _ = sock.flush().await;
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                    }
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    /// One complete `granted` event whose bytes, blank line included, are exactly `total` long. With
+    /// `multibyte` the padding is two-byte characters (an odd remainder gets one ASCII byte).
+    fn granted_event(total: usize, multibyte: bool) -> Vec<u8> {
+        const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+        let head = format!(
+            "event: granted\ndata: {{\"lease\":\"{TOKEN}\",\"model\":\"synthetic-model\",\"pad\":\""
+        );
+        let tail = "\"}\n\n";
+        let room = total - head.len() - tail.len();
+        let pad = if multibyte {
+            format!("{}{}", "\u{e9}".repeat(room / 2), "x".repeat(room % 2))
+        } else {
+            "x".repeat(room)
+        };
+        format!("{head}{pad}{tail}").into_bytes()
+    }
+
+    #[tokio::test]
+    async fn stream_event_at_the_cap_is_read_and_one_byte_over_is_refused() {
+        // A complete, valid `granted` event: only its size decides. The check runs before the parse.
+        let base = paced_stream(vec![stream_head(), granted_event(MAX_EVENT_BYTES, false)]).await;
+        assert!(matches!(lease_at(&base).await, Ok(Some(_))));
+        let base = paced_stream(vec![
+            stream_head(),
+            granted_event(MAX_EVENT_BYTES + 1, false),
+        ])
+        .await;
+        let refused = lease_at(&base).await.err().unwrap();
+        assert_eq!(refused.status, 502);
+        assert_eq!(refused.code, "engine_unavailable");
+    }
+
+    #[tokio::test]
+    async fn stream_event_cap_counts_bytes_not_characters() {
+        // Two-byte characters: this event has about half as many characters as bytes, so the cap is in bytes.
+        let base = paced_stream(vec![
+            stream_head(),
+            granted_event(MAX_EVENT_BYTES + 1, true),
+        ])
+        .await;
+        assert_eq!(
+            lease_at(&base).await.err().unwrap().code,
+            "engine_unavailable"
+        );
+        let base = paced_stream(vec![stream_head(), granted_event(MAX_EVENT_BYTES, true)]).await;
+        assert!(matches!(lease_at(&base).await, Ok(Some(_))));
+    }
+
+    #[tokio::test]
+    async fn oversize_stream_event_split_across_chunks_is_refused() {
+        let event = granted_event(MAX_EVENT_BYTES + 1, false);
+        let (first, rest) = event.split_at(10_000);
+        let base = paced_stream(vec![stream_head(), first.to_vec(), rest.to_vec()]).await;
+        assert_eq!(
+            lease_at(&base).await.err().unwrap().code,
+            "engine_unavailable"
+        );
+        // The same split at the cap is granted.
+        let event = granted_event(MAX_EVENT_BYTES, false);
+        let (first, rest) = event.split_at(10_000);
+        let base = paced_stream(vec![stream_head(), first.to_vec(), rest.to_vec()]).await;
+        assert!(matches!(lease_at(&base).await, Ok(Some(_))));
+    }
+
+    #[tokio::test]
+    async fn incomplete_stream_event_over_the_cap_is_refused() {
+        let mut open = b"event: queued\ndata: {\"position\":1,\"pad\":\"".to_vec();
+        open.extend(std::iter::repeat_n(b'x', MAX_EVENT_BYTES));
+        let base = paced_stream(vec![stream_head(), open]).await;
+        assert_eq!(
+            lease_at(&base).await.err().unwrap().code,
+            "engine_unavailable"
+        );
+    }
+
+    #[tokio::test]
+    async fn stream_cap_applies_per_event_not_to_the_total() {
+        // Many small queue events add up to more than the cap; each one is within it, so the grant stands.
+        let queued = format!(
+            "event: queued\ndata: {{\"position\":1,\"pad\":\"{}\"}}\n\n",
+            "x".repeat(400)
+        )
+        .into_bytes();
+        let mut all = Vec::new();
+        for _ in 0..60 {
+            all.extend_from_slice(&queued);
+        }
+        assert!(all.len() > MAX_EVENT_BYTES);
+        all.extend(granted_event(200, false));
+        let base = paced_stream(vec![stream_head(), all]).await;
+        assert!(matches!(lease_at(&base).await, Ok(Some(_))));
     }
 
     // NO_GATE_404_TESTS_BEGIN
