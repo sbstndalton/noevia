@@ -51,6 +51,7 @@ const TOKEN_HEADER: &str = "x-noevia-store-token";
 /// The authority's epoch and the Node incarnation every latch call carries.
 const EPOCH_HEADER: &str = "x-noevia-admission-epoch";
 const INCARNATION_HEADER: &str = "x-noevia-admission-incarnation";
+const LEASE_HEADER: &str = "x-noevia-lease";
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 /// Maximum buffered admission body. Larger refusals retain their status and retry metadata.
 pub const MAX_ANSWER_BYTES: usize = 1024 * 1024;
@@ -480,14 +481,16 @@ impl Admission {
             .into_iter()
             .flatten()
             .filter(|(k, v)| {
-                k.as_str() == "x-noevia-lease"
+                // Core sends `X-Noevia-Lease`; header names are case-insensitive.
+                k.eq_ignore_ascii_case(LEASE_HEADER)
                     && v.as_str().is_some_and(|t| {
                         !t.is_empty()
                             && t.len() <= 128
                             && t.bytes().all(|b| b.is_ascii_alphanumeric())
                     })
             })
-            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+            .filter_map(|(_, v)| Some((LEASE_HEADER.to_owned(), v.as_str()?.to_owned())))
+            .take(1)
             .collect();
         let until = sent + ttl;
         if tokio::time::Instant::now() >= until {
@@ -851,6 +854,36 @@ mod tests {
             .iter()
             .filter(|l| l.starts_with("DELETE"))
             .count()
+    }
+
+    /// Core's exact casing (noevia-core server/inference-gate-client.cjs `LEASE_HEADER`), noevia#3146.
+    const CORE_GRANT: &str =
+        r#"{"lease":"{ID}","ttlMs":300,"headers":{"X-Noevia-Lease":"abc123","X-Evil":"no"}}"#;
+
+    #[tokio::test]
+    async fn core_cased_lease_header_is_kept_and_lowercased() {
+        let (base, _state) = node((201, CORE_GRANT.into())).await;
+        let lease = admission(&base)
+            .enter(Ask::Engine { model: "m" }, &Cancel::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            lease.headers(),
+            &[("x-noevia-lease".to_owned(), "abc123".to_owned())]
+        );
+        lease.release().await;
+    }
+
+    #[tokio::test]
+    async fn a_bad_lease_value_is_still_dropped_whatever_the_case() {
+        let grant = r#"{"lease":"{ID}","ttlMs":300,"headers":{"X-NOEVIA-LEASE":"a b"}}"#;
+        let (base, _state) = node((201, grant.into())).await;
+        let lease = admission(&base)
+            .enter(Ask::Engine { model: "m" }, &Cancel::new())
+            .await
+            .unwrap();
+        assert!(lease.headers().is_empty());
+        lease.release().await;
     }
 
     #[tokio::test]
