@@ -10,15 +10,13 @@
 //! Diary's YAML tree read as JSON, converted with Python's `int()`/`float()` rules.
 //!
 //! Known differences from the Python:
-//! - D3: inputs beyond the entity-focus caps of `diary-entity-focus` (a word over 256 characters,
-//!   more than 8,192 words in a text, a 1 MiB message, 10,000 candidates) run as with
-//!   `retrieval.entity_focus` off for that exchange (no follow-up resolution, no focus, no
-//!   labels). Python's default path runs the focus on any input; its native leaf fails the
-//!   exchange instead. The fixtures pin the degraded output to Python's focus-off output when the
-//!   message or the earlier turns are over the caps. When only a retrieved row is (the focus
-//!   refuses it after the search), the search has used the focused pool (`top_k * 4`), a resolved
-//!   follow-up stays resolved, and the candidates go unfocused in vector order; when a loaded row
-//!   is over the caps, it does not count as naming the follow-up's name exactly.
+//! - D3 (changed by noevia-rs#699): inputs beyond the entity-focus caps of `diary-entity-focus` (a
+//!   word over 256 characters, more than 8,192 words in a text, a 1 MiB message, 10,000
+//!   candidates), in the message, the earlier turns or any retrieved row, are not answered here:
+//!   the build fails with [`ContextError::FocusCapacity`] and the caller declines, so Python
+//!   (whose focus runs on any input) answers. Running the exchange as with the focus off, as this
+//!   module did before, produced a context without the focus notes and labels that Python builds,
+//!   and a shadow comparison on a tenant with one such retrieved entry differed.
 //! - A negative `retrieval.top_k` is refused ([`ContextError::Config`]); Python would search
 //!   without a limit.
 //! - A configuration integer beyond i64 is an error; Python carries the big integer.
@@ -110,6 +108,9 @@ pub enum ContextError {
     Config(&'static str, ConvError),
     /// Entity focus refused its input for a reason other than its size caps (an internal fault).
     Focus(ef::Error),
+    /// Entity focus input beyond its size caps (message, earlier turns or a retrieved row): Python
+    /// processes it, so the caller declines instead of building a differing context.
+    FocusCapacity,
     /// Today's log or the standing sections could not be read.
     Store,
 }
@@ -120,12 +121,12 @@ pub struct Message {
     pub content: String,
 }
 
-/// D3: an entity-focus capacity refusal is "nothing found" (the exchange runs as with the focus
-/// off); any other refusal is a fault.
-fn capacity_is_none<T>(r: Result<T, ef::Error>) -> Result<Option<T>, ContextError> {
+/// D3: an entity-focus capacity refusal is [`ContextError::FocusCapacity`] (declined, so Python
+/// answers); any other refusal is a fault.
+fn focus_result<T>(r: Result<T, ef::Error>) -> Result<T, ContextError> {
     match r {
-        Ok(v) => Ok(Some(v)),
-        Err(ef::Error::Capacity) => Ok(None),
+        Ok(v) => Ok(v),
+        Err(ef::Error::Capacity) => Err(ContextError::FocusCapacity),
         Err(e) => Err(ContextError::Focus(e)),
     }
 }
@@ -405,8 +406,8 @@ impl Assembler<'_> {
         // #1505: only answered exchanges are replayed; the new message is appended last.
         let session = completed_exchanges(session_turns);
         // #173: "And what about <other name>?" becomes the earlier question asked about that name.
-        // D3: a message beyond the entity-focus caps is left as is.
-        let resolved = capacity_is_none(follow_up::resolve(user_message, &session))?.flatten();
+        // D3: a message beyond the entity-focus caps is declined (Python resolves it).
+        let resolved = focus_result(follow_up::resolve(user_message, &session))?;
         let question = resolved
             .as_ref()
             .map_or(user_message, |r| r.standalone.as_str());
@@ -498,7 +499,7 @@ impl Assembler<'_> {
         let mut exact_loaded = false;
         if let Some(res) = &resolved {
             for r in &got.kept {
-                if capacity_is_none(names_exactly(r, &res.asked_name))?.unwrap_or(false) {
+                if focus_result(names_exactly(r, &res.asked_name))? {
                     exact_loaded = true;
                     break;
                 }
@@ -592,8 +593,8 @@ impl Assembler<'_> {
                 day: a.day.format("%Y-%m-%d").to_string(),
                 inclusive: a.inclusive,
             });
-            // D3: beyond the entity-focus caps the exchange runs as with the focus off.
-            capacity_is_none(ef::analyse(user_message, &earlier, anchor))?
+            // D3: beyond the entity-focus caps the request is declined (Python focuses it).
+            Some(focus_result(ef::analyse(user_message, &earlier, anchor))?)
         } else {
             None
         };
@@ -678,11 +679,8 @@ impl Assembler<'_> {
                     }
                     focus = Some(res);
                 }
-                // D3: rows beyond the caps. The search already ran with the focused pool; the
-                // candidates go unfocused, in vector order, and the trace shows the focus unchecked.
-                Err(ef::Error::Capacity) => {
-                    ranked.extend(1..=pyconv::slice_len(results.len(), candidate_k));
-                }
+                // D3: rows beyond the caps: declined, Python focuses them (noevia-rs#699).
+                Err(ef::Error::Capacity) => return Err(ContextError::FocusCapacity),
                 Err(e) => return Err(ContextError::Focus(e)),
             }
         } else {

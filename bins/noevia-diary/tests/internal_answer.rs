@@ -399,6 +399,38 @@ async fn a_refused_or_damaged_embedding_configuration_is_declined_without_any_ca
     );
 }
 
+/// noevia-rs#699: entity-focus input beyond its caps (a 300-character word) is declined with a reason
+/// code, so Python (which focuses any input) answers; no engine is called and nothing is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn input_beyond_the_entity_focus_caps_is_declined_with_a_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    build_tenant(root, true);
+    let (engine, _embed, seen) = stub_engines().await;
+    let app = Arc::new(noevia_diary::server::App::new(
+        noevia_diary::config::parse(&config(root, &engine, true)).unwrap(),
+    ));
+    let mut long_word = request("context", false);
+    long_word["message"] = json!(format!("What did Maya say about {}?", "k".repeat(300)));
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/internal/answer?tenant={UID}"))
+        .header("x-noevia-diary-control", "ctl")
+        .body(Body::from(long_word.to_string()))
+        .unwrap();
+    let resp = noevia_diary::server::handle(app.clone(), req).await;
+    assert_eq!(resp.status().as_u16(), 421);
+    assert_eq!(resp.headers().get("x-noevia-diary-decline").unwrap(), "1");
+    assert_eq!(
+        resp.headers().get("x-noevia-diary-decline-reason").unwrap(),
+        "entity_focus_capacity"
+    );
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "nothing was sent to any engine"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tenant_without_an_index_is_declined_and_no_file_appears() {
     let dir = tempfile::tempdir().unwrap();
