@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 use chrono::NaiveDate;
 use diary_core::assembler::{
-    Assembler, Hit, Search, SearchFailed, SearchOutcome, Store, StoreError,
+    Assembler, ContextError, Hit, Search, SearchFailed, SearchOutcome, Store, StoreError,
 };
 use diary_core::pyconv;
 use diary_core::retrieval_trace::RetrievalTrace;
@@ -220,24 +220,22 @@ fn every_case_matches_python() -> TestResult {
         .collect();
     for case in cases {
         let name = case["name"].as_str().unwrap_or("");
-        if row_level.contains(&name) {
-            row_level_degraded(case, prompt)?;
+        if row_level.contains(&name) || twins[name].is_string() {
+            // D3 (noevia-rs#699): Python focuses any input; beyond the entity-focus caps Rust declines.
+            declined_beyond_focus_caps(case, prompt)?;
             continue;
         }
-        let expected = match twins[name].as_str() {
-            // D3: the degraded case must produce exactly what Python produced with the focus off.
-            Some(twin) => &cases.iter().find(|c| c["name"] == twin).ok_or("twin")?["expected"],
-            None => &case["expected"],
-        };
-        run(case, expected, prompt)?;
+        run(case, &case["expected"], prompt)?;
     }
     assert!(twins.as_object().is_some_and(|t| t.len() == 6));
     Ok(())
 }
 
-/// D3 at row level: the focus refuses a retrieved row after the search. The exchange still builds;
-/// the trace shows the focus unchecked and the search used the focused pool (top_k * 4).
-fn row_level_degraded(case: &Value, system_prompt: &str) -> TestResult {
+/// D3: the focus refuses its input (the message, the earlier turns or a retrieved row) beyond its
+/// caps. The build fails with `FocusCapacity` and the caller declines, so Python answers: a
+/// context without the focus notes and labels would differ from Python's (noevia-rs#699).
+fn declined_beyond_focus_caps(case: &Value, system_prompt: &str) -> TestResult {
+    let name = case["name"].as_str().unwrap_or("?");
     let store = StubStore {
         spec: case["store"].clone(),
         raise_days: HashSet::new(),
@@ -255,17 +253,24 @@ fn row_level_degraded(case: &Value, system_prompt: &str) -> TestResult {
         local_reference: String::new(),
     };
     let day = NaiveDate::parse_from_str(case["day"].as_str().ok_or("day")?, "%Y-%m-%d")?;
-    let mut trace = RetrievalTrace::new();
-    let messages = asm.build(
+    let turns = case["session_turns"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mut trace = case["trace"]
+        .as_bool()
+        .unwrap_or(false)
+        .then(RetrievalTrace::new);
+    let built = asm.build(
         day,
         case["message"].as_str().ok_or("message")?,
-        &[],
-        None,
-        Some(&mut trace),
+        &turns,
+        case["today_header"].as_str(),
+        trace.as_mut(),
     );
-    assert!(messages.is_ok_and(|m| m.len() == 3));
-    let t = trace.to_json();
-    assert_eq!(t["focus"]["checked"], json!(false));
-    assert_eq!(search.calls.borrow()[0][1], json!(32));
+    assert!(
+        matches!(built, Err(ContextError::FocusCapacity)),
+        "{name}: expected a decline beyond the focus caps"
+    );
     Ok(())
 }

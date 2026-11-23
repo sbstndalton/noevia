@@ -179,6 +179,19 @@ pub(crate) fn internal_error() -> Response<Body> {
         .unwrap_or_default()
 }
 
+/// Names why a request was declined (a short code, never content): Python's shadow log shows it.
+pub const DECLINE_REASON_HEADER: &str = "x-noevia-diary-decline-reason";
+
+/// A decline that says why (noevia-rs#699).
+pub fn decline_because(reason: &'static str) -> Response<Body> {
+    let mut resp = decline();
+    resp.headers_mut().insert(
+        DECLINE_REASON_HEADER,
+        axum::http::HeaderValue::from_static(reason),
+    );
+    resp
+}
+
 pub fn decline() -> Response<Body> {
     Response::builder()
         .status(StatusCode::MISDIRECTED_REQUEST)

@@ -357,7 +357,7 @@ fn serve(
                     &json!({"messages": messages, "trace": trace.as_ref().map(RetrievalTrace::to_json)}),
                 )
             }
-            Err(_) => crate::server::decline(),
+            Err(e) => context_decline(&e),
         };
     }
     let messages = match handle.block_on(async {
@@ -370,7 +370,7 @@ fn serve(
         )
     }) {
         Ok(m) => m,
-        Err(_) => return crate::server::decline(),
+        Err(e) => return context_decline(&e),
     };
     // Python starts the exchange deadline after the context is built.
     let budget = Budget::new(None, None);
@@ -419,6 +419,18 @@ fn serve(
         resp = resp.header(k, v);
     }
     resp.body(Body::new(Frames(rx))).unwrap_or_default()
+}
+
+/// A context that could not be built is declined, so Python answers. Entity-focus input beyond
+/// its caps says so (noevia-rs#699): Python focuses any input, and a context built without the
+/// focus differed from Python's in shadow.
+fn context_decline(e: &ExchangeError) -> Response<Body> {
+    match e {
+        ExchangeError::Context(diary_core::assembler::ContextError::FocusCapacity) => {
+            crate::server::decline_because("entity_focus_capacity")
+        }
+        _ => crate::server::decline(),
+    }
 }
 
 /// The last event of a streamed answer: `answered` with the outcome, or `failed`.

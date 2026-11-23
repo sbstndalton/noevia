@@ -328,6 +328,39 @@ def fixed_cases():
         {"name": "relational_question", "message": f"Who is {g} {s}'s sister?", "rows": rows},
         {"name": "two_entities", "message": f"Did {g} {s} meet {o_g} {o_s}?", "rows": rows},
     ]
+    # noevia-rs#699: a SEEDED tenant (sandbox, today's synthetic exchanges are retrieved as entries) and a session of
+    # several answered exchanges. "Assistant" is a role word the entity focus must read as Python does.
+    stub = ("This is a short synthetic reply from the QA stub engine. It streams a few words at a time so the stop "
+            "button can be tried.")
+    p14_qs = ["What did I say about Assistant and Monday earlier?", "And what about November?",
+              "Remind me what we discussed about Because, While and Rather.", "Summarise the notes that mention Which.",
+              "What was the last thing about From?"]
+    # The configuration the live Diary sends (app config: "score_gap" is the JSON false there).
+    p14_cfg = {"context": {"max_today_tokens": 4500, "max_standing_tokens": 2200, "direct_past_days": 3,
+                           "max_direct_past_tokens": 1200},
+               "retrieval": {"top_k": 8, "max_context_tokens": 5200, "min_score": 0.3, "entity_focus": True,
+                             "entity_focus_margin": 0.05, "score_gap": False, "reindex_duty": "0.5"}}
+    p14_turns = [t for q in p14_qs for t in ({"role": "user", "content": q}, {"role": "companion", "content": stub})]
+    p14_rows = []
+    for i, (hh, q, sc) in enumerate([(11, p14_qs[2], 0.5369), (9, p14_qs[0], 0.5043), (13, p14_qs[4], 0.4734),
+                                     (10, p14_qs[1], 0.4234), (12, p14_qs[3], 0.4208)]):
+        p14_rows.append({"id": 700 + i, "day": "2026-11-23", "header": f"{hh:02d}:00", "score": sc,
+                         "text": f"[2026-11-23] ## Monday, November 23, 2026\n### {hh:02d}:00\n**Me:** {q}\n\n**Assistant:** {stub}"})
+    p14_rows.append({"id": 710, "day": "2026-11-16", "header": "09:00", "score": 0.3554,
+                     "text": "[2026-11-16] ## Monday, November 16, 2026\n### 09:00\n**Me:** QA synthetic note about the harbour park.\n\n**Assistant:** " + stub})
+    for name, msg, turns in [("p14_role_name_session", p14_qs[0], p14_turns),
+                             ("p14_role_name_fresh", p14_qs[0], []),
+                             ("p14_role_carried_follow_up", p14_qs[1], p14_turns + [
+                                 {"role": "user", "content": p14_qs[0]}, {"role": "companion", "content": stub}]),
+                             ("p14_role_other_word_session", "What did I say about Because earlier?", p14_turns)]:
+        cases.append({"name": name, "message": msg, "turns": turns, "rows": p14_rows, "cfg": p14_cfg})
+    # The production class: a retrieved chunk of a day written earlier holds one 302-character "word"
+    # (a pasted token) inside a long entry. Python focuses the pool and writes the notes and labels.
+    p14_long = {"id": 720, "day": "2026-11-16", "header": "10:00", "score": 0.41,
+                "text": "[2026-11-16] ## Monday, November 16, 2026\n### 10:00\n**Me:** pasted token " + "k" * 302
+                        + " and a long note. " + "Harbour park walk with the test dog. " * 300}
+    cases.append({"name": "p14_long_word_row", "message": p14_qs[0], "turns": p14_turns,
+                  "rows": p14_rows + [p14_long], "cfg": p14_cfg})
     out = []
     for c in cases:
         store = dict(base_store)
@@ -388,7 +421,8 @@ def main():
                                "long_word_message_untraced": "long_word_message_focus_off_untraced",
                                "many_words_message": "many_words_message_focus_off",
                                "many_words_message_untraced": "many_words_message_focus_off_untraced"},
-            "row_level_degraded": ["row_over_cap", "row_over_cap_untraced"]}
+            "row_level_degraded": ["row_over_cap", "row_over_cap_untraced", "p14_long_word_row",
+                                   "p14_long_word_row_untraced"]}
     OUT.write_text(json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     errors = sum(1 for c in cases if c["expected"]["error"])
     print(f"wrote {OUT} ({len(cases)} cases, {errors} raising)")
