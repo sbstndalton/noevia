@@ -394,3 +394,13 @@ def test_compare_reports_the_section_of_a_context_difference_without_content():
     assert "differing sections today;" in d and SECRET_WORD not in d
     # the question message and a plain text carry no section report
     assert "section" not in rust_answer.compare(msgs(same), [msgs(same)[0], msgs(same)[1], {"role": "user", "content": "R"}])
+
+
+def test_decline_reason_is_logged_as_a_plain_code_only():
+    class R:
+        def __init__(self, v):
+            self.headers = {} if v is None else {"x-noevia-diary-decline-reason": v}
+    assert rust_answer._decline_reason(R("entity_focus_capacity")) == "entity_focus_capacity"
+    assert rust_answer._decline_reason(R(None)) == ""
+    assert rust_answer._decline_reason(R("QA secret text here")) == ""
+    assert rust_answer._decline_reason(R("a" * 41)) == ""

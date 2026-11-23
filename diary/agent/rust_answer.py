@@ -296,7 +296,7 @@ class Shadow:
             self._settle("failed", type(exc).__name__)
             return
         if resp.status_code == 421 and resp.headers.get(DECLINE_HEADER.decode()) == "1":
-            self._settle("declined")
+            self._settle("declined", _decline_reason(resp))
             return
         if resp.status_code != 200:
             self._settle("refused", f"HTTP {resp.status_code}")
@@ -552,7 +552,7 @@ def answer(st, tenant_id: str, message: str, snap: Optional[Snapshot], day, extr
                                    extensions={"trace": trace}) as resp:
                     holder["response"] = resp
                     if resp.status_code == 421 and resp.headers.get(DECLINE_HEADER.decode()) == "1":
-                        raise _decline("declined", "")
+                        raise _decline("declined", _decline_reason(resp))
                     if resp.status_code >= 500:
                         # The Rust side may have called the model before failing: never a second answer.
                         raise LLMError(f"Rust answer failed: HTTP {resp.status_code}")
@@ -593,6 +593,16 @@ def answer(st, tenant_id: str, message: str, snap: Optional[Snapshot], day, extr
         raise
     _count_answer("rust")
     return result
+
+
+_REASON = re.compile(r"[a-z][a-z_]{0,39}\Z")
+
+
+def _decline_reason(resp) -> str:
+    """The short code the Rust process gives for a decline (x-noevia-diary-decline-reason), "" when
+    absent or not a plain code: it is logged, so nothing else gets through."""
+    value = str(resp.headers.get("x-noevia-diary-decline-reason", "")).strip()
+    return value if _REASON.match(value) else ""
 
 
 def _decline(outcome: str, reason: str) -> Declined:
