@@ -881,6 +881,7 @@ fn live_core_chat_prepare_parity_oracle() {
         if (c.roles) fs.writeFileSync(path.join(wsDir, 'auto-roles.json'), JSON.stringify(c.roles));
 
         const logs = [];
+        const saves = [];
         const handoffSecret = 'qa-oracle-handoff-secret-0123456789abcdef';
         const handler = createChatHandler({
           fs, path, crypto: require('node:crypto'), fetch: async () => { throw new Error('unexpected fetch'); },
@@ -903,7 +904,8 @@ fn live_core_chat_prepare_parity_oracle() {
           getProject: (id) => projects.find((p) => p.id === id) || null,
           getProvider: () => ({ id: 'default', label: 'Local inference', baseUrl: 'http://qa-engine.invalid', apiKey: '', shared: true, capabilities: { jsonSchemaParam: true } }),
           providerHeaders: () => ({}),
-          saveChats: () => {},
+          // port-10: the chat-list entry core makes for an id-less project turn, recorded.
+          saveChats: (pid, chats) => { saves.push([pid, JSON.parse(JSON.stringify(chats))]); return []; },
           endpointApproved: () => true,
           diaryHeaders: () => ({}),
           autoRoles: () => c.roles || null,
@@ -963,9 +965,9 @@ fn live_core_chat_prepare_parity_oracle() {
         // port-6g: the token core handed off is its registry's newest for the chat (turn-fence.cjs), the one the
         // native op answers for a turn the front prepares itself.
         const fence = prepared?.chat?.turnFence ?? null;
-        const fenceLatest = fence === null ? null
+        const fenceLatest = fence === null || typeof c.body.chatId !== 'string' ? null
           : serverRequire('turn-fence.cjs').latest('qa-user', serverRequire('chat-lists.cjs').safeChatId(c.body.chatId), fence);
-        return { name: c.name, wsDir, status: res.status, jsonBody: res.jsonBody || null, prepared, logs, meta, fence, fenceLatest };
+        return { name: c.name, wsDir, status: res.status, jsonBody: res.jsonBody || null, prepared, logs, meta, fence, fenceLatest, saves };
       }
 
       const cases = [
@@ -977,6 +979,7 @@ fn live_core_chat_prepare_parity_oracle() {
         { name: 'context_project', roles: { fast: 'good', smart: 'good' }, lastLoaded: 'good', projects: [{ id: 'cowork-chat-context-c6', name: 'Ctx', files: [{ name: 'a.txt', content: 'QA ctx text.' }] }], body: { spaceId: 'free', chatId: 'c6', message: 'Read a.txt', history: [] } },
         { name: 'gated_no_tools', toolGate: true, routingModes: true, systemOne: true, roles: null, lastLoaded: 'good', projects: [{ id: 'p8', name: 'P8', routing: 'manual', model: 'good', toolsMode: 'manual', toolboxes: [], files: [] }], body: { projectId: 'p8', chatId: 'pc8', message: 'hello gated', history: [] } },
         { name: 'system_one_precheck', toolGate: true, routingModes: true, systemOne: true, roles: { fast: 'good', smart: 'good' }, lastLoaded: 'good', projects: [{ id: 'p9', name: 'P9', routing: 'auto', toolsMode: 'manual', toolboxes: [], files: [] }], body: { projectId: 'p9', chatId: 'pc9', message: 'tell me a joke', history: [] } },
+        { name: 'new_project_chat', roles: null, lastLoaded: 'good', projects: [{ id: 'p10', name: 'P10', routing: 'manual', model: 'good', toolsMode: 'manual', toolboxes: [], files: [] }], body: { projectId: 'p10', message: 'hello new chat', history: [] } },
         { name: 'refuse_missing_project', roles: null, lastLoaded: 'good', projects: [], body: { projectId: 'missing', chatId: 'pm', message: 'hi', history: [] } },
         { name: 'refuse_no_model', roles: null, lastLoaded: null, body: { chatId: 'c7', message: 'hi', history: [] } },
       ];
@@ -1053,16 +1056,25 @@ fn live_core_chat_prepare_parity_oracle() {
         let ws_dir = Path::new(r.get("wsDir").as_str().unwrap());
         let frame = r.get("prepared");
         assert!(frame.is_object(), "{name}: expected prepared frame");
+        if name == "new_project_chat" {
+            port10_new_chat_checks(r);
+        } else {
+            assert_eq!(r.get("saves"), &js_json::JValue::Arr(Vec::new()), "{name}");
+        }
         // port-6g: core hands off its newest-turn token (32 hex) and it is still the chat's newest.
         let fence = frame.get("chat").get("turnFence").as_str().unwrap_or("");
+        // port-10: an id-less turn's fence is keyed on no chat; core hands none off (as the native op).
         assert!(
-            fence.len() == 32
-                && fence
-                    .bytes()
-                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            (name == "new_project_chat" && fence.is_empty())
+                || fence.len() == 32
+                    && fence
+                        .bytes()
+                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
             "{name}: chat.turnFence {fence:?}"
         );
-        assert_eq!(r.get("fenceLatest").as_bool(), Some(true), "{name}");
+        if name != "new_project_chat" {
+            assert_eq!(r.get("fenceLatest").as_bool(), Some(true), "{name}");
+        }
         port6d_oracle_checks(name, r);
         let body_json = match name {
             "auto_fast" => r#"{"chatId":"c1","message":"hi there","history":[]}"#,
@@ -1083,6 +1095,7 @@ fn live_core_chat_prepare_parity_oracle() {
             "system_one_precheck" => {
                 r#"{"projectId":"p9","chatId":"pc9","message":"tell me a joke","history":[]}"#
             }
+            "new_project_chat" => r#"{"projectId":"p10","message":"hello new chat","history":[]}"#,
             _ => unreachable!(),
         };
         let rows = (js_json::JValue::Undefined, js_json::JValue::Undefined);
@@ -1113,7 +1126,7 @@ fn live_core_chat_prepare_parity_oracle() {
         matched += 1;
     }
     let _ = std::fs::remove_dir_all(&tmp_dir);
-    assert_eq!(matched, 8, "all 8 live Core turns must match byte-for-byte");
+    assert_eq!(matched, 9, "all 9 live Core turns must match byte-for-byte");
 }
 
 fn decision_lines(f: &TestFront) -> String {
@@ -1509,4 +1522,54 @@ async fn new_project_chat_refusal_goes_to_core_with_nothing_written() {
         projects,
         "nothing written by the front"
     );
+}
+
+/// port-10: what core does for a project turn with no chat id, which the native preparation mirrors:
+/// one `saveChats(projectId, [{ id, title: 'New task', updatedAt, preview: '' }])` with an id of the
+/// shape `server_projects::chats::new_project_chat_id` makes, that id as the frame's chat id, context
+/// id and key and in the meta event, while the title and `record` read `body.chatId` (none).
+fn port10_new_chat_checks(r: &js_json::JValue) {
+    use js_json::JValue;
+    let JValue::Arr(saves) = r.get("saves") else {
+        panic!("saves")
+    };
+    assert_eq!(saves.len(), 1, "one chat-list save");
+    let JValue::Arr(call) = &saves[0] else {
+        panic!("call")
+    };
+    assert_eq!(call[0].as_str(), Some("p10"));
+    let JValue::Arr(metas) = &call[1] else {
+        panic!("metas")
+    };
+    assert_eq!(metas.len(), 1);
+    let JValue::Obj(fields) = &metas[0] else {
+        panic!("meta")
+    };
+    let keys: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys, ["id", "title", "updatedAt", "preview"], "core's meta");
+    assert_eq!(metas[0].get("title").as_str(), Some("New task"));
+    assert_eq!(metas[0].get("preview").as_str(), Some(""));
+    assert!(metas[0].get("updatedAt").as_num().is_some());
+    let id = metas[0].get("id").as_str().unwrap();
+    let (ms, tail) = id.strip_prefix("p-").unwrap().split_once('-').unwrap();
+    assert!(ms.parse::<i64>().is_ok(), "{id}");
+    // Math.random().toString(36).slice(2, 8): up to six base-36 digits (ours: always six).
+    assert!(
+        (1..=6).contains(&tail.len())
+            && tail
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase()),
+        "{id}"
+    );
+    let frame = r.get("prepared");
+    let chat = frame.get("chat");
+    for key in ["id", "contextId", "key"] {
+        assert_eq!(chat.get(key).as_str(), Some(id), "chat.{key}");
+    }
+    assert_eq!(chat.get("title").get("chatId").as_str(), Some(""));
+    assert_eq!(chat.get("title").get("listId").as_str(), Some("p10"));
+    assert_eq!(chat.get("grantScope").as_str(), Some("project:p10"));
+    assert_eq!(frame.get("turn").get("record"), &JValue::Bool(false));
+    assert_eq!(frame.get("turn").get("projectId").as_str(), Some("p10"));
+    assert_eq!(r.get("meta").get("chatId").as_str(), Some(id));
 }
