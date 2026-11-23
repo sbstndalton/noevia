@@ -3168,6 +3168,13 @@ printf '%s\n' "const SIBLING_PATH = '/internal/chat/tools/sibling';" > "$ex_core
 check "chat executor new/new: a sibling module's bridge call served by another Core module assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
 printf '%s\n' "// const SIBLING_PATH = '/internal/chat/tools/sibling';" > "$ex_core/rust-chat-sibling.cjs"; ex_try chat-sibling-comment
 check "chat executor mix: a Core module naming the sibling path only in a comment does not serve it" 'refused "calls /internal/chat/tools/sibling"'
+# noevia-rs#688: a sibling module calling a native op Core serves by op list (turn-fence) assembles; an op not listed is refused.
+rm -f "$ex_core/rust-chat-sibling.cjs"; printf '%s\n' 'const FENCE: &str = "/internal/chat/native/title-save";' > "$ex_rs/chat_sibling.rs"; ex_try chat-sibling-native-op
+check "chat executor new/new: a sibling module's call to a NATIVE_OPS op assembles (noevia-rs#688)" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+printf '%s\n' 'const FENCE: &str = "/internal/chat/native/made-up-op";' > "$ex_rs/chat_sibling.rs"; ex_try chat-sibling-native-op-unlisted
+check "chat executor mix: a sibling module's call to an op no op list names is refused" 'refused "the Rust front calls /internal/chat/native/made-up-op (bins/noevia-server/src/chat_sibling.rs) but no Core server module serves it"'
+printf '%s\n' 'const FENCE: &str = "/internal/chat/skills/title-save";' > "$ex_rs/chat_sibling.rs"; ex_try chat-sibling-native-op-wrong-list
+check "chat executor mix: a sibling module's op listed only under another prefix's list is refused" 'refused "the Rust front calls /internal/chat/skills/title-save"'
 rm -f "$ex_rs/chat_sibling.rs" "$ex_core/rust-chat-sibling.cjs" "$ex_rs/chat_native.rs"
 rm -f "$ex_rs/moved_executor.rs" "$ex_core/rust-chat-native.cjs"
 # Code executor
