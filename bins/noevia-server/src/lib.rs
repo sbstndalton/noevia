@@ -1568,6 +1568,21 @@ async fn handle(
                     reply::error(StatusCode::INTERNAL_SERVER_ERROR, "read error", false)
                 })
         }
+        // The refusal table (residual_fallback.rs TABLE): a method a route row leaves out, which Node
+        // answered with its 404 or 405 after its gate, is answered here, after the same gate. Last,
+        // so no handler above is second-guessed; only where no native handler takes the request.
+        None if whatwg
+            .as_deref()
+            .is_some_and(|p| residual_fallback::row_for(req.method().as_str(), p).is_some()) =>
+        {
+            let p = whatwg.unwrap_or_default();
+            match residual_fallback::row_for(req.method().as_str(), &p) {
+                Some(row) => {
+                    residual_fallback::serve(&app, req, p, residual_fallback::Kind::Row(row)).await
+                }
+                None => chat_edge::forward_node(&app, conn, req).await,
+            }
+        }
         // Node-owned: forwarded without a client-named lease (#2485).
         _ => chat_edge::forward_node(&app, conn, req).await,
     }

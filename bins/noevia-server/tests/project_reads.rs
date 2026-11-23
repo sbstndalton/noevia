@@ -483,14 +483,18 @@ async fn signed_out_other_tenant_and_other_methods_are_not_served() {
         (status, body.as_str()),
         (404, r#"{"error":"No such original"}"#)
     );
-    // Other methods and other `{*}/original` segments stay Node's (unreachable here: 502).
+    // Port 9: the methods the rows leave out are the refusal table's (core's 404).
     let h = headers(&f);
     for (m, path) in [
         ("POST", "/api/projects/p1/sources/text"),
         ("DELETE", "/api/projects/p1/uploads/original"),
-        ("GET", "/api/projects/p1/other/original?name=x"),
         ("POST", "/api/projects/p1/documents/pages?name=x"),
     ] {
+        let (status, _, _) = call(f.addr, m, path, &h, "").await;
+        assert_eq!(status, 404, "{m} {path}");
+    }
+    // Other `{*}/original` segments stay Node's (unreachable here: 502).
+    for (m, path) in [("GET", "/api/projects/p1/other/original?name=x")] {
         let (status, _, _) = call(f.addr, m, path, &h, "").await;
         assert_eq!(status, 502, "{m} {path} goes to Node");
     }
