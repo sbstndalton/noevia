@@ -694,10 +694,7 @@ async fn a_turn_reaches_cores_relay_with_the_secret_the_user_and_the_clients_own
         assert_eq!(res.status(), 404, "{method}");
         assert_eq!(text(res).await, r#"{"error":"not found"}"#, "{method}");
     }
-    for (method, path) in [
-        ("POST", "/api/chat/"),
-        ("POST", "/api/chatx"),
-    ] {
+    for (method, path) in [("POST", "/api/chat/"), ("POST", "/api/chatx")] {
         let (res, _c) = call(&f, method, path, &[], Vec::new(), true).await;
         let got = text(res).await;
         assert_eq!(

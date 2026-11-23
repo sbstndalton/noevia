@@ -256,8 +256,7 @@ async fn signed_out_get_and_other_methods_are_not_the_fronts() {
     assert_eq!(status, 401, "{body}");
     // Port 9: other methods are the refusal table's (core's 405), not the (dead) Node's.
     for m in ["GET", "PUT", "DELETE"] {
-        let (status, _, body) =
-            call(addr, m, "/api/models/presets/reload", Some(ADMIN), b"").await;
+        let (status, _, body) = call(addr, m, "/api/models/presets/reload", Some(ADMIN), b"").await;
         assert_eq!(status, 405, "{m}");
         assert_eq!(body, r#"{"error":"Method not allowed"}"#, "{m}");
     }

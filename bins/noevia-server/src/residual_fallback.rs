@@ -85,7 +85,8 @@ pub(crate) struct Row {
 /// The refusal table: 45 route rows whose unlisted methods still reached Node, where every core
 /// recorded (tests/fixtures/refusal-table: the paired core, front-core.ref, and core main) gives the
 /// same answer, and the answer depends only on the method, the role and the CSRF token (not on
-/// whether the project or chat exists or whose it is). The rows of [`STAYS_NODES`] do not fit that.
+/// whether the project or chat exists or whose it is). The recorded rows that do not fit that stay
+/// Node's: the tests' `STAYS_NODES`, with the reason.
 pub(crate) const TABLE: &[Row] = &[
     Row {
         path: "/api/chat",
@@ -403,12 +404,6 @@ pub(crate) const TABLE: &[Row] = &[
         member_read: None,
     },
 ];
-
-/// Recorded rows that stay Node's, with the reason.
-pub(crate) const STAYS_NODES: &[(&str, &str)] = &[(
-    "/api/models/autotune",
-    "the answer depends on the core: the paired core says 404 Auto-tune is unavailable, core main 405 Method not allowed",
-)];
 
 /// The table row a request takes: the route of its exact path (routes.toml, the most specific row), and
 /// a method that row does not list. A trailing slash is not this table's (it stays Node's).
@@ -747,7 +742,7 @@ fn credential_bypass() -> Response<Body> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 mod tests {
-    use super::{classify, classify_unrouted, row_answer, row_for, Kind, STAYS_NODES, TABLE};
+    use super::{classify, classify_unrouted, row_answer, row_for, Kind, TABLE};
     use serde_json::json;
 
     #[test]
@@ -789,6 +784,11 @@ mod tests {
         }
     }
 
+    /// Recorded rows that stay Node's, with the reason.
+    const STAYS_NODES: &[(&str, &str)] = &[(
+        "/api/models/autotune",
+        "the answer depends on the core: the paired core says 404 Auto-tune is unavailable, core main 405 Method not allowed",
+    )];
     const CASES: [&str; 2] = [
         include_str!("../tests/fixtures/refusal-table/cases.json"),
         include_str!("../tests/fixtures/refusal-table/cases-core-main.json"),
