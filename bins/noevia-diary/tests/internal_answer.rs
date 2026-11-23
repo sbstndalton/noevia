@@ -422,6 +422,87 @@ async fn a_tenant_without_an_index_is_declined_and_no_file_appears() {
     assert!(!index.exists());
 }
 
+/// Turn the synthetic tenant into an INDEX.md one (#695): its stored settings enable INDEX.md and
+/// `index` (if any) is its INDEX.md.
+fn make_index_tenant(root: &Path, index: Option<&[u8]>) {
+    let db =
+        rusqlite::Connection::open(root.join("users").join(UID).join("managed-diary.db")).unwrap();
+    db.execute(
+        "UPDATE meta SET value=? WHERE key='settings'",
+        [json!({"entry_layout": "daily", "index_enabled": true}).to_string()],
+    )
+    .unwrap();
+    if let Some(data) = index {
+        db.execute(
+            "INSERT INTO files VALUES ('INDEX.md',?,?,1.0)",
+            rusqlite::params![data, sha256(data)],
+        )
+        .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_index_tenant_gets_its_standing_sections_and_nothing_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    build_tenant(root, true);
+    let index = "# QA index\n\n## Months\n\n- [March 2031](2031-03.md)\n\n## Open Questions\n\n- [ ] QA: which kite colour?\nprose dropped\n";
+    make_index_tenant(root, Some(index.as_bytes()));
+    let (engine, _embed, _seen) = stub_engines().await;
+    let before = snapshot(root);
+    let app = Arc::new(noevia_diary::server::App::new(
+        noevia_diary::config::parse(&config(root, &engine, true)).unwrap(),
+    ));
+    let tenant = format!("?tenant={UID}");
+    let (status, bytes, _) = call(&app, &tenant, "ctl", false, &request("context", false)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    let block = v["messages"][1]["content"].as_str().unwrap();
+    // Python's parse_index + IndexFile.render (the empty Timeline section is scaffolded).
+    let standing = "=== STANDING SECTIONS (open questions, timeline of key events) ===\n# QA index\n\n## Months\n\n- [March 2031](2031-03.md)\n\n## Open Questions\n\n- [ ] QA: which kite colour?\n\n## Timeline of Key Events\n\n_None yet._\n\n=== END STANDING SECTIONS ===";
+    assert!(block.contains(standing), "{block}");
+    let (status, _, _) = call(&app, &tenant, "ctl", false, &request("answer", true)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(snapshot(root), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_index_md_over_the_caps_is_declined_before_any_model_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    build_tenant(root, true);
+    let huge = "-\n".repeat(20_001);
+    make_index_tenant(root, Some(huge.as_bytes()));
+    let (engine, _embed, seen) = stub_engines().await;
+    let app = Arc::new(noevia_diary::server::App::new(
+        noevia_diary::config::parse(&config(root, &engine, true)).unwrap(),
+    ));
+    for mode in ["context", "answer"] {
+        let (status, _, _) = call(
+            &app,
+            &format!("?tenant={UID}"),
+            "ctl",
+            false,
+            &request(mode, true),
+        )
+        .await;
+        assert_eq!(status.as_u16(), 421, "{mode}");
+    }
+    assert!(
+        !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r["path"].as_str().unwrap().ends_with("/chat/completions")),
+        "no model call"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tenant_that_is_not_ready_is_declined() {
     let dir = tempfile::tempdir().unwrap();

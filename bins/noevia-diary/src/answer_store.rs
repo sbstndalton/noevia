@@ -10,14 +10,19 @@
 //! (`tests/answer-store-fixtures.json`, from `tests/generate_answer_store_fixtures.py`) through
 //! these functions and compares them.
 //!
-//! # INDEX.md tenants are declined by construction
+//! # INDEX.md tenants
 //!
 //! Python enqueues an `index_month` entry, reads the standing sections and updates them when a
-//! tenant's INDEX.md is enabled. This side does none of that: `corpus::layout` returns `None` for
-//! a tenant with INDEX.md enabled, so a `Layout` (which every function here takes) can never
-//! describe one, and the route that builds the context declines such tenants before it gets here.
-//! Hence `standing_sections_text` is always empty, `index_enabled` is false and
+//! tenant's INDEX.md is enabled. The write side here (`log_exchange`, `AnswerStore`) does none of
+//! that: it takes a `Layout` from `corpus::layout`, which returns `None` for a tenant with
+//! INDEX.md enabled, so its routes decline such tenants before they get here. Hence
+//! `AnswerStore`'s `standing_sections_text` is always empty, `index_enabled` is false and
 //! `update_standing_sections` never has anything to do (`Ok(None)`).
+//!
+//! The read-only answer half (`/internal/answer`, noevia-rs#695) does serve INDEX.md tenants: it
+//! takes `corpus::answer_layout` and reads the standing sections with the free function
+//! `standing_sections_text` (it writes nothing; Python still saves and maintains INDEX.md).
+//! `tests/standing_sections.rs` replays recorded Python outcomes for it.
 //!
 //! # Known differences from Python
 //!
@@ -62,6 +67,61 @@ pub fn context_day_text(
     max_chars: i64,
 ) -> String {
     corpus::day_text_with(store, layout, day, max_chars, false)
+}
+
+/// `CorpusStore.get_standing_sections_text(max_chars)` for a tenant with INDEX.md enabled (the
+/// caller passes `corpus::answer_layout`'s flag; disabled is ""): INDEX.md parsed and rendered
+/// again (preamble, month links, sections) by `diary_index_transform`, which has source parity
+/// with Python's `parse_index` / `IndexFile.render`, then Python's cap:
+/// `if max_chars and len(out) > max_chars: out = out[:max_chars] + "\n…(standing sections truncated)"`.
+///
+/// `Err(Undetermined)` (the caller declines, so Python answers) where this side does not reproduce
+/// Python's text: a failed read (Python logs it and degrades to an empty INDEX.md; its exception
+/// set and the path check are not reproduced here, so this side does not guess), and an INDEX.md
+/// over the transform's caps (1 MiB / 20,000 lines, sections, fields), which Python still renders.
+/// Nothing is written and nothing is logged.
+pub fn standing_sections_text(
+    store: &Managed,
+    layout: &Layout,
+    index_enabled: bool,
+    max_chars: i64,
+) -> Result<String, Undetermined> {
+    if !index_enabled {
+        return Ok(String::new());
+    }
+    // backend.get_text: bytes decoded with errors="replace" (from_utf8_lossy, the same
+    // substitution of maximal subparts); a missing file is None.
+    let text = store
+        .get_text(&corpus::index_path(layout))
+        .map_err(|_| Undetermined)?;
+    let out = diary_index_transform::parse_index(text.as_deref())
+        .and_then(|idx| idx.render())
+        .map_err(|_| Undetermined)?;
+    Ok(cap_standing(out, max_chars))
+}
+
+const STANDING_TRUNCATED: &str = "\n…(standing sections truncated)";
+
+/// Python `if max_chars and len(out) > max_chars: out = out[:max_chars] + STANDING_TRUNCATED`
+/// (code points). 0 is no cap; a negative cap (never sent: it comes from a configured token
+/// budget) holds for every text and `out[:n]` then drops the last |n| characters.
+fn cap_standing(out: String, max_chars: i64) -> String {
+    let len = out.chars().count();
+    let kept = match max_chars {
+        0 => return out,
+        n if n > 0 => {
+            let n = usize::try_from(n).unwrap_or(usize::MAX);
+            if len <= n {
+                return out;
+            }
+            head_chars(&out, n)
+        }
+        n => {
+            let drop = usize::try_from(n.unsigned_abs()).unwrap_or(usize::MAX);
+            head_chars(&out, len.saturating_sub(drop))
+        }
+    };
+    format!("{kept}{STANDING_TRUNCATED}")
 }
 
 /// `memory_text` found a state whose Python result it does not reproduce.
