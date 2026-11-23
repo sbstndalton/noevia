@@ -15,8 +15,8 @@
 # /out/ bundle, so an overlaid image carries the binaries at the same paths without a pip install.
 FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS tenant-assertion
 # Merged decode-v1 Rust runtime dependency (noevia-rs#301); checksum verified below.
-ARG NOEVIA_RS_REF=c75a2f08429222ac643e1a316c5c295b5182b6a7
-ARG NOEVIA_RS_SHA256=202da47eb69f14486d957008071dda05b7725027df6afb22ba2d41a255ca95bc
+ARG NOEVIA_RS_REF=7a21516bb812b132e3df4c8d803ff6c85ee17bcf
+ARG NOEVIA_RS_SHA256=e2861ff759b89d41526acb346e615cce7a3239bfa1207893061ccb357ec4dfcb
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=2
 WORKDIR /src
 RUN --mount=type=secret,id=gh_read,required=true apt-get update -qq \
