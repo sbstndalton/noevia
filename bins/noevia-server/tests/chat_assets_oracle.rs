@@ -13,6 +13,13 @@
 //!
 //! MUST FAIL (never skip) when `NOEVIA_CORE_CHECKOUT` is unset or not at the pin.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
 use js_json::JValue;
 use noevia_server::chat_prepare_native::{
     unattached_images, unattached_pass, valid_turn_image_ids,
