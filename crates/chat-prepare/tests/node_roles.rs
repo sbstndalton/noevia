@@ -16,7 +16,7 @@ use chat_prepare::roles::{
     self, Classification, Halt, Preload, Reply, Role, Routing, Seam, Step, Turn,
 };
 use chat_prepare::router::{self, Answer, Rules};
-use chat_prepare::system_one::{self, Backend, Router, Start};
+use chat_prepare::system_one::{self, decision_deadline_from_env, Backend, Router, Start};
 use js_json::{wtf16, JValue};
 
 const FIXTURE: &str = include_str!("fixtures/node-roles.v1.json");
@@ -28,22 +28,22 @@ const BLOCKS: [(&str, &str, [f64; 2]); 4] = [
     (
         "wantsAuto",
         "5856ae86b0c5acc09063c17b80b4eaae92d487248193c4f90a3c24119dbda7f3",
-        [925.0, 934.0],
+        [938.0, 947.0],
     ),
     (
         "provider",
         "cbf084976224478229f237538242a2200e9a7e20d551458e6d7d7e4882c7abcc",
-        [1017.0, 1017.0],
+        [1030.0, 1030.0],
     ),
     (
         "recordResend",
         "ef0e3d8573b33a1cba00b0271b0478e288a7e6e1b9437ad60fc7a7ac1cbf1e3e",
-        [382.0, 389.0],
+        [389.0, 396.0],
     ),
     (
         "route",
-        "07eedce0e05e065fb64cd68d7495f8cf697994eb5cb9849402b6f874db2f849c",
-        [1064.0, 1173.0],
+        "445ffee83dbcfc42c9f66a2d59068f27a65cb7a2f132fd4a826c8c2f00891104",
+        [1077.0, 1191.0],
     ),
 ];
 
@@ -286,7 +286,7 @@ fn the_system_one_router_matches_node() {
                 wording: backend.get("wording"),
             }),
             precheck: c.get("precheck").as_bool() != Some(false),
-            deadline_ms: c.get("deadlineMs"),
+            deadline_ms: decision_deadline_from_env(c.get("deadlineEnv").as_str()).unwrap(),
             service_model,
         };
         let message = c.get("message").as_str().unwrap();
@@ -336,6 +336,30 @@ fn the_system_one_router_matches_node() {
         );
     }
     d.done("systemOne", 500);
+}
+
+#[test]
+fn the_decision_deadline_env_matches_node() {
+    let f = fixture();
+    let mut n = 0;
+    for c in items(&f, "deadlines") {
+        let got = decision_deadline_from_env(c.get("raw").as_str());
+        match c.get("ms") {
+            JValue::Num(ms) => assert_eq!(
+                got.as_ref().ok().map(|v| f64::from(*v)),
+                Some(*ms),
+                "{}",
+                stringify(c)
+            ),
+            _ => {
+                assert!(c.get("thrown").truthy(), "{}", stringify(c));
+                let e = got.expect_err(&stringify(c));
+                assert_eq!(e, c.get("message").as_str().unwrap());
+            }
+        }
+        n += 1;
+    }
+    assert!(n >= 15, "{n} deadline cases");
 }
 
 #[test]

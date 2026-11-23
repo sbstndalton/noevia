@@ -274,6 +274,11 @@ async fn server_main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // noevia-rs#687: the System One deadline in use (a number only), so a deploy shows it matches core.
+    println!(
+        "noevia-server: system one decision deadline {} ms",
+        config.system_one_deadline_ms
+    );
     for name in &config.retired {
         eprintln!(
             "noevia-server: warning: {name} is retired (sbstndalton/noevia#1071) and ignored; its routes are always the front's"

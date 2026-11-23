@@ -42,10 +42,41 @@ pub struct Router<'a> {
     pub backend: Option<Backend<'a>>,
     /// `precheck` (index.cjs leaves it at its default, true).
     pub precheck: bool,
-    /// `getDeadlineMs()` (the decision settings' `timeoutMs`).
-    pub deadline_ms: &'a JValue,
+    /// The decision call's deadline: [`decision_deadline_from_env`] of this process's
+    /// [`DECISION_DEADLINE_ENV`], read once at startup (core main 0c6f99f: no setting moves it).
+    pub deadline_ms: u32,
     /// `decision-models.cjs` `DECISION_SERVICE_REPORTED_MODEL`, the model id the service reports.
     pub service_model: &'a str,
+}
+
+/// `DECISION_DEADLINE_DEFAULT_MS`: the decision call's deadline when the env does not move it.
+pub const DECISION_DEADLINE_DEFAULT_MS: u32 = 250;
+/// `DECISION_DEADLINE_MIN_MS`: the lowest value the env may set.
+pub const DECISION_DEADLINE_MIN_MS: u32 = 50;
+/// `DECISION_DEADLINE_MAX_MS`: the highest value the env may set.
+pub const DECISION_DEADLINE_MAX_MS: u32 = 2000;
+/// `DECISION_DEADLINE_ENV`.
+pub const DECISION_DEADLINE_ENV: &str = "NOEVIA_RUST_MODEL_DECIDER_DEADLINE_MS";
+
+/// `decisionDeadlineFromEnv(env)`: the default when the variable is unset, the value when it is a
+/// plain integer of 1 to 5 ASCII digits inside 50..=2000; anything else (an empty value included)
+/// is an error and startup is refused. The message names only the variable and the range.
+///
+/// # Errors
+/// The variable is set to anything but such an integer.
+pub fn decision_deadline_from_env(raw: Option<&str>) -> Result<u32, String> {
+    let Some(raw) = raw else {
+        return Ok(DECISION_DEADLINE_DEFAULT_MS);
+    };
+    Some(raw)
+        .filter(|r| (1..=5).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|r| r.parse::<u32>().ok())
+        .filter(|n| (DECISION_DEADLINE_MIN_MS..=DECISION_DEADLINE_MAX_MS).contains(n))
+        .ok_or_else(|| {
+            format!(
+                "{DECISION_DEADLINE_ENV} must be an integer from {DECISION_DEADLINE_MIN_MS} to {DECISION_DEADLINE_MAX_MS}; refusing to start"
+            )
+        })
 }
 
 /// What [`Router::start`] asks of the caller.
@@ -222,7 +253,7 @@ impl Router<'_> {
             ("options", JValue::Arr(self.options())),
             (
                 "constraints",
-                JValue::obj([("deadlineMs", self.deadline_ms.clone())]),
+                JValue::obj([("deadlineMs", JValue::Num(f64::from(self.deadline_ms)))]),
             ),
             (
                 "fallback",

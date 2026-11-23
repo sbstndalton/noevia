@@ -1320,7 +1320,6 @@ fn port6d_oracle_checks(name: &str, r: &js_json::JValue) {
             let roles = js_json::wtf16::parse(r#"{"fast":"good","smart":"good"}"#).unwrap();
             let wording = JValue::from("standard");
             let id = JValue::from("decision-service");
-            let null = JValue::Null;
             let router = chat_prepare::system_one::Router {
                 roles: &roles,
                 enabled: true,
@@ -1329,7 +1328,7 @@ fn port6d_oracle_checks(name: &str, r: &js_json::JValue) {
                     wording: &wording,
                 }),
                 precheck: true,
-                deadline_ms: &null,
+                deadline_ms: chat_prepare::system_one::DECISION_DEADLINE_DEFAULT_MS,
                 service_model: "",
             };
             let chat_prepare::system_one::Start::Simple(c) = router.start("tell me a joke") else {
