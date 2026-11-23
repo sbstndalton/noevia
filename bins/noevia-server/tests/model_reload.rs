@@ -254,10 +254,12 @@ async fn signed_out_get_and_other_methods_are_not_the_fronts() {
     // Signed out: the front's own 401, before anything of the route.
     let (status, _, body) = call(addr, "POST", "/api/models/presets/reload", None, b"{}").await;
     assert_eq!(status, 401, "{body}");
-    // Other methods go to Node, which is dead here: 502 from the proxy, not an answer of the front.
+    // Port 9: other methods are the refusal table's (core's 405), not the (dead) Node's.
     for m in ["GET", "PUT", "DELETE"] {
-        let (status, _, _) = call(addr, m, "/api/models/presets/reload", Some(ADMIN), b"").await;
-        assert_eq!(status, 502, "{m}");
+        let (status, _, body) =
+            call(addr, m, "/api/models/presets/reload", Some(ADMIN), b"").await;
+        assert_eq!(status, 405, "{m}");
+        assert_eq!(body, r#"{"error":"Method not allowed"}"#, "{m}");
     }
     let _ = stop.send(());
 }

@@ -533,14 +533,14 @@ async fn signed_out_requests_are_refused_and_only_the_owned_methods_are_native()
         s, 400,
         "native recheck validates its body before reaching the dead engine"
     );
-    // Node keeps the methods not owned by the evidence routes.
-    for (m, p) in [
-        ("POST", "/api/models/evidence"),
-        ("GET", "/api/models/evidence/import"),
-        ("GET", "/api/models/evidence/recheck"),
+    // Port 9: the methods the evidence rows leave out are the refusal table's (core's answers).
+    for (m, p, want) in [
+        ("POST", "/api/models/evidence", 404),
+        ("GET", "/api/models/evidence/import", 405),
+        ("GET", "/api/models/evidence/recheck", 405),
     ] {
         let (s, ..) = call(addr, m, p, Some(ADMIN), b"{}").await;
-        assert_eq!(s, 502, "{m} {p}");
+        assert_eq!(s, want, "{m} {p}");
     }
     let _ = stop.send(());
 }

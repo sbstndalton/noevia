@@ -473,7 +473,7 @@ async fn nothing_is_written_and_signed_out_device_and_disabled_kinds_answer_like
         ("HEAD", "/api/models/estimate?model=m"),
         ("GET", "/api/models/estimate/?model=m"),
         ("GET", "/api/models/preset/suggest/?model=m"),
-        // #2210: GET evidence is the front's; the other methods of its path are Node's.
+        // #2210: GET evidence is the front's; port 9: its other methods are the refusal table's.
         ("POST", "/api/models/evidence?model=m"),
         ("PUT", "/api/models/inference-budget"),
     ] {
@@ -489,6 +489,8 @@ async fn nothing_is_written_and_signed_out_device_and_disabled_kinds_answer_like
                 } else {
                     405
                 }
+            } else if p.starts_with("/api/models/evidence?") {
+                404
             } else {
                 502
             },

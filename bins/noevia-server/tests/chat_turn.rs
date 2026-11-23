@@ -688,9 +688,13 @@ async fn a_turn_reaches_cores_relay_with_the_secret_the_user_and_the_clients_own
     // A WHATWG spelling of the same path is the same route; other methods and paths stay Node's.
     let (res, _c) = call(&f, "POST", "/api/x/../chat", &[], TURN.to_vec(), true).await;
     assert_eq!(res.status(), 200);
+    // Port 9: the methods the row leaves out are the refusal table's (core's 404).
+    for method in ["GET", "PUT"] {
+        let (res, _c) = call(&f, method, "/api/chat", &[], Vec::new(), true).await;
+        assert_eq!(res.status(), 404, "{method}");
+        assert_eq!(text(res).await, r#"{"error":"not found"}"#, "{method}");
+    }
     for (method, path) in [
-        ("GET", "/api/chat"),
-        ("PUT", "/api/chat"),
         ("POST", "/api/chat/"),
         ("POST", "/api/chatx"),
     ] {

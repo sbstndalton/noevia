@@ -569,10 +569,11 @@ async fn a_source_whose_text_is_gone_is_flagged_once_the_scan_has_looked() {
 async fn only_the_get_is_the_fronts() {
     let dir = data();
     let addr = front(dir.path()).await;
+    // Port 9: the other methods are the refusal table's (core's 404).
     for method in ["POST", "PUT", "DELETE"] {
         assert_eq!(
             call(addr, method, "/api/workspace", COOKIE_A).await.status,
-            502,
+            404,
             "{method}"
         );
     }
