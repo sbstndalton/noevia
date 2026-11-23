@@ -135,6 +135,13 @@
 //        process's process.versions and its resolved zone (Intl.DateTimeFormat().resolvedOptions().timeZone, ''
 //        when none) (track R5): the front answers get_current_time itself (NOEVIA_RUST_CURRENT_TIME) only while
 //        this Node's ICU and tz data are the ones its recording was made with, in the zone this process uses.
+//   POST /internal/chat/native/turn-fence        {user, chat, turn}    -> 200 {token} | 400 (port-6g, noevia-rs#566)
+//        a turn the front prepared itself (NOEVIA_RUST_CHAT_PREPARE) takes its chat's newest-turn token here, as
+//        chat.cjs takes one for its own turn (turn-fence.cjs start: the same token, the same revoke semantics), so a
+//        card of that turn answered after its client left runs only inside this process's fence. `chat` is the
+//        request's chatId (safeChatId applied here, as chat.cjs does); `turn` (32 hex) is the front's id of the turn:
+//        the same turn asking again gets the same token while it is the chat's newest. Fail closed: on any other
+//        answer the front hands the turn to chat.cjs (or, for a turn without write tools, serves it unfenced as before).
 //   POST /internal/chat/native/diary-journal     {user, handle, events, finish} -> 204 | 400 | 404 (track R16)
 //        a handed-off Diary extras preparation's recovery journal (rust-chat-journal.cjs): `events` (each with a
 //        text `type`) fed in order as chat.cjs `send` feeds it, then finished once with `finish`. 404: no journal is
@@ -215,7 +222,7 @@ const SCOPE_CAP = 200;
 const USAGE_PATH = '/internal/chat/usage';
 const PREFILL_PATH = '/internal/chat/prefill';
 const NATIVE_PREFIX = '/internal/chat/native/';
-const NATIVE_OPS = new Set(['health', 'load', 'tools-allowed', 'tools-unsupported', 'busy', 'title-auto-named', 'title-save', 'tool-used', 'supervise', 'runtime', 'diary-journal']);
+const NATIVE_OPS = new Set(['health', 'load', 'tools-allowed', 'tools-unsupported', 'busy', 'title-auto-named', 'title-save', 'tool-used', 'supervise', 'runtime', 'diary-journal', 'turn-fence']);
 // The most events one diary-journal call carries (the front sends what accumulated while its last call ran).
 const JOURNAL_EVENTS_CAP = 10000;
 const SKILLS_PREFIX = '/internal/chat/skills/';
@@ -632,6 +639,13 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
       let zone = '';
       try { zone = String(Intl.DateTimeFormat().resolvedOptions().timeZone ?? ''); } catch { zone = ''; }
       return json(res, 200, { node: v('node'), icu: v('icu'), tz: v('tz'), zone });
+    }
+    if (op === 'turn-fence') {
+      const raw = text(body?.chat, CHAT_ID_CAP);
+      const chat = raw ? require('./chat-lists.cjs').safeChatId(raw) : '';
+      const token = chat ? turnFence.startTurn(who, chat, body?.turn) : null;
+      if (!token) return json(res, 400, { error: 'chat and turn are required.' });
+      return json(res, 200, { token });
     }
     if (op === 'tool-used') {
       const name = text(body?.name, TOOL_NAME_CAP);

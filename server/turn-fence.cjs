@@ -25,6 +25,10 @@ const revokedAt = new Map();
 let floor = 0;
 const TOKEN = /^[0-9a-f]{32}$/;
 const newest = new Map();
+// port-6g: the front's own id of the turn that took each chat's newest token (startTurn), so the same native turn asking
+// twice gets its token back. Kept only beside its `newest` entry.
+const turnOf = new Map();
+const TURN = /^[0-9a-f]{32}$/;
 const keyOf = (userId, chatId) => JSON.stringify([userId, chatId]);
 const named = (v) => typeof v === 'string' && v.length > 0;
 
@@ -35,7 +39,21 @@ function start(userId, chatId) {
   const token = crypto.randomBytes(16).toString('hex');
   newest.delete(key);
   newest.set(key, token);
-  while (newest.size > CAP) newest.delete(newest.keys().next().value);
+  turnOf.delete(key);
+  while (newest.size > CAP) { const old = newest.keys().next().value; newest.delete(old); turnOf.delete(old); }
+  return token;
+}
+
+/** start() for a turn the front prepared itself (rust-chat-native.cjs op `turn-fence`): the same token, minted the same
+ *  way, as chat.cjs takes for its own turn. `turn` (32 hex) is the front's id of that turn: asked again for the same turn
+ *  while its token is still the chat's newest, the same token is answered; any other turn (or core's own) starts anew.
+ *  Null for anything malformed. */
+function startTurn(userId, chatId, turn) {
+  if (!named(userId) || !named(chatId) || typeof turn !== 'string' || !TURN.test(turn)) return null;
+  const key = keyOf(userId, chatId);
+  if (turnOf.get(key) === turn && newest.has(key)) return newest.get(key);
+  const token = start(userId, chatId);
+  if (token) turnOf.set(key, turn);
   return token;
 }
 
@@ -92,5 +110,5 @@ function fence(userId, chatId, token, { deleted = () => false, inner = null, sig
   };
 }
 
-module.exports = { start, latest, known, revoke, heldInForce, fence, TOKEN, CAP, HELD_TTL_MS, SKEW_MS,
+module.exports = { start, startTurn, TURN, latest, known, revoke, heldInForce, fence, TOKEN, CAP, HELD_TTL_MS, SKEW_MS,
   size: () => newest.size, revocations: () => revokedAt.size };
