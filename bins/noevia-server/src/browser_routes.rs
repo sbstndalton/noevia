@@ -348,7 +348,10 @@ mod tests {
     fn the_refused_methods_are_every_method_but_get_on_cores_paths() {
         assert!(refused_method("POST", "/api/projects/qa/browser"));
         for m in ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"] {
-            assert!(refused_method(m, &format!("/api/projects/qa/browser/{T}/cancel")), "{m}");
+            assert!(
+                refused_method(m, &format!("/api/projects/qa/browser/{T}/cancel")),
+                "{m}"
+            );
         }
         assert!(!refused_method("GET", "/api/projects/qa/browser"));
         assert!(!refused_method("POST", "/api/projects/qa/browserx"));
@@ -357,10 +360,17 @@ mod tests {
 
     #[test]
     fn the_refusal_needs_the_switch_and_no_executor() {
-        let on = Settings { refuse: true, ..Settings::default() };
+        let on = Settings {
+            refuse: true,
+            ..Settings::default()
+        };
         assert!(on.refuses("POST", "/api/projects/qa/browser"));
         assert!(!Settings::default().refuses("POST", "/api/projects/qa/browser"));
-        let executor = Settings { refuse: true, executor: true, ..Settings::default() };
+        let executor = Settings {
+            refuse: true,
+            executor: true,
+            ..Settings::default()
+        };
         assert!(!executor.refuses("POST", "/api/projects/qa/browser"));
         assert!(!on.refuses("GET", "/api/projects/qa/browser"));
     }
@@ -372,12 +382,20 @@ mod tests {
         assert_eq!(cases.len(), 35);
         let res = refusal();
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
-        assert_eq!(res.headers()["content-type"].to_str().unwrap(), "application/json");
+        assert_eq!(
+            res.headers()["content-type"].to_str().unwrap(),
+            "application/json"
+        );
         assert_eq!(res.headers()["cache-control"].to_str().unwrap(), "no-store");
-        let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let mut replayed = 0;
         for case in cases {
-            let (method, path) = (case["method"].as_str().unwrap(), case["path"].as_str().unwrap());
+            let (method, path) = (
+                case["method"].as_str().unwrap(),
+                case["path"].as_str().unwrap(),
+            );
             let handled = case["handled"].as_bool().unwrap();
             assert_eq!(refused_method(method, path), handled, "{method} {path}");
             if handled {
@@ -385,7 +403,11 @@ mod tests {
                 assert_eq!(case["status"], 404, "{method} {path}");
                 assert_eq!(case["content_type"], "application/json");
                 assert_eq!(case["cache_control"], "no-store");
-                assert_eq!(case["body"].as_str().unwrap().as_bytes(), &body[..], "{method} {path}");
+                assert_eq!(
+                    case["body"].as_str().unwrap().as_bytes(),
+                    &body[..],
+                    "{method} {path}"
+                );
             }
         }
         assert_eq!(replayed, 30);
