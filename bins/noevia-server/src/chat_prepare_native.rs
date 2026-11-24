@@ -469,6 +469,8 @@ pub fn template_allows_tools(model: &str) -> bool {
 }
 
 pub fn mark_tools_unsupported(model: &str) {
+    // core's reactive retry marks its tools gate (markUnsupported); the #1550 move reads that gate.
+    crate::chat_tool_move_native::gate().mark_unsupported(model);
     if model.is_empty() || model.len() > 256 {
         return;
     }
@@ -1021,8 +1023,6 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     if !space.is_nullish() && space.as_str().is_none() {
         return Outcome::Defer("space");
     }
-    // port-6g: whether the offered tools hold a write or once-only tool (set where they are offered).
-    let write_turn: bool;
     if space.as_str().is_some_and(|s| s.starts_with("diary")) {
         return Outcome::Defer("diary");
     }
@@ -1333,7 +1333,13 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     // turn is served natively (a later defer leaves them to core, which writes its own).
     let mut decision_logs: Vec<(&'static str, JValue)> = Vec::new();
     let mut model: String;
-    let route_source: &'static str;
+    let mut route_source: &'static str;
+    // port-20: what core's routeSource reads, kept so the #1550 move can work it out again for the
+    // moved role: the decision service's routingDecision (or none), whether the precheck answered,
+    // the classified role.
+    let mut source_inputs: Option<(Option<JValue>, bool, Role)> = None;
+    // Lines core writes to stdout on this turn's path ([tools] move), written once the turn is served.
+    let mut pending_lines: Vec<String> = Vec::new();
 
     if wants_auto {
         if !roles.truthy() {
@@ -1481,6 +1487,11 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         // answer (the precheck) is `default`; disabled / no-backend / missing-roles is
         // `decision_model_unavailable`.
         let was_simple = simple.is_some();
+        source_inputs = Some((
+            decided.as_ref().map(|(c, _)| c.decision.clone()),
+            was_simple,
+            classified_role,
+        ));
         if let Some((c, result)) = decided {
             decision_logs.push((
                 "route",
@@ -1600,7 +1611,8 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     };
     // The turn's tool closures (ToolTurn, Writes) are not Send: they live only in this block, so the
     // decision call below holds none of them.
-    let (offered, route_note_none, route_note_some) = {
+    // As a closure so the #1550 move can offer again for the moved model (chat.cjs `resolveFor(model)`).
+    let offer_for = |model: &str| {
         let writes_ctx = Writes::new(&cat.boxes, &is_write);
         let account_ready = |_id: &str| false;
         let automatic_ready = |b: &Toolbox| {
@@ -1640,7 +1652,7 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
             &sel,
             OfferInput {
                 ranked: None,
-                model: &model,
+                model,
                 prefill: &no_prefill,
                 machine_scope: None,
                 policy_blocks: &policy_blocks,
@@ -1648,14 +1660,14 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
             },
         ) {
             Ok(o) => o,
-            Err(_) => return Outcome::Defer("offer"),
+            Err(_) => return Err("offer"),
         };
 
         // SECURITY/APPROVAL GUARD (port-6g): a turn offering a write or once-only tool runs natively only
         // with the turn fence core would have taken for it (rs#566, `turnFence` below, from core's own
         // registry); without a chat to fence it stays with core. Core keeps the grant registry and checks
         // every write against both at its execute bridge.
-        write_turn = !offered.writes.is_empty()
+        let write_turn = !offered.writes.is_empty()
             || offered.active_tools.iter().any(|t| {
                 t.get("function")
                     .get("name")
@@ -1663,23 +1675,29 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
                     .is_some_and(chat_prepare::toolboxes::never_standing)
             });
         if write_turn && safe_chat_id(raw_chat_id.as_str().unwrap_or("")).is_empty() {
-            return Outcome::Defer("write-tools");
+            return Err("write-tools");
         }
         if offered.routing.narrowed {
-            return Outcome::Defer("narrowed");
+            return Err("narrowed");
         }
         // Tool gate (tool-gate.cjs evaluate, features.toolGate) on the tools this request resolves: with none
         // it answers 'none' at once and logs `no-tools`. With tools it runs its rules and then the decision
         // service (chat_decision_native, port-6e); a read it decides on goes to the executor in the frame's
         // `gate` (tool_choice, or the prefetch before the model), as rust-chat-native.cjs preparedTurn
-        // carries it. A decision that would move an Automatic turn to a tool-capable role (#1550), or a
-        // prefetch on a framed chat (the framing reasoner's condense), stays with core.
+        // carries it. A decision on an Automatic turn with Tools: Automatic runs the #1550 move to a
+        // tool-capable role (chat_tool_move_native, port-20) and offers again for the moved model; a
+        // prefetch on a framed chat (the framing reasoner's condense) stays with core.
         // The route note either way (#1786 gateNone), so nothing that borrows the turn's tool closures is
         // held across the decision call below.
         let route_note_none = offered.route_note(&tool_turn, &sel, true);
         let route_note_some = offered.route_note(&tool_turn, &sel, false);
-        (offered, route_note_none, route_note_some)
+        Ok::<_, &'static str>((offered, route_note_none, route_note_some, write_turn))
     };
+    let (mut offered, mut route_note_none, mut route_note_some, mut write_turn) =
+        match offer_for(&model) {
+            Ok(o) => o,
+            Err(r) => return Outcome::Defer(r),
+        };
     let mut gate_frame: Option<JValue> = None;
     let mut gate_none = false;
     if tool_gate {
@@ -1729,10 +1747,53 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
                         compact_only: false,
                         route_row: false,
                         default_provider: true,
-                        local_tools_gate: true,
+                        // `typeof modelManager?.props === 'function'`: the llama.cpp manager only.
+                        local_tools_gate: dep.manager_enabled && dep.kind == "llamacpp",
                         gate_needs_tool: true,
                     }) {
-                        return Outcome::Defer("tool-move");
+                        // Context: High: core moves first and picks the long profile for the moved
+                        // model; native picked it before the offer, so that order stays with core.
+                        if context_profile.is_some() {
+                            return Outcome::Defer("tool-move-long");
+                        }
+                        let (Some(from), Some(inputs)) = (routed_role, source_inputs.as_ref())
+                        else {
+                            return Outcome::Defer("tool-move");
+                        };
+                        let Some(fresh) =
+                            crate::chat_tool_move_native::fresh_roles(&user_dir).await
+                        else {
+                            return Outcome::Defer("tool-move-roles");
+                        };
+                        let moved = match crate::chat_tool_move_native::route(
+                            crate::chat_tool_move_native::gate(),
+                            app.config.maint.router.as_ref(),
+                            &model,
+                            from,
+                            &fresh,
+                        )
+                        .await
+                        {
+                            Ok(m) => m,
+                            Err(u) => return Outcome::Defer(u.0),
+                        };
+                        if moved.rerouted {
+                            let (Some(to), Ok(Some(line))) =
+                                (moved.model.as_str(), moved.log_line())
+                            else {
+                                return Outcome::Defer("tool-move-input");
+                            };
+                            pending_lines.push(line);
+                            model = to.to_owned();
+                            routed_role = Some(moved.role);
+                            routing_decision = routing_decision.map(|d| moved.decision(&d));
+                            route_source = source_after_move(inputs, moved.role);
+                            (offered, route_note_none, route_note_some, write_turn) =
+                                match offer_for(&model) {
+                                    Ok(o) => o,
+                                    Err(r) => return Outcome::Defer(r),
+                                };
+                        }
                     }
                     let prefetch = d.get("mode").as_str() == Some("prefetch");
                     if prefetch && stored_frame.is_some() {
@@ -1743,7 +1804,7 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
                         .active_tools
                         .iter()
                         .any(|t| t.get("function").get("name").as_str() == Some(tool));
-                    if active && read_only(tool) {
+                    if active && !is_write(tool) && !offered.writes.iter().any(|w| w == tool) {
                         let mut g = vec![("tool".to_string(), JValue::from(tool))];
                         if prefetch && d.get("args").truthy() {
                             g.push(("prefetch".to_string(), d.get("args").clone()));
@@ -2163,6 +2224,9 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         }
     }
     let res = staged.start();
+    for line in &pending_lines {
+        println!("{line}");
+    }
     // A few small appends, as chat_framing_native writes them on its own path.
     for (kind, entry) in &decision_logs {
         crate::chat_framing_native::decision_log(&log_dir, kind, entry);
@@ -2311,6 +2375,15 @@ fn route_line(source: &str, decision: Option<&JValue>) -> String {
 /// kind served here): `same` = the classification's role is the routed one, `simple` = the precheck
 /// answered (accepted, backend legacy). Every other classification here is a fallback whose reason is
 /// disabled, no-backend or missing-roles.
+/// port-20: core's routeSource after the #1550 move (`effectiveRole` the moved role).
+fn source_after_move(inputs: &(Option<JValue>, bool, Role), role: Role) -> &'static str {
+    let (decision, simple, classified) = inputs;
+    match decision {
+        Some(d) => crate::chat_decision_native::route_source(d, *classified == role),
+        None => route_source_for(*classified == role, *simple),
+    }
+}
+
 pub(crate) fn route_source_for(same: bool, simple: bool) -> &'static str {
     if !same || simple {
         "default"

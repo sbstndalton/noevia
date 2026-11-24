@@ -31,13 +31,24 @@
 //! forced preset reload or a forced unload of its model ends the lease, and a lease whose model is
 //! being reloaded or unloaded or no longer holds the slot is ended when it is next used
 //! (`lease_unknown`), so the turn asks again (chat_native `with_lease_renewal`, as Node's gate client
-//! `fetch`) and its next load is checked again. Without a gate there is no queue lease to end: each
+//! `fetch`) and its next load is checked again. One case is not seen (noevia#3027): the router
+//! restarting the leased model by itself (a crash and a lazy reload, no unload through the gate)
+//! keeps the lease, because the gate still sees that model in the slot. That reload is of the same
+//! model and preset the lease was checked for, so the budget figure it was checked against holds. Without a gate there is no queue lease to end: each
 //! engine step is checked on its own, as in Node.
 //!
-//! What it does not hold, because the decision is still in Node's memory (each is named in #2972's
-//! follow-ups; the switch must not be set in production before they are settled):
+//! - **the auto-tuner's owed re-read before a load** (`prepareLoad` → `flushReload`, noevia#2991):
+//!   asked of this front's own runner before the budget check, as Node's `prepareLoad` asks it
+//!   (core rust-autotune-runner.cjs `createFrontAutotune.flushReload` → this front's
+//!   `/v1/autotune/flush`). Its refusal is the step's (503, the runner's words); a re-read that does
+//!   not finish within Node's own wait refuses it too. Where the front runs no runner (the
+//!   autoengine, or no llama.cpp presets) nothing can be owed, as that route answers. Where Node
+//!   runs the auto-tuner (`AUTOTUNE_RUNNER_IMPL=node`) the owed re-read is in Node's memory, so the
+//!   latch is not installed and Node keeps latching ([`install`]).
 //!
-//! - the auto-tuner's owed re-read before a load (`prepareLoad` → `flushReload`);
+//! What it does not hold, because the decision is still in Node's memory (each is named in #2972's
+//! follow-ups, noevia#2991):
+//!
 //! - the long-document backfill's pause for a Diary exchange (`rag.foreground()`, advisory in Node too);
 //! - a machine's turn (`chatMachines`): crates/engine-admission keeps asking Node's latch for it.
 //!
@@ -61,14 +72,64 @@ const LOAD_UNCHECKED: &str = "The load could not be checked against the inferenc
 /// A grant that does not name the model it was asked for.
 const LEASE_OF_ANOTHER_MODEL: &str = "The local model's turn was granted for another model.";
 const LEASE_MODEL_MISMATCH: &str = "lease_model_mismatch";
+/// core rust-autotune-runner.cjs `NOT_REREAD`: the runner did not answer the re-read.
+const NOT_REREAD: &str =
+    "The model server has not re-read the restored settings yet. Try again shortly.";
+/// core rust-autotune-runner.cjs: how long Node waits for the front's re-read.
+const REREAD_WAIT: Duration = Duration::from_millis(125_000);
+
+/// The auto-tuner's owed re-read before `model` loads (`flushReload(model)`): `Err` with the words
+/// for people when it was not done.
+pub type Reread = Arc<dyn Fn(String) -> RereadAnswer + Send + Sync>;
+/// What a [`Reread`] answers.
+pub type RereadAnswer =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>;
 
 pub struct NativeHolds {
     maint: Arc<Maint>,
+    /// `None`: no runner in this front, so nothing can be owed (`/v1/autotune/flush` answers
+    /// `flushed` then too).
+    reread: Option<Reread>,
 }
 
 impl NativeHolds {
     pub fn new(maint: Arc<Maint>) -> NativeHolds {
-        NativeHolds { maint }
+        NativeHolds {
+            maint,
+            reread: None,
+        }
+    }
+
+    /// With this front's runner's owed re-read, asked before every budget check that comes before
+    /// the queue.
+    pub fn with_reread(mut self, reread: Reread) -> NativeHolds {
+        self.reread = Some(reread);
+        self
+    }
+
+    /// `frontAutotune.flushReload(model)`, the first thing `prepareLoad` does.
+    async fn reread(&self, model: &str, gone: &Cancel) -> Result<(), Fault> {
+        let Some(reread) = self.reread.as_ref() else {
+            return Ok(());
+        };
+        let done = tokio::select! {
+            () = gone.cancelled() => return Err(Fault::default()),
+            d = tokio::time::timeout(REREAD_WAIT, reread(model.to_owned())) => d,
+        };
+        match done {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(words)) if !words.is_empty() => Err(Fault::refusal(503, &words, None)),
+            Ok(Err(_)) | Err(_) => Err(Fault::refusal(503, NOT_REREAD, None)),
+        }
+    }
+
+    /// `prepareLoad(model)`: the owed re-read, then the budget check.
+    async fn prepare(&self, model: &str, gone: &Cancel) -> Result<(), Fault> {
+        self.reread(model, gone).await?;
+        if gone.is_cancelled() {
+            return Err(Fault::default());
+        }
+        self.fits(model, gone).await
     }
 
     fn closed(reason: &str) -> Fault {
@@ -173,7 +234,7 @@ impl Holds for NativeHolds {
         let gate = self.maint.gate.as_ref()?;
         Some(Box::pin(async move {
             // `acquireLease`: `prepareLoad` first, then the gate's queue.
-            self.fits(model, gone).await?;
+            self.prepare(model, gone).await?;
             if gone.is_cancelled() {
                 return Err(Fault::default());
             }
@@ -220,7 +281,8 @@ impl Holds for NativeHolds {
     }
 
     fn budget<'a>(&'a self, model: &'a str, gone: &'a Cancel) -> Wait<'a, Result<(), Fault>> {
-        Box::pin(self.fits(model, gone))
+        // No gate: each engine step is `prepareLoad`'s on its own, as in Node.
+        Box::pin(self.prepare(model, gone))
     }
 
     fn machine_target(&self, _role: &str) -> Option<Target> {
@@ -261,13 +323,42 @@ fn refusal(refused: gate::LeaseRefusal) -> Fault {
 }
 
 /// Installs this front's latch when the switch is set. Call once at boot.
-pub fn install(maint: &Arc<Maint>) {
+///
+/// `autotune`: this front's auto-tune runner, whose owed re-read every load waits for.
+/// `node_runs_autotune` (`AUTOTUNE_RUNNER_IMPL=node`): the owed re-read is then in Node's memory,
+/// which this front cannot ask, so the latch is not installed and every lease stays Node's (fails
+/// safe: the switch then changes nothing). Returns whether the latch is installed.
+pub fn install(
+    maint: &Arc<Maint>,
+    autotune: Option<&Arc<crate::autotune_runner::Native>>,
+    node_runs_autotune: bool,
+) -> bool {
     if !maint.admission_latch {
-        return;
+        return false;
     }
-    if engine_admission::latch::install(Arc::new(NativeHolds::new(Arc::clone(maint)))) {
+    if node_runs_autotune {
+        eprintln!("[models] NOEVIA_RUST_ADMISSION_LATCH=rust ignored: AUTOTUNE_RUNNER_IMPL=node keeps the auto-tuner (and its owed re-read) in Node, so inference admission leases stay Node's");
+        return false;
+    }
+    let mut holds = NativeHolds::new(Arc::clone(maint));
+    if let Some(native) = autotune {
+        let native = Arc::clone(native);
+        holds = holds.with_reread(Arc::new(move |model: String| {
+            let native = Arc::clone(&native);
+            Box::pin(async move {
+                native
+                    .runner
+                    .flush_reload_public(Some(&model))
+                    .await
+                    .map_err(|e| e.public_message.unwrap_or_default())
+            })
+        }));
+    }
+    if engine_admission::latch::install(Arc::new(holds)) {
         eprintln!("[models] inference admission leases are latched by this server (NOEVIA_RUST_ADMISSION_LATCH=rust)");
+        return true;
     }
+    false
 }
 
 #[cfg(test)]
@@ -828,5 +919,94 @@ mod tests {
             (1, 1, 0),
             "never granted, so nothing to give back"
         );
+    }
+
+    /// A re-read that counts its asks and answers `answer`.
+    fn reread_of(answer: Result<(), &'static str>) -> (Reread, Arc<AtomicUsize>) {
+        let asks = Arc::new(AtomicUsize::new(0));
+        let a = Arc::clone(&asks);
+        let reread: Reread = Arc::new(move |model: String| {
+            assert_eq!(model, "qa-model");
+            a.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { answer.map_err(str::to_owned) })
+        });
+        (reread, asks)
+    }
+
+    #[tokio::test]
+    async fn an_owed_reread_that_is_not_done_refuses_before_the_budget_and_the_queue() {
+        let (port, checks, queued) = stub(FITS).await;
+        let m = maint_at(Some("rust"), port);
+        let never = Cancel::new();
+        let (reread, asks) = reread_of(Err("QA the restored settings were not re-read."));
+        let holds = NativeHolds::new(Arc::clone(&m)).with_reread(reread);
+        let refused = Fault::refusal(503, "QA the restored settings were not re-read.", None);
+        let asked = holds
+            .gate("qa-model", Duration::from_secs(5), &never)
+            .unwrap()
+            .await;
+        assert_eq!(asked.err(), Some(refused.clone()));
+        assert_eq!(holds.budget("qa-model", &never).await.err(), Some(refused));
+        assert_eq!(
+            (
+                asks.load(Ordering::SeqCst),
+                checks.load(Ordering::SeqCst),
+                queued.load(Ordering::SeqCst)
+            ),
+            (2, 0, 0),
+            "nothing is checked or queued after a re-read that was not done"
+        );
+        // Without the runner's words: Node's own sentence.
+        let (reread, _) = reread_of(Err(""));
+        let holds = NativeHolds::new(Arc::clone(&m)).with_reread(reread);
+        assert_eq!(
+            holds.budget("qa-model", &never).await.err(),
+            Some(Fault::refusal(503, NOT_REREAD, None))
+        );
+        assert_eq!(m.authority.inferences(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_owed_reread_comes_before_every_budget_check_before_the_queue() {
+        let (port, checks, queued) = stub(FITS).await;
+        let m = maint_at(Some("rust"), port);
+        let never = Cancel::new();
+        let (reread, asks) = reread_of(Ok(()));
+        let holds = NativeHolds::new(Arc::clone(&m)).with_reread(reread);
+        // No gate at the engine address: the step runs on the re-read and the budget check.
+        let held = holds
+            .gate("qa-model", Duration::from_secs(5), &never)
+            .unwrap()
+            .await
+            .unwrap();
+        assert!(held.header.is_none());
+        assert!(holds.budget("qa-model", &never).await.is_ok());
+        assert_eq!(
+            (
+                asks.load(Ordering::SeqCst),
+                checks.load(Ordering::SeqCst),
+                queued.load(Ordering::SeqCst)
+            ),
+            (2, 2, 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reread_still_running_when_the_turn_goes_holds_nothing() {
+        let (port, checks, _) = stub(FITS).await;
+        let m = maint_at(Some("rust"), port);
+        let gone = Cancel::new();
+        let reread: Reread = Arc::new(|_| Box::pin(std::future::pending()));
+        let holds = NativeHolds::new(Arc::clone(&m)).with_reread(reread);
+        let asking = holds.budget("qa-model", &gone);
+        gone.cancel();
+        assert_eq!(asking.await.err(), Some(Fault::default()));
+        assert_eq!(checks.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn the_latch_is_not_installed_while_node_runs_the_auto_tuner() {
+        assert!(!install(&maint(Some("rust")), None, true));
+        assert!(!install(&maint(None), None, false));
     }
 }
