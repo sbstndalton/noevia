@@ -287,7 +287,11 @@ async fn spawn_front(
     }
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     if install_latch {
-        noevia_server::model_maint::admission_latch::install(&app.config.maint);
+        let _ = noevia_server::model_maint::admission_latch::install(
+            &app.config.maint,
+            app.config.autotune.as_ref(),
+            false,
+        );
     }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -982,6 +986,12 @@ fn live_core_chat_prepare_parity_oracle() {
         { name: 'new_project_chat', roles: null, lastLoaded: 'good', projects: [{ id: 'p10', name: 'P10', routing: 'manual', model: 'good', toolsMode: 'manual', toolboxes: [], files: [] }], body: { projectId: 'p10', message: 'hello new chat', history: [] } },
         { name: 'refuse_missing_project', roles: null, lastLoaded: 'good', projects: [], body: { projectId: 'missing', chatId: 'pm', message: 'hi', history: [] } },
         { name: 'refuse_no_model', roles: null, lastLoaded: null, body: { chatId: 'c7', message: 'hi', history: [] } },
+        // port-18: the Compact action (compactOnly), its refusal without a chat id.
+        { name: 'compact_manual', roles: null, lastLoaded: 'good', body: {"chatId":"c11","compactOnly":true,"message":"","history":[{"role":"user","content":"QA synthetic: first ask"},{"role":"assistant","content":"QA synthetic: first answer"}]} },
+        { name: 'compact_auto', roles: { fast: 'good', smart: 'good', code: 'good' }, lastLoaded: 'good', body: {"chatId":"c12","compactOnly":true,"message":"","history":[{"role":"user","content":"QA synthetic: first ask"},{"role":"assistant","content":"QA synthetic: first answer"}]} },
+        { name: 'compact_framed', chatFraming: true, freeChats: [{ id: 'c13', title: 'QA', frame: { kind: 'search', tags: ['t1'], links: [], confirmed: true, source: 'user' } }], roles: { fast: 'good', smart: 'good' }, lastLoaded: 'good', body: {"chatId":"c13","compactOnly":true,"message":"","history":[{"role":"user","content":"QA synthetic: first ask"},{"role":"assistant","content":"QA synthetic: first answer"}]} },
+        { name: 'compact_project_gated', toolGate: true, routingModes: true, projects: [{ id: 'p14', name: 'P14', routing: 'manual', model: 'good', toolsMode: 'manual', toolboxes: [], files: [] }], roles: null, lastLoaded: 'good', body: {"projectId":"p14","chatId":"pc14","compactOnly":true,"message":"","history":[{"role":"user","content":"QA synthetic: first ask"},{"role":"assistant","content":"QA synthetic: first answer"}]} },
+        { name: 'refuse_compact_no_chat', roles: null, lastLoaded: 'good', body: { compactOnly: true, message: '', history: [] } },
       ];
 
       (async () => {
@@ -1045,6 +1055,14 @@ fn live_core_chat_prepare_parity_oracle() {
             );
             continue;
         }
+        if name == "refuse_compact_no_chat" {
+            assert_eq!(status, 400, "{name}");
+            assert_eq!(
+                r.get("jsonBody").get("error").as_str(),
+                Some("Choose an ordinary chat to compact")
+            );
+            continue;
+        }
         if name == "refuse_no_model" {
             assert_eq!(status, 400, "{name}");
             assert_eq!(
@@ -1076,6 +1094,9 @@ fn live_core_chat_prepare_parity_oracle() {
             assert_eq!(r.get("fenceLatest").as_bool(), Some(true), "{name}");
         }
         port6d_oracle_checks(name, r);
+        if name.starts_with("compact_") {
+            port18_compact_checks(name, r);
+        }
         let body_json = match name {
             "auto_fast" => r#"{"chatId":"c1","message":"hi there","history":[]}"#,
             "auto_code" => {
@@ -1096,13 +1117,25 @@ fn live_core_chat_prepare_parity_oracle() {
                 r#"{"projectId":"p9","chatId":"pc9","message":"tell me a joke","history":[]}"#
             }
             "new_project_chat" => r#"{"projectId":"p10","message":"hello new chat","history":[]}"#,
+            "compact_manual" => {
+                r#"{"chatId":"c11","compactOnly":true,"message":"","history":[{"role":"user","content":"QA synthetic: first ask"},{"role":"assistant","content":"QA synthetic: first answer"}]}"#
+            }
+            "compact_auto" => {
+                r#"{"chatId":"c12","compactOnly":true,"message":"","history":[{"role":"user","content":"QA synthetic: first ask"},{"role":"assistant","content":"QA synthetic: first answer"}]}"#
+            }
+            "compact_framed" => {
+                r#"{"chatId":"c13","compactOnly":true,"message":"","history":[{"role":"user","content":"QA synthetic: first ask"},{"role":"assistant","content":"QA synthetic: first answer"}]}"#
+            }
+            "compact_project_gated" => {
+                r#"{"projectId":"p14","chatId":"pc14","compactOnly":true,"message":"","history":[{"role":"user","content":"QA synthetic: first ask"},{"role":"assistant","content":"QA synthetic: first answer"}]}"#
+            }
             _ => unreachable!(),
         };
         let rows = (js_json::JValue::Undefined, js_json::JValue::Undefined);
         let facts = noevia_server::chat_prepare_shadow::Facts {
             time_zone: "UTC",
             flags: noevia_server::chat_prepare_shadow::Flags {
-                chat_framing: Some(name == "framed_free"),
+                chat_framing: Some(name == "framed_free" || name == "compact_framed"),
                 brain_context: Some(false),
             },
             tools: Some(&tools),
@@ -1126,7 +1159,58 @@ fn live_core_chat_prepare_parity_oracle() {
         matched += 1;
     }
     let _ = std::fs::remove_dir_all(&tmp_dir);
-    assert_eq!(matched, 9, "all 9 live Core turns must match byte-for-byte");
+    assert_eq!(
+        matched, 13,
+        "all 13 live Core turns must match byte-for-byte"
+    );
+}
+
+/// port-18: what core hands off for the Compact action, beside the shadow's match: the frame says
+/// `compactOnly` and no record, the replay ends on the history (no new user turn), a confirmed chat
+/// frame gives no block, nothing is retrieved (no `sources`), no decision call is logged (the tool gate
+/// does not run), and no chat-list entry is made.
+fn port18_compact_checks(name: &str, r: &js_json::JValue) {
+    use js_json::JValue;
+    let frame = r.get("prepared");
+    assert_eq!(
+        frame.get("turn").get("compactOnly"),
+        &JValue::Bool(true),
+        "{name}"
+    );
+    assert_eq!(
+        frame.get("turn").get("record"),
+        &JValue::Bool(false),
+        "{name}"
+    );
+    assert_eq!(
+        frame.get("turn").get("message").as_str(),
+        Some(""),
+        "{name}"
+    );
+    let JValue::Arr(msgs) = frame.get("messages") else {
+        panic!("{name}: messages");
+    };
+    assert_eq!(
+        msgs.last().and_then(|m| m.get("role").as_str()),
+        Some("assistant"),
+        "{name}: the replay ends on the history"
+    );
+    let system = msgs
+        .first()
+        .and_then(|m| m.get("content").as_str())
+        .unwrap_or("");
+    assert!(!system.contains("t1"), "{name}: no frame block");
+    assert!(frame.get("gate").is_nullish(), "{name}: no gate");
+    assert_eq!(
+        r.get("logs"),
+        &JValue::Arr(Vec::new()),
+        "{name}: no decision logs"
+    );
+    assert_eq!(
+        r.get("saves"),
+        &JValue::Arr(Vec::new()),
+        "{name}: no chat-list entry"
+    );
 }
 
 fn decision_lines(f: &TestFront) -> String {
@@ -1420,6 +1504,76 @@ async fn native_turns_take_core_s_turn_fence() {
     .await;
     assert_eq!(st, 200, "{sse}");
     assert_eq!(f.node.fences.lock().unwrap().len(), 2);
+}
+
+/// port-18: the Compact action is prepared natively: a free chat's compaction streams core's pre-handoff
+/// events, then the executor's forced fit ends it with `done` (no round, so the engine is never asked
+/// to answer, no title, no `sources`), with nothing from Node. Core's refusals (no chat id), a
+/// `compactOnly` that is truthy but not `true`, and a compaction of a project with knowledge files go
+/// to core.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compact_turn_is_native_and_core_keeps_its_refusals() {
+    let f = spawn_front(true, true, true, &[]).await;
+    // Warm-up, as a fresh front's first turn adopts the loaded model.
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-warm18","message":"QA synthetic: hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    let asked_before = f.engine.chat_requests.lock().unwrap().len();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-compact18","compactOnly":true,"message":"","history":[{"role":"user","content":"QA synthetic: first"},{"role":"assistant","content":"QA synthetic: answer"}]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(
+        f.node.hits.lock().unwrap().is_empty(),
+        "a compaction must not touch Node: {:?}",
+        *f.node.hits.lock().unwrap()
+    );
+    // The executor's forced fit (chat_turn::native, the one every handed-off compaction runs): two
+    // messages hold no older exchange, so it ends with the fit refusal core sends, before any round.
+    assert!(
+        sse.contains("Not enough older messages to compact"),
+        "{sse}"
+    );
+    for kind in ["meta", "telemetry", "tools_scope"] {
+        assert!(
+            sse.contains(&format!(r#""type":"{kind}""#)),
+            "{kind}: {sse}"
+        );
+    }
+    assert!(!sse.contains(r#""type":"sources""#), "{sse}");
+    assert!(!sse.contains(r#""type":"title""#), "{sse}");
+    assert!(!sse.contains(r#""type":"delta""#), "{sse}");
+    // No summary call, and no round.
+    assert_eq!(
+        f.engine.chat_requests.lock().unwrap().len(),
+        asked_before,
+        "a compaction is not answered"
+    );
+
+    let projects = r#"{"projects":[{"id":"proj-qa18","name":"QA port18","routing":"manual","model":"good","toolsMode":"manual","toolboxes":[],"files":[{"name":"notes.md","content":"QA synthetic text."}]}]}"#;
+    std::fs::write(f.user_dir.join("projects.json"), projects).unwrap();
+    for payload in [
+        // core: 400 "Choose an ordinary chat to compact"
+        r#"{"compactOnly":true,"message":"","history":[]}"#,
+        // truthy but not true: core prepares it as a compaction but hands off compactOnly false
+        r#"{"chatId":"qa-c18b","compactOnly":1,"message":"","history":[]}"#,
+        // knowledge files read for the empty message
+        r#"{"projectId":"proj-qa18","chatId":"qa-c18c","compactOnly":true,"message":"","history":[]}"#,
+    ] {
+        f.node.hits.lock().unwrap().clear();
+        let (st, body) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), payload).await;
+        assert_eq!(st, 503, "{payload} -> {body}");
+        assert!(node_turned(&f), "goes to core: {payload}");
+    }
 }
 
 /// port-10: a project turn with no chat id is prepared natively: the turn streams with a new chat id
