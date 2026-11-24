@@ -180,6 +180,7 @@ pub mod tool_approval_routes;
 pub mod toolbox_picker;
 #[cfg(feature = "rust-storage-reads")]
 pub mod toolbox_routes;
+pub mod turn_fence;
 pub mod upkeep;
 pub mod usage_routes;
 pub mod usage_writes;
