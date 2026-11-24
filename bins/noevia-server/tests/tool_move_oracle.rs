@@ -153,7 +153,7 @@ async fn stub(props: JValue) -> (String, Seen) {
                 .unwrap_or("")
                 .split('&')
                 .find_map(|kv| kv.strip_prefix("model="))
-                .map(|m| urlencoding_decode(m))
+                .map(urlencoding_decode)
                 .unwrap_or_default();
             let (status, text) = reply(props.get(&model).as_str().unwrap_or("404"));
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
