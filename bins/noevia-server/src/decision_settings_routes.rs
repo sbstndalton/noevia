@@ -171,6 +171,12 @@ pub struct ServiceUrl {
 
 /// core `parseServiceUrl(raw, {paths:['/'], linkLocal})`; `None` is any refusal (callers word it).
 pub fn parse_service_url(raw: &str, link_local: bool) -> Option<ServiceUrl> {
+    parse_service_url_in(raw, link_local, &["/"])
+}
+
+/// core `parseServiceUrl(raw, {paths, linkLocal})` with an explicit path list (system-one-router.cjs
+/// passes `['/', '/v1', '/v1/']`).
+pub fn parse_service_url_in(raw: &str, link_local: bool, paths: &[&str]) -> Option<ServiceUrl> {
     let url = url::Url::parse(js_trim(raw)).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
         return None;
@@ -185,7 +191,7 @@ pub fn parse_service_url(raw: &str, link_local: bool) -> Option<ServiceUrl> {
     {
         return None;
     }
-    if url.path() != "/" {
+    if !paths.contains(&url.path()) {
         return None;
     }
     let base_url = url.origin().ascii_serialization();
