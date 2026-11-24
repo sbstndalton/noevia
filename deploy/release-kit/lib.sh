@@ -65,6 +65,31 @@ env_keys_differing() {
     | sed -E 's/^[<>] ([A-Za-z_][A-Za-z0-9_]*)=.*/\1/; t; s/^[<>] .*/(non-key-line)/' | LC_ALL=C sort -u || true
 }
 
+# Strict switch values (#3208): a web switch is 1 (or the value its row allows) or EMPTY/absent. Any other reading (0, true,
+# on, " 1", "1" in quotes) is refused, never read as off: an operator who wrote it believes the switch is on.
+# kit_env_bad_values <env-file> [web-switches.txt]: the web-switches.txt keys the .env gives a non-empty value that does not
+# match the key's row pattern (every line of the key counts, not only the first; `export ` prefix allowed), space separated,
+# key names only, never a value. Returns 1 when the .env or the table cannot be read (callers refuse).
+kit_env_bad_values() {
+  local tbl=${2:-${KIT_WEB_SWITCHES:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/web-switches.txt}} k re side _x v pat out=" " seen=" "
+  local -A rows=()
+  [ -r "$1" ] && [ -f "$tbl" ] && [ -r "$tbl" ] && [ -z "$(tail -c1 "$tbl")" ] || return 1
+  while read -r k re side _x; do
+    case "$k" in '' | '#'*) continue ;; esac
+    [[ "$k" =~ ^[A-Z][A-Z0-9_]*$ && "$re" == ^*$ ]] || return 1
+    rows[$k]=$re
+  done <"$tbl"
+  [ "${#rows[@]}" -gt 0 ] || return 1
+  while IFS=$'\t' read -r k v; do
+    pat=${rows[$k]-}; [ -n "$pat" ] || continue
+    v=${v%$'\r'}
+    [ -z "$v" ] || [[ "$v" =~ $pat ]] || { [[ "$out" == *" $k "* ]] || out="$out$k "; }
+  done < <(awk -v keys="${!rows[*]}" 'BEGIN { n = split(keys, a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
+    { l = $0; sub(/^[ \t]+/, "", l); sub(/^export[ \t]+/, "", l); i = index(l, "="); if (i < 2) next
+      k = substr(l, 1, i - 1); sub(/[ \t]+$/, "", k); if (k in want) printf "%s\t%s\n", k, substr(l, i + 1) }' "$1")
+  out=${out# }; echo "${out% }"
+}
+
 # The dry-run gate (#2632): a DRY run records a digest of exactly what the real run would write; the real run needs that
 # digest's first 12 characters in CONFIRM_DRY, from a DRY at least 60 and at most 3600 seconds old, over byte-identical
 # inputs; a confirmation works once. So a dry run and the real run can never be chained in one command line: somebody

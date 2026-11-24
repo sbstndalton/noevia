@@ -332,6 +332,41 @@ check "env?.KEY and process.env?.KEY are Core reads; env?.KEYX and a comment-onl
 run bash "$kit/check-switch-rows.sh" "$work/none"
 check "#2808: an unreadable tree is refused (exit 64)" '[ $rc = 64 ] && grep -q rows_error=tree_unreadable <<<"$out"'
 
+# ---------------- strict switch values (#3208) ----------------
+SV=qa-strict-secret-7
+setup v1; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "#3208: check-env-values.sh passes a .env with no switch" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+cp "$A/config/.env" "$S/env.keep"
+for good in "NOEVIA_RUST_DRIVE_TOOLS=1" "NOEVIA_RUST_DRIVE_TOOLS=" "export NOEVIA_RUST_DRIVE_TOOLS=1" "NOEVIA_RUST_RETRIEVAL=shadow" "NOEVIA_RUST_RETRIEVAL=on" "NOEVIA_CHAT_EXECUTOR=native:qa-member-0001" "# NOEVIA_RUST_DRIVE_TOOLS=true" "QA_OTHER=true"; do
+  cp "$S/env.keep" "$A/config/.env"; printf '%s\n' "$good" >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+  check "#3208: [$good] is accepted" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+done
+for bad in "NOEVIA_RUST_DRIVE_TOOLS=0" "NOEVIA_RUST_DRIVE_TOOLS=true" "NOEVIA_RUST_DRIVE_TOOLS=on" "NOEVIA_RUST_DRIVE_TOOLS= 1" "NOEVIA_RUST_DRIVE_TOOLS=1 " "NOEVIA_RUST_DRIVE_TOOLS=\"1\"" "NOEVIA_RUST_DRIVE_TOOLS=$SV" "NOEVIA_RUST_RETRIEVAL=1" "NOEVIA_RUST_RETRIEVAL=off" "NOEVIA_CHAT_EXECUTOR=node" "NOEVIA_CODE_EXECUTOR=1"; do
+  cp "$S/env.keep" "$A/config/.env"; printf '%s\n' "$bad" >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+  check "#3208: [${bad%%=*}=<${#bad}>] is refused by name, the value is not printed" '[ $rc = 1 ] && grep -q "^env_values=REFUSED keys=\[${bad%%=*}\]" <<<"$out" && ! grep -qF "$SV" <<<"$out"'
+done
+cp "$S/env.keep" "$A/config/.env"; printf 'NOEVIA_RUST_DRIVE_TOOLS=1\nNOEVIA_RUST_DRIVE_TOOLS=true\nNOEVIA_RUST_MCP_CALLS=0\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "#3208: every line of a key counts (a later duplicate), and every bad key is named once" '[ $rc = 1 ] && grep -qF "keys=[NOEVIA_RUST_DRIVE_TOOLS NOEVIA_RUST_MCP_CALLS]" <<<"$out"'
+cp "$S/env.keep" "$A/config/.env"; mv "$K/web-switches.txt" "$K/ws.off"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "#3208: a missing switch table refuses (a check without its table never passes)" '[ $rc = 64 ] && grep -q env_values_error=table_or_env_unreadable <<<"$out"'
+mv "$K/ws.off" "$K/web-switches.txt"; run bash "$K/check-env-values.sh" "$S/none.env"
+check "#3208: a missing .env refuses" '[ $rc = 64 ] && grep -q env_values_error=env_unreadable <<<"$out"'
+setup v2; printf 'NOEVIA_RUST_DRIVE_TOOLS=true\n' >>"$A/config/.env"; before=$(h "$A/config/.env" "$C/docker-compose.override.yml")
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "#3208: switch.sh refuses a forward flip while another switch holds a non-strict value, before any edit" '[ $rc != 0 ] && grep -q "switch_error=env_switch_value_not_strict:NOEVIA_RUST_DRIVE_TOOLS" <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$before" ]'
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS true -
+check "#3208: a forward flip to a value other than the row's is refused (no true, no 0)" '[ $rc = 64 ] && grep -q switch_error=value_refused <<<"$out"'
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 0 -
+check "#3208: and 0 is refused too" '[ $rc = 64 ] && grep -q switch_error=value_refused <<<"$out"'
+setup v3; later NOEVIA_RUST_DRIVE_TOOLS true web; run bash "$K/rollback-switch.sh" NOEVIA_RUST_DRIVE_TOOLS
+check "#3208: recovery: rollback-switch.sh removes a switch line whose value is not one its row allows" '[ $rc = 0 ] && grep -q "^switch=verified NOEVIA_RUST_DRIVE_TOOLS=\[-\]" <<<"$out" && ! grep -q "^NOEVIA_RUST_DRIVE_TOOLS" "$A/config/.env"'
+setup v4; later NOEVIA_RUST_DRIVE_TOOLS true web; run env ROLLBACK=1 bash "$K/switch.sh" NOEVIA_RUST_DRIVE_TOOLS 1 true
+check "#3208: a rollback still cannot set a value" '[ $rc = 64 ] && grep -q rollback_only_removes <<<"$out"'
+cutover v5; later NOEVIA_RUST_MCP_CALLS true web; rbw "$B"
+check "#3208: a web rollback names a kept non-strict switch as a warning and goes on, without the value" '[ $rc = 0 ] && grep -qF "rollback_warns_non_strict_switch_values=[NOEVIA_RUST_MCP_CALLS]" <<<"$out" && grep -q "^rollback=verified" <<<"$out"'
+cutover v6; later NOEVIA_RUST_MCP_CALLS 1 web; rbw "$B"
+check "#3208: a web rollback with only strict values prints no such warning" '[ $rc = 0 ] && ! grep -q rollback_warns_non_strict <<<"$out"'
+
 # ---------------- stamp.sh ----------------
 setup t1; run bash -c "echo 'body line' | bash '$K/stamp.sh' '$S/x.GATE' GATE"
 check "stamp.sh writes the clock time on the first line" '[ $rc = 0 ] && [ "$(head -1 "$S/x.GATE")" = "GATE written 2026-11-20T12:00:00Z on testhost" ] && grep -qx "body line" "$S/x.GATE"'
