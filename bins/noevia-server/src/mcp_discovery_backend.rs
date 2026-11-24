@@ -367,6 +367,12 @@ pub(crate) fn uuid_v4() -> String {
 /// features.diaryMcpWrite as discovery reads it (core's construction value): what core's in-app server
 /// lists `diary_append` under (also read by mcp_internal_server.rs).
 pub(crate) async fn diary_mcp_write_of(app: &Arc<App>) -> bool {
+    diary_mcp_write_state(app).await.0
+}
+
+/// [`diary_mcp_write_of`] and whether core's construction value is known yet (`false` while a front
+/// paired with core cannot read core's registration: the answer is then the off placeholder).
+pub(crate) async fn diary_mcp_write_state(app: &Arc<App>) -> (bool, bool) {
     let app = Arc::clone(app);
     tokio::task::spawn_blocking(move || {
         let feature = server_features::Feature::DiaryMcpWrite;
@@ -384,17 +390,19 @@ pub(crate) async fn diary_mcp_write_of(app: &Arc<App>) -> bool {
         // The value core read at its start, as its registration reported it. A front paired
         // with core (a feature context) whose registration cannot be read now answers off,
         // as features.rs does: core's own value is unknown, and the selected one may be newer.
-        let boot = app.feature_context.as_ref().map(|context| {
+        let view = app.feature_context.as_ref().map(|context| {
             let controller = context.controller();
             writer
                 .as_ref()
                 .and_then(|w| w.read(|r| controller.view(r)).ok())
-                .is_some_and(|view| view.facts.restart[0])
+                .map(|view| view.facts.restart[0])
         });
-        diary_write_construction_value(env, stored, boot)
+        let settled = !matches!(view, Some(None));
+        let boot = view.map(|v| v.unwrap_or(false));
+        (diary_write_construction_value(env, stored, boot), settled)
     })
     .await
-    .unwrap_or(false)
+    .unwrap_or((false, false))
 }
 
 /// The first operator server with `|internal` auth (core `MCP_SERVERS.find((sv) => sv.auth === 'internal')`).

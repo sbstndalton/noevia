@@ -45,6 +45,8 @@ pub const STARTUP_LOG: &str = "noevia-server: NOEVIA_RUST_MCP_INTERNAL=1: noevia
 const PROTOCOL_VERSION: &str = "2025-06-18";
 const MAX_BODY_BYTES: usize = 256 * 1024;
 const MAX_TOKEN_LEN: usize = 4096;
+/// How long a tools/list waits for core's diaryMcpWrite construction value at a paired start.
+const DIARY_SETTLE: Duration = Duration::from_secs(8);
 const RELAY_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_RELAY_REPLY: usize = 8 * 1024 * 1024;
 const CATALOGUE_JSON: &str = include_str!("mcp_internal_tools.v1.json");
@@ -569,7 +571,18 @@ pub struct AppPorts {
 
 impl Ports for AppPorts {
     async fn diary_write(&self) -> bool {
-        crate::mcp_discovery_backend::diary_mcp_write_of(&self.app).await
+        // core lists diary_append from its start; while its registration is not readable yet (the first
+        // seconds of a paired start) the front's value is only a placeholder, so wait for it a little
+        // rather than answer a list without the tool (the discovery would keep that list).
+        let until = std::time::Instant::now() + DIARY_SETTLE;
+        loop {
+            let (on, settled) =
+                crate::mcp_discovery_backend::diary_mcp_write_state(&self.app).await;
+            if settled || std::time::Instant::now() >= until {
+                return on;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
     }
 
     fn storage_tools(&self) -> bool {
