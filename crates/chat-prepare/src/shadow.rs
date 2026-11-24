@@ -188,10 +188,21 @@ fn covered(
     if !turn.is_object() || !matches!(frame.get("messages"), JValue::Arr(_)) {
         return Err("frame");
     }
-    if turn.get("compactOnly") == &JValue::Bool(true) || body.get("compactOnly").truthy() {
+    // port-18: a compaction (the Compact action) is covered when core marks it (`body.compactOnly ===
+    // true`, the frame's `turn.compactOnly`) on a chat with no knowledge files: its replay gets no new
+    // user turn, no frame or brain block and no Code route note (chat.cjs). Files would be read for an
+    // empty query and placed in the system message; that stays core's.
+    let compact = compact_only(t);
+    if !compact
+        && (turn.get("compactOnly") == &JValue::Bool(true) || body.get("compactOnly").truthy())
+    {
         return Err("compact");
     }
     let project = project_of(t, extras)?;
+    if compact && project.is_some_and(|p| matches!(p.get("files"), JValue::Arr(f) if !f.is_empty()))
+    {
+        return Err("compact-files");
+    }
     match project {
         // P7c: a project with no skills (frame.skills as chat.cjs builds it for none).
         Some(_) if text(frame.get("skills")) != NO_SKILLS => return Err("skills"),
@@ -215,6 +226,10 @@ fn covered(
     };
     if turn.get("message").as_str() != Some(message) {
         return Err("message");
+    }
+    if compact {
+        // chat.cjs: no stored frame (and so no brain block) and no Code route note on a compaction.
+        return Ok(Vec::new());
     }
     // chat.cjs reads the stored frame only with chat framing on; a confirmed one gives the frame
     // block, and the brain block when brainContext is on too (not built here).
@@ -248,6 +263,14 @@ fn covered(
         trailing.push((PartKind::Other("codeRoute"), CODE_ROUTE_NOTE.to_string()));
     }
     Ok(trailing)
+}
+
+/// A compaction as chat.cjs reads one: `body.compactOnly === true` (the frame's `turn.compactOnly`),
+/// on a chat id (core refuses one without). A truthy `compactOnly` that is not `true` is not covered.
+pub fn compact_only(t: &ShadowTurn<'_>) -> bool {
+    t.body.get("compactOnly") == &JValue::Bool(true)
+        && t.frame.get("turn").get("compactOnly") == &JValue::Bool(true)
+        && t.body.get("chatId").truthy()
 }
 
 /// `frame.skills` of a project turn with no instruction skills.
@@ -341,7 +364,8 @@ pub fn compare_with(t: &ShadowTurn<'_>, extras: &ShadowExtras<'_>) -> Verdict {
         time_zone: t.time_zone,
         history: t.body.get("history"),
         history_cap: t.history_cap,
-        message: t.body.get("message").as_str(),
+        // A compaction's replay gets no new user turn.
+        message: t.body.get("message").as_str().filter(|_| !compact_only(t)),
         carry_orphan_tool,
         known_tool,
         project: project.map(|project| ProjectTurn {
@@ -578,7 +602,7 @@ fn chat_and_turn(
         ("declineEndsReply", JValue::Bool(!diary)),
         ("record", JValue::Bool(record)),
         ("streamIdleMs", JValue::Num(STREAM_IDLE_MS)),
-        ("compactOnly", JValue::Bool(false)),
+        ("compactOnly", JValue::Bool(compact_only(t))),
         (
             "sources",
             obj(vec![
