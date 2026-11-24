@@ -158,9 +158,19 @@ pub struct Upstream {
     seen: Arc<Mutex<Vec<Seen>>>,
     handler: Arc<Mutex<Handler>>,
     hit: Arc<tokio::sync::Notify>,
+    /// Open by default. While closed, a request is recorded but its handler is not run until `release()`.
+    /// Async, so a held request never blocks a runtime worker (a std Barrier in a handler can starve it).
+    gate: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
 impl Upstream {
+    /// Close the gate: later requests are recorded, then wait (up to 30 s) for `release()`.
+    pub fn hold(&self) {
+        self.gate.send_replace(false);
+    }
+    pub fn release(&self) {
+        self.gate.send_replace(true);
+    }
     pub fn set(&self, f: impl Fn(&Seen) -> (Duration, String) + Send + Sync + 'static) {
         *self.handler.lock().unwrap() = Arc::new(f);
     }
@@ -213,11 +223,13 @@ pub async fn upstream() -> Upstream {
         seen: Arc::new(Mutex::new(Vec::new())),
         handler: Arc::new(Mutex::new(Arc::new(|_: &Seen| reply("500 Oops", "")))),
         hit: Arc::new(tokio::sync::Notify::new()),
+        gate: Arc::new(tokio::sync::watch::channel(true).0),
     };
-    let (seen, handler, hit) = (
+    let (seen, handler, hit, gate) = (
         Arc::clone(&up.seen),
         Arc::clone(&up.handler),
         Arc::clone(&up.hit),
+        Arc::clone(&up.gate),
     );
     tokio::spawn(async move {
         loop {
@@ -225,6 +237,7 @@ pub async fn upstream() -> Upstream {
                 return;
             };
             let (seen, handler, hit) = (Arc::clone(&seen), Arc::clone(&handler), Arc::clone(&hit));
+            let mut gate_rx = gate.subscribe();
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 4096];
@@ -268,6 +281,9 @@ pub async fn upstream() -> Upstream {
                 };
                 seen.lock().unwrap().push(request.clone());
                 hit.notify_waiters();
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(30), gate_rx.wait_for(|open| *open))
+                        .await;
                 let f = handler.lock().unwrap().clone();
                 let (delay, text) = f(&request);
                 tokio::time::sleep(delay).await;

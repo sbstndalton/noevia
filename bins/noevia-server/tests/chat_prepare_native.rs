@@ -238,25 +238,15 @@ struct TestFront {
     app: Arc<noevia_server::App>,
 }
 
-async fn spawn_front(
+/// The front's synthetic environment. Shared by every test front and by the one process-wide latch front.
+fn base_env(
+    data: &Path,
+    node_addr: SocketAddr,
+    engine_addr: SocketAddr,
     prepare_on: bool,
-    engine_loaded: bool,
-    install_latch: bool,
-    extra_env: &[(&str, &str)],
-) -> TestFront {
-    let node = dead_node().await;
-    let engine = mock_engine(engine_loaded).await;
-    let dir = tempfile::tempdir().unwrap();
-    let data = dir.path().to_path_buf();
-    let c = Connection::open(server_store::db_path(&data)).unwrap();
-    c.execute_batch(SCHEMA).unwrap();
-    c.execute(
-        "INSERT INTO settings VALUES('setup_code_hash', ?1)",
-        [server_auth::js::digest(CODE)],
-    )
-    .unwrap();
+) -> HashMap<&'static str, String> {
     let mut env: HashMap<&str, String> = HashMap::new();
-    env.insert("NOEVIA_LEGACY_UPSTREAM", format!("http://{}", node.addr));
+    env.insert("NOEVIA_LEGACY_UPSTREAM", format!("http://{node_addr}"));
     env.insert("UI_PORT", "1".into());
     env.insert("UI_DATA_DIR", data.display().to_string());
     env.insert("NOEVIA_WEB_DIST", data.join("dist").display().to_string());
@@ -264,7 +254,7 @@ async fn spawn_front(
     env.insert("NOEVIA_START_ID", START.into());
     env.insert("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into());
     env.insert("MODEL_MANAGER_KIND", "llamacpp".into());
-    env.insert("INFERENCE_BASE_URL", format!("http://{}", engine.addr));
+    env.insert("INFERENCE_BASE_URL", format!("http://{engine_addr}"));
     env.insert("NOEVIA_CHAT_EXECUTOR", "native".into());
     env.insert(
         "NOEVIA_RUST_CHAT_PREPARE",
@@ -282,16 +272,75 @@ async fn spawn_front(
     env.insert("NOEVIA_RUST_INFERENCE_BUDGET", "1".into());
     env.insert("NOEVIA_RUST_CHAT_SAVES", "1".into());
     env.insert("NOEVIA_RUST_USAGE_WRITES", "1".into());
+    env
+}
+
+/// #691: the admission latch is process-wide and the first `install` wins. If that first install were bound to
+/// a test's own front, its engine, node and runtime would die with that test and every later test in the same
+/// process would see an unavailable engine (flaky only in parallel runs). So the one latch is installed from a
+/// dedicated front with its own engine, node and runtime, on a thread that lives as long as the process.
+fn ensure_shared_latch() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::Builder::new()
+            .name("shared-latch".into())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async move {
+                    let node = dead_node().await;
+                    let engine = mock_engine(true).await;
+                    let dir = tempfile::tempdir().unwrap();
+                    let data = dir.path().to_path_buf();
+                    let env = base_env(&data, node.addr, engine.addr, true);
+                    let app = noevia_server::App::new(
+                        Config::from_lookup(|k| env.get(k).cloned()).unwrap(),
+                    );
+                    let _ = noevia_server::model_maint::admission_latch::install(
+                        &app.config.maint,
+                        app.config.autotune.as_ref(),
+                        false,
+                    );
+                    tx.send(()).unwrap();
+                    // Keep the node, engine, app and data dir alive for the whole process.
+                    let _keep = (node, engine, app, dir);
+                    std::future::pending::<()>().await;
+                });
+            })
+            .unwrap();
+        rx.recv_timeout(std::time::Duration::from_secs(30))
+            .expect("shared latch front did not start");
+    });
+}
+
+async fn spawn_front(
+    prepare_on: bool,
+    engine_loaded: bool,
+    install_latch: bool,
+    extra_env: &[(&str, &str)],
+) -> TestFront {
+    let node = dead_node().await;
+    let engine = mock_engine(engine_loaded).await;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().to_path_buf();
+    let c = Connection::open(server_store::db_path(&data)).unwrap();
+    c.execute_batch(SCHEMA).unwrap();
+    c.execute(
+        "INSERT INTO settings VALUES('setup_code_hash', ?1)",
+        [server_auth::js::digest(CODE)],
+    )
+    .unwrap();
+    let mut env = base_env(&data, node.addr, engine.addr, prepare_on);
     for &(k, v) in extra_env {
         env.insert(k, v.to_owned());
     }
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     if install_latch {
-        let _ = noevia_server::model_maint::admission_latch::install(
-            &app.config.maint,
-            app.config.autotune.as_ref(),
-            false,
-        );
+        ensure_shared_latch();
     }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -636,7 +685,8 @@ async fn native_prepare_serves_covered_turns_with_zero_node_hits_and_defers_unco
     .unwrap();
     for payload in [
         r#"{"projectId":"qa-proj-assets","chatId":"qa-img","message":"look","history":[]}"#,
-        r#"{"chatId":"qa-compact","message":"x","compactOnly":true,"history":[]}"#,
+        // A compaction of a real chat is native since port-18; with no chat id core refuses it (400), so it defers.
+        r#"{"message":"x","compactOnly":true,"history":[]}"#,
         r#"{"chatId":"qa-skill","message":"x","skillId":"s1","history":[]}"#,
     ] {
         f.node.hits.lock().unwrap().clear();
