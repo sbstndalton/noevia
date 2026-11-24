@@ -435,7 +435,11 @@ function createChatHandler({
     const cardWait = require('./chat-card-wait.cjs').createCardWait({ turn: chatSignal });
     execution.turnMark = turnMarks.start(authn?.user?.id, typeof body.chatId === 'string' ? require('./chat-lists.cjs').safeChatId(body.chatId) : '');
     // noevia-rs#566: the same, as a token the front carries to the execute bridge for a card answered after its client left.
-    execution.turnFence = require('./turn-fence.cjs').start(authn?.user?.id, typeof body.chatId === 'string' ? require('./chat-lists.cjs').safeChatId(body.chatId) : '');
+    // port-15 step C: with NOEVIA_RUST_TURN_FENCE=1 the front issues it (sent now, awaited where the frame needs it).
+    if (require('./turn-fence-front.cjs').active()) {
+      execution.turnFence = null;
+      execution.turnFenceReady = require('./turn-fence-front.cjs').active().start(authn?.user?.id, typeof body.chatId === 'string' ? require('./chat-lists.cjs').safeChatId(body.chatId) : '');
+    } else execution.turnFence = require('./turn-fence.cjs').start(authn?.user?.id, typeof body.chatId === 'string' ? require('./chat-lists.cjs').safeChatId(body.chatId) : '');
     res.on('close', () => {
       if (!res.writableEnded) cardWait.clientLeft();
     });
@@ -1798,6 +1802,7 @@ function createChatHandler({
       if (!why) {
         const names = activeTools.map((t) => t.function?.name).filter((n) => typeof n === 'string');
         const providerRow = native.frontRow(refusalInput);
+        if (execution.turnFenceReady) execution.turnFence = await execution.turnFenceReady;
         frame = native.preparedTurn({
           providerRow, runtimeLimit: providerRow ? require('./chat-context.cjs').hostedLimit(provider) : null,
           startedAt: exchangeStartedAt, model, role: routedRole, auto: wantsAuto,

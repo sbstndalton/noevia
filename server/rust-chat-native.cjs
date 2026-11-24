@@ -199,6 +199,8 @@
 const crypto = require('node:crypto');
 const { trustedFront } = require('./trusted-front.cjs');
 const turnFence = require('./turn-fence.cjs');
+// port-15 step C: the front's turn fences (turn-fence-front.cjs), only with NOEVIA_RUST_TURN_FENCE=1; null when off.
+const frontFence = () => require('./turn-fence-front.cjs').active();
 
 const HANDOFF_HEADER = 'x-noevia-chat-handoff';
 const CAPS_HEADER = 'x-noevia-chat-handoff-caps';
@@ -643,7 +645,11 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
     if (op === 'turn-fence') {
       const raw = text(body?.chat, CHAT_ID_CAP);
       const chat = raw ? require('./chat-lists.cjs').safeChatId(raw) : '';
-      const token = chat ? turnFence.startTurn(who, chat, body?.turn) : null;
+      // port-15 step C: with NOEVIA_RUST_TURN_FENCE=1 the front's /v1/turn-fence/start answers (the one issuer); the
+      // same 400 for anything malformed or a front that did not answer (the front's prepare then defers write turns).
+      const front = frontFence();
+      const turn = typeof body?.turn === 'string' && turnFence.TURN.test(body.turn) ? body.turn : null;
+      const token = !chat ? null : front ? (turn ? await front.start(who, chat, turn) : null) : turnFence.startTurn(who, chat, body?.turn);
       if (!token) return json(res, 400, { error: 'chat and turn are required.' });
       return json(res, 200, { token });
     }
@@ -907,8 +913,12 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
       // chat's fence (an older front sends none). Either refusal runs nothing (`aborted`), after the grant handle is
       // taken out below.
       const keyChat = chatKey ? require('./chat-lists.cjs').safeChatId(chatKey) : null;
+      // port-15 step C: with the front owning the fences, a write with no chat id (missing, empty or stripped to
+      // nothing) is never run unfenced, and `known` is the chats this process asked the front to start.
+      const front = frontFence();
       const unfenced = (body.held === true && (!held || held.approvedAt === null))
-        || (keyChat && turnFence.known(user, keyChat) && isWriteTool(name) !== false && (!held || held.chat !== keyChat));
+        || (front && isWriteTool(name) !== false && !keyChat)
+        || (keyChat && (front ? front.known(user, keyChat) : turnFence.known(user, keyChat)) && isWriteTool(name) !== false && (!held || held.chat !== keyChat));
       // A grant handle is single use: taken out before anything else, whatever happens next. One that is unknown,
       // expired or not this call's (user, chat, scope, exchange) never runs the call.
       let entry = null;
@@ -940,7 +950,12 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
             // noevia-rs#566: the late approval's turn, fenced up to the outbound write (a newer turn or a delete ends it).
             const dir = (() => { try { return currentWorkspace()?.dir || null; } catch { return null; } })();
             deleted = () => !dir || require('./chat-lists.cjs').readTombstones(dir).has(held.chat);
-            if (!turnFence.fence(user, held.chat, held.token, { deleted, signal, held: heldAt, now }).open()) return { redeem: 'aborted' };
+            if (front) {
+              // The front answers whether the token is still the newest (and the held approval in force); its open
+              // is trusted for its window from when the check was sent.
+              const ticket = await front.check(user, held.chat, held.token, heldAt ? heldAt.approvedAt : null);
+              if (!front.fence(ticket, { deleted, signal, held: heldAt, now }).open()) return { redeem: 'aborted' };
+            } else if (!turnFence.fence(user, held.chat, held.token, { deleted, signal, held: heldAt, now }).open()) return { redeem: 'aborted' };
           }
           if (entry) {
             // chat.cjs: redeemed at the front after the final checks, with the call's final binding; the fence is
@@ -957,7 +972,11 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
           }
           if (held) {
             // Checked again after the redeem's await; the grant's fence, if any, stays inside this one.
-            fence = turnFence.fence(user, held.chat, held.token, { deleted, inner: fence, signal, held: heldAt, now });
+            if (front) {
+              // A fresh check after every await: the write is sent only within that answer's window.
+              const ticket = await front.check(user, held.chat, held.token, heldAt ? heldAt.approvedAt : null);
+              fence = front.fence(ticket, { deleted, inner: fence, signal, held: heldAt, now });
+            } else fence = turnFence.fence(user, held.chat, held.token, { deleted, inner: fence, signal, held: heldAt, now });
             if (!fence.open()) { fence.started(); return { redeem: 'aborted' }; }
           }
           const outcome = { failed: false };

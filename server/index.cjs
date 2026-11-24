@@ -748,14 +748,22 @@ const { state: mcpState, oauthServerIds, accountReady, discoverMcpTools, execute
 // Port contract S9: the approval gate's state (pending write approvals, routing questions and chat-wide
 // grants) is the Rust front's approval registry (rust-approval-registry.cjs); the chat loop below asks
 // it through the private store. Node holds none of it.
+// port-15 step C: NOEVIA_RUST_TURN_FENCE=1 (strict, read once here) makes the Rust front the turn fences' one owner and
+// token issuer (turn-fence-front.cjs); off, turn-fence.cjs stays the owner and nothing below changes.
+const turnFenceFront = require('./turn-fence-front.cjs').configure(process.env, {
+  call: (op, payload, wait) => PROJECT_STORE.turnFence(op, payload, wait),
+});
 const approvalRegistry = require('./rust-approval-registry.cjs').createApprovalRegistry({
   approvals: (op, payload, options) => PROJECT_STORE.approvals(op, payload, options),
   log: (message) => console.warn(message),
+  ...(turnFenceFront ? { frontFence: turnFenceFront } : {}),
 });
 const { openApproval, openRouteChoice, chatWideApproved, redeemChatGrant, revokeChatGrant, awaitApproval, awaitRouteChoice } = approvalRegistry;
 const approvalRevocation = require('./approval-revocation.cjs').createRevocationRoute({
   secret: FRONT_SECRET, registry: approvalRegistry, json, readJson,
 });
+// The front's closed push (POST /internal/chat/turn-fence/closed), served only with the switch on.
+const turnFenceClosed = turnFenceFront ? turnFenceFront.closedRoute({ secret: FRONT_SECRET, json, readJson }) : null;
 
 // #917: which of the signed-in workspace's lists holds a chat id ('free', a project id, or null).
 // Outside an authenticated request it throws, which the chat gate treats as "no chat-wide grant".
@@ -1273,6 +1281,7 @@ async function handleRequestInner(req, res) {
   // And deep research, every method, and the front's loopback calls for its jobs (#2218).
   if (require('./rust-research.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (await approvalRevocation(req, res)) return;
+  if (turnFenceClosed && await turnFenceClosed(req, res)) return;
   if (await inferenceAdmission.handle(req, res)) return;
   if (await researchBridge(req, res)) return;
   // And the Code and Browser task reads, and the front's loopback call for what only this process knows (#2257).
