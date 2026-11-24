@@ -45,6 +45,7 @@ echo "\$name AUTH=\${NOEVIA_RUST_AUTH-unset}" >> "$work/log"
 echo "\$name LCLAIM=\${NOEVIA_LEGACY_CLAIM_BIN:-}" >> "$work/log"
 echo "\$name PID=\$\$" >> "$work/log"
 echo "\$name START=\${NOEVIA_START_ID-unset}" >> "$work/log"
+echo "\$name TFENCE=\${NOEVIA_RUST_TURN_FENCE-unset}" >> "$work/log"
 echo "\$name KCONF=\${NOEVIA_FRONT_CLIENT_IP:-}" >> "$work/log"
 trap 'echo "\$name TERM" >> "$work/log"; if [ "\$name" = front ] && [ "\${STUB_FRONT_STUCK:-}" = 1 ]; then while :; do sleep 0.05; done; fi; if [ "\$name" = front ] && [ "\${STUB_FRONT_DRAIN:-}" = 1 ]; then sleep 0.15; echo "front JOINED" >> "$work/log"; fi; if [ "\$name" = node ] && [ "\${STUB_NODE_DRAIN:-}" = 1 ]; then sleep 3; echo "node HOOKS-DONE" >> "$work/log"; fi; exit 0' TERM
 # The supervisor TERMs the survivor as soon as one child exits. A front told to die at once would
@@ -893,6 +894,17 @@ rm "$work/server/rust-dav-listener.cjs"
 reset
 run STUB_FEATURES="$BASE_FEATURES rust-dav-listener-v1" >/dev/null 2>"$work/err"; rc=$?
 check "native DAV front refuses an old Core listener" '[ $rc -eq 2 ] && grep -q "DAV listener ownership mismatch" "$work/err" && [ ! -s "$work/log" ]'
+
+# port-15 step C: NOEVIA_RUST_TURN_FENCE is one .env key read by both processes, and the turn fence's Node-restart wipe
+# needs ONE Node process at a time: the pair runs exactly one Node, Node's exit stops the front (a new pair, with a new
+# Node, starts only after both exited and the pair lock is free), so an old and a new Node never overlap.
+reset
+(run UI_PORT=8021 NOEVIA_RUST_TURN_FENCE=1 >/dev/null 2>&1; echo $? > "$work/rc") &
+wait_log "^front KCONF=" && wait_log "^node KCONF="
+touch "$work/die-node"
+for _ in $(seq 1 100); do [ -s "$work/rc" ] && break; sleep 0.05; done
+check "turn fence: the switch reaches both processes" 'grep -q "^node TFENCE=1$" "$work/log" && grep -q "^front TFENCE=1$" "$work/log"'
+check "turn fence: one Node per pair, and Node's exit stops the front (no overlapping Node)" '[ "$(grep -c "^node PID=" "$work/log")" = 1 ] && [ "$(grep -c "^front PID=" "$work/log")" = 1 ] && grep -q "^front TERM" "$work/log" && [ "$(cat "$work/rc")" = 3 ]'
 
 echo "passed $passes, failed $fails"
 [ "$fails" -eq 0 ]
