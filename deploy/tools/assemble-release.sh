@@ -2043,6 +2043,7 @@ elif ex_front_named NOEVIA_CHAT_EXECUTOR; then
   die "native chat executor pairing: the Rust front names NOEVIA_CHAT_EXECUTOR but has no bins/noevia-server/src/chat_native.rs (the executor moved: update this guard)"
 fi
 # Code executor (noevia-rs#488/#499/#510/#512 with noevia-core#368/#378).
+ec_ungated=""
 if [ -f "$ex_rs_src/code_routes.rs" ]; then
   ec_front="$(code_body "$ex_rs_src/code_routes.rs")"
   ec_path="$(sed -n 's/^const ENGINE_PATH: &str = "\(\/internal\/code\/[a-z0-9-]*\)";$/\1/p' <<<"$ec_front")"
@@ -2070,6 +2071,7 @@ if [ -f "$ex_rs_src/code_routes.rs" ]; then
       && code_has "$ex_core/rust-code-executor.cjs" '^function frontOwnsCode[(][)] [{] return true; [}]$' \
       && ! code_has "$ex_core/rust-code-executor.cjs" "NOEVIA_CODE_EXECUTOR[[:space:]]*===" \
       || die "Code executor pairing: the Rust front's NOEVIA_CODE_EXECUTOR=rust and Core's frontOwnsCode do not read the same switch value (Code tasks would run in both, or in neither)"
+    ec_ungated=1
   fi
   # Any other /internal/code/... bridge the front calls, in code_routes.rs or a sibling module (#2609), is served by Core.
   while IFS= read -r ec_f; do
@@ -4306,7 +4308,11 @@ if [ -f "$tree/rs/contracts/http/routes.toml" ]; then
   # core/server/rust-project-documents.cjs, the source jobs (round 6) by core/server/rust-source-jobs.cjs, the
   # source operations (round 8) by core/server/rust-project-source-work.cjs, a project's configuration and
   # instruction skills (round 9) by core/server/rust-project-config.cjs, deep research (#2218) by core/server/rust-research.cjs, the task reads (#2257) by core/server/rust-task-reads.cjs.
-  missing="$(comm -23 <(project_routes_rs "$tree/rs/contracts/http/routes.toml") <({ project_routes_core "$tree/core/server/rust-projects.cjs"; project_routes_core "$tree/core/server/rust-project-reads.cjs"; project_routes_core "$tree/core/server/rust-project-lifecycle.cjs"; project_routes_core "$tree/core/server/rust-project-files.cjs"; project_routes_core "$tree/core/server/rust-project-document-pages.cjs"; project_routes_core "$tree/core/server/rust-project-documents.cjs"; project_routes_core "$tree/core/server/rust-source-jobs.cjs"; project_routes_core "$tree/core/server/rust-project-source-work.cjs"; project_routes_core "$tree/core/server/rust-project-config.cjs"; project_routes_core "$tree/core/server/rust-research.cjs"; project_routes_core "$tree/core/server/rust-task-reads.cjs"; } | sort -u))"
+  # noevia-rs#704: with the ungated Code pair proven above (the front runs every Code task, Core's frontOwnsCode is
+  # always true and Core has no Code handler left, core#420), the Code task paths are the front's for every method
+  # and need no Core refusal list; without that proof they must be listed like any other project route.
+  pr_code_all='^ALL /api/projects/[{][}]/code(/[{][}](/approve|/cancel)?)?$'
+  missing="$(comm -23 <(project_routes_rs "$tree/rs/contracts/http/routes.toml" | { if [ "$ec_ungated" = 1 ]; then grep -vE "$pr_code_all" || true; else cat; fi; }) <({ project_routes_core "$tree/core/server/rust-projects.cjs"; project_routes_core "$tree/core/server/rust-project-reads.cjs"; project_routes_core "$tree/core/server/rust-project-lifecycle.cjs"; project_routes_core "$tree/core/server/rust-project-files.cjs"; project_routes_core "$tree/core/server/rust-project-document-pages.cjs"; project_routes_core "$tree/core/server/rust-project-documents.cjs"; project_routes_core "$tree/core/server/rust-source-jobs.cjs"; project_routes_core "$tree/core/server/rust-project-source-work.cjs"; project_routes_core "$tree/core/server/rust-project-config.cjs"; project_routes_core "$tree/core/server/rust-research.cjs"; project_routes_core "$tree/core/server/rust-task-reads.cjs"; } | sort -u))"
   [ -z "$missing" ] || die "noevia-rs at $rs_ref owns project routes that noevia-core at $(lock_value NOEVIA_CORE_REF) does not list in server/rust-projects.cjs OWNED_ROUTES (pin a core that does): $(printf '%s' "$missing" | tr '\n' ';')"
   # sbstndalton/noevia#1071: a front that owns sign-in with no switch (routes.toml: GET
   # /api/auth/session owner "rust", no `switch`) needs a core whose rust-auth guard is unconditional
