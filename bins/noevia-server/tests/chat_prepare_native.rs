@@ -287,7 +287,11 @@ async fn spawn_front(
     }
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     if install_latch {
-        noevia_server::model_maint::admission_latch::install(&app.config.maint);
+        let _ = noevia_server::model_maint::admission_latch::install(
+            &app.config.maint,
+            app.config.autotune.as_ref(),
+            false,
+        );
     }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
