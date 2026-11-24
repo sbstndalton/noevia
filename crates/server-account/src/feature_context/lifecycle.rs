@@ -175,6 +175,11 @@ struct Session {
     register_reply: Reply,
     renew_reply: Reply,
     release: Option<Uuid>,
+    /// Registered by the front's own producer (feature_context_native.rs), not by Node.
+    native: bool,
+    /// Last register/renew of this session: a Node session seen within one lease keeps the
+    /// native producer out, so Node never races the front for the slot.
+    touched: Instant,
 }
 #[derive(Default)]
 struct State {
@@ -250,6 +255,28 @@ impl Controller {
         registration: Registration,
         initialize: impl FnOnce(&WriteTx<'_>) -> Result<(), StoreError>,
     ) -> Result<Reply, StoreError> {
+        self.register_as(writer, control, registration, initialize, false)
+    }
+    /// The front's own registration (sbstndalton/noevia-rs#2986: Node stopped). Same checks and
+    /// the same initialization as Node's; Node keeps priority both ways: this refuses while a Node
+    /// session registered or renewed within one lease, and a Node registration preempts it.
+    pub fn register_native(
+        &self,
+        writer: &Writer,
+        control: &Control,
+        registration: Registration,
+        initialize: impl FnOnce(&WriteTx<'_>) -> Result<(), StoreError>,
+    ) -> Result<Reply, StoreError> {
+        self.register_as(writer, control, registration, initialize, true)
+    }
+    fn register_as(
+        &self,
+        writer: &Writer,
+        control: &Control,
+        registration: Registration,
+        initialize: impl FnOnce(&WriteTx<'_>) -> Result<(), StoreError>,
+        native: bool,
+    ) -> Result<Reply, StoreError> {
         let Registration {
             boot,
             session,
@@ -281,6 +308,23 @@ impl Controller {
                     Reply::Unavailable
                 });
             }
+            let now = self.now();
+            if native
+                && state
+                    .sessions
+                    .values()
+                    .any(|s| !s.native && s.release.is_none() && s.touched + LEASE > now)
+            {
+                return Err(unavailable());
+            }
+            if !native {
+                if let Some(id) = state.current {
+                    if let Some(old) = state.sessions.get_mut(&id).filter(|s| s.native) {
+                        old.reply = Reply::Released;
+                        state.current = None;
+                    }
+                }
+            }
             if state.current.is_some()
                 || state.sessions.len() >= CAP
                 || (state.boots.len() >= CAP && !state.boots.contains_key(&boot))
@@ -307,6 +351,8 @@ impl Controller {
                     register_reply: Reply::Unavailable,
                     renew_reply: Reply::Unavailable,
                     release: None,
+                    native,
+                    touched: now,
                 },
             );
             // Pending never grants authority to read/device/public mutation paths.
@@ -429,6 +475,7 @@ impl Controller {
             record.request = control.request;
             record.snapshot = snapshot;
             record.expires = self.now() + LEASE;
+            record.touched = self.now();
             record.renew_reply = record.reply;
             Ok(record.renew_reply)
         }
@@ -1127,6 +1174,69 @@ mod tests {
                 final_state_race(true, retry, expired)?;
             }
         }
+        Ok(())
+    }
+    fn native(f: &Fixture, session: u128, request: u128) -> Result<Reply, Error> {
+        let (_cancel, c) = control(request);
+        let mut r = registration(f, session)?;
+        r.boot = Uuid::from_u128(99);
+        Ok(f.controller.register_native(&f.writer, &c, r, |_| Ok(()))?)
+    }
+    #[test]
+    fn native_waits_one_lease_after_node_and_node_preempts_native() -> Result<(), Error> {
+        let f = fixture()?;
+        // No Node session at all: the front's own registration is admitted.
+        assert!(matches!(native(&f, 50, 60)?, Reply::Ready(_)));
+        let native_admission = f.writer.read(|r| f.controller.admission(r))?;
+        // Node registers: it preempts the native session (no refusal, new generation).
+        let node = ready(&f)?;
+        assert!(node != native_admission);
+        assert!(f.writer.read(|r| f.controller.admission(r))? == node);
+        // The preempted native session cannot renew.
+        let (_c, c) = control(61);
+        let snapshot = registration(&f, 50)?.snapshot;
+        assert!(f
+            .controller
+            .renew(
+                &f.writer,
+                &c,
+                Uuid::from_u128(99),
+                Uuid::from_u128(50),
+                1,
+                snapshot
+            )
+            .is_err());
+        // While Node's session is fresh (even after its lease lapsed, within one more lease of
+        // its last touch) the native producer is refused.
+        assert!(native(&f, 51, 62).is_err());
+        f.clock.store(14_999, Ordering::SeqCst);
+        assert!(native(&f, 52, 63).is_err());
+        // Node silent for one full lease: the front takes the slot.
+        f.clock.store(15_000, Ordering::SeqCst);
+        assert!(matches!(native(&f, 53, 64)?, Reply::Ready(_)));
+        Ok(())
+    }
+    #[test]
+    fn node_renewal_keeps_native_out_and_release_lets_it_in() -> Result<(), Error> {
+        let f = fixture()?;
+        ready(&f)?;
+        let first = registration(&f, 2)?;
+        f.clock.store(10_000, Ordering::SeqCst);
+        let (_c, c) = control(11);
+        f.controller.renew(
+            &f.writer,
+            &c,
+            first.boot,
+            first.session,
+            1,
+            first.snapshot.clone(),
+        )?;
+        f.clock.store(24_000, Ordering::SeqCst);
+        assert!(native(&f, 70, 71).is_err());
+        let (_c, c) = control(12);
+        f.controller
+            .release(&f.writer, &c, first.boot, first.session)?;
+        assert!(matches!(native(&f, 72, 73)?, Reply::Ready(_)));
         Ok(())
     }
 }

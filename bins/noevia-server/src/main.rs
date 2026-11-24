@@ -431,6 +431,9 @@ async fn server_main() -> ExitCode {
     let mut stop_wait = stop_rx.clone();
     let backup_stop = stop_tx.clone();
     let diary_backup = noevia_server::diary_backup::spawn(&app, stop_rx.clone());
+    // sbstndalton/noevia-rs#2986: the front registers its own feature context when Node does not.
+    let _feature_context_native =
+        noevia_server::feature_context_native::spawn(&app, stop_rx.clone());
     // sbstndalton/noevia#1264: Node's projects.json / free-chats.json writes, loopback only.
     let switch = app.config.rust_projects;
     if let (Some(cfg), Some(data_dir)) = (

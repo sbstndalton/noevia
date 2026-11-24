@@ -14,6 +14,7 @@ pub use lifecycle::{
     Admission, BootFacts, BrowserFact, Cancellation, ChoiceReason, Control, Controller,
     Registration, Reply, Snapshot, View,
 };
+pub use uuid::Uuid;
 
 pub const SOURCE_LIMIT: i64 = 1024 * 1024;
 fn unavailable() -> StoreError {
