@@ -10,8 +10,8 @@
 //! - any other value => refuses startup without echoing the value.
 //!
 //! Fail-closed scope boundary:
-//! - Covers local default-provider turns (`DEFAULT_PROVIDER_ID`, no bearer key) when `compactOnly`
-//!   is falsy, `spaceId` does not start with `diary`, no external/ChatGPT/machine provider is
+//! - Covers local default-provider turns (`DEFAULT_PROVIDER_ID`, no bearer key), and (port-18) the
+//!   Compact action (`compactOnly: true` on a chat id, no knowledge files), when `spaceId` does not start with `diary`, no external/ChatGPT/machine provider is
 //!   active, `routingModes`/`stepSupervision`/`toolGate` are off, `systemOneRouting` is off (or
 //!   unavailable), no `brainContext` block is owed on a framed chat, no attached images or
 //!   instruction skills exist on the project, no write/once-only tools are offered (write tools
@@ -1008,8 +1008,18 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     if !body.is_object() {
         return Outcome::Defer("body-shape");
     }
-    if body.get("compactOnly").truthy() {
-        return Outcome::Defer("compact");
+    // port-18: the Compact action (chat.cjs `body.compactOnly`). Prepared here as core prepares it:
+    // the replay gets no new user turn, no source wait, no stored frame, no Automatic tool additions,
+    // no tool gate, no Code route note, no `sources` event and no record; the executor then forces the
+    // context fit and ends with `done` (chat_turn::native, as for a turn core hands off). Core's
+    // refusals (no chat id, a Diary space, a pinned Skill) and a `compactOnly` that is truthy but not
+    // `true` (core gates on truthiness but hands off `=== true`) stay core's.
+    let compact = body.get("compactOnly").truthy();
+    if compact && body.get("compactOnly") != &JValue::Bool(true) {
+        return Outcome::Defer("compact-shape");
+    }
+    if compact && !body.get("chatId").truthy() {
+        return Outcome::Defer("compact-refusal");
     }
     if body.get("skillId").truthy() {
         return Outcome::Defer("skills");
@@ -1026,7 +1036,13 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     if space.as_str().is_some_and(|s| s.starts_with("diary")) {
         return Outcome::Defer("diary");
     }
-    let Some(message) = body.get("message").as_str().filter(|m| !m.is_empty()) else {
+    // chat.cjs: `(!message && !body.compactOnly) || typeof message !== 'string'` refuses; a compaction
+    // may carry an empty message.
+    let Some(message) = body
+        .get("message")
+        .as_str()
+        .filter(|m| compact || !m.is_empty())
+    else {
         return Outcome::Defer("message");
     };
 
@@ -1157,6 +1173,11 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
             if matches!(p.get("assets"), JValue::Arr(a) if !a.is_empty()) {
                 return Err("assets");
             }
+            // port-18: a compaction's knowledge files are read for its empty message and placed in the
+            // system message (chat.cjs `filesBlock && (!chatAttachments || body.compactOnly)`): core's.
+            if compact && matches!(p.get("files"), JValue::Arr(f) if !f.is_empty()) {
+                return Err("compact-files");
+            }
         }
         // Check retrieval if project has files.
         let retrieval = match &project {
@@ -1280,7 +1301,7 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         return Outcome::Defer("files-partial");
     }
     let stored_frame = frame::chat_frame(&frame::FrameTurn {
-        compact_only: false,
+        compact_only: compact,
         diary_space: false,
         lookup: Some(frame::Lookup {
             enabled: chat_framing,
@@ -1591,7 +1612,7 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
             message,
             history: &mapped_history,
             turn_toolboxes: body.get("turnToolboxes"),
-            compact_only: false,
+            compact_only: compact,
             boxes: &cat.boxes,
             connected: &connected,
             diary_enabled: authn.user.diary_enabled,
@@ -1664,7 +1685,8 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         };
     let mut gate_frame: Option<JValue> = None;
     let mut gate_none = false;
-    if tool_gate {
+    // chat.cjs: `toolGate && !body.compactOnly ? evaluate(...) : null` (no gate, no gate log).
+    if tool_gate && !compact {
         if offered.resolved.tools.is_empty() {
             gate_none = true;
             decision_logs.push((
@@ -1708,7 +1730,8 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
                     if chat_prepare::reroute::tool_move_applies(&chat_prepare::reroute::MoveTurn {
                         project: project_for_prep.unwrap_or(&null),
                         wants_auto,
-                        compact_only: false,
+                        // Never true here: a compaction skips the whole gate block (port-18).
+                        compact_only: compact,
                         route_row: false,
                         default_provider: true,
                         // `typeof modelManager?.props === 'function'`: the llama.cpp manager only.
@@ -1791,7 +1814,7 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
             trailing.push(p);
         }
     }
-    if routed_role == Some(Role::Code) {
+    if routed_role == Some(Role::Code) && !compact {
         trailing.push((PartKind::Other("codeRoute"), CODE_ROUTE_NOTE.to_string()));
     }
     let prepared_msgs = match prepare(&Turn {
@@ -1801,7 +1824,8 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         time_zone: &zone,
         history: body.get("history"),
         history_cap: HISTORY_CAP,
-        message: Some(message),
+        // A compaction's replay gets no new user turn.
+        message: (!compact).then_some(message),
         carry_orphan_tool: &carry_orphan,
         known_tool: &known_tool,
         project: project_for_prep.map(|p| ProjectTurn {
@@ -1930,7 +1954,7 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     } else {
         JValue::Null
     };
-    let record = raw_chat_id.as_str().is_some_and(|c| !c.is_empty());
+    let record = raw_chat_id.as_str().is_some_and(|c| !c.is_empty()) && !compact;
     let (reply_sources, injected_sources) = match &ret_opt {
         Some(r) => (r.reply_sources.clone(), r.injected_sources.clone()),
         None => (Vec::new(), Vec::new()),
@@ -1972,7 +1996,7 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         }
         pre_events.push(JValue::Obj(meta));
     }
-    if !reply_sources.is_empty() {
+    if !reply_sources.is_empty() && !compact {
         pre_events.push(JValue::obj([
             ("type", JValue::Str("sources".into())),
             ("sources", JValue::Arr(reply_sources.clone())),
@@ -2128,7 +2152,7 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
             ("declineEndsReply", JValue::Bool(true)),
             ("record", JValue::Bool(record)),
             ("streamIdleMs", JValue::Num(STREAM_IDLE_MS)),
-            ("compactOnly", JValue::Bool(false)),
+            ("compactOnly", JValue::Bool(compact)),
             (
                 "sources",
                 JValue::obj([
@@ -2190,6 +2214,10 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     let res = staged.start();
     for line in &pending_lines {
         println!("{line}");
+    }
+    if compact {
+        // Text-free proof that the Compact action was prepared here (noevia-rs#681 style).
+        eprintln!("chat_prepare: native kind=compact");
     }
     // A few small appends, as chat_framing_native writes them on its own path.
     for (kind, entry) in &decision_logs {
