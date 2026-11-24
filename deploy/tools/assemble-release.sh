@@ -1298,7 +1298,7 @@ if [ -f "$tree/rs/contracts/http/routes.toml" ]; then
     $1 ~ /^\/api\/projects\/\{projectId\}\/(code|browser)(\/\{task\})?$/ {
       if (want == "rust") {
         if ($2 != "rust" || $3 != "-") exit 1
-        # Code mode is the front's for every method (core#420, noevia-rs#704): an unrestricted Code row is Rust's too.
+        # Code mode belongs to the front for every method (core#420, noevia-rs#704): an unrestricted Code row counts as rust
         if ($1 ~ /\/code(\/\{task\})?$/ && $4 == "-") { print $1; next }
         n = split($4, m, /[^A-Z]+/); k = 0
         for (i = 1; i <= n; i++) if (m[i] != "") { if (m[i] != "GET") exit 1; k++ }
