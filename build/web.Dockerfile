@@ -110,6 +110,9 @@ RUN rm -rf /server/ui-data
 # Runtime (glibc for sqlite-vec / better-sqlite3).
 FROM node:22-bookworm
 WORKDIR /app
+# tini (Debian bookworm 0.19.0-1+b3, MIT; the init behind docker run --init): PID 1 for the native supervisor
+# only (NOEVIA_RUST_SUPERVISOR=1, build/web-supervisor.sh, sbstndalton/noevia#2702). The default start never runs it.
+RUN apt-get update && apt-get install -y --no-install-recommends tini=0.19.0-1+b3 && rm -rf /var/lib/apt/lists/* && tini --version
 COPY --from=build /app/dist ./dist
 # /api/ready reads dist/version.json; package.json (web's) is the fallback (#337).
 COPY web/package.json ./
@@ -134,5 +137,6 @@ COPY --from=planner /opt/autoengine/ /opt/autoengine/
 COPY noevia/build/web-supervisor.sh /app/web-supervisor.sh
 ENV UI_PORT=8021 NOEVIA_FRONT=rust NOEVIA_WEB_DIST=/app/dist
 EXPOSE 8021
-HEALTHCHECK --interval=30s --timeout=6s --start-period=30s --retries=3 CMD node -e "fetch('http://127.0.0.1:'+(process.env.UI_PORT||8021)+'/api/setup/status',{signal:AbortSignal.timeout(5000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+# The same GET /api/setup/status probe as before (node fetch, 5 s); with NOEVIA_RUST_SUPERVISOR=1 or no node, curl.
+HEALTHCHECK --interval=30s --timeout=6s --start-period=30s --retries=3 CMD ["bash", "/app/web-supervisor.sh", "--health"]
 CMD ["bash", "/app/web-supervisor.sh"]

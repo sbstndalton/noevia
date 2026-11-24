@@ -171,6 +171,9 @@ jobs:
         if: env.RUN_JOB == 'true'
       - run: bash deploy/tools/test-web-supervisor.sh
         if: env.RUN_JOB == 'true'
+      # #2702: the native supervisor (NOEVIA_RUST_SUPERVISOR=1), no node on PATH.
+      - run: bash deploy/tools/test-web-supervisor-native.sh
+        if: env.RUN_JOB == 'true'
       - run: bash deploy/tools/test-auto-roles-pairing.sh
         if: env.RUN_JOB == 'true'
       # #1318 step 1c: the trusted-sets seed (stub docker; needs jq, installed above).

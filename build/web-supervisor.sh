@@ -15,6 +15,37 @@
 # If either process exits, the other is stopped and the container exits non-zero, so Docker's
 # restart policy brings both back together.
 set -uo pipefail
+# The native supervisor (sbstndalton/noevia#2702, port-25): NOEVIA_RUST_SUPERVISOR selects who supervises the
+# web container. Strict: unset, "" or 0 = this script's pair supervisor exactly as before (nothing below runs);
+# 1 = the native supervisor: tini (Debian's tini, MIT, the init Docker's --init ships) is PID 1 and reaps
+# zombies and forwards signals to this script, which starts noevia-server alone, restarts it on a crash
+# with backoff and stops it on SIGTERM/SIGINT. Node runs only with NOEVIA_RUST_SUPERVISOR_NODE=1 (same
+# strict rule), and then only as the supervised child "this script in pair mode", so every Core/front
+# pairing probe below still runs before Node starts. Any other value of either switch refuses startup,
+# without echoing the value.
+strict_switch() { # name -> prints 0 or 1; returns 1 on any other value
+  local v
+  if [ -z "${!1+set}" ]; then echo 0; return 0; fi
+  v="${!1}"
+  case "$v" in ''|0) echo 0 ;; 1) echo 1 ;; *) return 1 ;; esac
+}
+health_probe() { # the image HEALTHCHECK: GET /api/setup/status on the front, bounded at 5 s
+  local p="${UI_PORT:-8021}"
+  if [ "$(strict_switch NOEVIA_RUST_SUPERVISOR 2>/dev/null || echo bad)" = 1 ] || ! command -v node >/dev/null 2>&1; then
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsS -o /dev/null -m 5 "http://127.0.0.1:$p/api/setup/status"; return
+    fi
+    # No curl either: a bare HTTP/1.0 GET over bash's /dev/tcp, 2xx only.
+    local line
+    exec 3<>"/dev/tcp/127.0.0.1/$p" || return 1
+    printf 'GET /api/setup/status HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n' >&3
+    IFS= read -r -t 5 line <&3 || return 1
+    exec 3>&-
+    [[ "$line" =~ ^HTTP/1\.[01]\ 2[0-9][0-9] ]]; return
+  fi
+  node -e "fetch('http://127.0.0.1:'+(process.env.UI_PORT||8021)+'/api/setup/status',{signal:AbortSignal.timeout(5000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+}
+if [ "${1:-}" = --health ]; then health_probe; exit $?; fi
 
 # Only this script may hand out the project store (below);
 # never trust a value from the environment. (The retired confirmations, rust-auth's, the projects'
@@ -31,6 +62,25 @@ for retired in NOEVIA_RUST_AUTH NOEVIA_RUST_USAGE NOEVIA_RUST_SAMPLING_SETTINGS 
     unset "$retired"
   fi
 done
+if ! rust_supervisor="$(strict_switch NOEVIA_RUST_SUPERVISOR)"; then
+  echo "web-supervisor: NOEVIA_RUST_SUPERVISOR must be unset, empty, 0 or 1; refusing to start" >&2
+  exit 2
+fi
+if [ "$rust_supervisor" = 1 ]; then
+  if ! supervisor_node="$(strict_switch NOEVIA_RUST_SUPERVISOR_NODE)"; then
+    echo "web-supervisor: NOEVIA_RUST_SUPERVISOR_NODE must be unset, empty, 0 or 1; refusing to start" >&2
+    exit 2
+  fi
+  # As PID 1 (the container's first process) hand PID 1 to tini, which reaps every orphan and forwards
+  # signals here; outside PID 1 (tests, a shell) there is nothing to reap for.
+  if [ "$$" = 1 ]; then
+    tini_bin=/usr/bin/tini
+    [ -x "$tini_bin" ] || { echo "web-supervisor: NOEVIA_RUST_SUPERVISOR=1 needs tini as PID 1 and this image has none; update the image" >&2; exit 2; }
+    exec "$tini_bin" -- bash "$0" "$@"
+  fi
+else
+  supervisor_node=0
+fi
 # Rust is the only front (sbstndalton/noevia#1071, #2094): unset or empty means rust, matching the image
 # default; node and anything else are refused below.
 front="${NOEVIA_FRONT:-rust}"
@@ -86,6 +136,78 @@ done
 if [ -n "$missing" ]; then
   echo "web-supervisor: this noevia-server lacks the front route feature(s):$missing; Node no longer answers those routes (sbstndalton/noevia#1071), so update the image" >&2
   exit 2
+fi
+# The native supervisor's run (NOEVIA_RUST_SUPERVISOR=1, block above). The checks so far read only the
+# front's --features; the Core/front pairing checks below need Node and a Core tree, and they guard
+# one thing: that two processes never both own a job or a file. With no Node process there is no second
+# owner, so the front alone skips them; with NOEVIA_RUST_SUPERVISOR_NODE=1 the supervised child is this
+# script in pair mode, which runs every one of them before Node starts.
+if [ "$rust_supervisor" = 1 ]; then
+  if [ "$supervisor_node" = 1 ]; then
+    child_desc="the Core/front pair"
+    start_child() { NOEVIA_RUST_SUPERVISOR=0 NOEVIA_RUST_SUPERVISOR_NODE= bash "$0" </dev/null & child_pid=$!; }
+  else
+    child_desc="noevia-server"
+    port="${UI_PORT:-8021}"
+    if ! [[ "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 64535 ]; then
+      echo "web-supervisor: UI_PORT '$port' leaves no room for the legacy port UI_PORT+1000" >&2
+      exit 2
+    fi
+    # The front still names a legacy upstream (its config requires one); nothing listens there, so a
+    # route it does not own answers 502 instead of reaching a Node.
+    legacy=$((port + 1000))
+    # Same lock as the pair: a pair on this data directory (an older container) and this front never overlap.
+    pair_data="${UI_DATA_DIR:-$PWD/server/ui-data}"
+    mkdir -p "$pair_data" || exit 2
+    exec 9>"$pair_data/embedding-pair.lock" || exit 2
+    if ! flock -n 9; then
+      echo "web-supervisor: previous Core/front pair is not quiescent" >&2
+      exit 2
+    fi
+    start_child() {
+      # One start id per front start: a reply cut off by a crash reads as cut off after the restart.
+      local sid
+      sid="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
+      [[ "$sid" =~ ^[0-9a-f]{32}$ ]] || { echo "web-supervisor: could not make the start id" >&2; return 1; }
+      NOEVIA_START_ID="$sid" NOEVIA_LEGACY_UPSTREAM="http://127.0.0.1:$legacy" "$bin" </dev/null & child_pid=$!
+    }
+  fi
+  child_pid="" stopping=0 backoff=1
+  native_stop() {
+    stopping=1
+    [ -n "$child_pid" ] || return 0
+    kill -TERM "$child_pid" 2>/dev/null || return 0
+    # Inside Docker's default 10 s stop: a front that ignores SIGTERM is killed at 8 s.
+    local deadline=$((SECONDS + 8))
+    while kill -0 "$child_pid" 2>/dev/null; do
+      if [ "$SECONDS" -ge "$deadline" ]; then
+        echo "web-supervisor: $child_desc stop deadline reached; killing it" >&2
+        kill -KILL "$child_pid" 2>/dev/null || true
+        break
+      fi
+      sleep 0.05
+    done
+    wait "$child_pid" 2>/dev/null || true
+    child_pid=""
+  }
+  trap 'native_stop' TERM INT
+  echo "web-supervisor: native supervisor: running $child_desc$([ "$supervisor_node" = 1 ] || echo ' alone, no Node')" >&2
+  while [ "$stopping" = 0 ]; do
+    started=$SECONDS
+    start_child || exit 2
+    wait "$child_pid"; code=$?
+    # A trapped signal interrupts the wait; native_stop has already joined the child.
+    [ "$stopping" = 1 ] && break
+    wait "$child_pid" 2>/dev/null; child_pid=""
+    # A run of a minute or more counts as healthy: the next crash starts the backoff from 1 s again.
+    [ $((SECONDS - started)) -ge 60 ] && backoff=1
+    echo "web-supervisor: $child_desc exited ($code); restarting in ${backoff}s" >&2
+    sleep "$backoff" & child_pid=$!
+    wait "$child_pid" 2>/dev/null; child_pid=""
+    [ "$stopping" = 1 ] && break
+    backoff=$((backoff * 2)); [ "$backoff" -gt 30 ] && backoff=30
+  done
+  exit 0
 fi
 # Compare the baked Core entrypoint with the actual selected binary, independently of
 # environment switches. Old/old images remain usable for rollback; mixed owners do not.
