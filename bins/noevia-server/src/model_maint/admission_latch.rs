@@ -82,7 +82,8 @@ const REREAD_WAIT: Duration = Duration::from_millis(125_000);
 /// for people when it was not done.
 pub type Reread = Arc<dyn Fn(String) -> RereadAnswer + Send + Sync>;
 /// What a [`Reread`] answers.
-pub type RereadAnswer = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>;
+pub type RereadAnswer =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>;
 
 pub struct NativeHolds {
     maint: Arc<Maint>,
