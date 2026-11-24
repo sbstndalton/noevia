@@ -1554,7 +1554,9 @@ async fn handle(
             decision_settings_routes::serve(&app, conn, req, p).await
         }
         Some(routes::Native::Ready) => {
-            if app.proxy.is_in_process() {
+            if app.config.front_only {
+                health::ready_alone(app.config.data_dir.as_deref(), app.version.as_deref()).await
+            } else if app.proxy.is_in_process() {
                 app.proxy.forward(conn.peer, req).await
             } else {
                 health::ready(&app.config.upstream, app.version.as_deref()).await

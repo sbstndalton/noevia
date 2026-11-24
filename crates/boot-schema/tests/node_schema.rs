@@ -259,3 +259,35 @@ fn a_half_added_directory_pair_is_not_passed_silently() {
         "declared_json missing after a run that passed"
     );
 }
+
+/// `TABLES` is exactly what a boot makes, and `is_booted` says so only after a whole run.
+#[test]
+fn tables_list_and_is_booted_match_a_boot() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("d");
+    assert!(!boot_schema::is_booted(&data).unwrap());
+    std::fs::create_dir_all(&data).unwrap();
+    Connection::open(data.join("cowork.db"))
+        .unwrap()
+        .execute_batch("CREATE TABLE users(id TEXT)")
+        .unwrap();
+    assert!(!boot_schema::is_booted(&data).unwrap());
+    std::fs::remove_file(data.join("cowork.db")).unwrap();
+    ensure(&data, &Context::default(), &mut |b| b.fill(3)).unwrap();
+    assert!(boot_schema::is_booted(&data).unwrap());
+    let db = Connection::open(data.join("cowork.db")).unwrap();
+    let mut stmt = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        .unwrap();
+    let made: Vec<String> = stmt
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let mut want: Vec<String> = boot_schema::TABLES
+        .iter()
+        .map(|t| (*t).to_string())
+        .collect();
+    want.sort();
+    assert_eq!(made, want);
+}

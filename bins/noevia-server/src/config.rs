@@ -16,6 +16,9 @@
 use std::net::IpAddr;
 use std::path::PathBuf;
 
+/// Set by the web supervisor on a front it starts without Node (see [`Config::front_only`]).
+pub const FRONT_ONLY: &str = "NOEVIA_FRONT_ONLY";
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub approval_revocation: crate::approval_revocation::Revoker,
@@ -23,6 +26,11 @@ pub struct Config {
     pub port: u16,
     pub trust_proxy: bool,
     pub upstream: Upstream,
+    /// `NOEVIA_FRONT_ONLY=1`: the web supervisor started this front without Node (its native mode,
+    /// which ran `--ensure-secrets-key` and `--ensure-schema` first). The front then answers
+    /// `/api/ready` from its own state (health.rs `ready_alone`) instead of asking Node. Unset, ""
+    /// or "0" is off; any other value stops startup (the value is not echoed).
+    pub front_only: bool,
     /// Deep research (sbstndalton/noevia#2218): the engine address, the bridge to Node and the flag's
     /// environment override, as core index.cjs reads them.
     pub research: std::sync::Arc<crate::research_routes::Research>,
@@ -547,8 +555,14 @@ impl Config {
         let system_one_deadline_ms = chat_prepare::system_one::decision_deadline_from_env(
             get(chat_prepare::system_one::DECISION_DEADLINE_ENV).as_deref(),
         )?;
+        let front_only = match get(FRONT_ONLY).as_deref() {
+            None | Some("") | Some("0") => false,
+            Some("1") => true,
+            Some(_) => return Err(format!("{FRONT_ONLY} must be unset, 0 or 1")),
+        };
         Ok(Config {
             system_one_deadline_ms,
+            front_only,
             chat_executor,
             chat_prepare,
             chat_prepare_native,
@@ -942,6 +956,19 @@ mod front_routes_tests {
 
     /// noevia-rs#687: the System One deadline is core main's: 250 by default, the env moves it
     /// inside 50..=2000, anything else refuses startup naming only the variable.
+    #[test]
+    fn front_only_is_strict_and_off_by_default() {
+        assert!(!lookup(&[UP, DATA]).unwrap().front_only);
+        for off in ["", "0"] {
+            assert!(!lookup(&[UP, DATA, (FRONT_ONLY, off)]).unwrap().front_only);
+        }
+        assert!(lookup(&[UP, DATA, (FRONT_ONLY, "1")]).unwrap().front_only);
+        for bad in ["true", "yes", " 1", "2"] {
+            let err = lookup(&[UP, DATA, (FRONT_ONLY, bad)]).unwrap_err();
+            assert!(err.contains(FRONT_ONLY) && !err.contains(&format!("'{bad}'")));
+        }
+    }
+
     #[test]
     fn system_one_deadline_is_cores_and_a_bad_value_refuses_startup() {
         let env = chat_prepare::system_one::DECISION_DEADLINE_ENV;
