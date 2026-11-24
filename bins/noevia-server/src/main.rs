@@ -500,6 +500,9 @@ async fn server_main() -> ExitCode {
     } else {
         eprintln!("noevia-server: chat mirror schedule idle (no data directory)");
     }
+    // noevia#2987: noevia's own MCP tools on MCP_INTERNAL_PORT (NOEVIA_RUST_MCP_INTERNAL=1 only).
+    #[cfg(feature = "rust-storage-reads")]
+    let _mcp_internal = noevia_server::mcp_internal_server::start(&app, stop_rx.clone()).await;
     let dav = match noevia_server::dav::start(&app, stop_rx.clone()).await {
         Ok(worker) => worker,
         Err(error) => {
