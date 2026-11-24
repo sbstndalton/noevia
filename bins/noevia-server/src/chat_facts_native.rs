@@ -14,9 +14,10 @@
 //! - `hasRepositories`: `CODE_REPOS` names a usable repository (code-harness `parse_repos`, as core's code
 //!   service parses it once at its start: here once, at the first build).
 //!
-//! The picker (`GET /api/toolboxes`) keeps core's file whatever the switch says: its token estimates are
-//! built from core's prefill measurements, which only the chat process has (prefill.cjs, fed by the chat
-//! stream). The facts built here carry an empty measurement set.
+//! The picker (`GET /api/toolboxes`) prefers core's file whatever the switch says: its token estimates
+//! are built from core's prefill measurements, which only the chat process has (prefill.cjs, fed by the
+//! chat stream). The facts built here carry an empty measurement set; with the switch on the picker
+//! falls back to them only when core's file is not provably current (core not running).
 //!
 //! The `kiwix` flag is a construction flag (it needs a restart): core reads `selected().value` once at
 //! its start. This process takes that very value from core's feature registration (boot facts), so a

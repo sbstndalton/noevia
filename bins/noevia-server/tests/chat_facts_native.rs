@@ -80,6 +80,39 @@ async fn the_catalogue_takes_the_fronts_built_in_boxes_and_needs_no_core_file() 
     assert!(!marker.exists());
 }
 
+/// Port-23 (Node-off): the toolbox picker prefers core's file (its prefill measurements), and with
+/// the switch on falls back to the front's own facts when that file is not provably current (core not
+/// running), instead of answering 503. The fallback carries no measurements.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_picker_prefers_cores_file_and_falls_back_to_the_fronts_facts_without_it() {
+    let (d, f) = rig().await;
+    let picker_ids = |body: &Value| -> Vec<String> {
+        body["toolboxes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // core's file current: the picker is built from it (the decoy shows), as before.
+    let (s, body) = get(f.addr, "/api/toolboxes", ADMIN).await;
+    assert_eq!(s, 200, "{body}");
+    assert!(picker_ids(&body).iter().any(|i| i == "qa-decoy"), "{body}");
+    // No file (core stopped): the front's own built-in boxes, no measurements, never the decoy.
+    std::fs::remove_file(d.path().join("toolbox-chat-facts.json")).unwrap();
+    let (s, body) = get(f.addr, "/api/toolboxes", ADMIN).await;
+    assert_eq!(s, 200, "{body}");
+    let got = picker_ids(&body);
+    assert!(!got.iter().any(|i| i == "qa-decoy"), "{got:?}");
+    assert_eq!(got.first().map(String::as_str), Some("core"), "{got:?}");
+    assert!(got.iter().any(|i| i == "qa-curated"), "{got:?}");
+    // A connector box shows only for an account that connected it (none here).
+    assert!(!got.iter().any(|i| i == "gdrive"), "{got:?}");
+    assert_eq!(body["prefill"]["models"], json!({}), "{body}");
+    // Signed out is still refused before anything is composed.
+    assert_eq!(get(f.addr, "/api/toolboxes", "").await.0, 401);
+}
+
 /// The front's internal store listener with its feature context (the shared harness serves the store
 /// without one), as core's feature-runtime.cjs reaches it.
 async fn context_listener(f: &Front, dir: &std::path::Path, start: &str) -> std::net::SocketAddr {

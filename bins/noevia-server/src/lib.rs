@@ -20,6 +20,7 @@ pub mod calibration_cancel_routes;
 pub mod calibration_routes;
 pub mod chat_activity;
 pub mod chat_admission;
+pub mod chat_classify_native;
 pub mod chat_decision_native;
 pub mod chat_edge;
 pub mod chat_framing_native;
@@ -32,6 +33,7 @@ pub mod chat_native;
 pub mod chat_prepare_native;
 pub mod chat_prepare_shadow;
 pub mod chat_saves;
+pub mod chat_tool_move_native;
 pub mod chat_turn;
 pub mod chat_wire;
 #[cfg(feature = "rust-chatgpt-status")]
@@ -58,6 +60,7 @@ pub mod embedding_background;
 pub mod export_routes;
 pub mod extraction;
 pub mod feature_context;
+pub mod feature_context_native;
 pub mod framing_settings_routes;
 pub mod gdrive;
 pub mod gdrive_tools;
@@ -1566,7 +1569,9 @@ async fn handle(
             decision_settings_routes::serve(&app, conn, req, p).await
         }
         Some(routes::Native::Ready) => {
-            if app.proxy.is_in_process() {
+            if app.config.front_only {
+                health::ready_alone(app.config.data_dir.as_deref(), app.version.as_deref()).await
+            } else if app.proxy.is_in_process() {
                 app.proxy.forward(conn.peer, req).await
             } else {
                 health::ready(&app.config.upstream, app.version.as_deref()).await

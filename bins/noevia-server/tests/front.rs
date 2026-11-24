@@ -230,7 +230,10 @@ fn sample(route: &str) -> String {
     }
     let mut out = Vec::new();
     for seg in route.replace("{*?}", "").split('/') {
-        out.push(if seg.starts_with('{') {
+        // A Code task action (code_routes.rs, `/{task}/approve|cancel`) needs a task id there too.
+        out.push(if seg == "{task}" {
+            "01234567-89ab-cdef-0123-456789abcdef".to_string()
+        } else if seg.starts_with('{') {
             "x1".to_string()
         } else {
             seg.to_string()

@@ -169,6 +169,68 @@ fn base64url(bytes: &[u8]) -> String {
     out
 }
 
+/// Every table the boot leaves in cowork.db (`tests/node_schema.rs` checks this list against what
+/// [`ensure`] makes).
+pub const TABLES: &[&str] = &[
+    "schema_migrations",
+    "settings",
+    "users",
+    "sessions",
+    "passkeys",
+    "challenges",
+    "invitations",
+    "recoveries",
+    "audit_events",
+    "storage_connections",
+    "user_appearance",
+    "user_features",
+    "device_authorizations",
+    "device_grants",
+    "device_tokens",
+    "app_passwords",
+    "tool_policies",
+    "dav_settings",
+    "directory_mcp_servers",
+    "mcp_oauth_clients",
+    "mcp_oauth_tokens",
+    "directory_mcp_user_keys",
+    "chatgpt_oauth_tokens",
+    "diary_connectors",
+];
+
+/// Whether `data_dir/cowork.db` holds a finished boot: every table in [`TABLES`], migration 5 and the
+/// `instance_id` setting. [`ensure`] commits all of these in one transaction, so a database that has
+/// them all is one a whole run left. Opened read-only: nothing is created or changed. A front started
+/// without Node answers `/api/ready` from this (core's `processReady` meant its start-up, these steps
+/// included, had run).
+pub fn is_booted(data_dir: &Path) -> Result<bool, Error> {
+    let path = data_dir.join("cowork.db");
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let db = Connection::open_with_flags(
+        &path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    db.busy_timeout(std::time::Duration::from_secs(2))?;
+    for table in TABLES {
+        let n: i64 = db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?",
+            [table],
+            |r| r.get(0),
+        )?;
+        if n != 1 {
+            return Ok(false);
+        }
+    }
+    let v5: i64 = db.query_row(
+        "SELECT count(*) FROM schema_migrations WHERE version=5",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(v5 == 1 && setting(&db, "instance_id")?.is_some())
+}
+
 /// The whole boot, in core's order. `random` fills buffers from the caller's CSPRNG.
 pub fn ensure(
     data_dir: &Path,

@@ -480,8 +480,19 @@ pub async fn read(app: &Arc<App>) -> Option<Arc<Catalogue>> {
 }
 
 /// The picker's facts document. `None`: not ready.
+///
+/// core's file comes first: only it carries the prefill measurements the token estimates are built
+/// from. With `NOEVIA_RUST_CHAT_FACTS=1`, a file that is not provably current (core not running, so
+/// nobody measures) falls back to this process's own facts, whose measurement set is empty: the
+/// picker then shows the same boxes and tools without estimates instead of answering 503. The
+/// fallback offers exactly the boxes the permitted view and the project catalogue already use with
+/// the switch on; what a user may use is still decided per request by the permitted view.
 pub async fn picker(app: &Arc<App>) -> Option<JValue> {
-    let facts = chat_facts(app).await?;
+    let facts = match chat_facts(app).await {
+        Some(facts) => facts,
+        None if crate::chat_facts_native::native() => crate::chat_facts_native::facts(app).await?,
+        None => return None,
+    };
     let handle = crate::mcp_discovery_backend::handle(app)?;
     let snap = discovered(handle).await?;
     picker_facts(&facts, &snap, &|id| handle.offered(id))
