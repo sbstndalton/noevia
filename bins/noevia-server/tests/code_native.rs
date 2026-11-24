@@ -589,10 +589,24 @@ impl Rig {
         path: &str,
         body: Option<Value>,
     ) -> (u16, Value) {
+        let guard = format!("Origin: http://{}\r\nX-CSRF-Token: qa-csrf\r\n", self.addr);
+        self.call_guarded(user, method, path, body, &guard).await
+    }
+
+    /// [`Rig::call`] with `guard` (the Origin and CSRF header lines, each ending in CRLF) instead of
+    /// the valid pair.
+    async fn call_guarded(
+        &self,
+        user: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        guard: &str,
+    ) -> (u16, Value) {
         let body = body.map(|b| b.to_string()).unwrap_or_default();
         let mut s = TcpStream::connect(self.addr).await.unwrap();
         let req = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {a}\r\nConnection: close\r\nCookie: {c}\r\nOrigin: http://{a}\r\nX-CSRF-Token: qa-csrf\r\nContent-Type: application/json\r\nContent-Length: {n}\r\n\r\n{body}",
+            "{method} {path} HTTP/1.1\r\nHost: {a}\r\nConnection: close\r\nCookie: {c}\r\n{guard}Content-Type: application/json\r\nContent-Length: {n}\r\n\r\n{body}",
             a = self.addr,
             c = cookie(user),
             n = body.len()
@@ -795,6 +809,59 @@ async fn the_actions_are_never_relayed_to_core() {
                 );
             }
             assert_eq!(r.sandbox.lock().unwrap().prompts, 0);
+        }
+    })
+    .await;
+}
+
+/// core index.cjs's gate (`originValid` and `csrfValid` for every method but GET, HEAD and
+/// OPTIONS, before any route): a Code start, approval or cancel without the CSRF token or with a
+/// wrong one, with or without an Origin, is Node's 403 "invalid CSRF token" (the origin half is
+/// server-auth's `origin_valid`, tested there). Nothing starts: no
+/// harness turn, no engine facts, no task on the panel. The gate comes before the flag too, so a
+/// server with Code mode off answers the same 403, not the flag's 404.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_code_action_without_its_csrf_token_is_refused_before_anything_runs() {
+    within(async {
+        let task = "0123abcd-0123-4abc-8def-0123456789ab";
+        let start = json!({"repository": "qa-repo", "prompt": RUN});
+        let decide = json!({"decision": "approve", "approvalId": "qa-card"});
+        for harness_off in [false, true] {
+            let r = rig(Opts {
+                harness_off,
+                ..Opts::default()
+            })
+            .await;
+            let a = r.addr;
+            let guards = [
+                format!("Origin: http://{a}\r\n"),
+                format!("Origin: http://{a}\r\nX-CSRF-Token: qa-wrong\r\n"),
+                String::new(),
+                "X-CSRF-Token: qa-wrong\r\n".to_string(),
+            ];
+            for guard in &guards {
+                for (path, body) in [
+                    (r.code(""), Some(start.clone())),
+                    (r.code(&format!("/{task}/approve")), Some(decide.clone())),
+                    (r.code(&format!("/{task}/cancel")), None),
+                ] {
+                    let (status, answer) = r
+                        .call_guarded(OWNER, "POST", &path, body.clone(), guard)
+                        .await;
+                    assert_eq!(
+                        (status, &answer),
+                        (403, &json!({"error": "invalid CSRF token"})),
+                        "off={harness_off} {path} {guard:?}"
+                    );
+                }
+            }
+            assert_eq!(r.sandbox.lock().unwrap().prompts, 0);
+            assert_eq!(r.engine_asked(), 0);
+            if !harness_off {
+                let (status, state) = r.call(OWNER, "GET", &r.code(""), None).await;
+                assert_eq!(status, 200);
+                assert_eq!(state["tasks"], json!([]), "no task was made");
+            }
         }
     })
     .await;

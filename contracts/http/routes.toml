@@ -855,17 +855,29 @@ path = "/api/projects/{projectId}/chats/{chatId}"
 owner = "rust"
 methods = ["DELETE"]
 
+# Code mode (track R7, bins/noevia-server code_routes.rs; core's routes/code.cjs is gone, core#420):
+# every method of these paths is the front's. GET reads the panel or a task (task_routes.rs); POST
+# starts a task, answers an approval card or cancels one; any other method gets core's 405 "method
+# not allowed", after the flag (404), administrator (403) and project (404) checks.
 [[route]]
 path = "/api/projects/{projectId}/code"
 owner = "rust"
-methods = ["GET"]
 
 [[route]]
 # The web client does call this (`fetchTask` over a `base()` template), but routes_check cannot see a path
 # built that way; client = false only keeps its stale warning quiet (sbstndalton/noevia#2261).
 path = "/api/projects/{projectId}/code/{task}"
 owner = "rust"
-methods = ["GET"]
+client = false
+
+[[route]]
+path = "/api/projects/{projectId}/code/{task}/approve"
+owner = "rust"
+client = false
+
+[[route]]
+path = "/api/projects/{projectId}/code/{task}/cancel"
+owner = "rust"
 client = false
 
 # sbstndalton/noevia#2191 round 9 (rust-project-config): a project's configuration, its instruction
