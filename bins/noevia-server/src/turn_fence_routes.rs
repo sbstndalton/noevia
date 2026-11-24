@@ -19,7 +19,9 @@
 //!
 //! `node` is the calling Node process's own 32-hex start id. A different one than last seen wipes
 //! every chat's turn (turn_fence.rs `forget_turns`): a card answered late cannot write in the new
-//! process under a token the old one was given. Revokes are kept.
+//! process under a token the old one was given. Revokes are kept. The open answers given before
+//! the change still hold every start and revoke until [`WINDOW`] after the latest of them
+//! (`handover`), so an old process overlapping the change cannot act on one under a newer token.
 //!
 //! Only with `NOEVIA_RUST_TURN_FENCE=1` (strict, read once at startup); off, these paths are not
 //! routed and answer as before. Same store-token auth as `/v1/approvals/*`; POST only; body cap
@@ -157,6 +159,11 @@ struct Inner {
     /// This front's start (`None`: no startup gate, tests). A front that just started knows no
     /// earlier `open` answers, so start and revoke wait until [`WINDOW`] after it.
     started: Option<Instant>,
+    /// The latest `open` answer given before the calling Node process last changed (step C): the
+    /// wipe drops the per-chat records, but a process that overlapped the change (the supervisor
+    /// rules it out; this does not rely on it) could still act on one of them, so every start and
+    /// revoke waits until [`WINDOW`] after it, as after this front's own start.
+    handover: Option<Instant>,
 }
 
 impl Inner {
@@ -164,8 +171,15 @@ impl Inner {
         if self.node.as_deref() != Some(node) {
             if self.node.is_some() {
                 self.fences.forget_turns();
-                self.confirmed.clear();
-                self.overflow = None;
+                let last = self
+                    .confirmed
+                    .drain()
+                    .map(|(_, at)| at)
+                    .chain(self.overflow.take())
+                    .max();
+                if let Some(at) = last {
+                    self.handover = Some(self.handover.map_or(at, |h| h.max(at)));
+                }
             }
             self.node = Some(node.to_owned());
         }
@@ -213,11 +227,21 @@ impl Inner {
         if let Some(at) = self.started {
             take(at);
         }
+        if let Some(at) = self.handover {
+            take(at);
+        }
         last.map(|l| l + WINDOW).filter(|d| *d > now)
     }
 
+    /// The startup gate and the Node-change gate (`handover`): bounds a start that supersedes
+    /// nothing this process still knows of.
     fn startup_deadline(&self, now: Instant) -> Option<Instant> {
-        self.started.map(|s| s + WINDOW).filter(|d| *d > now)
+        self.started
+            .into_iter()
+            .chain(self.handover)
+            .max()
+            .map(|s| s + WINDOW)
+            .filter(|d| *d > now)
     }
 }
 
@@ -258,6 +282,7 @@ impl Owner {
                 confirmed: HashMap::new(),
                 overflow: None,
                 started,
+                handover: None,
             }),
             notifier,
             wall,

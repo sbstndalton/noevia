@@ -698,7 +698,7 @@ pub struct App {
     /// questions and chat-wide grants, answered by POST /api/tool-approvals/{id}.
     pub approvals: Arc<approval_registry::Registry>,
     /// port-15 step B: the turn fences' single owner, only with `NOEVIA_RUST_TURN_FENCE=1`
-    /// (turn_fence_routes.rs; nothing calls its routes yet).
+    /// (turn_fence_routes.rs; core step C calls them under the same switch).
     pub turn_fences: Option<Arc<turn_fence_routes::Owner>>,
     pub machines: Arc<machine_service::Service>,
     pub auto_roles: auto_roles_routes::Writer,

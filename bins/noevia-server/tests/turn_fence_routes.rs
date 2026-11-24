@@ -803,3 +803,52 @@ async fn a_fresh_front_holds_start_and_revoke_for_the_window() {
         "past the gate: at once"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_node_change_still_waits_out_the_old_processs_open_answers() {
+    // Step C (rs#706 residual b): the wipe on a new node id must not skip the window. A stalled
+    // (never acking) Node: an old process that overlapped the change could still act on the
+    // open it was given, so the new process's start and a revoke wait until it ran out.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let r = owner_router(owner(stalled(Arc::clone(&calls))));
+    let t = start(&r, "qa-chat", TURN_1).await;
+    assert!(check(&r, "qa-chat", &t, NODE_A).await);
+    let open_at = tokio::time::Instant::now();
+    tokio::time::advance(Duration::from_millis(400)).await;
+    let (s, v) = post(
+        &r,
+        "start",
+        json!({"user": "qa-user", "chat": "qa-chat-other", "turn": TURN_2, "node": NODE_B}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let waited = open_at.elapsed();
+    assert!(
+        waited >= WINDOW,
+        "the new process's start waited: {waited:?}"
+    );
+    assert!(waited < WINDOW + Duration::from_millis(50));
+    assert!(calls.load(Ordering::SeqCst) >= 1, "Node was told");
+    // The old token is gone for the new process.
+    assert!(!check(&r, "qa-chat", &t, NODE_B).await);
+    // Past the window: answered at once again.
+    let before = tokio::time::Instant::now();
+    let (s, _) = post(
+        &r,
+        "revoke",
+        json!({"user": "qa-user", "chat": null, "node": NODE_B}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(before.elapsed() < Duration::from_millis(10));
+    // A change with no open answer given since: nothing to wait for.
+    let before = tokio::time::Instant::now();
+    let (s, _) = post(
+        &r,
+        "start",
+        json!({"user": "qa-user", "chat": "qa-chat-third", "turn": TURN_1, "node": NODE_A}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(before.elapsed() < Duration::from_millis(10));
+}
