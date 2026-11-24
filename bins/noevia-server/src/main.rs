@@ -412,6 +412,9 @@ async fn server_main() -> ExitCode {
     if app.config.framing_settings {
         println!("{}", noevia_server::framing_settings_routes::STARTUP_LOG);
     }
+    if app.config.turn_fence {
+        println!("{}", noevia_server::turn_fence_routes::STARTUP_LOG);
+    }
     if app.config.browser.refuse {
         println!("{}", noevia_server::browser_routes::REFUSE_STARTUP_LOG);
     }

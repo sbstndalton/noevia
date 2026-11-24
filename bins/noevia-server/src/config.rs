@@ -22,6 +22,11 @@ pub const FRONT_ONLY: &str = "NOEVIA_FRONT_ONLY";
 #[derive(Debug, Clone)]
 pub struct Config {
     pub approval_revocation: crate::approval_revocation::Revoker,
+    /// NOEVIA_RUST_TURN_FENCE=1 (port-15 step B): the front routes `/v1/turn-fence/*` on the store
+    /// listener (turn_fence_routes.rs). Strict: unset, empty or `0` off; `1` on; else no start.
+    pub turn_fence: bool,
+    /// Node's address and the store token, for the turn fences' closed-push.
+    pub turn_fence_node: (String, Option<String>),
     pub host: String,
     pub port: u16,
     pub trust_proxy: bool,
@@ -512,6 +517,9 @@ impl Config {
         let framing_settings = crate::framing_settings_routes::parse_switch(
             get(crate::framing_settings_routes::SWITCH).as_deref(),
         )?;
+        let turn_fence = crate::turn_fence_routes::parse_switch(
+            get(crate::turn_fence_routes::SWITCH).as_deref(),
+        )?;
         let model_manager = crate::model_manager_routes::Settings::from_lookup(&get);
         let model_manager_scan_native = crate::model_manager_scan::parse_switch(
             get(crate::model_manager_scan::SWITCH).as_deref(),
@@ -575,6 +583,11 @@ impl Config {
             retrieval: std::sync::Arc::new(crate::native_retrieval::Retrieval::from_lookup(&get)?),
             research,
             approval_revocation: crate::approval_revocation::Revoker::new(
+                format!("http://{}", upstream.authority()),
+                get("NOEVIA_PROJECT_STORE_TOKEN"),
+            ),
+            turn_fence,
+            turn_fence_node: (
                 format!("http://{}", upstream.authority()),
                 get("NOEVIA_PROJECT_STORE_TOKEN"),
             ),
@@ -1489,6 +1502,36 @@ mod export_tests {
         let err = lookup(&split).unwrap_err();
         assert!(err.contains(crate::model_manager_scan::SWITCH), "{err}");
         assert!(err.contains(crate::model_manager_routes::SWITCH), "{err}");
+    }
+
+    #[test]
+    fn turn_fence_switch_is_strict_and_off_by_default() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(!lookup(&base).unwrap().turn_fence);
+        for off in ["", "0"] {
+            let mut pairs = base.to_vec();
+            pairs.push((crate::turn_fence_routes::SWITCH, off));
+            assert!(!lookup(&pairs).unwrap().turn_fence, "{off:?}");
+        }
+        let mut on = base.to_vec();
+        on.push((crate::turn_fence_routes::SWITCH, "1"));
+        assert!(lookup(&on).unwrap().turn_fence);
+        for bad in ["true", "on", "2", " 1", "1 ", "01", "secret-val"] {
+            let mut pairs = base.to_vec();
+            pairs.push((crate::turn_fence_routes::SWITCH, bad));
+            let err = lookup(&pairs).unwrap_err();
+            assert!(
+                err.contains(crate::turn_fence_routes::SWITCH),
+                "{bad:?}: {err}"
+            );
+            assert!(
+                !err.contains("secret-val"),
+                "must not echo the value: {err}"
+            );
+        }
     }
 
     #[test]
