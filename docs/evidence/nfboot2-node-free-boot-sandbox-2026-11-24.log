@@ -1,0 +1,79 @@
+PASS no node on the supervisor PATH (no)
+== ON without ACK
+PASS ON without ACK exits 2 (2)
+PASS ON without ACK names the variable (1)
+PASS ON without ACK runs no step (none)
+PASS a wrong ACK refuses without echoing it (2:0)
+== OFF (switch unset): the pair path, which needs Node; with no node it fails before any front, as at PB19
+PASS OFF without node does not start (nonzero)
+PASS OFF started no front alone (down)
+PASS OFF ran no Node-free step (none)
+  off: web-supervisor: feature ownership mismatch between noevia-server and noevia-core; update the paired image
+== ON with ACK: Node-free boot
+PASS front listens (0)
+boot took 0 s
+PASS ensure-schema made the first-run code (1)
+PASS setup code, secrets.key and boot lock in the data dir (yes)
+PASS ready 200 after schema (200)
+{"ready":true,"version":"unknown"}
+PASS no node process started (0)
+PASS supervisor says alone (1)
+PASS first admin with the code (201)
+PASS session (200)
+== RO data folder (WAL, clean close of the steps; the front keeps its own handles)
+. .. boot-schema.lock chat-activity.json cowork.db cowork.db-shm cowork.db-wal embedding-pair.lock secrets.key 
+PASS ready 200 with the data folder read-only (200)
+== SIGTERM clean
+PASS SIGTERM exits 0 (0)
+stop took 55 ms
+PASS front gone after SIGTERM (gone)
+== restart on the same data: idempotent steps, no new code
+PASS second boot listens (0)
+PASS no second setup code (1)
+PASS ready 200 on second boot (200)
+== crash cap: kill the front 6 times
+PASS crash cap exits 1 (1)
+PASS crash cap says why (1)
+PASS nothing left listening (down)
+== supervisor log
+noevia-server: system one decision deadline 250 ms
+noevia-server: warning: dist has no index.html; the web client will not load
+noevia-server listening on http://127.0.0.1:18727 (legacy upstream 127.0.0.1:19727, trust proxy false)
+noevia-server: identity ready (read-only cowork.db)
+noevia-server: Rust owns sign-in and the account tables
+[backup] {"event":"offsite.schedule","hour":3,"hourZone":"UTC","quietZone":"America/New_York"}
+noevia-server: Rust owns the project routes, projects.json and free-chats.json
+noevia-server: embedding background idle (prerequisite unavailable or another owner)
+<wt>/nfboot2-gate/../nfboot2-nv/build/web-supervisor.sh: line 232: 538114 Killed                     NOEVIA_FRONT_ONLY=1 NOEVIA_START_ID="$sid" NOEVIA_LEGACY_UPSTREAM="http://127.0.0.1:$legacy" "$bin" < /dev/null
+web-supervisor: noevia-server exited (137); restarting in 4s
+noevia-server: system one decision deadline 250 ms
+noevia-server: warning: dist has no index.html; the web client will not load
+noevia-server listening on http://127.0.0.1:18727 (legacy upstream 127.0.0.1:19727, trust proxy false)
+noevia-server: identity ready (read-only cowork.db)
+noevia-server: Rust owns sign-in and the account tables
+[backup] {"event":"offsite.schedule","hour":3,"hourZone":"UTC","quietZone":"America/New_York"}
+noevia-server: Rust owns the project routes, projects.json and free-chats.json
+noevia-server: embedding background idle (prerequisite unavailable or another owner)
+<wt>/nfboot2-gate/../nfboot2-nv/build/web-supervisor.sh: line 232: 538184 Killed                     NOEVIA_FRONT_ONLY=1 NOEVIA_START_ID="$sid" NOEVIA_LEGACY_UPSTREAM="http://127.0.0.1:$legacy" "$bin" < /dev/null
+web-supervisor: noevia-server exited (137); restarting in 8s
+noevia-server: system one decision deadline 250 ms
+noevia-server: warning: dist has no index.html; the web client will not load
+noevia-server listening on http://127.0.0.1:18727 (legacy upstream 127.0.0.1:19727, trust proxy false)
+noevia-server: identity ready (read-only cowork.db)
+noevia-server: Rust owns sign-in and the account tables
+[backup] {"event":"offsite.schedule","hour":3,"hourZone":"UTC","quietZone":"America/New_York"}
+noevia-server: Rust owns the project routes, projects.json and free-chats.json
+noevia-server: embedding background idle (prerequisite unavailable or another owner)
+<wt>/nfboot2-gate/../nfboot2-nv/build/web-supervisor.sh: line 232: 538293 Killed                     NOEVIA_FRONT_ONLY=1 NOEVIA_START_ID="$sid" NOEVIA_LEGACY_UPSTREAM="http://127.0.0.1:$legacy" "$bin" < /dev/null
+web-supervisor: noevia-server exited (137); restarting in 16s
+noevia-server: system one decision deadline 250 ms
+noevia-server: warning: dist has no index.html; the web client will not load
+noevia-server listening on http://127.0.0.1:18727 (legacy upstream 127.0.0.1:19727, trust proxy false)
+noevia-server: identity ready (read-only cowork.db)
+noevia-server: Rust owns sign-in and the account tables
+[backup] {"event":"offsite.schedule","hour":3,"hourZone":"UTC","quietZone":"America/New_York"}
+noevia-server: Rust owns the project routes, projects.json and free-chats.json
+noevia-server: embedding background idle (prerequisite unavailable or another owner)
+<wt>/nfboot2-gate/../nfboot2-nv/build/web-supervisor.sh: line 232: 538482 Killed                     NOEVIA_FRONT_ONLY=1 NOEVIA_START_ID="$sid" NOEVIA_LEGACY_UPSTREAM="http://127.0.0.1:$legacy" "$bin" < /dev/null
+web-supervisor: noevia-server exited (137); 5 restarts within 60 s, giving up (crash loop)
+RESULT pass=25 fail=0
