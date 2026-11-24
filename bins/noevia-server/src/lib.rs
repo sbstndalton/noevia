@@ -181,6 +181,7 @@ pub mod toolbox_picker;
 #[cfg(feature = "rust-storage-reads")]
 pub mod toolbox_routes;
 pub mod turn_fence;
+pub mod turn_fence_routes;
 pub mod upkeep;
 pub mod usage_routes;
 pub mod usage_writes;
@@ -693,6 +694,9 @@ pub struct App {
     /// The chat approval registry (port contract 2026-11-04 S9): pending write approvals, routing
     /// questions and chat-wide grants, answered by POST /api/tool-approvals/{id}.
     pub approvals: Arc<approval_registry::Registry>,
+    /// port-15 step B: the turn fences' single owner, only with `NOEVIA_RUST_TURN_FENCE=1`
+    /// (turn_fence_routes.rs; nothing calls its routes yet).
+    pub turn_fences: Option<Arc<turn_fence_routes::Owner>>,
     pub machines: Arc<machine_service::Service>,
     pub auto_roles: auto_roles_routes::Writer,
     /// Native in-process folder-scan cache (`NOEVIA_RUST_MODEL_MANAGER_SCAN=1`).
@@ -845,8 +849,17 @@ impl App {
                 _ => None,
             },
         ));
+        let turn_fences = config.turn_fence.then(|| {
+            Arc::new(turn_fence_routes::Owner::new(
+                turn_fence_routes::Notifier::http(
+                    config.turn_fence_node.0.clone(),
+                    config.turn_fence_node.1.clone(),
+                ),
+            ))
+        });
         Arc::new(App {
             approvals,
+            turn_fences,
             machines: Arc::new(machine_service::Service::default()),
             demand: Arc::new(snapshot::Demand::default()),
             drive,
