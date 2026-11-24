@@ -1275,7 +1275,7 @@ if [ -f "$tree/rs/contracts/http/routes.toml" ]; then
 fi
 # The Code and Browser task reads (sbstndalton/noevia#2257) move as one owner: Core's rust-task-reads.cjs refusal and
 # the front's rust-task-reads capability, with the active list Rust's for every method and the four project reads
-# for GET only (the POSTs and supervision stay Node's). Core must have dropped the read branches and hand the front
+# for GET only (the POSTs and supervision stay Node's; the Code rows may be Rust's for every method since core#420). Core must have dropped the read branches and hand the front
 # its facts on the loopback check, with the secret captured as for research. Old/old remains a valid rollback pair
 # (Node stays the journals' only writer either way); either mixed generation is refused.
 tr_core_owner=""
@@ -1298,6 +1298,8 @@ if [ -f "$tree/rs/contracts/http/routes.toml" ]; then
     $1 ~ /^\/api\/projects\/\{projectId\}\/(code|browser)(\/\{task\})?$/ {
       if (want == "rust") {
         if ($2 != "rust" || $3 != "-") exit 1
+        # Code mode is the front's for every method (core#420, noevia-rs#704): an unrestricted Code row is Rust's too.
+        if ($1 ~ /\/code(\/\{task\})?$/ && $4 == "-") { print $1; next }
         n = split($4, m, /[^A-Z]+/); k = 0
         for (i = 1; i <= n; i++) if (m[i] != "") { if (m[i] != "GET") exit 1; k++ }
         if (k != 1) exit 1
