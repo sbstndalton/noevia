@@ -23,6 +23,12 @@ set -uo pipefail
 # strict rule), and then only as the supervised child "this script in pair mode", so every Core/front
 # pairing probe below still runs before Node starts. Any other value of either switch refuses startup,
 # without echoing the value.
+# Node-free boot step 2 (nfboot2): the native supervisor is not released (noevia-rs#605, noevia#2984), so
+# it also needs NOEVIA_RUST_SUPERVISOR_ACK=1 (strict; anything else refuses, naming the variable only).
+# Alone it runs `noevia-server --ensure-schema` then `--ensure-secrets-key` (either failing stops it,
+# non-zero), then the front with NOEVIA_FRONT_ONLY=1, which only this block ever sets (an inherited value
+# is scrubbed below, so a front beside Node never answers /api/ready without asking Node). More than 5
+# restarts within 60 s ends it non-zero, so Docker's restart policy and health see a crash loop.
 strict_switch() { # name -> prints 0 or 1; returns 1 on any other value
   local v
   if [ -z "${!1+set}" ]; then echo 0; return 0; fi
@@ -51,6 +57,8 @@ if [ "${1:-}" = --health ]; then health_probe; exit $?; fi
 # never trust a value from the environment. (The retired confirmations, rust-auth's, the projects'
 # and the front routes', are scrubbed too, so an inherited value can never reach a Node of either age.)
 unset NOEVIA_RUST_AUTH_CONFIRMED NOEVIA_RUST_PROJECTS_CONFIRMED NOEVIA_RUST_PROJECT_CHATS_CONFIRMED NOEVIA_RUST_FREE_CHATS_CONFIRMED NOEVIA_RUST_USAGE_CONFIRMED NOEVIA_RUST_SAMPLING_SETTINGS_CONFIRMED NOEVIA_RUST_REASONING_SETTINGS_CONFIRMED NOEVIA_RUST_ROUTING_MODE_CONFIRMED NOEVIA_RUST_ROUTING_DEFAULT_CONFIRMED NOEVIA_RUST_STATS_CONFIRMED NOEVIA_RUST_EXPORT_CONFIRMED NOEVIA_RUST_STORAGE_READS_CONFIRMED NOEVIA_RUST_STORAGE_BROWSE_CONFIRMED NOEVIA_RUST_CHATGPT_STATUS_CONFIRMED NOEVIA_RUST_PROJECT_WRITES_CONFIRMED NOEVIA_RUST_PROJECT_STORE_CONFIRMED NOEVIA_PROJECT_STORE_PORT NOEVIA_PROJECT_STORE_TOKEN NOEVIA_FRONT_CLIENT_IP NOEVIA_LEGACY_CLAIM_BIN NOEVIA_START_ID
+# NOEVIA_FRONT_ONLY (noevia-rs#712) is the native supervisor's to set, for a front it starts without Node.
+unset NOEVIA_FRONT_ONLY
 FRONT_ROUTE_FEATURES="rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store"
 # Their old switches only earn a warning now (noevia-server says the same), and neither process
 # gets them (each would only warn again).
@@ -69,6 +77,11 @@ fi
 if [ "$rust_supervisor" = 1 ]; then
   if ! supervisor_node="$(strict_switch NOEVIA_RUST_SUPERVISOR_NODE)"; then
     echo "web-supervisor: NOEVIA_RUST_SUPERVISOR_NODE must be unset, empty, 0 or 1; refusing to start" >&2
+    exit 2
+  fi
+  # The hard guard (nfboot2): until the Node-free boot is released, the switch alone never starts it.
+  if [ "${NOEVIA_RUST_SUPERVISOR_ACK-}" != 1 ]; then
+    echo "web-supervisor: NOEVIA_RUST_SUPERVISOR=1 needs NOEVIA_RUST_SUPERVISOR_ACK=1 (the native supervisor is not released); refusing to start" >&2
     exit 2
   fi
   # As PID 1 (the container's first process) hand PID 1 to tini, which reaps every orphan and forwards
@@ -164,19 +177,39 @@ if [ "$rust_supervisor" = 1 ]; then
       echo "web-supervisor: previous Core/front pair is not quiescent" >&2
       exit 2
     fi
+    # The front and both steps read the same data directory (the front requires UI_DATA_DIR).
+    export UI_DATA_DIR="$pair_data"
+    # Node's start-up, without Node (noevia-rs track R12): cowork.db's boot, then the credential key.
+    # Once, under the pair lock, before the first front; each must succeed or nothing starts.
+    for step in --ensure-schema --ensure-secrets-key; do
+      "$bin" "$step" </dev/null; code=$?
+      if [ "$code" != 0 ]; then
+        echo "web-supervisor: noevia-server $step failed ($code); refusing to start" >&2
+        exit 1
+      fi
+    done
+    # The pair's shaping is Node's alone: no project store (UI_PORT+2000 and its secret are for Node's
+    # writes), no NOEVIA_LEGACY_CLAIM_BIN, no client-address flag; UI_HOST, UI_PORT and COWORK_DAV_PORT
+    # reach the front as given (it binds the network and DAV itself).
     start_child() {
       # One start id per front start: a reply cut off by a crash reads as cut off after the restart.
       local sid
       sid="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
       [[ "$sid" =~ ^[0-9a-f]{32}$ ]] || { echo "web-supervisor: could not make the start id" >&2; return 1; }
-      NOEVIA_START_ID="$sid" NOEVIA_LEGACY_UPSTREAM="http://127.0.0.1:$legacy" "$bin" </dev/null & child_pid=$!
+      NOEVIA_FRONT_ONLY=1 NOEVIA_START_ID="$sid" NOEVIA_LEGACY_UPSTREAM="http://127.0.0.1:$legacy" "$bin" </dev/null & child_pid=$!
     }
   fi
-  child_pid="" stopping=0 backoff=1
+  child_pid="" stopping=0 backoff=1 restarts=()
+  # A signal can land between a check of $stopping and `child_pid=$!` (the trap then sees no child):
+  # every start is followed by stop_if_stopping, which stops what was just started.
   native_stop() {
     stopping=1
+    stop_child
+  }
+  stop_if_stopping() { [ "$stopping" = 1 ] && { stop_child; return 0; }; return 1; }
+  stop_child() {
     [ -n "$child_pid" ] || return 0
-    kill -TERM "$child_pid" 2>/dev/null || return 0
+    kill -TERM "$child_pid" 2>/dev/null || { wait "$child_pid" 2>/dev/null; child_pid=""; return 0; }
     # Inside Docker's default 10 s stop: a front that ignores SIGTERM is killed at 8 s.
     local deadline=$((SECONDS + 8))
     while kill -0 "$child_pid" 2>/dev/null; do
@@ -195,14 +228,25 @@ if [ "$rust_supervisor" = 1 ]; then
   while [ "$stopping" = 0 ]; do
     started=$SECONDS
     start_child || exit 2
+    stop_if_stopping && break
     wait "$child_pid"; code=$?
     # A trapped signal interrupts the wait; native_stop has already joined the child.
     [ "$stopping" = 1 ] && break
     wait "$child_pid" 2>/dev/null; child_pid=""
     # A run of a minute or more counts as healthy: the next crash starts the backoff from 1 s again.
     [ $((SECONDS - started)) -ge 60 ] && backoff=1
+    # The crash cap: at most 5 restarts in any 60 s; the 6th crash in that window ends the container.
+    now=$SECONDS kept=()
+    for t in ${restarts[@]+"${restarts[@]}"}; do [ $((now - t)) -lt 60 ] && kept+=("$t"); done
+    restarts=(${kept[@]+"${kept[@]}"})
+    if [ "${#restarts[@]}" -ge 5 ]; then
+      echo "web-supervisor: $child_desc exited ($code); 5 restarts within 60 s, giving up (crash loop)" >&2
+      exit 1
+    fi
+    restarts+=("$now")
     echo "web-supervisor: $child_desc exited ($code); restarting in ${backoff}s" >&2
     sleep "$backoff" & child_pid=$!
+    stop_if_stopping && break
     wait "$child_pid" 2>/dev/null; child_pid=""
     [ "$stopping" = 1 ] && break
     backoff=$((backoff * 2)); [ "$backoff" -gt 30 ] && backoff=30

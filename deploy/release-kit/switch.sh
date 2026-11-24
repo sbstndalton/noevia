@@ -32,6 +32,9 @@ WEB=${CONF_WEB:-cowork-web-1}; EG=${CONF_EGRESS:-cowork-egress-rs-1}; URL=${CONF
 [ -n "$GATE" ] && [ -f "$GATE" ] || { echo switch_error=conf_gate_missing; exit 64; }
 ENV=$A/config/.env; UP=$A/tools/preflight/up.sh; KD=$A/egress-control; BASE=$C/docker-compose.yml; OVR=$C/docker-compose.override.yml
 AK=${CONF_WEB_ANCHOR_KEY:-NOEVIA_RUST_STATS}; ANCHOR_RE="^      $AK: "; CLINE=$(ovr_line "$KEY")
+# #3200: a held switch (held-switches.txt) is never SET by a forward run; removing one stays possible (ROLLBACK=1).
+if [ "$R" != 1 ]; then kit_held_keys "$HERE/held-switches.txt" >/dev/null || { echo switch_error=held_table_unreadable; exit 64; }
+  ! kit_is_held "$KEY" "$HERE/held-switches.txt" || { echo switch_error=held_switch_refused; exit 64; }; fi
 re=$(awk -v k="$KEY" '$1 == k { print $2; exit }' "$HERE/web-switches.txt")
 [ -n "$re" ] || { echo switch_error=key_refused; exit 64; }
 valid() { [ "$1" = - ] || [[ "$1" =~ $re ]]; }
@@ -70,6 +73,8 @@ else [ "$WS" = running ] || echo "rollback while web is $WS: allowed for a rollb
 [ -z "$(tail -c1 "$ENV")" ] && [ -z "$(tail -c1 "$OVR")" ] || die file_without_final_newline
 [ "$(cenv)" = "$OLD" ] || die container_value_not_old
 [ "$(env_get "$ENV" "$KEY")" = "$OLD" ] || die env_value_not_old
+# #3200: no forward flip while the live .env already carries a held switch (it would reach the container at this very recreate).
+if [ "$R" != 1 ]; then held=$(kit_env_held "$ENV" "$HERE/held-switches.txt") || die held_table_unreadable; [ -z "$held" ] || die "env_carries_held_switch:${held% }"; fi
 [ "$(ovr_block "$OVR" web | grep -cE -- "$ANCHOR_RE" || true)" = 1 ] || die override_anchor
 oc=$(ovr_block "$OVR" web | grep -cxF -- "$CLINE" || true)
 [ "$(grep -cxF -- "$CLINE" "$OVR" || true)" = "$oc" ] || die override_line_outside_web

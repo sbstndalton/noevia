@@ -28,8 +28,12 @@ check "the test PATH has no node" '! PATH="$work/nonode" command -v node >/dev/n
 cat > "$work/bin/noevia-server" <<STUB
 #!/usr/bin/env bash
 if [ "\${1:-}" = --features ]; then printf '%s\\n' \${STUB_FEATURES-$BASE_FEATURES}; exit 0; fi
+case "\${1:-}" in --ensure-schema|--ensure-secrets-key)
+  echo "step \$1 DATA=\${UI_DATA_DIR-unset} FONLY=\${NOEVIA_FRONT_ONLY-unset}" >> "$work/log"
+  if [ -f "$work/fail\$1" ]; then exit 7; fi; exit 0;; esac
 n=\$(( \$(cat "$work/starts" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$work/starts"
-echo "front#\$n UPSTREAM=\${NOEVIA_LEGACY_UPSTREAM:-} START=\${NOEVIA_START_ID-unset} SPORT=\${NOEVIA_PROJECT_STORE_PORT-unset} STOK=\${NOEVIA_PROJECT_STORE_TOKEN-unset}" >> "$work/log"
+echo "front#\$n UPSTREAM=\${NOEVIA_LEGACY_UPSTREAM:-} START=\${NOEVIA_START_ID-unset} SPORT=\${NOEVIA_PROJECT_STORE_PORT-unset} STOK=\${NOEVIA_PROJECT_STORE_TOKEN-unset} FONLY=\${NOEVIA_FRONT_ONLY-unset} DATA=\${UI_DATA_DIR-unset} HOST=\${UI_HOST-unset} PORT=\${UI_PORT-unset} DAV=\${COWORK_DAV_PORT-unset} CLAIM=\${NOEVIA_LEGACY_CLAIM_BIN-unset} CIP=\${NOEVIA_FRONT_CLIENT_IP-unset} ACK=\${NOEVIA_RUST_SUPERVISOR_ACK-unset}" >> "$work/log"
+if [ -f "$work/dieall" ]; then echo "front#\$n died fast" >> "$work/log"; exit 4; fi
 trap 'echo "front#\$n TERM" >> "$work/log"; if [ -f "$work/stuck" ]; then while :; do sleep 0.05; done; fi; exit 0' TERM
 for _ in \$(seq 1 600); do
   if [ -f "$work/die" ]; then rm -f "$work/die"; echo "front#\$n died" >> "$work/log"; exit 3; fi
@@ -37,10 +41,10 @@ for _ in \$(seq 1 600); do
 done
 STUB
 chmod +x "$work/bin/noevia-server"
-reset() { rm -f "$work/log" "$work/starts" "$work/die" "$work/stuck" "$work/err"; rm -rf "$work/data"; mkdir -p "$work/data"; }
+reset() { rm -f "$work/log" "$work/starts" "$work/die" "$work/dieall" "$work/stuck" "$work/err" "$work/fail--ensure-schema" "$work/fail--ensure-secrets-key" "$work/slow-od" "$work/od-entered"; rm -rf "$work/data"; mkdir -p "$work/data"; }
 # start <env...>: the supervisor in the background with the no-node PATH; sets spid.
 start() {
-  env -i PATH="$work/nonode" HOME="$work" UI_DATA_DIR="$work/data" NOEVIA_SERVER_BIN="$work/bin/noevia-server" "$@" \
+  env -i PATH="$work/nonode" HOME="$work" UI_DATA_DIR="$work/data" NOEVIA_SERVER_BIN="$work/bin/noevia-server" NOEVIA_RUST_SUPERVISOR_ACK=1 "$@" \
     bash "$sup" 2>"$work/err" &
   spid=$!
 }
@@ -56,6 +60,46 @@ for bad in 2 yes true on " 1" "1 " SECRETVALUE; do
   env -i PATH="$work/nonode" UI_DATA_DIR="$work/data" NOEVIA_SERVER_BIN="$work/bin/noevia-server" NOEVIA_RUST_SUPERVISOR=1 NOEVIA_RUST_SUPERVISOR_NODE="$bad" bash "$sup" 2>"$work/err"; rc=$?
   check "NOEVIA_RUST_SUPERVISOR_NODE='$bad' refuses (2) without starting" '[ $rc -eq 2 ] && [ ! -e "$work/log" ] && grep -q "SUPERVISOR_NODE must be" "$work/err" && ! grep -q SECRETVALUE "$work/err"'
 done
+
+# The hard ACK guard (nfboot2): the switch without NOEVIA_RUST_SUPERVISOR_ACK=1 refuses before anything runs,
+# naming the variable only.
+for ack in unset "" 0 yes true " 1" SECRETVALUE; do
+  reset
+  if [ "$ack" = unset ]; then
+    env -i PATH="$work/nonode" UI_DATA_DIR="$work/data" NOEVIA_SERVER_BIN="$work/bin/noevia-server" NOEVIA_RUST_SUPERVISOR=1 bash "$sup" 2>"$work/err"; rc=$?
+  else
+    env -i PATH="$work/nonode" UI_DATA_DIR="$work/data" NOEVIA_SERVER_BIN="$work/bin/noevia-server" NOEVIA_RUST_SUPERVISOR=1 NOEVIA_RUST_SUPERVISOR_ACK="$ack" bash "$sup" 2>"$work/err"; rc=$?
+  fi
+  check "no ACK ('$ack'): refuses (2), no step, no front" '[ $rc -eq 2 ] && [ ! -e "$work/log" ] && grep -q "needs NOEVIA_RUST_SUPERVISOR_ACK=1" "$work/err"'
+  [ "$ack" = SECRETVALUE ] && check "no ACK: the refused value is not echoed" '! grep -q SECRETVALUE "$work/err"'
+done
+reset
+env -i PATH="$work/nonode" UI_DATA_DIR="$work/data" NOEVIA_SERVER_BIN="$work/bin/noevia-server" NOEVIA_RUST_SUPERVISOR=1 NOEVIA_RUST_SUPERVISOR_NODE=1 bash "$sup" 2>"$work/err"; rc=$?
+check "no ACK: the pair child (NOEVIA_RUST_SUPERVISOR_NODE=1) refuses too" '[ $rc -eq 2 ] && [ ! -e "$work/log" ] && grep -q "needs NOEVIA_RUST_SUPERVISOR_ACK=1" "$work/err"'
+
+# Node's start-up without Node: --ensure-schema, then --ensure-secrets-key, once, before the first front.
+reset; start NOEVIA_RUST_SUPERVISOR=1 UI_HOST=0.0.0.0 COWORK_DAV_PORT=8090 NOEVIA_FRONT_ONLY=0
+check "boot: the front starts" 'wait_for "front#1 UPSTREAM"'
+check "boot: schema, then key, then the front" '[ "$(grep -o "^step --ensure-[a-z-]*\|^front#1" "$work/log" | tr "\n" " ")" = "step --ensure-schema step --ensure-secrets-key front#1 " ]'
+check "boot: both steps get the data directory, without NOEVIA_FRONT_ONLY" '[ "$(grep -c "^step .* DATA=$work/data FONLY=unset$" "$work/log")" = 2 ]'
+check "boot: the front alone gets NOEVIA_FRONT_ONLY=1 (an inherited 0 is replaced)" 'grep -q "front#1 .*FONLY=1 " "$work/log"'
+check "boot: UI_HOST, UI_PORT and COWORK_DAV_PORT reach the front as given" 'grep -q "front#1 .* DATA=$work/data HOST=0.0.0.0 PORT=unset DAV=8090 " "$work/log"'
+check "boot: no pair shaping (store, claim helper, client-address flag)" 'grep -q "front#1 .*SPORT=unset STOK=unset .*CLAIM=unset CIP=unset" "$work/log"'
+touch "$work/die"
+check "boot: a restart" 'wait_for "front#2 UPSTREAM"'
+check "boot: the steps ran once, not per restart" '[ "$(grep -c "^step --ensure-schema" "$work/log")" = 1 ]'
+kill -TERM "$spid"; finish
+for step in --ensure-schema --ensure-secrets-key; do
+  reset; touch "$work/fail$step"; start NOEVIA_RUST_SUPERVISOR=1; finish; rc=$?
+  check "boot: a failing $step refuses (1), no front" '[ $rc -eq 1 ] && [ ! -e "$work/starts" ] && grep -q "noevia-server $step failed (7); refusing to start" "$work/err"'
+done
+reset; touch "$work/fail--ensure-schema"; start NOEVIA_RUST_SUPERVISOR=1; finish
+check "boot: after a failing schema step the key step never runs" '! grep -q "^step --ensure-secrets-key" "$work/log"'
+# UI_DATA_DIR unset: the pair's default ($PWD/server/ui-data), handed to the steps and the front.
+reset; mkdir -p "$work/app"
+( cd "$work/app" && exec env -i PATH="$work/nonode" HOME="$work" NOEVIA_SERVER_BIN="$work/bin/noevia-server" NOEVIA_RUST_SUPERVISOR=1 NOEVIA_RUST_SUPERVISOR_ACK=1 bash "$sup" 2>"$work/err" ) & spid=$!
+check "boot: UI_DATA_DIR unset is the pair's default, for steps and front" 'wait_for "front#1 UPSTREAM" && grep -q "front#1 .* DATA=$work/app/server/ui-data " "$work/log" && grep -q "^step --ensure-schema DATA=$work/app/server/ui-data " "$work/log"'
+kill -TERM "$spid" 2>/dev/null; finish; rm -rf "$work/app"
 
 # The front alone, no Node: legacy upstream UI_PORT+1000 (nothing there), no project store, a start id.
 reset; start NOEVIA_RUST_SUPERVISOR=1
@@ -89,7 +133,7 @@ check "native: and does not start the front again" '[ "$(cat "$work/starts")" = 
 # trap; tini hands it over default, so the test resets it the same way before exec.)
 if command -v python3 >/dev/null 2>&1; then
   reset
-  env -i PATH="$work/nonode" HOME="$work" UI_DATA_DIR="$work/data" NOEVIA_SERVER_BIN="$work/bin/noevia-server" NOEVIA_RUST_SUPERVISOR=1 \
+  env -i PATH="$work/nonode" HOME="$work" UI_DATA_DIR="$work/data" NOEVIA_SERVER_BIN="$work/bin/noevia-server" NOEVIA_RUST_SUPERVISOR=1 NOEVIA_RUST_SUPERVISOR_ACK=1 \
     "$(command -v python3)" -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execv(sys.argv[1], sys.argv[1:])' \
     "$(command -v bash)" "$sup" 2>"$work/err" & spid=$!
   wait_for "front#1 UPSTREAM"
@@ -100,6 +144,34 @@ fi
 reset; start NOEVIA_RUST_SUPERVISOR=1; wait_for "front#1 UPSTREAM"; touch "$work/stuck"
 t0=$SECONDS; kill -TERM "$spid"; finish; rc=$?; took=$((SECONDS - t0))
 check "native: a stuck front is killed at the deadline (exit 0, 7-11 s)" '[ $rc -eq 0 ] && [ $took -ge 7 ] && [ $took -le 11 ] && grep -q "stop deadline reached" "$work/err"'
+# The crash cap: the 6th crash within 60 s ends the supervisor non-zero (1), no further start.
+reset; touch "$work/dieall"; t0=$SECONDS; start NOEVIA_RUST_SUPERVISOR=1
+for _ in $(seq 1 900); do kill -0 "$spid" 2>/dev/null || break; sleep 0.05; done; wait "$spid"; rc=$?; took=$((SECONDS - t0))
+check "crash cap: exits 1 after 5 restarts (6 starts, ~31 s)" '[ $rc -eq 1 ] && [ "$(cat "$work/starts")" = 6 ] && [ $took -ge 29 ] && [ $took -le 40 ]'
+check "crash cap: says why" 'grep -q "noevia-server exited (4); 5 restarts within 60 s, giving up (crash loop)" "$work/err"'
+sleep 1.2
+check "crash cap: nothing restarts after it" '[ "$(cat "$work/starts")" = 6 ]'
+# The SIGTERM race (#3191 residual b): a TERM while a start is under way (here: inside the start id's od,
+# before `child_pid=$!`) still stops the front at once, not at Docker's SIGKILL 10 s later.
+real_od="$(readlink "$work/nonode/od")"
+cat > "$work/slowod" <<STUB
+#!$(command -v bash)
+if [ -f "$work/slow-od" ]; then rm -f "$work/slow-od"; : > "$work/od-entered"; sleep 1; fi
+exec "$real_od" "\$@"
+STUB
+chmod +x "$work/slowod"; rm -f "$work/nonode/od"; ln -s "$work/slowod" "$work/nonode/od"
+reset; touch "$work/slow-od"; start NOEVIA_RUST_SUPERVISOR=1
+for _ in $(seq 1 100); do [ -e "$work/od-entered" ] && break; sleep 0.05; done
+t0=$SECONDS; kill -TERM "$spid"; finish; rc=$?; took=$((SECONDS - t0))
+check "SIGTERM race: a TERM during the start exits 0 within 4 s" '[ $rc -eq 0 ] && [ $took -le 4 ]'
+check "SIGTERM race: the TERM landed inside the start" '[ -e "$work/od-entered" ] && grep -q "native supervisor: running" "$work/err"'
+check "SIGTERM race: no front left running" '! pgrep -f "$work/bin/noevia-server" >/dev/null 2>&1'
+rm -f "$work/nonode/od"; ln -s "$real_od" "$work/nonode/od"
+# The same during the backoff sleep's start.
+reset; start NOEVIA_RUST_SUPERVISOR=1; wait_for "front#1 UPSTREAM"; touch "$work/die"; wait_for "restarting in 1s" err
+kill -TERM "$spid"; t0=$SECONDS; finish; rc=$?
+check "SIGTERM in the backoff: exits 0 promptly" '[ $rc -eq 0 ] && [ $((SECONDS - t0)) -le 2 ]'
+
 # The Node-free front checks still refuse.
 reset; start NOEVIA_RUST_SUPERVISOR=1 STUB_FEATURES="code-net-guard $ROUTE_FEATURES"; finish; rc=$?
 check "native: a front without rust-auth refuses (2), nothing starts" '[ $rc -eq 2 ] && [ ! -e "$work/starts" ]'
@@ -133,11 +205,13 @@ for _ in \$(seq 1 600); do sleep 0.05; done
 STUB
   chmod +x "$work/withnode/node"
   reset
-  env -i PATH="$work/withnode" HOME="$work" UI_DATA_DIR="$work/data" NOEVIA_SERVER_BIN="$work/bin/noevia-server" NOEVIA_RUST_SUPERVISOR=1 NOEVIA_RUST_SUPERVISOR_NODE=1 \
+  env -i PATH="$work/withnode" HOME="$work" UI_DATA_DIR="$work/data" NOEVIA_SERVER_BIN="$work/bin/noevia-server" NOEVIA_RUST_SUPERVISOR=1 NOEVIA_RUST_SUPERVISOR_NODE=1 NOEVIA_RUST_SUPERVISOR_ACK=1 NOEVIA_FRONT_ONLY=1 \
     bash "$sup" 2>"$work/err" & spid=$!
   check "pair child: Node starts on the legacy port" 'wait_for "node UI_PORT=9021"'
   check "pair child: the child runs with the switch off (the pair supervisor)" 'grep -q "node UI_PORT=9021 SUP=0" "$work/log"'
   check "pair child: the front starts beside it with the project store" 'wait_for "front#1 UPSTREAM=http://127.0.0.1:9021" && grep -Eq "front#1 .*SPORT=10021 STOK=[0-9a-f]{64}" "$work/log"'
+  check "pair child: an inherited NOEVIA_FRONT_ONLY never reaches a front beside Node" 'grep -q "front#1 .*FONLY=unset" "$work/log"'
+  check "pair child: no Node-free boot steps beside Node" '! grep -q "^step " "$work/log"'
   touch "$work/die"
   check "pair child: a crashed pair is restarted as a pair" 'wait_for "front#2 UPSTREAM" && grep -q "the Core/front pair exited" "$work/err"'
   kill -TERM "$spid"; finish; rc=$?

@@ -23,6 +23,7 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
 | `manifest-compare.sh <backup-dir>` | `diary-<id>/manifest-compare.sh` | exit 0: only expected changes, the backup still counts; exit 4: user data changed since it (take a new one with `backup-diary.sh`); exit 3: something unexplained; exit 5: both; exit 1: no conclusion |
 | `check-env-values.sh <env-file>` | (none: #3208) | `bash check-env-values.sh <.env>`; exit 0 when every web switch in it is empty or a value its `web-switches.txt` row allows, 1 (names the keys, never a value) otherwise, 64 on unusable input |
 | `check-switch-rows.sh <release-tree>` | (none: the A3 reviewer's one-liner, #2808) | `bash check-switch-rows.sh <assembled tree>`; CI runs it on the tree of `release/versions.lock` ("Assembled release"). Exit 0: every row is read on its side; 1: a row is refused and named |
+| `check-env-held.sh <env-file>` | (none: #3200) | `bash check-env-held.sh <the .env a cutover or host check is about to deploy>`; exit 0 clean, 1 when it carries a held switch (named, never its value), 64 unusable input. `switch.sh` runs the same check itself |
 | `stamp.sh <file> <KIND> [--append] < body` | hand-written times in GATE/GO/LIVE files | `printf '%s\n' "…" \| bash stamp.sh agents/<name>.GATE GATE`; `bash stamp.sh --check <file>` names a first-line time more than 120 s off the file's write time |
 
 ### What changed against the hand-made scripts
@@ -57,7 +58,7 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
   switch is in place). The egress RestartCount is a delta, never required to be 0. A forward web flip needs a running
   egress before its edit (a rollback prints a NOTE and goes on). A forward Diary flip needs a running web (its checks go
   through it); a Diary rollback without one skips those two checks with a WARN.
-- **Kit rows are checked against the code (#2808).** `web-switches.txt` rows are `KEY ^pattern$ front|core|both`.
+- **Kit rows are checked against the code (#2808).** `web-switches.txt` rows are `KEY ^pattern$ front|core|both|supervisor` (`supervisor`: a key only `noevia/build/web-supervisor.sh` of the tree reads, #3201).
   `check-switch-rows.sh` (CI, "Assembled release") refuses a row whose key the pinned tree's code lines do not read on
   exactly that side (a typo reads as `code_reads=none`), a repeated or unreadable row, and a `switch-code.txt` row that
   does not hold, or a table without a final newline. Code lines leave out Rust modules declared under `#[cfg(test)]`
@@ -66,6 +67,12 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
 - **A web rollback can be finished after an interruption.** `rollback-web.sh` ignores HUP, logs to `FLIPS_DIR`, checks
   every preflight backup file before it commits, and records the commit; run again after a failure past that point,
   it resumes (recreate and checks only) when the committed files are unchanged.
+- **Held switches (#3200).** `held-switches.txt` lists keys that must stay out of the live `.env` until their flip is approved
+  (today `NOEVIA_RUST_SUPERVISOR`, `NOEVIA_RUST_SUPERVISOR_ACK`, `NOEVIA_RUST_SUPERVISOR_NODE`: read by the web container's start
+  script, so a value in `.env` would act at the next recreate with no kit step in between). A forward `switch.sh` refuses to set one
+  (`held_switch_refused`) and refuses to run at all while the `.env` carries one (`env_carries_held_switch:<keys>`); removing one
+  (`rollback-switch.sh`) always works. A table that is missing or malformed refuses. A cutover or host check calls
+  `check-env-held.sh <env>`. The approving PR deletes the row.
 - **A DRY run never chains into the real run (#2632).** A forward flip needs `CONFIRM_DRY` = the digest the DRY
   printed, from a DRY 60 s to 60 min old over byte-identical inputs; the confirmation is used up by the run. The ages
   are fixed, and no `CONF_*` value is taken from the environment.

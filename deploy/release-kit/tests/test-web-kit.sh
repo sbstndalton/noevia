@@ -338,6 +338,29 @@ tree() { S=$work/$1; R=$S/tree; mkdir -p "$R/rs/bins/noevia-server/src" "$R/rs/c
   printf "const c = process.env.NOEVIA_QA_CORE === '1';\nconst b = env.NOEVIA_QA_BOTH;\n" >"$R/core/server/index.cjs"
   printf 'NOEVIA_QA_FRONT ^1$ front\nNOEVIA_QA_CORE ^1$ core\nNOEVIA_QA_BOTH ^(shadow|on)$ both\n' >"$S/ws.txt"; printf '# rows\nNOEVIA_QA_FRONT rs/bins/noevia-server/src/qa.rs pub const SWITCH: &str = "NOEVIA_QA_FRONT";\n' >"$S/sc.txt"; }
 rows() { run env KIT_WEB_SWITCHES="$S/ws.txt" KIT_SWITCH_CODE="$S/sc.txt" bash "$kit/check-switch-rows.sh" "$R"; }
+# ---------------- supervisor-script side (#3201) ----------------
+supsh() { mkdir -p "$R/noevia/build"; printf '%s\n' "$@" >"$R/noevia/build/web-supervisor.sh"; }
+tree s1; printf 'NOEVIA_QA_SUP ^1$ supervisor\nNOEVIA_QA_SUP_ACK ^1$ supervisor\n' >>"$S/ws.txt"
+supsh 'strict_switch NOEVIA_QA_SUP   # comment' 'if [ "${NOEVIA_QA_SUP_ACK:-}" = 1 ]; then :; fi' '# NOEVIA_QA_LATER is only a comment'; rows
+check "#3201: a key read as a whole word by the supervisor script is a supervisor-side row" '[ $rc = 0 ] && grep -q "^row ok NOEVIA_QA_SUP side=supervisor" <<<"$out" && grep -q "^row ok NOEVIA_QA_SUP_ACK side=supervisor" <<<"$out" && grep -q "^rows=ok web_switch_rows=5" <<<"$out"'
+tree s2; printf 'NOEVIA_QA_SUP ^1$ front\n' >>"$S/ws.txt"; supsh 'strict_switch NOEVIA_QA_SUP'; rows
+check "#3201: a supervisor key declared front is refused and shows what reads it" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_QA_SUP declared=front code_reads=supervisor" <<<"$out"'
+tree s3; printf 'NOEVIA_QA_SUP ^1$ supervisor\nNOEVIA_QA_SUP_X ^1$ supervisor\n' >>"$S/ws.txt"; supsh 'echo "$NOEVIA_QA_SUP_XL"' '# NOEVIA_QA_SUP' 'strict_switch NOEVIA_QA_SUP_NODE' 'x=1 # NOEVIA_QA_SUP_X'; rows
+check "#3201: a look-alike (_NODE, _XL), a comment and a trailing comment never count as reading the key" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_QA_SUP declared=supervisor code_reads=none" <<<"$out" && grep -q "^ROW_WRONG NOEVIA_QA_SUP_X declared=supervisor code_reads=none" <<<"$out"'
+tree s4; printf 'NOEVIA_QA_SUP ^1$ supervisor\n' >>"$S/ws.txt"; rows
+check "#3201: a tree without the supervisor script reads nothing there" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_QA_SUP declared=supervisor code_reads=none" <<<"$out"'
+tree s5; printf 'NOEVIA_QA_SUP ^1$ supervisor\nNOEVIA_QA_FRONT2 ^1$ front\n' >>"$S/ws.txt"; supsh 'strict_switch NOEVIA_QA_SUP'; printf 'pub const S: &str = "NOEVIA_QA_SUP"; const T: &str = "NOEVIA_QA_FRONT2";\n' >>"$R/rs/bins/noevia-server/src/qa.rs"; rows
+check "#3201: a key the supervisor script and the front both read is not a plain row of either side" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_QA_SUP declared=supervisor code_reads=supervisor+front" <<<"$out" && grep -q "^row ok NOEVIA_QA_FRONT2 side=front" <<<"$out"'
+# the repo's own supervisor script and the shipped rows: SUPERVISOR is read there; the front's NODE key is not a row
+tree s6; mkdir -p "$R/noevia/build"; cp "$kit/../../build/web-supervisor.sh" "$R/noevia/build/web-supervisor.sh"
+check "#3201: the shipped web-switches.txt carries both supervisor rows, default hold in held-switches.txt" 'grep -qx "NOEVIA_RUST_SUPERVISOR ^1\$ supervisor" "$kit/web-switches.txt" && grep -qx "NOEVIA_RUST_SUPERVISOR_ACK ^1\$ supervisor" "$kit/web-switches.txt"'
+run bash -c ". '$kit/lib.sh'; kit_reads_sides '$R' NOEVIA_RUST_SUPERVISOR; kit_reads_sides '$R' NOEVIA_RUST_SUPERVISOR_NODE"
+check "#3201: this repo's web-supervisor.sh is read as the supervisor side for SUPERVISOR and for its NODE key separately" '[ "$(sed -n 1p <<<"$out")" = supervisor ] && [ "$(sed -n 2p <<<"$out")" = supervisor ]'
+cutover r30; echo 'NOEVIA_QA_SUP ^1$ supervisor' >>"$K/web-switches.txt"; later NOEVIA_QA_SUP 1 web; mkdir -p "$A/releases/$OV/noevia/build"; printf 'strict_switch NOEVIA_QA_SUP_OTHER\n' >"$A/releases/$OV/noevia/build/web-supervisor.sh"; rbw "$B"
+check "#3201: a rollback onto a release whose supervisor script does not read a set supervisor key is refused" '[ $rc != 0 ] && grep -qF "target_cannot_run_switches=[NOEVIA_QA_SUP ]" <<<"$out"'
+cutover r31; echo 'NOEVIA_QA_SUP ^1$ supervisor' >>"$K/web-switches.txt"; later NOEVIA_QA_SUP 1 web; mkdir -p "$A/releases/$OV/noevia/build"; printf 'strict_switch NOEVIA_QA_SUP\n' >"$A/releases/$OV/noevia/build/web-supervisor.sh"; rbw "$B"
+check "#3201: a rollback onto a release whose supervisor script reads it keeps the key" '[ $rc = 0 ] && grep -qF "kept_later_keys=[NOEVIA_QA_SUP ]" <<<"$out"'
+
 tree c1; rows
 check "#2808: rows read on exactly their side pass" '[ $rc = 0 ] && grep -q "^rows=ok web_switch_rows=3 switch_code_rows=1" <<<"$out" && grep -q "^code rows ok NOEVIA_QA_FRONT" <<<"$out"'
 echo 'NOEVIA_QA_FRON ^1$ front' >>"$S/ws.txt"; rows
@@ -366,6 +389,42 @@ printf 'NOEVIA_QA_OPT ^1$ both\nNOEVIA_QA_PENV ^1$ both\nNOEVIA_QA_OPTX ^1$ both
 check "env?.KEY and process.env?.KEY are Core reads; env?.KEYX and a comment-only env?.KEY are not" '[ $rc = 1 ] && grep -q "^row ok NOEVIA_QA_OPT side=both" <<<"$out" && grep -q "^row ok NOEVIA_QA_PENV side=both" <<<"$out" && grep -q "^ROW_WRONG NOEVIA_QA_OPTX declared=both code_reads=front" <<<"$out" && grep -q "^ROW_WRONG NOEVIA_QA_CMT declared=both code_reads=front" <<<"$out"'
 run bash "$kit/check-switch-rows.sh" "$work/none"
 check "#2808: an unreadable tree is refused (exit 64)" '[ $rc = 64 ] && grep -q rows_error=tree_unreadable <<<"$out"'
+
+# ---------------- held switches (#3200) ----------------
+HV=qa-held-value-9
+setup h1; check "#3200: the kit ships the held-switches table with the supervisor keys" '[ -f "$K/held-switches.txt" ] && grep -qx NOEVIA_RUST_SUPERVISOR "$K/held-switches.txt" && grep -qx NOEVIA_RUST_SUPERVISOR_ACK "$K/held-switches.txt" && [ -x "$kit/check-env-held.sh" ]'
+run bash "$K/check-env-held.sh" "$A/config/.env"
+check "#3200: check-env-held.sh passes a .env without a held key" '[ $rc = 0 ] && grep -qx env_held=ok <<<"$out"'
+for line in "NOEVIA_RUST_SUPERVISOR=1" "NOEVIA_RUST_SUPERVISOR=0" "NOEVIA_RUST_SUPERVISOR_ACK=$HV" "export NOEVIA_RUST_SUPERVISOR = \"$HV\"" "  NOEVIA_RUST_SUPERVISOR='1'"; do
+  cp "$A/config/.env" "$S/env.keep"; printf '%s\n' "$line" >>"$A/config/.env"; run bash "$K/check-env-held.sh" "$A/config/.env"
+  check "#3200: check-env-held.sh refuses [${line%%=*}], names the key, never the value" '[ $rc = 1 ] && grep -q "^env_held=REFUSED keys=\[NOEVIA_RUST_SUPERVISOR" <<<"$out" && ! grep -qF "$HV" <<<"$out"'
+  cp "$S/env.keep" "$A/config/.env"
+done
+printf 'NOEVIA_RUST_SUPERVISOR_NODE=1\n' >>"$A/config/.env"; run bash "$K/check-env-held.sh" "$A/config/.env"
+check "#3200: the NODE key is held and named as itself, not as NOEVIA_RUST_SUPERVISOR" '[ $rc = 1 ] && grep -qF "keys=[NOEVIA_RUST_SUPERVISOR_NODE]" <<<"$out"'
+cp "$S/env.keep" "$A/config/.env"
+printf '# NOEVIA_RUST_SUPERVISOR=1\nNOEVIA_RUST_SUPERVISOR=\nNOEVIA_RUST_SUPERVISOR_ACK=""\nXNOEVIA_RUST_SUPERVISOR=1\nNOEVIA_RUST_SUPERVISORX=1\n' >>"$A/config/.env"; run bash "$K/check-env-held.sh" "$A/config/.env"
+check "#3200: a comment, an empty or quoted-empty value and a look-alike key are not carried" '[ $rc = 0 ] && grep -qx env_held=ok <<<"$out"'
+cp "$S/env.keep" "$A/config/.env"; mv "$K/held-switches.txt" "$K/held.off"; run bash "$K/check-env-held.sh" "$A/config/.env"
+check "#3200: a missing held table refuses (a guard without its table never passes)" '[ $rc = 64 ] && grep -q env_held_error=held_table_unreadable <<<"$out"'
+printf 'NOEVIA_RUST_SUPERVISOR' >"$K/held-switches.txt"; run bash "$K/check-env-held.sh" "$A/config/.env"
+check "#3200: a held table without its final newline refuses" '[ $rc = 64 ] && grep -q held_table_unreadable <<<"$out"'
+mv "$K/held.off" "$K/held-switches.txt"; run bash "$K/check-env-held.sh" "$S/nope.env"
+check "#3200: a missing .env refuses" '[ $rc = 64 ] && grep -q env_held_error=env_unreadable <<<"$out"'
+setup h2; printf 'NOEVIA_RUST_SUPERVISOR=%s\n' "$HV" >>"$A/config/.env"; before=$(h "$A/config/.env" "$C/docker-compose.override.yml")
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "#3200: switch.sh refuses any forward flip while the .env carries the supervisor key, before any edit, without its value" '[ $rc != 0 ] && grep -q "switch_error=env_carries_held_switch:NOEVIA_RUST_SUPERVISOR" <<<"$out" && ! grep -qF "$HV" <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$before" ]'
+setup h3; echo 'NOEVIA_RUST_SUPERVISOR ^1$ front' >>"$K/web-switches.txt"; echo 'NOEVIA_RUST_SUPERVISOR_ACK ^1$ front' >>"$K/web-switches.txt"; before=$(h "$A/config/.env" "$C/docker-compose.override.yml")
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_SUPERVISOR 1 -
+check "#3200: even with a kit row, switch.sh never sets a held key (forward)" '[ $rc = 64 ] && grep -q switch_error=held_switch_refused <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$before" ]'
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_SUPERVISOR_ACK 1 -
+check "#3200: the ACK key is held too" '[ $rc = 64 ] && grep -q switch_error=held_switch_refused <<<"$out"'
+mv "$K/held-switches.txt" "$K/held.off"; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "#3200: switch.sh with no held table refuses (fail closed)" '[ $rc != 0 ] && grep -q "switch_error=held_table_unreadable" <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$before" ]'
+mv "$K/held.off" "$K/held-switches.txt"
+setup h4; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -; dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out"); tick 61; run env CONFIRM_DRY=$dg bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+printf 'NOEVIA_RUST_SUPERVISOR=1\n' >>"$A/config/.env"; run bash "$K/rollback-switch.sh" NOEVIA_RUST_RETRIEVAL
+check "#3200: removing a switch (ROLLBACK=1) still works while the .env carries a held key" '[ $rc = 0 ] && grep -q "^switch=verified NOEVIA_RUST_RETRIEVAL=\[-\]" <<<"$out"'
 
 # ---------------- stamp.sh ----------------
 setup t1; run bash -c "echo 'body line' | bash '$K/stamp.sh' '$S/x.GATE' GATE"

@@ -1,0 +1,11 @@
+# Switches that must NOT be in the live .env until their flip is reviewed and approved (sbstndalton/noevia#3200).
+# One key per line. They are read by build/web-supervisor.sh (the web container's own start script), not by the front,
+# so a value in .env would take effect at the next web recreate without any kit flip, DRY or verification:
+#   switch.sh refuses to flip anything while the live .env carries one of them, and refuses to SET one;
+#   check-env-held.sh <env-file> is the same check for a cutover, a host check or an assembly step.
+# A key is carried when a line `KEY=value` (an `export ` prefix, spaces and quotes allowed) has a non-empty value
+# (`0` included: only an absent or empty key is OFF). Removing a key (rollback-switch.sh, ROLLBACK=1) is always allowed.
+# Release the hold in the PR that approves the flip: delete the row there.
+NOEVIA_RUST_SUPERVISOR
+NOEVIA_RUST_SUPERVISOR_ACK
+NOEVIA_RUST_SUPERVISOR_NODE
