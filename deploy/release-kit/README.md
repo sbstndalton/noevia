@@ -78,7 +78,7 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
   are fixed, and no `CONF_*` value is taken from the environment.
 - **Strict switch values (#3208).** A switch is the value its row allows (`1` for most) or empty/absent; `0`, `true`, `on`, ` 1` and
   a quoted `"1"` are refused, never read as off. A forward `switch.sh` refuses to run while another switch in the `.env` holds such a
-  value (`env_switch_value_not_strict:<keys>`; every line of a key counts), `check-env-values.sh` is the same check for a cutover or
+  value (a `0`, explicit off, is accepted on a `^1$` row except for a held key; `env_switch_value_not_strict:<keys>`; every line of a key counts), `check-env-values.sh` is the same check for a cutover or
   host check, and `rollback-web.sh` names a kept one as a warning (`rollback_warns_non_strict_switch_values`) without blocking.
   `rollback-switch.sh` can still remove a line whose value is not an allowed one. The Rust front refuses to start on the same
   misspellings, naming the variable only (noevia-rs#717).

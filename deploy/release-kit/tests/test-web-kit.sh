@@ -217,15 +217,15 @@ SV=qa-strict-secret-7
 setup v1; run bash "$K/check-env-values.sh" "$A/config/.env"
 check "#3208: check-env-values.sh passes a .env with no switch" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
 cp "$A/config/.env" "$S/env.keep"
-for good in "NOEVIA_RUST_DRIVE_TOOLS=1" "NOEVIA_RUST_DRIVE_TOOLS=" "export NOEVIA_RUST_DRIVE_TOOLS=1" "NOEVIA_RUST_RETRIEVAL=shadow" "NOEVIA_RUST_RETRIEVAL=on" "NOEVIA_CHAT_EXECUTOR=native:qa-member-0001" "# NOEVIA_RUST_DRIVE_TOOLS=true" "QA_OTHER=true"; do
+for good in "NOEVIA_RUST_DRIVE_TOOLS=1" "NOEVIA_RUST_DRIVE_TOOLS=" "export NOEVIA_RUST_DRIVE_TOOLS=1" "NOEVIA_RUST_RETRIEVAL=shadow" "NOEVIA_RUST_RETRIEVAL=on" "NOEVIA_CHAT_EXECUTOR=native:qa-member-0001" "# NOEVIA_RUST_DRIVE_TOOLS=true" "QA_OTHER=true" "NOEVIA_RUST_DRIVE_TOOLS=0" "export NOEVIA_RUST_DRIVE_TOOLS=0"; do
   cp "$S/env.keep" "$A/config/.env"; printf '%s\n' "$good" >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
   check "#3208: [$good] is accepted" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
 done
-for bad in "NOEVIA_RUST_DRIVE_TOOLS=0" "NOEVIA_RUST_DRIVE_TOOLS=true" "NOEVIA_RUST_DRIVE_TOOLS=on" "NOEVIA_RUST_DRIVE_TOOLS= 1" "NOEVIA_RUST_DRIVE_TOOLS=1 " "NOEVIA_RUST_DRIVE_TOOLS=\"1\"" "NOEVIA_RUST_DRIVE_TOOLS=$SV" "NOEVIA_RUST_RETRIEVAL=1" "NOEVIA_RUST_RETRIEVAL=off" "NOEVIA_CHAT_EXECUTOR=node" "NOEVIA_CODE_EXECUTOR=1"; do
+for bad in "NOEVIA_RUST_RETRIEVAL=0" "NOEVIA_CHAT_EXECUTOR=0" "NOEVIA_RUST_SUPERVISOR=0" "NOEVIA_RUST_SUPERVISOR_ACK=0" "NOEVIA_RUST_DRIVE_TOOLS=00" "NOEVIA_RUST_DRIVE_TOOLS=true" "NOEVIA_RUST_DRIVE_TOOLS=on" "NOEVIA_RUST_DRIVE_TOOLS= 1" "NOEVIA_RUST_DRIVE_TOOLS=1 " "NOEVIA_RUST_DRIVE_TOOLS=\"1\"" "NOEVIA_RUST_DRIVE_TOOLS=$SV" "NOEVIA_RUST_RETRIEVAL=1" "NOEVIA_RUST_RETRIEVAL=off" "NOEVIA_CHAT_EXECUTOR=node" "NOEVIA_CODE_EXECUTOR=1"; do
   cp "$S/env.keep" "$A/config/.env"; printf '%s\n' "$bad" >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
   check "#3208: [${bad%%=*}=<${#bad}>] is refused by name, the value is not printed" '[ $rc = 1 ] && grep -q "^env_values=REFUSED keys=\[${bad%%=*}\]" <<<"$out" && ! grep -qF "$SV" <<<"$out"'
 done
-cp "$S/env.keep" "$A/config/.env"; printf 'NOEVIA_RUST_DRIVE_TOOLS=1\nNOEVIA_RUST_DRIVE_TOOLS=true\nNOEVIA_RUST_MCP_CALLS=0\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+cp "$S/env.keep" "$A/config/.env"; printf 'NOEVIA_RUST_DRIVE_TOOLS=1\nNOEVIA_RUST_DRIVE_TOOLS=true\nNOEVIA_RUST_MCP_CALLS=0\nNOEVIA_RUST_MCP_CALLS=on\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
 check "#3208: every line of a key counts (a later duplicate), and every bad key is named once" '[ $rc = 1 ] && grep -qF "keys=[NOEVIA_RUST_DRIVE_TOOLS NOEVIA_RUST_MCP_CALLS]" <<<"$out"'
 cp "$S/env.keep" "$A/config/.env"; mv "$K/web-switches.txt" "$K/ws.off"; run bash "$K/check-env-values.sh" "$A/config/.env"
 check "#3208: a missing switch table refuses (a check without its table never passes)" '[ $rc = 64 ] && grep -q env_values_error=table_or_env_unreadable <<<"$out"'
