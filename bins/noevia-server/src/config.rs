@@ -343,6 +343,7 @@ impl Config {
     }
 
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        check_strict_switches(&get)?;
         let host = get("UI_HOST")
             .filter(|h| !h.is_empty())
             .unwrap_or_else(|| "0.0.0.0".into());
@@ -698,6 +699,45 @@ pub const LEASE_COVERAGE: &str = "NOEVIA_RUST_LEASE_COVERAGE";
 /// `/internal/inference-admission/lease`; unset or anything else keeps Node's latch exactly as it is.
 pub const ADMISSION_LATCH: &str = "NOEVIA_RUST_ADMISSION_LATCH";
 
+/// sbstndalton/noevia#3208: the `^1$` switches whose readers only compare the value with `1` (or whose own
+/// parser lets a misspelling fall back to off). An operator who writes `true`, `on`, ` 1` or `2` would otherwise get
+/// the switch silently OFF, and believe it on. Unset, empty, `0` and `1` are the only readings; anything else
+/// refuses startup, naming the variable only (never the value). Switches that already refuse a bad value in their
+/// own parser (CHAT_PREPARE, AUTO_ROLES_NATIVE, BROWSER_REFUSE, FRAMING_SETTINGS, TURN_FENCE, MODEL_MANAGER_SCAN,
+/// CHAT_SAVES, USAGE_WRITES, INFERENCE_BUDGET, FRONT_ONLY) are not repeated here. MODEL_DECIDER is left out on purpose:
+/// it is ON by default and a bad value fails closed to off with a log line (reviewed, its own test). A reader of a new `^1$` switch
+/// that compares with `1` belongs in this list in the same change.
+pub const STRICT_ONE_SWITCHES: &[&str] = &[
+    "NOEVIA_RUST_INAPP_WRITES",
+    "NOEVIA_RUST_STORAGE_TOOLS",
+    "NOEVIA_RUST_MCP_CALLS",
+    "NOEVIA_RUST_DRIVE_TOOLS",
+    "NOEVIA_RUST_READ_FILE",
+    "NOEVIA_RUST_INAPP_READS",
+    "NOEVIA_RUST_CHAT_FACTS",
+    "NOEVIA_RUST_CURRENT_TIME",
+    "NOEVIA_RUST_PROJECT_CATALOGUE",
+    "NOEVIA_RUST_BROWSER",
+    "NOEVIA_RUST_EDIT_TARGET",
+    "NOEVIA_RUST_LEGACY_WEBDAV",
+    "NOEVIA_RUST_KIWIX_TOOLS",
+    "NOEVIA_RUST_MCP_INTERNAL",
+    "NOEVIA_RUST_RERANK_READ",
+];
+
+/// The refusal behind [`STRICT_ONE_SWITCHES`]: the first switch (in list order) with a reading other than unset,
+/// empty, `0` or `1`. The message names the variable only.
+fn check_strict_switches(get: &impl Fn(&str) -> Option<String>) -> Result<(), String> {
+    for key in STRICT_ONE_SWITCHES {
+        if let Some(v) = get(key) {
+            if !matches!(v.as_str(), "" | "0" | "1") {
+                return Err(format!("{key} must be unset, 0 or 1"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The deployment switches retired by sbstndalton/noevia#1071: the routes they moved are always
 /// the front's. A leftover value only earns a warning.
 pub const RETIRED_SWITCHES: &[&str] = &[
@@ -969,6 +1009,25 @@ mod front_routes_tests {
 
     /// noevia-rs#687: the System One deadline is core main's: 250 by default, the env moves it
     /// inside 50..=2000, anything else refuses startup naming only the variable.
+    /// sbstndalton/noevia#3208: a lenient `^1$` switch value other than unset, empty, 0 or 1 refuses startup,
+    /// naming the variable only; no misspelling is a silent off.
+    #[test]
+    fn lenient_switches_refuse_a_misspelt_value_without_echoing_it() {
+        for key in STRICT_ONE_SWITCHES {
+            assert!(lookup(&[UP, DATA]).is_ok(), "{key}: unset");
+            for ok in ["", "0", "1"] {
+                assert!(lookup(&[UP, DATA, (key, ok)]).is_ok(), "{key}={ok:?}");
+            }
+            for bad in ["true", "on", "yes", "2", " 1", "1 ", "01", "secret-val-99"] {
+                let err = lookup(&[UP, DATA, (key, bad)]).unwrap_err();
+                assert!(err.contains(key), "{key}: {err}");
+                if bad.len() > 3 {
+                    assert!(!err.contains(bad), "{key}: echoed {bad:?}: {err}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn front_only_is_strict_and_off_by_default() {
         assert!(!lookup(&[UP, DATA]).unwrap().front_only);
