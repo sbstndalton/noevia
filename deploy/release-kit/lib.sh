@@ -121,6 +121,10 @@ diary_manifest() {
 #          as a string literal ("KEY"); other binaries (bins/web-supervisor, bins/noevia-diary, ...) do not count.
 #   core   core/server, *.cjs *.js *.mjs, without *.test.* / *.spec.* files and test(s)/ directories, the key as a
 #          string literal ('KEY', "KEY", `KEY`) or a property (env.KEY, process.env.KEY).
+#   supervisor  noevia/build/web-supervisor.sh of the tree (#3201): the web container's own start script, which reads
+#          NOEVIA_RUST_SUPERVISOR and NOEVIA_RUST_SUPERVISOR_ACK before the front or Core exist. The key must stand as a
+#          whole word on a code line (kit_sh_code_lines: no comment line, no trailing # comment); NOEVIA_X_NODE or
+#          NOEVIA_X_ACK never counts as NOEVIA_X. A tree without that file reads nothing.
 # kit_code_lines <file> [js]: the code lines of a file (js: ' and ` quote strings too, for the trailing-comment cut).
 # Callers read its whole output (grep >/dev/null, never grep -q): an early exit would fail the pipe under pipefail.
 kit_code_lines() {
@@ -146,6 +150,22 @@ kit_code_lines() {
     { print cut($0) }
   ' "$1"
 }
+# kit_sh_code_lines <file>: the code lines of a shell script: no comment line and no trailing ` #` comment outside quotes.
+kit_sh_code_lines() {
+  [ -f "$1" ] || return 0
+  awk '
+    function cut(l,   i, c, q, o) { q = ""; o = ""
+      for (i = 1; i <= length(l); i++) { c = substr(l, i, 1)
+        if (q != "") { o = o c; if (c == "\\" && q == "\"") { i++; o = o substr(l, i, 1) } else if (c == q) q = ""; continue }
+        if (c == "\"" || c == "\x27") { q = c; o = o c; continue }
+        if (c == "#" && (i == 1 || substr(l, i - 1, 1) ~ /[ \t;|&(]/)) break
+        o = o c }
+      return o }
+    { line = $0; sub(/^[ \t]+/, "", line) }
+    line ~ /^#/ { next }
+    { print cut($0) }
+  ' "$1"
+}
 # kit_rs_test_file <file>: 0 when the Rust file is a module its parent declares under #[cfg(test)] (`mod x;` in
 # lib.rs/main.rs/mod.rs beside it, or in the <dir>.rs whose module directory holds it; attributes may come between).
 kit_rs_test_file() { local f=$1 d n p
@@ -166,16 +186,19 @@ kit_side_reads() {
   case "$3" in
     front) while IFS= read -r -d '' f; do ! kit_rs_test_file "$t/$f" || continue; kit_code_lines "$t/$f" 0 | grep -F -- "\"$k\"" >/dev/null && return 0
            done < <(cd "$t" 2>/dev/null && find rs/bins/noevia-server/src rs/crates/*/src -type f -name '*.rs' ! -name tests.rs ! -path '*/tests/*' -print0 2>/dev/null | xargs -0r grep -lZF -- "$k" 2>/dev/null) ;;
+    supervisor) [[ "$k" =~ ^[A-Z][A-Z0-9_]*$ ]] && kit_sh_code_lines "$t/noevia/build/web-supervisor.sh" | grep -E -- "(^|[^A-Za-z0-9_])$k([^A-Za-z0-9_]|\$)" >/dev/null && return 0 ;;
     core)  while IFS= read -r -d '' f; do kit_code_lines "$t/$f" 1 | grep -E -- "[\"'\`]$k[\"'\`]|(^|[^A-Za-z0-9_\$])env\\??\\.$k([^A-Za-z0-9_\$]|\$)" >/dev/null && return 0
            done < <(cd "$t" 2>/dev/null && find core/server -type f \( -name '*.cjs' -o -name '*.js' -o -name '*.mjs' \) ! -name '*.test.*' ! -name '*.spec.*' ! -path '*/test/*' ! -path '*/tests/*' ! -path '*/__tests__/*' ! -path '*/node_modules/*' -print0 2>/dev/null | xargs -0r grep -lZF -- "$k" 2>/dev/null) ;;
   esac
   return 1
 }
-# kit_reads_sides <tree> <key>: which sides read KEY: front, core, both or none.
-kit_reads_sides() { local fr=0 co=0; kit_side_reads "$1" "$2" front && fr=1; kit_side_reads "$1" "$2" core && co=1
-  case "$fr$co" in 11) echo both ;; 10) echo front ;; 01) echo core ;; *) echo none ;; esac; }
-# kit_reads <tree> <key> <front|core|both>: 0 when every side named reads KEY (an unknown side never does).
-kit_reads() { case "$3" in front | core) kit_side_reads "$1" "$2" "$3" ;; both) kit_side_reads "$1" "$2" front && kit_side_reads "$1" "$2" core ;; *) return 1 ;; esac; }
+# kit_reads_sides <tree> <key>: which sides read KEY: front, core, both, supervisor or none; a supervisor key that the
+# front or Core also read is named with both (supervisor+front, supervisor+core, supervisor+both), which no row declares.
+kit_reads_sides() { local fr=0 co=0 su=0 r; kit_side_reads "$1" "$2" front && fr=1; kit_side_reads "$1" "$2" core && co=1; kit_side_reads "$1" "$2" supervisor && su=1
+  case "$fr$co" in 11) r=both ;; 10) r=front ;; 01) r=core ;; *) r= ;; esac
+  case "$su:$r" in 0:) echo none ;; 0:*) echo "$r" ;; 1:) echo supervisor ;; *) echo "supervisor+$r" ;; esac; }
+# kit_reads <tree> <key> <front|core|both|supervisor>: 0 when every side named reads KEY (an unknown side never does).
+kit_reads() { case "$3" in front | core | supervisor) kit_side_reads "$1" "$2" "$3" ;; both) kit_side_reads "$1" "$2" front && kit_side_reads "$1" "$2" core ;; *) return 1 ;; esac; }
 # kit_row_holds <tree> <switch-code.txt> <key>: every switch-code.txt row of KEY holds in the tree: the file is there and,
 # when the row names a string, one of its code lines carries it.
 kit_row_holds() { local k p s js

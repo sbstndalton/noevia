@@ -332,6 +332,29 @@ check "env?.KEY and process.env?.KEY are Core reads; env?.KEYX and a comment-onl
 run bash "$kit/check-switch-rows.sh" "$work/none"
 check "#2808: an unreadable tree is refused (exit 64)" '[ $rc = 64 ] && grep -q rows_error=tree_unreadable <<<"$out"'
 
+# ---------------- supervisor-script side (#3201) ----------------
+supsh() { mkdir -p "$R/noevia/build"; printf '%s\n' "$@" >"$R/noevia/build/web-supervisor.sh"; }
+tree s1; printf 'NOEVIA_QA_SUP ^1$ supervisor\nNOEVIA_QA_SUP_ACK ^1$ supervisor\n' >>"$S/ws.txt"
+supsh 'strict_switch NOEVIA_QA_SUP   # comment' 'if [ "${NOEVIA_QA_SUP_ACK:-}" = 1 ]; then :; fi' '# NOEVIA_QA_LATER is only a comment'; rows
+check "#3201: a key read as a whole word by the supervisor script is a supervisor-side row" '[ $rc = 0 ] && grep -q "^row ok NOEVIA_QA_SUP side=supervisor" <<<"$out" && grep -q "^row ok NOEVIA_QA_SUP_ACK side=supervisor" <<<"$out" && grep -q "^rows=ok web_switch_rows=5" <<<"$out"'
+tree s2; printf 'NOEVIA_QA_SUP ^1$ front\n' >>"$S/ws.txt"; supsh 'strict_switch NOEVIA_QA_SUP'; rows
+check "#3201: a supervisor key declared front is refused and shows what reads it" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_QA_SUP declared=front code_reads=supervisor" <<<"$out"'
+tree s3; printf 'NOEVIA_QA_SUP ^1$ supervisor\nNOEVIA_QA_SUP_X ^1$ supervisor\n' >>"$S/ws.txt"; supsh 'echo "$NOEVIA_QA_SUP_XL"' '# NOEVIA_QA_SUP' 'strict_switch NOEVIA_QA_SUP_NODE' 'x=1 # NOEVIA_QA_SUP_X'; rows
+check "#3201: a look-alike (_NODE, _XL), a comment and a trailing comment never count as reading the key" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_QA_SUP declared=supervisor code_reads=none" <<<"$out" && grep -q "^ROW_WRONG NOEVIA_QA_SUP_X declared=supervisor code_reads=none" <<<"$out"'
+tree s4; printf 'NOEVIA_QA_SUP ^1$ supervisor\n' >>"$S/ws.txt"; rows
+check "#3201: a tree without the supervisor script reads nothing there" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_QA_SUP declared=supervisor code_reads=none" <<<"$out"'
+tree s5; printf 'NOEVIA_QA_SUP ^1$ supervisor\nNOEVIA_QA_FRONT2 ^1$ front\n' >>"$S/ws.txt"; supsh 'strict_switch NOEVIA_QA_SUP'; printf 'pub const S: &str = "NOEVIA_QA_SUP"; const T: &str = "NOEVIA_QA_FRONT2";\n' >>"$R/rs/bins/noevia-server/src/qa.rs"; rows
+check "#3201: a key the supervisor script and the front both read is not a plain row of either side" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_QA_SUP declared=supervisor code_reads=supervisor+front" <<<"$out" && grep -q "^row ok NOEVIA_QA_FRONT2 side=front" <<<"$out"'
+# the repo's own supervisor script and the shipped rows: SUPERVISOR is read there; the front's NODE key is not a row
+tree s6; mkdir -p "$R/noevia/build"; cp "$kit/../../build/web-supervisor.sh" "$R/noevia/build/web-supervisor.sh"
+check "#3201: the shipped web-switches.txt carries both supervisor rows, default hold in held-switches.txt" 'grep -qx "NOEVIA_RUST_SUPERVISOR ^1\$ supervisor" "$kit/web-switches.txt" && grep -qx "NOEVIA_RUST_SUPERVISOR_ACK ^1\$ supervisor" "$kit/web-switches.txt"'
+run bash -c ". '$kit/lib.sh'; kit_reads_sides '$R' NOEVIA_RUST_SUPERVISOR; kit_reads_sides '$R' NOEVIA_RUST_SUPERVISOR_NODE"
+check "#3201: this repo's web-supervisor.sh is read as the supervisor side for SUPERVISOR and for its NODE key separately" '[ "$(sed -n 1p <<<"$out")" = supervisor ] && [ "$(sed -n 2p <<<"$out")" = supervisor ]'
+cutover r30; echo 'NOEVIA_QA_SUP ^1$ supervisor' >>"$K/web-switches.txt"; later NOEVIA_QA_SUP 1 web; mkdir -p "$A/releases/$OV/noevia/build"; printf 'strict_switch NOEVIA_QA_SUP_OTHER\n' >"$A/releases/$OV/noevia/build/web-supervisor.sh"; rbw "$B"
+check "#3201: a rollback onto a release whose supervisor script does not read a set supervisor key is refused" '[ $rc != 0 ] && grep -qF "target_cannot_run_switches=[NOEVIA_QA_SUP ]" <<<"$out"'
+cutover r31; echo 'NOEVIA_QA_SUP ^1$ supervisor' >>"$K/web-switches.txt"; later NOEVIA_QA_SUP 1 web; mkdir -p "$A/releases/$OV/noevia/build"; printf 'strict_switch NOEVIA_QA_SUP\n' >"$A/releases/$OV/noevia/build/web-supervisor.sh"; rbw "$B"
+check "#3201: a rollback onto a release whose supervisor script reads it keeps the key" '[ $rc = 0 ] && grep -qF "kept_later_keys=[NOEVIA_QA_SUP ]" <<<"$out"'
+
 # ---------------- stamp.sh ----------------
 setup t1; run bash -c "echo 'body line' | bash '$K/stamp.sh' '$S/x.GATE' GATE"
 check "stamp.sh writes the clock time on the first line" '[ $rc = 0 ] && [ "$(head -1 "$S/x.GATE")" = "GATE written 2026-11-20T12:00:00Z on testhost" ] && grep -qx "body line" "$S/x.GATE"'

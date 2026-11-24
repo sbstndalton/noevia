@@ -1,5 +1,5 @@
 # Web port switches that switch.sh may set: KEY, an extended regular expression every allowed value must match, and the
-# side of the release that reads the key: front (the Rust front), core, or both. A key not listed here is refused. A
+# side of the release that reads the key: front (the Rust front), core, both, or supervisor (noevia/build/web-supervisor.sh). A key not listed here is refused. A
 # value is a switch value (never a secret): off/shadow/on, 1, rust, native, or native:<one account id> (never a list).
 # Grow this file in the release whose pins carry a new switch: check-switch-rows.sh (CI, "Assembled release") refuses a
 # row whose key the pinned code does not read on exactly that side (#2808), and rollback-web.sh checks the same side in
@@ -28,3 +28,8 @@ NOEVIA_RUST_FRAMING_SETTINGS ^1$ both
 NOEVIA_RUST_CHAT_PREPARE ^1$ front
 NOEVIA_RUST_MODEL_MANAGER_SCAN ^1$ front
 NOEVIA_RUST_BROWSER_REFUSE ^1$ front
+# The web container's start script, not the front: whether Rust or the pair supervises the container (#3201). OFF means the
+# key is absent: the script's own `0` is the same as absent, but the kit only ever sets 1. Held until its flip is
+# approved (held-switches.txt, #3200). ACK is the guard the script asks for with SUPERVISOR=1 and no Node (noevia#3198).
+NOEVIA_RUST_SUPERVISOR ^1$ supervisor
+NOEVIA_RUST_SUPERVISOR_ACK ^1$ supervisor
