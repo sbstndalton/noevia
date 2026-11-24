@@ -65,6 +65,29 @@ env_keys_differing() {
     | sed -E 's/^[<>] ([A-Za-z_][A-Za-z0-9_]*)=.*/\1/; t; s/^[<>] .*/(non-key-line)/' | LC_ALL=C sort -u || true
 }
 
+# The dry-run gate (#2632): a DRY run records a digest of exactly what the real run would write; the real run needs that
+# digest's first 12 characters in CONFIRM_DRY, from a DRY at least 60 and at most 3600 seconds old, over byte-identical
+# inputs; a confirmation works once. So a dry run and the real run can never be chained in one command line: somebody
+# has to read the dry run and come back. Only removals (rollbacks to absent) do without it. The ages are fixed (no
+# environment override).
+KIT_DRY_MIN_AGE=60; KIT_DRY_MAX_AGE=3600
+kit_digest() { cat "$@" | sha256sum | cut -c1-64; }
+kit_dry_record() {  # kit_dry_record <state dir> <scope> <digest>
+  install -d -m 0700 "$1/dry"; printf '%s %s\n' "$(kit_epoch)" "$3" >"$1/dry/$2"
+  echo "DRY recorded at $(kit_now): to run it for real, read the diff above, wait at least $KIT_DRY_MIN_AGE s, then run the same command again with CONFIRM_DRY=${3:0:12} in front (valid for $KIT_DRY_MAX_AGE s while nothing changes)"
+}
+kit_dry_check() {  # kit_dry_check <state dir> <scope> <digest>: returns 0 when a matching, aged DRY exists
+  local f="$1/dry/$2" at dg age
+  [ -n "${CONFIRM_DRY:-}" ] || { echo "${KIT_PREFIX:-kit}_error=dry_run_first (run with DRY=1, read it, then CONFIRM_DRY=<digest>)"; return 1; }
+  [ -f "$f" ] || { echo "${KIT_PREFIX:-kit}_error=no_dry_run_recorded"; return 1; }
+  read -r at dg <"$f"
+  [ "$dg" = "$3" ] && [ "${CONFIRM_DRY}" = "${3:0:12}" ] || { echo "${KIT_PREFIX:-kit}_error=dry_run_digest_differs (the files changed since the DRY, or another command): run DRY=1 again"; return 1; }
+  age=$(($(kit_epoch) - at))
+  [ "$age" -ge "$KIT_DRY_MIN_AGE" ] || { echo "${KIT_PREFIX:-kit}_error=dry_run_too_recent_${age}s (read it first; at least $KIT_DRY_MIN_AGE s)"; return 1; }
+  [ "$age" -le "$KIT_DRY_MAX_AGE" ] || { echo "${KIT_PREFIX:-kit}_error=dry_run_too_old_${age}s"; return 1; }
+  rm -f "$f"; return 0
+}
+
 # Strict switch values (#3208): a web switch is 1 (or the value its row allows) or EMPTY/absent. Any other reading (0, true,
 # on, " 1", "1" in quotes) is refused, never read as off: an operator who wrote it believes the switch is on.
 # kit_env_bad_values <env-file> [web-switches.txt]: the web-switches.txt keys the .env gives a non-empty value that does not
@@ -88,29 +111,6 @@ kit_env_bad_values() {
     { l = $0; sub(/^[ \t]+/, "", l); sub(/^export[ \t]+/, "", l); i = index(l, "="); if (i < 2) next
       k = substr(l, 1, i - 1); sub(/[ \t]+$/, "", k); if (k in want) printf "%s\t%s\n", k, substr(l, i + 1) }' "$1")
   out=${out# }; echo "${out% }"
-}
-
-# The dry-run gate (#2632): a DRY run records a digest of exactly what the real run would write; the real run needs that
-# digest's first 12 characters in CONFIRM_DRY, from a DRY at least 60 and at most 3600 seconds old, over byte-identical
-# inputs; a confirmation works once. So a dry run and the real run can never be chained in one command line: somebody
-# has to read the dry run and come back. Only removals (rollbacks to absent) do without it. The ages are fixed (no
-# environment override).
-KIT_DRY_MIN_AGE=60; KIT_DRY_MAX_AGE=3600
-kit_digest() { cat "$@" | sha256sum | cut -c1-64; }
-kit_dry_record() {  # kit_dry_record <state dir> <scope> <digest>
-  install -d -m 0700 "$1/dry"; printf '%s %s\n' "$(kit_epoch)" "$3" >"$1/dry/$2"
-  echo "DRY recorded at $(kit_now): to run it for real, read the diff above, wait at least $KIT_DRY_MIN_AGE s, then run the same command again with CONFIRM_DRY=${3:0:12} in front (valid for $KIT_DRY_MAX_AGE s while nothing changes)"
-}
-kit_dry_check() {  # kit_dry_check <state dir> <scope> <digest>: returns 0 when a matching, aged DRY exists
-  local f="$1/dry/$2" at dg age
-  [ -n "${CONFIRM_DRY:-}" ] || { echo "${KIT_PREFIX:-kit}_error=dry_run_first (run with DRY=1, read it, then CONFIRM_DRY=<digest>)"; return 1; }
-  [ -f "$f" ] || { echo "${KIT_PREFIX:-kit}_error=no_dry_run_recorded"; return 1; }
-  read -r at dg <"$f"
-  [ "$dg" = "$3" ] && [ "${CONFIRM_DRY}" = "${3:0:12}" ] || { echo "${KIT_PREFIX:-kit}_error=dry_run_digest_differs (the files changed since the DRY, or another command): run DRY=1 again"; return 1; }
-  age=$(($(kit_epoch) - at))
-  [ "$age" -ge "$KIT_DRY_MIN_AGE" ] || { echo "${KIT_PREFIX:-kit}_error=dry_run_too_recent_${age}s (read it first; at least $KIT_DRY_MIN_AGE s)"; return 1; }
-  [ "$age" -le "$KIT_DRY_MAX_AGE" ] || { echo "${KIT_PREFIX:-kit}_error=dry_run_too_old_${age}s"; return 1; }
-  rm -f "$f"; return 0
 }
 
 # Compose override lines of one service's environment list (`      KEY: ${KEY:-}`).
