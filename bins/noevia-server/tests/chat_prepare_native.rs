@@ -469,17 +469,34 @@ async fn native_prepare_serves_covered_turns_with_zero_node_hits_and_defers_unco
     );
     assert!(f.node.hits.lock().unwrap().is_empty());
 
-    // A turn the rules leave to the Fast model's classifier call goes to Core (not ported).
-    let (st, _) = post_chat(
+    // port-22: a turn the rules leave to the Fast model's classifier is native now: one classifier
+    // request at the engine (its non-verdict reply fails open to Fast), no Node.
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, sse) = post_chat(
         f.addr,
         Some(&f.jar),
         Some(&f.csrf),
         r#"{"chatId":"qa-auto-ask","message":"QA synthetic: hello there","history":[]}"#,
     )
     .await;
-    assert_ne!(st, 200, "deferred to the (dead) Node");
-    assert!(!f.node.hits.lock().unwrap().is_empty());
-    f.node.hits.lock().unwrap().clear();
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(r#""route":"fast""#), "{sse}");
+    assert!(f.node.hits.lock().unwrap().is_empty());
+    let classifier = f
+        .engine
+        .chat_requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|v| {
+            [
+                chat_prepare::router::SYSTEM_PROMPT,
+                chat_prepare::router::SYSTEM_PROMPT_CODE,
+            ]
+            .contains(&v["messages"][0]["content"].as_str().unwrap_or(""))
+        })
+        .count();
+    assert_eq!(classifier, 1, "one classifier request");
 
     f.engine.chat_requests.lock().unwrap().clear();
     let (st, sse) = post_chat(
@@ -1245,6 +1262,39 @@ async fn tool_gate_routing_modes_and_system_one_native_where_core_makes_no_call(
         "{log}"
     );
     assert!(body.contains(r#""fallbackCause":"network""#), "{body}");
+    f.node.hits.lock().unwrap().clear();
+
+    // port-22: the unanswered decision call falls back to the rules, which Ask: the classifier is asked
+    // natively (once, at the engine), its non-verdict reply fails open to Fast, as core.
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, body) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-proj-auto","chatId":"qa-22-1","message":"QA synthetic: tell me about kettles","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert!(!node_turned(&f), "a classifier ask is native now");
+    let asked: Vec<_> = f
+        .engine
+        .chat_requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|v| {
+            [
+                chat_prepare::router::SYSTEM_PROMPT,
+                chat_prepare::router::SYSTEM_PROMPT_CODE,
+            ]
+            .contains(&v["messages"][0]["content"].as_str().unwrap_or(""))
+        })
+        .cloned()
+        .collect();
+    assert_eq!(asked.len(), 1, "one classifier request");
+    assert_eq!(asked[0]["model"], "good");
+    assert_eq!(asked[0]["chat_template_kwargs"]["enable_thinking"], false);
+    assert!(body.contains(r#""effectiveRole":"fast""#), "{body}");
     f.node.hits.lock().unwrap().clear();
 
     // A project routing mode, then an account routing mode, defer.
