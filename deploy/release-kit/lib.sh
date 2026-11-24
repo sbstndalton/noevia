@@ -118,6 +118,32 @@ kit_dry_check() {  # kit_dry_check <state dir> <scope> <digest>: returns 0 when 
   rm -f "$f"; return 0
 }
 
+# Strict switch values (#3208): a web switch is 1 (or the value its row allows) or EMPTY/absent. Any other reading (0, true,
+# on, " 1", "1" in quotes) is refused, never read as off: an operator who wrote it believes the switch is on.
+# kit_env_bad_values <env-file> [web-switches.txt]: the web-switches.txt keys the .env gives a non-empty value that does not
+# match the key's row pattern (a `0`, explicit off, is also accepted on a ^1$ row unless the key is held: held keys refuse any
+# value; every line of the key counts, not only the first; `export ` prefix allowed), space separated,
+# key names only, never a value. Returns 1 when the .env or the table cannot be read (callers refuse).
+kit_env_bad_values() {
+  local tbl=${2:-${KIT_WEB_SWITCHES:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/web-switches.txt}} k re side _x v pat out=" " seen=" "
+  local -A rows=()
+  [ -r "$1" ] && [ -f "$tbl" ] && [ -r "$tbl" ] && [ -z "$(tail -c1 "$tbl")" ] || return 1
+  while read -r k re side _x; do
+    case "$k" in '' | '#'*) continue ;; esac
+    [[ "$k" =~ ^[A-Z][A-Z0-9_]*$ && "$re" == ^*$ ]] || return 1
+    rows[$k]=$re
+  done <"$tbl"
+  [ "${#rows[@]}" -gt 0 ] || return 1
+  while IFS=$'\t' read -r k v; do
+    pat=${rows[$k]-}; [ -n "$pat" ] || continue
+    v=${v%$'\r'}
+    [ -z "$v" ] || [[ "$v" =~ $pat ]] || { [ "$pat" = '^1$' ] && [ "$v" = 0 ] && ! kit_is_held "$k"; } || { [[ "$out" == *" $k "* ]] || out="$out$k "; }
+  done < <(awk -v keys="${!rows[*]}" 'BEGIN { n = split(keys, a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
+    { l = $0; sub(/^[ \t]+/, "", l); sub(/^export[ \t]+/, "", l); i = index(l, "="); if (i < 2) next
+      k = substr(l, 1, i - 1); sub(/[ \t]+$/, "", k); if (k in want) printf "%s\t%s\n", k, substr(l, i + 1) }' "$1")
+  out=${out# }; echo "${out% }"
+}
+
 # Compose override lines of one service's environment list (`      KEY: ${KEY:-}`).
 ovr_line() { printf '      %s: ${%s:-}' "$1" "$1"; }
 # ovr_block <file> <service>: the lines of that service's block (top-level service keys are indented two spaces).

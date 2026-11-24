@@ -38,7 +38,10 @@ if [ "$R" != 1 ]; then kit_held_keys "$HERE/held-switches.txt" >/dev/null || { e
 re=$(awk -v k="$KEY" '$1 == k { print $2; exit }' "$HERE/web-switches.txt")
 [ -n "$re" ] || { echo switch_error=key_refused; exit 64; }
 valid() { [ "$1" = - ] || [[ "$1" =~ $re ]]; }
-valid "$NEW" && valid "$OLD" && [ "$NEW" != "$OLD" ] || { echo switch_error=value_refused; exit 64; }
+# #3208: a forward run only sets a value its row allows. A rollback only removes, and must be able to remove a line whose
+# value is NOT one the row allows (a typo that was refused or never read, e.g. 0 or true): its OLD is any plain token.
+validold() { valid "$1" || { [ "$R" = 1 ] && [[ "$1" =~ ^[A-Za-z0-9_.:,@+-]{1,200}$ ]]; }; }
+valid "$NEW" && validold "$OLD" && [ "$NEW" != "$OLD" ] || { echo switch_error=value_refused; exit 64; }
 # A forward run never removes a key; a rollback only removes one (it skips the DRY, the 08:00-09:30Z window and the
 # release binding, so it may never set or change a value).
 if [ "$R" = 1 ]; then [ "$NEW" = - ] || { echo "switch_error=rollback_only_removes (to step back to a value run a forward flip with its DRY)"; exit 64; }
@@ -77,6 +80,9 @@ oc=$(ovr_block "$OVR" web | grep -cxF -- "$CLINE" || true)
 [ "$(grep -cxF -- "$CLINE" "$OVR" || true)" = "$oc" ] || die override_line_outside_web
 if [ "$OLD" = - ]; then [ "$oc" = 0 ] || die override_line_present; else [ "$oc" = 1 ] || die override_line_missing; fi
 [ "$(grep -c -- "$KEY" "$BASE" || true)" = 0 ] || die key_in_base_compose
+# #3208: no forward flip while another switch in the live .env holds a value its row does not allow (0, true, on, " 1"): the
+# next recreate would hand it to a front that refuses to start on it. KEY's own value is OLD, checked above. Names only.
+if [ "$R" != 1 ]; then bad=$(kit_env_bad_values "$ENV" "$HERE/web-switches.txt") || die switch_table_unreadable; [ -z "$bad" ] || die "env_switch_value_not_strict:$bad"; fi
 if [ "$R" != 1 ]; then GATE_SKIP_SWITCHES=1 timeout 90 bash "$GATE" || die idle_gate
 else GATE_SKIP_SWITCHES=1 timeout 90 bash "$GATE" || echo gate_not_idle_rollback_proceeds; fi
 # #2807: the egress is read BEFORE the edit; after it only a change from this is reported (its RestartCount adds up over

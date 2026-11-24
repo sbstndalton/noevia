@@ -88,6 +88,10 @@ while read -r k _ side _ || [ -n "$k" ]; do
   unsup="$unsup$k "
   if [ $DROP = 1 ]; then env_put "$W/env" "$k" - >"$W/env.n"; mv "$W/env.n" "$W/env"; ovr_drop "$W/ovr" web "$k" >"$W/ovr.n"; mv "$W/ovr.n" "$W/ovr"; fi
 done <"$HERE/web-switches.txt"
+# #3208: a kept switch with a value its row does not allow is named (the new front refuses to start on it; the target front may
+# read it as off). Only a warning here: a rollback must not be blocked by it. Remove the line with rollback-switch.sh.
+nonstrict=$(kit_env_bad_values "$W/env" "$HERE/web-switches.txt" 2>/dev/null || true)
+[ -z "$nonstrict" ] || echo "rollback_warns_non_strict_switch_values=[$nonstrict] (kept as live; not 1/empty or the row's value: remove them with rollback-switch.sh)"
 [ -z "$pre" ] || echo "rollback_keeps_pre_cutover_switches=[$pre] (same value as before the cutover: the target ran with them)"
 [ -z "$stale" ] || echo "stale_override_lines=[$stale] (no .env line: they resolve to empty = off; rollback-switch.sh cannot remove them, edit by hand only with the owner)"
 if [ -n "$unsup" ]; then

@@ -21,6 +21,7 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
 | `rollback-diary.sh <backup-dir> [--keep-switches] [--restore\|--restore-force]` | `diary-<id>/rollback-diary.sh` | `DRY=1 bash rollback-diary.sh <backup-dir>`, then without `DRY` (a DRY run never restores) |
 | `backup-diary.sh` | (none: the GO asked for it, #2635) | `DRY=1 bash backup-diary.sh`, then `bash backup-diary.sh`; its last line names the backup |
 | `manifest-compare.sh <backup-dir>` | `diary-<id>/manifest-compare.sh` | exit 0: only expected changes, the backup still counts; exit 4: user data changed since it (take a new one with `backup-diary.sh`); exit 3: something unexplained; exit 5: both; exit 1: no conclusion |
+| `check-env-values.sh <env-file>` | (none: #3208) | `bash check-env-values.sh <.env>`; exit 0 when every web switch in it is empty or a value its `web-switches.txt` row allows, 1 (names the keys, never a value) otherwise, 64 on unusable input |
 | `check-switch-rows.sh <release-tree>` | (none: the A3 reviewer's one-liner, #2808) | `bash check-switch-rows.sh <assembled tree>`; CI runs it on the tree of `release/versions.lock` ("Assembled release"). Exit 0: every row is read on its side; 1: a row is refused and named |
 | `check-env-held.sh <env-file>` | (none: #3200) | `bash check-env-held.sh <the .env a cutover or host check is about to deploy>`; exit 0 clean, 1 when it carries a held switch (named, never its value), 64 unusable input. `switch.sh` runs the same check itself |
 | `stamp.sh <file> <KIND> [--append] < body` | hand-written times in GATE/GO/LIVE files | `printf '%s\n' "…" \| bash stamp.sh agents/<name>.GATE GATE`; `bash stamp.sh --check <file>` names a first-line time more than 120 s off the file's write time |
@@ -75,6 +76,12 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
 - **A DRY run never chains into the real run (#2632).** A forward flip needs `CONFIRM_DRY` = the digest the DRY
   printed, from a DRY 60 s to 60 min old over byte-identical inputs; the confirmation is used up by the run. The ages
   are fixed, and no `CONF_*` value is taken from the environment.
+- **Strict switch values (#3208).** A switch is the value its row allows (`1` for most) or empty/absent; `0`, `true`, `on`, ` 1` and
+  a quoted `"1"` are refused, never read as off. A forward `switch.sh` refuses to run while another switch in the `.env` holds such a
+  value (a `0`, explicit off, is accepted on a `^1$` row except for a held key; `env_switch_value_not_strict:<keys>`; every line of a key counts), `check-env-values.sh` is the same check for a cutover or
+  host check, and `rollback-web.sh` names a kept one as a warning (`rollback_warns_non_strict_switch_values`) without blocking.
+  `rollback-switch.sh` can still remove a line whose value is not an allowed one. The Rust front refuses to start on the same
+  misspellings, naming the variable only (noevia-rs#717).
 - **Times come from the clock (#2632).** Every printed time is `date -u`; `stamp.sh` writes record files with a
   clock-stamped first line and never overwrites one.
 - **One lock.** `switch.sh`, `rollback-web.sh` and the Diary kit share `FLIPS_DIR/.switch.lock`; a running cutover,

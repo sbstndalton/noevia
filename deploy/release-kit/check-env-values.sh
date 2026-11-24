@@ -1,0 +1,14 @@
+#!/bin/bash
+# check-env-values.sh <env-file> : the strict switch reading of the release kit (#3208). Every web-switches.txt key the .env
+# sets must hold a value its row allows (1, or the row's own shadow/on/native...), or be empty/absent; 0 (explicit off) is also accepted on a ^1$ row, except for a held key
+# (held-switches.txt), which refuses any value. true, on, " 1" and
+# a quoted "1" are refused: they are not "off", they are a typo the front would refuse to start on (noevia-rs#717).
+# Read only; prints key names, never a value. Exit 0 clean (`env_values=ok`), 1 refused (`env_values=REFUSED keys=[...]`),
+# 64 unusable input (no .env, or a missing or malformed web-switches.txt: a check without its table refuses).
+set -euo pipefail
+HERE=$(cd -- "$(dirname -- "$0")" && pwd); . "$HERE/lib.sh"
+E=${1:?env file}
+[ -f "$E" ] || { echo "env_values_error=env_unreadable"; exit 64; }
+bad=$(kit_env_bad_values "$E" "${KIT_WEB_SWITCHES:-$HERE/web-switches.txt}") || { echo "env_values_error=table_or_env_unreadable"; exit 64; }
+if [ -n "$bad" ]; then echo "env_values=REFUSED keys=[$bad] (a switch value other than the one its row allows or empty; remove the line with rollback-switch.sh, or fix it by hand with the owner)"; exit 1; fi
+echo "env_values=ok"
