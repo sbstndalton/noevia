@@ -32,6 +32,7 @@ pub mod chat_native;
 pub mod chat_prepare_native;
 pub mod chat_prepare_shadow;
 pub mod chat_saves;
+pub mod chat_tool_move_native;
 pub mod chat_turn;
 pub mod chat_wire;
 #[cfg(feature = "rust-chatgpt-status")]
