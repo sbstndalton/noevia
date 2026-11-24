@@ -2,7 +2,7 @@
 # check-switch-rows.sh <release-tree> : checks the kit's switch tables against the code of an assembled release tree
 # (the tarball's layout: rs/, core/, ...) before anything ships (#2808). Runs in CI ("Assembled release (pinned repos)")
 # on the tree of release/versions.lock, and by hand on any assembled tree. Read only; no host, no container.
-#   web-switches.txt  every row is KEY, a value pattern and the side that reads it (front | core | both); the code lines
+#   web-switches.txt  every row is KEY, a value pattern and the side that reads it (front | core | both | supervisor); the code lines
 #                     of the tree must read KEY on exactly that side (lib.sh kit_reads_sides). A mistyped key (read by
 #                     nothing) or a wrong side is refused and named. Values are not checked: the reviewer still reads them.
 #   switch-code.txt   every row names a web-switches.txt key, and holds in the tree (lib.sh kit_row_holds).
@@ -17,7 +17,7 @@ T=${1:?release tree}; WS=${KIT_WEB_SWITCHES:-$HERE/web-switches.txt}; SC=${KIT_S
 bad=0; n=0; seen=" "
 while read -r k re side extra; do
   case "$k" in '' | '#'*) continue ;; esac; n=$((n + 1))
-  if ! [[ "$k" =~ ^[A-Z][A-Z0-9_]*$ && "$re" == ^*$ && "$side" =~ ^(front|core|both)$ && -z "$extra" ]]; then echo "ROW_UNREADABLE $k (want: KEY ^pattern$ front|core|both)"; bad=1; continue; fi
+  if ! [[ "$k" =~ ^[A-Z][A-Z0-9_]*$ && "$re" == ^*$ && "$side" =~ ^(front|core|both|supervisor)$ && -z "$extra" ]]; then echo "ROW_UNREADABLE $k (want: KEY ^pattern$ front|core|both|supervisor)"; bad=1; continue; fi
   [[ "$seen" != *" $k "* ]] || { echo "ROW_DUPLICATE $k"; bad=1; continue; }; seen="$seen$k "
   got=$(kit_reads_sides "$T" "$k")
   if [ "$got" = "$side" ]; then echo "row ok $k side=$side"

@@ -303,6 +303,29 @@ tree() { S=$work/$1; R=$S/tree; mkdir -p "$R/rs/bins/noevia-server/src" "$R/rs/c
   printf "const c = process.env.NOEVIA_QA_CORE === '1';\nconst b = env.NOEVIA_QA_BOTH;\n" >"$R/core/server/index.cjs"
   printf 'NOEVIA_QA_FRONT ^1$ front\nNOEVIA_QA_CORE ^1$ core\nNOEVIA_QA_BOTH ^(shadow|on)$ both\n' >"$S/ws.txt"; printf '# rows\nNOEVIA_QA_FRONT rs/bins/noevia-server/src/qa.rs pub const SWITCH: &str = "NOEVIA_QA_FRONT";\n' >"$S/sc.txt"; }
 rows() { run env KIT_WEB_SWITCHES="$S/ws.txt" KIT_SWITCH_CODE="$S/sc.txt" bash "$kit/check-switch-rows.sh" "$R"; }
+# ---------------- supervisor-script side (#3201) ----------------
+supsh() { mkdir -p "$R/noevia/build"; printf '%s\n' "$@" >"$R/noevia/build/web-supervisor.sh"; }
+tree s1; printf 'NOEVIA_QA_SUP ^1$ supervisor\nNOEVIA_QA_SUP_ACK ^1$ supervisor\n' >>"$S/ws.txt"
+supsh 'strict_switch NOEVIA_QA_SUP   # comment' 'if [ "${NOEVIA_QA_SUP_ACK:-}" = 1 ]; then :; fi' '# NOEVIA_QA_LATER is only a comment'; rows
+check "#3201: a key read as a whole word by the supervisor script is a supervisor-side row" '[ $rc = 0 ] && grep -q "^row ok NOEVIA_QA_SUP side=supervisor" <<<"$out" && grep -q "^row ok NOEVIA_QA_SUP_ACK side=supervisor" <<<"$out" && grep -q "^rows=ok web_switch_rows=5" <<<"$out"'
+tree s2; printf 'NOEVIA_QA_SUP ^1$ front\n' >>"$S/ws.txt"; supsh 'strict_switch NOEVIA_QA_SUP'; rows
+check "#3201: a supervisor key declared front is refused and shows what reads it" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_QA_SUP declared=front code_reads=supervisor" <<<"$out"'
+tree s3; printf 'NOEVIA_QA_SUP ^1$ supervisor\nNOEVIA_QA_SUP_X ^1$ supervisor\n' >>"$S/ws.txt"; supsh 'echo "$NOEVIA_QA_SUP_XL"' '# NOEVIA_QA_SUP' 'strict_switch NOEVIA_QA_SUP_NODE' 'x=1 # NOEVIA_QA_SUP_X'; rows
+check "#3201: a look-alike (_NODE, _XL), a comment and a trailing comment never count as reading the key" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_QA_SUP declared=supervisor code_reads=none" <<<"$out" && grep -q "^ROW_WRONG NOEVIA_QA_SUP_X declared=supervisor code_reads=none" <<<"$out"'
+tree s4; printf 'NOEVIA_QA_SUP ^1$ supervisor\n' >>"$S/ws.txt"; rows
+check "#3201: a tree without the supervisor script reads nothing there" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_QA_SUP declared=supervisor code_reads=none" <<<"$out"'
+tree s5; printf 'NOEVIA_QA_SUP ^1$ supervisor\nNOEVIA_QA_FRONT2 ^1$ front\n' >>"$S/ws.txt"; supsh 'strict_switch NOEVIA_QA_SUP'; printf 'pub const S: &str = "NOEVIA_QA_SUP"; const T: &str = "NOEVIA_QA_FRONT2";\n' >>"$R/rs/bins/noevia-server/src/qa.rs"; rows
+check "#3201: a key the supervisor script and the front both read is not a plain row of either side" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_QA_SUP declared=supervisor code_reads=supervisor+front" <<<"$out" && grep -q "^row ok NOEVIA_QA_FRONT2 side=front" <<<"$out"'
+# the repo's own supervisor script and the shipped rows: SUPERVISOR is read there; the front's NODE key is not a row
+tree s6; mkdir -p "$R/noevia/build"; cp "$kit/../../build/web-supervisor.sh" "$R/noevia/build/web-supervisor.sh"
+check "#3201: the shipped web-switches.txt carries both supervisor rows, default hold in held-switches.txt" 'grep -qx "NOEVIA_RUST_SUPERVISOR ^1\$ supervisor" "$kit/web-switches.txt" && grep -qx "NOEVIA_RUST_SUPERVISOR_ACK ^1\$ supervisor" "$kit/web-switches.txt"'
+run bash -c ". '$kit/lib.sh'; kit_reads_sides '$R' NOEVIA_RUST_SUPERVISOR; kit_reads_sides '$R' NOEVIA_RUST_SUPERVISOR_NODE"
+check "#3201: this repo's web-supervisor.sh is read as the supervisor side for SUPERVISOR and for its NODE key separately" '[ "$(sed -n 1p <<<"$out")" = supervisor ] && [ "$(sed -n 2p <<<"$out")" = supervisor ]'
+cutover r30; echo 'NOEVIA_QA_SUP ^1$ supervisor' >>"$K/web-switches.txt"; later NOEVIA_QA_SUP 1 web; mkdir -p "$A/releases/$OV/noevia/build"; printf 'strict_switch NOEVIA_QA_SUP_OTHER\n' >"$A/releases/$OV/noevia/build/web-supervisor.sh"; rbw "$B"
+check "#3201: a rollback onto a release whose supervisor script does not read a set supervisor key is refused" '[ $rc != 0 ] && grep -qF "target_cannot_run_switches=[NOEVIA_QA_SUP ]" <<<"$out"'
+cutover r31; echo 'NOEVIA_QA_SUP ^1$ supervisor' >>"$K/web-switches.txt"; later NOEVIA_QA_SUP 1 web; mkdir -p "$A/releases/$OV/noevia/build"; printf 'strict_switch NOEVIA_QA_SUP\n' >"$A/releases/$OV/noevia/build/web-supervisor.sh"; rbw "$B"
+check "#3201: a rollback onto a release whose supervisor script reads it keeps the key" '[ $rc = 0 ] && grep -qF "kept_later_keys=[NOEVIA_QA_SUP ]" <<<"$out"'
+
 tree c1; rows
 check "#2808: rows read on exactly their side pass" '[ $rc = 0 ] && grep -q "^rows=ok web_switch_rows=3 switch_code_rows=1" <<<"$out" && grep -q "^code rows ok NOEVIA_QA_FRONT" <<<"$out"'
 echo 'NOEVIA_QA_FRON ^1$ front' >>"$S/ws.txt"; rows

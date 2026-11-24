@@ -57,7 +57,7 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
   switch is in place). The egress RestartCount is a delta, never required to be 0. A forward web flip needs a running
   egress before its edit (a rollback prints a NOTE and goes on). A forward Diary flip needs a running web (its checks go
   through it); a Diary rollback without one skips those two checks with a WARN.
-- **Kit rows are checked against the code (#2808).** `web-switches.txt` rows are `KEY ^pattern$ front|core|both`.
+- **Kit rows are checked against the code (#2808).** `web-switches.txt` rows are `KEY ^pattern$ front|core|both|supervisor` (`supervisor`: a key only `noevia/build/web-supervisor.sh` of the tree reads, #3201).
   `check-switch-rows.sh` (CI, "Assembled release") refuses a row whose key the pinned tree's code lines do not read on
   exactly that side (a typo reads as `code_reads=none`), a repeated or unreadable row, and a `switch-code.txt` row that
   does not hold, or a table without a final newline. Code lines leave out Rust modules declared under `#[cfg(test)]`
