@@ -679,6 +679,22 @@ impl PreparedRetrieval {
     }
 }
 
+/// port-21: whether `<user dir>/rag/<project id>.db` (rag.cjs `indexExists`, `indexDir(userId)`) is
+/// certainly absent. Conservative: an id that is not a plain file name, any entry there (a dangling
+/// symlink included, which core's `existsSync` reads as absent) or a failed look is "maybe present".
+pub fn no_rag_index(user_dir: &Path, project_id: &str) -> bool {
+    if project_id.is_empty()
+        || project_id.starts_with('.')
+        || project_id.contains(['/', '\\', '\0'])
+    {
+        return false;
+    }
+    match std::fs::symlink_metadata(user_dir.join("rag").join(format!("{project_id}.db"))) {
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        Ok(_) => false,
+    }
+}
+
 /// Runs native verbatim/non-indexed `filesContext` for a project's readable text files.
 /// Returns `Err(reason)` (fail closed to Node) if any file is waiting/processing, has document
 /// notices, has an active RAG vector index (multi-file large RAG stays on Node unless small/verbatim),
@@ -705,7 +721,11 @@ pub fn prepare_project_files(
             return Err("files-document");
         }
     }
-    if multimodal_enabled {
+    // port-21: with multimodal RAG on, core's filesContext also searches the project's image vectors
+    // (rag.cjs searchProjectWithImages). Without an index entry that search is empty (#1776: a read
+    // never creates one) and the text half is the non-multimodal one, so the turn is native; any
+    // entry at core's index path (or one that cannot be ruled out) stays on core.
+    if multimodal_enabled && !no_rag_index(user_dir, project_id) {
         return Err("files-multimodal");
     }
     // Load external source texts via symlink-safe bounded reader (`server_projects::sources::text`).
@@ -743,12 +763,9 @@ pub fn prepare_project_files(
         len > ret_ctx::DIRECT_INJECT_MAX
     });
     if has_large {
-        let safe_id: String = project_id
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-            .collect();
-        let idx = user_dir.join(format!("rag-{safe_id}.sqlite"));
-        if idx.exists() {
+        // rag.cjs indexExists: `<user dir>/rag/<project id>.db` (port-21: this read a path core
+        // never writes, so a large file of an indexed project was answered from its head).
+        if !no_rag_index(user_dir, project_id) {
             return Err("files-rag-index");
         }
     }
@@ -893,7 +910,10 @@ pub fn valid_turn_image_ids(v: &JValue) -> bool {
 /// so core reads no asset file and only names them (the unattached note); the native turn reads
 /// none either (the read seam is never answered). Every other case is core's, each with its reason:
 /// - `assets-shape`: `assets` is not a list, or an entry core would throw on (no id/name to read);
-/// - `assets-multimodal`: multimodal retrieval is on (core's asset plan and retrieved images);
+/// - `assets-multimodal`: multimodal retrieval is on and the project may have a RAG index (core's
+///   asset plan and retrieved images). port-21: without one, core's image search is empty
+///   (`{ hits: [], indexed: [] }`), so with a `turnImageIds` list no asset plan is made, nothing is
+///   retrieved and the turn is the non-multimodal one;
 /// - `assets-unnamed`: no `turnImageIds` list (an older client): every image rides along;
 /// - `assets-attached`: the turn attaches an image (read, or missing): core's vision step needs the
 ///   inference budget's admission (`prepareLoad`) before its probe or the Vision role's lease, which
@@ -902,6 +922,7 @@ pub fn unattached_images(
     project: &JValue,
     body: &JValue,
     multimodal: bool,
+    user_dir: &Path,
 ) -> Result<Option<chat_prepare::vision::Images>, &'static str> {
     match project.get("assets") {
         JValue::Undefined | JValue::Null => return Ok(None),
@@ -909,7 +930,12 @@ pub fn unattached_images(
         JValue::Arr(_) => {}
         _ => return Err("assets-shape"),
     }
-    if multimodal {
+    if multimodal
+        && !project
+            .get("id")
+            .as_str()
+            .is_some_and(|id| no_rag_index(user_dir, id))
+    {
         return Err("assets-multimodal");
     }
     if !matches!(body.get("turnImageIds"), JValue::Arr(_)) {
@@ -1129,9 +1155,10 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     let a = Arc::clone(app);
     let flags_and_settings = tokio::task::spawn_blocking(move || {
         let flags = read_chat_flags(&a)?;
-        let multimodal = std::env::var("NOEVIA_MULTIMODAL_RAG")
-            .ok()
-            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"));
+        // multimodal-rag.cjs `enabled`: /^(1|true|on|yes)$/i on the trimmed value. port-21: any set
+        // value counts as on here, since the native multimodal path only adds deferrals (a
+        // project that may have a RAG index stays core's), so a value core reads as off is safe.
+        let multimodal = std::env::var_os("NOEVIA_MULTIMODAL_RAG").is_some();
         let settings = settings_rows(&a)?;
         Some((flags, multimodal, settings))
     })
@@ -1342,7 +1369,7 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         return Outcome::Defer("turn-images");
     }
     if let Some(p) = &project {
-        if let Err(reason) = unattached_images(p, &body, multimodal_enabled) {
+        if let Err(reason) = unattached_images(p, &body, multimodal_enabled, &user_dir) {
             return Outcome::Defer(reason);
         }
     }
@@ -1836,12 +1863,13 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         }
     }
     // The project's (unattached) images, from the project the turn is prepared with.
-    let asset_images =
-        match project_for_prep.map(|p| unattached_images(p, &body, multimodal_enabled)) {
-            Some(Ok(images)) => images,
-            Some(Err(reason)) => return Outcome::Defer(reason),
-            None => None,
-        };
+    let asset_images = match project_for_prep
+        .map(|p| unattached_images(p, &body, multimodal_enabled, &user_dir))
+    {
+        Some(Ok(images)) => images,
+        Some(Err(reason)) => return Outcome::Defer(reason),
+        None => None,
+    };
     // With images, chat.cjs's vision step writes the Code route note after its own (below).
     if routed_role == Some(Role::Code) && asset_images.is_none() {
         trailing.push((PartKind::Other("codeRoute"), CODE_ROUTE_NOTE.to_string()));

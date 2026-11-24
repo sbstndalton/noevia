@@ -24,7 +24,12 @@ use js_json::JValue;
 use noevia_server::chat_prepare_native::{
     unattached_images, unattached_pass, valid_turn_image_ids,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// A user dir with nothing in it (no RAG index): multimodal off makes no look anyway.
+fn no_user_dir() -> &'static Path {
+    Path::new("/nonexistent/port21-no-user-dir")
+}
 
 const SCRIPT: &str = r#"
 'use strict';
@@ -264,7 +269,7 @@ fn live_core_assets_oracle() {
             matches!(r.get("messages"), JValue::Arr(_)),
             "{name}: core handed off a frame"
         );
-        let got = unattached_images(r.get("project"), r.get("body"), false);
+        let got = unattached_images(r.get("project"), r.get("body"), false, no_user_dir());
         if let Some(kind) = name.strip_prefix("native:") {
             assert!(reads(r).is_empty(), "{name}: core reads no asset file");
             assert_eq!(r.get("imageWarning").as_str(), Some(""), "{name}");
@@ -352,10 +357,14 @@ fn live_core_assets_oracle() {
             s.get("v")
         );
     }
-    // Multimodal retrieval on: core's asset plan and retrieved images; never native.
+    // Multimodal retrieval on with a RAG index (or an entry there): core's asset plan and retrieved
+    // images; never native (port-21 ports only the no-index case, chat_assets_multimodal_oracle.rs).
     let none = by("native:none");
+    let ud = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(ud.path().join("rag")).unwrap();
+    std::fs::write(ud.path().join("rag").join("pa.db"), b"").unwrap();
     assert_eq!(
-        unattached_images(none.get("project"), none.get("body"), true).err(),
+        unattached_images(none.get("project"), none.get("body"), true, ud.path()).err(),
         Some("assets-multimodal")
     );
     let _ = std::fs::remove_dir_all(parsed.get("dir").as_str().unwrap());
@@ -367,39 +376,44 @@ fn asset_shapes_fail_closed() {
     let p = |s: &str| js_json::wtf16::parse(s).unwrap();
     let body = p(r#"{"message":"x","turnImageIds":[]}"#);
     assert_eq!(
-        unattached_images(&p(r#"{"id":"a"}"#), &body, false),
+        unattached_images(&p(r#"{"id":"a"}"#), &body, false, no_user_dir()),
         Ok(None)
     );
     assert_eq!(
-        unattached_images(&p(r#"{"id":"a","assets":[]}"#), &body, false),
+        unattached_images(&p(r#"{"id":"a","assets":[]}"#), &body, false, no_user_dir()),
         Ok(None)
     );
     assert_eq!(
-        unattached_images(&p(r#"{"id":"a","assets":null}"#), &body, false),
+        unattached_images(
+            &p(r#"{"id":"a","assets":null}"#),
+            &body,
+            false,
+            no_user_dir()
+        ),
         Ok(None)
     );
     for assets in [r#""x""#, "{}", "1", "true", "false"] {
         let project = p(&format!(r#"{{"id":"a","assets":{assets}}}"#));
         assert_eq!(
-            unattached_images(&project, &body, false).err(),
+            unattached_images(&project, &body, false, no_user_dir()).err(),
             Some("assets-shape"),
             "{assets}"
         );
     }
     let project = p(r#"{"id":"a","assets":[null]}"#);
     assert_eq!(
-        unattached_images(&project, &body, false).err(),
+        unattached_images(&project, &body, false, no_user_dir()).err(),
         Some("assets-shape")
     );
     let project = p(r#"{"id":"a","assets":[{"id":"img-1","name":"n"}]}"#);
     let named = p(r#"{"message":"x","turnImageIds":["img-1"]}"#);
     assert_eq!(
-        unattached_images(&project, &named, false).err(),
+        unattached_images(&project, &named, false, no_user_dir()).err(),
         Some("assets-attached")
     );
     let unnamed = p(r#"{"message":"x"}"#);
     assert_eq!(
-        unattached_images(&project, &unnamed, false).err(),
+        unattached_images(&project, &unnamed, false, no_user_dir()).err(),
         Some("assets-unnamed")
     );
 }
