@@ -55,6 +55,10 @@ function createApprovalRegistry({ approvals, timeoutMs = 5 * 60 * 1000, log = ()
   // The held-approval fences (turn-fence.cjs) every revoke closes, and their clock (the wall clock the front's
   // answer times are in).
   fences = turnFence, fenceNow = Date.now,
+  // port-15 step C (turn-fence-front.cjs, only with NOEVIA_RUST_TURN_FENCE=1): the front's turn fences. A revoke is
+  // confirmed only once the front confirmed its fence revoke (after Node acknowledged or the window ran out); Node
+  // still records its own (`fences`) until the grants move to the front (step E).
+  frontFence = null,
   // How a retry is scheduled: (fn, ms) -> handle with clear(). Injected by the tests to run retries
   // deterministically.
   schedule = (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return { clear: () => clearTimeout(t) }; } } = {}) {
@@ -169,6 +173,13 @@ function createApprovalRegistry({ approvals, timeoutMs = 5 * 60 * 1000, log = ()
     if (!text(userId) || (chatId !== null && !safeId(chatId))) return false;
     // noevia-rs#566: the same invalidation as the native revoke bridge, so a held approval answered up to now lapses.
     fences.revoke(userId, chatId === null ? null : safeId(chatId), fenceNow());
+    if (frontFence) {
+      // Synchronous: this process trusts no earlier open answer for it from now on. The front is told as well (one
+      // call, not retried; Node's own revoke above stands whatever it answers).
+      const fenceChat = chatId === null ? null : safeId(chatId);
+      frontFence.close(userId, fenceChat);
+      Promise.resolve().then(() => frontFence.revoke(userId, fenceChat, fenceNow())).catch(() => {});
+    }
     const epoch = bump(revokeKey(userId, chatId || '_all'));
     if (chatId === null) userEpochs.set(userId, epoch);
     return true;
@@ -296,10 +307,14 @@ function createApprovalRegistry({ approvals, timeoutMs = 5 * 60 * 1000, log = ()
     }
     entry.latest = generation;
     entry.since = now();
+    // port-15 step C: the front's fence revoke, asked alongside; until it confirms, the revoke is not confirmed to
+    // the user (Node's trust is closed already, whatever it answers).
+    const fenced = frontFence ? frontFence.revoke(userId, safeId(chatId), fenceNow()) : null;
     const answer = await tellFront(userId, chatId);
-    if (answer.confirmed) { confirmed(key, entry, generation); return answer.revoked; }
-    scheduleRevoke(key, entry);
-    return false;
+    const fenceConfirmed = fenced ? await fenced : true;
+    if (answer.confirmed) confirmed(key, entry, generation);
+    else scheduleRevoke(key, entry);
+    return answer.confirmed && fenceConfirmed ? answer.revoked : false;
   }
 
   return { frontRevoked, openApproval, openRouteChoice, awaitApproval, awaitRouteChoice, chatWideApproved, redeemChatGrant, revokeChatGrant, revokePending };

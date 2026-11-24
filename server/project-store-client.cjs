@@ -151,8 +151,23 @@ function createClient({ port, token, fetchImpl = globalThis.fetch, timeoutMs = T
     if (!require('./rust-approval-registry.cjs').OPS.has(op)) throw new Error(`not an approval op: ${op}`);
     return call(`approvals/${op}`, payload, wait, signal);
   }
+  // port-15 step C (turn-fence-front.cjs): the front's turn fences. { status, body, capability }; throws when the
+  // front does not answer within `wait` (the caller treats every failure as closed). A small reply cap: the answers
+  // are a token, an open flag or a revoked flag.
+  async function turnFence(op, payload, wait) {
+    if (!['start', 'check', 'revoke'].includes(op)) throw new Error(`not a turn fence op: ${op}`);
+    const res = await fetchImpl(`http://127.0.0.1:${port}/v1/turn-fence/${op}`, {
+      method: 'POST', redirect: 'error', cache: 'no-store',
+      headers: { 'content-type': 'application/json', 'x-noevia-store-token': token },
+      body: JSON.stringify(payload), signal: AbortSignal.timeout(wait),
+    });
+    let body = null;
+    try { body = await require('./http.cjs').readCappedJson(res, 4096); } catch { body = null; }
+    return { status: res.status, body, capability: res.headers?.get?.('x-noevia-capability') ?? null };
+  }
   return {
     featureContext,
+    turnFence,
     async autoRolesReady() {
       const { status, body } = await call('auto-roles/proof', {});
       if (status !== 200 || body?.capability !== 'rust-auto-roles-write') throw new Error('Native auto-roles write pairing is required');
