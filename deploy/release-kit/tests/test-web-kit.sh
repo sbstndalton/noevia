@@ -332,6 +332,42 @@ check "env?.KEY and process.env?.KEY are Core reads; env?.KEYX and a comment-onl
 run bash "$kit/check-switch-rows.sh" "$work/none"
 check "#2808: an unreadable tree is refused (exit 64)" '[ $rc = 64 ] && grep -q rows_error=tree_unreadable <<<"$out"'
 
+# ---------------- held switches (#3200) ----------------
+HV=qa-held-value-9
+setup h1; check "#3200: the kit ships the held-switches table with the supervisor keys" '[ -f "$K/held-switches.txt" ] && grep -qx NOEVIA_RUST_SUPERVISOR "$K/held-switches.txt" && grep -qx NOEVIA_RUST_SUPERVISOR_ACK "$K/held-switches.txt" && [ -x "$kit/check-env-held.sh" ]'
+run bash "$K/check-env-held.sh" "$A/config/.env"
+check "#3200: check-env-held.sh passes a .env without a held key" '[ $rc = 0 ] && grep -qx env_held=ok <<<"$out"'
+for line in "NOEVIA_RUST_SUPERVISOR=1" "NOEVIA_RUST_SUPERVISOR=0" "NOEVIA_RUST_SUPERVISOR_ACK=$HV" "export NOEVIA_RUST_SUPERVISOR = \"$HV\"" "  NOEVIA_RUST_SUPERVISOR='1'"; do
+  cp "$A/config/.env" "$S/env.keep"; printf '%s\n' "$line" >>"$A/config/.env"; run bash "$K/check-env-held.sh" "$A/config/.env"
+  check "#3200: check-env-held.sh refuses [${line%%=*}], names the key, never the value" '[ $rc = 1 ] && grep -q "^env_held=REFUSED keys=\[NOEVIA_RUST_SUPERVISOR" <<<"$out" && ! grep -qF "$HV" <<<"$out"'
+  cp "$S/env.keep" "$A/config/.env"
+done
+printf 'NOEVIA_RUST_SUPERVISOR_NODE=1\n' >>"$A/config/.env"; run bash "$K/check-env-held.sh" "$A/config/.env"
+check "#3200: the NODE key is held and named as itself, not as NOEVIA_RUST_SUPERVISOR" '[ $rc = 1 ] && grep -qF "keys=[NOEVIA_RUST_SUPERVISOR_NODE]" <<<"$out"'
+cp "$S/env.keep" "$A/config/.env"
+printf '# NOEVIA_RUST_SUPERVISOR=1\nNOEVIA_RUST_SUPERVISOR=\nNOEVIA_RUST_SUPERVISOR_ACK=""\nXNOEVIA_RUST_SUPERVISOR=1\nNOEVIA_RUST_SUPERVISORX=1\n' >>"$A/config/.env"; run bash "$K/check-env-held.sh" "$A/config/.env"
+check "#3200: a comment, an empty or quoted-empty value and a look-alike key are not carried" '[ $rc = 0 ] && grep -qx env_held=ok <<<"$out"'
+cp "$S/env.keep" "$A/config/.env"; mv "$K/held-switches.txt" "$K/held.off"; run bash "$K/check-env-held.sh" "$A/config/.env"
+check "#3200: a missing held table refuses (a guard without its table never passes)" '[ $rc = 64 ] && grep -q env_held_error=held_table_unreadable <<<"$out"'
+printf 'NOEVIA_RUST_SUPERVISOR' >"$K/held-switches.txt"; run bash "$K/check-env-held.sh" "$A/config/.env"
+check "#3200: a held table without its final newline refuses" '[ $rc = 64 ] && grep -q held_table_unreadable <<<"$out"'
+mv "$K/held.off" "$K/held-switches.txt"; run bash "$K/check-env-held.sh" "$S/nope.env"
+check "#3200: a missing .env refuses" '[ $rc = 64 ] && grep -q env_held_error=env_unreadable <<<"$out"'
+setup h2; printf 'NOEVIA_RUST_SUPERVISOR=%s\n' "$HV" >>"$A/config/.env"; before=$(h "$A/config/.env" "$C/docker-compose.override.yml")
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "#3200: switch.sh refuses any forward flip while the .env carries the supervisor key, before any edit, without its value" '[ $rc != 0 ] && grep -q "switch_error=env_carries_held_switch:NOEVIA_RUST_SUPERVISOR" <<<"$out" && ! grep -qF "$HV" <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$before" ]'
+setup h3; echo 'NOEVIA_RUST_SUPERVISOR ^1$ front' >>"$K/web-switches.txt"; echo 'NOEVIA_RUST_SUPERVISOR_ACK ^1$ front' >>"$K/web-switches.txt"; before=$(h "$A/config/.env" "$C/docker-compose.override.yml")
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_SUPERVISOR 1 -
+check "#3200: even with a kit row, switch.sh never sets a held key (forward)" '[ $rc = 64 ] && grep -q switch_error=held_switch_refused <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$before" ]'
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_SUPERVISOR_ACK 1 -
+check "#3200: the ACK key is held too" '[ $rc = 64 ] && grep -q switch_error=held_switch_refused <<<"$out"'
+mv "$K/held-switches.txt" "$K/held.off"; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+check "#3200: switch.sh with no held table refuses (fail closed)" '[ $rc != 0 ] && grep -q "switch_error=held_table_unreadable" <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$before" ]'
+mv "$K/held.off" "$K/held-switches.txt"
+setup h4; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -; dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out"); tick 61; run env CONFIRM_DRY=$dg bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+printf 'NOEVIA_RUST_SUPERVISOR=1\n' >>"$A/config/.env"; run bash "$K/rollback-switch.sh" NOEVIA_RUST_RETRIEVAL
+check "#3200: removing a switch (ROLLBACK=1) still works while the .env carries a held key" '[ $rc = 0 ] && grep -q "^switch=verified NOEVIA_RUST_RETRIEVAL=\[-\]" <<<"$out"'
+
 # ---------------- stamp.sh ----------------
 setup t1; run bash -c "echo 'body line' | bash '$K/stamp.sh' '$S/x.GATE' GATE"
 check "stamp.sh writes the clock time on the first line" '[ $rc = 0 ] && [ "$(head -1 "$S/x.GATE")" = "GATE written 2026-11-20T12:00:00Z on testhost" ] && grep -qx "body line" "$S/x.GATE"'

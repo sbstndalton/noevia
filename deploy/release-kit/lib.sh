@@ -65,6 +65,36 @@ env_keys_differing() {
     | sed -E 's/^[<>] ([A-Za-z_][A-Za-z0-9_]*)=.*/\1/; t; s/^[<>] .*/(non-key-line)/' | LC_ALL=C sort -u || true
 }
 
+# Held switches (#3200): keys that must not be set in the live .env until their flip is approved (held-switches.txt).
+# kit_held_keys [file]: the key names of the table, one per line (default: held-switches.txt beside this file, or
+# KIT_HELD_SWITCHES). Fails (returns 1) when the table is missing, empty, unreadable or lacks its final newline: a guard
+# without its table must refuse, never pass.
+kit_held_keys() {
+  local f=${1:-${KIT_HELD_SWITCHES:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/held-switches.txt}} k n=0
+  [ -f "$f" ] && [ -r "$f" ] && [ -z "$(tail -c1 "$f")" ] || return 1
+  while read -r k _ || [ -n "$k" ]; do
+    case "$k" in '' | '#'*) continue ;; esac
+    [[ "$k" =~ ^[A-Z][A-Z0-9_]*$ ]] || return 1
+    echo "$k"; n=$((n + 1))
+  done <"$f"
+  [ "$n" -gt 0 ]
+}
+# kit_env_held <env-file> [table]: the held keys the .env carries, space separated, key names only (never a value).
+# Carried = a `KEY=value` line (`export ` prefix, spaces around the key and quotes around the value allowed) whose value is
+# not empty after the quotes and spaces are taken off. Prints nothing for a clean file. Returns 1 when the table or the
+# file cannot be read.
+kit_env_held() {
+  local keys; [ -r "$1" ] && keys=$(kit_held_keys "${2:-}" | tr '\n' ' ') && [ -n "$keys" ] || return 1
+  awk -v keys=" $keys" '{
+    l = $0; sub(/^[ \t]+/, "", l); sub(/^export[ \t]+/, "", l); i = index(l, "="); if (i < 2) next
+    k = substr(l, 1, i - 1); sub(/[ \t]+$/, "", k); if (index(keys, " " k " ") == 0) next
+    v = substr(l, i + 1); gsub(/["\x27 \t\r]/, "", v)
+    if (v != "" && !(k in seen)) { seen[k] = 1; printf "%s ", k }
+  }' "$1"
+}
+# kit_is_held <key> [table]: 0 when the key is in the table (a table that cannot be read counts as held).
+kit_is_held() { local keys; keys=$(kit_held_keys "${2:-}") || return 0; [[ $'\n'"$keys"$'\n' == *$'\n'"$1"$'\n'* ]]; }
+
 # The dry-run gate (#2632): a DRY run records a digest of exactly what the real run would write; the real run needs that
 # digest's first 12 characters in CONFIRM_DRY, from a DRY at least 60 and at most 3600 seconds old, over byte-identical
 # inputs; a confirmation works once. So a dry run and the real run can never be chained in one command line: somebody
