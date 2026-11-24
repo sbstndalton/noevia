@@ -237,6 +237,44 @@ function readBody(req) {
   });
 }
 
+// ── The front's relay (NOEVIA_RUST_MCP_INTERNAL=1) ───────────────────────
+//
+// With the switch on the Rust front owns the loopback listener (noevia-rs mcp_internal_server.rs): it
+// answers initialize and tools/list itself, and the tools whose executor is still this process's reach
+// createHandler here through one internal route on the main port instead of a second listener. The
+// capability token travels unchanged as the bearer and is verified again here (same key, same replay
+// rule: this process's guard sees each jti once), so the route adds no authority of its own. Only the
+// front's direct loopback call with the per-start store secret is answered (trusted-front.cjs);
+// anything else is a plain 404, and with the switch off the route does not exist.
+const SWITCH = 'NOEVIA_RUST_MCP_INTERNAL';
+const RELAY_PATH = '/internal/mcp-internal/call';
+
+function relayEnabled(env = process.env) { return env[SWITCH] === '1'; }
+
+function relayRoute({ secret, handle }) {
+  const { trustedFront } = require('./trusted-front.cjs');
+  return async (req, res) => {
+    if (String(req.url || '').split('?')[0] !== RELAY_PATH) return false;
+    const reply = (status, body) => {
+      const payload = body === null ? '' : JSON.stringify(body);
+      res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) });
+      res.end(payload);
+    };
+    if (req.method !== 'POST' || !trustedFront(req, secret)) { reply(404, { error: 'not found' }); return true; }
+    let raw;
+    try { raw = await readBody(req); } catch { reply(400, rpcError(null, -32600, 'invalid request')); return true; }
+    let message;
+    try { message = JSON.parse(raw); } catch { reply(400, rpcError(null, -32700, 'parse error')); return true; }
+    const auth = req.headers.authorization || '';
+    const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+    try {
+      const out = await handle(message, token);
+      reply(out.status, out.body);
+    } catch { reply(400, rpcError(null, -32600, 'invalid request')); }
+    return true;
+  };
+}
+
 /** Start the loopback listener. Returns the http.Server, or null when no port
  *  is configured — the default, in which case nothing binds at all. */
 function startInternalServer({ port, key, definitions, runAs = null, path: rpcPath = '/mcp', host = '127.0.0.1', log = console }) {
@@ -270,4 +308,5 @@ module.exports = {
   mintToken, verifyToken, createReplayGuard, createHandler, startInternalServer,
   catalogueOf, writeToolNames, textResult,
   PROTOCOL_VERSION, TOKEN_TTL_MS, SERVER_INFO,
+  SWITCH, RELAY_PATH, relayEnabled, relayRoute,
 };
