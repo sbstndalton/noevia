@@ -154,6 +154,9 @@ struct Inner {
     confirmed: HashMap<(String, String), Instant>,
     /// The latest `open` answer among confirmations dropped for room (covers every chat).
     overflow: Option<Instant>,
+    /// This front's start (`None`: no startup gate, tests). A front that just started knows no
+    /// earlier `open` answers, so start and revoke wait until [`WINDOW`] after it.
+    started: Option<Instant>,
 }
 
 impl Inner {
@@ -170,6 +173,10 @@ impl Inner {
 
     fn confirm(&mut self, key: (String, String), now: Instant) {
         self.confirmed.insert(key, now);
+        if self.confirmed.len() > CAP / 2 {
+            self.confirmed
+                .retain(|_, at| now.duration_since(*at) < WINDOW);
+        }
         if self.confirmed.len() > CAP {
             self.confirmed
                 .retain(|_, at| now.duration_since(*at) < WINDOW);
@@ -185,25 +192,32 @@ impl Inner {
     }
 
     /// Until when Node may still act on an `open` this front answered for the chat (`None`: all
-    /// the account's chats); `None` when no such answer is still within [`WINDOW`].
-    fn deadline(&mut self, user: &str, chat: Option<&str>, now: Instant) -> Option<Instant> {
+    /// the account's chats), or that an earlier front process may have answered (the startup
+    /// gate); `None` when nothing is still within [`WINDOW`]. Reads only: every later start or
+    /// revoke inside the window waits it out too. Records expire by age (pruned in `confirm`).
+    fn deadline(&self, user: &str, chat: Option<&str>, now: Instant) -> Option<Instant> {
         let mut last = self.overflow;
+        let mut take = |at: Instant| last = Some(last.map_or(at, |l: Instant| l.max(at)));
         match chat {
             Some(c) => {
-                if let Some(at) = self.confirmed.remove(&(user.to_owned(), c.to_owned())) {
-                    last = Some(last.map_or(at, |l| l.max(at)));
+                if let Some(at) = self.confirmed.get(&(user.to_owned(), c.to_owned())) {
+                    take(*at);
                 }
             }
-            None => self.confirmed.retain(|(u, _), at| {
-                if u == user {
-                    last = Some(last.map_or(*at, |l| l.max(*at)));
-                    false
-                } else {
-                    true
-                }
-            }),
+            None => self
+                .confirmed
+                .iter()
+                .filter(|((u, _), _)| u == user)
+                .for_each(|(_, at)| take(*at)),
+        }
+        if let Some(at) = self.started {
+            take(at);
         }
         last.map(|l| l + WINDOW).filter(|d| *d > now)
+    }
+
+    fn startup_deadline(&self, now: Instant) -> Option<Instant> {
+        self.started.map(|s| s + WINDOW).filter(|d| *d > now)
     }
 }
 
@@ -227,12 +241,23 @@ impl Owner {
 
     /// `wall`: the clock in ms for held approvals and revokes (tests script it).
     pub fn with_clock(notifier: Notifier, wall: Arc<Wall>) -> Self {
+        Self::build(notifier, wall, Some(Instant::now()))
+    }
+
+    /// [`Owner::with_clock`] without the startup gate (tests of everything else).
+    #[doc(hidden)]
+    pub fn without_startup_gate(notifier: Notifier, wall: Arc<Wall>) -> Self {
+        Self::build(notifier, wall, None)
+    }
+
+    fn build(notifier: Notifier, wall: Arc<Wall>, started: Option<Instant>) -> Self {
         Self {
             inner: Mutex::new(Inner {
                 fences: TurnFences::new(),
                 node: None,
                 confirmed: HashMap::new(),
                 overflow: None,
+                started,
             }),
             notifier,
             wall,
@@ -274,7 +299,9 @@ impl Owner {
                     let deadline = if superseded {
                         g.deadline(user, Some(chat), now)
                     } else {
-                        None
+                        // Nothing this process knows of is superseded, but a front that just
+                        // started cannot know what an earlier process answered open for.
+                        g.startup_deadline(now)
                     };
                     (token, deadline)
                 };

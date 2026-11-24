@@ -127,7 +127,10 @@ fn stalled(count: Arc<AtomicUsize>) -> Notifier {
 }
 
 fn owner(n: Notifier) -> Arc<Owner> {
-    Arc::new(Owner::with_clock(n, Arc::new(|| 1_800_000_000_000)))
+    Arc::new(Owner::without_startup_gate(
+        n,
+        Arc::new(|| 1_800_000_000_000),
+    ))
 }
 
 async fn start(r: &Router, chat: &str, turn: &str) -> String {
@@ -342,7 +345,7 @@ async fn newest_turn_wins_and_a_retry_is_idempotent() {
 async fn a_node_restart_wipes_every_turn_but_keeps_revokes() {
     let clock = Arc::new(AtomicI64::new(1_800_000_000_000));
     let c = Arc::clone(&clock);
-    let o = Arc::new(Owner::with_clock(
+    let o = Arc::new(Owner::without_startup_gate(
         acking(Arc::default()),
         Arc::new(move || c.load(Ordering::SeqCst)),
     ));
@@ -545,7 +548,7 @@ async fn core_recorded_steps_replay_through_the_routes() {
         }
         let clock = Arc::new(AtomicI64::new(base));
         let c = Arc::clone(&clock);
-        let r = owner_router(Arc::new(Owner::with_clock(
+        let r = owner_router(Arc::new(Owner::without_startup_gate(
             acking(Arc::default()),
             Arc::new(move || c.load(Ordering::SeqCst)),
         )));
@@ -713,4 +716,90 @@ async fn core_recorded_steps_replay_through_the_routes() {
     assert!(replayed >= 12, "replayed {replayed}, skipped {skipped}");
     assert!(compared >= 60, "compared {compared}");
     eprintln!("turn fence oracle through routes: {replayed} cases, {skipped} skipped, {compared} steps compared");
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_start_and_revoke_inside_the_window_waits_from_the_last_open() {
+    // Mutant (rs#706 review): reading the last open answer must not consume it.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let r = owner_router(owner(stalled(Arc::clone(&calls))));
+    let t = start(&r, "qa-chat", TURN_1).await;
+    assert!(check(&r, "qa-chat", &t, NODE_A).await);
+    let open_at = tokio::time::Instant::now();
+    let revoke = json!({"user": "qa-user", "chat": "qa-chat", "node": NODE_A});
+    // Two revokes racing inside the window: both answer only once the window from the open ran out.
+    let (a, b) = tokio::join!(post(&r, "revoke", revoke.clone()), async {
+        tokio::time::advance(Duration::from_millis(300)).await;
+        post(&r, "revoke", revoke.clone()).await
+    });
+    assert_eq!((a.0, b.0), (StatusCode::OK, StatusCode::OK));
+    assert!(open_at.elapsed() >= WINDOW);
+    // A start and then a revoke, both inside a fresh window.
+    let t = start(&r, "qa-chat", TURN_2).await;
+    assert!(check(&r, "qa-chat", &t, NODE_A).await);
+    let open_at = tokio::time::Instant::now();
+    let (s1, s2) = tokio::join!(
+        post(
+            &r,
+            "start",
+            json!({"user": "qa-user", "chat": "qa-chat", "turn": TURN_1, "node": NODE_A})
+        ),
+        async {
+            tokio::time::advance(Duration::from_millis(100)).await;
+            let x = post(
+                &r,
+                "revoke",
+                json!({"user": "qa-user", "chat": null, "node": NODE_A}),
+            )
+            .await;
+            (x, open_at.elapsed())
+        }
+    );
+    assert_eq!(s1.0, StatusCode::OK);
+    assert_eq!((s2.0).0, StatusCode::OK);
+    assert!(
+        s2.1 >= WINDOW,
+        "the revoke after the start still waited: {:?}",
+        s2.1
+    );
+    // Past the window: answered at once.
+    let before = tokio::time::Instant::now();
+    assert_eq!(post(&r, "revoke", revoke).await.0, StatusCode::OK);
+    assert!(before.elapsed() < Duration::from_millis(10));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fresh_front_holds_start_and_revoke_for_the_window() {
+    let o = Arc::new(Owner::with_clock(
+        acking(Arc::default()),
+        Arc::new(|| 1_800_000_000_000),
+    ));
+    let born = tokio::time::Instant::now();
+    let r = owner_router(o);
+    let _ = start(&r, "qa-chat", TURN_1).await;
+    assert!(
+        born.elapsed() < Duration::from_millis(10),
+        "an acking Node ends the gate's wait"
+    );
+    let o = Arc::new(Owner::with_clock(
+        stalled(Arc::default()),
+        Arc::new(|| 1_800_000_000_000),
+    ));
+    let born = tokio::time::Instant::now();
+    let r = owner_router(o);
+    tokio::time::advance(Duration::from_millis(400)).await;
+    let _ = start(&r, "qa-chat", TURN_1).await;
+    assert!(born.elapsed() >= WINDOW, "start held by the startup gate");
+    let before = tokio::time::Instant::now();
+    let (s, _) = post(
+        &r,
+        "revoke",
+        json!({"user": "qa-user", "chat": null, "node": NODE_A}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(
+        before.elapsed() < Duration::from_millis(10),
+        "past the gate: at once"
+    );
 }
