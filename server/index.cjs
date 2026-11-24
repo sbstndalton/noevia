@@ -696,6 +696,10 @@ const MCP_INTERNAL_SERVER = MCP_SERVERS.find((sv) => sv.auth === 'internal') || 
 // Derived, not the storage key itself: a signing bug must not become a
 // credential-disclosure bug.
 const MCP_INTERNAL_KEY = secretStore.derive('mcp-internal-token');
+// noevia#2987: NOEVIA_RUST_MCP_INTERNAL=1 (read once) moves the loopback listener to the Rust front; this
+// process then binds nothing on MCP_INTERNAL_PORT and answers the front's relayed calls (mcpInternalRelay).
+const MCP_INTERNAL_NATIVE = mcpInternal.relayEnabled(process.env);
+let mcpInternalRelay = null;
 
 // The directory table is the Rust front's (sbstndalton/noevia#2202 round 2, rust-mcp-directory.cjs); this process re-reads it.
 const directoryMcp = require('./directory-mcp.cjs').createDirectoryMcp({ db: authService.db, secrets: secretStore });
@@ -1282,6 +1286,7 @@ async function handleRequestInner(req, res) {
   if (require('./rust-research.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (await approvalRevocation(req, res)) return;
   if (turnFenceClosed && await turnFenceClosed(req, res)) return;
+  if (mcpInternalRelay && await mcpInternalRelay(req, res)) return;
   if (await inferenceAdmission.handle(req, res)) return;
   if (await researchBridge(req, res)) return;
   // And the Code and Browser task reads, and the front's loopback call for what only this process knows (#2257).
@@ -1555,21 +1560,28 @@ if (require.main === module) {
       // #687: the same storage check the chat loop made for the approval card, for this call's account.
       storageAccount: () => { const userId = requestScope.getStore()?.workspace?.userId; try { const c = userId ? authService.getStorage(userId, true) : null; return c && storageClient.isBrowsable(c) ? require('./project-edit-target.cjs').storageAccount(c) : null; } catch { return null; } },
     });
-    const internalServer = mcpInternal.startInternalServer({
-      port: MCP_INTERNAL_PORT,
-      key: MCP_INTERNAL_KEY,
-      definitions,
-      // The scope comes from the token, never from whatever request happens to
-      // be in flight. Same construction the diary backup worker uses.
-      runAs: (userId, fn) => {
-        const user = authService.listUsers().find((u) => u.id === userId);
-        if (!user) throw new Error('that account no longer exists');
-        return requestScope.run({ workspace: workspaceStore.get(userId), authn: { user, legacy: false } }, fn);
-      },
-      path: (() => { try { return new URL(MCP_INTERNAL_SERVER.url).pathname || '/mcp'; } catch { return '/mcp'; } })(),
-    });
-    internalServer.requestTimeout = 120000;
-    internalServer.headersTimeout = 15000;
+    // The scope comes from the token, never from whatever request happens to
+    // be in flight. Same construction the diary backup worker uses.
+    const runAs = (userId, fn) => {
+      const user = authService.listUsers().find((u) => u.id === userId);
+      if (!user) throw new Error('that account no longer exists');
+      return requestScope.run({ workspace: workspaceStore.get(userId), authn: { user, legacy: false } }, fn);
+    };
+    if (MCP_INTERNAL_NATIVE) {
+      // noevia#2987: the front listens on MCP_INTERNAL_PORT; the same handler answers its relay.
+      mcpInternalRelay = mcpInternal.relayRoute({ secret: FRONT_SECRET, handle: mcpInternal.createHandler({ key: MCP_INTERNAL_KEY, definitions, runAs }) });
+      console.log(`[mcp] ${mcpInternal.SWITCH}=1: the front serves noevia's own MCP tools on port ${MCP_INTERNAL_PORT}; this process answers its relay only`);
+    } else {
+      const internalServer = mcpInternal.startInternalServer({
+        port: MCP_INTERNAL_PORT,
+        key: MCP_INTERNAL_KEY,
+        definitions,
+        runAs,
+        path: (() => { try { return new URL(MCP_INTERNAL_SERVER.url).pathname || '/mcp'; } catch { return '/mcp'; } })(),
+      });
+      internalServer.requestTimeout = 120000;
+      internalServer.headersTimeout = 15000;
+    }
   }
 
   // Diary backup is owned by the paired front build (rust-diary.cjs marker).
