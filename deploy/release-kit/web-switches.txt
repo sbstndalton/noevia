@@ -5,6 +5,11 @@
 # row whose key the pinned code does not read on exactly that side (#2808), and rollback-web.sh checks the same side in
 # the rollback target (#2686).
 NOEVIA_RUST_RETRIEVAL ^(shadow|on)$ both
+# The web container's start script, not the front: whether Rust or the pair supervises the container (#3201). OFF means the
+# key is absent: the script's own `0` is the same as absent, but the kit only ever sets 1. Held until its flip is
+# approved (held-switches.txt, #3200). ACK is the guard the script asks for with SUPERVISOR=1 and no Node (noevia#3198).
+NOEVIA_RUST_SUPERVISOR ^1$ supervisor
+NOEVIA_RUST_SUPERVISOR_ACK ^1$ supervisor
 NOEVIA_CHAT_EXECUTOR ^(native|native:[A-Za-z0-9-]{6,64})$ front
 NOEVIA_RUST_MCP_CALLS ^1$ both
 NOEVIA_RUST_DRIVE_TOOLS ^1$ both
@@ -28,8 +33,3 @@ NOEVIA_RUST_FRAMING_SETTINGS ^1$ both
 NOEVIA_RUST_CHAT_PREPARE ^1$ front
 NOEVIA_RUST_MODEL_MANAGER_SCAN ^1$ front
 NOEVIA_RUST_BROWSER_REFUSE ^1$ front
-# The web container's start script, not the front: whether Rust or the pair supervises the container (#3201). OFF means the
-# key is absent: the script's own `0` is the same as absent, but the kit only ever sets 1. Held until its flip is
-# approved (held-switches.txt, #3200). ACK is the guard the script asks for with SUPERVISOR=1 and no Node (noevia#3198).
-NOEVIA_RUST_SUPERVISOR ^1$ supervisor
-NOEVIA_RUST_SUPERVISOR_ACK ^1$ supervisor
