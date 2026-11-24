@@ -418,6 +418,16 @@ async fn native_scan_handles_unconfigured_errors_nonobject_oversized_and_lone_su
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_scan_staleness_threshold_and_single_flight_background_refresh() {
+    // A hang must fail fast (#701), not stall the whole gate.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(45),
+        native_scan_staleness_threshold_and_single_flight_background_refresh_body(),
+    )
+    .await
+    .expect("test hung for 45 s");
+}
+
+async fn native_scan_staleness_threshold_and_single_flight_background_refresh_body() {
     let (_d, f, node, loader) = rig_native(Some("1"), true, true).await;
     let cached = js_json::wtf16::parse(r#"{"models":["cached"]}"#).unwrap();
 
@@ -440,12 +450,8 @@ async fn native_scan_staleness_threshold_and_single_flight_background_refresh() 
     let gen1 = f.app.model_scan_cache.generation();
     let now = noevia_server::identity::now_ms();
     assert!(f.app.model_scan_cache.publish_at(gen1, cached, now - 6000));
-    let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
-    let gate_loader = std::sync::Arc::clone(&gate);
-    loader.set(move |_| {
-        gate_loader.wait();
-        reply("200 OK", r#"{"models":["refreshed"]}"#)
-    });
+    loader.set(|_| reply("200 OK", r#"{"models":["refreshed"]}"#));
+    loader.hold();
 
     let (r1, r2, r3) = tokio::join!(
         raw_text(f.addr, "GET", PATH, ADMIN, "", b""),
@@ -465,9 +471,7 @@ async fn native_scan_staleness_threshold_and_single_flight_background_refresh() 
         "stale concurrent hits must deduplicate to a single background refresh"
     );
     // Release the in-flight background refresh and verify the cache updates.
-    tokio::task::spawn_blocking(move || gate.wait())
-        .await
-        .unwrap();
+    loader.release();
     let mut refreshed = false;
     for _ in 0..40 {
         let (s, h, b) = raw_text(f.addr, "GET", PATH, ADMIN, "", b"").await;
@@ -489,15 +493,23 @@ async fn native_scan_staleness_threshold_and_single_flight_background_refresh() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_scan_clear_during_inflight_cold_fetch_discards_stale_result() {
+    // A hang must fail fast (#701), not stall the whole gate.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(45),
+        native_scan_clear_during_inflight_cold_fetch_discards_stale_result_body(),
+    )
+    .await
+    .expect("test hung for 45 s");
+}
+
+async fn native_scan_clear_during_inflight_cold_fetch_discards_stale_result_body() {
     let (_d, f, node, loader) = rig_native(Some("1"), true, true).await;
     let entered = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
     let entered_loader = std::sync::Arc::clone(&entered);
-    let gate_loader = std::sync::Arc::clone(&gate);
+    loader.hold();
     loader.set(move |_| {
         let n = entered_loader.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if n == 0 {
-            gate_loader.wait();
             reply("200 OK", r#"{"models":["before-clear"]}"#)
         } else {
             reply("200 OK", r#"{"models":["after-clear"]}"#)
@@ -511,9 +523,7 @@ async fn native_scan_clear_during_inflight_cold_fetch_discards_stale_result() {
     // Clear the native scan cache while the cold fetch is still in flight (#796).
     assert!(noevia_server::model_manager_scan::clear(&f.app).await);
 
-    tokio::task::spawn_blocking(move || gate.wait())
-        .await
-        .unwrap();
+    loader.release();
     let (s, h, b) = first.await.unwrap();
     assert_eq!(s, 200);
     assert!(!h.contains("x-model-scan:"), "{h}");
