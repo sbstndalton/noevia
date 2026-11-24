@@ -2484,8 +2484,10 @@ check "historic deep research old/old rollback pair still assembles" '[ $rc -eq 
 tr_project_rows() {
   for path in code 'code/{task}' browser 'browser/{task}'; do
     [ "${tr_skip:-}" = "$path" ] && continue
-    printf '[[route]]\npath = "/api/projects/{projectId}/%s"\nowner = "%s"\n' "$path" "$tr_owner"
-    [ "$tr_owner" = rust ] && printf '%s\n' "${tr_methods:-methods = [\"GET\"]}"
+    o=$tr_owner; case "$path" in code*) o=${tr_code_owner:-$tr_owner} ;; esac
+    printf '[[route]]\npath = "/api/projects/{projectId}/%s"\nowner = "%s"\n' "$path" "$o"
+    case "${tr_unlimited:-}:$path" in code:code* | browser:browser*) continue ;; esac
+    [ "$o" = rust ] && printf '%s\n' "${tr_methods:-methods = [\"GET\"]}"
   done
   printf '[[route]]\npath = "/api/code/active"\nowner = "%s"\n' "$tr_owner"
   [ -n "${tr_active_methods:-}" ] && printf '%s\n' "$tr_active_methods"
@@ -2566,6 +2568,26 @@ tr_active_methods=""; tr_owner=node
 tr_try tasks-node-rows
 check "a rust-task-reads pair with Node's rows is refused" 'refused "task read ownership pairing"'
 tr_owner=rust
+# noevia-rs#704: Code mode is the front's for every method (core#420), so a Code row without a method limit pairs once
+# the ungated Code pair is proven; without that proof it is a project route Core does not list. The Browser rows stay
+# GET only and a Code row left to Node still breaks the pair.
+tr_unlimited=code
+tr_try tasks-code-unlimited-no-code-pair
+check "a Code row without a method limit and no ungated Code pair is refused (rs#704)" 'refused "does not list in server/rust-projects.cjs"'
+cp "$w/server/index.cjs" "$work/tr-uc-index.saved"
+printf '%s\n' "const codeExecutor = require('./rust-code-executor.cjs');" "if (codeExecutor.frontOwnsCode() && await codeEngineBridge(req, res)) return;" >> "$w/server/index.cjs"
+printf '%s\n' "const PATH = '/internal/code/engine';" "const SWITCH = 'NOEVIA_CODE_EXECUTOR';" 'function frontOwnsCode() { return true; }' 'function createCodeEngineBridge(deps) { return async function handle(req, res) { return false; }; }' 'module.exports = { PATH, SWITCH, frontOwnsCode, createCodeEngineBridge };' > "$w/server/rust-code-executor.cjs"
+printf '%s\n' 'pub const SWITCH: &str = "NOEVIA_CODE_EXECUTOR";' 'pub const FRONT_RUNS_EVERY_CODE_TASK: bool = true;' 'const ENGINE_PATH: &str = "/internal/code/engine";' > "$rz/bins/noevia-server/src/code_routes.rs"
+tr_try tasks-code-unlimited
+check "a Code row without a method limit is Rust's beside the ungated Code pair (rs#704)" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+tr_unlimited=browser
+tr_try tasks-browser-unlimited
+check "a Browser row without a method limit is still refused" 'refused "task read ownership pairing"'
+tr_unlimited=code; tr_code_owner=node
+tr_try tasks-code-node
+check "a Code row left to Node in a Rust pair is still refused" 'refused "task read ownership pairing"'
+tr_unlimited=""; tr_code_owner=""
+cp "$work/tr-uc-index.saved" "$w/server/index.cjs"; rm -f "$w/server/rust-code-executor.cjs" "$rz/bins/noevia-server/src/code_routes.rs"
 cp "$w/server/rust-task-reads.cjs" "$work/rust-task-reads.saved"; printf 'module.exports = {};\n' > "$w/server/rust-task-reads.cjs"
 tr_try tasks-unlisted
 check "a Core not refusing exactly the five reads is refused" 'refused "Core must refuse exactly the five reads"'
