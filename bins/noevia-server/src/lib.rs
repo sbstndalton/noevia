@@ -96,6 +96,8 @@ pub mod mcp_discovery_backend;
 #[cfg(feature = "rust-storage-reads")]
 pub mod mcp_egress;
 #[cfg(feature = "rust-storage-reads")]
+pub mod mcp_internal_server;
+#[cfg(feature = "rust-storage-reads")]
 pub mod mcp_manifest;
 #[cfg(feature = "rust-storage-reads")]
 pub mod mcp_routes;
