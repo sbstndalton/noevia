@@ -82,8 +82,10 @@ function createModelRoutes({ servedEmbeddingModels = (target) => require('../rag
     log: message => console.log(message),
     ...sweepGuardOptions,
   }) : null;
-  // A sweep that outlived a web restart gets the gate back (#873 follow-up).
-  const sweepAdopted = sweepGuard && env.MODEL_LOADER_URL ? sweepGuard.adopt().catch(() => false) : Promise.resolve(false);
+  // A sweep that outlived a web restart gets the gate back (#873 follow-up). Not when the Rust front keeps the sweep
+  // (NOEVIA_RUST_MODEL_MANAGER and NOEVIA_RUST_SWEEP_GUARD both rust): its own guard adopts, one guard per gate.
+  const sweepAdopted = sweepGuard && env.MODEL_LOADER_URL && !require('../rust-model-manager-proxy.cjs').frontOwnsSweep(env)
+    ? sweepGuard.adopt().catch(() => false) : Promise.resolve(false);
 
   /** Which sidecar holds `name`: the embedding service (any of its active/next/previous models) or the reranker. */
   function sidecarServiceOf(name) {
