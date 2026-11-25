@@ -58,6 +58,24 @@ env_put() {
   elif [ "$(env_get "$1" "$2")" = - ]; then cat "$1"; printf '%s=%s\n' "$2" "$3"
   else awk -v k="$2" -v v="$3" 'index($0, k "=") == 1 { print k "=" v; next } { print }' "$1"; fi
 }
+# Rollback readers (#3213): a rollback must be able to remove a KEY line in ANY form the loader reads, never only a clean
+# `KEY=value` at column 0. A KEY line is: optional indent, optional `export` and blanks, KEY, optional blanks, `=` (the same
+# reading as kit_env_held). A comment (`# KEY=1`) is never one. env_get/env_put stay the strict forward-flip readers.
+# env_key_count <file|-> <key>: how many KEY lines the file has, in any form.
+env_key_count() { awk -v k="$2" '{ l = $0; sub(/^[ \t]+/, "", l); sub(/^export[ \t]+/, "", l); i = index(l, "="); if (i < 2) next
+  x = substr(l, 1, i - 1); sub(/[ \t]+$/, "", x); if (x == k) n++ } END { print n + 0 }' "$1"; }
+# env_drop <file> <key>: the file without any KEY line, on stdout (every other line byte for byte).
+env_drop() { awk -v k="$2" '{ l = $0; sub(/^[ \t]+/, "", l); sub(/^export[ \t]+/, "", l); i = index(l, "="); if (i >= 2) {
+  x = substr(l, 1, i - 1); sub(/[ \t]+$/, "", x); if (x == k) next } print }' "$1"; }
+# env_roll_old <file> <key>: the value of the first KEY line, read as a rollback label: blanks, a CR and one pair of quotes taken
+# off, an empty value as <empty>, a value of "-" as <dash>, anything outside printable ASCII as ?. Returns 1 (prints nothing)
+# when the file has no KEY line.
+env_roll_old() { awk -v k="$2" '{ l = $0; sub(/^[ \t]+/, "", l); sub(/^export[ \t]+/, "", l); i = index(l, "="); if (i < 2) next
+  x = substr(l, 1, i - 1); sub(/[ \t]+$/, "", x); if (x != k) next
+  v = substr(l, i + 1); sub(/\r$/, "", v); sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v); n = length(v); q = substr(v, 1, 1)
+  if (n >= 2 && (q == "\"" || q == "\x27") && substr(v, n, 1) == q) v = substr(v, 2, n - 2)
+  if (v == "") v = "<empty>"; else if (v == "-") v = "<dash>"
+  gsub(/[^ -~]/, "?", v); print v; f = 1; exit } END { exit !f }' "$1"; }
 # env_keys_differing <a> <b>: key names whose lines differ between two .env files (sorted, one per line; a line that is
 # not KEY=... is reported as (non-key-line)). Never prints a value.
 env_keys_differing() {
