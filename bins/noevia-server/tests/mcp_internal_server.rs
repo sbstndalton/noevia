@@ -4,10 +4,13 @@
 //! - The catalogue: tests/fixtures/mcp-internal-catalogue.v1.json (tools/gen-mcp-internal-catalogue.cjs over core)
 //!   holds core's tools/list in its four constructions; the front's filter of its contract copy must equal each.
 //! - The protocol (auth, methods, errors, replay, the per-tool owner split, the relay) against stub ports.
-//! - Node oracle parity over all 16 tools: with NOEVIA_MCP_INTERNAL_ORACLE_CORE=<core checkout> the test starts
-//!   core's REAL listener and relay route (tests/mcp-internal-oracle.cjs) and sends every scripted request to core's
-//!   listener and to the front's listener (relaying to core's route); status and body must be byte-identical.
-//!   Unset, that comparison is skipped (a named checkout that is missing fails).
+//! - Oracle parity over all 16 tools, ALWAYS: tests/fixtures/mcp-internal-oracle.v1.json is core's real answers to every
+//!   scripted request (core's REAL listener and relay route, tests/mcp-internal-oracle.cjs, recorded with the
+//!   dav-parse.wasm module present so the read/edit branches are the real ones, noevia#3206), and the front's listener must
+//!   answer each byte for byte (its relayed calls answered from the recording). With NOEVIA_MCP_INTERNAL_ORACLE_CORE=<core
+//!   checkout> the test also starts core and checks the front against core live AND that core still gives the recording
+//!   (drift); NOEVIA_MCP_INTERNAL_ORACLE_RECORD=<file> writes a fresh recording there instead (see the fixture's "record"
+//!   field). A named checkout that is missing, or lacks server/wasm/dav-parse.wasm, fails.
 #![cfg(feature = "rust-storage-reads")]
 #![allow(
     clippy::unwrap_used,
@@ -146,6 +149,15 @@ fn the_catalogue_rerecorded_from_core_is_the_contract() {
 
 // ── Protocol against stub ports ──────────────────────────────────────────────────────────────────
 
+/// One call the front relayed to core's route and what the route answered.
+#[derive(Clone, Debug, PartialEq)]
+struct Rel {
+    body: String,
+    bearer: bool,
+    status: u16,
+    text: String,
+}
+
 #[derive(Default)]
 struct Stub {
     diary_write: bool,
@@ -155,6 +167,11 @@ struct Stub {
     answer: Mutex<Option<(u16, Vec<u8>)>>,
     unknown: bool,
     http: Option<HttpRelay>,
+    /// Relayed calls core's route answered through `http` (the recording).
+    seen: Mutex<Vec<Rel>>,
+    /// Replay: the recorded relayed calls still expected, in order.
+    queue: Mutex<std::collections::VecDeque<Rel>>,
+    replaying: bool,
 }
 
 impl Ports for Stub {
@@ -176,8 +193,28 @@ impl Ports for Stub {
         self.inapp.clone()
     }
     async fn relay(&self, raw: Bytes, authorization: Option<String>) -> Relayed {
+        if self.replaying {
+            let next = self
+                .queue
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("the front relayed a call the recording does not have");
+            assert_eq!(String::from_utf8_lossy(&raw), next.body, "relayed body");
+            assert_eq!(authorization.is_some(), next.bearer, "relayed bearer");
+            return Relayed::Answer(next.status, next.text.into_bytes());
+        }
         if let Some(h) = &self.http {
-            return h.send(raw, authorization).await;
+            let out = h.send(raw.clone(), authorization.clone()).await;
+            if let Relayed::Answer(status, text) = &out {
+                self.seen.lock().unwrap().push(Rel {
+                    body: String::from_utf8_lossy(&raw).into_owned(),
+                    bearer: authorization.is_some(),
+                    status: *status,
+                    text: String::from_utf8_lossy(text).into_owned(),
+                });
+            }
+            return out;
         }
         self.relayed
             .lock()
@@ -673,53 +710,41 @@ async fn send(
     (status, ct, resp.text().await.unwrap())
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn the_front_listener_answers_what_cores_listener_answers() {
-    let Some(core) = std::env::var_os("NOEVIA_MCP_INTERNAL_ORACLE_CORE") else {
-        eprintln!("skipped: NOEVIA_MCP_INTERNAL_ORACLE_CORE unset");
-        return;
-    };
-    assert!(
-        std::path::Path::new(&core)
-            .join("server/mcp-internal.cjs")
-            .is_file(),
-        "the named core checkout is missing"
-    );
-    let o = oracle(&core);
-    let front = Arc::new(Server {
-        key: KEY.to_vec(),
-        path: "/mcp".into(),
-        ports: Stub {
-            diary_write: true,
-            storage: true,
-            http: Some(HttpRelay::new(
-                &format!("http://127.0.0.1:{}", o.relay),
-                Some("qa-store-secret".into()),
-            )),
-            ..Stub::default()
-        },
-        guard: ReplayGuard::default(),
-    });
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let fport = l.local_addr().unwrap().port();
-    let (_stop, rx) = tokio::sync::watch::channel(false);
-    tokio::spawn(noevia_server::serve::serve_router(
-        l,
-        router(front, None),
-        noevia_server::serve::Limits::default(),
-        async move {
-            let mut rx = rx;
-            let _ = rx.wait_for(|s| *s).await;
-        },
-    ));
+/// What a listener answered: status, content-type, body.
+type Answer = (u16, String, String);
 
+fn answer_json(a: &Answer) -> serde_json::Value {
+    serde_json::json!({"status": a.0, "contentType": a.1, "body": a.2})
+}
+
+fn rel_json(r: &Rel) -> serde_json::Value {
+    serde_json::json!({"body": r.body, "bearer": r.bearer, "status": r.status, "text": r.text})
+}
+
+fn rel_from(v: &serde_json::Value) -> Rel {
+    Rel {
+        body: v["body"].as_str().unwrap().to_owned(),
+        bearer: v["bearer"].as_bool().unwrap(),
+        status: u16::try_from(v["status"].as_u64().unwrap()).unwrap(),
+        text: v["text"].as_str().unwrap().to_owned(),
+    }
+}
+
+/// The scripted requests as (token, body).
+type Script = Vec<(Tok, String)>;
+/// The non-tools/call routes as (method, path, body).
+type Routes = Vec<(&'static str, &'static str, &'static str)>;
+
+/// The scripted requests: every tool's good call, its error paths and (writes) the missing approval, plus the
+/// protocol cases, as (token, body); then the non-tools/call routes as (method, path, body).
+fn oracle_script(edit_target: &str) -> (Script, Routes) {
     let p1 = Some("qa-p1");
     let w = |pid| Tok {
         w: true,
         ..user(pid)
     };
     let pinned = Tok {
-        t: Some(o.edit_target.clone()),
+        t: Some(edit_target.to_owned()),
         ..w(p1)
     };
     let disc = Tok {
@@ -751,7 +776,6 @@ async fn the_front_listener_answers_what_cores_listener_answers() {
         (gone.clone(), call("diary_read_today", "{}")),
         (other.clone(), call("diary_read_today", "{}")),
     ];
-    // Every tool: a good call, its error paths, and (writes) the missing approval.
     let tools: Vec<(Tok, &str, &str)> = vec![
         (user(None), "diary_read_today", "{}"),
         (user(None), "diary_read_month", r#"{"month":"2026-01"}"#),
@@ -858,43 +882,247 @@ async fn the_front_listener_answers_what_cores_listener_answers() {
         script.push((tok, call(name, args)));
     }
     assert_eq!(names.len(), 16, "every tool is called");
-
-    let mut compared = 0;
-    for (tok, body) in &script {
-        let token = mint(tok);
-        let core_answer = send(o.listener, "POST", "/mcp", Some(&token), body).await;
-        let front_answer = send(fport, "POST", "/mcp", Some(&token), body).await;
-        assert_eq!(front_answer, core_answer, "request {body}");
-        // The same token again: both refuse a second call.
-        if body.contains("tools/call") {
-            let c2 = send(o.listener, "POST", "/mcp", Some(&token), body).await;
-            let f2 = send(fport, "POST", "/mcp", Some(&token), body).await;
-            assert_eq!(f2, c2, "replay {body}");
-        }
-        compared += 1;
-    }
-    for (method, path, body) in [
+    let routes = vec![
         ("GET", "/mcp", ""),
         ("POST", "/elsewhere", "{}"),
         ("POST", "/mcp?q=1", "{nope"),
         ("PUT", "/mcp", "{}"),
-    ] {
-        let c = send(o.listener, method, path, None, body).await;
-        let f = send(fport, method, path, None, body).await;
-        assert_eq!(f, c, "{method} {path}");
-        compared += 1;
+    ];
+    (script, routes)
+}
+
+/// The front's own listener over `stub` (the real router and server loop, on a loopback port).
+async fn front_listener(stub: Stub) -> (Arc<Server<Stub>>, u16) {
+    let front = Arc::new(Server {
+        key: KEY.to_vec(),
+        path: "/mcp".into(),
+        ports: stub,
+        guard: ReplayGuard::default(),
+    });
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(noevia_server::serve::serve_router(
+        l,
+        router(Arc::clone(&front), None),
+        noevia_server::serve::Limits::default(),
+        std::future::pending::<()>(),
+    ));
+    (front, port)
+}
+
+/// Send the whole script to `port` and return one JSON record: per request the first answer, the relayed calls it caused,
+/// and (a tools/call) the answer to the same token again and its relayed calls; then the routes and the no-token call.
+/// Replay (`recorded`): each request's recorded relayed calls are loaded into the stub before it is sent, must all be
+/// consumed, and are what the record carries. Live: the relayed calls are what the stub's relay log saw.
+async fn run_script(
+    port: u16,
+    front: Option<&Server<Stub>>,
+    script: &[(Tok, String)],
+    routes: &[(&str, &str, &str)],
+    recorded: Option<&serde_json::Value>,
+) -> serde_json::Value {
+    // The relayed calls of one send: replay loads `key` of request `i` first and checks it was used up.
+    let before = |key: &str, i: usize| {
+        if let (Some(f), Some(r)) = (front, recorded) {
+            *f.ports.queue.lock().unwrap() = r["steps"][i][key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(rel_from)
+                .collect();
+        }
+    };
+    let after = |key: &str, i: usize| -> serde_json::Value {
+        match (front, recorded) {
+            (Some(f), Some(r)) => {
+                assert_eq!(
+                    f.ports.queue.lock().unwrap().len(),
+                    0,
+                    "request {i}: the recording has relayed calls the front did not make"
+                );
+                r["steps"][i][key].clone()
+            }
+            (Some(f), None) => serde_json::Value::Array(
+                f.ports
+                    .seen
+                    .lock()
+                    .unwrap()
+                    .drain(..)
+                    .map(|r| rel_json(&r))
+                    .collect(),
+            ),
+            (None, _) => serde_json::Value::Array(vec![]),
+        }
+    };
+    let mut steps = Vec::new();
+    for (i, (tok, body)) in script.iter().enumerate() {
+        let token = mint(tok);
+        before("relay", i);
+        let first = send(port, "POST", "/mcp", Some(&token), body).await;
+        let mut step = serde_json::json!({"request": body, "first": answer_json(&first), "relay": after("relay", i)});
+        if body.contains("tools/call") {
+            before("replayRelay", i);
+            let again = send(port, "POST", "/mcp", Some(&token), body).await;
+            step["replay"] = answer_json(&again);
+            step["replayRelay"] = after("replayRelay", i);
+        }
+        steps.push(step);
     }
-    let none = send(
-        o.listener,
-        "POST",
-        "/mcp",
-        None,
-        &call("diary_read_today", "{}"),
-    )
-    .await;
-    assert_eq!(
-        send(fport, "POST", "/mcp", None, &call("diary_read_today", "{}")).await,
-        none
+    let mut route_answers = Vec::new();
+    for (method, path, body) in routes {
+        let a = send(port, method, path, None, body).await;
+        route_answers.push(serde_json::json!({"method": method, "path": path, "body": body, "answer": answer_json(&a)}));
+    }
+    let none = send(port, "POST", "/mcp", None, &call("diary_read_today", "{}")).await;
+    serde_json::json!({"steps": steps, "routes": route_answers, "noToken": answer_json(&none)})
+}
+
+/// What the recording says about the answers' content (a recording without the module would be the fallback).
+fn assert_real_branches(rec: &serde_json::Value) {
+    let text = serde_json::to_string(&rec["steps"]).unwrap();
+    assert!(
+        !text.contains("could not be confirmed as exactly one project file"),
+        "the recording holds core's wasm-fault fallback: record with server/wasm/dav-parse.wasm present (noevia#3206)"
     );
-    eprintln!("mcp-internal oracle parity: {compared} requests identical");
+    assert!(
+        text.contains("READ qa-p1:qa-notes.md"),
+        "the read branch answered"
+    );
+}
+
+fn fixture() -> serde_json::Value {
+    serde_json::from_str(ORACLE).unwrap()
+}
+
+const ORACLE: &str = include_str!("fixtures/mcp-internal-oracle.v1.json");
+
+/// ALWAYS RUNS (noevia#3207): the front's listener answers every scripted request exactly as core's real listener did
+/// when the fixture was recorded; its relayed calls are answered from the recording.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_front_listener_answers_what_cores_recorded_listener_answered() {
+    let fx = fixture();
+    let rec = &fx["recording"];
+    assert_real_branches(rec);
+    let (script, routes) = oracle_script(fx["editTarget"].as_str().unwrap());
+    assert_eq!(
+        rec["steps"].as_array().unwrap().len(),
+        script.len(),
+        "the script and the recording have the same requests"
+    );
+    for (i, (_, body)) in script.iter().enumerate() {
+        assert_eq!(
+            rec["steps"][i]["request"].as_str().unwrap(),
+            body,
+            "request {i} is the recorded one"
+        );
+    }
+    let (front, port) = front_listener(Stub {
+        diary_write: true,
+        storage: true,
+        replaying: true,
+        ..Stub::default()
+    })
+    .await;
+    let got = run_script(port, Some(&front), &script, &routes, Some(rec)).await;
+    assert_eq!(
+        got, *rec,
+        "the front's answers are the recorded core answers"
+    );
+    assert_eq!(
+        fx["requests"].as_u64().unwrap() as usize,
+        count_requests(rec)
+    );
+    eprintln!(
+        "mcp-internal recorded oracle: {} requests identical",
+        count_requests(rec)
+    );
+}
+
+fn count_requests(rec: &serde_json::Value) -> usize {
+    let steps = rec["steps"].as_array().unwrap();
+    steps.len()
+        + steps.iter().filter(|s| s.get("replay").is_some()).count()
+        + rec["routes"].as_array().unwrap().len()
+        + 1
+}
+
+/// With NOEVIA_MCP_INTERNAL_ORACLE_CORE=<core checkout>: core's real listener and relay route against the front's listener
+/// live (every answer byte-identical), and the recording the fixture holds is still what core answers (drift).
+/// NOEVIA_MCP_INTERNAL_ORACLE_RECORD=<file> writes the fresh fixture there instead of comparing.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_front_listener_answers_what_cores_listener_answers() {
+    let Some(core) = std::env::var_os("NOEVIA_MCP_INTERNAL_ORACLE_CORE") else {
+        eprintln!("live oracle skipped: NOEVIA_MCP_INTERNAL_ORACLE_CORE unset (the recorded oracle test still runs)");
+        return;
+    };
+    let core_path = std::path::Path::new(&core);
+    assert!(
+        core_path.join("server/mcp-internal.cjs").is_file(),
+        "the named core checkout is missing"
+    );
+    let wasm = core_path.join("server/wasm/dav-parse.wasm");
+    assert!(wasm.is_file(), "the core checkout has no server/wasm/dav-parse.wasm: the read/edit branches would be the fallback (noevia#3206)");
+    let wasm_sha: String = {
+        let bytes = std::fs::read(&wasm).unwrap();
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let o = oracle(&core);
+    let (script, routes) = oracle_script(&o.edit_target);
+    let (front, fport) = front_listener(Stub {
+        diary_write: true,
+        storage: true,
+        http: Some(HttpRelay::new(
+            &format!("http://127.0.0.1:{}", o.relay),
+            Some("qa-store-secret".into()),
+        )),
+        ..Stub::default()
+    })
+    .await;
+    // core's own answers, then the front's (which relays to core's route), compared one for one
+    let core_rec = run_script(o.listener, None, &script, &routes, None).await;
+    let front_rec = run_script(fport, Some(&front), &script, &routes, None).await;
+    let strip = |v: &serde_json::Value| {
+        let mut v = v.clone();
+        for s in v["steps"].as_array_mut().unwrap() {
+            s.as_object_mut().unwrap().remove("relay");
+            s.as_object_mut().unwrap().remove("replayRelay");
+        }
+        v
+    };
+    assert_eq!(
+        strip(&front_rec),
+        strip(&core_rec),
+        "the front answers what core's listener answers"
+    );
+    assert_real_branches(&front_rec);
+    let fresh = serde_json::json!({
+        "record": "NOEVIA_MCP_INTERNAL_ORACLE_CORE=<core checkout with server/wasm/dav-parse.wasm> NOEVIA_MCP_INTERNAL_ORACLE_RECORD=<this file> cargo test -p noevia-server --features rust-storage-reads --test mcp_internal_server the_front_listener_answers_what_cores_listener_answers",
+        "coreRef": std::env::var("NOEVIA_MCP_INTERNAL_ORACLE_CORE_REF").unwrap_or_default(),
+        "wasmSha256": wasm_sha,
+        "editTarget": o.edit_target,
+        "requests": count_requests(&front_rec),
+        "recording": front_rec,
+    });
+    if let Some(out) = std::env::var_os("NOEVIA_MCP_INTERNAL_ORACLE_RECORD") {
+        std::fs::write(
+            out,
+            format!("{}\n", serde_json::to_string_pretty(&fresh).unwrap()),
+        )
+        .unwrap();
+        eprintln!(
+            "mcp-internal oracle recorded: {} requests",
+            fresh["requests"]
+        );
+        return;
+    }
+    let fx = fixture();
+    assert_eq!(fx["recording"], fresh["recording"], "core's answers drifted from tests/fixtures/mcp-internal-oracle.v1.json: re-record it (see its \"record\" field) and review the diff");
+    assert_eq!(fx["editTarget"], fresh["editTarget"]);
+    eprintln!(
+        "mcp-internal oracle parity: {} requests identical",
+        fresh["requests"]
+    );
 }
