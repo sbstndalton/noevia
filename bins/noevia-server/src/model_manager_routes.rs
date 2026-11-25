@@ -781,7 +781,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sweep_stays_cores_unless_both_switches_say_rust() {
+    fn the_sweep_stays_cores_unless_the_sweep_switch_says_rust_and_the_proxy_is_not_rolled_back() {
         let with = |proxy: Option<&str>, sweep: Option<&str>| {
             let (proxy, sweep) = (proxy.map(String::from), sweep.map(String::from));
             Settings::from_lookup(&move |k: &str| match k {
@@ -791,11 +791,13 @@ mod tests {
             })
             .sweep
         };
+        // The proxy is on unless `node`; the sweep switch is strict `rust` and off by default.
         assert!(!with(None, None));
         assert!(!with(Some("rust"), None));
-        assert!(!with(None, Some("rust")));
         assert!(!with(Some("rust"), Some("1")));
-        assert!(!with(Some("shadow"), Some("rust")));
+        assert!(!with(None, Some("on")));
+        assert!(!with(Some("node"), Some("rust")));
+        assert!(with(None, Some("rust")));
         assert!(with(Some("rust"), Some("rust")));
         assert!(!Settings::default().sweep);
     }
