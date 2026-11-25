@@ -4,7 +4,10 @@
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const test = require('node:test');
-const { PATH, frontOwnsCode, createCodeEngineBridge } = require('./rust-code-executor.cjs');
+const { PATH, frontOwnsCode, frontOwnsRelay, createCodeEngineBridge } = require('./rust-code-executor.cjs');
+const { startEngineRelayFromEnv } = require('./code-machine.cjs');
+const fs = require('node:fs');
+const path = require('node:path');
 const { createTaskFactsBridge, PATH: FACTS_PATH } = require('./rust-task-facts.cjs');
 const { json, readJson } = require('./http.cjs');
 
@@ -13,6 +16,33 @@ const SECRET = 's'.repeat(40);
 test('the front always owns Code tasks, whatever NOEVIA_CODE_EXECUTOR says', () => {
   assert.equal(frontOwnsCode({}), true);
   assert.equal(frontOwnsCode({ NOEVIA_CODE_EXECUTOR: 'node' }), true);
+});
+
+test('the relay port is the front\'s only with NOEVIA_RUST_CODE_RELAY exactly 1', () => {
+  assert.equal(frontOwnsRelay({}), false);
+  for (const v of ['', '0', 'true', ' 1', '1 ', '01', 'yes']) assert.equal(frontOwnsRelay({ NOEVIA_RUST_CODE_RELAY: v }), false, v);
+  assert.equal(frontOwnsRelay({ NOEVIA_RUST_CODE_RELAY: '1' }), true);
+});
+
+test('with the front owning the relay this process keeps the relay URL and binds nothing', async () => {
+  const free = await new Promise((resolve) => { const s = http.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
+  const env = { CODE_ENGINE_RELAY_PORT: String(free), CODE_ENGINE_RELAY_BIND: '127.0.0.1', CODE_EGRESS_HOST: 'egress' };
+  const owned = startEngineRelayFromEnv(env, { chatMachines: null, target: () => null, interfaces: () => ({ lo: [{ address: '127.0.0.1' }] }),
+    listen: !frontOwnsRelay({ ...env, NOEVIA_RUST_CODE_RELAY: '1' }) });
+  assert.equal(owned.server, null);
+  assert.equal(owned.url, `http://egress:${free}/v1`);
+  await new Promise((r) => setTimeout(r, 50));
+  await assert.rejects(fetch(`http://127.0.0.1:${free}/v1/models`, { signal: AbortSignal.timeout(2000) }));
+  // Switch off: the same environment binds the port as today.
+  const today = startEngineRelayFromEnv(env, { chatMachines: null, target: () => null, interfaces: () => ({ lo: [{ address: '127.0.0.1' }] }),
+    listen: !frontOwnsRelay(env) });
+  assert.ok(today.server);
+  await new Promise((resolve, reject) => { today.server.once('listening', resolve); today.server.once('error', reject); });
+  const r = await fetch(`http://127.0.0.1:${free}/v1/models`, { signal: AbortSignal.timeout(2000) });
+  assert.equal(r.status, 401);
+  await new Promise((resolve) => today.server.close(resolve));
+  const index = fs.readFileSync(path.join(__dirname, 'index.cjs'), 'utf8');
+  assert.match(index, /listen: !require\('\.\/rust-code-executor\.cjs'\)\.frontOwnsRelay\(process\.env\),/);
 });
 
 async function serve(handle) {

@@ -573,7 +573,9 @@ const codeNetGuard = require('./code-net-guard.cjs').createCodeNetGuard({ spec: 
 // the sandbox Executor reaches it only through web's relay on the code network (CODE_ENGINE_RELAY_PORT).
 // Nothing assigned: codeMachineTarget() is null and every endpoint below is exactly what it was.
 const codeMachineTarget = () => require('./code-machine.cjs').codeTargetFrom(chatMachines, autoRoles);
+// NOEVIA_RUST_CODE_RELAY=1: the Rust front listens on CODE_ENGINE_RELAY_PORT; this process binds nothing.
 const codeEngineRelay = require('./code-machine.cjs').startEngineRelayFromEnv(process.env, { chatMachines, target: codeMachineTarget,
+  listen: !require('./rust-code-executor.cjs').frontOwnsRelay(process.env),
   log: (entry) => console.log('[code-relay]', JSON.stringify(entry)) });
 const codeRoleEndpoint = () => {
   const remote = codeMachineTarget();
