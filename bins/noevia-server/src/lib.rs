@@ -20,6 +20,7 @@ pub mod calibration_cancel_routes;
 pub mod calibration_routes;
 pub mod chat_activity;
 pub mod chat_admission;
+pub mod chat_classify_native;
 pub mod chat_decision_native;
 pub mod chat_edge;
 pub mod chat_framing_native;
@@ -42,6 +43,7 @@ pub mod chatgpt_status_routes;
 pub mod code_egress;
 pub mod code_facts;
 pub mod code_net;
+pub mod code_relay;
 pub mod code_routes;
 pub mod config;
 pub mod connector_routes;
@@ -59,6 +61,7 @@ pub mod embedding_background;
 pub mod export_routes;
 pub mod extraction;
 pub mod feature_context;
+pub mod feature_context_native;
 pub mod framing_settings_routes;
 pub mod gdrive;
 pub mod gdrive_tools;
@@ -93,6 +96,8 @@ pub mod mcp_discovery_actor;
 pub mod mcp_discovery_backend;
 #[cfg(feature = "rust-storage-reads")]
 pub mod mcp_egress;
+#[cfg(feature = "rust-storage-reads")]
+pub mod mcp_internal_server;
 #[cfg(feature = "rust-storage-reads")]
 pub mod mcp_manifest;
 #[cfg(feature = "rust-storage-reads")]
@@ -182,6 +187,7 @@ pub mod toolbox_picker;
 #[cfg(feature = "rust-storage-reads")]
 pub mod toolbox_routes;
 pub mod turn_fence;
+pub mod turn_fence_routes;
 pub mod upkeep;
 pub mod usage_routes;
 pub mod usage_writes;
@@ -694,6 +700,11 @@ pub struct App {
     /// The chat approval registry (port contract 2026-11-04 S9): pending write approvals, routing
     /// questions and chat-wide grants, answered by POST /api/tool-approvals/{id}.
     pub approvals: Arc<approval_registry::Registry>,
+    /// port-15 step B: the turn fences' single owner, only with `NOEVIA_RUST_TURN_FENCE=1`
+    /// (turn_fence_routes.rs; core step C calls them under the same switch).
+    pub turn_fences: Option<Arc<turn_fence_routes::Owner>>,
+    /// The Code engine relay (code_relay.rs), set once at boot only with `NOEVIA_RUST_CODE_RELAY=1`.
+    pub code_relay: std::sync::OnceLock<Arc<code_relay::State>>,
     pub machines: Arc<machine_service::Service>,
     pub auto_roles: auto_roles_routes::Writer,
     /// Native in-process folder-scan cache (`NOEVIA_RUST_MODEL_MANAGER_SCAN=1`).
@@ -846,8 +857,18 @@ impl App {
                 _ => None,
             },
         ));
+        let turn_fences = config.turn_fence.then(|| {
+            Arc::new(turn_fence_routes::Owner::new(
+                turn_fence_routes::Notifier::http(
+                    config.turn_fence_node.0.clone(),
+                    config.turn_fence_node.1.clone(),
+                ),
+            ))
+        });
         Arc::new(App {
             approvals,
+            turn_fences,
+            code_relay: std::sync::OnceLock::new(),
             machines: Arc::new(machine_service::Service::default()),
             demand: Arc::new(snapshot::Demand::default()),
             drive,
@@ -1554,7 +1575,9 @@ async fn handle(
             decision_settings_routes::serve(&app, conn, req, p).await
         }
         Some(routes::Native::Ready) => {
-            if app.proxy.is_in_process() {
+            if app.config.front_only {
+                health::ready_alone(app.config.data_dir.as_deref(), app.version.as_deref()).await
+            } else if app.proxy.is_in_process() {
                 app.proxy.forward(conn.peer, req).await
             } else {
                 health::ready(&app.config.upstream, app.version.as_deref()).await

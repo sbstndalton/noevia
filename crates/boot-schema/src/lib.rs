@@ -12,8 +12,9 @@
 //! A second run changes nothing. Replayed on recorded Node boots (`tests/node_schema.rs`).
 //!
 //! Stricter than Node's start, which ran each statement on its own: everything after the pragmas is one
-//! write transaction, so a run that fails leaves the database as it was, and a first-run setup-code file
-//! made by a failed run is taken away with it (its hash was never saved). A `directory_mcp_servers`
+//! write transaction, so a run that fails leaves the database as it was; the first-run setup-code file
+//! is written only after that commit (a run stopped before it leaves no file, and the next run makes a
+//! new code), and one run at a time holds `boot-schema.lock`. A `directory_mcp_servers`
 //! with `personal` but not `declared_json` (a Node start stopped between the pair) gets the missing
 //! column, where Node's start would fail on it.
 
@@ -169,6 +170,85 @@ fn base64url(bytes: &[u8]) -> String {
     out
 }
 
+/// Every table the boot leaves in cowork.db (`tests/node_schema.rs` checks this list against what
+/// [`ensure`] makes).
+pub const TABLES: &[&str] = &[
+    "schema_migrations",
+    "settings",
+    "users",
+    "sessions",
+    "passkeys",
+    "challenges",
+    "invitations",
+    "recoveries",
+    "audit_events",
+    "storage_connections",
+    "user_appearance",
+    "user_features",
+    "device_authorizations",
+    "device_grants",
+    "device_tokens",
+    "app_passwords",
+    "tool_policies",
+    "dav_settings",
+    "directory_mcp_servers",
+    "mcp_oauth_clients",
+    "mcp_oauth_tokens",
+    "directory_mcp_user_keys",
+    "chatgpt_oauth_tokens",
+    "diary_connectors",
+];
+
+/// Whether `data_dir/cowork.db` holds a finished boot: every table in [`TABLES`], migration 5 and the
+/// `instance_id` setting. [`ensure`] commits all of these in one transaction, so a database that has
+/// them all is one a whole run left. Opened read-only: nothing is created or changed. A front started
+/// without Node answers `/api/ready` from this (core's `processReady` meant its start-up, these steps
+/// included, had run).
+pub fn is_booted(data_dir: &Path) -> Result<bool, Error> {
+    let path = data_dir.join("cowork.db");
+    if !path.is_file() {
+        return Ok(false);
+    }
+    match booted_in(&path, false) {
+        // A WAL database closed cleanly has no -wal or -shm; a read-only open must then make the
+        // -shm and fails where it cannot (a read-only folder or mount): "attempt to write a readonly
+        // database", a false 503. With no -wal there is no writer (one holds its -wal open) and
+        // nothing past the main file, so an immutable read is the same answer.
+        Err(_) if !data_dir.join("cowork.db-wal").exists() => booted_in(&path, true),
+        other => other,
+    }
+}
+
+fn booted_in(path: &Path, immutable: bool) -> Result<bool, Error> {
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let db = if immutable {
+        let mut uri = url::Url::from_file_path(std::path::absolute(path)?)
+            .map_err(|()| Error::Io(std::io::Error::other("cowork.db's path is not a file URL")))?;
+        uri.set_query(Some("immutable=1"));
+        Connection::open_with_flags(uri.as_str(), flags | rusqlite::OpenFlags::SQLITE_OPEN_URI)?
+    } else {
+        Connection::open_with_flags(path, flags)?
+    };
+    db.busy_timeout(std::time::Duration::from_secs(2))?;
+    for table in TABLES {
+        let n: i64 = db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?",
+            [table],
+            |r| r.get(0),
+        )?;
+        if n != 1 {
+            return Ok(false);
+        }
+    }
+    let v5: i64 = db.query_row(
+        "SELECT count(*) FROM schema_migrations WHERE version=5",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(v5 == 1 && setting(&db, "instance_id")?.is_some())
+}
+
 /// The whole boot, in core's order. `random` fills buffers from the caller's CSPRNG.
 pub fn ensure(
     data_dir: &Path,
@@ -180,6 +260,21 @@ pub fn ensure(
         .recursive(true)
         .mode(0o700)
         .create(data_dir)?;
+    // One boot at a time per data directory (two supervisors, or a restart racing a slow run): the
+    // lock is held over the whole run, the setup-code file included, and released when `_lock` drops
+    // (or the process dies). The file is never removed, so every run locks the same inode.
+    let _lock = {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(data_dir.join(LOCK_FILE))?;
+        file.lock()?;
+        file
+    };
     let mut conn = Connection::open(data_dir.join("cowork.db"))?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
@@ -189,18 +284,44 @@ pub fn ensure(
     // no column pair is ever half added and the next run starts again from the same place.
     let db = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let setup_file = data_dir.join("first-run-setup-code");
-    let mut made_setup_file = false;
-    let result = steps(&db, ctx, random, &setup_file, &mut made_setup_file);
-    let done = result.and_then(|booted| {
-        db.commit()?;
-        Ok(booted)
-    });
-    if done.is_err() && made_setup_file {
-        // Without its hash the code could never be used, and its file would stop the next run from
-        // making one: take it away with the rest.
-        let _ = std::fs::remove_file(&setup_file);
+    let booted = steps(&db, ctx, random, &setup_file)?;
+    db.commit()?;
+    // After the commit: the hash is saved, so the file's code is usable the moment it appears. A run
+    // that fails here leaves a hash and no file; the next run (no account, no file) makes a new pair.
+    if let Some(code) = &booted.setup_code {
+        write_setup_file(data_dir, &setup_file, code)?;
     }
-    done
+    Ok(booted)
+}
+
+/// The lock file [`ensure`] holds (in the data directory, never removed).
+pub const LOCK_FILE: &str = "boot-schema.lock";
+
+/// `first-run-setup-code`, whole or not at all: written to a temporary name, synced, then linked to
+/// its name (a link never replaces an existing path, core's flag 'wx'), then the directory synced.
+fn write_setup_file(data_dir: &Path, setup_file: &Path, code: &str) -> Result<(), Error> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = data_dir.join("first-run-setup-code.tmp");
+    match std::fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let written = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        file.write_all(format!("{code}\n").as_bytes())?;
+        file.sync_all()?;
+        std::fs::hard_link(&tmp, setup_file)
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    written?;
+    std::fs::File::open(data_dir)?.sync_all()?;
+    Ok(())
 }
 
 /// The steps inside [`ensure`]'s transaction.
@@ -209,7 +330,6 @@ fn steps(
     ctx: &Context,
     random: &mut dyn FnMut(&mut [u8]),
     setup_file: &Path,
-    made_setup_file: &mut bool,
 ) -> Result<Booted, Error> {
     db.execute_batch(sql::AUTH)?;
     // v3
@@ -279,19 +399,8 @@ fn steps(
         let mut b = Zeroizing::new([0u8; 16]);
         random(b.as_mut_slice());
         let code = Zeroizing::new(base64url(b.as_slice()));
-        {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            // create_new: never over an existing path, a link included (core's flag 'wx').
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(setup_file)?;
-            *made_setup_file = true;
-            file.write_all(format!("{}\n", code.as_str()).as_bytes())?;
-            file.sync_all()?;
-        }
+        // The file is written by [`ensure`] after the commit (write_setup_file), never before: a run
+        // stopped between the two leaves no file, so the next run makes a new code and hash.
         db.execute(
             "INSERT OR REPLACE INTO settings(key,value) VALUES('setup_code_hash',?)",
             [format!("{:x}", Sha256::digest(code.as_bytes()))],

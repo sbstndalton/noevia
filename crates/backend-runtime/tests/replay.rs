@@ -41,7 +41,8 @@ fn original_journal_replay_is_ordered_idempotent_and_quarantines_dependents(
         &json!({"month":"2026-10.md","label":"October 2026"}),
     )?;
     journal.enqueue("index_update",&json!({"open_questions":[{"action":"add","text":"Question?"}],"timeline":[],"today":"2026-10-28"}))?;
-    let control = Control::new(Duration::from_secs(5))?;
+    // A generous deadline: a 5 s one expires under a loaded parallel workspace run (sqlite on a busy disk).
+    let control = Control::new(Duration::from_secs(60))?;
     assert_eq!(replay.pending(&corpus, &journal, 100, true, &control)?, 5);
     let content = corpus
         .read("Monthly/2026-10.md", &control)?

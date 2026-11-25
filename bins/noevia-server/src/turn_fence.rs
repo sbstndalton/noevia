@@ -6,10 +6,10 @@
 //! (tests/fixtures/node-turn-fence.v1.json, recorded by tests/turn-fence-oracle.cjs at the core
 //! named in tests/fixtures/turn-fence-oracle.core-ref) against this module.
 //!
-//! NOT WIRED. Nothing in the server calls this module yet: core still owns every fence and grant
-//! handle, and the front still asks core (chat_prepare_native.rs `turn_fence`, chat_native.rs's
-//! execute bridge). The wiring order, routes and failure modes are in the port-15 handoff; until
-//! then this is the single-owner state the front will keep, proven identical to core's.
+//! Step B: turn_fence_routes.rs answers `/v1/turn-fence/{start,check,revoke}` from this module
+//! when `NOEVIA_RUST_TURN_FENCE=1`; nothing calls those routes yet (core still owns every fence
+//! and grant handle, and the front still asks core: chat_prepare_native.rs `turn_fence`,
+//! chat_native.rs's execute bridge). The wiring order and failure modes are in the port-15 handoff.
 //!
 //! Core's rules, kept here:
 //! - Every turn takes a fresh 32-hex token as it starts; only a chat's newest token is open, so a
@@ -289,6 +289,13 @@ impl TurnFences {
         !covers((user.to_owned(), Some(chat.to_owned()))) && !covers((user.to_owned(), None))
     }
 
+    /// The chat's newest token, if any.
+    pub fn newest(&self, user: &str, chat: &str) -> Option<&str> {
+        self.newest
+            .get(&(user.to_owned(), chat.to_owned()))
+            .map(String::as_str)
+    }
+
     /// `latest(userId, chatId, token)`: `token` is still the newest turn's in this chat.
     pub fn latest(&self, user: &str, chat: &str, token: &str) -> bool {
         !user.is_empty()
@@ -318,6 +325,14 @@ impl TurnFences {
             && !lapsed()
             && !call.deleted
             && call.inner_open.unwrap_or(true)
+    }
+
+    /// Every chat's turn ends (port-15 step B: the Node process holding them restarted), so no
+    /// token minted before is ever the newest again. The revokes and their floor stay: a held
+    /// approval revoked before stays revoked (stricter than core, whose restart forgets them).
+    pub fn forget_turns(&mut self) {
+        self.newest = Ordered::new();
+        self.turn_of.clear();
     }
 
     /// `size()`: chats with a newest token.

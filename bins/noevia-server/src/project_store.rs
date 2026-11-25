@@ -746,6 +746,13 @@ pub fn router_with_app(
             }),
         );
     }
+    // port-15 step B: the turn fences' owner, routed only with NOEVIA_RUST_TURN_FENCE=1.
+    if let Some(owner) = app.as_ref().and_then(|a| a.turn_fences.clone()) {
+        let store = store.clone();
+        router = router.merge(crate::turn_fence_routes::router(owner, move |h| {
+            authorised(&store, h)
+        }));
+    }
     // Port contract row H: Node's session with the inference admission lease authority.
     router = router.merge(inference_admission_routes(store.clone()));
     // Port contract row J: the maintenance lease authority, for Node's maintenance gate.

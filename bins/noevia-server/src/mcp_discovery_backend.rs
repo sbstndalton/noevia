@@ -283,7 +283,7 @@ fn b64url(bytes: &[u8]) -> String {
 }
 
 /// HMAC-SHA256 (RFC 2104).
-fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+pub(crate) fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut block = [0u8; 64];
     let digest;
     let key = if key.len() > 64 {
@@ -364,6 +364,55 @@ pub(crate) fn uuid_v4() -> String {
     )
 }
 
+/// features.diaryMcpWrite as discovery reads it (core's construction value): what core's in-app server
+/// lists `diary_append` under (also read by mcp_internal_server.rs).
+pub(crate) async fn diary_mcp_write_of(app: &Arc<App>) -> bool {
+    diary_mcp_write_state(app).await.0
+}
+
+/// [`diary_mcp_write_of`] and whether core's construction value is known yet (`false` while a front
+/// paired with core cannot read core's registration: the answer is then the off placeholder).
+pub(crate) async fn diary_mcp_write_state(app: &Arc<App>) -> (bool, bool) {
+    let app = Arc::clone(app);
+    tokio::task::spawn_blocking(move || {
+        let feature = server_features::Feature::DiaryMcpWrite;
+        let index = server_features::Feature::ALL
+            .iter()
+            .position(|f| *f == feature);
+        let env = index.and_then(|i| app.config.feature_context_env.get(i).copied().flatten());
+        let writer = app.writes.writer().ok();
+        // features.cjs `selected`: the typed row, then the declared legacy row.
+        let stored = writer.as_ref().and_then(|w| {
+            w.read(|r| server_account::feature_context::startup::selected(r, feature))
+                .ok()
+                .flatten()
+        });
+        // The value core read at its start, as its registration reported it. A front paired
+        // with core (a feature context) whose registration cannot be read now answers off,
+        // as features.rs does: core's own value is unknown, and the selected one may be newer.
+        let view = app.feature_context.as_ref().map(|context| {
+            let controller = context.controller();
+            writer
+                .as_ref()
+                .and_then(|w| w.read(|r| controller.view(r)).ok())
+                .map(|view| view.facts.restart[0])
+        });
+        let settled = !matches!(view, Some(None));
+        let boot = view.map(|v| v.unwrap_or(false));
+        (diary_write_construction_value(env, stored, boot), settled)
+    })
+    .await
+    .unwrap_or((false, false))
+}
+
+/// The first operator server with `|internal` auth (core `MCP_SERVERS.find((sv) => sv.auth === 'internal')`).
+pub(crate) fn internal_server_url(settings: &crate::mcp_broker::Settings) -> Option<String> {
+    operator_servers(settings)
+        .into_iter()
+        .find(|s| s.auth == "internal")
+        .map(|s| s.url)
+}
+
 impl Backend for AppBackend {
     fn now_ms(&self) -> i64 {
         identity::now_ms()
@@ -373,33 +422,7 @@ impl Backend for AppBackend {
         let Some(app) = self.app() else {
             return false;
         };
-        tokio::task::spawn_blocking(move || {
-            let feature = server_features::Feature::DiaryMcpWrite;
-            let index = server_features::Feature::ALL
-                .iter()
-                .position(|f| *f == feature);
-            let env = index.and_then(|i| app.config.feature_context_env.get(i).copied().flatten());
-            let writer = app.writes.writer().ok();
-            // features.cjs `selected`: the typed row, then the declared legacy row.
-            let stored = writer.as_ref().and_then(|w| {
-                w.read(|r| server_account::feature_context::startup::selected(r, feature))
-                    .ok()
-                    .flatten()
-            });
-            // The value core read at its start, as its registration reported it. A front paired
-            // with core (a feature context) whose registration cannot be read now answers off,
-            // as features.rs does: core's own value is unknown, and the selected one may be newer.
-            let boot = app.feature_context.as_ref().map(|context| {
-                let controller = context.controller();
-                writer
-                    .as_ref()
-                    .and_then(|w| w.read(|r| controller.view(r)).ok())
-                    .is_some_and(|view| view.facts.restart[0])
-            });
-            diary_write_construction_value(env, stored, boot)
-        })
-        .await
-        .unwrap_or(false)
+        diary_mcp_write_of(&app).await
     }
 
     async fn servers(&self) -> Vec<ServerSpec> {

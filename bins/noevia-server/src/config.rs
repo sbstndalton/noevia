@@ -16,13 +16,29 @@
 use std::net::IpAddr;
 use std::path::PathBuf;
 
+/// Set by the web supervisor on a front it starts without Node (see [`Config::front_only`]).
+pub const FRONT_ONLY: &str = "NOEVIA_FRONT_ONLY";
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub approval_revocation: crate::approval_revocation::Revoker,
+    /// NOEVIA_RUST_TURN_FENCE=1 (port-15 step B): the front routes `/v1/turn-fence/*` on the store
+    /// listener (turn_fence_routes.rs). Strict: unset, empty or `0` off; `1` on; else no start.
+    pub turn_fence: bool,
+    /// NOEVIA_RUST_CODE_RELAY=1: the front owns the Code engine relay (code_relay.rs). Strict: unset, empty
+    /// or `0` off; `1` on; else no start.
+    pub code_relay: bool,
+    /// Node's address and the store token, for the turn fences' closed-push.
+    pub turn_fence_node: (String, Option<String>),
     pub host: String,
     pub port: u16,
     pub trust_proxy: bool,
     pub upstream: Upstream,
+    /// `NOEVIA_FRONT_ONLY=1`: the web supervisor started this front without Node (its native mode,
+    /// which ran `--ensure-secrets-key` and `--ensure-schema` first). The front then answers
+    /// `/api/ready` from its own state (health.rs `ready_alone`) instead of asking Node. Unset, ""
+    /// or "0" is off; any other value stops startup (the value is not echoed).
+    pub front_only: bool,
     /// Deep research (sbstndalton/noevia#2218): the engine address, the bridge to Node and the flag's
     /// environment override, as core index.cjs reads them.
     pub research: std::sync::Arc<crate::research_routes::Research>,
@@ -330,6 +346,7 @@ impl Config {
     }
 
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        check_strict_switches(&get)?;
         let host = get("UI_HOST")
             .filter(|h| !h.is_empty())
             .unwrap_or_else(|| "0.0.0.0".into());
@@ -504,6 +521,11 @@ impl Config {
         let framing_settings = crate::framing_settings_routes::parse_switch(
             get(crate::framing_settings_routes::SWITCH).as_deref(),
         )?;
+        let turn_fence = crate::turn_fence_routes::parse_switch(
+            get(crate::turn_fence_routes::SWITCH).as_deref(),
+        )?;
+        let code_relay =
+            crate::code_relay::parse_switch(get(crate::code_relay::SWITCH).as_deref())?;
         let model_manager = crate::model_manager_routes::Settings::from_lookup(&get);
         let model_manager_scan_native = crate::model_manager_scan::parse_switch(
             get(crate::model_manager_scan::SWITCH).as_deref(),
@@ -547,8 +569,14 @@ impl Config {
         let system_one_deadline_ms = chat_prepare::system_one::decision_deadline_from_env(
             get(chat_prepare::system_one::DECISION_DEADLINE_ENV).as_deref(),
         )?;
+        let front_only = match get(FRONT_ONLY).as_deref() {
+            None | Some("") | Some("0") => false,
+            Some("1") => true,
+            Some(_) => return Err(format!("{FRONT_ONLY} must be unset, 0 or 1")),
+        };
         Ok(Config {
             system_one_deadline_ms,
+            front_only,
             chat_executor,
             chat_prepare,
             chat_prepare_native,
@@ -561,6 +589,12 @@ impl Config {
             retrieval: std::sync::Arc::new(crate::native_retrieval::Retrieval::from_lookup(&get)?),
             research,
             approval_revocation: crate::approval_revocation::Revoker::new(
+                format!("http://{}", upstream.authority()),
+                get("NOEVIA_PROJECT_STORE_TOKEN"),
+            ),
+            turn_fence,
+            code_relay,
+            turn_fence_node: (
                 format!("http://{}", upstream.authority()),
                 get("NOEVIA_PROJECT_STORE_TOKEN"),
             ),
@@ -670,6 +704,45 @@ pub const LEASE_COVERAGE: &str = "NOEVIA_RUST_LEASE_COVERAGE";
 /// (`model_maint::admission_latch`, crates/engine-admission `latch`), so a lease needs no call to Node's
 /// `/internal/inference-admission/lease`; unset or anything else keeps Node's latch exactly as it is.
 pub const ADMISSION_LATCH: &str = "NOEVIA_RUST_ADMISSION_LATCH";
+
+/// sbstndalton/noevia#3208: the `^1$` switches whose readers only compare the value with `1` (or whose own
+/// parser lets a misspelling fall back to off). An operator who writes `true`, `on`, ` 1` or `2` would otherwise get
+/// the switch silently OFF, and believe it on. Unset, empty, `0` and `1` are the only readings; anything else
+/// refuses startup, naming the variable only (never the value). Switches that already refuse a bad value in their
+/// own parser (CHAT_PREPARE, AUTO_ROLES_NATIVE, BROWSER_REFUSE, FRAMING_SETTINGS, TURN_FENCE, CODE_RELAY, MODEL_MANAGER_SCAN,
+/// CHAT_SAVES, USAGE_WRITES, INFERENCE_BUDGET, FRONT_ONLY) are not repeated here. MODEL_DECIDER is left out on purpose:
+/// it is ON by default and a bad value fails closed to off with a log line (reviewed, its own test). A reader of a new `^1$` switch
+/// that compares with `1` belongs in this list in the same change.
+pub const STRICT_ONE_SWITCHES: &[&str] = &[
+    "NOEVIA_RUST_INAPP_WRITES",
+    "NOEVIA_RUST_STORAGE_TOOLS",
+    "NOEVIA_RUST_MCP_CALLS",
+    "NOEVIA_RUST_DRIVE_TOOLS",
+    "NOEVIA_RUST_READ_FILE",
+    "NOEVIA_RUST_INAPP_READS",
+    "NOEVIA_RUST_CHAT_FACTS",
+    "NOEVIA_RUST_CURRENT_TIME",
+    "NOEVIA_RUST_PROJECT_CATALOGUE",
+    "NOEVIA_RUST_BROWSER",
+    "NOEVIA_RUST_EDIT_TARGET",
+    "NOEVIA_RUST_LEGACY_WEBDAV",
+    "NOEVIA_RUST_KIWIX_TOOLS",
+    "NOEVIA_RUST_MCP_INTERNAL",
+    "NOEVIA_RUST_RERANK_READ",
+];
+
+/// The refusal behind [`STRICT_ONE_SWITCHES`]: the first switch (in list order) with a reading other than unset,
+/// empty, `0` or `1`. The message names the variable only.
+fn check_strict_switches(get: &impl Fn(&str) -> Option<String>) -> Result<(), String> {
+    for key in STRICT_ONE_SWITCHES {
+        if let Some(v) = get(key) {
+            if !matches!(v.as_str(), "" | "0" | "1") {
+                return Err(format!("{key} must be unset, 0 or 1"));
+            }
+        }
+    }
+    Ok(())
+}
 
 /// The deployment switches retired by sbstndalton/noevia#1071: the routes they moved are always
 /// the front's. A leftover value only earns a warning.
@@ -942,6 +1015,38 @@ mod front_routes_tests {
 
     /// noevia-rs#687: the System One deadline is core main's: 250 by default, the env moves it
     /// inside 50..=2000, anything else refuses startup naming only the variable.
+    /// sbstndalton/noevia#3208: a lenient `^1$` switch value other than unset, empty, 0 or 1 refuses startup,
+    /// naming the variable only; no misspelling is a silent off.
+    #[test]
+    fn lenient_switches_refuse_a_misspelt_value_without_echoing_it() {
+        for key in STRICT_ONE_SWITCHES {
+            assert!(lookup(&[UP, DATA]).is_ok(), "{key}: unset");
+            for ok in ["", "0", "1"] {
+                assert!(lookup(&[UP, DATA, (key, ok)]).is_ok(), "{key}={ok:?}");
+            }
+            for bad in ["true", "on", "yes", "2", " 1", "1 ", "01", "secret-val-99"] {
+                let err = lookup(&[UP, DATA, (key, bad)]).unwrap_err();
+                assert!(err.contains(key), "{key}: {err}");
+                if bad.len() > 3 {
+                    assert!(!err.contains(bad), "{key}: echoed {bad:?}: {err}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn front_only_is_strict_and_off_by_default() {
+        assert!(!lookup(&[UP, DATA]).unwrap().front_only);
+        for off in ["", "0"] {
+            assert!(!lookup(&[UP, DATA, (FRONT_ONLY, off)]).unwrap().front_only);
+        }
+        assert!(lookup(&[UP, DATA, (FRONT_ONLY, "1")]).unwrap().front_only);
+        for bad in ["true", "yes", " 1", "2"] {
+            let err = lookup(&[UP, DATA, (FRONT_ONLY, bad)]).unwrap_err();
+            assert!(err.contains(FRONT_ONLY) && !err.contains(&format!("'{bad}'")));
+        }
+    }
+
     #[test]
     fn system_one_deadline_is_cores_and_a_bad_value_refuses_startup() {
         let env = chat_prepare::system_one::DECISION_DEADLINE_ENV;
@@ -1462,6 +1567,36 @@ mod export_tests {
         let err = lookup(&split).unwrap_err();
         assert!(err.contains(crate::model_manager_scan::SWITCH), "{err}");
         assert!(err.contains(crate::model_manager_routes::SWITCH), "{err}");
+    }
+
+    #[test]
+    fn turn_fence_switch_is_strict_and_off_by_default() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(!lookup(&base).unwrap().turn_fence);
+        for off in ["", "0"] {
+            let mut pairs = base.to_vec();
+            pairs.push((crate::turn_fence_routes::SWITCH, off));
+            assert!(!lookup(&pairs).unwrap().turn_fence, "{off:?}");
+        }
+        let mut on = base.to_vec();
+        on.push((crate::turn_fence_routes::SWITCH, "1"));
+        assert!(lookup(&on).unwrap().turn_fence);
+        for bad in ["true", "on", "2", " 1", "1 ", "01", "secret-val"] {
+            let mut pairs = base.to_vec();
+            pairs.push((crate::turn_fence_routes::SWITCH, bad));
+            let err = lookup(&pairs).unwrap_err();
+            assert!(
+                err.contains(crate::turn_fence_routes::SWITCH),
+                "{bad:?}: {err}"
+            );
+            assert!(
+                !err.contains("secret-val"),
+                "must not echo the value: {err}"
+            );
+        }
     }
 
     #[test]

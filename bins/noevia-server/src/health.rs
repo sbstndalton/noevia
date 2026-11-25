@@ -138,6 +138,30 @@ async fn probe(upstream: &Upstream) -> Option<(bool, Option<String>)> {
     outcome.ok().flatten()
 }
 
+/// The answer of a front started without Node (`NOEVIA_FRONT_ONLY=1`, config.rs), from its own
+/// state. Node's `processReady` meant its start-up had run (cowork.db opened, created and migrated)
+/// and it was listening; it never covered the engine. This front is listening, so it is ready once
+/// cowork.db holds a finished boot (`boot_schema::is_booted`; the supervisor runs `--ensure-schema`
+/// first). No data directory, a missing or unfinished database, or one that cannot be read: 503
+/// with `ready: false`. `version` is the local one, else "unknown" (there is no Node to ask).
+pub async fn ready_alone(data_dir: Option<&Path>, local: Option<&str>) -> Response<Body> {
+    let ready = match data_dir.map(Path::to_path_buf) {
+        Some(dir) => tokio::task::spawn_blocking(move || boot_schema::is_booted(&dir))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(false),
+        None => false,
+    };
+    let status = if ready {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    let version = local.unwrap_or("unknown");
+    reply::json(status, &json!({ "ready": ready, "version": version }), true)
+}
+
 pub async fn ready(upstream: &Upstream, local: Option<&str>) -> Response<Body> {
     let (ready, upstream_version) = probe(upstream).await.unwrap_or((false, None));
     let version = local
@@ -160,6 +184,44 @@ pub async fn ready(upstream: &Upstream, local: Option<&str>) -> Response<Body> {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    async fn alone(dir: Option<&Path>, local: Option<&str>) -> (StatusCode, Value) {
+        let res = ready_alone(dir, local).await;
+        let status = res.status();
+        assert_eq!(
+            res.headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_front_alone_is_ready_once_cowork_db_is_booted() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        assert_eq!(
+            alone(None, Some("v1")).await,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"ready": false, "version": "v1"})
+            )
+        );
+        assert_eq!(
+            alone(Some(&data), None).await,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"ready": false, "version": "unknown"})
+            )
+        );
+        boot_schema::ensure(&data, &boot_schema::Context::default(), &mut |b| b.fill(7)).unwrap();
+        assert_eq!(
+            alone(Some(&data), Some("v2")).await,
+            (StatusCode::OK, json!({"ready": true, "version": "v2"}))
+        );
+    }
 
     #[test]
     fn version_order() {

@@ -1549,6 +1549,8 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
             service_model: crate::chat_decision_native::REPORTED_MODEL,
         };
         let mut decided: Option<(chat_prepare::roles::Classification, JValue)> = None;
+        // A skipped classifier's text-free entry (core records it after System One's route entry).
+        let mut classifier_log: Option<JValue> = None;
         let (fallback_reason, simple) = match s1.start(message) {
             chat_prepare::system_one::Start::Fallback(r) => (r, None),
             chat_prepare::system_one::Start::Simple(c) => ("", Some(c)),
@@ -1561,21 +1563,36 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
                         Ok(r) => r,
                         Err(u) => return Outcome::Defer(u.0),
                     };
-                // An answer the service did not give falls back to the auto router; its Ask is a model
-                // call that is not ported, so that turn goes to core (which asks the service again).
+                // An answer the service did not give falls back to the auto router; its Ask is the
+                // classifier model call (port-22, chat_classify_native), asked here once as core does.
                 let role = match s1.accepted(&result) {
                     Some(r) => r,
                     None => match router::rules(&roles, message) {
                         router::Rules::Role(r) => r,
-                        router::Rules::Ask { .. } => return Outcome::Defer("classify-ask"),
+                        router::Rules::Ask { with_code } => {
+                            match crate::chat_classify_native::classify(
+                                app,
+                                &dep.base_url,
+                                &roles,
+                                message,
+                                with_code,
+                            )
+                            .await
+                            {
+                                Ok((r, entry)) => {
+                                    classifier_log = entry;
+                                    r
+                                }
+                                Err(u) => return Outcome::Defer(u.0),
+                            }
+                        }
                     },
                 };
                 decided = Some((s1.decided(&result, role), result));
                 ("", None)
             }
         };
-        // Rules::Ask: Core asks the Fast model to classify the turn; that model call is not
-        // ported, so the turn goes to Core.
+        // Rules::Ask: core asks the Fast model to classify the turn (port-22, chat_classify_native).
         let mut role = if let Some(c) = &simple {
             c.role
         } else if let Some((c, _)) = &decided {
@@ -1583,7 +1600,23 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         } else {
             match router::rules(&roles, message) {
                 router::Rules::Role(r) => r,
-                router::Rules::Ask { .. } => return Outcome::Defer("classify-ask"),
+                router::Rules::Ask { with_code } => {
+                    match crate::chat_classify_native::classify(
+                        app,
+                        &dep.base_url,
+                        &roles,
+                        message,
+                        with_code,
+                    )
+                    .await
+                    {
+                        Ok((r, entry)) => {
+                            classifier_log = entry;
+                            r
+                        }
+                        Err(u) => return Outcome::Defer(u.0),
+                    }
+                }
             }
         };
         let classified_role = role;
@@ -1645,6 +1678,9 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
                 None => s1.fallback(fallback_reason, role).decision,
             });
             route_source = route_source_for(classified_role == role, was_simple);
+        }
+        if let Some(entry) = classifier_log {
+            decision_logs.push(("route", entry));
         }
         // core main chat.cjs (969e51d): each Automatic turn logs who chose the route and the decision
         // call's milliseconds, nothing else (no content), so the live proof can measure its p95.

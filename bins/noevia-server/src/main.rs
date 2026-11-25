@@ -412,6 +412,13 @@ async fn server_main() -> ExitCode {
     if app.config.framing_settings {
         println!("{}", noevia_server::framing_settings_routes::STARTUP_LOG);
     }
+    if app.config.turn_fence {
+        println!("{}", noevia_server::turn_fence_routes::STARTUP_LOG);
+    }
+    // NOEVIA_RUST_CODE_RELAY=1: the Code engine relay's listener (code_relay.rs); never stops the start.
+    let get = |k: &str| std::env::var(k).ok();
+    noevia_server::code_relay::boot(&app, &get, noevia_server::code_relay::interface_addresses)
+        .await;
     if app.config.browser.refuse {
         println!("{}", noevia_server::browser_routes::REFUSE_STARTUP_LOG);
     }
@@ -435,6 +442,9 @@ async fn server_main() -> ExitCode {
     let mut stop_wait = stop_rx.clone();
     let backup_stop = stop_tx.clone();
     let diary_backup = noevia_server::diary_backup::spawn(&app, stop_rx.clone());
+    // sbstndalton/noevia-rs#2986: the front registers its own feature context when Node does not.
+    let _feature_context_native =
+        noevia_server::feature_context_native::spawn(&app, stop_rx.clone());
     // sbstndalton/noevia#1264: Node's projects.json / free-chats.json writes, loopback only.
     let switch = app.config.rust_projects;
     if let (Some(cfg), Some(data_dir)) = (
@@ -494,6 +504,9 @@ async fn server_main() -> ExitCode {
     } else {
         eprintln!("noevia-server: chat mirror schedule idle (no data directory)");
     }
+    // noevia#2987: noevia's own MCP tools on MCP_INTERNAL_PORT (NOEVIA_RUST_MCP_INTERNAL=1 only).
+    #[cfg(feature = "rust-storage-reads")]
+    let _mcp_internal = noevia_server::mcp_internal_server::start(&app, stop_rx.clone()).await;
     let dav = match noevia_server::dav::start(&app, stop_rx.clone()).await {
         Ok(worker) => worker,
         Err(error) => {

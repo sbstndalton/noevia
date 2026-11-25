@@ -259,3 +259,202 @@ fn a_half_added_directory_pair_is_not_passed_silently() {
         "declared_json missing after a run that passed"
     );
 }
+
+/// `TABLES` is exactly what a boot makes, and `is_booted` says so only after a whole run.
+#[test]
+fn tables_list_and_is_booted_match_a_boot() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("d");
+    assert!(!boot_schema::is_booted(&data).unwrap());
+    std::fs::create_dir_all(&data).unwrap();
+    Connection::open(data.join("cowork.db"))
+        .unwrap()
+        .execute_batch("CREATE TABLE users(id TEXT)")
+        .unwrap();
+    assert!(!boot_schema::is_booted(&data).unwrap());
+    std::fs::remove_file(data.join("cowork.db")).unwrap();
+    ensure(&data, &Context::default(), &mut |b| b.fill(3)).unwrap();
+    assert!(boot_schema::is_booted(&data).unwrap());
+    let db = Connection::open(data.join("cowork.db")).unwrap();
+    let mut stmt = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        .unwrap();
+    let made: Vec<String> = stmt
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let mut want: Vec<String> = boot_schema::TABLES
+        .iter()
+        .map(|t| (*t).to_string())
+        .collect();
+    want.sort();
+    assert_eq!(made, want);
+}
+
+/// The setup code's file appears only after its hash is committed (nfboot2, rs#712 r5): a run that
+/// fails once the commit is made leaves a hash and no file, and the next run (no account, no file)
+/// makes a new code whose file and hash match. Nothing ever leaves a file whose hash was not saved.
+#[test]
+fn the_setup_file_follows_the_commit_and_a_lost_file_is_remade() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("ui-data");
+    std::fs::create_dir(&dir).unwrap();
+    // The temporary name taken by a directory: the write after the commit fails.
+    std::fs::create_dir(dir.join("first-run-setup-code.tmp")).unwrap();
+    assert!(ensure(&dir, &Context::default(), &mut |b| b.fill(1)).is_err());
+    assert!(!dir.join("first-run-setup-code").exists());
+    let db = Connection::open(dir.join("cowork.db")).unwrap();
+    let first: String = db
+        .query_row(
+            "SELECT value FROM settings WHERE key='setup_code_hash'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    drop(db);
+    assert!(boot_schema::is_booted(&dir).unwrap(), "the commit stands");
+    std::fs::remove_dir(dir.join("first-run-setup-code.tmp")).unwrap();
+    let booted = ensure(&dir, &Context::default(), &mut |b| b.fill(2)).unwrap();
+    let code = booted.setup_code.expect("a new code: the file was lost");
+    let db = Connection::open(dir.join("cowork.db")).unwrap();
+    let hash: String = db
+        .query_row(
+            "SELECT value FROM settings WHERE key='setup_code_hash'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_ne!(hash, first);
+    assert_eq!(hash, format!("{:x}", Sha256::digest(code.as_bytes())));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("first-run-setup-code")).unwrap(),
+        format!("{}\n", code.as_str())
+    );
+    assert!(!dir.join("first-run-setup-code.tmp").exists());
+    let mode = std::fs::metadata(dir.join("first-run-setup-code"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    // A third run keeps the file and makes no code.
+    assert!(ensure(&dir, &Context::default(), &mut |b| b.fill(3))
+        .unwrap()
+        .setup_code
+        .is_none());
+}
+
+/// One run at a time per data directory: a held `boot-schema.lock` makes `ensure` wait.
+#[test]
+fn ensure_waits_for_the_boot_lock() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("ui-data");
+    std::fs::create_dir(&dir).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(boot_schema::LOCK_FILE))
+        .unwrap();
+    held.lock().unwrap();
+    let d = dir.clone();
+    let run =
+        std::thread::spawn(move || ensure(&d, &Context::default(), &mut |b| b.fill(4)).map(|_| ()));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert!(!run.is_finished(), "ensure ran while the lock was held");
+    assert!(!dir.join("cowork.db").exists());
+    held.unlock().unwrap();
+    run.join().unwrap().unwrap();
+    assert!(boot_schema::is_booted(&dir).unwrap());
+    assert!(
+        dir.join(boot_schema::LOCK_FILE).exists(),
+        "the lock file is never removed"
+    );
+}
+
+/// `is_booted` on a WAL database in a folder the reader cannot write (rs#712 r2): no false 503 for a
+/// booted database, closed cleanly (no -wal/-shm) or still open by a writer (-wal and -shm there), and
+/// no false 200 for an unbooted one. Skipped as root (root writes through 0555).
+#[test]
+fn is_booted_reads_a_wal_database_in_a_read_only_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let probe = temp.path().join("probe");
+    std::fs::create_dir(&probe).unwrap();
+    std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let root = std::fs::write(probe.join("x"), b"").is_ok();
+    std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if root {
+        eprintln!("skip: running as root, 0555 does not stop writes");
+        return;
+    }
+    let ro = |d: &Path, on: bool| {
+        std::fs::set_permissions(
+            d,
+            std::fs::Permissions::from_mode(if on { 0o555 } else { 0o700 }),
+        )
+        .unwrap();
+    };
+    // Booted, closed cleanly: only cowork.db (and the lock file) left.
+    let dir = temp.path().join("booted");
+    ensure(&dir, &Context::default(), &mut |b| b.fill(5)).unwrap();
+    assert!(!dir.join("cowork.db-wal").exists() && !dir.join("cowork.db-shm").exists());
+    let wal: String = Connection::open(dir.join("cowork.db"))
+        .unwrap()
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(wal, "wal");
+    for f in ["cowork.db-wal", "cowork.db-shm"] {
+        let _ = std::fs::remove_file(dir.join(f));
+    }
+    ro(&dir, true);
+    let plain = Connection::open_with_flags(
+        dir.join("cowork.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .and_then(|c| {
+        c.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+            r.get::<_, i64>(0)
+        })
+    });
+    assert!(
+        plain.is_err(),
+        "the plain read-only open this guards against still fails here"
+    );
+    assert!(
+        boot_schema::is_booted(&dir).unwrap(),
+        "closed cleanly, read-only folder"
+    );
+    ro(&dir, false);
+    // Booted, a writer still open (-wal and -shm there), the folder and both files read-only.
+    let writer = Connection::open(dir.join("cowork.db")).unwrap();
+    writer
+        .execute(
+            "UPDATE settings SET value=value WHERE key='instance_id'",
+            [],
+        )
+        .unwrap();
+    assert!(dir.join("cowork.db-wal").exists() && dir.join("cowork.db-shm").exists());
+    for f in ["cowork.db-wal", "cowork.db-shm"] {
+        std::fs::set_permissions(dir.join(f), std::fs::Permissions::from_mode(0o444)).unwrap();
+    }
+    ro(&dir, true);
+    assert!(
+        boot_schema::is_booted(&dir).unwrap(),
+        "writer open, read-only folder and -shm"
+    );
+    ro(&dir, false);
+    for f in ["cowork.db-wal", "cowork.db-shm"] {
+        std::fs::set_permissions(dir.join(f), std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    drop(writer);
+    // Not booted (a WAL database with one table), read-only folder: still not ready.
+    let half = temp.path().join("half");
+    std::fs::create_dir(&half).unwrap();
+    let db = Connection::open(half.join("cowork.db")).unwrap();
+    db.pragma_update(None, "journal_mode", "WAL").unwrap();
+    db.execute_batch("CREATE TABLE users(id TEXT)").unwrap();
+    drop(db);
+    ro(&half, true);
+    assert!(!boot_schema::is_booted(&half).unwrap());
+    ro(&half, false);
+}

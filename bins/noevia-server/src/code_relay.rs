@@ -1,0 +1,603 @@
+//! The front's Code engine relay (core code-machine.cjs `createEngineRelay` / `startEngineRelayFromEnv`,
+//! noevia#1853, #1876), behind the strict switch [`SWITCH`] (`NOEVIA_RUST_CODE_RELAY`): unset, empty or `0`
+//! off, `1` on, anything else refuses startup (the value is never echoed).
+//!
+//! Off, nothing here runs: no listener, and a direct Code start whose Code role (or Smart, its fallback) is
+//! on an inference machine is refused with code_routes.rs's 409 exactly as before.
+//!
+//! On, the front listens on `CODE_ENGINE_RELAY_PORT` at web's code-network address (crate
+//! code-engine-relay `bind`, Node's rules: never every interface, a name that is not this machine's keeps
+//! the relay off, a bind that fails turns it off; the front always starts). A direct Code start on a
+//! machine opens one relay lease ([`State::open`]) and its harness is given the relay as its engine (the
+//! relay's URL, the lease's `ncr_` token as its key, the machine's model). The sandbox never reaches the
+//! machine itself: the relay forwards `POST /v1/chat/completions` (model forced, no key) and answers
+//! `GET /v1/models`, for a live token only, and re-checks on every request that the account's Code role
+//! is still on the same machine with the same model. Core, told the same switch, keeps its relay object
+//! but binds nothing (index.cjs `listen: false`): one port, one owner.
+//!
+//! The lease is held by the start's inference gate ([`RelayGate`]): it moves into the run's lease when the
+//! Executor enters the gate and closes when the run ends; a start that never enters (refused, or failed
+//! before its run) closes it when the gate is dropped. Closing revokes the token and cuts every request in
+//! flight.
+//!
+//! What it reads of the machines is the front's own: the registry row (machine_service.rs), the account's
+//! roles file, `ready` and `contextTokens` from engine-admission's machine_turn (chat-machines.cjs), and the
+//! on-this-network client (model_stream::net: no redirect, no proxy, the address checked at connect time).
+//!
+//! Named differences from Node (each a refusal, a log detail or a cleanup, never a different success):
+//! - the lease is opened when the start resolves its engine, before the task has an id: relay log events
+//!   carry the project id as `taskId`;
+//! - the relay's per-request re-check reads the roles of the account whose task opened the lease
+//!   (noevia#2720 item 1; Node's `autoRoles()` read its request context), on the blocking pool;
+//! - a relayed request is not counted as a turn on the machine (#1880 `beginTurn`): the front's machine
+//!   turns are Node's chat session's (machine_service.rs), so a measurement on that machine is not stopped
+//!   by a Code request;
+//! - the Planner and the Planner review still do not run on a machine: the engine facts give no `role`
+//!   there, so they answer Node's "not set up" / "no reviewer" refusals, unchanged.
+use crate::App;
+use code_engine_relay::{Forward, Machines, Opened, Ready, Refusal, Target, Upstream};
+use engine_admission::machine_health::NetFetch;
+use engine_admission::machine_turn::{self, ConnectWhy, MachineTurns};
+use engine_admission::machines;
+use js_json::{wtf16, JValue};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::Duration;
+
+/// The switch (read by the front and by core).
+pub const SWITCH: &str = "NOEVIA_RUST_CODE_RELAY";
+/// The startup line, printed once when the switch is on.
+pub const STARTUP_LOG: &str =
+    "noevia-server: Rust owns the Code engine relay on CODE_ENGINE_RELAY_PORT (NOEVIA_RUST_CODE_RELAY=1)";
+/// How long one target read (the registry row and the roles file) may take before it counts as none.
+pub const TARGET_DEADLINE: Duration = Duration::from_secs(5);
+/// The role names a target was found for, kept for the relay's texts ("Code" / "Smart").
+const ROLE_ENTRIES: usize = 64;
+
+/// The strict reading of [`SWITCH`].
+pub fn parse_switch(raw: Option<&str>) -> Result<bool, String> {
+    match raw {
+        None | Some("") | Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        Some(_) => Err(format!("{SWITCH} must be unset, 0 or 1")),
+    }
+}
+
+/// The machine's answer, its body read chunk by chunk.
+pub struct MachineAnswer(reqwest::Response);
+
+impl Upstream for MachineAnswer {
+    fn status(&self) -> u16 {
+        self.0.status().as_u16()
+    }
+    fn content_type(&self) -> Option<String> {
+        self.0
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    }
+    async fn next(&mut self) -> Option<Result<Vec<u8>, ()>> {
+        match self.0.chunk().await {
+            Ok(Some(b)) => Some(Ok(b.to_vec())),
+            Ok(None) => None,
+            Err(_) => Some(Err(())),
+        }
+    }
+}
+
+/// A forwarded request that never reached the machine, and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unsent(pub ConnectWhy);
+
+/// What the relay needs of the machines, as chat-machines.cjs answers it.
+pub struct FrontMachines {
+    client: reqwest::Client,
+    turns: MachineTurns<NetFetch>,
+    /// target key -> the role it was found for.
+    roles: Mutex<HashMap<String, String>>,
+}
+
+impl FrontMachines {
+    /// Over the on-this-network client.
+    pub fn new() -> Result<FrontMachines, String> {
+        Ok(FrontMachines::with(
+            model_stream::net::this_network_client()?,
+            NetFetch::new()?,
+        ))
+    }
+
+    /// With given clients (tests reach a loopback machine).
+    pub fn with(client: reqwest::Client, fetch: NetFetch) -> FrontMachines {
+        FrontMachines {
+            client,
+            turns: MachineTurns::new(fetch),
+            roles: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn remember(&self, t: &Target, role: &str) {
+        let Some(key) = code_engine_relay::target_key(Some(t)) else {
+            return;
+        };
+        let mut roles = self.roles.lock().unwrap_or_else(PoisonError::into_inner);
+        if roles.len() >= ROLE_ENTRIES && !roles.contains_key(&key) {
+            roles.clear();
+        }
+        roles.insert(key, role.to_string());
+    }
+
+    /// The relay's target as engine-admission's (the role it was found for, else Code).
+    fn full(&self, t: &Target) -> machines::Target {
+        let role = code_engine_relay::target_key(Some(t))
+            .and_then(|k| {
+                self.roles
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&k)
+                    .cloned()
+            })
+            .unwrap_or_else(|| "code".into());
+        machines::Target {
+            role,
+            machine_id: t.machine_id.clone(),
+            machine_name: t.machine_name.clone(),
+            port: port_of(&t.base_url),
+            model: t.model.clone(),
+            base_url: t.base_url.clone(),
+        }
+    }
+}
+
+fn port_of(base: &str) -> u32 {
+    reqwest::Url::parse(base)
+        .ok()
+        .and_then(|u| u.port_or_known_default())
+        .map_or(0, u32::from)
+}
+
+impl Machines for FrontMachines {
+    type Upstream = MachineAnswer;
+    type Error = Unsent;
+
+    async fn ready(&self, target: &Target) -> Ready {
+        match self.turns.ready(&self.full(target)).await {
+            machine_turn::Ready::Ok => Ready::ok(),
+            machine_turn::Ready::Refused { code, error, .. } => Ready {
+                ok: false,
+                code: Some(code.to_string()),
+                error: Some(error),
+            },
+        }
+    }
+
+    async fn context_tokens(&self, target: &Target) -> Option<f64> {
+        Some(f64::from(
+            self.turns.context_tokens(&self.full(target)).await,
+        ))
+    }
+
+    async fn fetch(&self, request: Forward) -> Result<MachineAnswer, Unsent> {
+        if !model_stream::net::url_allowed(&request.url) {
+            return Err(Unsent(ConnectWhy::NotOnThisNetwork));
+        }
+        let sent = self
+            .client
+            .post(&request.url)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(reqwest::header::ACCEPT, request.accept)
+            .body(request.body)
+            .send()
+            .await
+            .map_err(|e| {
+                Unsent(if model_stream::net::refused_in_chain(&e) {
+                    ConnectWhy::NotOnThisNetwork
+                } else if e.is_redirect() {
+                    ConnectWhy::Redirect
+                } else if e.is_timeout() {
+                    ConnectWhy::Timeout
+                } else {
+                    ConnectWhy::Other
+                })
+            })?;
+        if sent.status().is_redirection() {
+            // `redirect: 'error'`: a redirect is a failed fetch, never followed.
+            return Err(Unsent(ConnectWhy::Redirect));
+        }
+        Ok(MachineAnswer(sent))
+    }
+
+    fn connect_error(&self, target: &Target, error: Option<&Unsent>) -> String {
+        let why = error.map_or(ConnectWhy::Timeout, |e| e.0);
+        machine_turn::connect_error(&self.full(target), why)
+    }
+}
+
+/// The front's relay.
+pub type FrontRelay = code_engine_relay::Relay<FrontMachines>;
+
+/// An account's Code machine now, with the role it was found for (blocking: run on the blocking pool).
+pub type TargetReader = Arc<dyn Fn(&str) -> Option<(Target, String)> + Send + Sync>;
+
+/// The relay and its machine client, once the switch is on.
+pub struct State {
+    pub relay: Arc<FrontRelay>,
+    pub machines: Arc<FrontMachines>,
+}
+
+/// A machine target (core's chat-machines `target(role)` object) as the relay reads it, with its role.
+pub fn relay_target(t: &JValue) -> Option<(Target, String)> {
+    let text = |v: &JValue| v.as_str().map(str::to_string);
+    let machine = t.get("machine");
+    let machine_id = text(machine.get("id"))?;
+    let machine_name = text(machine.get("name"))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| machine_id.clone());
+    let base_url = text(t.get("baseUrl"))?;
+    let model = text(t.get("model"))?;
+    let role = text(t.get("role")).unwrap_or_else(|| "code".into());
+    Some((
+        Target {
+            machine_id,
+            machine_name,
+            base_url,
+            model,
+        },
+        role,
+    ))
+}
+
+fn log_relay(entry: &JValue) {
+    println!(
+        "[code-relay] {}",
+        wtf16::stringify(entry).unwrap_or_default()
+    );
+}
+
+/// The relay over `target` (an account's Code machine now; blocking: it is called on the blocking pool).
+pub fn relay_over(
+    machines: Arc<FrontMachines>,
+    target: TargetReader,
+    url: Option<String>,
+) -> State {
+    let m = Arc::clone(&machines);
+    let target: code_engine_relay::TargetFn = Arc::new(move |owner: &str| {
+        let (t, role) = target(owner)?;
+        m.remember(&t, &role);
+        Some(t)
+    });
+    let mut o = code_engine_relay::Options::new(Arc::clone(&machines), target, url);
+    o.log = Arc::new(|e| log_relay(&e));
+    State {
+        relay: Arc::new(code_engine_relay::Relay::new(o)),
+        machines,
+    }
+}
+
+/// The front's target reader: the registry row and `owner`'s roles file, read through the runtime
+/// `rt` (it runs on the blocking pool), bounded by [`TARGET_DEADLINE`]; anything that does not read is
+/// "this machine" (the relay then refuses).
+pub fn front_target(app: Weak<App>, rt: tokio::runtime::Handle) -> TargetReader {
+    Arc::new(move |owner: &str| {
+        let app = app.upgrade()?;
+        let owner = owner.to_string();
+        let found = rt.block_on(async move {
+            tokio::time::timeout(
+                TARGET_DEADLINE,
+                crate::code_facts::machine_target(&app, &owner),
+            )
+            .await
+            .ok()
+            .flatten()
+        })?;
+        relay_target(&found)
+    })
+}
+
+impl State {
+    /// Open the relay for one direct start of `owner`'s task (`label`: the log's `taskId`).
+    pub async fn open(
+        &self,
+        owner: &str,
+        label: &str,
+        model: Option<&str>,
+    ) -> Result<Opened, Refusal> {
+        self.relay.open_for(owner, label, model, None).await
+    }
+}
+
+/// This machine's interface addresses (`os.networkInterfaces()`): the IPv4 addresses the kernel keeps as
+/// local (`/proc/net/fib_trie`) and the IPv6 ones (`/proc/net/if_inet6`).
+pub fn interface_addresses() -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(trie) = std::fs::read_to_string("/proc/net/fib_trie") {
+        out.extend(local_v4(&trie));
+    }
+    if let Ok(v6) = std::fs::read_to_string("/proc/net/if_inet6") {
+        out.extend(local_v6(&v6));
+    }
+    out
+}
+
+/// The `/32 host LOCAL` entries of a fib_trie listing.
+pub fn local_v4(trie: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut last: Option<&str> = None;
+    for line in trie.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("|-- ") {
+            last = Some(rest.trim());
+        } else if t.contains("/32 host LOCAL") {
+            if let Some(a) = last {
+                if a.parse::<std::net::Ipv4Addr>().is_ok() && !out.iter().any(|x| x == a) {
+                    out.push(a.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The addresses of an if_inet6 listing (32 hex digits first on each line).
+pub fn local_v6(listing: &str) -> Vec<String> {
+    listing
+        .lines()
+        .filter_map(|l| {
+            let hex = l.split_whitespace().next()?;
+            if hex.len() != 32 {
+                return None;
+            }
+            let mut bytes = [0u8; 16];
+            for (i, b) in bytes.iter_mut().enumerate() {
+                *b = u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok()?;
+            }
+            Some(std::net::Ipv6Addr::from(bytes).to_string())
+        })
+        .collect()
+}
+
+async fn lookup(host: &str) -> Result<String, String> {
+    let found = tokio::net::lookup_host((host, 0))
+        .await
+        .map_err(|e| e.to_string())?;
+    found
+        .map(|a| a.ip().to_string())
+        .next()
+        .ok_or_else(|| format!("getaddrinfo ENOTFOUND {host}"))
+}
+
+fn failed(error: impl Into<String>) -> JValue {
+    JValue::obj([
+        ("event", JValue::from("relay.bind_failed")),
+        ("error", JValue::Str(error.into())),
+    ])
+}
+
+/// Start the relay (switch on): read `CODE_ENGINE_RELAY_PORT/HOST/BIND` as Node reads them, pick the bind
+/// address, bind and serve until the process ends. Never the reason the front does not start: anything
+/// that goes wrong leaves the relay without a URL (Machine Code starts then refuse with `machineRelayOff`).
+/// `None`: the machine client could not be built (a Machine Code start then keeps the old 409).
+pub async fn start(
+    target: TargetReader,
+    get: &(impl Fn(&str) -> Option<String> + Sync),
+    interfaces: impl FnOnce() -> Vec<String>,
+) -> Option<Arc<State>> {
+    let machines = match FrontMachines::new() {
+        Ok(m) => Arc::new(m),
+        Err(e) => {
+            log_relay(&failed(e));
+            return None;
+        }
+    };
+    Some(serve_with(machines, target, get, interfaces).await)
+}
+
+/// [`start`] over a given machine client (tests reach a loopback machine with a plain one).
+pub async fn serve_with(
+    machines: Arc<FrontMachines>,
+    target: TargetReader,
+    get: &(impl Fn(&str) -> Option<String> + Sync),
+    interfaces: impl FnOnce() -> Vec<String>,
+) -> Arc<State> {
+    let env = match code_engine_relay::bind::from_env(get) {
+        Ok(env) => env,
+        Err(reason) => {
+            log_relay(&failed(reason));
+            return Arc::new(relay_over(machines, target, None));
+        }
+    };
+    let state = Arc::new(relay_over(machines, target, env.url.clone()));
+    let Some(port) = env.port else {
+        return state;
+    };
+    let looked = match &env.bind {
+        code_engine_relay::bind::Bind::Lookup(h) => Some(lookup(h).await),
+        code_engine_relay::bind::Bind::Explicit(_) => None,
+    };
+    let (address, fallback) = env
+        .bind
+        .address(|h| looked.unwrap_or(Err(format!("getaddrinfo ENOTFOUND {h}"))));
+    if let Some(entry) = fallback {
+        log_relay(&entry);
+    }
+    if let Some(reason) = code_engine_relay::bind::bind_problem(&address, &interfaces()) {
+        state.relay.disable();
+        log_relay(&code_engine_relay::bind::rejected(port, &address, reason));
+        return state;
+    }
+    let bare = address.split('%').next().unwrap_or(&address).to_string();
+    let listener = match tokio::net::TcpListener::bind((bare.as_str(), port)).await {
+        Ok(l) => l,
+        Err(e) => {
+            state.relay.disable();
+            log_relay(&JValue::obj([
+                ("event", JValue::from("relay.bind_failed")),
+                ("port", JValue::Num(f64::from(port))),
+                ("error", JValue::Str(e.to_string())),
+            ]));
+            return state;
+        }
+    };
+    log_relay(&JValue::obj([
+        ("event", JValue::from("relay.listening")),
+        ("bind", JValue::Str(address.clone())),
+        ("port", JValue::Num(f64::from(port))),
+    ]));
+    tokio::spawn(code_engine_relay::listener::serve(
+        listener,
+        Arc::clone(&state.relay),
+        code_engine_relay::bind::SERVER_LIMITS,
+        std::future::pending::<()>(),
+    ));
+    state
+}
+
+/// At boot: with the switch on, print the startup line, start the relay over the front's target reader and
+/// keep it on `app`. `false`: switch off, or no relay client (a Machine Code start then keeps the old 409).
+pub async fn boot(
+    app: &Arc<App>,
+    get: &(impl Fn(&str) -> Option<String> + Sync),
+    interfaces: impl FnOnce() -> Vec<String>,
+) -> bool {
+    if !app.config.code_relay {
+        return false;
+    }
+    println!("{STARTUP_LOG}");
+    let target = front_target(Arc::downgrade(app), tokio::runtime::Handle::current());
+    match start(target, get, interfaces).await {
+        Some(state) => app.code_relay.set(state).is_ok(),
+        None => false,
+    }
+}
+
+/// The start's inference gate on a machine: the front's own gate, plus the relay lease the run holds (or
+/// the relay's refusal, which fails the task's job when its run enters the gate).
+pub struct RelayGate {
+    pub inner: Arc<dyn code_harness::service::Inference>,
+    opened: Mutex<Option<Result<Opened, Refusal>>>,
+}
+
+impl RelayGate {
+    pub fn new(
+        inner: Arc<dyn code_harness::service::Inference>,
+        opened: Result<Opened, Refusal>,
+    ) -> RelayGate {
+        RelayGate {
+            inner,
+            opened: Mutex::new(Some(opened)),
+        }
+    }
+}
+
+/// The run's lease: the inner gate's lease and the relay lease, given back together.
+struct Held {
+    inner: code_harness::executor::Lease,
+    _opened: Opened,
+}
+
+impl code_harness::executor::Holding for Held {
+    fn on_lost(&mut self, hook: Box<dyn FnOnce() + Send>) {
+        self.inner.on_lost(hook);
+    }
+}
+
+/// The relay's refusal as the run's failure (Node: the run throws the relay's error; its message is
+/// public, its code kept).
+pub fn refused(r: &Refusal) -> code_harness::executor::Fail {
+    code_harness::executor::Fail {
+        status: Some(409),
+        message: r.message.clone(),
+        public_message: Some(r.message.clone()),
+        result: JValue::obj([("code", JValue::Str(r.code.clone()))]),
+    }
+}
+
+impl code_harness::service::Inference for RelayGate {
+    fn enter(&self) -> Result<code_harness::executor::Lease, code_harness::executor::Fail> {
+        let inner = self.inner.enter()?;
+        let taken = self
+            .opened
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        match taken {
+            Some(Ok(opened)) => Ok(Box::new(Held {
+                inner,
+                _opened: opened,
+            })),
+            Some(Err(r)) => Err(refused(&r)),
+            // One gate, one run: a second entry has no lease (never reached by a direct task).
+            None => Err(refused(&Refusal {
+                code: "machineRelayOff".into(),
+                message:
+                    "The relay lease for this task has already been used. Start the task again."
+                        .into(),
+            })),
+        }
+    }
+    fn paused(&self) -> bool {
+        self.inner.paused()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_switch_is_strict_and_off_by_default() {
+        for off in [None, Some(""), Some("0")] {
+            assert_eq!(parse_switch(off), Ok(false), "{off:?}");
+        }
+        assert_eq!(parse_switch(Some("1")), Ok(true));
+        for bad in ["true", "on", " 1", "1 ", "2", "01", "yes"] {
+            // The variable is named, the value never echoed.
+            assert_eq!(
+                parse_switch(Some(bad)),
+                Err(format!("{SWITCH} must be unset, 0 or 1")),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_target_reads_core_s_shape() {
+        let t = js_json::wtf16::parse(
+            r#"{"role":"smart","machine":{"id":"qa-m","name":"QA box","address":"http://10.0.0.9"},"port":8080,"model":"qa-model","baseUrl":"http://10.0.0.9:8080"}"#,
+        )
+        .unwrap();
+        let (t, role) = relay_target(&t).unwrap();
+        assert_eq!(role, "smart");
+        assert_eq!(t.machine_id, "qa-m");
+        assert_eq!(t.machine_name, "QA box");
+        assert_eq!(t.base_url, "http://10.0.0.9:8080");
+        assert_eq!(t.model, "qa-model");
+        let nameless = js_json::wtf16::parse(
+            r#"{"machine":{"id":"qa-m"},"port":8080,"model":"m","baseUrl":"http://10.0.0.9:8080"}"#,
+        )
+        .unwrap();
+        let (t, role) = relay_target(&nameless).unwrap();
+        assert_eq!((t.machine_name.as_str(), role.as_str()), ("qa-m", "code"));
+        assert!(relay_target(&JValue::Null).is_none());
+        assert!(relay_target(
+            &js_json::wtf16::parse(r#"{"machine":{"id":"x"},"model":"m"}"#).unwrap()
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn interface_listings_parse() {
+        let trie = "Main:\n  +-- 0.0.0.0/0 3 0 5\n     |-- 172.18.0.5\n        /32 host LOCAL\n     |-- 172.18.255.255\n        /32 link BROADCAST\n     |-- 127.0.0.1\n        /32 host LOCAL\n     |-- 172.18.0.5\n        /32 host LOCAL\n";
+        assert_eq!(local_v4(trie), vec!["172.18.0.5", "127.0.0.1"]);
+        let v6 = "00000000000000000000000000000001 01 80 10 80       lo\nzz 02\n";
+        assert_eq!(local_v6(v6), vec!["::1"]);
+    }
+
+    #[test]
+    fn the_port_of_a_base_url() {
+        assert_eq!(port_of("http://10.0.0.9:8080"), 8080);
+        assert_eq!(port_of("http://10.0.0.9"), 80);
+        assert_eq!(port_of("not a url"), 0);
+    }
+}
