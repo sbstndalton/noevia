@@ -32,9 +32,19 @@ function leaseOpen(id) {
   if (!fence) return false;
   try { return fence.open() === true; } catch { return false; }
 }
+/** noevia#3195: `leaseOpen`, but a lease whose fence is closed only because its trust window ran out is asked again
+ *  (fence.renew(): a fresh check at the front) before it is refused. The answer is read with no await after it. */
+async function leaseRenew(id) {
+  const fence = typeof id === 'string' && LEASE.test(id) ? leases.get(id) : undefined;
+  if (!fence || typeof fence.renew !== 'function') return false;
+  try {
+    if ((await fence.renew()) !== true) return false;
+    return leases.get(id) === fence && fence.open() === true;
+  } catch { return false; }
+}
 /** The front's answer to a write it refused at its own effect boundary, the fence closed meanwhile. */
 const refusedByFront = (res) => !!res && res.status === FENCED_STATUS && res.body?.fenced === true;
 /** `writeFence` for the request to the front: only when a lease was taken. */
 const field = (id) => (id ? { writeFence: id } : {});
-module.exports = { CODE, FENCE_PATH, FENCED_STATUS, LEASE, send, leaseOpen, refusedByFront, closed, field,
+module.exports = { CODE, FENCE_PATH, FENCED_STATUS, LEASE, send, leaseOpen, leaseRenew, refusedByFront, closed, field,
   run: (fence, execute) => scope.run(fence || null, execute), leases: () => leases.size };

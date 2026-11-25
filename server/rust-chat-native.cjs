@@ -783,8 +783,11 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
       return true;
     }
     if (path === FENCE_PATH) {
-      // Synchronous from the lease lookup to the answer: nothing awaited between the fence's check and the reply.
-      json(res, 200, { open: writeFences.leaseOpen(body?.id) });
+      // Synchronous from the lease lookup to the answer: nothing awaited between the fence's check and the reply, when it
+      // is open. A fence closed only by its trust window running out is asked afresh at the front first (noevia#3195; the
+      // renewed answer is read, and sent, with no await after it).
+      if (writeFences.leaseOpen(body?.id)) { json(res, 200, { open: true }); return true; }
+      json(res, 200, { open: await writeFences.leaseRenew(body?.id) });
       return true;
     }
     if (path === ABORT_PATH) {
