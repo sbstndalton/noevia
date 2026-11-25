@@ -67,7 +67,7 @@ function setup({ node } = {}) {
 
 /** The execute bridge, with an executor that sends its write through tool-write-fence.cjs as every real write site does
  *  (toolboxes.cjs, gdrive-tools.cjs, mcp-wiring.cjs, specialist-page-save.cjs). `beforeSend` runs inside the call. */
-function bridge({ beforeSend = async () => {}, revokeChatGrant = async () => true } = {}) {
+function bridge({ beforeSend = async () => {}, revokeChatGrant = async () => true, frontRun = null } = {}) {
   const sent = [];
   const handle = native.createToolBridge({
     secret: SECRET, json: (res, status, body) => { res.status = status; res.body = body; },
@@ -76,6 +76,13 @@ function bridge({ beforeSend = async () => {}, revokeChatGrant = async () => tru
     getProject: (id) => (id === 'qa-project' ? { id } : null),
     executeToolCall: async (_p, name, _a, _al, _s, outcome, options) => {
       await beforeSend();
+      // frontRun: the write is run by the front (noevia-rs#566): Node sends it with a lease and the front asks
+      // POST FENCE_PATH {id} right before each effect it performs, each retry included; `frontRun(lease, ask)` plays the front.
+      if (frontRun) {
+        try {
+          return await writeFences.run(options?.writeFence, () => writeFences.send((lease) => frontRun(lease, (id) => handleRef.call(native.FENCE_PATH, { id }), () => { sent.push(name); return `QA ${name} done`; })));
+        } catch (e) { if (e?.code !== writeFences.CODE) throw e; outcome.notRun = true; return e.message; }
+      }
       try { return await writeFences.run(options?.writeFence, () => writeFences.send(() => { sent.push(name); return `QA ${name} done`; })); }
       catch (e) { if (e?.code !== writeFences.CODE) throw e; outcome.notRun = true; return e.message; }
     },
@@ -91,6 +98,7 @@ function bridge({ beforeSend = async () => {}, revokeChatGrant = async () => tru
     await handle(req, res);
     return { status: res.status ?? res.statusCode, body: res.body };
   };
+  const handleRef = { call };
   const op = (chat, turn) => call(`${native.NATIVE_PREFIX}turn-fence`, { user: 'qa-user', chat, turn });
   const exec = (chat, extra = {}) => call(native.EXECUTE_PATH, { user: 'qa-user', projectId: 'qa-project', name: 'qa_write', args: '{}',
     allowed: ['qa_write', 'qa_read'], routes: [], chatKey: chat, exchangeKey: 'qa-x', ...extra });
@@ -329,6 +337,161 @@ test('switch off: the bridge is today\'s (turn-fence.cjs mints, no front call)',
   // As today: a write with no chat id runs (unfenced), unlike under the switch.
   assert.equal((await exec(undefined)).body.text, 'QA qa_write done');
   assert.deepEqual(sent, ['qa_write']);
+});
+
+// ---- noevia#3195: a front-run write's effect (after its credentials, connections and retries) can come after the trust window ----
+/** A front that runs the write: `effects` offsets (ms after the execute bridge's own check) at which it performs an effect, asking the
+ *  lease right before each; it performs the effect only on {open: true}. Answers the lease answers it saw. */
+function frontEffects(clock, effects, { between = async () => {} } = {}) {
+  const asked = [];
+  const run = async (lease, ask, effect) => {
+    let result = null;
+    for (const at of effects) {
+      clock.t += at;
+      await between(asked.length);
+      const answer = await ask(lease);
+      asked.push(answer.body.open);
+      if (answer.body.open === true) result = effect();
+    }
+    return result ?? 'not run';
+  };
+  return { run, asked };
+}
+const heldBody = (chat, token) => ({ held: true, turnFence: { chat, token, approvedAt: Date.now() } });
+
+test('#3195: a front-run write whose effect comes after the trust window runs when the front still says open (a fresh check, no longer window)', async () => {
+  for (const mode of ['held', 'inturn']) {
+    const { clock, f } = setup();
+    const fe = frontEffects(clock, [2500]);
+    const b = bridge({ frontRun: fe.run });
+    const token = (await b.op('qa-chat-r', TURN_A)).body.token;
+    const checksBefore = f.calls.filter((c) => c.op === 'check').length;
+    const r = await b.exec('qa-chat-r', mode === 'held' ? heldBody('qa-chat-r', token) : { turnFence: { chat: 'qa-chat-r', token } });
+    assert.deepEqual(b.sent, ['qa_write'], mode);
+    assert.deepEqual(fe.asked, [true], mode);
+    assert.equal(r.body.notRun, undefined, mode);
+    // the bridge's own two checks, then ONE fresh check for the late effect, with the very same token and held time
+    const checks = f.calls.filter((c) => c.op === 'check');
+    assert.equal(checks.length - checksBefore, 3, mode);
+    const last = checks[checks.length - 1];
+    assert.equal(last.payload.token, token);
+    assert.equal(last.wait, front.CHECK_TIMEOUT_MS);
+    assert.equal('approvedAt' in last.payload, mode === 'held');
+    // the window itself did not grow: the ticket the renewal made is trusted for the usual 2 s from ITS send
+    assert.equal(front.WINDOW_MS, 2000);
+  }
+});
+
+test('#3195: every retry that comes after the window asks the front again; each effect needs its own open answer', async () => {
+  const { clock, f } = setup();
+  const fe = frontEffects(clock, [500, 2600, 2600, 100]);
+  const b = bridge({ frontRun: fe.run });
+  const token = (await b.op('qa-chat-r2', TURN_A)).body.token;
+  const before = f.calls.filter((c) => c.op === 'check').length;
+  await b.exec('qa-chat-r2', heldBody('qa-chat-r2', token));
+  assert.deepEqual(fe.asked, [true, true, true, true]);
+  // the bridge's own two checks; 500 ms: still inside its window (no fresh check); 2.6 s and 2.6 s later: one fresh check each;
+  // +100 ms: inside the renewed window (none)
+  assert.equal(f.calls.filter((c) => c.op === 'check').length - before, 2 + 2);
+});
+
+test('#3195: a renewal is never a way round a close: a revoke, a newer turn or the closed push after the check, an aborted call, a deleted chat', async () => {
+  // each case has its own chat (a revoke is remembered process-wide by turn-fence.cjs); the account revoke goes last
+  const faults = {
+    'a revoke of the chat': (owner, chat) => owner.revoke('qa-user', chat, Date.now()),
+    'a newer turn started': (owner, chat) => owner.start('qa-user', chat, TURN_B),
+    "the front's closed push": (owner, chat) => owner.close('qa-user', chat),
+    'a revoke of the account': (owner) => owner.revoke('qa-user', null, Date.now()),
+  };
+  for (const [name, fault] of Object.entries(faults)) {
+    const chat = 'qa-chat-c-' + name.replace(/\W+/g, '-');
+    const { clock, f, owner } = setup();
+    const fe = frontEffects(clock, [2500], { between: async () => { await fault(owner, chat); } });
+    const b = bridge({ frontRun: fe.run });
+    const token = (await b.op(chat, TURN_A)).body.token;
+    const before = f.calls.filter((c) => c.op === 'check').length;
+    await b.exec(chat, heldBody(chat, token));
+    assert.deepEqual(fe.asked, [false], name);
+    assert.deepEqual(b.sent, [], name);
+    // closed: the front was not even asked for a renewal (only the bridge's own two checks, before the fault)
+    assert.equal(f.calls.filter((c) => c.op === 'check').length - before, 2, name);
+  }
+  await new Promise((r) => setTimeout(r, 5)); // the account revoke's time is behind every later held approval's
+});
+
+test('#3195: the front closed or silent at the renewal -> not renewed, 0 writes (closed, down, no capability, 5xx, slower than the check timeout)', async () => {
+  const faults = { closed: { checkOpen: false }, down: { down: true }, noCapability: { noCapability: true }, status: { status: 503 }, slow: { delayMs: 2100 } };
+  for (const [name, fault] of Object.entries(faults)) {
+    const { clock, f } = setup();
+    const fe = frontEffects(clock, [2500], { between: async () => { Object.assign(f.ctl, fault); } });
+    const b = bridge({ frontRun: fe.run });
+    const token = (await b.op('qa-chat-s', TURN_A)).body.token;
+    await b.exec('qa-chat-s', heldBody('qa-chat-s', token));
+    assert.deepEqual(fe.asked, [false], name);
+    assert.deepEqual(b.sent, [], name);
+  }
+});
+
+test('#3195: the held approval still ends with its own time: a revoke answered after it, or its 5 minutes, refuse the late effect', async () => {
+  const { clock, f, owner } = setup();
+  const token = await owner.start('qa-user', 'qa-chat-h');
+  const approvedAt = Date.now();
+  const ticket = await owner.check('qa-user', 'qa-chat-h', token, approvedAt);
+  let wall = approvedAt + 10;
+  const fence = owner.fence(ticket, { held: { approvedAt }, now: () => wall });
+  clock.t += 2500; assert.equal(fence.open(), false);
+  assert.equal(await fence.renew(), true); assert.equal(fence.open(), true);
+  // five minutes after the answer the held approval lapses; the front agrees (a fresh check says closed) and so does Node's own reading
+  clock.t += 2500; wall = approvedAt + front.WINDOW_MS + 5 * 60 * 1000;
+  f.ctl.checkOpen = false;
+  assert.equal(await fence.renew(), false); assert.equal(fence.open(), false);
+});
+
+test('#3195: an aborted call, a deleted chat and a closed inner fence are not renewed (and the front is not asked)', async () => {
+  for (const [name, opts] of Object.entries({
+    aborted: () => ({ signal: AbortSignal.abort() }),
+    deleted: () => ({ deleted: () => true }),
+    inner: () => ({ inner: { open: () => false, started() {} } }),
+  })) {
+    const { clock, f, owner } = setup();
+    const token = await owner.start('qa-user', 'qa-chat-i');
+    const ticket = await owner.check('qa-user', 'qa-chat-i', token);
+    const fence = owner.fence(ticket, opts());
+    clock.t += 2500;
+    const before = f.calls.length;
+    assert.equal(await fence.renew(), false, name);
+    assert.equal(fence.open(), false, name);
+    assert.equal(f.calls.length, before, name);
+  }
+  // a fence with no ticket (the first check failed) has nothing to renew
+  const { owner } = setup();
+  const nothing = owner.fence(null);
+  assert.equal(await nothing.renew(), false);
+});
+
+test('#3195: the lease route: unknown, malformed or ended leases are closed without asking the front; an open one answers at once', async () => {
+  const { f } = setup();
+  const b = bridge();
+  for (const id of [undefined, 7, 'x', 'z'.repeat(32), 'a'.repeat(32)]) {
+    const r = await b.call(native.FENCE_PATH, { id });
+    assert.deepEqual(r.body, { open: false }, String(id));
+  }
+  assert.equal(f.calls.filter((c) => c.op === 'check').length, 0);
+  assert.equal(writeFences.leases(), 0);
+  assert.equal(await writeFences.leaseRenew(undefined), false);
+  assert.equal(await writeFences.leaseRenew('a'.repeat(32)), false);
+  // a fence without renew() (a grant's redeemed fence, a Node-only fence) stays as it was: closed once its own window ended
+  let t = 0; const inner = { open: () => t < 2, started() {}, };
+  await writeFences.run(inner, () => writeFences.send(async (lease) => { t = 3; assert.equal(writeFences.leaseOpen(lease), false); assert.equal(await writeFences.leaseRenew(lease), false); }));
+});
+
+test('#3195: the window is still the window: Node\'s own send after it, and a fence not renewed, stay refused (breakage 3 kept)', async () => {
+  const { clock } = setup();
+  const b = bridge({ beforeSend: async () => { clock.t += 2500; } });
+  const t = (await b.op('qa-chat-k', TURN_A)).body.token;
+  const r = await b.exec('qa-chat-k', heldBody('qa-chat-k', t));
+  assert.equal(r.body.notRun, true);
+  assert.deepEqual(b.sent, []);
 });
 
 test('every write executor sends through tool-write-fence.cjs send() (a bypass fails this)', () => {

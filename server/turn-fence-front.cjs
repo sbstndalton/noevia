@@ -117,19 +117,34 @@ function createFrontFence({ call, monotonic = () => performance.now(), wall = Da
     const body = await ask('check', { user, chat, token, ...(approvedAt !== null && approvedAt !== undefined ? { approvedAt } : {}) }, CHECK_TIMEOUT_MS);
     if (!body || body.open !== true || !(Number.isFinite(body.windowMs) && body.windowMs > 0)) return null;
     if (closedSince(user, chat, g)) return null;
-    return Object.freeze({ user, chat, generation: g, until: sentAt + Math.min(body.windowMs, WINDOW_MS) });
+    return Object.freeze({ user, chat, token, approvedAt: approvedAt ?? null, generation: g, until: sentAt + Math.min(body.windowMs, WINDOW_MS) });
   }
 
   /** A ticket's write fence (tool-write-fence.cjs): open while its trust lasts, nothing closed it since, the chat is not
    *  deleted, the call not aborted, Node's own revokes do not cover a held approval, and `inner` (a grant's redeemed
    *  fence) is open as well. Synchronous. */
   function fence(ticket, { deleted = () => false, inner = null, signal = null, held = null, now = wall } = {}) {
+    let current = ticket;
     const gone = () => { try { return deleted() !== false; } catch { return true; } };
-    const trusted = () => !!ticket && monotonic() < ticket.until && !closedSince(ticket.user, ticket.chat, ticket.generation);
+    const trusted = () => !!current && monotonic() < current.until && !closedSince(current.user, current.chat, current.generation);
     const lapsed = () => held !== null && !fences.heldInForce(ticket?.user, ticket?.chat, held?.approvedAt, now());
+    const rest = () => !signal?.aborted && !lapsed() && !gone() && (!inner || inner.open());
     return {
-      open: () => trusted() && !signal?.aborted && !lapsed() && !gone() && (!inner || inner.open()),
+      open: () => trusted() && rest(),
       started: () => { inner?.started(); },
+      /** noevia#3195: the front-run write (Drive, MCP, page save) asks this fence again right before each effect, and
+       *  its connections, credentials and retries can take longer than the trust window. A window that merely ran out is
+       *  not a close: ask the front afresh (the same token and held time, a new check sent now) and trust that answer
+       *  for its own window. Nothing that closed it is renewed: a superseding start, a revoke or the front's closed push
+       *  since the ticket was issued (the generation), an aborted call, a deleted chat, a lapsed held approval, a closed
+       *  inner fence. A front that does not answer, or answers closed, renews nothing. True only when the fence is open
+       *  again; the caller reads open() with no await after it. */
+      renew: async () => {
+        if (!ticket || !current || closedSince(ticket.user, ticket.chat, current.generation) || !rest()) return false;
+        const fresh = await check(ticket.user, ticket.chat, ticket.token, ticket.approvedAt);
+        if (fresh) current = fresh;
+        return !!fresh;
+      },
     };
   }
 
