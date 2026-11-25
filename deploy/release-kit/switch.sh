@@ -40,7 +40,8 @@ re=$(awk -v k="$KEY" '$1 == k { print $2; exit }' "$HERE/web-switches.txt")
 valid() { [ "$1" = - ] || [[ "$1" =~ $re ]]; }
 # #3208: a forward run only sets a value its row allows. A rollback only removes, and must be able to remove a line whose
 # value is NOT one the row allows (a typo that was refused or never read, e.g. 0 or true): its OLD is any plain token.
-validold() { valid "$1" || { [ "$R" = 1 ] && [[ "$1" =~ ^[A-Za-z0-9_.:,@+-]{1,200}$ ]]; }; }
+# #3213: a rollback label is the line's value as env_roll_old reads it (<empty>, <dash>, quotes and blanks taken off): any non-empty label.
+validold() { valid "$1" || { [ "$R" = 1 ] && [ -n "$1" ]; }; }
 valid "$NEW" && validold "$OLD" && [ "$NEW" != "$OLD" ] || { echo switch_error=value_refused; exit 64; }
 # A forward run never removes a key; a rollback only removes one (it skips the DRY, the 08:00-09:30Z window and the
 # release binding, so it may never set or change a value).
@@ -70,15 +71,21 @@ fi
 WS=$(insp "$WEB" '{{.State.Status}}')
 if [ "$R" != 1 ]; then [ "$WS" = running ] || die web_not_running
 else [ "$WS" = running ] || echo "rollback while web is $WS: allowed for a rollback (#2807)"; fi
-[ -z "$(tail -c1 "$ENV")" ] && [ -z "$(tail -c1 "$OVR")" ] || die file_without_final_newline
-[ "$(cenv)" = "$OLD" ] || die container_value_not_old
-[ "$(env_get "$ENV" "$KEY")" = "$OLD" ] || die env_value_not_old
+# #3213: a rollback never refuses on the shape of the files it edits: the removals below are awk line filters, which also
+# cope with a missing final newline; and the container may not show what the .env line says (a quoted or blank-padded value).
+if [ "$R" != 1 ]; then [ -z "$(tail -c1 "$ENV")" ] && [ -z "$(tail -c1 "$OVR")" ] || die file_without_final_newline
+  [ "$(cenv)" = "$OLD" ] || die container_value_not_old
+  [ "$(env_get "$ENV" "$KEY")" = "$OLD" ] || die env_value_not_old
+else [ -z "$(tail -c1 "$ENV")" ] && [ -z "$(tail -c1 "$OVR")" ] || echo "NOTE a file has no final newline: allowed for a rollback"
+  [ "$(env_roll_old "$ENV" "$KEY" || true)" = "$OLD" ] || die env_value_not_old
+  [ "$(cenv)" = "$OLD" ] || echo "NOTE the container's value of $KEY differs from the .env line's: allowed for a rollback"; fi
 # #3200: no forward flip while the live .env already carries a held switch (it would reach the container at this very recreate).
 if [ "$R" != 1 ]; then held=$(kit_env_held "$ENV" "$HERE/held-switches.txt") || die held_table_unreadable; [ -z "$held" ] || die "env_carries_held_switch:${held% }"; fi
 [ "$(ovr_block "$OVR" web | grep -cE -- "$ANCHOR_RE" || true)" = 1 ] || die override_anchor
 oc=$(ovr_block "$OVR" web | grep -cxF -- "$CLINE" || true)
 [ "$(grep -cxF -- "$CLINE" "$OVR" || true)" = "$oc" ] || die override_line_outside_web
-if [ "$OLD" = - ]; then [ "$oc" = 0 ] || die override_line_present; else [ "$oc" = 1 ] || die override_line_missing; fi
+if [ "$R" = 1 ]; then [ "$oc" = 1 ] || echo "NOTE the override has $oc line(s) for $KEY (expected 1): allowed for a rollback"
+elif [ "$OLD" = - ]; then [ "$oc" = 0 ] || die override_line_present; else [ "$oc" = 1 ] || die override_line_missing; fi
 [ "$(grep -c -- "$KEY" "$BASE" || true)" = 0 ] || die key_in_base_compose
 # #3208: no forward flip while another switch in the live .env holds a value its row does not allow (0, true, on, " 1"): the
 # next recreate would hand it to a front that refuses to start on it. KEY's own value is OLD, checked above. Names only.
@@ -93,15 +100,19 @@ install -d -m 0700 "$B"; cp -p "$ENV" "$B/.env"; cp -p "$OVR" "$B/override.yml";
 khash >"$B/key-before.sha256"; insp "$WEB" '{{.Id}} restarts={{.RestartCount}} started={{.State.StartedAt}}' >"$B/web-before.txt"; echo "$EG0" >"$B/egress-before.txt"
 (cd "$B" && sha256sum .env override.yml base.yml >SHA256SUMS); echo "backup=$B"
 # ---- edits (temp files beside the targets, then mv) ----
-T=$(mktemp "$A/config/.sw.XXXXXX"); env_put "$B/.env" "$KEY" "$NEW" >"$T"
+T=$(mktemp "$A/config/.sw.XXXXXX"); if [ "$R" = 1 ]; then env_drop "$B/.env" "$KEY" >"$T"; else env_put "$B/.env" "$KEY" "$NEW" >"$T"; fi
 chmod --reference="$ENV" "$T"; chown --reference="$ENV" "$T"
-dl=$(diff "$B/.env" "$T" | grep '^[<>]' || true); [ -z "$(grep -v "^[<>] $KEY=" <<<"$dl")" ] && [ -n "$dl" ] || { rm -f "$T"; die env_edit_not_one_key; }
+dl=$(diff "$B/.env" "$T" | grep '^[<>]' || true)
+if [ "$R" = 1 ]; then  # only removals, every removed line a KEY line (in any form), and none left
+  nk=$(env_key_count "$B/.env" "$KEY"); nd=$(grep -c '^<' <<<"$dl" || true)
+  { [ -n "$dl" ] && ! grep -q '^>' <<<"$dl" && [ "$nd" = "$nk" ] && [ "$(sed 's/^< //' <<<"$dl" | env_key_count - "$KEY")" = "$nk" ] && [ "$(env_key_count "$T" "$KEY")" = 0 ]; } || { rm -f "$T"; die env_edit_not_only_key_lines; }
+else [ -z "$(grep -v "^[<>] $KEY=" <<<"$dl")" ] && [ -n "$dl" ] || { rm -f "$T"; die env_edit_not_one_key; }; fi
 TO=$(mktemp "$C/.sw.XXXXXX")
 if [ "$OLD" = - ]; then awk -v re="$ANCHOR_RE" -v l="$CLINE" '/^  [A-Za-z0-9_-]+:/{s=$1} {print} s=="web:" && $0~re{print l}' "$OVR" >"$TO"
 elif [ "$NEW" = - ]; then ovr_drop "$OVR" web "$KEY" >"$TO"
 else cp -p "$OVR" "$TO"; fi
 chmod --reference="$OVR" "$TO"; chown --reference="$OVR" "$TO"
-ol=$(diff "$B/override.yml" "$TO" | grep -c '^[<>]' || true); { [ "$OLD" != - ] && [ "$NEW" != - ]; } && want=0 || want=1
+ol=$(diff "$B/override.yml" "$TO" | grep -c '^[<>]' || true); { [ "$OLD" != - ] && [ "$NEW" != - ]; } && want=0 || want=1; [ "$R" != 1 ] || want=$oc
 [ "$ol" = "$want" ] || { rm -f "$T" "$TO"; die override_edit_not_one_line; }
 # The edited pair must resolve to exactly the new value for web, and nothing else may change in any service.
 cfg() { (cd "$C" && docker compose --env-file "$1" -f "$BASE" -f "$2" --profile code config --format json 2>/dev/null); }
@@ -125,7 +136,7 @@ restore() { local why=$1; trap - ERR; set +e; echo "RESTORE reason=$why"; docker
   [ "$(cenv)" = "$OLD" ] && [ "$(insp "$WEB" '{{.State.Health.Status}}')" = healthy ] && echo automatic_restore=complete || echo "automatic_restore=FAILED manual_recovery_required=1"; exit 1; }
 # A rollback's failed check (#2807): the files are never put back. Say what is on disk and in web, and exit 1.
 kept() { local why=$1 ev oc; trap - ERR TERM INT; set +e; echo "CHECK_FAILED reason=$why"; docker logs --tail 300 "$WEB" >"$B/web-failed.log" 2>&1
-  ev=$(env_get "$ENV" "$KEY"); oc=$(grep -cxF -- "$CLINE" "$OVR"); echo "web now: image=$(insp "$WEB" '{{.Image}}' | cut -c8-19) status=$(insp "$WEB" '{{.State.Status}}') health=$(insp "$WEB" '{{.State.Health.Status}}') value=[$(cenv)]"
+  ev=$(env_roll_old "$ENV" "$KEY" || echo -); oc=$(grep -cxF -- "$CLINE" "$OVR"); echo "web now: image=$(insp "$WEB" '{{.Image}}' | cut -c8-19) status=$(insp "$WEB" '{{.State.Status}}') health=$(insp "$WEB" '{{.State.Health.Status}}') value=[$(cenv)]"
   if [ "$ev" = - ] && [ "$oc" = 0 ]; then echo "rollback=committed checks_failed=$why ($KEY removed from .env and the override; web health NOT confirmed; no automatic restore: it would put the switch back on. Read $B/web-failed.log, then fix forward or roll the web image back) $(kit_now)"
   else echo "rollback=incomplete checks_failed=$why (.env $KEY=[$ev], override lines=$oc; nothing was put back) $(kit_now)"; fi; exit 1; }
 fail() { if [ "$R" = 1 ]; then kept "$1"; else restore "$1"; fi; }

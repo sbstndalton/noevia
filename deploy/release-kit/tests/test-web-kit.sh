@@ -426,6 +426,41 @@ setup h4; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -; dg=$
 printf 'NOEVIA_RUST_SUPERVISOR=1\n' >>"$A/config/.env"; run bash "$K/rollback-switch.sh" NOEVIA_RUST_RETRIEVAL
 check "#3200: removing a switch (ROLLBACK=1) still works while the .env carries a held key" '[ $rc = 0 ] && grep -q "^switch=verified NOEVIA_RUST_RETRIEVAL=\[-\]" <<<"$out"'
 
+# ---------------- #3213: a rollback removes a switch line in ANY form ----------------
+# form <setup-name> <printf format of the line(s) to add>: a fixture whose .env carries a comment that mentions the key, other
+# keys (one indented) and then the key line in the given form; the override has its switch line. `base` is the .env without it.
+K3=NOEVIA_RUST_MCP_CALLS
+form() { setup "$1"; printf '# %s=1 (a comment, never the switch)\nQA_OTHER=2\n  QA_INDENT=3\n' "$K3" >>"$A/config/.env"; base=$(h "$A/config/.env"); obase=$(h "$C/docker-compose.override.yml")
+  later "$K3" 1 web; grep -v "^$K3=" "$A/config/.env" >"$S/e" && cp "$S/e" "$A/config/.env"; printf "$2" >>"$A/config/.env"; }
+rb3() { run bash "$K/rollback-switch.sh" "$K3"; }
+ok3() { [ $rc = 0 ] && grep -q "^switch=verified $K3=\[-\]" <<<"$out" && [ "$(h "$A/config/.env")" = "$base" ] && [ "$(h "$C/docker-compose.override.yml")" = "$obase" ] && [ "$(cenv "$K3")" = - ]; }
+form f1 'NOEVIA_RUST_MCP_CALLS="1"\n'; rb3; check "#3213: a rollback removes KEY=\"1\" (quoted)" 'ok3'
+form f2 'NOEVIA_RUST_MCP_CALLS= 1\n'; rb3; check "#3213: a rollback removes KEY= 1 (blank after the =)" 'ok3'
+form f3 'NOEVIA_RUST_MCP_CALLS=1\r\n'; rb3; check "#3213: a rollback removes a CRLF line" 'ok3'
+form f4 'NOEVIA_RUST_MCP_CALLS=\n'; rb3; check "#3213: a rollback removes an empty KEY=" 'ok3 && grep -q "\[<empty>\] -> \[-\]" <<<"$out"'
+form f5 'export NOEVIA_RUST_MCP_CALLS=1\n'; rb3; check "#3213: a rollback removes export KEY=1" 'ok3'
+form f6 'export NOEVIA_RUST_MCP_CALLS=\n'; rb3; check "#3213: a rollback removes export KEY=" 'ok3'
+form f7 '   NOEVIA_RUST_MCP_CALLS=1\n'; rb3; check "#3213: a rollback removes an indented line" 'ok3'
+form f8 '\tNOEVIA_RUST_MCP_CALLS = "1"\r\n'; rb3; check "#3213: a rollback removes a tab-indented, blank-padded, quoted CRLF line" 'ok3'
+form f9 'NOEVIA_RUST_MCP_CALLS=-\n'; rb3; check "#3213: a rollback removes KEY=- (a value that equals the absent marker)" 'ok3 && grep -q "\[<dash>\] -> \[-\]" <<<"$out"'
+form f10 'NOEVIA_RUST_MCP_CALLS=1\nexport NOEVIA_RUST_MCP_CALLS="2"\n  NOEVIA_RUST_MCP_CALLS=\n'; rb3; check "#3213: a rollback removes every KEY line when there are several" 'ok3'
+form f11 'NOEVIA_RUST_MCP_CALLS=1'; rb3; check "#3213: a rollback removes the last line of a .env with no final newline" 'ok3'
+form f12 'QA_LAST=9\n'; printf 'x' >/dev/null; sed -i "s/^QA_OTHER=2\$/QA_OTHER=2\nNOEVIA_RUST_MCP_CALLS=1/" "$A/config/.env"; base=$(grep -v "^$K3=" "$A/config/.env" | h /dev/stdin); rb3
+check "#3213: a KEY line in the middle of the file goes and every other line stays byte for byte" '[ $rc = 0 ] && [ "$(h "$A/config/.env")" = "$base" ] && grep -q "^# $K3=1 (a comment" "$A/config/.env" && grep -q "^QA_OTHER=2\$" "$A/config/.env" && grep -q "^  QA_INDENT=3\$" "$A/config/.env" && grep -q "^QA_LAST=9\$" "$A/config/.env"'
+form f13 'NOEVIA_RUST_MCP_CALLS=1\n'; printf 'QA_TAIL=1\r\n' >>"$A/config/.env"; base=$(grep -v "^$K3=" "$A/config/.env" | h /dev/stdin); rb3
+check "#3213: a CRLF line that stays is untouched" '[ $rc = 0 ] && [ "$(h "$A/config/.env")" = "$base" ] && grep -q "^QA_TAIL=1"$'"'"'\r'"'"'"$" "$A/config/.env"'
+form f14 'NOEVIA_RUST_MCP_CALLS=shadow\n'; run env ROLLBACK=1 bash "$K/switch.sh" "$K3" - 1
+check "#3213: a rollback with a label that is not the line's value is refused, nothing edited" '[ $rc != 0 ] && grep -q "switch_error=env_value_not_old" <<<"$out" && grep -q "^NOEVIA_RUST_MCP_CALLS=shadow" "$A/config/.env"'
+run env ROLLBACK=1 bash "$K/switch.sh" "$K3" - shadow
+check "#3213: switch.sh ROLLBACK=1 with the value as its label still works" '[ $rc = 0 ] && grep -q "^switch=verified $K3=\[-\]" <<<"$out"'
+form f15 'NOEVIA_RUST_MCP_CALLS=true\n'; rb3; check "#3213: a non-strict value still rolls back (#3208 kept)" 'ok3'
+setup f16; printf '# %s=1 only a comment\n  # %s=1\nNOEVIA_RUST_MCP_CALLS_OTHER=1\n' "$K3" "$K3" >>"$A/config/.env"; rb3
+check "#3213: a comment or another key that starts with the name is no switch line: nothing to roll back" '[ $rc = 64 ] && grep -q "${K3}_not_set" <<<"$out"'
+form f17 'NOEVIA_RUST_MCP_CALLS=1\n'; sed -i "/NOEVIA_RUST_MCP_CALLS: /d" "$C/docker-compose.override.yml"; obase=$(h "$C/docker-compose.override.yml"); rb3
+check "#3213: a .env line whose override line is already gone still rolls back (named, not refused)" 'ok3 && grep -q "^NOTE the override has 0 line" <<<"$out"'
+form f18 'NOEVIA_RUST_MCP_CALLS=1\n'; echo exited >"$FAKE/c/cowork-web-1/Status"; rb3
+check "#3213: a rollback still runs while web is not running" '[ $rc = 0 ] && grep -q "^switch=verified $K3=\[-\]" <<<"$out" && [ "$(h "$A/config/.env")" = "$base" ]'
+
 # ---------------- stamp.sh ----------------
 setup t1; run bash -c "echo 'body line' | bash '$K/stamp.sh' '$S/x.GATE' GATE"
 check "stamp.sh writes the clock time on the first line" '[ $rc = 0 ] && [ "$(head -1 "$S/x.GATE")" = "GATE written 2026-11-20T12:00:00Z on testhost" ] && grep -qx "body line" "$S/x.GATE"'
