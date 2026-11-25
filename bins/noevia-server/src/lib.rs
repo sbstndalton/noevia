@@ -43,6 +43,7 @@ pub mod chatgpt_status_routes;
 pub mod code_egress;
 pub mod code_facts;
 pub mod code_net;
+pub mod code_relay;
 pub mod code_routes;
 pub mod config;
 pub mod connector_routes;
@@ -702,6 +703,8 @@ pub struct App {
     /// port-15 step B: the turn fences' single owner, only with `NOEVIA_RUST_TURN_FENCE=1`
     /// (turn_fence_routes.rs; core step C calls them under the same switch).
     pub turn_fences: Option<Arc<turn_fence_routes::Owner>>,
+    /// The Code engine relay (code_relay.rs), set once at boot only with `NOEVIA_RUST_CODE_RELAY=1`.
+    pub code_relay: std::sync::OnceLock<Arc<code_relay::State>>,
     pub machines: Arc<machine_service::Service>,
     pub auto_roles: auto_roles_routes::Writer,
     /// Native in-process folder-scan cache (`NOEVIA_RUST_MODEL_MANAGER_SCAN=1`).
@@ -865,6 +868,7 @@ impl App {
         Arc::new(App {
             approvals,
             turn_fences,
+            code_relay: std::sync::OnceLock::new(),
             machines: Arc::new(machine_service::Service::default()),
             demand: Arc::new(snapshot::Demand::default()),
             drive,

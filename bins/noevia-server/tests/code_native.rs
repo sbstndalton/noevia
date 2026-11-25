@@ -317,11 +317,18 @@ enum Agent {
     Commit,
     /// Asks the recording's `npm test` permission and waits until the front hangs up.
     Ask,
+    /// Reads the engine its pinned opencode.json gives it (the relay), asks it for its models and one
+    /// completion (naming another model), then commits as [`Agent::Commit`].
+    Relay,
 }
 
 #[derive(Default)]
 struct Sandbox {
     prompts: usize,
+    /// The engine the agent was given (base URL, key), [`Agent::Relay`] only.
+    engine: Option<(String, String)>,
+    /// What the relay answered the agent: `GET models`, then `POST chat/completions`.
+    relayed: Vec<(u16, String)>,
     /// Connections accepted and not yet closed.
     open: usize,
 }
@@ -372,6 +379,9 @@ async fn sandbox(mode: Arc<Mutex<Agent>>, state: Arc<Mutex<Sandbox>>) -> SocketA
                             if mode == Agent::Ask {
                                 ask.clone()
                             } else {
+                                if mode == Agent::Relay {
+                                    use_the_engine(&tree, &state).await;
+                                }
                                 let t = PathBuf::from(&tree);
                                 tokio::task::spawn_blocking(move || {
                                     std::fs::write(
@@ -400,6 +410,113 @@ async fn sandbox(mode: Arc<Mutex<Agent>>, state: Arc<Mutex<Sandbox>>) -> SocketA
     addr
 }
 
+/// [`Agent::Relay`]: the agent's own calls to the engine noevia pinned for it.
+async fn use_the_engine(tree: &str, state: &Arc<Mutex<Sandbox>>) {
+    let pinned: Value = serde_json::from_str(
+        &std::fs::read_to_string(Path::new(tree).join("opencode.json")).unwrap(),
+    )
+    .unwrap();
+    let options = &pinned["provider"]["local"]["options"];
+    let (base, key) = (
+        options["baseURL"].as_str().unwrap().to_string(),
+        options["apiKey"].as_str().unwrap().to_string(),
+    );
+    state.lock().unwrap().engine = Some((base.clone(), key.clone()));
+    let client = reqwest::Client::new();
+    let models = client
+        .get(format!("{base}/models"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap();
+    let models = (models.status().as_u16(), models.text().await.unwrap());
+    let chat = client
+        .post(format!("{base}/chat/completions"))
+        .bearer_auth(&key)
+        .header("content-type", "application/json")
+        .body(json!({"model": "qa-agent-picked", "messages": [{"role": "user", "content": "QA hello"}]}).to_string())
+        .send()
+        .await
+        .unwrap();
+    let chat = (chat.status().as_u16(), chat.text().await.unwrap());
+    state.lock().unwrap().relayed.extend([models, chat]);
+}
+
+/// A synthetic inference machine (llama-server shaped) on 127.0.0.1: health, models, props and one
+/// completion. Every request is kept whole (head and body), to see what the relay forwarded.
+async fn machine(seen: Arc<Mutex<Vec<String>>>) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = listener.accept().await {
+            let seen = Arc::clone(&seen);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let head_end = loop {
+                    let Ok(n) = c.read(&mut chunk).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break i + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                let len = head
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                while buf.len() < head_end + len {
+                    let Ok(n) = c.read(&mut chunk).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                let whole = String::from_utf8_lossy(&buf).to_string();
+                let line = head.lines().next().unwrap_or("").to_string();
+                seen.lock().unwrap().push(whole);
+                let (status, text) = if line.starts_with("GET /health ") {
+                    (200, json!({"status": "ok"}).to_string())
+                } else if line.starts_with("GET /v1/models ") {
+                    (
+                        200,
+                        json!({"object": "list", "data": [{"id": "qa-code"}]}).to_string(),
+                    )
+                } else if line.starts_with("GET /props ") {
+                    (
+                        200,
+                        json!({"default_generation_settings": {"n_ctx": 32768}}).to_string(),
+                    )
+                } else if line.starts_with("POST /v1/chat/completions ") {
+                    (200, json!({"choices": [{"message": {"role": "assistant", "content": "QA relayed answer"}}]}).to_string())
+                } else {
+                    (404, "{}".to_string())
+                };
+                let out = format!("HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}", text.len());
+                let _ = c.write_all(out.as_bytes()).await;
+            });
+        }
+    });
+    addr
+}
+
+/// A loopback port nothing listens on.
+async fn free_port() -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    l.local_addr().unwrap().port()
+}
+
 // ── the front ───────────────────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, Default)]
@@ -412,6 +529,12 @@ struct Opts {
     facts: Option<&'static str>,
     /// The registry puts the Code role on an inference machine.
     code_machine: bool,
+    /// That machine is this synthetic one (else `qa-machine.invalid`, never reached).
+    machine: Option<SocketAddr>,
+    /// `NOEVIA_RUST_CODE_RELAY=1`.
+    relay: bool,
+    /// `CODE_ENGINE_RELAY_PORT` (a free loopback port, bound on 127.0.0.1, reached as `localhost`).
+    relay_port: Option<u16>,
     /// `NOEVIA_FEATURE_CODE_HARNESS=false` (on otherwise: the front reads the Code flag itself, area cw;
     /// the chat edge reads it for a Cowork start).
     harness_off: bool,
@@ -479,7 +602,10 @@ async fn rig(o: Opts) -> Rig {
             .unwrap()
             .execute(
                 "INSERT OR REPLACE INTO settings(key,value) VALUES('inference:machines',?1)",
-                [r#"{"version":1,"machines":[{"id":"qa-m","name":"QA machine","address":"http://qa-machine.invalid"}],"assignments":{"chatCode":{"machine":"qa-m","port":8080,"model":"qa-code"}}}"#],
+                [match o.machine {
+                    None => r#"{"version":1,"machines":[{"id":"qa-m","name":"QA machine","address":"http://qa-machine.invalid"}],"assignments":{"chatCode":{"machine":"qa-m","port":8080,"model":"qa-code"}}}"#.to_string(),
+                    Some(m) => format!(r#"{{"version":1,"machines":[{{"id":"qa-m","name":"QA machine","address":"http://127.0.0.1"}}],"assignments":{{"chatCode":{{"machine":"qa-m","port":{},"model":"qa-code"}}}}}}"#, m.port()),
+                }],
             )
             .unwrap();
     }
@@ -546,7 +672,20 @@ async fn rig(o: Opts) -> Rig {
     if let Some(mode) = o.facts {
         env.insert("NOEVIA_RUST_ENGINE_FACTS", mode.into());
     }
+    if o.relay {
+        env.insert("NOEVIA_RUST_CODE_RELAY", "1".into());
+    }
+    if let Some(port) = o.relay_port {
+        env.insert("CODE_ENGINE_RELAY_PORT", port.to_string());
+        env.insert("CODE_ENGINE_RELAY_BIND", "127.0.0.1".into());
+        env.insert("CODE_ENGINE_RELAY_HOST", "localhost".into());
+    }
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    // As main.rs boots it (the interface list is the loopback the test binds).
+    noevia_server::code_relay::boot(&app, &|k: &str| env.get(k).cloned(), || {
+        vec!["127.0.0.1".to_string()]
+    })
+    .await;
     tokio::spawn(serve(
         listener,
         app,
@@ -1744,6 +1883,178 @@ async fn a_cowork_start_for_another_account_s_project_is_not_found() {
         }
         assert!(r.asked("/internal/chat/cowork").is_empty());
         r.quiet().await;
+    })
+    .await;
+}
+
+// ── 6. the Code engine relay (NOEVIA_RUST_CODE_RELAY=1): a direct task on an inference machine ──
+
+const ON_A_MACHINE_409: &str = "inference machine";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_direct_task_on_a_machine_runs_through_the_relay_and_its_token_dies_with_the_run() {
+    within(async {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let m = machine(Arc::clone(&seen)).await;
+        let port = free_port().await;
+        let r = rig(Opts {
+            code_machine: true,
+            machine: Some(m),
+            relay: true,
+            relay_port: Some(port),
+            ..Opts::default()
+        })
+        .await;
+        *r.agent.lock().unwrap() = Agent::Relay;
+        let (status, started) = r
+            .start(json!({"repository": "qa-repo", "prompt": RUN}))
+            .await;
+        assert_eq!(status, 202, "{started}");
+        let task = started["taskId"].as_str().unwrap().to_string();
+        let end = r.ended(&task).await;
+        assert_eq!(end["status"], json!("completed"), "{end}");
+        assert_eq!(
+            r.engine_asked(),
+            0,
+            "on a machine core is not asked for the engine"
+        );
+
+        // The harness was given the relay, never the machine.
+        let (base, key) = r.sandbox.lock().unwrap().engine.clone().unwrap();
+        assert_eq!(base, format!("http://localhost:{port}/v1"));
+        assert!(key.starts_with("ncr_") && key.len() > 20, "a relay token");
+        let relayed = r.sandbox.lock().unwrap().relayed.clone();
+        assert_eq!(relayed[0].0, 200, "{relayed:?}");
+        let models: Value = serde_json::from_str(&relayed[0].1).unwrap();
+        assert_eq!(
+            models["data"][0]["id"],
+            json!("qa-code"),
+            "the task's one model"
+        );
+        assert_eq!(relayed[1].0, 200, "{relayed:?}");
+        assert!(relayed[1].1.contains("QA relayed answer"), "{relayed:?}");
+
+        // The machine saw the completion with the model forced and no credential.
+        let got = seen.lock().unwrap().clone();
+        let chat = got
+            .iter()
+            .find(|w| w.starts_with("POST /v1/chat/completions "))
+            .expect("the completion reached the machine");
+        assert!(chat.contains(r#""model":"qa-code""#), "{chat}");
+        assert!(
+            !chat.contains("qa-agent-picked"),
+            "the agent's own model never reaches the machine"
+        );
+        assert!(
+            !chat.to_ascii_lowercase().contains("authorization"),
+            "{chat}"
+        );
+        assert!(!chat.contains(&key), "the relay token never leaves web");
+
+        // The run is over: its token is refused, and nothing on file holds it.
+        let after = reqwest::Client::new()
+            .get(format!("{base}/models"))
+            .bearer_auth(&key)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(after.status().as_u16(), 401);
+        let journal = serde_json::to_string(&r.journal(&task)).unwrap();
+        assert!(!journal.contains(&key), "no token in the job journal");
+        // Without a token: 401 too.
+        let bare = reqwest::Client::new()
+            .get(format!("{base}/models"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bare.status().as_u16(), 401);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_refusal_fails_the_task_before_the_agent_runs() {
+    within(async {
+        // (a) the task names another model; (b) the machine does not answer; (c) no relay port.
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let up = machine(Arc::clone(&seen)).await;
+        let down: SocketAddr = format!("127.0.0.1:{}", free_port().await).parse().unwrap();
+        let cases: [(Option<SocketAddr>, Option<u16>, Value, &str); 3] = [
+            (
+                Some(up),
+                Some(free_port().await),
+                json!({"repository": "qa-repo", "prompt": RUN, "model": "qa-other"}),
+                "This task names qa-other, but the Code role runs qa-code on QA machine. One task runs on one model.",
+            ),
+            (
+                Some(down),
+                Some(free_port().await),
+                json!({"repository": "qa-repo", "prompt": RUN}),
+                "QA machine",
+            ),
+            (
+                Some(up),
+                None,
+                json!({"repository": "qa-repo", "prompt": RUN}),
+                "The Code role runs on QA machine, but the sandbox has no route to it: web needs CODE_ENGINE_RELAY_PORT (see the code-sandbox override). The task was not started.",
+            ),
+        ];
+        for (machine_at, port, body, words) in cases {
+            let r = rig(Opts {
+                code_machine: true,
+                machine: machine_at,
+                relay: true,
+                relay_port: port,
+                ..Opts::default()
+            })
+            .await;
+            *r.agent.lock().unwrap() = Agent::Relay;
+            let (status, started) = r.start(body).await;
+            assert_eq!(status, 202, "Node's run throws after the start answered: {started}");
+            let task = started["taskId"].as_str().unwrap().to_string();
+            let end = r.ended(&task).await;
+            assert_eq!(end["status"], json!("failed"), "{end}");
+            let error = r.last(&task, "job.failed")["error"].as_str().unwrap().to_string();
+            assert!(error.contains(words), "{error}");
+            assert_eq!(r.sandbox.lock().unwrap().prompts, 0, "the agent never ran");
+        }
+        assert!(
+            !seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|w| w.starts_with("POST ")),
+            "nothing was forwarded"
+        );
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn switch_off_a_machine_task_is_today_s_409_and_the_port_stays_unbound() {
+    within(async {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let m = machine(Arc::clone(&seen)).await;
+        let port = free_port().await;
+        let r = rig(Opts {
+            code_machine: true,
+            machine: Some(m),
+            relay: false,
+            relay_port: Some(port),
+            ..Opts::default()
+        })
+        .await;
+        let (status, refused) = r.run_once().await;
+        assert_eq!(status, 409, "{refused}");
+        assert!(refused.to_string().contains(ON_A_MACHINE_409), "{refused}");
+        assert!(
+            TcpStream::connect(("127.0.0.1", port)).await.is_err(),
+            "switch off: the front binds nothing"
+        );
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "the machine is never asked"
+        );
     })
     .await;
 }

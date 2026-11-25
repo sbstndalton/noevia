@@ -415,6 +415,10 @@ async fn server_main() -> ExitCode {
     if app.config.turn_fence {
         println!("{}", noevia_server::turn_fence_routes::STARTUP_LOG);
     }
+    // NOEVIA_RUST_CODE_RELAY=1: the Code engine relay's listener (code_relay.rs); never stops the start.
+    let get = |k: &str| std::env::var(k).ok();
+    noevia_server::code_relay::boot(&app, &get, noevia_server::code_relay::interface_addresses)
+        .await;
     if app.config.browser.refuse {
         println!("{}", noevia_server::browser_routes::REFUSE_STARTUP_LOG);
     }
