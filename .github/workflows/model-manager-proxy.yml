@@ -41,3 +41,7 @@ jobs:
         # Synthetic QA requests, scans, catalogues, roles and model-manager answers through server/routes/models.cjs
         # createModelRoutes with stubs of the outside world; no network.
         run: NOEVIA_CORE_CHECKOUT="$PWD/oracle-core" node crates/model-manager-proxy/tests/record_model_manager_proxy.cjs --check crates/model-manager-proxy/tests/fixtures/node-model-manager-proxy.v1.json
+      - name: The core's own benchmark sweep guard reproduces the committed recording
+        # server/benchmark-sweep-guard.cjs createSweepGuard under fake timers and scripted progress and hold answers
+        # (synthetic; no network, no model manager): recorded again from the pinned core and compared byte for byte.
+        run: NOEVIA_CORE_CHECKOUT="$PWD/oracle-core" node crates/model-manager-proxy/tests/record_sweep_guard.cjs --check crates/model-manager-proxy/tests/fixtures/node-sweep-guard.v1.json
