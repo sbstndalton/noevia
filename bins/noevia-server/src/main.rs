@@ -314,6 +314,8 @@ async fn server_main() -> ExitCode {
         noevia_server::secrets_rotate_routes::remember_start_keys(dir);
     }
     noevia_server::extraction::spawn(&app);
+    // Council p17-1: a sweep that outlived a restart, only with NOEVIA_RUST_SWEEP_GUARD (off).
+    noevia_server::sweep_host::start(&app);
     // sbstndalton/noevia#2153: every chat change journal entry carries this start.
     server_projects::journal::set_start_id(app.config.start_id.as_deref().unwrap_or(""));
     app.statics.warm();
@@ -521,6 +523,9 @@ async fn server_main() -> ExitCode {
     let worker_stop = stop_tx.clone();
     tokio::spawn(async move {
         terminated().await;
+        // Council p22-1 (p17-1 CONTINUE 2d): at the stop signal, before the drain, an adopt still
+        // waiting ends and takes no hold.
+        noevia_server::sweep_host::stop();
         let _ = stop_tx.send(true);
     });
     let drained = async {
