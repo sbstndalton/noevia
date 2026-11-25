@@ -395,6 +395,17 @@ check "#3217: the shipped row passes when the front and Core both read the key" 
 rm "$R/core/server/rust-code-executor.cjs"; rows
 check "#3217: and is refused when only the front reads it (rs without its core)" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_RUST_CODE_RELAY declared=both code_reads=front" <<<"$out"'
 
+# noevia-rs#539 / #3208: NOEVIA_RUST_CHAT_FACTS is read by the front only (chat_facts_native.rs; its strict ^1$ refusal lives in config.rs STRICT_ONE_SWITCHES), so the shipped row is `^1$ front`.
+check "CHAT_FACTS: the shipped web-switches.txt carries the NOEVIA_RUST_CHAT_FACTS row (^1\$, front) once" '[ "$(grep -c "^NOEVIA_RUST_CHAT_FACTS " "$kit/web-switches.txt")" = 1 ] && grep -qx "NOEVIA_RUST_CHAT_FACTS ^1\$ front" "$kit/web-switches.txt"'
+check "CHAT_FACTS: the key is not held (it is a plain front switch, flipped by switch.sh)" '! grep -q "NOEVIA_RUST_CHAT_FACTS" "$kit/held-switches.txt"'
+tree k2; grep '^NOEVIA_RUST_CHAT_FACTS ' "$kit/web-switches.txt" >"$S/ws.txt"
+printf 'pub const SWITCH: &str = "NOEVIA_RUST_CHAT_FACTS";\n' >>"$R/rs/bins/noevia-server/src/qa.rs"; : >"$S/sc.txt"; rows
+check "CHAT_FACTS: the shipped row passes when only the front reads the key" '[ $rc = 0 ] && grep -q "^row ok NOEVIA_RUST_CHAT_FACTS side=front" <<<"$out"'
+printf "const r = process.env.NOEVIA_RUST_CHAT_FACTS === '1';\n" >"$R/core/server/qa-facts.cjs"; rows
+check "CHAT_FACTS: and is refused when Core reads it too (a pair that needs its own row side)" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_RUST_CHAT_FACTS declared=front code_reads=both" <<<"$out"'
+rm "$R/core/server/qa-facts.cjs"; : >"$R/rs/bins/noevia-server/src/qa.rs"; rows
+check "CHAT_FACTS: and is refused when no code reads it (a pin without the switch)" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_RUST_CHAT_FACTS declared=front code_reads=none" <<<"$out"'
+
 run bash "$kit/check-switch-rows.sh" "$work/none"
 check "#2808: an unreadable tree is refused (exit 64)" '[ $rc = 64 ] && grep -q rows_error=tree_unreadable <<<"$out"'
 
