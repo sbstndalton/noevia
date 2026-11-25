@@ -32,6 +32,7 @@ use axum::http::{HeaderMap, Method, Request, Response, StatusCode};
 use axum::Router;
 use js_json::JValue;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -47,6 +48,8 @@ const MAX_BODY_BYTES: usize = 256 * 1024;
 const MAX_TOKEN_LEN: usize = 4096;
 /// How long a tools/list waits for core's diaryMcpWrite construction value at a paired start.
 const DIARY_SETTLE: Duration = Duration::from_secs(8);
+/// Logged once per process when that wait runs out (noevia#3209): the setting name only, no content, no account.
+pub const DIARY_SETTLE_LOG: &str = "noevia-server: noevia's own MCP tools waited 8 s for core to register features.diaryMcpWrite and it did not; the tool list uses the front's value until core does (logged once)";
 const RELAY_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_RELAY_REPLY: usize = 8 * 1024 * 1024;
 const CATALOGUE_JSON: &str = include_str!("mcp_internal_tools.v1.json");
@@ -561,6 +564,36 @@ fn to_response(r: Reply) -> Response<Body> {
     resp
 }
 
+/// The wait behind [`Ports::diary_write`]: ask `state` (value, settled) every `step` until it is settled or `settle`
+/// has passed, then answer the last value. The first time the wait runs out, in this process, `log` gets
+/// [`DIARY_SETTLE_LOG`] once (noevia#3209); a settled answer logs nothing.
+async fn settled_diary_write<F, Fut>(
+    mut state: F,
+    settle: Duration,
+    step: Duration,
+    logged: &AtomicBool,
+    log: impl Fn(&str),
+) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = (bool, bool)>,
+{
+    let until = std::time::Instant::now() + settle;
+    loop {
+        let (on, settled) = state().await;
+        if settled {
+            return on;
+        }
+        if std::time::Instant::now() >= until {
+            if !logged.swap(true, Ordering::SeqCst) {
+                log(DIARY_SETTLE_LOG);
+            }
+            return on;
+        }
+        tokio::time::sleep(step).await;
+    }
+}
+
 // ── Production wiring ───────────────────────────────────────────────────────────────────────────
 
 /// The front's ports over [`crate::App`].
@@ -574,15 +607,15 @@ impl Ports for AppPorts {
         // core lists diary_append from its start; while its registration is not readable yet (the first
         // seconds of a paired start) the front's value is only a placeholder, so wait for it a little
         // rather than answer a list without the tool (the discovery would keep that list).
-        let until = std::time::Instant::now() + DIARY_SETTLE;
-        loop {
-            let (on, settled) =
-                crate::mcp_discovery_backend::diary_mcp_write_state(&self.app).await;
-            if settled || std::time::Instant::now() >= until {
-                return on;
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        settled_diary_write(
+            || crate::mcp_discovery_backend::diary_mcp_write_state(&self.app),
+            DIARY_SETTLE,
+            Duration::from_millis(250),
+            &LOGGED,
+            |line| eprintln!("{line}"),
+        )
+        .await
     }
 
     fn storage_tools(&self) -> bool {
@@ -840,5 +873,36 @@ mod tests {
         assert_eq!(catalogue(false, false).len(), 9);
         assert_eq!(catalogue(true, false).len(), 10);
         assert_eq!(catalogue(false, true).len(), 15);
+    }
+
+    #[tokio::test]
+    async fn the_diary_write_wait_logs_once_when_it_runs_out_and_never_when_settled() {
+        let logged = AtomicBool::new(false);
+        let lines = Mutex::new(Vec::<String>::new());
+        let log = |l: &str| lines.lock().unwrap().push(l.to_owned());
+        let (ms30, ms5) = (Duration::from_millis(30), Duration::from_millis(5));
+        // settled at once: the value, no log, flag untouched
+        assert!(settled_diary_write(|| async { (true, true) }, ms30, ms5, &logged, &log).await);
+        assert!(lines.lock().unwrap().is_empty() && !logged.load(Ordering::SeqCst));
+        // settles on the third read: waits, no log
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let late = || {
+            let n = reads.fetch_add(1, Ordering::SeqCst) + 1;
+            async move { (false, n >= 3) }
+        };
+        assert!(!settled_diary_write(late, ms30, ms5, &logged, &log).await);
+        assert!(lines.lock().unwrap().is_empty());
+        // never settles: the placeholder value after the wait, ONE line, and not again on the next timeout
+        assert!(settled_diary_write(|| async { (true, false) }, ms30, ms5, &logged, &log).await);
+        assert!(settled_diary_write(|| async { (true, false) }, ms30, ms5, &logged, &log).await);
+        let got = lines.lock().unwrap().clone();
+        assert_eq!(got, [DIARY_SETTLE_LOG]);
+    }
+
+    #[test]
+    fn the_diary_write_timeout_line_names_the_setting_and_the_wait_and_carries_no_content() {
+        assert!(DIARY_SETTLE_LOG.contains("features.diaryMcpWrite"));
+        assert!(DIARY_SETTLE_LOG.contains(&format!("{} s", DIARY_SETTLE.as_secs())));
+        assert!(!DIARY_SETTLE_LOG.contains('{') && !DIARY_SETTLE_LOG.contains("token"));
     }
 }
