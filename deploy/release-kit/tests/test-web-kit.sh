@@ -387,6 +387,14 @@ printf "const o = env?.NOEVIA_QA_OPT === '1';\nconst p = process.env?.NOEVIA_QA_
 printf 'pub const P: &str = "NOEVIA_QA_PENV";\npub const C: &str = "NOEVIA_QA_CMT";\npub const X: &str = "NOEVIA_QA_OPTX";\n' >>"$R/rs/bins/noevia-server/src/qa.rs"
 printf 'NOEVIA_QA_OPT ^1$ both\nNOEVIA_QA_PENV ^1$ both\nNOEVIA_QA_OPTX ^1$ both\nNOEVIA_QA_CMT ^1$ both\n' >>"$S/ws.txt"; rows
 check "env?.KEY and process.env?.KEY are Core reads; env?.KEYX and a comment-only env?.KEY are not" '[ $rc = 1 ] && grep -q "^row ok NOEVIA_QA_OPT side=both" <<<"$out" && grep -q "^row ok NOEVIA_QA_PENV side=both" <<<"$out" && grep -q "^ROW_WRONG NOEVIA_QA_OPTX declared=both code_reads=front" <<<"$out" && grep -q "^ROW_WRONG NOEVIA_QA_CMT declared=both code_reads=front" <<<"$out"'
+# #3217: the shipped table carries NOEVIA_RUST_CODE_RELAY as a both-sides row, so a pair where only one side reads it is refused.
+check "#3217: the shipped web-switches.txt carries the NOEVIA_RUST_CODE_RELAY row (^1\$, both)" '[ "$(grep -c "^NOEVIA_RUST_CODE_RELAY " "$kit/web-switches.txt")" = 1 ] && grep -qx "NOEVIA_RUST_CODE_RELAY ^1\$ both" "$kit/web-switches.txt"'
+tree k1; grep '^NOEVIA_RUST_CODE_RELAY ' "$kit/web-switches.txt" >"$S/ws.txt"
+printf 'pub const K: &str = "NOEVIA_RUST_CODE_RELAY";\n' >>"$R/rs/bins/noevia-server/src/qa.rs"; printf "const r = process.env.NOEVIA_RUST_CODE_RELAY === '1';\n" >"$R/core/server/rust-code-executor.cjs"; : >"$S/sc.txt"; rows
+check "#3217: the shipped row passes when the front and Core both read the key" '[ $rc = 0 ] && grep -q "^row ok NOEVIA_RUST_CODE_RELAY side=both" <<<"$out"'
+rm "$R/core/server/rust-code-executor.cjs"; rows
+check "#3217: and is refused when only the front reads it (rs without its core)" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_RUST_CODE_RELAY declared=both code_reads=front" <<<"$out"'
+
 run bash "$kit/check-switch-rows.sh" "$work/none"
 check "#2808: an unreadable tree is refused (exit 64)" '[ $rc = 64 ] && grep -q rows_error=tree_unreadable <<<"$out"'
 
