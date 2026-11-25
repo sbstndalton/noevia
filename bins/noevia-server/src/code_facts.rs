@@ -90,6 +90,17 @@ async fn roles(app: &Arc<App>, user: &str) -> JValue {
     .unwrap_or(JValue::Null)
 }
 
+/// `codeTargetFrom(chatMachines, autoRoles)` for `user` now: the Code role's machine target, else the
+/// Smart role's when the roles name no Code model; `None` for this machine or a registry that does
+/// not read (the relay then refuses). Used by the Code engine relay (code_relay.rs).
+pub async fn machine_target(app: &Arc<App>, user: &str) -> Option<JValue> {
+    let machines = machine_service::read(app).await.ok()?;
+    let roles = roles(app, user).await;
+    code::code_target(|r| checked(registry::target(&machines, r)), || Some(roles))
+        .ok()
+        .filter(JValue::truthy)
+}
+
 /// What the front's answer was built from, besides the project and the tune state.
 struct Read {
     machines: Option<serde_json::Value>,

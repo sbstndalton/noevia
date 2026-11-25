@@ -25,6 +25,9 @@ pub struct Config {
     /// NOEVIA_RUST_TURN_FENCE=1 (port-15 step B): the front routes `/v1/turn-fence/*` on the store
     /// listener (turn_fence_routes.rs). Strict: unset, empty or `0` off; `1` on; else no start.
     pub turn_fence: bool,
+    /// NOEVIA_RUST_CODE_RELAY=1: the front owns the Code engine relay (code_relay.rs). Strict: unset, empty
+    /// or `0` off; `1` on; else no start.
+    pub code_relay: bool,
     /// Node's address and the store token, for the turn fences' closed-push.
     pub turn_fence_node: (String, Option<String>),
     pub host: String,
@@ -521,6 +524,8 @@ impl Config {
         let turn_fence = crate::turn_fence_routes::parse_switch(
             get(crate::turn_fence_routes::SWITCH).as_deref(),
         )?;
+        let code_relay =
+            crate::code_relay::parse_switch(get(crate::code_relay::SWITCH).as_deref())?;
         let model_manager = crate::model_manager_routes::Settings::from_lookup(&get);
         let model_manager_scan_native = crate::model_manager_scan::parse_switch(
             get(crate::model_manager_scan::SWITCH).as_deref(),
@@ -588,6 +593,7 @@ impl Config {
                 get("NOEVIA_PROJECT_STORE_TOKEN"),
             ),
             turn_fence,
+            code_relay,
             turn_fence_node: (
                 format!("http://{}", upstream.authority()),
                 get("NOEVIA_PROJECT_STORE_TOKEN"),
@@ -703,7 +709,7 @@ pub const ADMISSION_LATCH: &str = "NOEVIA_RUST_ADMISSION_LATCH";
 /// parser lets a misspelling fall back to off). An operator who writes `true`, `on`, ` 1` or `2` would otherwise get
 /// the switch silently OFF, and believe it on. Unset, empty, `0` and `1` are the only readings; anything else
 /// refuses startup, naming the variable only (never the value). Switches that already refuse a bad value in their
-/// own parser (CHAT_PREPARE, AUTO_ROLES_NATIVE, BROWSER_REFUSE, FRAMING_SETTINGS, TURN_FENCE, MODEL_MANAGER_SCAN,
+/// own parser (CHAT_PREPARE, AUTO_ROLES_NATIVE, BROWSER_REFUSE, FRAMING_SETTINGS, TURN_FENCE, CODE_RELAY, MODEL_MANAGER_SCAN,
 /// CHAT_SAVES, USAGE_WRITES, INFERENCE_BUDGET, FRONT_ONLY) are not repeated here. MODEL_DECIDER is left out on purpose:
 /// it is ON by default and a bad value fails closed to off with a log line (reviewed, its own test). A reader of a new `^1$` switch
 /// that compares with `1` belongs in this list in the same change.

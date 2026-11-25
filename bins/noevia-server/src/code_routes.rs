@@ -811,6 +811,7 @@ async fn resolve(
     project: String,
     record: JValue,
     native: Arc<std::sync::atomic::AtomicBool>,
+    named: Option<String>,
 ) -> Result<Resolved, Fail> {
     let down = || fail(503, UNAVAILABLE);
     // The whole native answer (registry, roles file, settings, core's tune state) has one deadline:
@@ -822,9 +823,16 @@ async fn resolve(
     .await
     .map_err(|_| down())?
     .map_err(|_| down())?;
-    if facts.get("machine").as_bool() == Some(true) {
-        return Err(fail(409, ON_A_MACHINE));
-    }
+    let on_a_machine = facts.get("machine").as_bool() == Some(true);
+    // Switch off (or no relay client): the old 409. On: the relay below.
+    let relay = if on_a_machine {
+        match app.code_relay.get() {
+            Some(relay) if app.config.code_relay => Some(Arc::clone(relay)),
+            _ => return Err(fail(409, ON_A_MACHINE)),
+        }
+    } else {
+        None
+    };
     // The front's own answer, used for a start that goes on (code_facts.rs marker).
     native.store(true, std::sync::atomic::Ordering::Relaxed);
     let e = facts.get("engine");
@@ -841,9 +849,36 @@ async fn resolve(
         admission: app.config.research.admission(),
         rt: tokio::runtime::Handle::current(),
     };
+    let Some(relay) = relay else {
+        return Ok(Resolved {
+            engine: Some(engine),
+            inference: Some(Arc::new(gate)),
+            context: facts.get("context").as_str().unwrap_or("").to_string(),
+            facts: Some(facts),
+        });
+    };
+    // A direct task on a machine (code-harness.cjs runExecutor's `relay.open`): the harness's engine
+    // is the relay. A refusal fails the task's job when its run enters the gate, as Node's run throws.
+    let opened = relay.open(&user, &project, named.as_deref()).await;
+    let engine = match &opened {
+        Ok(o) => Engine {
+            base_url: Some(o.base_url.clone()),
+            api_key: Some(o.token.clone()),
+            model: Some(o.model.clone()),
+            context_tokens: o.context_tokens,
+        },
+        Err(_) => Engine::default(),
+    };
+    let gate = FrontGate {
+        model: engine.model.clone().unwrap_or_else(|| "code".into()),
+        ..gate
+    };
     Ok(Resolved {
         engine: Some(engine),
-        inference: Some(Arc::new(gate)),
+        inference: Some(Arc::new(crate::code_relay::RelayGate::new(
+            Arc::new(gate),
+            opened,
+        ))),
         context: facts.get("context").as_str().unwrap_or("").to_string(),
         facts: Some(facts),
     })
@@ -881,6 +916,12 @@ async fn start(
     let (app, rt) = (Arc::clone(app), tokio::runtime::Handle::current());
     let native = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = Arc::clone(&native);
+    // The model the task names (code-service.cjs `body.model`): the relay refuses another one.
+    let named = match body.get("model") {
+        JValue::Str(m) if !m.is_empty() => Some(m.clone()),
+        v if v.truthy() => wtf16::stringify(v),
+        _ => None,
+    };
     tokio::task::spawn_blocking(move || {
         let _held = permit;
         let project = Project {
@@ -894,6 +935,7 @@ async fn start(
                 project_id.clone(),
                 record.clone(),
                 Arc::clone(&flag),
+                named.clone(),
             ))
         };
         service.start(&dir, Some(&user), &project, &resolve, &body)
