@@ -68,7 +68,7 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
   every preflight backup file before it commits, and records the commit; run again after a failure past that point,
   it resumes (recreate and checks only) when the committed files are unchanged.
 - **Held switches (#3200).** `held-switches.txt` lists keys that must stay out of the live `.env` until their flip is approved
-  (today `NOEVIA_RUST_SUPERVISOR`, `NOEVIA_RUST_SUPERVISOR_ACK`, `NOEVIA_RUST_SUPERVISOR_NODE`: read by the web container's start
+  (PB22: only `NOEVIA_RUST_SUPERVISOR_NODE`; `NOEVIA_RUST_SUPERVISOR` and `NOEVIA_RUST_SUPERVISOR_ACK` were released in this kit and may be set together by the flip runner's SUPERVISOR+ACK chain, last in the flip order #3249; the three keys are read by the web container's start
   script, so a value in `.env` would act at the next recreate with no kit step in between). A forward `switch.sh` refuses to set one
   (`held_switch_refused`) and refuses to run at all while the `.env` carries one (`env_carries_held_switch:<keys>`); removing one
   (`rollback-switch.sh`) always works. A table that is missing or malformed refuses. A cutover or host check calls
@@ -140,3 +140,14 @@ outside `[A-Za-z0-9_./:@+,-]`, is refused. See `kit.conf.example`.
 | `DIARY_STATE` | backup, manifest, rollback-diary | the Diary data (`$APPDATA/state/diary`) |
 | `BACKUP_ROOT`, `DIARY_BACKUP_PREFIX` | backup-diary | where stop-backups go (`/mnt/disk3/noevia-backups`, `diary-backup`) |
 | `DIARY_HEALTH_URL` | Diary scripts | the Diary health URL as the web reaches it (`http://diary:8010/api/health`) |
+
+### Code relay setup (#3221, PB22; nothing is set by this kit)
+
+`CODE_ENGINE_RELAY_PORT` is a deployment value, not a switch, but it goes through the same machinery: `web-switches.txt` carries the row
+`CODE_ENGINE_RELAY_PORT ^[1-9][0-9]{3,4}$ both` (both sides read it: Core's own relay and the front's, `rs/crates/code-engine-relay`), so
+`switch.sh CODE_ENGINE_RELAY_PORT <port> -` sets exactly one `.env` line and one web override line (`CODE_ENGINE_RELAY_PORT: ${CODE_ENGINE_RELAY_PORT:-}`,
+the same line the code-sandbox override example `deploy/examples/code-sandbox.override.yml` gives web), with its DRY and its `rollback-switch.sh`. The
+code-sandbox side needs no further file: the live override already has the `code` network with web's `egress` alias, and the sandbox reaches the relay only
+on that network. Today the key is unset, so there is no relay (a Code task on an inference machine refuses to start: `machineRelayOff`). Order for the
+relay flip (#3249): set the port first (Core's Node relay then listens on it: a visible change, its own DRY and watch), then `NOEVIA_RUST_CODE_RELAY=1`
+(the front takes the port over, Core binds nothing). Removing the port (`rollback-switch.sh`) goes back to no relay. This kit does not set either.

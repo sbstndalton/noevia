@@ -15,3 +15,7 @@ NOEVIA_RUST_MODEL_MANAGER rs/bins/noevia-server/src/model_manager_routes.rs pub 
 NOEVIA_RUST_MODEL_MANAGER core/server/rust-model-manager-proxy.cjs const SWITCH = 'NOEVIA_RUST_MODEL_MANAGER';
 NOEVIA_RUST_PROJECT_WRITE rs/bins/noevia-server/src/text_write_op.rs
 NOEVIA_RUST_PROJECT_WRITE core/server/index.cjs NOEVIA_RUST_PROJECT_WRITE
+NOEVIA_RUST_SWEEP_GUARD rs/bins/noevia-server/src/sweep_host.rs pub const SWITCH: &str = "NOEVIA_RUST_SWEEP_GUARD";
+NOEVIA_RUST_SWEEP_GUARD core/server/rust-model-manager-proxy.cjs const SWEEP_SWITCH = 'NOEVIA_RUST_SWEEP_GUARD';
+NOEVIA_RUST_CHAT_PREPARE_IMAGES rs/bins/noevia-server/src/chat_prepare_native.rs pub const IMAGES_SWITCH: &str = "NOEVIA_RUST_CHAT_PREPARE_IMAGES";
+NOEVIA_RUST_MODEL_FACTS rs/bins/noevia-server/src/model_facts_native.rs pub const SWITCH: &str = "NOEVIA_RUST_MODEL_FACTS";
