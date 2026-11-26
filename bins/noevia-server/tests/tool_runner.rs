@@ -573,7 +573,9 @@ fn both_switches_are_off_by_default_strict_and_never_echo_a_value() {
         (noevia_server::chat_grants::SWITCH, "true"),
         (noevia_server::chat_grants::SWITCH, "qa-secret-value"),
     ] {
-        let refused = lookup(&[(key, bad)]).err().expect("no start");
+        let Err(refused) = lookup(&[(key, bad)]) else {
+            panic!("started with a bad {key}")
+        };
         let text = format!("{refused:?}");
         assert!(text.contains(key), "{text}");
         assert!(!text.contains("qa-secret"), "{text}");
