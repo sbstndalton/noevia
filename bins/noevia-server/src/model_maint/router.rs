@@ -91,6 +91,15 @@ impl Router {
         &self.base
     }
 
+    /// SSE stream request to `${base}/models/sse` (download tracker, no redirects/proxy).
+    pub(crate) fn sse_request(&self) -> reqwest::RequestBuilder {
+        let mut request = self.client.get(format!("{}/models/sse", self.base));
+        if let Some(authorization) = &self.authorization {
+            request = request.header(AUTHORIZATION, authorization.clone());
+        }
+        request
+    }
+
     /// #2286: build the image probe on this exact identity/admission target, with its credentials.
     /// The default chat provider may be a different engine and is never substituted here.
     pub(super) fn image_probe_request(

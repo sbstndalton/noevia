@@ -593,12 +593,23 @@ impl Account {
             )
             .await;
         match r {
-            Some((200, v)) => (
-                v.get("reason").and_then(Value::as_str).map(str::to_owned),
-                v.get("lastLoaded")
+            Some((200, v)) => {
+                let node_last = v
+                    .get("lastLoaded")
                     .and_then(Value::as_str)
-                    .map(str::to_owned),
-            ),
+                    .map(str::to_owned);
+                // #3261: with NOEVIA_RUST_MODEL_FACTS=1 the front keeps last_loaded itself without
+                // pushing firstLoaded to Node; prefer the front's copy when set.
+                let last_loaded = if self.app.config.model_facts_native {
+                    self.app.config.maint.last_loaded().or(node_last)
+                } else {
+                    node_last
+                };
+                (
+                    v.get("reason").and_then(Value::as_str).map(str::to_owned),
+                    last_loaded,
+                )
+            }
             _ => (Some(NODE_UNREACHABLE.to_owned()), None),
         }
     }

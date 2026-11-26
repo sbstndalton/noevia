@@ -234,6 +234,18 @@ pub struct State {
     verdicts: Verdicts,
 }
 
+impl State {
+    /// True while a Rust-owned `/api/embedding` service PUT is in flight (`sv.mutations > 0`),
+    /// matching Core `embedding-service.cjs` `!!mutations` (#3280).
+    pub(crate) fn mutation_in_flight(&self) -> bool {
+        self.service
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mutations
+            > 0
+    }
+}
+
 /// `checkEmbeddingAddress`'s verdict: `Err((reason, transient))`.
 pub type Verdict = Result<(), (String, bool)>;
 

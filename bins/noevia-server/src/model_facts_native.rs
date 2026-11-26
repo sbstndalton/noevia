@@ -120,24 +120,44 @@ pub(crate) async fn embedding_service_status(app: &App) -> Option<EmbeddingServi
     let data_dir = app.config.data_dir.clone();
     let start_id = app.config.start_id.clone().unwrap_or_default();
     let now_ms = crate::identity::now_ms() as f64;
+    // #3280: Core's `embedding-service.cjs` marks status stale while a settings mutation is in
+    // flight (`!!mutations || intentPending`). Core refuses `/api/embedding` unconditionally
+    // (`rust-embedding-admin.cjs`), so all live service mutations run in Rust's
+    // `embedding_admin_routes.rs` (which increments `mutations` AND writes `done: false` to
+    // `embedding-service-intent.json` before the PUT). Check both signals here.
+    let in_flight = app.embedding_admin.mutation_in_flight();
 
     let (disk_status, pending) = if let Some(dir) = data_dir {
         let start = start_id.clone();
         tokio::task::spawn_blocking(move || {
-            let pending = intent_pending(&dir, &start, now_ms);
+            let pending = in_flight || intent_pending(&dir, &start, now_ms);
             let snap_status = if !start.is_empty() {
                 std::fs::read(dir.join("embedding-worker-status.json"))
                     .ok()
                     .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
                     .and_then(|val| {
-                        let snap =
-                            project_retrieval::policy::current_snapshot(&val, &start, now_ms)?;
-                        let service = snap.get("service")?;
-                        let at = snap.get("serviceAt")?.as_f64()?;
-                        if !at.is_finite() || at > now_ms {
+                        // #3278: if a worker snapshot for this process start exists, obey its
+                        // 15 s STALE_MS ceiling directly instead of falling back to model-loader
+                        // HTTP when the worker stops updating (matches embedding-service.cjs).
+                        let proto_ok = val.get("protocol").and_then(|v| v.as_str())
+                            == Some(project_retrieval::policy::SNAPSHOT_PROTOCOL);
+                        let start_ok = val.get("start").and_then(|v| v.as_str()) == Some(&start);
+                        if !proto_ok || !start_ok {
                             return None;
                         }
-                        let stale = (now_ms - at) > EMBED_STALE_MS || pending;
+                        let file_at = val.get("at").and_then(|v| v.as_f64())?;
+                        let service = val.get("service")?;
+                        let service_at = val.get("serviceAt").and_then(|v| v.as_f64())?;
+                        if !file_at.is_finite()
+                            || file_at > now_ms
+                            || !service_at.is_finite()
+                            || service_at > now_ms
+                        {
+                            return None;
+                        }
+                        let stale = (now_ms - file_at) > EMBED_STALE_MS
+                            || (now_ms - service_at) > EMBED_STALE_MS
+                            || pending;
                         parse_embedding_service_body(service, stale)
                     })
             } else {
@@ -146,9 +166,9 @@ pub(crate) async fn embedding_service_status(app: &App) -> Option<EmbeddingServi
             (snap_status, pending)
         })
         .await
-        .unwrap_or((None, false))
+        .unwrap_or((None, in_flight))
     } else {
-        (None, false)
+        (None, in_flight)
     };
 
     if let Some(st) = disk_status {

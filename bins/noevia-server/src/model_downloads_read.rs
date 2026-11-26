@@ -177,6 +177,9 @@ async fn facts(app: &App) -> Result<Vec<u8>, FactsFailure> {
 }
 
 pub async fn serve(app: &App) -> Response<Body> {
+    if app.config.download_tracker_native {
+        return crate::model_downloads_native::serve(app).await;
+    }
     let bytes = match facts(app).await {
         Ok(bytes) => bytes,
         Err(FactsFailure::Unavailable) => return unavailable(),

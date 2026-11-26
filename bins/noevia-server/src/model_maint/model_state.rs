@@ -8,6 +8,24 @@
 use super::Maint;
 use std::sync::Mutex;
 
+/// Strict opt-in switch: `1` skips the loopback `POST /internal/model-state/forget` call to Node
+/// after clearing the front's local `last_loaded` and `identities` cache; unset, empty or `0` keeps
+/// the loopback call byte-identically; any other value refuses startup without echoing the value.
+pub const FORGET_SWITCH: &str = "NOEVIA_RUST_MODEL_STATE_FORGET";
+
+/// Startup line printed once when `NOEVIA_RUST_MODEL_STATE_FORGET=1` (no secrets).
+pub const FORGET_STARTUP_LOG: &str =
+    "noevia-server: Rust owns model state forget (NOEVIA_RUST_MODEL_STATE_FORGET=1)";
+
+/// Strict opt-in parser for [`FORGET_SWITCH`].
+pub fn parse_forget_switch(raw: Option<&str>) -> Result<bool, String> {
+    match raw {
+        None | Some("") | Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        Some(_) => Err(format!("{FORGET_SWITCH} must be unset, 0 or 1")),
+    }
+}
+
 /// The model named as the no-model-selected default.
 #[derive(Debug, Default)]
 pub struct LastLoaded(Mutex<Option<String>>);

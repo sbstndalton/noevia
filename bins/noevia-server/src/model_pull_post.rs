@@ -325,6 +325,22 @@ impl model_pull::Host for FrontPull {
     }
 
     fn downloads_requested(&mut self, checkpoint: &JValue) -> Result<(), Answered> {
+        if self.app.config.download_tracker_native {
+            let recorded = Self::tracked_model(checkpoint)
+                .is_some_and(|model| self.app.download_tracker.requested(model));
+            if recorded {
+                return Ok(());
+            }
+            log(&JValue::obj([
+                ("event", JValue::from("pull.requested_unrecorded")),
+                ("rejectedSent", JValue::Bool(false)),
+                ("connected", JValue::Bool(true)),
+            ]));
+            return Err(Answered {
+                status: 503,
+                message: NOT_RECORDED.into(),
+            });
+        }
         let told = match Self::tracked_model(checkpoint) {
             Some(model) => {
                 let told = self.tell(DOWNLOADS_REQUESTED, model);
@@ -354,6 +370,17 @@ impl model_pull::Host for FrontPull {
     }
 
     fn downloads_rejected(&mut self, checkpoint: &JValue) {
+        if self.app.config.download_tracker_native {
+            if let Some(model) = Self::tracked_model(checkpoint) {
+                self.app.download_tracker.rejected(model);
+            } else {
+                log(&JValue::obj([(
+                    "event",
+                    JValue::from("pull.rejected_unrecorded"),
+                )]));
+            }
+            return;
+        }
         let told = Self::tracked_model(checkpoint).map(|m| self.tell(DOWNLOADS_REJECTED, m));
         if told != Some(Told::Recorded) {
             log(&JValue::obj([(

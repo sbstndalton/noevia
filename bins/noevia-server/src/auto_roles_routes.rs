@@ -1048,16 +1048,19 @@ pub async fn clear_role_references(
 /// `nodeCleared` is false when Core did not answer (an older Core keeps its copy until restart).
 pub(crate) async fn forget_model(app: &App, name: &str) -> serde_json::Value {
     let cleared = app.config.maint.forget_model_local(name);
-    let node_cleared = app
-        .config
-        .research
-        .node_call(
-            "/internal/model-state/forget",
-            &serde_json::json!({ "name": name }),
-            std::time::Duration::from_secs(5),
-        )
-        .await
-        .is_some_and(|(status, _)| status == 200);
+    let node_cleared = if app.config.model_state_forget_native {
+        false
+    } else {
+        app.config
+            .research
+            .node_call(
+                "/internal/model-state/forget",
+                &serde_json::json!({ "name": name }),
+                std::time::Duration::from_secs(5),
+            )
+            .await
+            .is_some_and(|(status, _)| status == 200)
+    };
     serde_json::json!({"lastLoadedCleared": cleared, "nodeCleared": node_cleared})
 }
 fn input_forget(raw: &[u8]) -> Option<String> {

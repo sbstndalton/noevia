@@ -6,6 +6,19 @@
 //! - `POST /internal/inference-machines/ready` (Core `chat-machines.cjs` `ready`)
 //! - `POST /internal/inference-machines/probes` (Core `routes/inference-machines.cjs` `withUrls`
 //!   + `healthOf`, `machine-health.cjs`, `local-engine-target.cjs`)
+//!
+//! # Security posture (sbstndalton/noevia#3281)
+//! Matching Node's `machine-health.cjs` / `chat-machines.cjs`, machine probes deliberately do NOT
+//! enforce a port allow-list: an administrator may configure an inference machine on any local
+//! `host:port`, and probes issue `GET /health`, `/v1/models`, and `/props` to it.
+//! Active guards enforced on every probe:
+//! - Admin-only authentication (`401` anonymous, `403` non-admin member).
+//! - On-this-network DNS guard (`LocalOnly`, rejecting non-local/public targets).
+//! - `redirect::Policy::none()` and `no_proxy()` (no open-redirect SSRF or proxy pivots).
+//! - Bounded per-request timeouts and response-body caps.
+//! - Machine auth tokens sent strictly to the configured target origin only.
+//!
+//! Any future port allow-list is deferred until after Node removal to keep contract parity.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

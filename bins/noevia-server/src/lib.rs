@@ -110,6 +110,7 @@ pub mod mcp_tools;
 pub mod model_assignments;
 pub mod model_assignments_native;
 pub mod model_decider;
+pub mod model_downloads_native;
 pub mod model_downloads_read;
 pub mod model_facts_native;
 pub mod model_kind;
@@ -718,6 +719,8 @@ pub struct App {
     pub auto_roles: auto_roles_routes::Writer,
     /// Native in-process folder-scan cache (`NOEVIA_RUST_MODEL_MANAGER_SCAN=1`).
     pub model_scan_cache: Arc<model_manager_scan::ScanCache>,
+    /// Native in-process download tracker (`NOEVIA_RUST_DOWNLOAD_TRACKER=1`).
+    pub download_tracker: Arc<model_downloads_native::DownloadTracker>,
     /// The demand marker and the wait for Node's published snapshots (snapshot.rs).
     pub demand: Arc<snapshot::Demand>,
     /// Retrieval status of a front without Node (retrieval_health.rs, noevia#2988).
@@ -958,6 +961,11 @@ impl App {
             embedding_admin: embedding_admin_routes::State::default(),
             auto_roles: auto_roles_routes::Writer::default(),
             model_scan_cache: Arc::new(model_manager_scan::ScanCache::default()),
+            download_tracker: Arc::new(model_downloads_native::DownloadTracker::new(
+                config.download_tracker_native,
+                config.data_dir.as_deref(),
+                Arc::clone(&config.maint),
+            )),
             mtp_artifact: Arc::new(model_pull_routes::State::new(config.model_pull_hub.clone())),
             proxy: legacy_proxy::LegacyProxy::new(config.upstream.clone(), config.trust_proxy),
             statics: static_files::StaticFiles::new(config.dist.clone()),
