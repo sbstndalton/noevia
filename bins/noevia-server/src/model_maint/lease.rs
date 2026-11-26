@@ -371,6 +371,20 @@ impl Authority {
         self.lock().inferences
     }
 
+    /// Runs `take` only while no inference this front admitted is counted, in the one step the count
+    /// is read in: the table stays locked across `take`, so no inference is counted between the
+    /// check and what `take` does ([`Authority::enter_inference`] counts under the same lock).
+    /// `None`: one is running and `take` was not called. `take` must not ask this authority anything.
+    pub(crate) fn if_no_inference<T>(&self, take: impl FnOnce() -> T) -> Option<T> {
+        let state = self.lock();
+        if state.inferences > 0 {
+            return None;
+        }
+        let taken = take();
+        drop(state);
+        Some(taken)
+    }
+
     /// Takes the lease now, or refuses with [`Refusal::Busy`]. Check and set in one step.
     pub fn try_acquire(
         &self,
@@ -815,6 +829,55 @@ pub async fn answer_node(
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// noevia#3287: what is taken "while no inference runs" is taken in the step the count is read
+    /// in. Threads keep entering and leaving inferences (each marks itself live only while it is
+    /// counted); whenever the take runs, none is live.
+    #[test]
+    fn a_take_while_no_inference_runs_never_sees_one_counted() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let a = Authority::new();
+        let (live, stop) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                let (a, live, stop) = (a.clone(), Arc::clone(&live), Arc::clone(&stop));
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Acquire) {
+                        let counted = a.enter_inference().unwrap();
+                        live.fetch_add(1, Ordering::AcqRel);
+                        std::hint::spin_loop();
+                        live.fetch_sub(1, Ordering::AcqRel);
+                        drop(counted);
+                    }
+                })
+            })
+            .collect();
+        let (mut taken, mut refused) = (0u32, 0u32);
+        while taken < 2_000 && taken + refused < 2_000_000 {
+            match a.if_no_inference(|| live.load(Ordering::Acquire)) {
+                Some(seen) => {
+                    assert_eq!(seen, 0, "an inference was counted beside the take");
+                    taken += 1;
+                }
+                None => refused += 1,
+            }
+        }
+        stop.store(true, Ordering::Release);
+        for w in workers {
+            w.join().unwrap();
+        }
+        assert!(taken > 0, "never idle in {refused} tries");
+        // With one running the take is not called at all; without, it is.
+        let running = a.enter_inference().unwrap();
+        let mut called = false;
+        assert_eq!(a.if_no_inference(|| called = true), None);
+        assert!(!called);
+        drop(running);
+        assert_eq!(a.if_no_inference(|| 7), Some(7));
+    }
 
     /// Registers Node start `boot` at `started` and returns its origin.
     fn node(a: &Authority, boot: &str, started: u64) -> Origin {

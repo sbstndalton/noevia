@@ -105,6 +105,9 @@ pub struct GateLease {
 pub struct Target {
     pub machine: String,
     pub model: String,
+    /// Where that machine is (its name, address and port), for the holds that check its readiness
+    /// themselves. The latch compares `machine` and `model` only.
+    pub place: Option<crate::machines::Target>,
 }
 
 pub type Wait<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -128,12 +131,20 @@ pub trait Holds: Send + Sync + 'static {
     ) -> Option<Wait<'a, Result<GateLease, Fault>>>;
     /// `admitEngineModel(model, signal)`: the budget check, asked only without a gate.
     fn budget<'a>(&'a self, model: &'a str, gone: &'a Cancel) -> Wait<'a, Result<(), Fault>>;
-    /// `chatMachines?.target(role)`.
-    fn machine_target(&self, role: &str) -> Option<Target>;
+    /// Whether these holds take a machine's turn themselves (sbstndalton/noevia#3247 slice F,
+    /// `NOEVIA_RUST_ADMISSION_AUTHORITY`). False (the default): an ask that names a machine is never
+    /// given to this registry by [`crate::Admission`]; Node's latch is asked, as before.
+    fn machine_turns(&self) -> bool {
+        false
+    }
+    /// `chatMachines?.target(role)`: the role's machine now (`None`: it runs here). `Err`: the
+    /// registry could not be read, as Node's `target` throws it (`machinesUnavailable`).
+    fn machine_target<'a>(&'a self, role: &'a str) -> Wait<'a, Result<Option<Target>, Fault>>;
     /// `chatMachines.ready(target)`: `Err` carries its `error` (as `public`) and `code`.
     fn machine_ready<'a>(&'a self, target: &'a Target) -> Wait<'a, Result<(), Fault>>;
-    /// `chatMachines.beginTurn(machine)`.
-    fn begin_turn(&self, machine: &str) -> Leave;
+    /// `chatMachines.beginTurn(machine)`: the turn counted on that machine until the hold is
+    /// dropped. `Err`: it could not be counted, as Node's `beginTurn` throws it; nothing is counted.
+    fn begin_turn<'a>(&'a self, machine: &'a str) -> Wait<'a, Result<Leave, Fault>>;
     /// Whether Diary exchanges are admitted here (`diaryExchange` was given).
     fn diary(&self) -> bool;
     /// `diaryExchange.rateLimited(user)`.
@@ -215,6 +226,7 @@ async fn hold_machine(
     // The assignment moved since the front read it: say so rather than count a turn on the wrong machine.
     let target = holds
         .machine_target(role)
+        .await?
         .filter(|t| t.machine == machine && t.model == model)
         .ok_or_else(|| Fault::refusal(409, BUSY, None))?;
     holds.machine_ready(&target).await.map_err(|e| Fault {
@@ -227,8 +239,9 @@ async fn hold_machine(
                 .unwrap_or_else(|| "machineUnreachable".to_owned()),
         ),
     })?;
+    // Counted last: every refusal above holds nothing.
     Ok(Held {
-        release: vec![holds.begin_turn(machine)],
+        release: vec![holds.begin_turn(machine).await?],
         gate: None,
         header: None,
     })
@@ -494,6 +507,12 @@ impl Registry {
     /// How many latches are held.
     pub fn size(&self) -> usize {
         locked(&self.inner.state).latches.len()
+    }
+
+    /// Whether this registry's holds take a machine's turn ([`Holds::machine_turns`]), asked for
+    /// every such ask.
+    pub fn machine_turns(&self) -> bool {
+        self.inner.holds.machine_turns()
     }
 
     /// The authority's session changed (`authority.onChange`): what an earlier epoch latched, or

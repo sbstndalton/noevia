@@ -25,6 +25,9 @@ pub struct Service {
 struct Runtime {
     epoch: u64,
     turns: HashMap<String, String>,
+    /// machine id -> the turns this front counts itself (noevia#3247 slice F,
+    /// [`Service::begin_native_turn`]). Not Node's session's: a Node start does not clear them.
+    native_turns: HashMap<String, usize>,
     run: Option<Run>,
     active: Option<String>,
     ended_through: u64,
@@ -643,6 +646,11 @@ async fn operation(app: &Arc<App>, body: Value) -> Result<Value, registry::Refus
     })
 }
 pub fn router(store: crate::project_store::Store, app: Option<Arc<App>>) -> Router {
+    // noevia#3247 slice F: this front's own latch can take a machine's turn once it can reach the
+    // registry row and this service (inert unless NOEVIA_RUST_ADMISSION_AUTHORITY=1).
+    if let Some(app) = app.as_ref() {
+        crate::model_maint::machine_turns::bind(app);
+    }
     Router::new().route(
         "/v1/inference-machines",
         post(move |headers: HeaderMap, raw: Bytes| {
@@ -838,7 +846,7 @@ pub async fn start(app: &Arc<App>, body: &Value) -> Result<Value, registry::Refu
                 "A measurement is already running. Wait for it or stop it first.",
             ));
         }
-        if r.turns.values().any(|m| m == &machine) {
+        if machine_busy(r, &machine) {
             return Err(registry::fail(
                 409,
                 "machineBusy",
@@ -1367,6 +1375,141 @@ fn public_error(error: &reqwest::Error) -> bool {
     false
 }
 
+/// A turn this front could not count on a machine: a measurement there did not leave in time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnNotCounted;
+
+/// A turn this front counts itself on a machine ([`Service::begin_native_turn`]): given back when
+/// dropped, once.
+pub struct NativeTurn {
+    service: Arc<Service>,
+    machine: String,
+}
+impl Drop for NativeTurn {
+    fn drop(&mut self) {
+        let mut r = self
+            .service
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(n) = r.native_turns.get_mut(&self.machine) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                r.native_turns.remove(&self.machine);
+            }
+        }
+    }
+}
+impl Service {
+    /// chat-machines.cjs `beginTurn(machine)` for a turn this front admits itself (noevia#3247 slice
+    /// F), with what the `turnBegin` op does for Node's: the turn is counted on `machine` until the
+    /// guard is dropped, a measurement running on that machine is stopped (`interrupted`,
+    /// `chatTurn`), and the turn waits at most [`NATIVE_TURN_WAIT`] for the measurement's requests
+    /// to leave. `Err`: they did not leave in time; nothing stays counted. Needs no Node session.
+    /// Cancel-safe: dropping the future gives the count back.
+    pub async fn begin_native_turn(
+        self: &Arc<Self>,
+        machine: &str,
+    ) -> Result<NativeTurn, TurnNotCounted> {
+        let wait = {
+            let mut r = self.inner.lock().map_err(|_| TurnNotCounted)?;
+            *r.native_turns.entry(machine.to_owned()).or_insert(0) += 1;
+            let wait = if r
+                .run
+                .as_ref()
+                .is_none_or(|run| run.status["machine"]["id"] == machine)
+            {
+                r.active.clone()
+            } else {
+                None
+            };
+            if let Some(run) = r.run.as_mut() {
+                if run.status["state"] == "running" && run.status["machine"]["id"] == machine {
+                    run.status["state"] = "interrupted".into();
+                    run.status["code"] = "chatTurn".into();
+                    let _ = run.cancel.send(true);
+                }
+            }
+            wait
+        };
+        // From here the count is the guard's: a refusal or a dropped future gives it back.
+        let turn = NativeTurn {
+            service: Arc::clone(self),
+            machine: machine.to_owned(),
+        };
+        if let Some(id) = wait {
+            let left = tokio::time::timeout(NATIVE_TURN_WAIT, async {
+                loop {
+                    let active = match self.inner.lock() {
+                        Ok(r) => r.active.as_deref() == Some(id.as_str()),
+                        Err(_) => return false,
+                    };
+                    if !active {
+                        return true;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await;
+            if !matches!(left, Ok(true)) {
+                return Err(TurnNotCounted);
+            }
+        }
+        Ok(turn)
+    }
+
+    /// How many turns this front counts itself on `machine`.
+    pub fn native_turns(&self, machine: &str) -> usize {
+        self.inner
+            .lock()
+            .map(|r| r.native_turns.get(machine).copied().unwrap_or(0))
+            .unwrap_or(0)
+    }
+}
+/// How long a native turn waits for a measurement on its machine to leave (the `turnBegin` op's 2 s).
+pub const NATIVE_TURN_WAIT: Duration = Duration::from_secs(2);
+
+/// Whether `machine` answers a turn now: one Node counted in its session, or one this front counts
+/// itself. No measurement starts there meanwhile.
+fn machine_busy(r: &Runtime, machine: &str) -> bool {
+    r.turns.values().any(|m| m == machine) || r.native_turns.contains_key(machine)
+}
+
+#[cfg(test)]
+impl Service {
+    fn test_lock(&self) -> std::sync::MutexGuard<'_, Runtime> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A measurement runs on `machine` and does not leave until [`Service::test_idle`].
+    pub(crate) fn test_measuring(&self, machine: &str) {
+        let (cancel, _) = tokio::sync::watch::channel(false);
+        let mut r = self.test_lock();
+        r.active = Some("qa-run".into());
+        r.run = Some(Run {
+            status: json!({"id":"qa-run","state":"running","machine":{"id":machine}}),
+            cancel,
+        });
+    }
+
+    /// No measurement runs.
+    pub(crate) fn test_idle(&self) {
+        let mut r = self.test_lock();
+        r.active = None;
+        r.run = None;
+    }
+
+    /// The measurement's state word (null: none).
+    pub(crate) fn test_run_state(&self) -> Value {
+        let r = self.test_lock();
+        r.run
+            .as_ref()
+            .map_or(Value::Null, |run| run.status["state"].clone())
+    }
+}
+
 struct TurnGuard {
     service: Arc<Service>,
     epoch: u64,
@@ -1390,6 +1533,85 @@ impl Drop for TurnGuard {
 mod cancellation_tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    /// noevia#3247 slice F: the turns this front counts itself.
+    #[tokio::test(start_paused = true)]
+    async fn a_native_turn_is_counted_until_dropped_and_stops_a_measurement_there() {
+        let service = Arc::new(Service::default());
+        // No Node session is needed (epoch 0), and nothing runs: counted at once.
+        let a = service.begin_native_turn("qa-m1").await.unwrap();
+        let b = service.begin_native_turn("qa-m1").await.unwrap();
+        let other = service.begin_native_turn("qa-m2").await.unwrap();
+        assert_eq!(
+            (service.native_turns("qa-m1"), service.native_turns("qa-m2")),
+            (2, 1)
+        );
+        assert!(machine_busy(&service.inner.lock().unwrap(), "qa-m1"));
+        drop(a);
+        assert_eq!(service.native_turns("qa-m1"), 1);
+        assert!(machine_busy(&service.inner.lock().unwrap(), "qa-m1"));
+        drop(b);
+        drop(other);
+        assert_eq!(
+            (service.native_turns("qa-m1"), service.native_turns("qa-m2")),
+            (0, 0)
+        );
+        {
+            let r = service.inner.lock().unwrap();
+            assert!(!machine_busy(&r, "qa-m1") && r.native_turns.is_empty());
+        }
+        // A Node turn of its session still makes the machine busy, and is not this front's count.
+        service
+            .inner
+            .lock()
+            .unwrap()
+            .turns
+            .insert("node-turn".into(), "qa-m1".into());
+        assert!(machine_busy(&service.inner.lock().unwrap(), "qa-m1"));
+        assert_eq!(service.native_turns("qa-m1"), 0);
+        service.inner.lock().unwrap().turns.clear();
+
+        // A measurement on that machine is told to stop, and the turn waits for it to leave.
+        service.test_measuring("qa-m1");
+        let mut stopped = {
+            let r = service.inner.lock().unwrap();
+            r.run.as_ref().unwrap().cancel.subscribe()
+        };
+        let leaving = {
+            let service = service.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                service.inner.lock().unwrap().active = None;
+            })
+        };
+        let turn = service.begin_native_turn("qa-m1").await.unwrap();
+        leaving.await.unwrap();
+        assert!(*stopped.borrow_and_update());
+        assert_eq!(service.test_run_state(), json!("interrupted"));
+        assert_eq!(
+            service.inner.lock().unwrap().run.as_ref().unwrap().status["code"],
+            "chatTurn"
+        );
+        assert_eq!(service.native_turns("qa-m1"), 1);
+        drop(turn);
+
+        // A measurement on another machine is neither stopped nor waited for.
+        service.test_measuring("qa-m2");
+        let turn = service.begin_native_turn("qa-m1").await.unwrap();
+        assert_eq!(service.test_run_state(), json!("running"));
+        drop(turn);
+
+        // One that does not leave within the wait: refused, and nothing stays counted.
+        service.test_measuring("qa-m1");
+        let started = tokio::time::Instant::now();
+        assert!(service.begin_native_turn("qa-m1").await.is_err());
+        let waited = started.elapsed();
+        assert!(
+            waited >= NATIVE_TURN_WAIT && waited < NATIVE_TURN_WAIT + Duration::from_millis(100),
+            "{waited:?}"
+        );
+        assert_eq!(service.native_turns("qa-m1"), 0);
+        assert!(!machine_busy(&service.inner.lock().unwrap(), "qa-m1"));
+    }
     #[tokio::test]
     async fn a_run_reservation_is_released_when_its_future_is_aborted_before_or_after_poll() {
         for poll in [false, true] {

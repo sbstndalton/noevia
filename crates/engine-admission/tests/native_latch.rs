@@ -16,6 +16,17 @@ struct Counted {
     closed: AtomicBool,
     queue: AtomicBool,
     machine_asked: AtomicBool,
+    /// These holds take a machine's turn themselves (noevia#3247 slice F).
+    machines: AtomicBool,
+    /// The machine registry cannot be read.
+    unreadable: AtomicBool,
+    /// The machine does not answer its readiness check until this is cleared.
+    unready: AtomicBool,
+    /// The readiness check never answers.
+    stalled: AtomicBool,
+    /// The turn cannot be counted.
+    uncounted: AtomicBool,
+    turns: Arc<AtomicUsize>,
 }
 
 impl Counted {
@@ -25,6 +36,16 @@ impl Counted {
         Leave::new(move || {
             held.fetch_sub(1, Ordering::SeqCst);
         })
+    }
+
+    /// What Node's native machines client throws when the front's registry gives no answer.
+    fn unavailable() -> Fault {
+        Fault {
+            status: Some(503),
+            message: Some("Inference machines are unavailable.".into()),
+            public: None,
+            code: Some("machinesUnavailable".into()),
+        }
     }
 
     fn tuning() -> Fault {
@@ -76,17 +97,54 @@ impl Holds for Counted {
         Box::pin(async { Ok(()) })
     }
 
-    fn machine_target(&self, _role: &str) -> Option<Target> {
+    fn machine_turns(&self) -> bool {
+        self.machines.load(Ordering::SeqCst)
+    }
+
+    fn machine_target<'a>(&'a self, role: &'a str) -> Wait<'a, Result<Option<Target>, Fault>> {
         self.machine_asked.store(true, Ordering::SeqCst);
-        None
+        Box::pin(async move {
+            if self.unreadable.load(Ordering::SeqCst) {
+                return Err(Self::unavailable());
+            }
+            Ok(
+                (self.machines.load(Ordering::SeqCst) && role == "smart").then(|| Target {
+                    machine: "m1".into(),
+                    model: "m".into(),
+                    place: None,
+                }),
+            )
+        })
     }
 
     fn machine_ready<'a>(&'a self, _target: &'a Target) -> Wait<'a, Result<(), Fault>> {
-        Box::pin(async { Ok(()) })
+        Box::pin(async move {
+            if self.stalled.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            if self.unready.load(Ordering::SeqCst) {
+                return Err(Fault {
+                    status: None,
+                    message: None,
+                    public: Some("QA machine is unreachable.".into()),
+                    code: Some("machineUnreachable".into()),
+                });
+            }
+            Ok(())
+        })
     }
 
-    fn begin_turn(&self, _machine: &str) -> Leave {
-        Leave::none()
+    fn begin_turn<'a>(&'a self, _machine: &'a str) -> Wait<'a, Result<Leave, Fault>> {
+        Box::pin(async move {
+            if self.uncounted.load(Ordering::SeqCst) {
+                return Err(Self::unavailable());
+            }
+            self.turns.fetch_add(1, Ordering::SeqCst);
+            let turns = Arc::clone(&self.turns);
+            Ok(Leave::new(move || {
+                turns.fetch_sub(1, Ordering::SeqCst);
+            }))
+        })
     }
 
     fn diary(&self) -> bool {
@@ -222,6 +280,167 @@ async fn a_machines_turn_is_still_nodes_to_latch() {
     assert_eq!(refused.status, 503);
     assert!(!rig.holds.machine_asked.load(Ordering::SeqCst));
     assert_eq!(rig.authority.held(), 0);
+}
+
+const MACHINE: Ask<'static> = Ask::Machine {
+    role: "smart",
+    machine: "m1",
+    model: "m",
+};
+
+fn turns(rig: &Rig) -> usize {
+    rig.holds.turns.load(Ordering::SeqCst)
+}
+
+/// noevia#3247 slice F: holds that take a machine's turn themselves are asked in this process, with no
+/// Node at all (nothing listens at the base address, there is no token and no Node session).
+#[tokio::test]
+async fn a_machines_turn_is_latched_here_when_the_holds_take_it() {
+    let rig = rig(Duration::from_millis(90));
+    rig.holds.machines.store(true, Ordering::SeqCst);
+    let lease = rig.admission.enter(MACHINE, &Cancel::new()).await.unwrap();
+    assert!(
+        lease.headers().is_empty(),
+        "a machine's turn has no queue lease"
+    );
+    assert_eq!((rig.registry.size(), turns(&rig), held(&rig)), (1, 1, 0));
+    // A second holder counts its own turn; giving one back leaves the other's.
+    let second = rig.admission.enter(MACHINE, &Cancel::new()).await.unwrap();
+    assert_eq!((rig.registry.size(), turns(&rig)), (2, 2));
+    lease.release().await;
+    assert_eq!((rig.registry.size(), turns(&rig)), (1, 1));
+    // The lease renews itself: well past one TTL it still holds its turn.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!((rig.registry.size(), turns(&rig)), (1, 1));
+    assert!(second.covered());
+    drop(second);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        (rig.registry.size(), turns(&rig), rig.authority.held()),
+        (0, 0, 0)
+    );
+}
+
+#[tokio::test]
+async fn a_machines_turn_refused_here_holds_nothing_and_is_not_asked_of_node() {
+    let rig = rig(Duration::from_millis(90));
+    rig.holds.machines.store(true, Ordering::SeqCst);
+    let ask = |machine: &'static str, model: &'static str| Ask::Machine {
+        role: "smart",
+        machine,
+        model,
+    };
+    let refused = |r: Result<engine_admission::Lease, engine_admission::Refused>| r.err().unwrap();
+    // The assignment moved since the caller read it: another machine, another model.
+    for moved in [ask("other", "m"), ask("m1", "other")] {
+        let r = refused(rig.admission.enter(moved, &Cancel::new()).await);
+        assert_eq!((r.status, r.code.as_deref()), (409, None));
+        assert_eq!(r.message, "The model is busy. Try again shortly.");
+    }
+    // Only the Smart role runs research.
+    let r = refused(
+        rig.admission
+            .enter(
+                Ask::Machine {
+                    role: "fast",
+                    machine: "m1",
+                    model: "m",
+                },
+                &Cancel::new(),
+            )
+            .await,
+    );
+    assert_eq!(
+        (r.status, r.message.as_str()),
+        (400, "Only the Smart role runs research.")
+    );
+    // The machine is not ready: its words and code.
+    rig.holds.unready.store(true, Ordering::SeqCst);
+    let r = refused(rig.admission.enter(MACHINE, &Cancel::new()).await);
+    assert_eq!(
+        (r.status, r.message.as_str(), r.code.as_deref()),
+        (
+            409,
+            "QA machine is unreachable.",
+            Some("machineUnreachable")
+        )
+    );
+    rig.holds.unready.store(false, Ordering::SeqCst);
+    // The turn cannot be counted: the busy words, the registry's code.
+    rig.holds.uncounted.store(true, Ordering::SeqCst);
+    let r = refused(rig.admission.enter(MACHINE, &Cancel::new()).await);
+    assert_eq!(
+        (r.status, r.message.as_str(), r.code.as_deref()),
+        (
+            503,
+            "The model is busy. Try again shortly.",
+            Some("machinesUnavailable")
+        )
+    );
+    rig.holds.uncounted.store(false, Ordering::SeqCst);
+    // The registry cannot be read: the same.
+    rig.holds.unreadable.store(true, Ordering::SeqCst);
+    let r = refused(rig.admission.enter(MACHINE, &Cancel::new()).await);
+    assert_eq!(
+        (r.status, r.code.as_deref()),
+        (503, Some("machinesUnavailable"))
+    );
+    assert_eq!(
+        (rig.registry.size(), turns(&rig), rig.authority.held()),
+        (0, 0, 0),
+        "no refusal left anything held"
+    );
+}
+
+#[tokio::test]
+async fn a_caller_that_leaves_during_the_readiness_check_counts_no_turn() {
+    let rig = rig(Duration::from_millis(90));
+    rig.holds.machines.store(true, Ordering::SeqCst);
+    rig.holds.stalled.store(true, Ordering::SeqCst);
+    let cancel = Cancel::new();
+    let asking = tokio::spawn({
+        let (admission, cancel) = (Arc::clone(&rig.admission), cancel.clone());
+        async move {
+            admission
+                .enter(MACHINE, &cancel)
+                .await
+                .err()
+                .map(|r| r.status)
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    cancel.cancel();
+    assert_eq!(asking.await.unwrap(), Some(499));
+    let asking = tokio::spawn({
+        let admission = Arc::clone(&rig.admission);
+        async move {
+            let _ = admission.enter(MACHINE, &Cancel::new()).await;
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    asking.abort();
+    let _ = asking.await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        (rig.registry.size(), turns(&rig), rig.authority.held()),
+        (0, 0, 0)
+    );
+}
+
+#[tokio::test]
+async fn a_machine_lease_whose_latch_ended_is_lost_and_its_turn_given_back() {
+    let rig = rig(Duration::from_millis(90));
+    rig.holds.machines.store(true, Ordering::SeqCst);
+    let lease = rig.admission.enter(MACHINE, &Cancel::new()).await.unwrap();
+    assert_eq!(turns(&rig), 1);
+    rig.registry.set_session(None);
+    assert_eq!((rig.registry.size(), turns(&rig)), (0, 0));
+    tokio::time::timeout(Duration::from_secs(2), lease.lost().cancelled())
+        .await
+        .expect("the lease is lost within a TTL");
+    drop(lease);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!((turns(&rig), rig.authority.held()), (0, 0));
 }
 
 #[tokio::test]

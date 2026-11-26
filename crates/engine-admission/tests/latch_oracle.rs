@@ -139,9 +139,9 @@ impl Holds for Synthetic {
         })
     }
 
-    fn machine_target(&self, _role: &str) -> Option<Target> {
+    fn machine_target<'a>(&'a self, _role: &'a str) -> Wait<'a, Result<Option<Target>, Fault>> {
         let machine = &self.spec["machine"];
-        machine.is_object().then(|| Target {
+        let target = machine.is_object().then(|| Target {
             machine: if machine["moved"] == true {
                 "other"
             } else {
@@ -149,7 +149,9 @@ impl Holds for Synthetic {
             }
             .to_owned(),
             model: "m".to_owned(),
-        })
+            place: None,
+        });
+        Box::pin(async move { Ok(target) })
     }
 
     fn machine_ready<'a>(&'a self, _target: &'a Target) -> Wait<'a, Result<(), Fault>> {
@@ -171,9 +173,11 @@ impl Holds for Synthetic {
         })
     }
 
-    fn begin_turn(&self, _machine: &str) -> Leave {
-        self.push("turn");
-        self.leave("turn-end")
+    fn begin_turn<'a>(&'a self, _machine: &'a str) -> Wait<'a, Result<Leave, Fault>> {
+        Box::pin(async move {
+            self.push("turn");
+            Ok(self.leave("turn-end"))
+        })
     }
 
     fn diary(&self) -> bool {

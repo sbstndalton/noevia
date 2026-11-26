@@ -26,7 +26,8 @@
 //!
 //! [`latch`] (sbstndalton/noevia#2972): the latch registry itself, ported. Where it is installed
 //! ([`latch::install`], the server's `NOEVIA_RUST_ADMISSION_LATCH=rust`), a lease is latched in this
-//! process and no Node call is made for it; a machine's turn is still Node's to count and is asked there.
+//! process and no Node call is made for it; a machine's turn is asked of Node unless the installed holds
+//! take it themselves ([`latch::Holds::machine_turns`], the server's `NOEVIA_RUST_ADMISSION_AUTHORITY=1`).
 //! Not installed (the default), every lease is latched by Node as before.
 //!
 //! [`machines`]: which machine serves a chat role, read from the settings row Node owns.
@@ -235,14 +236,18 @@ impl Admission {
     }
 
     /// The registry that latches `ask` in this process, if one does. A machine's turn (its assignment,
-    /// readiness and turn count are Node's memory, #1849/#1880) is always latched by Node.
+    /// readiness and turn count, #1849/#1880) is latched by Node unless the registry's holds take it
+    /// themselves ([`latch::Holds::machine_turns`], noevia#3247 slice F). Decided once per ask: an ask
+    /// given to this process's latch is never asked of Node afterwards.
     fn native_for(&self, ask: &Value) -> Option<latch::Registry> {
-        if ask.get("machine").is_some() {
+        let registry = self
+            .native
+            .clone()
+            .or_else(|| self.global.then(latch::installed).flatten().cloned())?;
+        if ask.get("machine").is_some() && !registry.machine_turns() {
             return None;
         }
-        self.native
-            .clone()
-            .or_else(|| self.global.then(latch::installed).flatten().cloned())
+        Some(registry)
     }
 
     pub fn with_authority(
