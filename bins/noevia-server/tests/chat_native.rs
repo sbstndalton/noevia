@@ -1334,6 +1334,8 @@ fn set_policy(data: &Path, user: &str, tool: &str, mode: &str) {
 /// council p31-1: the next fronts start with NOEVIA_RUST_CHAT_SAVES=1 and NOEVIA_RUST_USAGE_WRITES=1, so the
 /// turn's title and usage ops are the front's own (chat_saves.rs) and core's bridges for them are never called.
 static FRONT_SAVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Slice 1 (`NOEVIA_RUST_CHAT_BRIDGES=1`): the front's saves again, through the one switch.
+static FRONT_BRIDGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The four bridge calls the front makes none of with those switches on.
 /// Recorded turns the second pass leaves out: each is a first-time turn, and this process already learnt
 /// what it teaches when the first pass ran it (the memory is process-wide, as in the server).
@@ -1396,6 +1398,10 @@ async fn front_with(core: SocketAddr, extra: &[(&'static str, String)]) -> Front
     }
     if FRONT_SAVES.load(std::sync::atomic::Ordering::SeqCst) {
         env.insert("NOEVIA_RUST_CHAT_SAVES", "1".into());
+        env.insert("NOEVIA_RUST_USAGE_WRITES", "1".into());
+    }
+    if FRONT_BRIDGES.load(std::sync::atomic::Ordering::SeqCst) {
+        env.insert("NOEVIA_RUST_CHAT_BRIDGES", "1".into());
         env.insert("NOEVIA_RUST_USAGE_WRITES", "1".into());
     }
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
@@ -1892,6 +1898,36 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
     eprintln!(
         "front saves: {with_saves} recorded turns ran with the front's own title and usage ops"
     );
+    // Slice 1: the same turns with NOEVIA_RUST_CHAT_BRIDGES=1 (the one switch that includes the saves): core's four
+    // save bridges are never called either. A turn core's step supervisor was asked about is left out: the front
+    // answers that op from the decision service, which this harness does not run (the supervisor has its own
+    // oracle, chat_bridges_supervise_oracle.rs).
+    FRONT_BRIDGES.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut with_bridges = 0;
+    for case in &cases {
+        let name = case.get("name").as_str().unwrap().to_string();
+        let supervised = arr(case.get("stubs"))
+            .iter()
+            .any(|s| s.get("op").as_str() == Some("supervise"));
+        if SKIPPED.iter().any(|(n, _)| *n == name)
+            || SAVES_NOT_REPEATED.iter().any(|(n, _)| *n == name)
+            || only.as_ref().is_some_and(|o| *o != name)
+            || supervised
+            || case.get("input").get("titles").get("autoNamed") == &JValue::Bool(false)
+        {
+            continue;
+        }
+        with_bridges += 1;
+        match run_case(&fixture, case, &current, None, false, false).await {
+            Ok(()) => ran.push(format!("{name} (front bridges)")),
+            Err(e) => {
+                eprintln!("DIFFERS {name} (front bridges): {e}");
+                failures.push(format!("{name} (front bridges): {e}"));
+            }
+        }
+    }
+    FRONT_BRIDGES.store(false, std::sync::atomic::Ordering::SeqCst);
+    eprintln!("front bridges: {with_bridges} recorded turns ran with NOEVIA_RUST_CHAT_BRIDGES=1");
     if only.is_none() {
         if let Err(e) = a_client_leaving_while_core_is_quiet_ends_cores_stream(&cases[0]).await {
             failures.push(e);
@@ -1917,10 +1953,15 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
                 + REVOKE_FAILS.len()
                 + CONDENSE_FAILS.len()
                 + with_saves
+                + with_bridges
         );
         assert!(
             with_saves > 100,
             "{with_saves} turns ran with the front's saves"
+        );
+        assert!(
+            with_bridges > 100,
+            "{with_bridges} turns ran with the front's bridges"
         );
     }
 }
@@ -2309,7 +2350,9 @@ async fn run_case(
 
     // council p31-1: with the front's saves on, none of core's four bridges was called, and a reply Node
     // recorded usage for is counted in the account's own usage.json (written after the turn: waited for).
-    if FRONT_SAVES.load(std::sync::atomic::Ordering::SeqCst) {
+    if FRONT_SAVES.load(std::sync::atomic::Ordering::SeqCst)
+        || FRONT_BRIDGES.load(std::sync::atomic::Ordering::SeqCst)
+    {
         if let Some(call) = sc
             .calls
             .iter()

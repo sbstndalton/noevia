@@ -202,6 +202,14 @@ pub struct Config {
     /// Native chat turn preparation (`NOEVIA_RUST_CHAT_PREPARE=1`, chat_prepare_native.rs);
     /// strict opt-in default OFF; refuses startup if invalid or if `NOEVIA_CHAT_EXECUTOR` is node.
     pub chat_prepare_native: bool,
+    /// Slice 1 of the chat executor (`NOEVIA_RUST_CHAT_BRIDGES=1`, chat_bridges.rs): the native turn's engine,
+    /// save and supervise bridges answered by the front; strict opt-in default OFF, a bad value refuses the start.
+    pub chat_bridges: bool,
+    /// `NOEVIA_RUST_CHAT_PREPARE_IMAGES=1` (strict, default OFF; needs `NOEVIA_RUST_CHAT_PREPARE=1`):
+    /// native chat prepare searches a multimodal project's image vectors itself and serves the turn
+    /// when no image is found, instead of deferring `files-multimodal` / `assets-multimodal`.
+    /// `Some` is the retrieval it asks (always native, whatever `NOEVIA_RUST_RETRIEVAL` says).
+    pub chat_prepare_images: Option<std::sync::Arc<crate::native_retrieval::Retrieval>>,
     /// Whether a handed-off Automatic turn is also read by the model decider, beside core's pick
     /// (`NOEVIA_RUST_MODEL_DECIDER`, model_decider.rs); on unless `0`, and its pick is used when core's decision
     /// model did not choose. A value it cannot read turns it off with one log line.
@@ -505,6 +513,16 @@ impl Config {
         let chat_prepare_native = crate::chat_prepare_native::parse_switch(
             get(crate::chat_prepare_native::SWITCH).as_deref(),
         )?;
+        let chat_prepare_images = crate::chat_prepare_native::parse_images_switch(
+            get(crate::chat_prepare_native::IMAGES_SWITCH).as_deref(),
+        )?;
+        if chat_prepare_images && !chat_prepare_native {
+            return Err(format!(
+                "{} requires {}=1",
+                crate::chat_prepare_native::IMAGES_SWITCH,
+                crate::chat_prepare_native::SWITCH
+            ));
+        }
         if chat_prepare_native && chat_executor == crate::chat_native::Switch::Node {
             return Err(
                 "NOEVIA_RUST_CHAT_PREPARE=1 requires NOEVIA_CHAT_EXECUTOR=native or native:<account id>,..."
@@ -517,10 +535,21 @@ impl Config {
             // Fail closed to off; the value is not repeated.
             eprintln!("model decider: the switch is not unset, 0 or 1; the decider is off");
         }
+        let chat_bridges =
+            crate::chat_bridges::parse_switch(get(crate::chat_bridges::SWITCH).as_deref())?;
+        if chat_bridges {
+            if let Some(note) = crate::chat_bridges::startup_note(
+                get("NOEVIA_RUST_LOAD_REFUSAL").as_deref(),
+                get("NOEVIA_RUST_ADMISSION_LATCH").as_deref(),
+            ) {
+                eprintln!("{note}");
+            }
+        }
         let chat_saves = crate::chat_saves::Switch::parse(
             get(crate::chat_saves::SWITCH).as_deref(),
             get(crate::chat_saves::USAGE_SWITCH).as_deref(),
-        )?;
+        )?
+        .with_bridges(chat_bridges);
         let chat_routed_local = crate::chat_native::RoutedLocal::parse(
             get("NOEVIA_RUST_CHAT_ROUTED_LOCAL").as_deref(),
         )?;
@@ -601,6 +630,9 @@ impl Config {
             chat_executor,
             chat_prepare,
             chat_prepare_native,
+            chat_bridges,
+            chat_prepare_images: chat_prepare_images
+                .then(|| std::sync::Arc::new(crate::native_retrieval::Retrieval::forced_on(&get))),
             model_decider,
             chat_saves,
             chat_routed_local,
@@ -875,6 +907,40 @@ mod tests {
         .unwrap();
         assert!(!c.trust_proxy);
         assert_eq!(c.upstream.authority(), "[::1]:9021");
+    }
+
+    /// Chat executor slice 1: NOEVIA_RUST_CHAT_BRIDGES is strict (unset, empty or 0 off, exactly 1 on, anything
+    /// else refuses the start), off changes nothing, and on includes the saves (the usage half still needs
+    /// core's NOEVIA_RUST_USAGE_WRITES=1 beside it).
+    #[test]
+    fn chat_bridges_is_strict_off_by_default_and_includes_the_saves() {
+        let up = ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9021");
+        let c = cfg(&[up, DATA]).unwrap();
+        assert!(!c.chat_bridges && !c.chat_saves.titles() && !c.chat_saves.usage());
+        for off in ["", "0"] {
+            let c = cfg(&[up, DATA, ("NOEVIA_RUST_CHAT_BRIDGES", off)]).unwrap();
+            assert!(!c.chat_bridges && !c.chat_saves.titles(), "{off:?}");
+        }
+        let c = cfg(&[up, DATA, ("NOEVIA_RUST_CHAT_BRIDGES", "1")]).unwrap();
+        assert!(c.chat_bridges && c.chat_saves.titles() && !c.chat_saves.usage());
+        let c = cfg(&[
+            up,
+            DATA,
+            ("NOEVIA_RUST_CHAT_BRIDGES", "1"),
+            ("NOEVIA_RUST_USAGE_WRITES", "1"),
+        ])
+        .unwrap();
+        assert!(c.chat_bridges && c.chat_saves.titles() && c.chat_saves.usage());
+        // The saves switch alone does not turn the bridges on.
+        let c = cfg(&[up, DATA, ("NOEVIA_RUST_CHAT_SAVES", "1")]).unwrap();
+        assert!(!c.chat_bridges && c.chat_saves.titles());
+        for bad in ["true", "on", "2", " 1", "1 ", "native"] {
+            let err = cfg(&[up, DATA, ("NOEVIA_RUST_CHAT_BRIDGES", bad)]).unwrap_err();
+            assert!(
+                err.contains("NOEVIA_RUST_CHAT_BRIDGES must be"),
+                "{bad:?}: {err}"
+            );
+        }
     }
 
     /// council p31-1: NOEVIA_RUST_CHAT_SAVES is strict. Unset, empty or 0 is off; 1 is on (the usage
@@ -1161,6 +1227,51 @@ mod front_routes_tests {
             ])
             .unwrap_err();
             assert!(err.contains("NOEVIA_RUST_CHAT_PREPARE"), "{err}");
+            assert!(!err.contains(bad), "must not echo invalid value: {err}");
+        }
+    }
+
+    #[test]
+    fn chat_prepare_images_is_strict_opt_in_and_needs_native_prepare() {
+        let base = [UP, DATA, ("NOEVIA_CHAT_EXECUTOR", "native")];
+        let with = |extra: &[(&'static str, &'static str)]| {
+            let mut all = base.to_vec();
+            all.extend_from_slice(extra);
+            lookup(&all)
+        };
+        assert!(with(&[]).unwrap().chat_prepare_images.is_none());
+        for v in ["", "0", " 0 "] {
+            let c = with(&[
+                ("NOEVIA_RUST_CHAT_PREPARE", "1"),
+                ("NOEVIA_RUST_CHAT_PREPARE_IMAGES", v),
+            ])
+            .unwrap();
+            assert!(c.chat_prepare_images.is_none(), "{v:?}");
+        }
+        let c = with(&[
+            ("NOEVIA_RUST_CHAT_PREPARE", "1"),
+            ("NOEVIA_RUST_CHAT_PREPARE_IMAGES", "1"),
+        ])
+        .unwrap();
+        assert_eq!(
+            c.chat_prepare_images.as_ref().unwrap().mode,
+            crate::native_retrieval::Mode::On
+        );
+        // The research switch stays what it was.
+        assert_eq!(c.retrieval.mode, crate::native_retrieval::Mode::Off);
+        let err = with(&[("NOEVIA_RUST_CHAT_PREPARE_IMAGES", "1")]).unwrap_err();
+        assert!(
+            err.contains("NOEVIA_RUST_CHAT_PREPARE_IMAGES")
+                && err.contains("NOEVIA_RUST_CHAT_PREPARE=1"),
+            "{err}"
+        );
+        for bad in ["true", "on", "2", "secret-val-99"] {
+            let err = with(&[
+                ("NOEVIA_RUST_CHAT_PREPARE", "1"),
+                ("NOEVIA_RUST_CHAT_PREPARE_IMAGES", bad),
+            ])
+            .unwrap_err();
+            assert!(err.contains("NOEVIA_RUST_CHAT_PREPARE_IMAGES"), "{err}");
             assert!(!err.contains(bad), "must not echo invalid value: {err}");
         }
     }
