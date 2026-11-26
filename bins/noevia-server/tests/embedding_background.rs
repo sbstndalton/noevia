@@ -334,3 +334,91 @@ async fn regression_p1_missing_embedding_data_root_is_nonfatal() {
         200
     );
 }
+
+/// noevia#3259: a front started without Node (`NOEVIA_FRONT_ONLY=1`) owns the embedding workers by construction,
+/// but two owners must never run at once, so the proof also asks at run time that Node is provably absent. With a
+/// Node answering on the upstream address the worker never confirms ownership; with the address closed it does,
+/// once the refusals have lasted the settle time.
+async fn front_only_status(node_listening: bool) -> serde_json::Value {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let up = upstream().await;
+    up.set(|_| reply("404 Not Found", "{}"));
+    let dead = {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        format!("http://{}", l.local_addr().unwrap())
+    };
+    let front = front_env(
+        dir.path(),
+        true,
+        &[
+            (
+                "NOEVIA_LEGACY_UPSTREAM",
+                if node_listening { up.base() } else { dead },
+            ),
+            ("NOEVIA_FRONT_ONLY", "1".into()),
+            ("NOEVIA_PROJECT_STORE_PORT", "19021".into()),
+            ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()),
+            ("NOEVIA_START_ID", "11111111111111111111111111111111".into()),
+        ],
+    )
+    .await;
+    let lookup = |key: &str| match key {
+        "MODEL_LOADER_URL" => Some(up.base()),
+        _ => None,
+    };
+    let worker = noevia_server::embedding_background::start(&front.app, lookup)
+        .unwrap()
+        .unwrap();
+    let status = tokio::time::timeout(std::time::Duration::from_secs(25), async {
+        loop {
+            let read = std::fs::read(dir.path().join("embedding-worker-status.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+            if let Some(v) = read {
+                let unconfirmed = v
+                    .get("ownershipUnconfirmedSince")
+                    .is_some_and(|s| !s.is_null());
+                let confirmed = v.get("ownershipStatus") == Some(&serde_json::json!("confirmed"));
+                if unconfirmed || confirmed {
+                    return v;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(8), worker.shutdown())
+        .await
+        .unwrap();
+    status
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn front_only_owner_refuses_while_a_node_answers() {
+    let status = front_only_status(true).await;
+    assert!(
+        status
+            .get("ownershipUnconfirmedSince")
+            .and_then(serde_json::Value::as_u64)
+            .is_some(),
+        "{status}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn front_only_owner_takes_ownership_once_node_is_provably_absent() {
+    let status = front_only_status(false).await;
+    assert_eq!(
+        status.get("ownershipStatus"),
+        Some(&serde_json::json!("confirmed")),
+        "{status}"
+    );
+    assert!(
+        status
+            .get("ownershipUnconfirmedSince")
+            .is_none_or(serde_json::Value::is_null),
+        "{status}"
+    );
+}
