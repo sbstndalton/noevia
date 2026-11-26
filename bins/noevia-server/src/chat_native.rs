@@ -2040,6 +2040,22 @@ impl Host for FrontHost {
     }
 
     async fn write_target(&self, name: &str, args: &str, chat_key: Option<&str>) -> Target {
+        // Chat executor slice 2: a Drive write's target from this front's own Drive tools (NOEVIA_RUST_TOOL_EXEC
+        // with `drive`; None: core's bridge).
+        if self.app.config.tool_exec.drive {
+            if let Some(found) = crate::tool_runner::target(
+                &self.app,
+                &self.data_dir,
+                &self.user,
+                name,
+                args,
+                chat_key,
+            )
+            .await
+            {
+                return found;
+            }
+        }
         let body = js::obj([
             ("user", js::s(self.user.clone())),
             ("name", js::s(name)),
@@ -2246,6 +2262,30 @@ impl Host for FrontHost {
         if matches!(binding, JValue::Null) {
             return None;
         }
+        // Chat executor slice 3 (NOEVIA_RUST_CHAT_GRANTS=1): asked of this front's own registry (chat_grants.rs),
+        // within the bridge's caps; anything it would have refused is no grant (the card asks).
+        if self.app.config.chat_grants {
+            let fits = |v: &str, cap: usize| !v.is_empty() && wtf16::len(v) <= cap;
+            if !fits(chat, crate::turn_fence::CHAT_ID_CAP)
+                || !fits(scope, crate::turn_fence::SCOPE_CAP)
+                || !fits(exchange_key, 200)
+                || !binding.is_object()
+            {
+                return None;
+            }
+            let binding =
+                serde_json::from_str::<serde_json::Value>(&js::stringify(binding)).ok()?;
+            return crate::chat_grants::check(
+                &self.app,
+                &self.data_dir,
+                &self.user,
+                chat,
+                scope,
+                &binding,
+                exchange_key,
+            )
+            .await;
+        }
         let body = js::obj([
             ("user", js::s(self.user.clone())),
             ("chat", js::s(chat)),
@@ -2302,6 +2342,12 @@ impl Host for FrontHost {
         let Some(chat) = chat_id else {
             return;
         };
+        // Chat executor slice 3: revoked in this process (the registry first, then this front's fences and
+        // Node's acknowledgement); an unconfirmed revoke is recorded and retried there.
+        if self.app.config.chat_grants {
+            let _ = crate::chat_grants::revoke(&self.app, &self.user, chat).await;
+            return;
+        }
         let body = js::obj([("user", js::s(self.user.clone())), ("chat", js::s(chat))]);
         // Node's revokeChatGrant moves its epoch first and retries an unconfirmed revoke; when core cannot
         // be asked, the front's own revoke still ends the grant here (and asks Node to acknowledge it).
@@ -2381,6 +2427,112 @@ impl FrontHost {
                 return self.answered_here(run, text, failed).await;
             }
         }
+        // Chat executor slice 2 (NOEVIA_RUST_TOOL_EXEC): a call of a family this front runs itself never
+        // reaches core's execute bridge (tool_runner.rs decides once, before any effect). The turn fence is the
+        // one the bridge call below would carry, with the same refusals for a held call without one.
+        if self.app.config.tool_exec.any() {
+            let held = *self.hold.borrow();
+            let chat = self
+                .answers
+                .as_ref()
+                .map(|(chat, ..)| chat.clone())
+                .or_else(|| run.chat_key.clone().filter(|_| !held));
+            let fence = match (chat, &self.turn_fence) {
+                (Some(chat), Some(token)) => {
+                    let approved_at = if held {
+                        let at = self.approved_at.load(Ordering::SeqCst);
+                        if at <= 0 {
+                            return Ran::Aborted;
+                        }
+                        Some(at)
+                    } else {
+                        None
+                    };
+                    Some(crate::tool_runner::TurnFence {
+                        chat,
+                        token: token.clone(),
+                        approved_at,
+                    })
+                }
+                _ if held => return Ran::Aborted,
+                _ => None,
+            };
+            let (tx, hold) = (self.tx.clone(), self.hold.subscribe());
+            let native = crate::tool_runner::run(crate::tool_runner::Call {
+                app: Arc::clone(&self.app),
+                user: self.user.clone(),
+                data_dir: self.data_dir.clone(),
+                user_dir: self.user_dir.clone(),
+                run: run.clone(),
+                fence,
+                held,
+                stopped: Arc::new(move || tx.is_closed() && !*hold.borrow()),
+            })
+            .await;
+            match native {
+                Some(crate::tool_runner::Ended {
+                    ran:
+                        Ran::Done {
+                            text,
+                            failed,
+                            not_run: false,
+                        },
+                    count: true,
+                }) => return self.answered_here(run, text, failed).await,
+                Some(ended) => return ended.ran,
+                None => {}
+            }
+        }
+        // Chat executor slice 3: a call core runs under a grant this front checked itself. The front's handle
+        // is taken out (single use) and, while what it was checked against still stands, core is asked for its
+        // own handle for the same account, chat, scope, binding and exchange: a second grant check, which
+        // authorises nothing by itself. No grant there: not run.
+        let mut cores_grant = None;
+        if self.app.config.chat_grants {
+            if let Some(g) = &run.grant {
+                let desk = crate::chat_grants::desk(&self.app);
+                {
+                    // A handle the desk does not hold (spent, expired or forged) answers nothing: refused.
+                    let taken = desk.with_handles(|h| {
+                        h.take(
+                            &g.handle,
+                            &self.user,
+                            &g.chat,
+                            &g.scope,
+                            &run.exchange_key,
+                            crate::identity::now_ms(),
+                        )
+                    });
+                    match taken {
+                        Some(t) if desk.stands(&self.user, &g.chat, &t) => {}
+                        _ => return Ran::Refused,
+                    }
+                    let ask = js::obj([
+                        ("user", js::s(self.user.clone())),
+                        ("chat", js::s(g.chat.clone())),
+                        ("scope", js::s(g.scope.clone())),
+                        ("binding", g.binding.clone()),
+                        ("exchangeKey", js::s(run.exchange_key.clone())),
+                    ]);
+                    let Some((200, v)) = self.core_full(GRANT_PATH, &ask, BRIDGE_TIMEOUT).await
+                    else {
+                        return Ran::Unavailable;
+                    };
+                    match v.get("handle").as_str() {
+                        Some(handle)
+                            if v.get("granted") == &JValue::Bool(true)
+                                && crate::turn_fence::is_token(handle) =>
+                        {
+                            cores_grant = Some(chat_turn::host::GrantRun {
+                                handle: handle.to_string(),
+                                ..g.clone()
+                            });
+                        }
+                        _ => return Ran::Refused,
+                    }
+                }
+            }
+        }
         let mut body = vec![
             ("user", js::s(self.user.clone())),
             (
@@ -2435,7 +2587,7 @@ impl FrontHost {
             _ if held => return Ran::Aborted,
             _ => {}
         }
-        if let Some(g) = &run.grant {
+        if let Some(g) = cores_grant.as_ref().or(run.grant.as_ref()) {
             body.push((
                 "grant",
                 js::obj([

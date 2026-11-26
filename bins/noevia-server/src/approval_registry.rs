@@ -306,6 +306,10 @@ struct State {
     /// acknowledgement must remain retryable even after this check removed the grant.
     invalidated: HashMap<(String, String), u64>,
     checks: HashMap<(String, String), usize>,
+    /// Chat executor slice 3: how many project-wide revokes each account has had. A dispatch fence this
+    /// front redeemed for itself (chat_grants.rs) closes when its account's count moves, whether or not that
+    /// revoke found a grant (core: `frontRevoked(user, null)` moves the account's epoch).
+    account_epochs: HashMap<String, u64>,
     /// A counter would have overflowed: no grant is given or honoured again (fail closed).
     exhausted: bool,
 }
@@ -1019,7 +1023,42 @@ impl Registry {
         for key in &keys {
             s.revoke(key.clone());
         }
+        match s
+            .account_epochs
+            .get(user)
+            .copied()
+            .unwrap_or(0)
+            .checked_add(1)
+        {
+            Some(next) => {
+                s.account_epochs.insert(user.to_owned(), next);
+            }
+            None => s.exhausted = true,
+        }
         keys.len()
+    }
+
+    /// Chat executor slice 3 (chat_grants.rs): the revocation sequence now, read before a grant check so a
+    /// revoke from then on can be told ([`Registry::revoked_after`]). `None`: poisoned or exhausted (no grant).
+    pub fn revocation_mark(&self) -> Option<u64> {
+        let s = self.state.lock().ok()?;
+        (!s.exhausted && s.revocations != u64::MAX).then_some(s.revocations)
+    }
+
+    /// Whether `chat` was revoked after `mark` (any revoke: a person's, a move, a delete, a context
+    /// invalidation). Fail closed: a poisoned or exhausted registry says yes. Epochs are kept for
+    /// [`TICKET_TTL`], so a mark must be younger than that (a handle and a ticket are).
+    pub fn revoked_after(&self, user: &str, chat: &str, mark: u64) -> bool {
+        let Ok(s) = self.state.lock() else {
+            return true;
+        };
+        s.exhausted || s.revoked_since(&(user.to_owned(), safe_id(chat)), mark)
+    }
+
+    /// The account's project-wide revoke count ([`Registry::revoke_project`]). `None`: poisoned or exhausted.
+    pub fn account_epoch(&self, user: &str) -> Option<u64> {
+        let s = self.state.lock().ok()?;
+        (!s.exhausted).then(|| s.account_epochs.get(user).copied().unwrap_or(0))
     }
 
     /// Open questions (tests and diagnostics).

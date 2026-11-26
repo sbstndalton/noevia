@@ -440,6 +440,16 @@ impl<G> GrantHandles<G> {
             .then_some(e.grant)
     }
 
+    /// Whether `handle` is in the table (live or expired and not yet swept).
+    pub fn holds(&self, handle: &str) -> bool {
+        self.handles.contains_key(handle)
+    }
+
+    /// Drops `handle` without answering its grant.
+    pub fn discard(&mut self, handle: &str) {
+        self.handles.remove(handle);
+    }
+
     pub fn len(&self) -> usize {
         self.handles.len()
     }

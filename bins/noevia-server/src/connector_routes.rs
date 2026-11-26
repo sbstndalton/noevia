@@ -489,6 +489,43 @@ async fn is_admin(app: &Arc<App>, user: &str) -> Result<bool, Fail> {
     .map_err(|()| unreadable())
 }
 
+/// Chat executor slice 2 (tool_runner.rs): the `tool` and `target` operations of [`internal_op`] for a call this
+/// front runs itself, with the call's own fence instead of core's lease. The same checks in the same order: Drive
+/// tools on and a broker, the account id's length, the administrator read from the users table (core claimed it
+/// from the same table; an unreadable table is "unavailable"), then gdrive_tools.rs. `user` is the turn's account.
+pub(crate) async fn drive_tool_native(
+    app: &Arc<App>,
+    fence: Option<crate::write_fence::WriteFence>,
+    op: &str,
+    user: &str,
+    body: &JValue,
+) -> crate::tool_runner::DriveNative {
+    use crate::tool_runner::DriveNative;
+    if !app.config.google.tools {
+        return DriveNative::Unavailable;
+    }
+    let Some(drive) = gdrive::of(app) else {
+        return DriveNative::Unavailable;
+    };
+    if user.len() > 256 {
+        return DriveNative::Refused;
+    }
+    let admin = crate::gdrive_tools::word_id(user)
+        && match is_admin(app, user).await {
+            Ok(admin) => admin,
+            Err(_) => return DriveNative::Unavailable,
+        };
+    let user = crate::gdrive_tools::User {
+        id: user.to_owned(),
+        admin,
+    };
+    match crate::gdrive_tools::op(drive, fence, op, Some(user), body).await {
+        Ok(answer) => DriveNative::Answer(answer),
+        Err(crate::write_fence::FENCED) => DriveNative::Fenced,
+        Err(_) => DriveNative::Refused,
+    }
+}
+
 /// `POST /v1/gdrive/<op>` after the store secret was checked.
 pub async fn internal_op(app: Option<Arc<App>>, op: &str, raw: &[u8]) -> Response<Body> {
     let unavailable = || internal(503, &JValue::obj([("error", s("unavailable"))]));
