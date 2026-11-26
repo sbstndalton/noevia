@@ -43,3 +43,7 @@ NOEVIA_RUST_CHAT_FACTS ^1$ front
 NOEVIA_RUST_ADMISSION_LATCH ^rust$ front
 NOEVIA_RUST_SWEEP_GUARD ^rust$ both
 CODE_ENGINE_RELAY_PORT ^[1-9][0-9]{3,4}$ both
+# PB22 (area rows from agents/release-pb22.INTEGRATOR.list): chat prepare images (rs#726, needs NOEVIA_RUST_CHAT_PREPARE=1), model facts (rs#725), load refusal (rs#590). All unset/OFF.
+NOEVIA_RUST_CHAT_PREPARE_IMAGES ^1$ front
+NOEVIA_RUST_MODEL_FACTS ^1$ front
+NOEVIA_RUST_LOAD_REFUSAL ^rust$ front
