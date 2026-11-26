@@ -426,6 +426,7 @@ for bad in 0 80 080 70000x 99999999 "8095,8096" abc "-1"; do cp "$A/config/.env"
 run env DRY=1 bash "$K/switch.sh" CODE_ENGINE_RELAY_PORT 8095 -
 check "PB22: switch.sh plans the relay port as one .env line and one web override line (DRY, web not recreated)" '[ $rc = 0 ] && grep -q "^DRY: compose resolves web CODE_ENGINE_RELAY_PORT=\[8095\]" <<<"$out" && grep -q "^> CODE_ENGINE_RELAY_PORT=8095" <<<"$out" && grep -q "CODE_ENGINE_RELAY_PORT: \${CODE_ENGINE_RELAY_PORT:-}" <<<"$out"'
 
+check "PB22 area rows: CHAT_PREPARE_IMAGES (^1$ front), MODEL_FACTS (^1$ front), LOAD_REFUSAL (^rust$ front) once each, none held, two switch-code rows" '[ "$(grep -c "^NOEVIA_RUST_CHAT_PREPARE_IMAGES " "$kit/web-switches.txt")" = 1 ] && grep -qxF "NOEVIA_RUST_CHAT_PREPARE_IMAGES ^1\$ front" "$kit/web-switches.txt" && grep -qxF "NOEVIA_RUST_MODEL_FACTS ^1\$ front" "$kit/web-switches.txt" && grep -qxF "NOEVIA_RUST_LOAD_REFUSAL ^rust\$ front" "$kit/web-switches.txt" && ! grep -qE "PREPARE_IMAGES|MODEL_FACTS|LOAD_REFUSAL" "$kit/held-switches.txt" && [ "$(grep -cE "^NOEVIA_RUST_(CHAT_PREPARE_IMAGES|MODEL_FACTS) " "$kit/switch-code.txt")" = 2 ]'
 run bash "$kit/check-switch-rows.sh" "$work/none"
 check "#2808: an unreadable tree is refused (exit 64)" '[ $rc = 64 ] && grep -q rows_error=tree_unreadable <<<"$out"'
 
