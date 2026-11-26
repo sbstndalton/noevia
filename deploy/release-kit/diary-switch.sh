@@ -34,17 +34,29 @@ V=${CONF_DIARY_VERSION:-}; CAND_ID=${CONF_DIARY_IMAGE:-}; HEALTH=${CONF_DIARY_HE
 ENV=$A/config/.env; UP=$A/tools/preflight/up.sh; BASE=$C/docker-compose.yml; OVR=$C/docker-compose.override.yml
 ANCHOR_RE='^      LLM_EMBED_BASE_URL: '; CLINE=$(ovr_line "$KEY")
 ROUTESET=" /api/health /api/months /api/day /api/files /api/storage-status /api/workspace-export /api/external-sources "
-refuse() { echo "switch_error=value_refused ($KEY $OLD -> $NEW, rollback=$R)"; exit 64; }
+refuse() { echo "switch_error=value_refused"; exit 64; }
 routes_ok() { local r n=0; [[ "$1" =~ ^[a-z/,-]{4,200}$ ]] || return 1
   for r in ${1//,/ }; do [[ "$ROUTESET" == *" $r "* ]] || return 1; n=$((n+1)); done; [ $n -ge 1 ]; }
 uuid_ok() { [[ "$1" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; }
-case "$KEY" in
-  DIARY_RUST_ANSWER | DIARY_RUST_INDEX) case "$R:$OLD/$NEW" in 0:-/shadow | 0:shadow/on | 1:on/shadow | 1:on/- | 1:shadow/-) ;; *) refuse ;; esac ;;
-  DIARY_RUST_ROUTES) if [ "$R" = 0 ]; then [ "$OLD" = - ] && routes_ok "$NEW" || refuse; else [ "$NEW" = - ] && routes_ok "$OLD" || refuse; fi ;;
-  DIARY_RUST_WRITES) if [ "$R" = 0 ]; then [ "$OLD" = - ] && uuid_ok "$NEW" || refuse; else [ "$NEW" = - ] && [ "$OLD" != - ] || refuse; fi ;;
-  *) [[ " $(diary_leaves) " == *" $KEY "* ]] || { echo switch_error=key_refused; exit 64; }
-     case "$R:$OLD/$NEW" in 0:-/rust | 0:python/rust | 1:rust/- | 1:rust/python) ;; *) refuse ;; esac ;;
-esac
+[[ " $(diary_switch_keys) " == *" $KEY "* ]] || { echo switch_error=key_refused; exit 64; }
+# #3229: a rollback to absent (-) accepts any non-empty env_roll_old label (<empty>, <dash>, quotes/blanks/CR stripped)
+# so a malformed switch line can always be removed. Forward flips and step-back rollbacks stay strictly validated.
+if [ "$R" = 1 ] && [ "$NEW" = - ]; then
+  [ -n "$OLD" ] && [ "$OLD" != - ] || refuse
+else
+  case "$KEY" in
+    DIARY_MAIN) case "$R:$OLD/$NEW" in 0:-/rust) ;; *) refuse ;; esac ;;
+    DIARY_RUST_CONFIG | DIARY_RUST_ANSWER | DIARY_RUST_INDEX) case "$R:$OLD/$NEW" in 0:-/shadow | 0:shadow/on | 1:on/shadow) ;; *) refuse ;; esac ;;
+    DIARY_RUST_EMBEDDING | DIARY_RUST_RECOVERY | DIARY_RUST_EXCHANGE) case "$R:$OLD/$NEW" in 0:-/on) ;; *) refuse ;; esac ;;
+    DIARY_RUST_ROUTES) [ "$R" = 0 ] && [ "$OLD" = - ] && routes_ok "$NEW" || refuse ;;
+    DIARY_RUST_WRITES)
+      if [ "$R" = 0 ]; then
+        { [ "$OLD" = - ] && { uuid_ok "$NEW" || [ "$NEW" = '*' ]; }; } || { uuid_ok "$OLD" && [ "$NEW" = '*' ]; } || refuse
+      else refuse; fi ;;
+    *) [[ " $(diary_leaves) " == *" $KEY "* ]] || { echo switch_error=key_refused; exit 64; }
+       case "$R:$OLD/$NEW" in 0:-/rust | 0:python/rust | 1:rust/python) ;; *) refuse ;; esac ;;
+  esac
+fi
 STAMP=$(kit_stamp); B=$DF/bak/$KEY-$STAMP
 mkdir -p -m 0700 "$DF/bak" "$DF/state"; exec </dev/null > >(tee -p -a "$DF/switch-$KEY-$STAMP.log") 2>&1
 install -d -m 0700 "$F"; exec 8>>"$F/.switch.lock"; flock -n 8 || { echo switch_error=locked; exit 1; }
@@ -57,7 +69,7 @@ idcmp() { awk -v d="/$DI" 'NR==FNR{if($1!=d)b[$1]=$2" "$3" "$4" "$5" "$6;next} $
 cval() { docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$DI" | awk -v k="$1" 'index($0,k"=")==1{v=substr($0,length(k)+2);f=1} END{if(!f||v=="")print "-"; else print v}'; }
 # The Rust process runs when DIARY_RUST_ANSWER is shadow|on, DIARY_RUST_INDEX is shadow|on, or ROUTES/WRITES is set.
 want_rust() { local a i; a=$(cval DIARY_RUST_ANSWER); i=$(cval DIARY_RUST_INDEX)
-  { [ "$a" != - ] || [ "$i" != - ] || [ "$(cval DIARY_RUST_ROUTES)" != - ] || [ "$(cval DIARY_RUST_WRITES)" != - ]; } && echo 1 || echo 0; }
+  { [ "$(cval DIARY_MAIN)" = rust ] || [ "$a" != - ] || [ "$i" != - ] || [ "$(cval DIARY_RUST_ROUTES)" != - ] || [ "$(cval DIARY_RUST_WRITES)" != - ]; } && echo 1 || echo 0; }
 rust_procs() { docker top "$DI" -eo pid,args 2>/dev/null | grep -c '[n]oevia-diary' || true; }
 echo "diary switch $KEY: [$OLD] -> [$NEW] dry=${DRY:-0} rollback=$R start $(kit_now)"
 kit_clock "$([ "$R" = 1 ] && echo rollback || echo forward)" || exit 1
@@ -74,20 +86,38 @@ if [ "$R" != 1 ]; then
 else
   [ "$IMG0" = "$CAND_ID" ] && [ "$DV" = "$V" ] || echo "rollback on the live Diary image ${IMG0:7:12} (not this kit's release ${V:0:7}): image, version and Rust-process checks skipped (#2636)"
 fi
-[ -z "$(tail -c1 "$ENV")" ] && [ -z "$(tail -c1 "$OVR")" ] || die file_without_final_newline
-# A rollback reads the .env line (the previous image may not hand the key to the process it runs); a flip reads both.
-[ "$R" = 1 ] || [ "$(cval "$KEY")" = "$OLD" ] || die container_value_not_old
-[ "$(env_get "$ENV" "$KEY")" = "$OLD" ] || die env_value_not_old
+# #3229: a rollback never refuses on the shape of the files it edits: the removals below are awk line filters, which also
+# cope with a missing final newline; and the container may not show what the .env line says (a quoted or blank-padded value).
+if [ "$R" != 1 ]; then
+  [ -z "$(tail -c1 "$ENV")" ] && [ -z "$(tail -c1 "$OVR")" ] || die file_without_final_newline
+  [ "$(cval "$KEY")" = "$OLD" ] || die container_value_not_old
+  [ "$(env_get "$ENV" "$KEY")" = "$OLD" ] || die env_value_not_old
+else
+  [ -z "$(tail -c1 "$ENV")" ] && [ -z "$(tail -c1 "$OVR")" ] || echo "NOTE a file has no final newline: allowed for a rollback"
+  [ "$(env_roll_old "$ENV" "$KEY" || true)" = "$OLD" ] || die env_value_not_old
+  [ "$(cval "$KEY")" = "$OLD" ] || echo "NOTE the container's value of $KEY differs from the .env line's: allowed for a rollback"
+fi
+# Forward dependency checks for main-mode and index switches.
+if [ "$R" != 1 ]; then
+  case "$KEY:$NEW" in
+    DIARY_RUST_CONFIG:*) [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] || die config_needs_main_rust ;;
+    DIARY_RUST_EMBEDDING:on) [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] || die embedding_needs_main_rust ;;
+    DIARY_RUST_RECOVERY:on) [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] && [ "$(env_get "$ENV" DIARY_RUST_EMBEDDING)" = on ] || die recovery_needs_main_and_embedding ;;
+    DIARY_RUST_EXCHANGE:on) [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] && [ "$(env_get "$ENV" DIARY_RUST_RECOVERY)" = on ] || die exchange_needs_main_and_recovery ;;
+  esac
+fi
 # DIARY_RUST_INDEX=on hands writer tenants' re-index to the Rust process: it needs a DIARY_RUST_WRITES tenant
 [ "$KEY:$NEW" != DIARY_RUST_INDEX:on ] || [ "$(env_get "$ENV" DIARY_RUST_WRITES)" != - ] || die index_on_needs_writes
 # DIARY_RUST_WRITES may not be removed while DIARY_RUST_INDEX=on (roll INDEX back to shadow first)
-[ "$KEY:$NEW" != DIARY_RUST_WRITES:- ] || [ "$(env_get "$ENV" DIARY_RUST_INDEX)" != on ] || die writes_needed_by_index_on
+[ "$KEY:$NEW" != DIARY_RUST_WRITES:- ] || [ "$(env_roll_old "$ENV" DIARY_RUST_INDEX || echo -)" != on ] || die writes_needed_by_index_on
 [ "$(ovr_block "$OVR" diary | grep -cE -- "$ANCHOR_RE" || true)" = 1 ] || die override_anchor
 # a key the base Compose file maps itself (`KEY: ${KEY...}` in its diary block) is edited in .env only
 INBASE=$(ovr_block "$BASE" diary | BK="      $KEY: \${$KEY" awk 'index($0,ENVIRON["BK"])==1 && substr($0,length($0))=="}"{n++} END{print (n==1)?1:0}')
 [ "$INBASE" = 1 ] || [ "$(grep -c -- "$KEY" "$BASE" || true)" = 0 ] || die key_in_base_compose_unexpected_form
 oc=$(ovr_block "$OVR" diary | grep -cxF -- "$CLINE" || true)
-if [ "$INBASE" = 1 ]; then [ "$oc" = 0 ] || die override_line_for_base_key
+if [ "$R" = 1 ]; then
+  if [ "$INBASE" = 0 ] && [ "$oc" != 1 ]; then echo "NOTE the override has $oc line(s) for $KEY (expected 1): allowed for a rollback"; fi
+elif [ "$INBASE" = 1 ]; then [ "$oc" = 0 ] || die override_line_for_base_key
 elif [ "$OLD" = - ]; then [ "$oc" = 0 ] || die override_line_present
 else [ "$oc" = 1 ] || die override_line_missing; fi
 [ "$(grep -cxF -- "$CLINE" "$OVR" || true)" = "$oc" ] || die override_line_outside_diary
@@ -101,15 +131,29 @@ install -d -m 0700 "$B"; cp -p "$ENV" "$B/.env"; cp -p "$OVR" "$B/override.yml";
 insp "$DI" '{{.Id}} restarts={{.RestartCount}} started={{.State.StartedAt}}' >"$B/diary-before.txt"
 (cd "$B" && sha256sum .env override.yml base.yml >SHA256SUMS); echo "backup=$B"
 # ---- edits (temp files beside the targets, then mv) ----
-T=$(mktemp "$A/config/.dsw.XXXXXX"); env_put "$B/.env" "$KEY" "$NEW" >"$T"; chmod --reference="$ENV" "$T"; chown --reference="$ENV" "$T"
-dl=$(diff "$B/.env" "$T" | grep '^[<>]' || true); [ -z "$(grep -v "^[<>] $KEY=" <<<"$dl")" ] && [ -n "$dl" ] || { rm -f "$T"; die env_edit_not_one_key; }
+T=$(mktemp "$A/config/.dsw.XXXXXX")
+if [ "$R" = 1 ] && [ "$NEW" = - ]; then env_drop "$B/.env" "$KEY" >"$T"
+elif [ "$R" = 1 ] && [ "$(env_get "$B/.env" "$KEY")" != "$OLD" ]; then { env_drop "$B/.env" "$KEY"; printf '%s=%s\n' "$KEY" "$NEW"; } >"$T"
+else env_put "$B/.env" "$KEY" "$NEW" >"$T"; fi
+chmod --reference="$ENV" "$T"; chown --reference="$ENV" "$T"
+dl=$(diff "$B/.env" "$T" | grep '^[<>]' || true)
+if [ "$R" = 1 ] && [ "$NEW" = - ]; then  # only removals, every removed line a KEY line (in any form), and none left
+  nk=$(env_key_count "$B/.env" "$KEY"); nd=$(grep -c '^<' <<<"$dl" || true)
+  { [ -n "$dl" ] && ! grep -q '^>' <<<"$dl" && [ "$nd" = "$nk" ] && [ "$(sed 's/^< //' <<<"$dl" | env_key_count - "$KEY")" = "$nk" ] && [ "$(env_key_count "$T" "$KEY")" = 0 ]; } || { rm -f "$T"; die env_edit_not_only_key_lines; }
+elif [ "$R" = 1 ]; then
+  nk=$(env_key_count "$B/.env" "$KEY"); nd=$(grep -c '^<' <<<"$dl" || true); na=$(grep -c '^>' <<<"$dl" || true)
+  { [ -n "$dl" ] && [ "$nd" = "$nk" ] && [ "$na" = 1 ] && [ "$(sed -n 's/^< //p' <<<"$dl" | env_key_count - "$KEY")" = "$nk" ] && [ "$(sed -n 's/^> //p' <<<"$dl")" = "$KEY=$NEW" ]; } || { rm -f "$T"; die env_edit_not_only_key_lines; }
+else
+  [ -z "$(grep -v "^[<>] $KEY=" <<<"$dl")" ] && [ -n "$dl" ] || { rm -f "$T"; die env_edit_not_one_key; }
+fi
 TO=$(mktemp "$C/.dsw.XXXXXX")
-had=$([ "$oc" = 1 ] && echo 1 || echo 0); need=$([ "$INBASE" = 0 ] && [ "$NEW" != - ] && echo 1 || echo 0)
+had=$([ "$oc" -gt 0 ] && echo 1 || echo 0); need=$([ "$INBASE" = 0 ] && [ "$NEW" != - ] && echo 1 || echo 0)
 if [ "$had" = 0 ] && [ "$need" = 1 ]; then awk -v re="$ANCHOR_RE" -v l="$CLINE" '/^  [A-Za-z0-9_-]+:/{s=$1} {print} s=="diary:" && $0~re{print l}' "$OVR" >"$TO"
 elif [ "$had" = 1 ] && [ "$need" = 0 ]; then ovr_drop "$OVR" diary "$KEY" >"$TO"
 else cp -p "$OVR" "$TO"; fi
 chmod --reference="$OVR" "$TO"; chown --reference="$OVR" "$TO"
-ol=$(diff "$B/override.yml" "$TO" | grep -c '^[<>]' || true); [ "$had" != "$need" ] && want=1 || want=0
+ol=$(diff "$B/override.yml" "$TO" | grep -c '^[<>]' || true)
+if [ "$need" = 0 ]; then want=$oc; elif [ "$had" = 0 ]; then want=1; else want=0; fi
 [ "$ol" = "$want" ] || { rm -f "$T" "$TO"; die override_edit_not_one_line; }
 cfg() { (cd "$C" && docker compose --env-file "$1" -f "$BASE" -f "$2" --profile code config --format json 2>/dev/null); }
 cv=$(cfg "$T" "$TO" | jq -r --arg k "$KEY" '.services.diary.environment[$k] // "" | if .=="" then "-" else . end') || cv=ERR
@@ -131,7 +175,7 @@ restore() { local why=$1; trap - ERR; set +e; echo "RESTORE reason=$why"; docker
   [ "$(env_get "$ENV" "$KEY")" = "$OLD" ] && [ "$(insp "$DI" '{{.State.Health.Status}}')" = healthy ] && echo automatic_restore=complete || echo "automatic_restore=FAILED manual_recovery_required=1"; exit 1; }
 # A rollback's failed check (#2807): the files are never put back. Say what is on disk and in the Diary, and exit 1.
 kept() { local why=$1 ev oc; trap - ERR TERM INT; set +e; echo "CHECK_FAILED reason=$why"; docker logs --tail 300 "$DI" >"$B/diary-failed.log" 2>&1
-  ev=$(env_get "$ENV" "$KEY"); oc=$(grep -cxF -- "$CLINE" "$OVR"); echo "diary now: image=$(insp "$DI" '{{.Image}}' | cut -c8-19) status=$(insp "$DI" '{{.State.Status}}') health=$(insp "$DI" '{{.State.Health.Status}}')"
+  ev=$(env_roll_old "$ENV" "$KEY" || echo -); oc=$(grep -cxF -- "$CLINE" "$OVR"); echo "diary now: image=$(insp "$DI" '{{.Image}}' | cut -c8-19) status=$(insp "$DI" '{{.State.Status}}') health=$(insp "$DI" '{{.State.Health.Status}}')"
   if [ "$ev" = "$NEW" ] && [ "$oc" = "$need" ]; then
     [[ "$KEY" != *_IMPL ]] || rm -f "$DF/state/$KEY.before"
     echo "rollback=committed checks_failed=$why ($KEY=[$NEW] in .env and the override; Diary health NOT confirmed; no automatic restore: it would put [$OLD] back. Read $B/diary-failed.log, then fix forward or roll the Diary image back) $(kit_now)"
