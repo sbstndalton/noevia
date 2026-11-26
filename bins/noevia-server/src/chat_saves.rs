@@ -62,6 +62,15 @@ impl Switch {
         })
     }
 
+    /// `NOEVIA_RUST_CHAT_BRIDGES=1` (chat_bridges.rs) includes the saves: the same pairing rule for the usage
+    /// half applies. Off, the switch is unchanged.
+    pub fn with_bridges(self, bridges: bool) -> Switch {
+        Switch {
+            saves: self.saves || bridges,
+            usage_writes: self.usage_writes,
+        }
+    }
+
     /// The title half: `NOEVIA_RUST_CHAT_SAVES=1`.
     pub fn titles(self) -> bool {
         self.saves
@@ -280,6 +289,21 @@ pub fn usage(
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bridges_switch_includes_the_saves_and_off_changes_nothing() {
+        let off = Switch::parse(None, Some("1")).unwrap();
+        assert_eq!(off.with_bridges(false), off);
+        assert!(!off.with_bridges(false).titles());
+        let on = off.with_bridges(true);
+        assert!(on.titles() && on.usage());
+        // The usage half still needs core's own switch beside it.
+        let titles_only = Switch::parse(None, None).unwrap().with_bridges(true);
+        assert!(titles_only.titles() && !titles_only.usage());
+        // The saves switch on its own is unchanged by an off bridges switch.
+        let saves = Switch::parse(Some("1"), Some("1")).unwrap();
+        assert_eq!(saves.with_bridges(false), saves);
+    }
 
     #[test]
     fn the_switch_is_strict_and_the_usage_half_needs_both() {

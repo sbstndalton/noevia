@@ -1411,10 +1411,25 @@ impl FrontHost {
         current
     }
 
+    /// Whether the engine facts (health, load, the tools gate, runtime, busy, prefill) are the front's: under
+    /// `NOEVIA_RUST_CHAT_PREPARE=1` as before, and under `NOEVIA_RUST_CHAT_BRIDGES=1` when this front owns the
+    /// model manager (a router is configured; without one these stay core's).
+    fn engine_native(&self) -> bool {
+        let c = &self.app.config;
+        if c.chat_prepare_native {
+            return true;
+        }
+        let on = c.chat_bridges && c.maint.router.is_some();
+        if on {
+            crate::chat_bridges::answered_here(crate::chat_bridges::Group::Engine);
+        }
+        on
+    }
+
     /// Whether core's Node is the one current_time's recording was made with (core's native op
     /// `runtime`, asked until it answers 200; current_time_tool.rs).
     async fn core_runtime_recorded(&self) -> bool {
-        if self.app.config.chat_prepare_native {
+        if self.engine_native() {
             return true;
         }
         if let Some(known) = crate::current_time_tool::runtime_known() {
@@ -1601,7 +1616,7 @@ impl Host for FrontHost {
     // Core answers health and load 409 `{enabled:false}` when the model manager is off; the turn
     // never asks then (the prepared frame's `managerEnabled`), and either is read as not ok.
     async fn health(&self) -> Option<JValue> {
-        if self.app.config.chat_prepare_native {
+        if self.engine_native() {
             return crate::chat_prepare_native::engine_health(&self.app).await;
         }
         let (status, v) = self
@@ -1616,7 +1631,7 @@ impl Host for FrontHost {
 
     async fn load(&self, model: &str) -> bool {
         let lease = self.lease_token.lock().ok().and_then(|t| t.clone());
-        if self.app.config.chat_prepare_native {
+        if self.engine_native() {
             return crate::chat_prepare_native::engine_load(&self.app, model, lease.as_deref())
                 .await;
         }
@@ -1635,7 +1650,7 @@ impl Host for FrontHost {
     }
 
     async fn template_allows_tools(&self, model: &str) -> bool {
-        if self.app.config.chat_prepare_native {
+        if self.engine_native() {
             return crate::chat_prepare_native::template_allows_tools(model);
         }
         // Unknown is yes, as the gate itself answers.
@@ -1737,7 +1752,7 @@ impl Host for FrontHost {
     }
 
     fn mark_tools_unsupported(&self, model: &str) {
-        if self.app.config.chat_prepare_native {
+        if self.engine_native() {
             crate::chat_prepare_native::mark_tools_unsupported(model);
             return;
         }
@@ -1771,7 +1786,7 @@ impl Host for FrontHost {
         // chat.cjs asks inferenceBusy(1): its turn is one count in core's gate. A native turn holds the
         // route's admission lease (S8) and, while it lasts, the model's lease: each is one count there.
         let own = 1 + usize::from(self.lease.lock().is_ok_and(|l| l.is_some()));
-        if self.app.config.chat_prepare_native && self.app.config.maint.admission_latch {
+        if self.engine_native() && self.app.config.maint.admission_latch {
             return self.app.config.maint.authority.inferences() > own;
         }
         let r = self
@@ -1850,6 +1865,35 @@ impl Host for FrontHost {
             ("outputs", JValue::Arr(outputs.to_vec())),
             ("wrote", JValue::Bool(wrote)),
         ]);
+        if self.app.config.chat_bridges {
+            let pairs: Option<Vec<(String, String)>> = outputs
+                .iter()
+                .map(|m| {
+                    Some((
+                        m.get("role").as_str()?.to_owned(),
+                        m.get("content").as_str()?.to_owned(),
+                    ))
+                })
+                .collect();
+            if let Some(pairs) = pairs {
+                match crate::chat_bridges::supervise(
+                    &self.app,
+                    round,
+                    &pairs,
+                    goal,
+                    wrote,
+                    self.gone(),
+                )
+                .await
+                {
+                    crate::chat_bridges::Verdict::Action(a) => {
+                        crate::chat_bridges::answered_here(crate::chat_bridges::Group::Supervise);
+                        return a.to_string();
+                    }
+                    crate::chat_bridges::Verdict::AskCore => {}
+                }
+            }
+        }
         let r = self
             .core("/internal/chat/native/supervise", &body, SUPERVISE_TIMEOUT)
             .await;
@@ -1965,7 +2009,7 @@ impl Host for FrontHost {
     }
 
     fn prefill_sample(&self, model: &str, prompt: f64, first_token_ms: f64) {
-        if self.app.config.chat_prepare_native {
+        if self.engine_native() {
             return;
         }
         self.core_later(

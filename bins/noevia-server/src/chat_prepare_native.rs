@@ -2331,7 +2331,9 @@ fn set_turn_fence(frame_fields: &mut [(String, JValue)], token: String) {
 
 /// core decision-settings `backend()` and `get().timeoutMs`, read once from the store with the
 /// deployment URL the front read at start; `None` on a read error.
-async fn read_decision(app: &Arc<App>) -> Option<(Option<crate::decision_state::Backend>, JValue)> {
+pub(crate) async fn read_decision(
+    app: &Arc<App>,
+) -> Option<(Option<crate::decision_state::Backend>, JValue)> {
     let a = Arc::clone(app);
     tokio::task::spawn_blocking(move || {
         let url = a.config.decision.url.clone();
