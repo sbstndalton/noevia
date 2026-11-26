@@ -162,6 +162,33 @@ kit_env_bad_values() {
   out=${out# }; echo "${out% }"
 }
 
+# Switch dependencies (PB23): a dependent switch that is ON needs its required switch exactly 1 (both are read by Compose, the last
+# assignment of a key wins). One row per pair: "<dependent> <required>"; add rows here, with a test in tests/test-web-kit.sh.
+#   NOEVIA_RUST_CHAT_BRIDGES implies CHAT_SAVES, and its usage half (tool-used, usage) needs core's NOEVIA_RUST_USAGE_WRITES=1 beside it so
+#   usage.json keeps one writer pairing (rs#723, chat_saves.rs): a front with BRIDGES=1 and USAGE_WRITES unset would split the usage records.
+kit_switch_requires() { printf '%s\n' "NOEVIA_RUST_CHAT_BRIDGES NOEVIA_RUST_USAGE_WRITES"; }
+# kit_env_last <env-file> <key>: the value of the key's last assignment (`export ` prefix, spaces and quotes allowed), empty when absent.
+kit_env_last() {
+  awk -v k="$2" '{ l = $0; sub(/^[ \t]+/, "", l); sub(/^export[ \t]+/, "", l); i = index(l, "="); if (i < 2) next
+    n = substr(l, 1, i - 1); sub(/[ \t]+$/, "", n); if (n != k) next
+    v = substr(l, i + 1); gsub(/["\x27 \t\r]/, "", v); last = v } END { print last }' "$1"
+}
+# kit_env_dep_gaps <env-file> [KEY NEW]: the dependencies the .env breaks, "<dependent>><required>" space separated, key names only, never a value.
+# With KEY NEW the .env is read as if KEY were set to NEW ('-' = absent): the state a flip would leave. A dependent counts as ON for any value
+# but empty and 0 (fail closed: the strict-value check refuses the typos); the required key must be exactly 1. Returns 1 when the .env cannot be read.
+kit_env_dep_gaps() {
+  local env=$1 vk=${2:-} vv=${3:-} d r dv rv out=""
+  [ -r "$env" ] || return 1
+  while read -r d r; do
+    [ -n "$d" ] || continue
+    if [ "$d" = "$vk" ]; then dv=$vv; [ "$dv" != - ] || dv=; else dv=$(kit_env_last "$env" "$d"); fi
+    if [ "$r" = "$vk" ]; then rv=$vv; [ "$rv" != - ] || rv=; else rv=$(kit_env_last "$env" "$r"); fi
+    case "$dv" in '' | 0) continue ;; esac
+    [ "$rv" = 1 ] || out="$out$d>$r "
+  done < <(kit_switch_requires)
+  echo "${out% }"
+}
+
 # Compose override lines of one service's environment list (`      KEY: ${KEY:-}`).
 ovr_line() { printf '      %s: ${%s:-}' "$1" "$1"; }
 # ovr_block <file> <service>: the lines of that service's block (top-level service keys are indented two spaces).

@@ -9,3 +9,20 @@
 # PB22: NOEVIA_RUST_SUPERVISOR and NOEVIA_RUST_SUPERVISOR_ACK are released (rows deleted here, in a NEW kit): the kit may now set them, together, by the
 # flip runner's SUPERVISOR+ACK chain only (flip order #3249: last). NOEVIA_RUST_SUPERVISOR_NODE stays held (an empty table is refused).
 NOEVIA_RUST_SUPERVISOR_NODE
+# PB23: held until the flip blockers are closed; the PR that approves the flip deletes the row (a NEW kit).
+#   CHAT_FENCE: sbstndalton/noevia#3282 (R1: a revoke confirmed while the front owns the fences is lost on a front restart inside the 5-min hold window)
+#               and #3283 (R2: a 200 with the owner header but revoked not true records nothing locally, turn-fence-front.cjs:418-419).
+#   Models slice B: #3261 #3278 #3279 #3280 #3281 (fixes landed in rs#733; held until the blocker issues are verified and closed).
+#   MAINT_AUTHORITY (rs#730): R3 #3285 (Node-less sandbox proof linked & reviewed), R4 #3286 (admission latch first).
+#   TOOL_EXEC / CHAT_GRANTS (rs#731): #3290 (Allow-for-this-chat e2e proof), #3291 (MCP tool family).
+#   ADMISSION_AUTHORITY (rs#732): R1 #3295 (live stack machine-ask proof), R4 #3286 (admission latch first).
+#   DOWNLOAD_TRACKER / MODEL_STATE_FORGET (rs#733): #3299 (live-stack download proof), #3300 (evidence follow-up).
+NOEVIA_RUST_CHAT_FENCE
+NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS
+NOEVIA_RUST_MACHINE_PROBES
+NOEVIA_RUST_MAINT_AUTHORITY
+NOEVIA_RUST_TOOL_EXEC
+NOEVIA_RUST_CHAT_GRANTS
+NOEVIA_RUST_ADMISSION_AUTHORITY
+NOEVIA_RUST_DOWNLOAD_TRACKER
+NOEVIA_RUST_MODEL_STATE_FORGET

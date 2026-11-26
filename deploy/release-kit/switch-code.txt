@@ -19,3 +19,16 @@ NOEVIA_RUST_SWEEP_GUARD rs/bins/noevia-server/src/sweep_host.rs pub const SWITCH
 NOEVIA_RUST_SWEEP_GUARD core/server/rust-model-manager-proxy.cjs const SWEEP_SWITCH = 'NOEVIA_RUST_SWEEP_GUARD';
 NOEVIA_RUST_CHAT_PREPARE_IMAGES rs/bins/noevia-server/src/chat_prepare_native.rs pub const IMAGES_SWITCH: &str = "NOEVIA_RUST_CHAT_PREPARE_IMAGES";
 NOEVIA_RUST_MODEL_FACTS rs/bins/noevia-server/src/model_facts_native.rs pub const SWITCH: &str = "NOEVIA_RUST_MODEL_FACTS";
+NOEVIA_RUST_CHAT_BRIDGES rs/bins/noevia-server/src/chat_bridges.rs pub const SWITCH: &str = "NOEVIA_RUST_CHAT_BRIDGES";
+NOEVIA_RUST_CHAT_FENCE rs/bins/noevia-server/src/turn_fence_routes.rs pub const CHAT_FENCE_SWITCH: &str = "NOEVIA_RUST_CHAT_FENCE";
+NOEVIA_RUST_CHAT_FENCE core/server/turn-fence-front.cjs const OWNED_SWITCH = 'NOEVIA_RUST_CHAT_FENCE';
+NOEVIA_RUST_APPROVAL_REVOKE rs/bins/noevia-server/src/approval_revocation.rs pub const SWITCH: &str = "NOEVIA_RUST_APPROVAL_REVOKE";
+NOEVIA_RUST_EMBEDDING_OWNER rs/bins/noevia-server/src/embedding_background.rs pub const OWNER_SWITCH: &str = "NOEVIA_RUST_EMBEDDING_OWNER";
+NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS rs/bins/noevia-server/src/model_assignments_native.rs pub const SWITCH: &str = "NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS";
+NOEVIA_RUST_MACHINE_PROBES rs/bins/noevia-server/src/machine_probes_native.rs pub const SWITCH: &str = "NOEVIA_RUST_MACHINE_PROBES";
+NOEVIA_RUST_MAINT_AUTHORITY rs/bins/noevia-server/src/model_maint/native_latch.rs pub const SWITCH: &str = "NOEVIA_RUST_MAINT_AUTHORITY";
+NOEVIA_RUST_TOOL_EXEC rs/bins/noevia-server/src/tool_runner.rs pub const SWITCH: &str = "NOEVIA_RUST_TOOL_EXEC";
+NOEVIA_RUST_CHAT_GRANTS rs/bins/noevia-server/src/chat_grants.rs pub const SWITCH: &str = "NOEVIA_RUST_CHAT_GRANTS";
+NOEVIA_RUST_ADMISSION_AUTHORITY rs/bins/noevia-server/src/model_maint/machine_turns.rs pub const SWITCH: &str = "NOEVIA_RUST_ADMISSION_AUTHORITY";
+NOEVIA_RUST_DOWNLOAD_TRACKER rs/bins/noevia-server/src/model_downloads_native.rs pub const SWITCH: &str = "NOEVIA_RUST_DOWNLOAD_TRACKER";
+NOEVIA_RUST_MODEL_STATE_FORGET rs/bins/noevia-server/src/model_maint/model_state.rs pub const FORGET_SWITCH: &str = "NOEVIA_RUST_MODEL_STATE_FORGET";
