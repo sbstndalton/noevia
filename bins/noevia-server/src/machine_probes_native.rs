@@ -359,7 +359,9 @@ pub fn machine_failing(entries: &[(&str, &Value)]) -> String {
                 .iter()
                 .find(|(_, r)| r.get("state").and_then(Value::as_str) == Some("down"))
         });
-    worst.map(|(service, _)| (*service).to_owned()).unwrap_or_default()
+    worst
+        .map(|(service, _)| (*service).to_owned())
+        .unwrap_or_default()
 }
 
 fn has_word(haystack: &str, needle: &str) -> bool {
@@ -498,7 +500,13 @@ async fn facts_cached(cache: &ProbeCache, base_url: &str, model: &str) -> Machin
     out
 }
 
-fn unreachable_text(role: &str, machine_name: &str, model: &str, port: &str, detail: &str) -> String {
+fn unreachable_text(
+    role: &str,
+    machine_name: &str,
+    model: &str,
+    port: &str,
+    detail: &str,
+) -> String {
     let label = role_label(role);
     let suffix = if detail.is_empty() {
         String::new()
@@ -734,8 +742,8 @@ pub(crate) async fn public_view(
         effective.insert("sensitivity".into(), sens_url);
 
         // ocr & documents
-        let workers =
-            document_workers::read(app_clone.config.data_dir.as_deref()).map_err(|_| unavailable())?;
+        let workers = document_workers::read(app_clone.config.data_dir.as_deref())
+            .map_err(|_| unavailable())?;
         effective.insert(
             "ocr".into(),
             workers
@@ -831,7 +839,14 @@ pub(crate) async fn public_view(
 
     // Build probe targets
     let mut target_specs: Vec<ProbeTarget> = Vec::new();
-    for service in ["decision", "sensitivity", "embedding", "reranker", "ocr", "documents"] {
+    for service in [
+        "decision",
+        "sensitivity",
+        "embedding",
+        "reranker",
+        "ocr",
+        "documents",
+    ] {
         let url = ctx.effective.get(service).cloned().flatten();
         let headers = ctx.auth_headers.get(service).cloned().unwrap_or_default();
         let fallback = matches!(service, "decision" | "sensitivity").then(|| "/v1/models".into());
@@ -953,10 +968,7 @@ pub(crate) async fn public_view(
         let app_for_meas = Arc::clone(app);
         let svc_id = (*service).to_owned();
         meas_set.spawn(async move {
-            let base = target
-                .get("baseUrl")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let base = target.get("baseUrl").and_then(Value::as_str).unwrap_or("");
             let model = target.get("model").and_then(Value::as_str).unwrap_or("");
             let f = facts_cached(&app_for_meas.machines.probes, base, model).await;
             (svc_id, target, f)
@@ -987,7 +999,9 @@ pub(crate) async fn public_view(
                     .and_then(|s| s.get("measured"))
                     .and_then(Value::as_bool)
                     == Some(true);
-                not_measured.retain(|k| *k != "autotune" && !(*k == "speculativeDecoding" && spec_measured));
+                not_measured.retain(|k| {
+                    *k != "autotune" && !(*k == "speculativeDecoding" && spec_measured)
+                });
                 entry["tune"] = t.clone();
                 entry["notMeasured"] = json!(not_measured);
             }

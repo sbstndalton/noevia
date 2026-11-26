@@ -130,7 +130,8 @@ pub(crate) async fn embedding_service_status(app: &App) -> Option<EmbeddingServi
                     .ok()
                     .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
                     .and_then(|val| {
-                        let snap = project_retrieval::policy::current_snapshot(&val, &start, now_ms)?;
+                        let snap =
+                            project_retrieval::policy::current_snapshot(&val, &start, now_ms)?;
                         let service = snap.get("service")?;
                         let at = snap.get("serviceAt")?.as_f64()?;
                         if !at.is_finite() || at > now_ms {

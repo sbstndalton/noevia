@@ -210,22 +210,12 @@ pub(crate) async fn facts(app: &Arc<App>, admin: bool) -> Option<JValue> {
                 let from_status = std::fs::read(dir.join("embedding-worker-status.json"))
                     .ok()
                     .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-                    .and_then(|v| {
-                        v.get("coverage")?
-                            .get("next")?
-                            .get("ready")?
-                            .as_bool()
-                    })
+                    .and_then(|v| v.get("coverage")?.get("next")?.get("ready")?.as_bool())
                     .unwrap_or(false);
                 let from_cfg = std::fs::read(dir.join("embedding-config.json"))
                     .ok()
                     .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-                    .and_then(|v| {
-                        v.get("coverage")?
-                            .get("next")?
-                            .get("ready")?
-                            .as_bool()
-                    })
+                    .and_then(|v| v.get("coverage")?.get("next")?.get("ready")?.as_bool())
                     .unwrap_or(false);
                 from_status || from_cfg
             } else {
@@ -271,8 +261,11 @@ pub(crate) async fn facts(app: &Arc<App>, admin: bool) -> Option<JValue> {
                     .env
                     .get("RERANK_BACKEND")
                     .is_some_and(|s| s.trim().eq_ignore_ascii_case("tei"));
-                let enabled =
-                    configured_flag(snap.env.get("NOEVIA_FEATURE_RAG_RERANK").map(String::as_str));
+                let enabled = configured_flag(
+                    snap.env
+                        .get("NOEVIA_FEATURE_RAG_RERANK")
+                        .map(String::as_str),
+                );
                 let choice = if admin {
                     wtf16::parse(&snap.view.json()).ok()
                 } else {
@@ -282,8 +275,8 @@ pub(crate) async fn facts(app: &Arc<App>, admin: bool) -> Option<JValue> {
             }
             None => {
                 let model = trimmed_non_empty(env("RERANK_MODEL").as_deref());
-                let tei = env("RERANK_BACKEND")
-                    .is_some_and(|s| s.trim().eq_ignore_ascii_case("tei"));
+                let tei =
+                    env("RERANK_BACKEND").is_some_and(|s| s.trim().eq_ignore_ascii_case("tei"));
                 let enabled = configured_flag(env("NOEVIA_FEATURE_RAG_RERANK").as_deref());
                 (model, tei, enabled, None)
             }
@@ -388,7 +381,10 @@ pub(crate) async fn facts(app: &Arc<App>, admin: bool) -> Option<JValue> {
                             "servedElsewhere",
                             JValue::Bool(m.get("servedElsewhere").as_bool() == Some(true)),
                         ),
-                        ("unloaded", JValue::Bool(m.get("loaded").as_bool() == Some(false))),
+                        (
+                            "unloaded",
+                            JValue::Bool(m.get("loaded").as_bool() == Some(false)),
+                        ),
                     ];
                     if admin {
                         let served_val = match served.as_deref() {
@@ -412,9 +408,7 @@ pub(crate) async fn facts(app: &Arc<App>, admin: bool) -> Option<JValue> {
     let mut emb_fields = vec![
         (
             "active",
-            blocking
-                .embedding_active
-                .map_or(JValue::Null, JValue::Str),
+            blocking.embedding_active.map_or(JValue::Null, JValue::Str),
         ),
         (
             "next",

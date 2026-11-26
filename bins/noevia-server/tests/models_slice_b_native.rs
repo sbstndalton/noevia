@@ -175,7 +175,11 @@ async fn seeded_models_sidecar_and_embedding_service_running_vs_stopped() {
     let find = |name: &str| rows.iter().find(|r| r["name"] == name).unwrap();
     assert_eq!(find("chat-main")["loaded"], true);
     assert_eq!(find("rerank-bge")["loaded"], true);
-    assert_eq!(find("embed-gemma")["loaded"], true, "managed embedding service running must mark embed-gemma loaded: {installed}");
+    assert_eq!(
+        find("embed-gemma")["loaded"],
+        true,
+        "managed embedding service running must mark embed-gemma loaded: {installed}"
+    );
 
     // Assignments (admin + member) while embedding service is RUNNING
     let (status, admin_assign) = get(f.addr, "/api/models/assignments", ADMIN).await;
@@ -201,8 +205,14 @@ async fn seeded_models_sidecar_and_embedding_service_running_vs_stopped() {
         .iter()
         .find(|s| s["id"] == "embedding")
         .unwrap();
-    assert!(m_emb.get("baseUrl").is_none(), "non-admin must not see baseUrl");
-    assert!(m_emb.get("options").is_none(), "non-admin must not see options");
+    assert!(
+        m_emb.get("baseUrl").is_none(),
+        "non-admin must not see baseUrl"
+    );
+    assert!(
+        m_emb.get("options").is_none(),
+        "non-admin must not see options"
+    );
 
     // 2. Embedding service STOPPED: embed-gemma MUST report loaded: false, assignments state: off
     embed_running.store(false, Ordering::SeqCst);
@@ -230,7 +240,10 @@ async fn seeded_models_sidecar_and_embedding_service_running_vs_stopped() {
     assert_eq!(status, 200, "{installed_stopped}");
     let rows_s = installed_stopped.as_array().unwrap();
     let emb_s = rows_s.iter().find(|r| r["name"] == "embed-gemma").unwrap();
-    assert_eq!(emb_s["loaded"], false, "stopped embedding service must mark embed-gemma unloaded");
+    assert_eq!(
+        emb_s["loaded"], false,
+        "stopped embedding service must mark embed-gemma unloaded"
+    );
 
     let (status, assign_stopped) = get(f_stopped.addr, "/api/models/assignments", ADMIN).await;
     assert_eq!(status, 200, "{assign_stopped}");
@@ -253,7 +266,10 @@ async fn seeded_models_sidecar_and_embedding_service_running_vs_stopped() {
         .filter(|r| r.path == "/internal/model-assignments/facts")
         .count();
     assert_eq!(installed_calls, 0, "expected 0 Node installed facts calls");
-    assert_eq!(assign_calls, 0, "expected 0 Node model-assignments facts calls");
+    assert_eq!(
+        assign_calls, 0,
+        "expected 0 Node model-assignments facts calls"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -275,7 +291,10 @@ async fn machine_probes_and_ready_native_reachable_unreachable_wrong_model_and_t
             } else {
                 "qwen-fast"
             };
-            return reply("200 OK", &json!({ "data": [{ "id": model_id }] }).to_string());
+            return reply(
+                "200 OK",
+                &json!({ "data": [{ "id": model_id }] }).to_string(),
+            );
         }
         if r.path.starts_with("/props") {
             return reply(
@@ -298,7 +317,12 @@ async fn machine_probes_and_ready_native_reachable_unreachable_wrong_model_and_t
 
     // Slow/timeout QA machine: sleeps > 2.5s (3.2s) so health probe times out.
     let qa_slow = upstream().await;
-    qa_slow.set(|_| (std::time::Duration::from_millis(3200), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".into()));
+    qa_slow.set(|_| {
+        (
+            std::time::Duration::from_millis(3200),
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".into(),
+        )
+    });
 
     let qa_up_port = qa_up.addr.port();
     let qa_slow_port = qa_slow.addr.port();
@@ -339,8 +363,14 @@ async fn machine_probes_and_ready_native_reachable_unreachable_wrong_model_and_t
     .await;
 
     // Non-admin rejected with 403, 0 probes.
-    assert_eq!(get(f.addr, "/api/models/machines?health=1", MEMBER).await.0, 403);
-    assert_eq!(get(f.addr, "/api/models/machines?health=1", "").await.0, 401);
+    assert_eq!(
+        get(f.addr, "/api/models/machines?health=1", MEMBER).await.0,
+        403
+    );
+    assert_eq!(
+        get(f.addr, "/api/models/machines?health=1", "").await.0,
+        401
+    );
 
     // Admin GET /api/models/machines?health=1
     let (status, view) = get(f.addr, "/api/models/machines?health=1", ADMIN).await;
@@ -368,7 +398,10 @@ async fn machine_probes_and_ready_native_reachable_unreachable_wrong_model_and_t
     assert_eq!(measured["contextTokens"], 32768);
     assert_eq!(measured["thinking"], true);
     assert_eq!(measured["vision"], true);
-    assert!(measured["notMeasured"].as_array().unwrap().contains(&json!("autotune")));
+    assert!(measured["notMeasured"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("autotune")));
 
     // Ready check via POST /api/models/machines { action: "tune", service: "chatFast", confirm: true }
     // Flip qa_up to serve wrong model and use a fresh front (clean probe cache) to verify machineWrongModel (503).
