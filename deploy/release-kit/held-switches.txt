@@ -6,6 +6,6 @@
 # A key is carried when a line `KEY=value` (an `export ` prefix, spaces and quotes allowed) has a non-empty value
 # (`0` included: only an absent or empty key is OFF). Removing a key (rollback-switch.sh, ROLLBACK=1) is always allowed.
 # Release the hold in the PR that approves the flip: delete the row there.
-NOEVIA_RUST_SUPERVISOR
-NOEVIA_RUST_SUPERVISOR_ACK
+# PB22: NOEVIA_RUST_SUPERVISOR and NOEVIA_RUST_SUPERVISOR_ACK are released (rows deleted here, in a NEW kit): the kit may now set them, together, by the
+# flip runner's SUPERVISOR+ACK chain only (flip order #3249: last). NOEVIA_RUST_SUPERVISOR_NODE stays held (an empty table is refused).
 NOEVIA_RUST_SUPERVISOR_NODE
