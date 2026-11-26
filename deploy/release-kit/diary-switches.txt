@@ -1,0 +1,25 @@
+# Diary switches the release kit manages (diary-switch.sh / diary-rollback-switch.sh / rollback-diary.sh).
+# Format: KEY ^pattern$ side (diary-rs | diary-py | entrypoint | both). Default is OFF (absent).
+DIARY_MAIN ^rust$ entrypoint
+DIARY_RUST_CONFIG ^(shadow|on)$ diary-rs
+DIARY_RUST_EMBEDDING ^on$ diary-py
+DIARY_RUST_RECOVERY ^on$ diary-rs
+DIARY_RUST_EXCHANGE ^on$ diary-rs
+DIARY_RUST_ANSWER ^(shadow|on)$ diary-py
+DIARY_RUST_INDEX ^(shadow|on)$ diary-py
+DIARY_RUST_ROUTES ^[a-z/,-]{4,200}$ both
+DIARY_RUST_WRITES ^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\*)$ both
+DIARY_CORPUS_WRITE_IMPL ^rust$ diary-py
+DIARY_CORPUS_PARSE_IMPL ^rust$ diary-py
+DIARY_CORPUS_BACKEND_IMPL ^rust$ diary-py
+DIARY_SCORE_GAP_IMPL ^rust$ diary-py
+DIARY_TEMPORAL_FOCUS_IMPL ^rust$ diary-py
+DIARY_ENTITY_FOCUS_IMPL ^rust$ diary-py
+DIARY_INDEX_TRANSFORM_IMPL ^rust$ diary-py
+DIARY_STORAGE_BACKOFF_IMPL ^rust$ diary-py
+DIARY_BACKUP_IMPL ^rust$ diary-py
+DIARY_BACKUP_FORMAT_IMPL ^rust$ diary-py
+WORKSPACE_EXPORT_IMPL ^rust$ diary-py
+WORKSPACE_IMPORT_APPLY_IMPL ^rust$ diary-py
+WORKSPACE_RULES_IMPL ^rust$ diary-py
+WORKSPACE_RESTORE_VERIFY_IMPL ^rust$ diary-py

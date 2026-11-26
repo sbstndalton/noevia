@@ -197,5 +197,80 @@ check "backup-diary.sh refuses 08:00-09:30Z" '[ $rc != 0 ] && grep -q window_utc
 setup b5; ( exec 9>>"$F/.switch.lock"; flock 9; bash "$K/backup-diary.sh" >"$S/l.out" 2>&1 ); out=$(cat "$S/l.out")
 check "backup-diary.sh refuses while a flip holds the shared lock" 'grep -q locked_by_a_flip <<<"$out"'
 
+
+# ---------------- #3229: a Diary rollback removes a switch line in ANY form ----------------
+# dform <setup-name> <printf format of the line(s) to add>: fixture whose .env has a comment naming the key,
+# other keys (one indented), and then the key line in the given form; the override has its diary switch line.
+DK=DIARY_RUST_ANSWER
+dform() { setup "$1"; printf '# %s=on (a comment, never the switch)\nQA_OTHER=2\n  QA_INDENT=3\n' "$DK" >>"$A/config/.env"; base=$(h "$A/config/.env"); obase=$(h "$C/docker-compose.override.yml")
+  flip "$DK" shadow -; grep -v "^$DK=" "$A/config/.env" >"$S/e" && cp "$S/e" "$A/config/.env"; printf "$2" >>"$A/config/.env"; }
+drb() { run bash "$K/diary-rollback-switch.sh" "$DK"; }
+dok() { [ $rc = 0 ] && grep -q "^switch=verified $DK=\[-\]" <<<"$out" && [ "$(h "$A/config/.env")" = "$base" ] && [ "$(h "$C/docker-compose.override.yml")" = "$obase" ] && [ "$(cval "$DK")" = - ] && ! grep -qF "$SECRET" <<<"$out"; }
+dform df1 'DIARY_RUST_ANSWER="1"\n'; drb; check "#3229: Diary rollback removes KEY=\"1\" (quoted)" 'dok'
+dform df2 'DIARY_RUST_ANSWER= 1\n'; drb; check "#3229: Diary rollback removes KEY= 1 (blank after =)" 'dok'
+dform df3 'DIARY_RUST_ANSWER=on\r\n'; drb; check "#3229: Diary rollback removes a CRLF line" 'dok'
+dform df4 'DIARY_RUST_ANSWER=\n'; drb; check "#3229: Diary rollback removes an empty KEY=" 'dok && grep -q "\[<empty>\] -> \[-\]" <<<"$out"'
+dform df5 'export DIARY_RUST_ANSWER=on\n'; drb; check "#3229: Diary rollback removes export KEY=on" 'dok'
+dform df6 'export DIARY_RUST_ANSWER=\n'; drb; check "#3229: Diary rollback removes export KEY=" 'dok'
+dform df7 '   DIARY_RUST_ANSWER=on\n'; drb; check "#3229: Diary rollback removes an indented line" 'dok'
+dform df8 '\tDIARY_RUST_ANSWER = "on"\r\n'; drb; check "#3229: Diary rollback removes a tab-indented, blank-padded, quoted CRLF line" 'dok'
+dform df9 'DIARY_RUST_ANSWER=-\n'; drb; check "#3229: Diary rollback removes KEY=- (equals absent marker)" 'dok && grep -q "\[<dash>\] -> \[-\]" <<<"$out"'
+dform df10 'DIARY_RUST_ANSWER=on\nexport DIARY_RUST_ANSWER="shadow"\n  DIARY_RUST_ANSWER=\n'; drb; check "#3229: Diary rollback removes every KEY line when duplicated" 'dok'
+dform df11 'DIARY_RUST_ANSWER=on'; drb; check "#3229: Diary rollback removes the last line of a .env with no final newline" 'dok'
+dform df12 'QA_LAST=9\n'; sed -i "s/^QA_OTHER=2$/QA_OTHER=2\nDIARY_RUST_ANSWER=on/" "$A/config/.env"; base=$(grep -v "^$DK=" "$A/config/.env" | h /dev/stdin); drb
+check "#3229: a KEY line in the middle of the file goes and every other line stays byte for byte" '[ $rc = 0 ] && [ "$(h "$A/config/.env")" = "$base" ] && grep -q "^# $DK=on (a comment" "$A/config/.env" && grep -q "^QA_OTHER=2$" "$A/config/.env" && grep -q "^  QA_INDENT=3$" "$A/config/.env" && grep -q "^QA_LAST=9$" "$A/config/.env"'
+dform df13 'DIARY_RUST_ANSWER=on\n'; printf 'QA_TAIL=1\r\n' >>"$A/config/.env"; base=$(grep -v "^$DK=" "$A/config/.env" | h /dev/stdin); drb
+check "#3229: a CRLF neighbour line stays untouched" '[ $rc = 0 ] && [ "$(h "$A/config/.env")" = "$base" ] && grep -q "^QA_TAIL=1"$'"'"'\r'"'"'"$" "$A/config/.env"'
+dform df14 'DIARY_RUST_ANSWER=shadow\n'; run env ROLLBACK=1 bash "$K/diary-switch.sh" "$DK" - on
+check "#3229: a rollback with a wrong label is refused, nothing edited" '[ $rc != 0 ] && grep -q "switch_error=env_value_not_old" <<<"$out" && grep -q "^DIARY_RUST_ANSWER=shadow" "$A/config/.env"'
+run env ROLLBACK=1 bash "$K/diary-switch.sh" "$DK" - shadow
+check "#3229: diary-switch.sh ROLLBACK=1 with the matching label still works" '[ $rc = 0 ] && grep -q "^switch=verified $DK=\[-\]" <<<"$out"'
+dform df15 'DIARY_RUST_ANSWER=true\n'; drb; check "#3229: a non-strict value still rolls back" 'dok'
+setup df16; printf '# %s=on only a comment\n  # %s=on\nDIARY_RUST_ANSWER_OTHER=on\n' "$DK" "$DK" >>"$A/config/.env"; drb
+check "#3229: a comment or prefix-similar key is no switch line: nothing to roll back" '[ $rc = 64 ] && grep -q "${DK}_not_set" <<<"$out"'
+dform df17 'DIARY_RUST_ANSWER=on\n'; sed -i "/DIARY_RUST_ANSWER: /d" "$C/docker-compose.override.yml"; obase=$(h "$C/docker-compose.override.yml"); drb
+check "#3229: a .env line whose override line is already gone still rolls back (named, not refused)" 'dok && grep -q "^NOTE the override has 0 line" <<<"$out"'
+dform df18 'DIARY_RUST_ANSWER="on"\n'; run bash "$K/diary-rollback-switch.sh" "$DK" shadow
+check "#3229: a step-back rollback on -> shadow works even when the live line was quoted" '[ $rc = 0 ] && grep -qx "DIARY_RUST_ANSWER=shadow" "$A/config/.env" && [ "$(cval "$DK")" = shadow ]'
+
+# ---------------- S0: built Diary switches (main mode, config, embedding, recovery, exchange, corpus-backend, writes=*) ----------------
+setup s0a; before=$(envh)
+run env DRY=1 bash "$K/diary-switch.sh" DIARY_RUST_CONFIG shadow -
+check "S0: DIARY_RUST_CONFIG refuses without DIARY_MAIN=rust" '[ $rc != 0 ] && grep -q config_needs_main_rust <<<"$out"'
+run env DRY=1 bash "$K/diary-switch.sh" DIARY_RUST_EMBEDDING on -
+check "S0: DIARY_RUST_EMBEDDING refuses without DIARY_MAIN=rust" '[ $rc != 0 ] && grep -q embedding_needs_main_rust <<<"$out"'
+flip DIARY_MAIN rust -
+check "S0: DIARY_MAIN=rust flips and verifies with noevia-diary running" '[ $rc = 0 ] && grep -q "^switch=verified DIARY_MAIN=\[rust\].*rust_process=1" <<<"$out" && [ "$(cval DIARY_MAIN)" = rust ]'
+flip DIARY_RUST_CONFIG shadow -
+check "S0: DIARY_RUST_CONFIG=shadow flips under DIARY_MAIN=rust" '[ $rc = 0 ] && [ "$(cval DIARY_RUST_CONFIG)" = shadow ]'
+flip DIARY_RUST_CONFIG on shadow
+check "S0: DIARY_RUST_CONFIG shadow -> on flips" '[ $rc = 0 ] && [ "$(cval DIARY_RUST_CONFIG)" = on ]'
+run env DRY=1 bash "$K/diary-switch.sh" DIARY_RUST_RECOVERY on -
+check "S0: DIARY_RUST_RECOVERY refuses without DIARY_RUST_EMBEDDING=on" '[ $rc != 0 ] && grep -q recovery_needs_main_and_embedding <<<"$out"'
+flip DIARY_RUST_EMBEDDING on -
+check "S0: DIARY_RUST_EMBEDDING=on flips" '[ $rc = 0 ] && [ "$(cval DIARY_RUST_EMBEDDING)" = on ]'
+run env DRY=1 bash "$K/diary-switch.sh" DIARY_RUST_EXCHANGE on -
+check "S0: DIARY_RUST_EXCHANGE refuses without DIARY_RUST_RECOVERY=on" '[ $rc != 0 ] && grep -q exchange_needs_main_and_recovery <<<"$out"'
+flip DIARY_RUST_RECOVERY on -
+check "S0: DIARY_RUST_RECOVERY=on flips" '[ $rc = 0 ] && [ "$(cval DIARY_RUST_RECOVERY)" = on ]'
+flip DIARY_RUST_EXCHANGE on -
+check "S0: DIARY_RUST_EXCHANGE=on flips" '[ $rc = 0 ] && [ "$(cval DIARY_RUST_EXCHANGE)" = on ]'
+flip DIARY_CORPUS_BACKEND_IMPL rust -
+check "S0: DIARY_CORPUS_BACKEND_IMPL=rust flips as a leaf" '[ $rc = 0 ] && [ "$(cval DIARY_CORPUS_BACKEND_IMPL)" = rust ]'
+flip DIARY_RUST_WRITES "$U1" -
+check "S0: DIARY_RUST_WRITES accepts a single UUID" '[ $rc = 0 ] && [ "$(cval DIARY_RUST_WRITES)" = "$U1" ]'
+flip DIARY_RUST_WRITES '*' "$U1"
+check "S0: DIARY_RUST_WRITES accepts * expansion from a UUID" '[ $rc = 0 ] && [ "$(cval DIARY_RUST_WRITES)" = "*" ]'
+for k in DIARY_RUST_WRITES DIARY_CORPUS_BACKEND_IMPL DIARY_RUST_EXCHANGE DIARY_RUST_RECOVERY DIARY_RUST_EMBEDDING DIARY_RUST_CONFIG DIARY_MAIN; do
+  run bash "$K/diary-rollback-switch.sh" "$k"
+  check "S0: diary-rollback-switch.sh rolls back $k" '[ $rc = 0 ] && [ "$(cval "$k")" = - ]'
+done
+check "S0: rolling back all new switches restores .env and override byte for byte" '[ "$(envh)" = "$before" ]'
+run env DRY=1 bash "$K/diary-switch.sh" DIARY_MAIN 1 -
+check "S0: DIARY_MAIN refuses values other than rust" '[ $rc = 64 ] && grep -q value_refused <<<"$out"'
+check "S0: diary-switches.txt matches diary_switch_keys exactly" '
+  diff <(bash -c ". \"$K/lib.sh\"; diary_switch_keys | tr \" \" \"\n\" | LC_ALL=C sort") \
+       <(awk "!/^[[:space:]]*(#|$)/ { print \$1 }" "$K/diary-switches.txt" | LC_ALL=C sort)'
+
 echo "release-kit diary: $passes passed, $fails failed"
 [ "$fails" = 0 ]
