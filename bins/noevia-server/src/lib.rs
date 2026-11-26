@@ -178,6 +178,7 @@ pub mod storage_metadata_worker;
 #[cfg(feature = "rust-storage-reads")]
 pub mod storage_read_routes;
 // noevia#2858: the in-app storage file tools in the front (NOEVIA_RUST_STORAGE_TOOLS).
+pub mod node_presence;
 #[cfg(feature = "rust-storage-browse")]
 pub mod storage_tools_call;
 pub mod sweep_host;
@@ -863,12 +864,17 @@ impl App {
             },
         ));
         let turn_fences = config.turn_fence.then(|| {
-            Arc::new(turn_fence_routes::Owner::new(
-                turn_fence_routes::Notifier::http(
-                    config.turn_fence_node.0.clone(),
-                    config.turn_fence_node.1.clone(),
-                ),
-            ))
+            let notifier = turn_fence_routes::Notifier::http(
+                config.turn_fence_node.0.clone(),
+                config.turn_fence_node.1.clone(),
+            );
+            // Slice 2: with Node provably absent there is no Node trust to close (NOEVIA_RUST_APPROVAL_REVOKE).
+            let notifier = if config.approval_revoke {
+                notifier.with_node_absent(Arc::clone(&config.node_presence))
+            } else {
+                notifier
+            };
+            Arc::new(turn_fence_routes::Owner::new(notifier))
         });
         Arc::new(App {
             approvals,

@@ -417,6 +417,15 @@ async fn server_main() -> ExitCode {
     if app.config.turn_fence {
         println!("{}", noevia_server::turn_fence_routes::STARTUP_LOG);
     }
+    if app.config.chat_fence {
+        println!(
+            "{}",
+            noevia_server::turn_fence_routes::chat_fence_startup_note(app.config.turn_fence)
+        );
+    }
+    if app.config.approval_revoke {
+        println!("{}", noevia_server::approval_revocation::STARTUP_LOG);
+    }
     // NOEVIA_RUST_CODE_RELAY=1: the Code engine relay's listener (code_relay.rs); never stops the start.
     let get = |k: &str| std::env::var(k).ok();
     noevia_server::code_relay::boot(&app, &get, noevia_server::code_relay::interface_addresses)

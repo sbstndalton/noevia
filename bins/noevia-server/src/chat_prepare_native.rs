@@ -2283,6 +2283,13 @@ async fn turn_fence(app: &Arc<App>, user: &str, chat: &str) -> Option<String> {
     let mut id = [0u8; 16];
     rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut id);
     let turn: String = id.iter().map(|b| format!("{b:02x}")).collect();
+    // NOEVIA_RUST_CHAT_FENCE=1 (slice 2, step D): this front's own fence owner mints the token; Node's op,
+    // which asked this same owner over HTTP, is not called. The owner did not answer in time: `None`, as for
+    // an unreachable Node (a write turn then defers `turn-fence`). Without the owner (NOEVIA_RUST_TURN_FENCE
+    // off) the switch is inert and Node's op is asked as before.
+    if let (true, Some(owner)) = (app.config.chat_fence, app.turn_fences.as_ref()) {
+        return owner.mint(user, &chat, &turn).await;
+    }
     let body = JValue::obj([
         ("user", JValue::Str(user.to_owned())),
         ("chat", JValue::Str(chat)),
