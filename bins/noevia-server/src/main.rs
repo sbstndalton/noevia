@@ -473,6 +473,7 @@ async fn server_main() -> ExitCode {
     let backup_stop = stop_tx.clone();
     let diary_backup = noevia_server::diary_backup::spawn(&app, stop_rx.clone());
     // sbstndalton/noevia-rs#2986: the front registers its own feature context when Node does not.
+    #[cfg(feature = "rust-storage-reads")]
     noevia_server::chat_facts_native::latch_start_values(&app);
     let _feature_context_native =
         noevia_server::feature_context_native::spawn(&app, stop_rx.clone());
