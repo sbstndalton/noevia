@@ -149,6 +149,89 @@ impl FrontMachines {
     }
 }
 
+/// What the role engine (the Planner, its review) needs of a Code machine, over the same machines client
+/// as the relay (noevia#3224). Node's role engine called the machine through `chatMachines` too:
+/// readiness and served model first, then the chat completion, `connectError`'s text on a socket failure.
+impl FrontMachines {
+    /// `chatMachines.ready(target)` for a target object (`ok`, `code`, `error`); `None` when it is not one.
+    pub async fn role_ready(
+        &self,
+        target: &JValue,
+    ) -> Option<(bool, Option<String>, Option<String>)> {
+        let (t, role) = relay_target(target)?;
+        self.remember(&t, &role);
+        Some(match self.turns.ready(&self.full(&t)).await {
+            machine_turn::Ready::Ok => (true, None, None),
+            machine_turn::Ready::Refused { code, error, .. } => {
+                (false, Some(code.to_string()), Some(error))
+            }
+        })
+    }
+
+    /// `chatMachines.fetch(url, init)`: no redirect, no proxy, the address checked at connect time, no key.
+    /// The error's detail names why (see [`ROLE_WHY`]) so `role_connect_text` can word it.
+    pub async fn role_send(
+        &self,
+        post: bool,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<String>,
+        timeout_ms: Option<u64>,
+    ) -> Result<reqwest::Response, &'static str> {
+        if !model_stream::net::url_allowed(url) {
+            return Err(ROLE_WHY[0]);
+        }
+        let mut b = if post {
+            self.client.post(url)
+        } else {
+            self.client.get(url)
+        };
+        for (k, v) in headers {
+            // A machine is never sent a key (Node's machine endpoint has `apiKey: null`).
+            if !k.eq_ignore_ascii_case("authorization") {
+                b = b.header(k.as_str(), v.as_str());
+            }
+        }
+        if let Some(body) = body {
+            b = b.body(body);
+        }
+        if let Some(ms) = timeout_ms {
+            b = b.timeout(Duration::from_millis(ms));
+        }
+        let sent = b.send().await.map_err(|e| {
+            if model_stream::net::refused_in_chain(&e) {
+                ROLE_WHY[0]
+            } else if e.is_redirect() {
+                ROLE_WHY[1]
+            } else if e.is_timeout() {
+                ROLE_WHY[2]
+            } else {
+                ROLE_WHY[3]
+            }
+        })?;
+        if sent.status().is_redirection() {
+            return Err(ROLE_WHY[1]);
+        }
+        Ok(sent)
+    }
+
+    /// `chatMachines.connectError(target, err)` for a failure `role_send` reported.
+    pub fn role_connect_text(&self, target: &JValue, detail: &str) -> Option<String> {
+        let (t, role) = relay_target(target)?;
+        self.remember(&t, &role);
+        let why = match detail {
+            d if d == ROLE_WHY[0] => ConnectWhy::NotOnThisNetwork,
+            d if d == ROLE_WHY[1] => ConnectWhy::Redirect,
+            d if d == ROLE_WHY[2] => ConnectWhy::Timeout,
+            _ => ConnectWhy::Other,
+        };
+        Some(machine_turn::connect_error(&self.full(&t), why))
+    }
+}
+
+/// The details `role_send` fails with: not on this network, a redirect, no answer in time, anything else.
+pub const ROLE_WHY: [&str; 4] = ["not_on_network", "redirect", "timeout", "other"];
+
 fn port_of(base: &str) -> u32 {
     reqwest::Url::parse(base)
         .ok()

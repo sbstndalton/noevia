@@ -153,6 +153,7 @@ pub mod reranker_routes;
 pub mod reranker_settings;
 pub mod research_routes;
 mod residual_fallback;
+pub mod retrieval_health;
 pub mod routes;
 pub mod routing_default_routes;
 pub mod routing_mode_routes;
@@ -711,6 +712,8 @@ pub struct App {
     pub model_scan_cache: Arc<model_manager_scan::ScanCache>,
     /// The demand marker and the wait for Node's published snapshots (snapshot.rs).
     pub demand: Arc<snapshot::Demand>,
+    /// Retrieval status of a front without Node (retrieval_health.rs, noevia#2988).
+    pub retrieval_health: retrieval_health::State,
     /// Google Drive's token authority (sbstndalton/noevia#2190 round 7); `None` without UI_DATA_DIR.
     pub drive: Option<Arc<gdrive::Drive>>,
     /// The off-site backup (jobs, schedule, status); `None` without UI_DATA_DIR.
@@ -871,6 +874,7 @@ impl App {
             code_relay: std::sync::OnceLock::new(),
             machines: Arc::new(machine_service::Service::default()),
             demand: Arc::new(snapshot::Demand::default()),
+            retrieval_health: retrieval_health::State::default(),
             drive,
             offsite,
             #[cfg(feature = "rust-chatgpt-status")]

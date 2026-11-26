@@ -547,7 +547,8 @@ pub fn role_endpoint(facts: &JValue) -> Option<role_engine::Endpoint> {
             )]),
         )]),
         external: role.get("external").as_bool() == Some(true),
-        machine: None,
+        // The Code role on an inference machine (noevia#3224): the target object as Node's `codeRoleEndpoint`.
+        machine: Some(role.get("machine").clone()).filter(JValue::is_object),
     })
 }
 
@@ -726,12 +727,58 @@ impl role_engine::Deps for FrontRoles {
         }
     }
 
+    fn has_machines(&self) -> bool {
+        self.machines().is_some()
+    }
+
+    async fn machine_ready(&self, target: &JValue) -> Result<role_engine::MachineReady, ()> {
+        let machines = self.machines().ok_or(())?;
+        let (ok, code, error) = machines.role_ready(target).await.ok_or(())?;
+        Ok(role_engine::MachineReady { ok, code, error })
+    }
+
+    async fn machine_fetch(
+        &self,
+        req: role_engine::Request,
+        cancel: role_engine::Cancel,
+    ) -> Result<role_engine::Response<FrontBody>, role_engine::TransportError> {
+        let machines = self.machines().ok_or_else(|| transport("no machines"))?;
+        let sent = tokio::select! {
+            r = machines.role_send(req.method != "GET", &req.url, &req.headers, req.body, req.timeout_ms) => r.map_err(transport)?,
+            () = cancel.cancelled() => return Err(transport("aborted")),
+        };
+        Ok(role_engine::Response {
+            status: sent.status().as_u16(),
+            body: FrontBody(Some(sent)),
+        })
+    }
+
+    fn machine_connect_error(
+        &self,
+        target: &JValue,
+        error: &role_engine::TransportError,
+    ) -> Option<String> {
+        self.machines()?.role_connect_text(target, &error.detail)
+    }
+
     fn log(&self, entry: JValue) {
         log_code(&entry);
     }
 
     fn now(&self) -> f64 {
         server_projects::task_store::date_now()
+    }
+}
+
+impl FrontRoles {
+    /// The Code machines client, only while the relay is on (`NOEVIA_RUST_CODE_RELAY=1`): off, a Code role
+    /// on a machine never reaches here (the start is refused first, as before).
+    fn machines(&self) -> Option<Arc<crate::code_relay::FrontMachines>> {
+        let app = self.app.upgrade()?;
+        if !app.config.code_relay {
+            return None;
+        }
+        app.code_relay.get().map(|s| Arc::clone(&s.machines))
     }
 }
 
@@ -833,6 +880,33 @@ async fn resolve(
     } else {
         None
     };
+    // The Planner and its review on a machine (noevia#3224): with the relay on, the role engine's endpoint
+    // is the machine itself (Node's `codeRoleEndpoint` on a machine: `<machine>/v1`, no key, the target as
+    // `machine`), where the facts hold none. Asked only when the facts left a `role` slot (a pipeline or
+    // review is wanted); a registry that does not read leaves the slot empty and the refusals as before.
+    let mut facts = facts;
+    if relay.is_some() && matches!(facts.get("role"), JValue::Null) {
+        if let Some(target) = crate::code_facts::machine_target(&app, &user).await {
+            if let (JValue::Obj(items), Some(base), Some(model)) = (
+                &mut facts,
+                target.get("baseUrl").as_str().map(str::to_owned),
+                target.get("model").as_str().map(str::to_owned),
+            ) {
+                let role = JValue::obj([
+                    (
+                        "baseUrl",
+                        JValue::Str(format!("{}/v1", base.trim_end_matches('/'))),
+                    ),
+                    ("apiKey", JValue::Null),
+                    ("model", JValue::Str(model)),
+                    ("external", JValue::Bool(false)),
+                    ("jsonSchema", JValue::Bool(false)),
+                    ("machine", target),
+                ]);
+                wtf16::set(items, "role", role);
+            }
+        }
+    }
     // The front's own answer, used for a start that goes on (code_facts.rs marker).
     native.store(true, std::sync::atomic::Ordering::Relaxed);
     let e = facts.get("engine");
