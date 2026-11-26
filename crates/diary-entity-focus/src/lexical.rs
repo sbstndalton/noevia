@@ -187,9 +187,6 @@ pub(crate) fn words(text: &str) -> Result<Vec<Word>, Error> {
         }
         let end = chars.get(j).map_or(text.len(), |(at, _)| *at);
         let raw = text.get(start..end).ok_or(Error::Capacity)?;
-        if raw.chars().count() > MAX_WORD_CHARS {
-            return Err(Error::Capacity);
-        }
         let stripped = if raw.chars().count() > 2 {
             raw.strip_suffix("'s")
                 .or_else(|| raw.strip_suffix("'S"))
@@ -447,14 +444,17 @@ pub fn near_word(a: &str, b: &str) -> Result<bool, Error> {
     let b = key(b);
     let alen = a.chars().count();
     let blen = b.chars().count();
-    if alen > MAX_WORD_CHARS || blen > MAX_WORD_CHARS {
-        return Err(Error::Capacity);
-    }
     let min = alen.min(blen);
     if a == b || min < 3 {
         return Ok(false);
     }
     let limit = if min <= 5 { 1 } else { 2 };
+    if alen.abs_diff(blen) > limit {
+        return Ok(false);
+    }
+    if alen > MAX_WORD_CHARS || blen > MAX_WORD_CHARS {
+        return Err(Error::Capacity);
+    }
     Ok(near_distance(&a, &b, limit) <= limit)
 }
 
@@ -981,5 +981,61 @@ mod frozen_unicode_proof {
         );
         assert_eq!(format!("{:x}", keys.finalize()), oracle.context_key_sha256);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod near_word_length_bounds {
+    use super::near_word;
+    use crate::{Error, MAX_WORD_CHARS};
+
+    fn word(n: usize, tail: char) -> String {
+        let mut s = "k".repeat(n - 1);
+        s.push(tail);
+        s
+    }
+
+    #[test]
+    fn at_and_below_the_cap_matches_the_edit_distance_rule() {
+        // 255 and 256 chars: still inside MAX_WORD_CHARS, computed exactly (Python-equal: one edit => near).
+        assert_eq!(near_word(&word(255, 'a'), &word(255, 'b')), Ok(true));
+        assert_eq!(
+            near_word(&word(MAX_WORD_CHARS, 'a'), &word(MAX_WORD_CHARS, 'b')),
+            Ok(true)
+        );
+        assert_eq!(near_word(&word(255, 'a'), &word(256, 'a')), Ok(true));
+        assert_eq!(
+            near_word(&word(MAX_WORD_CHARS, 'a'), &word(MAX_WORD_CHARS, 'a')),
+            Ok(false)
+        );
+    }
+
+    #[test]
+    fn long_word_against_a_much_shorter_word_is_not_near_and_not_a_decline() {
+        // Python: length difference above the limit => not near. Rust short-circuits before the cap.
+        for n in [255, 256, 257, 400] {
+            assert_eq!(near_word(&word(n, 'a'), "Brannock"), Ok(false));
+            assert_eq!(near_word("Brannock", &word(n, 'a')), Ok(false));
+        }
+    }
+
+    #[test]
+    fn two_long_words_of_similar_length_are_an_accepted_capacity_decline() {
+        // Both over 256 and length difference <= 2: Python would compute the distance; Rust declines
+        // (safe decline, bounded work). Accepted divergence, counted but never a trigger by the S1 sampler.
+        assert_eq!(
+            near_word(&word(257, 'a'), &word(257, 'b')),
+            Err(Error::Capacity)
+        );
+        assert_eq!(
+            near_word(&word(257, 'a'), &word(256, 'a')),
+            Err(Error::Capacity)
+        );
+        assert_eq!(
+            near_word(&word(300, 'a'), &word(302, 'a')),
+            Err(Error::Capacity)
+        );
+        // difference above the limit stays a plain "not near" even when both are over the cap.
+        assert_eq!(near_word(&word(300, 'a'), &word(310, 'a')), Ok(false));
     }
 }
