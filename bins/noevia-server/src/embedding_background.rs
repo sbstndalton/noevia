@@ -59,6 +59,12 @@ fn try_start(
             })
             .unwrap_or(default)
     };
+    // A front without Node has no Core to prove ownership: no Node worker exists (noevia#2988).
+    let http = if app.config.front_only {
+        http.with_local_ownership()
+    } else {
+        http
+    };
     let http = http.with_admission(
         &format!("http://{}", app.config.upstream.authority()),
         &pairing.token,

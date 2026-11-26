@@ -1827,3 +1827,86 @@ fn port10_new_chat_checks(r: &js_json::JValue) {
     assert_eq!(frame.get("turn").get("projectId").as_str(), Some("p10"));
     assert_eq!(r.get("meta").get("chatId").as_str(), Some(id));
 }
+
+/// port-11: a project holding image assets. A turn that attaches none of them (`turnImageIds: []`,
+/// what the web sends for a text turn) is native and reads no asset file: the engine sees the
+/// unattached note. Every turn that would read or name an attached image, or that sends no
+/// `turnImageIds` list (or an invalid one), goes to core.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn project_with_images_is_native_only_when_none_are_attached() {
+    let f = spawn_front(true, true, true, &[]).await;
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-warm","message":"QA synthetic: hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    // The asset file is a symlink to a file outside the asset folder: the native turn must not read it.
+    let assets = f.user_dir.join("project-assets").join("proj-qa11");
+    std::fs::create_dir_all(&assets).unwrap();
+    let outside = f.user_dir.join("qa-outside-secret.txt");
+    std::fs::write(&outside, "QA-SECRET-NEVER-SENT").unwrap();
+    std::os::unix::fs::symlink(&outside, assets.join("img-qa1")).unwrap();
+    std::fs::write(assets.join("img-qa2"), b"\x89PNG\r\n\x1a\nQA").unwrap();
+    let projects = r#"{"projects":[{"id":"proj-qa11","name":"QA port11","routing":"manual","model":"good","toolsMode":"manual","toolboxes":[],"files":[],"chats":[],"instructionSkills":{},"assets":[{"id":"img-qa1","name":"qa one.png","mime":"image/png"},{"id":"img-qa2","name":"qa two.png","mime":"image/png"}]}]}"#;
+    std::fs::write(f.user_dir.join("projects.json"), projects).unwrap();
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"proj-qa11","chatId":"qa-img-none","message":"QA synthetic: text turn","history":[],"turnImageIds":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(r#""type":"tools_scope""#), "{sse}");
+    assert!(
+        f.node.hits.lock().unwrap().is_empty(),
+        "an unattached-images turn must not touch Node: {:?}",
+        *f.node.hits.lock().unwrap()
+    );
+    assert!(!sse.contains("QA-SECRET"), "{sse}");
+    let reqs = f.engine.chat_requests.lock().unwrap().clone();
+    if !reqs.is_empty() {
+        let sys = all_system_text(&reqs);
+        assert!(
+            sys.contains(r#"This project has image sources ("qa one.png", "qa two.png") that are not attached to this message."#),
+            "{sys}"
+        );
+        let all = serde_json::to_string(&reqs).unwrap();
+        assert!(
+            !all.contains("QA-SECRET") && !all.contains("image_url"),
+            "{all}"
+        );
+    }
+    for payload in [
+        // attaches a symlinked file / a plain file / a missing one
+        r#"{"projectId":"proj-qa11","chatId":"qa-img-1","message":"look","history":[],"turnImageIds":["img-qa1"]}"#,
+        r#"{"projectId":"proj-qa11","chatId":"qa-img-2","message":"look","history":[],"turnImageIds":["img-qa2"]}"#,
+        // no list: every image rides along
+        r#"{"projectId":"proj-qa11","chatId":"qa-img-3","message":"look","history":[]}"#,
+    ] {
+        f.node.hits.lock().unwrap().clear();
+        let (st, body) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), payload).await;
+        assert_eq!(st, 503, "{payload} -> {body}");
+        assert!(
+            f.node
+                .hits
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|h| h == "POST /internal/chat/turn"),
+            "must defer to Node: {payload}"
+        );
+    }
+    // Invalid lists: the front's own 400 (core's chat-mode.cjs check), before any preparation.
+    for payload in [
+        r#"{"projectId":"proj-qa11","chatId":"qa-img-4","message":"look","history":[],"turnImageIds":"img-qa2"}"#,
+        r#"{"chatId":"qa-img-5","message":"look","history":[],"turnImageIds":[""]}"#,
+    ] {
+        let (st, body) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), payload).await;
+        assert_eq!(st, 400, "{payload} -> {body}");
+    }
+}

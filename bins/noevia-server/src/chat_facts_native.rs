@@ -180,13 +180,40 @@ fn kiwix_box(app: &App) -> Option<bool> {
     };
     let controller = layer.controller();
     let key = Arc::as_ptr(&controller) as usize;
-    let registered = registered_kiwix(app, &controller);
+    // A front without Node (noevia#2986): no core ever registers its start value, and the front's own
+    // registration is late (its grace) or idle (Playwright present). Its own start value, latched at
+    // boot, stands in until a registration can be read.
+    let registered = with_start_value(
+        registered_kiwix(app, &controller),
+        app.config.front_only,
+        START_KIWIX.get().copied().flatten(),
+    );
     let Ok(mut last) = LAST.lock() else {
         return registered;
     };
     let (value, kept) = settle_kiwix(registered, *last, key);
     *last = kept;
     value
+}
+
+/// The `kiwix` construction value of this front's own start (selected at boot), `front_only` only.
+static START_KIWIX: OnceLock<Option<bool>> = OnceLock::new();
+
+/// Latches the front's own `kiwix` start value, once, at boot (a front that runs without Node;
+/// anywhere else nothing happens). `None` when the setting cannot be read (then, as before, not ready).
+pub fn latch_start_values(app: &App) {
+    if app.config.front_only {
+        let _ = START_KIWIX.set(selected_value(app, server_features::Feature::Kiwix));
+    }
+}
+
+/// A registered value stands; without one, a front without Node uses its own start value.
+fn with_start_value(
+    registered: Option<bool>,
+    front_only: bool,
+    start: Option<bool>,
+) -> Option<bool> {
+    registered.or(if front_only { start } else { None })
 }
 
 /// The last registered kiwix value and the controller it was read from.
@@ -243,6 +270,17 @@ mod tests {
 
     fn fixture() -> JValue {
         wtf16::parse(include_str!("../tests/fixtures/chat-facts-node.v1.json")).unwrap()
+    }
+
+    #[test]
+    fn a_front_without_node_falls_back_to_its_own_start_value_only() {
+        // A registration always wins; beside Node nothing replaces "not ready".
+        assert_eq!(with_start_value(Some(false), true, Some(true)), Some(false));
+        assert_eq!(with_start_value(None, false, Some(true)), None);
+        assert_eq!(with_start_value(None, true, Some(true)), Some(true));
+        assert_eq!(with_start_value(None, true, Some(false)), Some(false));
+        // Setting unreadable at boot: still not ready.
+        assert_eq!(with_start_value(None, true, None), None);
     }
 
     fn units(s: &str) -> Vec<u16> {

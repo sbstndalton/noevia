@@ -318,6 +318,18 @@ impl Loader {
         Some((status, Some(value)))
     }
 
+    /// Core's `models.cjs` `sidecarLoadedAmong` probe: `GET /api/v1/backends` (4 s timeout),
+    /// returning the `backends` array of a 2xx answer, else `None`.
+    pub async fn backends(&self) -> Option<Vec<JValue>> {
+        let (status, body) = self
+            .get_bounded("/api/v1/backends", "", Duration::from_secs(4))
+            .await?;
+        match body?.get("backends") {
+            JValue::Arr(backends) if status.is_success() => Some(backends.clone()),
+            _ => None,
+        }
+    }
+
     /// Core's freshFolderScan: `GET /api/v1/models` now, the `models` array of a 2xx answer, else `None`.
     pub async fn fresh_scan(&self) -> Option<Vec<JValue>> {
         let (status, body) = self

@@ -108,6 +108,7 @@ pub mod mcp_tools;
 pub mod model_assignments;
 pub mod model_decider;
 pub mod model_downloads_read;
+pub mod model_facts_native;
 pub mod model_kind;
 pub mod model_maint;
 pub mod model_manager_routes;
@@ -154,6 +155,7 @@ pub mod reranker_routes;
 pub mod reranker_settings;
 pub mod research_routes;
 mod residual_fallback;
+pub mod retrieval_health;
 pub mod routes;
 pub mod routing_default_routes;
 pub mod routing_mode_routes;
@@ -179,6 +181,7 @@ pub mod storage_read_routes;
 // noevia#2858: the in-app storage file tools in the front (NOEVIA_RUST_STORAGE_TOOLS).
 #[cfg(feature = "rust-storage-browse")]
 pub mod storage_tools_call;
+pub mod sweep_host;
 pub mod task_routes;
 #[cfg(feature = "rust-storage-reads")]
 pub mod text_write_op;
@@ -712,6 +715,8 @@ pub struct App {
     pub model_scan_cache: Arc<model_manager_scan::ScanCache>,
     /// The demand marker and the wait for Node's published snapshots (snapshot.rs).
     pub demand: Arc<snapshot::Demand>,
+    /// Retrieval status of a front without Node (retrieval_health.rs, noevia#2988).
+    pub retrieval_health: retrieval_health::State,
     /// Google Drive's token authority (sbstndalton/noevia#2190 round 7); `None` without UI_DATA_DIR.
     pub drive: Option<Arc<gdrive::Drive>>,
     /// The off-site backup (jobs, schedule, status); `None` without UI_DATA_DIR.
@@ -872,6 +877,7 @@ impl App {
             code_relay: std::sync::OnceLock::new(),
             machines: Arc::new(machine_service::Service::default()),
             demand: Arc::new(snapshot::Demand::default()),
+            retrieval_health: retrieval_health::State::default(),
             drive,
             offsite,
             #[cfg(feature = "rust-chatgpt-status")]

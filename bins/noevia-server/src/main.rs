@@ -314,6 +314,8 @@ async fn server_main() -> ExitCode {
         noevia_server::secrets_rotate_routes::remember_start_keys(dir);
     }
     noevia_server::extraction::spawn(&app);
+    // Council p17-1: a sweep that outlived a restart, only with NOEVIA_RUST_SWEEP_GUARD (off).
+    noevia_server::sweep_host::start(&app);
     // sbstndalton/noevia#2153: every chat change journal entry carries this start.
     server_projects::journal::set_start_id(app.config.start_id.as_deref().unwrap_or(""));
     app.statics.warm();
@@ -431,6 +433,9 @@ async fn server_main() -> ExitCode {
     if app.config.model_manager_scan_native {
         println!("{}", noevia_server::model_manager_scan::STARTUP_LOG);
     }
+    if app.config.model_facts_native {
+        println!("{}", noevia_server::model_facts_native::STARTUP_LOG);
+    }
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     // #697: the memory watchdog (Core's inference-budget-watch.cjs, which Core no longer starts:
     // rust-budget-watch). Its first reading is one interval from now; it stops with the server.
@@ -443,6 +448,7 @@ async fn server_main() -> ExitCode {
     let backup_stop = stop_tx.clone();
     let diary_backup = noevia_server::diary_backup::spawn(&app, stop_rx.clone());
     // sbstndalton/noevia-rs#2986: the front registers its own feature context when Node does not.
+    noevia_server::chat_facts_native::latch_start_values(&app);
     let _feature_context_native =
         noevia_server::feature_context_native::spawn(&app, stop_rx.clone());
     // sbstndalton/noevia#1264: Node's projects.json / free-chats.json writes, loopback only.
@@ -521,6 +527,9 @@ async fn server_main() -> ExitCode {
     let worker_stop = stop_tx.clone();
     tokio::spawn(async move {
         terminated().await;
+        // Council p22-1 (p17-1 CONTINUE 2d): at the stop signal, before the drain, an adopt still
+        // waiting ends and takes no hold.
+        noevia_server::sweep_host::stop();
         let _ = stop_tx.send(true);
     });
     let drained = async {
