@@ -445,11 +445,22 @@ async fn use_the_engine(tree: &str, state: &Arc<Mutex<Sandbox>>) {
 /// A synthetic inference machine (llama-server shaped) on 127.0.0.1: health, models, props and one
 /// completion. Every request is kept whole (head and body), to see what the relay forwarded.
 async fn machine(seen: Arc<Mutex<Vec<String>>>) -> SocketAddr {
+    machine_with(seen, None).await
+}
+
+/// The synthetic machine; with `roles` its chat completions are the role engine's stand-in answers
+/// (streamed, by the instructions sent), as the model endpoint gives them.
+async fn machine_with(
+    seen: Arc<Mutex<Vec<String>>>,
+    roles: Option<Arc<Mutex<Vec<&'static str>>>>,
+) -> SocketAddr {
+    let handler = roles.map(model_handler);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         while let Ok((mut c, _)) = listener.accept().await {
             let seen = Arc::clone(&seen);
+            let handler = handler.clone();
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 4096];
@@ -486,7 +497,17 @@ async fn machine(seen: Arc<Mutex<Vec<String>>>) -> SocketAddr {
                 let whole = String::from_utf8_lossy(&buf).to_string();
                 let line = head.lines().next().unwrap_or("").to_string();
                 seen.lock().unwrap().push(whole);
-                let (status, text) = if line.starts_with("GET /health ") {
+                let mut ctype = "application/json";
+                let role_handler = handler
+                    .as_ref()
+                    .filter(|_| line.starts_with("POST /v1/chat/completions "));
+                let (status, text) = if let Some(role_handler) = role_handler {
+                    let body: Value =
+                        serde_json::from_slice(&buf[head_end..]).unwrap_or(Value::Null);
+                    let (status, kind, text) = role_handler("POST", "/v1/chat/completions", &body);
+                    ctype = kind;
+                    (status, text)
+                } else if line.starts_with("GET /health ") {
                     (200, json!({"status": "ok"}).to_string())
                 } else if line.starts_with("GET /v1/models ") {
                     (
@@ -503,7 +524,7 @@ async fn machine(seen: Arc<Mutex<Vec<String>>>) -> SocketAddr {
                 } else {
                     (404, "{}".to_string())
                 };
-                let out = format!("HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}", text.len());
+                let out = format!("HTTP/1.1 {status} X\r\ncontent-type: {ctype}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}", text.len());
                 let _ = c.write_all(out.as_bytes()).await;
             });
         }
@@ -2055,6 +2076,147 @@ async fn switch_off_a_machine_task_is_today_s_409_and_the_port_stays_unbound() {
             seen.lock().unwrap().is_empty(),
             "the machine is never asked"
         );
+    })
+    .await;
+}
+
+// ── 7. the Planner and its review on an inference machine (noevia#3224) ───────────────────────
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_planner_and_the_review_run_on_the_machine_with_the_relay_on() {
+    within(async {
+        // The Planner: the plan is made by the machine's model, with no credential and no call to core's
+        // role engine endpoint.
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let roles: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let m = machine_with(Arc::clone(&seen), Some(Arc::clone(&roles))).await;
+        let r = rig(Opts {
+            pipeline: true,
+            code_machine: true,
+            machine: Some(m),
+            relay: true,
+            relay_port: Some(free_port().await),
+            ..Opts::default()
+        })
+        .await;
+        let (status, started) = r
+            .start(json!({"repository": "qa-repo", "prompt": GREET, "promptPreparation": "planner", "approvePlan": true}))
+            .await;
+        assert_eq!(status, 202, "{started}");
+        let task = started["taskId"].as_str().unwrap().to_string();
+        let card = r.card(&task, "approve_plan").await;
+        assert!(card["id"].is_string(), "{card}");
+        assert_eq!(*roles.lock().unwrap(), vec!["planner"], "the machine made the plan");
+        assert!(r.roles.lock().unwrap().is_empty(), "the local role endpoint was never called");
+        let got = seen.lock().unwrap().clone();
+        let chat = got
+            .iter()
+            .find(|w| w.starts_with("POST /v1/chat/completions "))
+            .expect("the role call reached the machine");
+        assert!(!chat.to_ascii_lowercase().contains("authorization"), "no key goes to a machine");
+        assert!(got.iter().any(|w| w.starts_with("GET /v1/models ")), "the machine's served model was checked first");
+
+        // The review of a direct task on the machine.
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let roles: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let m = machine_with(Arc::clone(&seen), Some(Arc::clone(&roles))).await;
+        let r = rig(Opts {
+            review: true,
+            code_machine: true,
+            machine: Some(m),
+            relay: true,
+            relay_port: Some(free_port().await),
+            ..Opts::default()
+        })
+        .await;
+        let (status, started) = r.start(json!({"repository": "qa-repo", "prompt": GREET})).await;
+        assert_eq!(status, 202, "{started}");
+        let task = started["taskId"].as_str().unwrap().to_string();
+        let card = r.card(&task, "review_change").await;
+        assert_eq!(card["review"]["verdict"], "approve", "{card}");
+        assert_eq!(*roles.lock().unwrap(), vec!["reviewer"]);
+    })
+    .await;
+}
+
+/// An approved plan goes on: its agent runs on the machine through the start's relay lease (the sandbox
+/// run found the pipeline host refusing the per-turn `machine` as "moved back to this machine").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approved_plan_runs_its_agent_on_the_machine_through_the_relay() {
+    within(async {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let roles: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let m = machine_with(Arc::clone(&seen), Some(Arc::clone(&roles))).await;
+        let port = free_port().await;
+        let r = rig(Opts {
+            pipeline: true,
+            code_machine: true,
+            machine: Some(m),
+            relay: true,
+            relay_port: Some(port),
+            ..Opts::default()
+        })
+        .await;
+        *r.agent.lock().unwrap() = Agent::Relay;
+        let (status, started) = r
+            .start(json!({"repository": "qa-repo", "prompt": GREET, "promptPreparation": "planner", "approvePlan": true}))
+            .await;
+        assert_eq!(status, 202, "{started}");
+        let task = started["taskId"].as_str().unwrap().to_string();
+        let card = r.card(&task, "approve_plan").await;
+        let card_id = card["id"].as_str().unwrap().to_string();
+        let (status, ok) = r
+            .call(
+                OWNER,
+                "POST",
+                &r.code(&format!("/{task}/approve")),
+                Some(json!({"decision": "approve", "approvalId": card_id})),
+            )
+            .await;
+        assert_eq!(status, 200, "{ok}");
+
+        // The agent ran (it committed), the Planner reviews the change on the machine, the auditor writes up.
+        let card = r.card(&task, "review_change").await;
+        assert!(card["id"].is_string(), "{card}");
+        assert_eq!(r.sandbox.lock().unwrap().prompts, 1, "the agent ran once");
+        assert_eq!(
+            *roles.lock().unwrap(),
+            vec!["planner", "reviewer", "auditor"],
+            "all three role calls went to the machine"
+        );
+        let (base, key) = r.sandbox.lock().unwrap().engine.clone().unwrap();
+        assert_eq!(base, format!("http://localhost:{port}/v1"), "the agent's engine is the relay");
+        assert!(key.starts_with("ncr_"), "a relay token, never a machine credential");
+        let relayed = r.sandbox.lock().unwrap().relayed.clone();
+        assert_eq!(relayed[0].0, 200, "{relayed:?}");
+        let got = seen.lock().unwrap().clone();
+        assert!(
+            got.iter().all(|w| !w.to_ascii_lowercase().contains("authorization")),
+            "no key goes to the machine"
+        );
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_the_relay_off_the_planner_on_a_machine_is_refused_as_before() {
+    within(async {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let roles: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let m = machine_with(Arc::clone(&seen), Some(Arc::clone(&roles))).await;
+        let r = rig(Opts {
+            pipeline: true,
+            code_machine: true,
+            machine: Some(m),
+            ..Opts::default()
+        })
+        .await;
+        let (status, body) = r
+            .start(json!({"repository": "qa-repo", "prompt": GREET, "promptPreparation": "planner", "approvePlan": true}))
+            .await;
+        assert_eq!(status, 409, "{body}");
+        assert!(body.to_string().contains(ON_A_MACHINE_409), "{body}");
+        assert!(roles.lock().unwrap().is_empty());
     })
     .await;
 }

@@ -178,10 +178,26 @@ pub async fn serve(
     let diary_on = id.user.diary_enabled;
     // A signed-in request asks Node to publish (the demand marker); when Node was idle the read waits
     // up to two seconds for it, while the probes below run.
+    // A front without Node (NOEVIA_FRONT_ONLY=1) has no Node to publish it: it computes it itself, in
+    // a task of its own like the probes below.
     let dir = data_dir.clone();
-    let snap = app
-        .demand
-        .read(data_dir.clone(), move |now| retrieval_checked(&dir, now));
+    let (snap, alone) = if app.config.front_only {
+        let app = Arc::clone(app);
+        (
+            None,
+            Some(tokio::spawn(async move {
+                crate::retrieval_health::status(&app).await
+            })),
+        )
+    } else {
+        (
+            Some(
+                app.demand
+                    .read(data_dir.clone(), move |now| retrieval_checked(&dir, now)),
+            ),
+            None,
+        )
+    };
     let (url, bearer) = default_provider_probe(&|k| std::env::var(k).ok());
     let inference = tokio::spawn(provider_up(url, bearer));
     let diary = if diary_on {
@@ -214,7 +230,11 @@ pub async fn serve(
         Some(task) => Some(task.await.unwrap_or(false)),
         None => None,
     };
-    let (rag, retrieval) = snap.await.unwrap_or((false, "unavailable"));
+    let (rag, retrieval) = match (snap, alone) {
+        (Some(snap), _) => snap.await.unwrap_or((false, "unavailable")),
+        (None, Some(alone)) => alone.await.unwrap_or((false, "unavailable")),
+        (None, None) => (false, "unavailable"),
+    };
     reply::json_text(StatusCode::OK, body(inference, diary, rag, retrieval), true)
 }
 

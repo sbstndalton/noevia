@@ -27,6 +27,10 @@ struct Proof {
 pub struct Http {
     admission: Option<Arc<Admission>>,
     proof: Option<Arc<Proof>>,
+    /// A front with no Node (noevia#2988): there is no Core to ask. No Node worker exists, so the
+    /// ownership proof holds by construction; only this process's own foreground work can still
+    /// defer the outbox and media workers.
+    local: bool,
     client: Client,
     loader: Option<Url>,
     loader_token: Option<Zeroizing<String>>,
@@ -104,6 +108,7 @@ impl Http {
         Ok(Self {
             admission: None,
             proof: None,
+            local: false,
             client: Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -121,6 +126,14 @@ impl Http {
     }
     pub fn loader_configured(&self) -> bool {
         self.loader.is_some()
+    }
+    /// The ownership proof of a front that runs without Node: Core is never asked. Node's own answer
+    /// is `nodeWorkersStopped`, `indexOutboxStopped`, `mediaWorkersStopped` true and `foregroundBusy`
+    /// of its own search; with no Node the first three hold and the last is this process's
+    /// [`crate::foreground::busy`], which the proof checks already.
+    pub fn with_local_ownership(mut self) -> Self {
+        self.local = true;
+        self
     }
     pub fn with_ownership(mut self, core: &str, token: &str, start: &str) -> Self {
         self.proof = Some(Arc::new(Proof {
@@ -228,6 +241,9 @@ impl Http {
     /// Internal pairing proof. Core must authenticate this endpoint and return a
     /// proof bound to this front's start, after refusing its own worker startup.
     pub async fn ownership(&self, base: &str, token: &str, start: &str) -> Result<(), String> {
+        if self.local {
+            return Ok(());
+        }
         let (status, body) = self
             .request(
                 api(&url(base)?, "/internal/embedding-worker-owner")?,
@@ -248,6 +264,9 @@ impl Http {
         Ok(())
     }
     pub async fn outbox_ready(&self, base: &str, token: &str, start: &str) -> Result<bool, String> {
+        if self.local {
+            return Ok(!crate::foreground::busy());
+        }
         let (status, body) = self
             .request(
                 api(&url(base)?, "/internal/embedding-worker-owner")?,
@@ -273,6 +292,9 @@ impl Http {
         start: &str,
         foreground: bool,
     ) -> Result<bool, String> {
+        if self.local {
+            return Ok(!foreground || !crate::foreground::busy());
+        }
         let (status, body) = self
             .request(
                 api(&url(base)?, "/internal/embedding-worker-owner")?,
@@ -355,6 +377,10 @@ impl Http {
         project: &str,
         file: &str,
     ) -> Result<(), String> {
+        // No Node to tell: the native media scheduler finds the change itself.
+        if self.local {
+            return Ok(());
+        }
         let (status, body) = self
             .request(
                 api(
