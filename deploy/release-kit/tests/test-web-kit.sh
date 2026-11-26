@@ -419,12 +419,15 @@ tree k4; grep '^CODE_ENGINE_RELAY_PORT ' "$kit/web-switches.txt" >"$S/ws.txt"; :
 printf 'const P: &str = "CODE_ENGINE_RELAY_PORT";\n' >>"$R/rs/bins/noevia-server/src/qa.rs"; printf "const p = env.CODE_ENGINE_RELAY_PORT;\n" >"$R/core/server/code-machine.cjs"; rows
 check "PB22: the relay port row passes when the front and Core both read it" '[ $rc = 0 ] && grep -q "^row ok CODE_ENGINE_RELAY_PORT side=both" <<<"$out"'
 setup rp1; for v in 8095 18953 65535; do :; done
-for good in 8095 18953; do cp "$A/config/.env" "$S/env.keep"; printf 'CODE_ENGINE_RELAY_PORT=%s\n' "$good" >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
-  check "PB22: CODE_ENGINE_RELAY_PORT=$good is a value its row allows" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'; cp "$S/env.keep" "$A/config/.env"; done
+for good in 8095 18953; do cp "$A/config/.env" "$S/env.keep"; printf 'NOEVIA_RUST_CODE_RELAY=1\nCODE_ENGINE_RELAY_PORT=%s\n' "$good" >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+  check "PB22/PB24: CODE_ENGINE_RELAY_PORT=$good with NOEVIA_RUST_CODE_RELAY=1 is allowed" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'; cp "$S/env.keep" "$A/config/.env"; done
+cp "$A/config/.env" "$S/env.keep"; printf 'CODE_ENGINE_RELAY_PORT=8095\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "PB24: port-only .env (CODE_ENGINE_RELAY_PORT without NOEVIA_RUST_CODE_RELAY=1) is refused" '[ $rc = 1 ] && grep -qF "dependencies=[CODE_ENGINE_RELAY_PORT>NOEVIA_RUST_CODE_RELAY]" <<<"$out"'
+cp "$S/env.keep" "$A/config/.env"
 for bad in 0 80 080 70000x 99999999 "8095,8096" abc "-1"; do cp "$A/config/.env" "$S/env.keep"; printf 'CODE_ENGINE_RELAY_PORT=%s\n' "$bad" >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
   check "PB22: CODE_ENGINE_RELAY_PORT=<${#bad} chars> is refused by name" '[ $rc = 1 ] && grep -q "^env_values=REFUSED keys=\[CODE_ENGINE_RELAY_PORT\]" <<<"$out"'; cp "$S/env.keep" "$A/config/.env"; done
 run env DRY=1 bash "$K/switch.sh" CODE_ENGINE_RELAY_PORT 8095 -
-check "PB22: switch.sh plans the relay port as one .env line and one web override line (DRY, web not recreated)" '[ $rc = 0 ] && grep -q "^DRY: compose resolves web CODE_ENGINE_RELAY_PORT=\[8095\]" <<<"$out" && grep -q "^> CODE_ENGINE_RELAY_PORT=8095" <<<"$out" && grep -q "CODE_ENGINE_RELAY_PORT: \${CODE_ENGINE_RELAY_PORT:-}" <<<"$out"'
+check "PB24: single-key switch.sh CODE_ENGINE_RELAY_PORT 8095 - is refused (port-only would start Node relay)" '[ $rc != 0 ] && grep -qF "env_dependency_missing:CODE_ENGINE_RELAY_PORT>NOEVIA_RUST_CODE_RELAY" <<<"$out"'
 
 check "PB22 area rows: CHAT_PREPARE_IMAGES (^1$ front), MODEL_FACTS (^1$ front), LOAD_REFUSAL (^rust$ front) once each, none held, two switch-code rows" '[ "$(grep -c "^NOEVIA_RUST_CHAT_PREPARE_IMAGES " "$kit/web-switches.txt")" = 1 ] && grep -qxF "NOEVIA_RUST_CHAT_PREPARE_IMAGES ^1\$ front" "$kit/web-switches.txt" && grep -qxF "NOEVIA_RUST_MODEL_FACTS ^1\$ front" "$kit/web-switches.txt" && grep -qxF "NOEVIA_RUST_LOAD_REFUSAL ^rust\$ front" "$kit/web-switches.txt" && ! grep -qE "PREPARE_IMAGES|MODEL_FACTS|LOAD_REFUSAL" "$kit/held-switches.txt" && [ "$(grep -cE "^NOEVIA_RUST_(CHAT_PREPARE_IMAGES|MODEL_FACTS) " "$kit/switch-code.txt")" = 2 ]'
 run bash "$kit/check-switch-rows.sh" "$work/none"
@@ -683,6 +686,87 @@ run env PATH="$QBIN:$PATH" QSTATE="$QSTATE" FW_LIST="$FW_LIST" FW_HOOK="$FW_HOOK
 ' _ "$K" "$((T0 - 40))"
 check "#3312 fw_exit: persistent docker ps failure reports forward_not_quiescent and still reconciles allow-list" \
   '[ $rc = 1 ] && grep -q "forward_quiescent=NO reason=ps_failed" <<<"$out" && grep -q "allow_list_trust=NO reason=forward_not_quiescent" <<<"$out" && grep -q "allow_list=reconciled rules=1" <<<"$out" && ! grep -q "unbound variable" <<<"$out" && grep -qx -- "-A NOEVIA_MS02_WEB -s 10.0.0.2/32 -j ACCEPT" "$FW_LIST"'
+
+
+# ---- PB24: paired-key atomic flip & rollback (CODE_ENGINE_RELAY_PORT + NOEVIA_RUST_CODE_RELAY in ONE recreate) ----
+run bash "$K/switch.sh" --supports-pair
+check "PB24 pair: switch.sh --supports-pair prints pair_mode=supported (rc 0)" '[ $rc = 0 ] && grep -qx pair_mode=supported <<<"$out"'
+run bash "$K/rollback-switch.sh" --supports-pair
+check "PB24 pair: rollback-switch.sh --supports-pair prints pair_mode=supported (rc 0)" '[ $rc = 0 ] && grep -qx pair_mode=supported <<<"$out"'
+
+setup pair1
+before_env=$(h "$A/config/.env"); before_ovr=$(h "$C/docker-compose.override.yml")
+
+# Paired rollback DRY when both absent refuses with primary key _not_set
+run env DRY=1 bash "$K/rollback-switch.sh" NOEVIA_RUST_CODE_RELAY CODE_ENGINE_RELAY_PORT
+check "PB24 pair: rollback DRY when both keys absent refuses with NOEVIA_RUST_CODE_RELAY_not_set (rc 64)" '[ $rc = 64 ] && grep -q "switch_error=NOEVIA_RUST_CODE_RELAY_not_set" <<<"$out"'
+
+# Argument & validation refusals
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_CODE_RELAY 1 - --pair NOEVIA_RUST_CODE_RELAY 1 -
+check "PB24 pair: duplicate key in --pair refused (rc 64)" '[ $rc = 64 ] && grep -q "switch_error=duplicate_key_refused" <<<"$out"'
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_CODE_RELAY 1 - --pair UNKNOWN_KEY 1 -
+check "PB24 pair: unknown companion key refused (rc 64)" '[ $rc = 64 ] && grep -q "switch_error=key_refused" <<<"$out"'
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_CODE_RELAY 1 - --pair NOEVIA_RUST_SUPERVISOR_NODE 1 -
+check "PB24 pair: held companion key refused (rc 64)" '[ $rc = 64 ] && grep -q "switch_error=held_switch_refused" <<<"$out"'
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_CODE_RELAY 1 - --pair CODE_ENGINE_RELAY_PORT badport -
+check "PB24 pair: invalid companion value refused (rc 64)" '[ $rc = 64 ] && grep -q "switch_error=value_refused" <<<"$out"'
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_CODE_RELAY 1 - --pair CODE_ENGINE_RELAY_PORT 8095
+check "PB24 pair: truncated --pair args refused (rc 64)" '[ $rc = 64 ] && grep -q "switch_error=usage_pair" <<<"$out"'
+run env DRY=1 bash "$K/rollback-switch.sh" NOEVIA_RUST_CODE_RELAY NOEVIA_RUST_CODE_RELAY
+check "PB24 pair: duplicate key in rollback-switch.sh refused (rc 64)" '[ $rc = 64 ] && grep -q "switch_error=duplicate_key_refused" <<<"$out"'
+
+# Forward paired DRY + aged CONFIRM_DRY applies BOTH keys in EXACTLY ONE recreate
+up0=$(grep -c '^up ' "$FAKE/events" || true)
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_CODE_RELAY 1 - --pair CODE_ENGINE_RELAY_PORT 8095 -
+dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out" | head -1)
+check "PB24 pair: forward DRY plans BOTH keys, records 12-hex digest, does not recreate web" \
+  '[ $rc = 0 ] && [[ "$dg" =~ ^[0-9a-f]{12}$ ]] && grep -qF "NOEVIA_RUST_CODE_RELAY=[1] CODE_ENGINE_RELAY_PORT=[8095]" <<<"$out" && [ "$(grep -c "^up " "$FAKE/events" || true)" = "$up0" ]'
+echo $((T0 + 70)) >"$FAKE/now"
+run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_CODE_RELAY 1 - --pair CODE_ENGINE_RELAY_PORT 8095 -
+up1=$(grep -c '^up ' "$FAKE/events" || true)
+check "PB24 pair: CONFIRM_DRY applies BOTH keys in EXACTLY ONE recreate and container carries both" \
+  '[ $rc = 0 ] && grep -q "^switch=verified NOEVIA_RUST_CODE_RELAY=\[1\] CODE_ENGINE_RELAY_PORT=\[8095\] " <<<"$out" && [ $((up1 - up0)) = 1 ] && grep -qx "NOEVIA_RUST_CODE_RELAY=1" "$FAKE/c/cowork-web-1/Env" && grep -qx "CODE_ENGINE_RELAY_PORT=8095" "$FAKE/c/cowork-web-1/Env"'
+
+# Paired rollback DRY + real rollback removes BOTH keys in EXACTLY ONE recreate, byte-identical to pre-flip
+run env DRY=1 bash "$K/rollback-switch.sh" NOEVIA_RUST_CODE_RELAY CODE_ENGINE_RELAY_PORT
+check "PB24 pair: post-flip rollback DRY plans removing BOTH keys, no recreate" \
+  '[ $rc = 0 ] && grep -qF "NOEVIA_RUST_CODE_RELAY=[-] CODE_ENGINE_RELAY_PORT=[-]" <<<"$out" && [ "$(grep -c "^up " "$FAKE/events" || true)" = "$up1" ]'
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_CODE_RELAY CODE_ENGINE_RELAY_PORT
+up2=$(grep -c '^up ' "$FAKE/events" || true)
+check "PB24 pair: paired rollback removes BOTH keys in EXACTLY ONE recreate, .env & override byte-identical to pre-flip" \
+  '[ $rc = 0 ] && grep -q "^switch=verified NOEVIA_RUST_CODE_RELAY=\[-\] CODE_ENGINE_RELAY_PORT=\[-\] " <<<"$out" && [ $((up2 - up1)) = 1 ] && [ "$(h "$A/config/.env")" = "$before_env" ] && [ "$(h "$C/docker-compose.override.yml")" = "$before_ovr" ] && ! grep -q "NOEVIA_RUST_CODE_RELAY=" "$FAKE/c/cowork-web-1/Env" && ! grep -q "CODE_ENGINE_RELAY_PORT=" "$FAKE/c/cowork-web-1/Env"'
+
+# Paired forward failure (up_fail): automatic restore puts BOTH files back, zero port-only state
+setup pair2
+before_env2=$(h "$A/config/.env"); before_ovr2=$(h "$C/docker-compose.override.yml")
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_CODE_RELAY 1 - --pair CODE_ENGINE_RELAY_PORT 8095 -
+dg2=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out" | head -1)
+echo $((T0 + 70)) >"$FAKE/now"
+touch "$FAKE/up_fail"
+run env CONFIRM_DRY="$dg2" bash "$K/switch.sh" NOEVIA_RUST_CODE_RELAY 1 - --pair CODE_ENGINE_RELAY_PORT 8095 -
+check "PB24 pair: forward up_fail triggers automatic_restore=complete removing BOTH keys (.env & override byte-identical)" \
+  '[ $rc = 1 ] && grep -q "automatic_restore=complete" <<<"$out" && [ "$(h "$A/config/.env")" = "$before_env2" ] && [ "$(h "$C/docker-compose.override.yml")" = "$before_ovr2" ] && ! grep -q "CODE_ENGINE_RELAY_PORT=" "$FAKE/c/cowork-web-1/Env" && ! grep -q "NOEVIA_RUST_CODE_RELAY=" "$FAKE/c/cowork-web-1/Env"'
+
+# Paired rollback from PARTIAL port-only state (port set, switch absent) cleans up port in ONE recreate
+setup pair3
+before_env3=$(h "$A/config/.env"); before_ovr3=$(h "$C/docker-compose.override.yml")
+printf 'CODE_ENGINE_RELAY_PORT=8095\n' >>"$A/config/.env"
+awk '/^      NOEVIA_RUST_STATS: /{print; print "      CODE_ENGINE_RELAY_PORT: ${CODE_ENGINE_RELAY_PORT:-}"; next} {print}' "$C/docker-compose.override.yml" >"$C/ovr.tmp" && mv "$C/ovr.tmp" "$C/docker-compose.override.yml"
+up3a=$(grep -c '^up ' "$FAKE/events" || true)
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_CODE_RELAY CODE_ENGINE_RELAY_PORT
+up3b=$(grep -c '^up ' "$FAKE/events" || true)
+check "PB24 pair: paired rollback cleans partial port-only state in ONE recreate, both absent" \
+  '[ $rc = 0 ] && [ $((up3b - up3a)) = 1 ] && [ "$(h "$A/config/.env")" = "$before_env3" ] && [ "$(h "$C/docker-compose.override.yml")" = "$before_ovr3" ] && ! grep -q "CODE_ENGINE_RELAY_PORT=" "$FAKE/c/cowork-web-1/Env"'
+
+# Paired rollback from override-only state (neither key in .env, port line stranded in override) cleans override in ONE recreate
+setup pair4
+before_env4=$(h "$A/config/.env"); before_ovr4=$(h "$C/docker-compose.override.yml")
+awk '/^      NOEVIA_RUST_STATS: /{print; print "      CODE_ENGINE_RELAY_PORT: ${CODE_ENGINE_RELAY_PORT:-}"; next} {print}' "$C/docker-compose.override.yml" >"$C/ovr.tmp" && mv "$C/ovr.tmp" "$C/docker-compose.override.yml"
+up4a=$(grep -c '^up ' "$FAKE/events" || true)
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_CODE_RELAY CODE_ENGINE_RELAY_PORT
+up4b=$(grep -c '^up ' "$FAKE/events" || true)
+check "PB24 pair: paired rollback cleans stranded override-only line in ONE recreate" \
+  '[ $rc = 0 ] && [ $((up4b - up4a)) = 1 ] && [ "$(h "$A/config/.env")" = "$before_env4" ] && [ "$(h "$C/docker-compose.override.yml")" = "$before_ovr4" ]'
 
 echo "release-kit web: $passes passed, $fails failed"
 [ "$fails" = 0 ]
