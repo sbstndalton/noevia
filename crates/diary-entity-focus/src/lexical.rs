@@ -999,9 +999,15 @@ mod near_word_length_bounds {
     fn at_and_below_the_cap_matches_the_edit_distance_rule() {
         // 255 and 256 chars: still inside MAX_WORD_CHARS, computed exactly (Python-equal: one edit => near).
         assert_eq!(near_word(&word(255, 'a'), &word(255, 'b')), Ok(true));
-        assert_eq!(near_word(&word(MAX_WORD_CHARS, 'a'), &word(MAX_WORD_CHARS, 'b')), Ok(true));
+        assert_eq!(
+            near_word(&word(MAX_WORD_CHARS, 'a'), &word(MAX_WORD_CHARS, 'b')),
+            Ok(true)
+        );
         assert_eq!(near_word(&word(255, 'a'), &word(256, 'a')), Ok(true));
-        assert_eq!(near_word(&word(MAX_WORD_CHARS, 'a'), &word(MAX_WORD_CHARS, 'a')), Ok(false));
+        assert_eq!(
+            near_word(&word(MAX_WORD_CHARS, 'a'), &word(MAX_WORD_CHARS, 'a')),
+            Ok(false)
+        );
     }
 
     #[test]
@@ -1017,9 +1023,18 @@ mod near_word_length_bounds {
     fn two_long_words_of_similar_length_are_an_accepted_capacity_decline() {
         // Both over 256 and length difference <= 2: Python would compute the distance; Rust declines
         // (safe decline, bounded work). Accepted divergence, counted but never a trigger by the S1 sampler.
-        assert_eq!(near_word(&word(257, 'a'), &word(257, 'b')), Err(Error::Capacity));
-        assert_eq!(near_word(&word(257, 'a'), &word(256, 'a')), Err(Error::Capacity));
-        assert_eq!(near_word(&word(300, 'a'), &word(302, 'a')), Err(Error::Capacity));
+        assert_eq!(
+            near_word(&word(257, 'a'), &word(257, 'b')),
+            Err(Error::Capacity)
+        );
+        assert_eq!(
+            near_word(&word(257, 'a'), &word(256, 'a')),
+            Err(Error::Capacity)
+        );
+        assert_eq!(
+            near_word(&word(300, 'a'), &word(302, 'a')),
+            Err(Error::Capacity)
+        );
         // difference above the limit stays a plain "not near" even when both are over the cap.
         assert_eq!(near_word(&word(300, 'a'), &word(310, 'a')), Ok(false));
     }
