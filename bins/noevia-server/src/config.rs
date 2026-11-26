@@ -194,6 +194,9 @@ pub struct Config {
     /// Native chat turn preparation (`NOEVIA_RUST_CHAT_PREPARE=1`, chat_prepare_native.rs);
     /// strict opt-in default OFF; refuses startup if invalid or if `NOEVIA_CHAT_EXECUTOR` is node.
     pub chat_prepare_native: bool,
+    /// Slice 1 of the chat executor (`NOEVIA_RUST_CHAT_BRIDGES=1`, chat_bridges.rs): the native turn's engine,
+    /// save and supervise bridges answered by the front; strict opt-in default OFF, a bad value refuses the start.
+    pub chat_bridges: bool,
     /// `NOEVIA_RUST_CHAT_PREPARE_IMAGES=1` (strict, default OFF; needs `NOEVIA_RUST_CHAT_PREPARE=1`):
     /// native chat prepare searches a multimodal project's image vectors itself and serves the turn
     /// when no image is found, instead of deferring `files-multimodal` / `assets-multimodal`.
@@ -524,10 +527,21 @@ impl Config {
             // Fail closed to off; the value is not repeated.
             eprintln!("model decider: the switch is not unset, 0 or 1; the decider is off");
         }
+        let chat_bridges =
+            crate::chat_bridges::parse_switch(get(crate::chat_bridges::SWITCH).as_deref())?;
+        if chat_bridges {
+            if let Some(note) = crate::chat_bridges::startup_note(
+                get("NOEVIA_RUST_LOAD_REFUSAL").as_deref(),
+                get("NOEVIA_RUST_ADMISSION_LATCH").as_deref(),
+            ) {
+                eprintln!("{note}");
+            }
+        }
         let chat_saves = crate::chat_saves::Switch::parse(
             get(crate::chat_saves::SWITCH).as_deref(),
             get(crate::chat_saves::USAGE_SWITCH).as_deref(),
-        )?;
+        )?
+        .with_bridges(chat_bridges);
         let chat_routed_local = crate::chat_native::RoutedLocal::parse(
             get("NOEVIA_RUST_CHAT_ROUTED_LOCAL").as_deref(),
         )?;
@@ -602,6 +616,7 @@ impl Config {
             chat_executor,
             chat_prepare,
             chat_prepare_native,
+            chat_bridges,
             chat_prepare_images: chat_prepare_images
                 .then(|| std::sync::Arc::new(crate::native_retrieval::Retrieval::forced_on(&get))),
             model_decider,
@@ -876,6 +891,40 @@ mod tests {
         .unwrap();
         assert!(!c.trust_proxy);
         assert_eq!(c.upstream.authority(), "[::1]:9021");
+    }
+
+    /// Chat executor slice 1: NOEVIA_RUST_CHAT_BRIDGES is strict (unset, empty or 0 off, exactly 1 on, anything
+    /// else refuses the start), off changes nothing, and on includes the saves (the usage half still needs
+    /// core's NOEVIA_RUST_USAGE_WRITES=1 beside it).
+    #[test]
+    fn chat_bridges_is_strict_off_by_default_and_includes_the_saves() {
+        let up = ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9021");
+        let c = cfg(&[up, DATA]).unwrap();
+        assert!(!c.chat_bridges && !c.chat_saves.titles() && !c.chat_saves.usage());
+        for off in ["", "0"] {
+            let c = cfg(&[up, DATA, ("NOEVIA_RUST_CHAT_BRIDGES", off)]).unwrap();
+            assert!(!c.chat_bridges && !c.chat_saves.titles(), "{off:?}");
+        }
+        let c = cfg(&[up, DATA, ("NOEVIA_RUST_CHAT_BRIDGES", "1")]).unwrap();
+        assert!(c.chat_bridges && c.chat_saves.titles() && !c.chat_saves.usage());
+        let c = cfg(&[
+            up,
+            DATA,
+            ("NOEVIA_RUST_CHAT_BRIDGES", "1"),
+            ("NOEVIA_RUST_USAGE_WRITES", "1"),
+        ])
+        .unwrap();
+        assert!(c.chat_bridges && c.chat_saves.titles() && c.chat_saves.usage());
+        // The saves switch alone does not turn the bridges on.
+        let c = cfg(&[up, DATA, ("NOEVIA_RUST_CHAT_SAVES", "1")]).unwrap();
+        assert!(!c.chat_bridges && c.chat_saves.titles());
+        for bad in ["true", "on", "2", " 1", "1 ", "native"] {
+            let err = cfg(&[up, DATA, ("NOEVIA_RUST_CHAT_BRIDGES", bad)]).unwrap_err();
+            assert!(
+                err.contains("NOEVIA_RUST_CHAT_BRIDGES must be"),
+                "{bad:?}: {err}"
+            );
+        }
     }
 
     /// council p31-1: NOEVIA_RUST_CHAT_SAVES is strict. Unset, empty or 0 is off; 1 is on (the usage

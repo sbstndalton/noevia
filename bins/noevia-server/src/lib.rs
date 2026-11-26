@@ -20,6 +20,7 @@ pub mod calibration_cancel_routes;
 pub mod calibration_routes;
 pub mod chat_activity;
 pub mod chat_admission;
+pub mod chat_bridges;
 pub mod chat_classify_native;
 pub mod chat_decision_native;
 pub mod chat_edge;
