@@ -80,6 +80,10 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
   a quoted `"1"` are refused, never read as off. A forward `switch.sh` refuses to run while another switch in the `.env` holds such a
   value (a `0`, explicit off, is accepted on a `^1$` row except for a held key; `env_switch_value_not_strict:<keys>`; every line of a key counts), `check-env-values.sh` is the same check for a cutover or
   host check, and `rollback-web.sh` names a kept one as a warning (`rollback_warns_non_strict_switch_values`) without blocking.
+- **Switch dependencies (PB23).** `lib.sh kit_switch_requires` lists pairs `<dependent> <required>` (today `NOEVIA_RUST_CHAT_BRIDGES` needs
+  `NOEVIA_RUST_USAGE_WRITES=1`). A forward `switch.sh` refuses a flip that would leave the dependent on without the required key exactly `1`
+  (`env_dependency_missing:<dependent>><required>`, judged on the `.env` as the flip leaves it, so flip the required key first), and
+  `check-env-values.sh` refuses such a `.env` for a cutover or host check (`env_values=REFUSED dependencies=[...]`). Rollbacks are never blocked.
   `rollback-switch.sh` can still remove a line whose value is not an allowed one. The Rust front refuses to start on the same
   misspellings, naming the variable only (noevia-rs#717).
 - **Times come from the clock (#2632).** Every printed time is `date -u`; `stamp.sh` writes record files with a

@@ -90,6 +90,8 @@ elif [ "$OLD" = - ]; then [ "$oc" = 0 ] || die override_line_present; else [ "$o
 # #3208: no forward flip while another switch in the live .env holds a value its row does not allow (0, true, on, " 1"): the
 # next recreate would hand it to a front that refuses to start on it. KEY's own value is OLD, checked above. Names only.
 if [ "$R" != 1 ]; then bad=$(kit_env_bad_values "$ENV" "$HERE/web-switches.txt") || die switch_table_unreadable; [ -z "$bad" ] || die "env_switch_value_not_strict:$bad"; fi
+# PB23: no forward flip that leaves a switch on without the one it depends on (lib.sh kit_switch_requires), judged on the .env as the flip would leave it. Names only.
+if [ "$R" != 1 ]; then dep=$(kit_env_dep_gaps "$ENV" "$KEY" "$NEW") || die dependency_table_unreadable; [ -z "$dep" ] || die "env_dependency_missing:$dep"; fi
 if [ "$R" != 1 ]; then GATE_SKIP_SWITCHES=1 timeout 90 bash "$GATE" || die idle_gate
 else GATE_SKIP_SWITCHES=1 timeout 90 bash "$GATE" || echo gate_not_idle_rollback_proceeds; fi
 # #2807: the egress is read BEFORE the edit; after it only a change from this is reported (its RestartCount adds up over

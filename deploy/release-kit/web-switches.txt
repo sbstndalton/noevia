@@ -47,3 +47,20 @@ CODE_ENGINE_RELAY_PORT ^[1-9][0-9]{3,4}$ both
 NOEVIA_RUST_CHAT_PREPARE_IMAGES ^1$ front
 NOEVIA_RUST_MODEL_FACTS ^1$ front
 NOEVIA_RUST_LOAD_REFUSAL ^rust$ front
+# PB23 (agents/release-pb23.INTEGRATOR.patch; all unset/OFF in the PB23 kit, flips are separate reviewed steps):
+#   chat bridges (rs#723; implies CHAT_SAVES, the usage half needs NOEVIA_RUST_USAGE_WRITES=1 on both sides: kit dependency check),
+#   chat slice 2 (rs#727 + core#430: CHAT_FENCE is read by the front AND Core, set both in ONE recreate and only with NOEVIA_RUST_TURN_FENCE=1),
+#   models slice B (rs#728), models slice F maintenance & admission authorities (rs#730, rs#732),
+#   chat slice 3 tool exec & grants (rs#731), models slice C download tracker & model-state forget (rs#733; also carries #3261/#3278-#3281 fixes).
+NOEVIA_RUST_CHAT_BRIDGES ^1$ front
+NOEVIA_RUST_CHAT_FENCE ^1$ both
+NOEVIA_RUST_APPROVAL_REVOKE ^1$ front
+NOEVIA_RUST_EMBEDDING_OWNER ^1$ front
+NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS ^1$ front
+NOEVIA_RUST_MACHINE_PROBES ^1$ front
+NOEVIA_RUST_MAINT_AUTHORITY ^1$ front
+NOEVIA_RUST_TOOL_EXEC ^(drive|page-save|drive,page-save|page-save,drive)$ front
+NOEVIA_RUST_CHAT_GRANTS ^1$ front
+NOEVIA_RUST_ADMISSION_AUTHORITY ^1$ front
+NOEVIA_RUST_DOWNLOAD_TRACKER ^1$ front
+NOEVIA_RUST_MODEL_STATE_FORGET ^1$ front
