@@ -45,7 +45,8 @@ use std::sync::Arc;
 /// The switch.
 pub const SWITCH: &str = "NOEVIA_RUST_TOOL_EXEC";
 /// What a start is refused with (the value is never echoed).
-pub const INVALID: &str = "NOEVIA_RUST_TOOL_EXEC must be unset, 0 or a comma list of: drive, page-save";
+pub const INVALID: &str =
+    "NOEVIA_RUST_TOOL_EXEC must be unset, 0 or a comma list of: drive, page-save";
 /// specialist-page-save.cjs `NAME`.
 pub const PAGE_SAVE: &str = "space_page_save";
 /// gdrive-tools.cjs: what the model is told when this front could not run a Drive tool.
@@ -137,7 +138,7 @@ pub struct Facts {
     pub drive_ready: bool,
     /// The turn-fence owner exists (`NOEVIA_RUST_TURN_FENCE=1`).
     pub owner: bool,
-    /// The call names a grant, and whether its handle is this front's.
+    /// The call names a grant, and whether grant handles are this front's (`NOEVIA_RUST_CHAT_GRANTS=1`).
     pub grant: Option<bool>,
 }
 
@@ -149,10 +150,7 @@ pub enum Plan {
     /// Refused before any executor (core's `runToolCall` texts): failed, counted.
     Refused(String),
     /// A Drive tool, with its parsed arguments.
-    Drive {
-        args: JValue,
-        write: bool,
-    },
+    Drive { args: JValue, write: bool },
     /// The coworker page save.
     PageSave(JValue),
 }
@@ -304,9 +302,10 @@ pub fn facts(app: &Arc<App>, run: &ToolRun) -> Facts {
         families,
         drive_ready: families.drive && app.config.google.tools && crate::gdrive::of(app).is_some(),
         owner: app.turn_fences.is_some(),
-        grant: run.grant.as_ref().map(|g| {
-            app.config.chat_grants && chat_grants::desk(app).holds(&g.handle)
-        }),
+        // With the grants in this process every handle a native turn holds was minted here (its grant check
+        // never asks core), so a handle this desk does not know is spent, expired or forged: refused at the
+        // admission, never sent on.
+        grant: run.grant.as_ref().map(|_| app.config.chat_grants),
     }
 }
 
@@ -464,8 +463,7 @@ async fn run_planned(call: Call, plan: Plan) -> Ended {
         else {
             return ended(Ran::Refused);
         };
-        match chat_grants::redeem(&app, &data_dir, &user, &g.chat, &g.scope, &binding, ticket)
-            .await
+        match chat_grants::redeem(&app, &data_dir, &user, &g.chat, &g.scope, &binding, ticket).await
         {
             Redeemed::Fence(f, _) => {
                 // An exchange stopped while the grant was redeemed runs nothing.
@@ -937,7 +935,9 @@ mod tests {
         not_offered.allowed = vec!["other".into()];
         assert_eq!(
             plan(&not_offered, &ALL),
-            Plan::Refused("ERROR: tool \"drive_create_file\" is not enabled for this project".into())
+            Plan::Refused(
+                "ERROR: tool \"drive_create_file\" is not enabled for this project".into()
+            )
         );
         assert_eq!(
             plan(&run("drive_create_file", "[]"), &ALL),
@@ -970,7 +970,10 @@ mod tests {
             page_refusal("Too long; nothing was saved."),
             "ERROR: Too long; nothing was saved."
         );
-        assert_eq!(page_refusal("  "), "ERROR: The page was not saved. Nothing was saved.");
+        assert_eq!(
+            page_refusal("  "),
+            "ERROR: The page was not saved. Nothing was saved."
+        );
         assert!(page_unknown("The page store did not answer in time")
             .starts_with("ERROR: The page store did not answer in time, so it is not known"));
     }

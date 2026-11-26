@@ -1023,7 +1023,13 @@ impl Registry {
         for key in &keys {
             s.revoke(key.clone());
         }
-        match s.account_epochs.get(user).copied().unwrap_or(0).checked_add(1) {
+        match s
+            .account_epochs
+            .get(user)
+            .copied()
+            .unwrap_or(0)
+            .checked_add(1)
+        {
             Some(next) => {
                 s.account_epochs.insert(user.to_owned(), next);
             }

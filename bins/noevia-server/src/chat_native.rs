@@ -2491,7 +2491,8 @@ impl FrontHost {
         if self.app.config.chat_grants {
             if let Some(g) = &run.grant {
                 let desk = crate::chat_grants::desk(&self.app);
-                if desk.holds(&g.handle) {
+                {
+                    // A handle the desk does not hold (spent, expired or forged) answers nothing: refused.
                     let taken = desk.with_handles(|h| {
                         h.take(
                             &g.handle,

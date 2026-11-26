@@ -96,8 +96,9 @@ struct State {
 }
 
 /// How a revoke is carried out and confirmed: `Ok(revoked)` once every party confirmed, `Err(())` otherwise.
-pub type Tell =
-    Arc<dyn Fn(String, String) -> Pin<Box<dyn Future<Output = Result<bool, ()>> + Send>> + Send + Sync>;
+pub type Tell = Arc<
+    dyn Fn(String, String) -> Pin<Box<dyn Future<Output = Result<bool, ()>> + Send>> + Send + Sync,
+>;
 
 /// This process's grant handles and unconfirmed revokes.
 pub struct Desk {
@@ -169,10 +170,7 @@ impl Desk {
 
     /// Whether `handle` is one of this desk's (live or not): such a handle is never sent to core.
     pub fn holds(&self, handle: &str) -> bool {
-        self.st()
-            .handles
-            .as_ref()
-            .is_some_and(|h| h.holds(handle))
+        self.st().handles.as_ref().is_some_and(|h| h.holds(handle))
     }
 
     /// Handles held (tests and diagnostics).
@@ -421,7 +419,9 @@ impl Desk {
                 let answer = tell(user.clone(), chat.clone()).await;
                 let mut s = d.st();
                 let max = d.max;
-                let Some(e) = s.pending.get_mut(&k) else { return };
+                let Some(e) = s.pending.get_mut(&k) else {
+                    return;
+                };
                 match answer {
                     Ok(_) if e.latest == covers => {
                         s.pending.remove(&k);

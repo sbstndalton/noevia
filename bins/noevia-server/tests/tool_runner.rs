@@ -240,18 +240,26 @@ async fn a_page_is_saved_exactly_when_its_call_is_inside_its_turns_fence() {
     assert_eq!(w.pages(), 1);
 
     // A write without its chat's fence, with another chat's, or with no chat id at all: aborted, nothing saved.
-    assert!(aborted(&tool_runner::run(w.call(w.save("QA no fence"), None)).await));
+    assert!(aborted(
+        &tool_runner::run(w.call(w.save("QA no fence"), None)).await
+    ));
     let elsewhere = Some(TurnFence {
         chat: "qa-other-chat".into(),
         token: t1.clone(),
         approved_at: None,
     });
-    assert!(aborted(&tool_runner::run(w.call(w.save("QA other chat"), elsewhere)).await));
+    assert!(aborted(
+        &tool_runner::run(w.call(w.save("QA other chat"), elsewhere)).await
+    ));
     let mut no_chat = w.save("QA no chat");
     no_chat.chat_key = None;
-    assert!(aborted(&tool_runner::run(w.call(no_chat, w.fence(&t1))).await));
+    assert!(aborted(
+        &tool_runner::run(w.call(no_chat, w.fence(&t1))).await
+    ));
     let forged = w.fence(&"f".repeat(32));
-    assert!(aborted(&tool_runner::run(w.call(w.save("QA forged"), forged)).await));
+    assert!(aborted(
+        &tool_runner::run(w.call(w.save("QA forged"), forged)).await
+    ));
     assert_eq!(w.pages(), 1);
 
     // Stopped before the send: not run. Stopped between the send and the write: not run either (the store asks
@@ -266,7 +274,10 @@ async fn a_page_is_saved_exactly_when_its_call_is_inside_its_turns_fence() {
         Arc::new(move || asked.fetch_add(1, Ordering::SeqCst) >= 1)
     };
     assert!(not_run(&tool_runner::run(late).await));
-    assert!(asked.load(Ordering::SeqCst) >= 2, "asked again at the write");
+    assert!(
+        asked.load(Ordering::SeqCst) >= 2,
+        "asked again at the write"
+    );
     assert_eq!(w.pages(), 1);
 
     // A held call (its card answered after the client left) needs its answer time, in force.
@@ -276,28 +287,44 @@ async fn a_page_is_saved_exactly_when_its_call_is_inside_its_turns_fence() {
         c.fence.as_mut().unwrap().approved_at = at;
         c
     };
-    assert!(aborted(&tool_runner::run(held("QA held no time", None)).await));
+    assert!(aborted(
+        &tool_runner::run(held("QA held no time", None)).await
+    ));
     let old = now_ms() - 6 * 60 * 1000;
-    assert!(aborted(&tool_runner::run(held("QA held old", Some(old))).await));
+    assert!(aborted(
+        &tool_runner::run(held("QA held old", Some(old))).await
+    ));
     let ahead = now_ms() + 2 * 60 * 1000;
-    assert!(aborted(&tool_runner::run(held("QA held ahead", Some(ahead))).await));
+    assert!(aborted(
+        &tool_runner::run(held("QA held ahead", Some(ahead))).await
+    ));
     assert_eq!(w.pages(), 1);
-    assert!(saved(&tool_runner::run(held("QA held", Some(now_ms()))).await));
+    assert!(saved(
+        &tool_runner::run(held("QA held", Some(now_ms()))).await
+    ));
     assert_eq!(w.pages(), 2);
 
     // A newer turn in the chat: the older turn's calls write nothing from then on; the newer turn's do.
     let t2 = w.mint('b').await;
     assert_ne!(t1, t2);
-    assert!(aborted(&tool_runner::run(w.call(w.save("QA stale"), w.fence(&t1))).await));
-    assert!(aborted(&tool_runner::run(held("QA stale held", Some(now_ms()))).await));
+    assert!(aborted(
+        &tool_runner::run(w.call(w.save("QA stale"), w.fence(&t1))).await
+    ));
+    assert!(aborted(
+        &tool_runner::run(held("QA stale held", Some(now_ms()))).await
+    ));
     assert_eq!(w.pages(), 2);
-    assert!(saved(&tool_runner::run(w.call(w.save("QA two"), w.fence(&t2))).await));
+    assert!(saved(
+        &tool_runner::run(w.call(w.save("QA two"), w.fence(&t2))).await
+    ));
     assert_eq!(w.pages(), 3);
 
     // core's refusals before any executor, with its texts: failed, counted, nothing saved.
     let mut unoffered = w.save("QA unoffered");
     unoffered.allowed = vec!["qa_other".into()];
-    let e = tool_runner::run(w.call(unoffered, w.fence(&t2))).await.unwrap();
+    let e = tool_runner::run(w.call(unoffered, w.fence(&t2)))
+        .await
+        .unwrap();
     assert_eq!(
         e,
         Ended {
@@ -311,7 +338,9 @@ async fn a_page_is_saved_exactly_when_its_call_is_inside_its_turns_fence() {
     );
     let mut untitled = w.save("QA untitled");
     untitled.args = r#"{"content":"synthetic"}"#.into();
-    let e = tool_runner::run(w.call(untitled, w.fence(&t2))).await.unwrap();
+    let e = tool_runner::run(w.call(untitled, w.fence(&t2)))
+        .await
+        .unwrap();
     assert_eq!(
         e.ran,
         Ran::Done {
@@ -346,7 +375,9 @@ async fn a_page_is_saved_exactly_when_its_call_is_inside_its_turns_fence() {
         serde_json::json!([w.chat]).to_string(),
     )
     .unwrap();
-    assert!(aborted(&tool_runner::run(w.call(w.save("QA deleted"), w.fence(&t2))).await));
+    assert!(aborted(
+        &tool_runner::run(w.call(w.save("QA deleted"), w.fence(&t2))).await
+    ));
     assert_eq!(w.pages(), 3);
 }
 
@@ -398,7 +429,7 @@ async fn property_pages_written_equal_calls_answered_saved_and_only_fenced_calls
             1 => w.fence(&format!("{:032x}", rng.next())),
             _ => w.fence(&current),
         };
-        let stopped = rng.next() % 4 == 0;
+        let stopped = rng.next().is_multiple_of(4);
         let held = match rng.next() % 5 {
             0 => Some(None),
             1 => Some(Some(now_ms() - 10 * 60 * 1000)),

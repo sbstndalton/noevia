@@ -78,7 +78,8 @@ fn world() -> (tempfile::TempDir, Arc<Registry>, Arc<Desk>) {
 }
 
 fn handle(d: &Desk, user: &str, chat: &str, x: &str) -> Option<String> {
-    d.check(user, chat, SCOPE, &binding(user, chat), x, NOW).handle
+    d.check(user, chat, SCOPE, &binding(user, chat), x, NOW)
+        .handle
 }
 
 /// A small deterministic generator (no new dependency).
@@ -103,8 +104,15 @@ fn no_grant_no_handle_and_a_grant_answers_a_32_hex_handle() {
     // Another chat, another scope, a binding that is not this chat's, an empty exchange-less ask: nothing.
     assert_eq!(handle(&d, OWNER, "c2", "qa-x"), None);
     assert_eq!(
-        d.check(OWNER, "c1", "space:other", &binding(OWNER, "c1"), "qa-x", NOW)
-            .handle,
+        d.check(
+            OWNER,
+            "c1",
+            "space:other",
+            &binding(OWNER, "c1"),
+            "qa-x",
+            NOW
+        )
+        .handle,
         None
     );
     assert_eq!(
@@ -161,11 +169,15 @@ fn property_a_handle_answers_only_its_exact_account_chat_scope_and_exchange_once
             exchanges[pick(exchanges.len(), rng.next())],
         );
         // Some rounds ask after the handle's five minutes.
-        let late = rng.next() % 5 == 0;
+        let late = rng.next().is_multiple_of(5);
         let at = if late { NOW + 5 * 60 * 1000 } else { NOW + 1 };
         let exact = u == OWNER && c == "c1" && s == SCOPE && x == "qa-x" && !late;
         let got = d.with_handles(|t| t.take(&h, u, c, s, x, at));
-        assert_eq!(got.is_some(), exact, "round {round}: {u:?} {c:?} {s:?} {x:?} late={late}");
+        assert_eq!(
+            got.is_some(),
+            exact,
+            "round {round}: {u:?} {c:?} {s:?} {x:?} late={late}"
+        );
         // Whatever the first use was, there is no second.
         assert!(!d.holds(&h));
         assert_eq!(
@@ -181,7 +193,10 @@ fn room_is_64_handles_per_account() {
     allow(&r, OWNER, "c1");
     allow(&r, OTHER, "c1");
     for i in 0..64 {
-        assert!(handle(&d, OWNER, "c1", &format!("qa-x{i}")).is_some(), "{i}");
+        assert!(
+            handle(&d, OWNER, "c1", &format!("qa-x{i}")).is_some(),
+            "{i}"
+        );
     }
     assert_eq!(handle(&d, OWNER, "c1", "qa-x64"), None);
     // Another account's room is its own; the first account's frees after five minutes.
@@ -440,7 +455,7 @@ async fn property_no_fence_is_open_after_a_revoke_of_its_chat_in_any_interleavin
         allow(&r, OWNER, "c1");
         // Steps: 0 check, 1 take+redeem; a revoke lands before step `at` (0, 1 or 2 = after the redeem).
         let at = rng.next() % 3;
-        let project_wide = rng.next() % 2 == 0;
+        let project_wide = rng.next().is_multiple_of(2);
         let revoke = |r: &Registry| {
             if project_wide {
                 r.revoke_project(OWNER, "qa-p");
