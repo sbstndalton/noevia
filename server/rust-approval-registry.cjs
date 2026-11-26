@@ -172,7 +172,8 @@ function createApprovalRegistry({ approvals, timeoutMs = 5 * 60 * 1000, log = ()
   function frontRevoked(userId, chatId = null) {
     if (!text(userId) || (chatId !== null && !safeId(chatId))) return false;
     // noevia-rs#566: the same invalidation as the native revoke bridge, so a held approval answered up to now lapses.
-    fences.revoke(userId, chatId === null ? null : safeId(chatId), fenceNow());
+    // Owned by the front (NOEVIA_RUST_CHAT_FENCE=1): no record here; the front revoked its own before this ack.
+    if (!frontFence?.owned) fences.revoke(userId, chatId === null ? null : safeId(chatId), fenceNow());
     if (frontFence) {
       // Synchronous: this process trusts no earlier open answer for it from now on. The front is told as well (one
       // call, not retried; Node's own revoke above stands whatever it answers).
@@ -299,7 +300,7 @@ function createApprovalRegistry({ approvals, timeoutMs = 5 * 60 * 1000, log = ()
     // The epoch moves and the record exists before the front is asked, so a grant check racing this
     // revoke is already denied.
     const generation = bump(key);
-    fences.revoke(userId, safeId(chatId), fenceNow());
+    if (!frontFence?.owned) fences.revoke(userId, safeId(chatId), fenceNow());
     let entry = pendingRevokes.get(key);
     if (!entry) {
       entry = { user: userId, chat: chatId, latest: 0, since: 0, delay: revokeRetry.firstMs, timer: null, trying: false };
