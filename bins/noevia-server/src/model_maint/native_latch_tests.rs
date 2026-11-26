@@ -1,7 +1,12 @@
 //! Slice F scenarios through the real path: `Maint::acquire` -> `Hold` -> release, with the switch off, on and
 //! eligible, on and not eligible, and a Node that registers while a hold is latched here. The fake Node counts
 //! every request it is sent: the latch in this process must send it none. Synthetic only.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 use super::super::{lease, node_lease::NodeLeases, HoldError, HoldRefusal, Maint};
 use super::*;
 use std::sync::Mutex as StdMutex;
