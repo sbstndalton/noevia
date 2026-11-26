@@ -879,6 +879,11 @@ impl Service {
             harness: Arc::new(PipeHarness::new(
                 tenant.executor.clone(),
                 resolved.engine.clone(),
+                // The host put the Code role on a machine and gave the relay's lease as the engine.
+                resolved
+                    .facts
+                    .as_ref()
+                    .is_some_and(|f| f.get("machine").as_bool() == Some(true)),
             )),
             approvals: Arc::new(Asker(self.registry.clone())),
             tree: tenant.workspaces.clone(),

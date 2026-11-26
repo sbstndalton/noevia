@@ -24,6 +24,8 @@
 //!   `null` (the Rust fold does not keep them; the pipeline never reads them).
 //! - A per-turn `machine` (a Planner pinned on an inference machine) is refused as Node's
 //!   `model_mismatch` without a relay: the front refuses a Code role on a machine before any start.
+//!   With the relay (noevia#3224) the start's own lease is the run's engine: the turn goes on with it
+//!   (the relay re-checks the target on every request, so a role that moved ends the run there).
 
 use crate::executor::{ClaimRequest, Engine, Executor, Fail as XFail, Gate, Lease, RunHandle};
 use crate::executor::{StartRequest, INFERENCE_PAUSED};
@@ -332,15 +334,19 @@ fn strings(v: &JValue) -> Vec<String> {
 pub struct PipeHarness {
     pub executor: Arc<Executor>,
     pub engine: Option<Engine>,
+    /// The start's engine is a relay lease on the Code role's machine (noevia#3224): a per-turn
+    /// `machine` is that machine, not a role that moved.
+    relayed: bool,
     handles: Mutex<HashMap<u64, RunHandle>>,
     next: AtomicU64,
 }
 
 impl PipeHarness {
-    pub fn new(executor: Arc<Executor>, engine: Option<Engine>) -> PipeHarness {
+    pub fn new(executor: Arc<Executor>, engine: Option<Engine>, relayed: bool) -> PipeHarness {
         PipeHarness {
             executor,
             engine,
+            relayed,
             handles: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
         }
@@ -394,7 +400,7 @@ impl driver::Harness for PipeHarness {
         let Some(run) = self.run(handle) else {
             return Err(Fail::new("No such run"));
         };
-        if opts.get("machine").truthy() {
+        if opts.get("machine").truthy() && !self.relayed {
             self.executor.release_run(&run);
             return Err(Fail::new("The Code role moved back to this machine during this task, and one task runs on one model. Start the task again."));
         }

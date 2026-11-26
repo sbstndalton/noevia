@@ -2139,6 +2139,65 @@ async fn the_planner_and_the_review_run_on_the_machine_with_the_relay_on() {
     .await;
 }
 
+/// An approved plan goes on: its agent runs on the machine through the start's relay lease (the sandbox
+/// run found the pipeline host refusing the per-turn `machine` as "moved back to this machine").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approved_plan_runs_its_agent_on_the_machine_through_the_relay() {
+    within(async {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let roles: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let m = machine_with(Arc::clone(&seen), Some(Arc::clone(&roles))).await;
+        let port = free_port().await;
+        let r = rig(Opts {
+            pipeline: true,
+            code_machine: true,
+            machine: Some(m),
+            relay: true,
+            relay_port: Some(port),
+            ..Opts::default()
+        })
+        .await;
+        *r.agent.lock().unwrap() = Agent::Relay;
+        let (status, started) = r
+            .start(json!({"repository": "qa-repo", "prompt": GREET, "promptPreparation": "planner", "approvePlan": true}))
+            .await;
+        assert_eq!(status, 202, "{started}");
+        let task = started["taskId"].as_str().unwrap().to_string();
+        let card = r.card(&task, "approve_plan").await;
+        let card_id = card["id"].as_str().unwrap().to_string();
+        let (status, ok) = r
+            .call(
+                OWNER,
+                "POST",
+                &r.code(&format!("/{task}/approve")),
+                Some(json!({"decision": "approve", "approvalId": card_id})),
+            )
+            .await;
+        assert_eq!(status, 200, "{ok}");
+
+        // The agent ran (it committed), the Planner reviews the change on the machine, the auditor writes up.
+        let card = r.card(&task, "review_change").await;
+        assert!(card["id"].is_string(), "{card}");
+        assert_eq!(r.sandbox.lock().unwrap().prompts, 1, "the agent ran once");
+        assert_eq!(
+            *roles.lock().unwrap(),
+            vec!["planner", "reviewer", "auditor"],
+            "all three role calls went to the machine"
+        );
+        let (base, key) = r.sandbox.lock().unwrap().engine.clone().unwrap();
+        assert_eq!(base, format!("http://localhost:{port}/v1"), "the agent's engine is the relay");
+        assert!(key.starts_with("ncr_"), "a relay token, never a machine credential");
+        let relayed = r.sandbox.lock().unwrap().relayed.clone();
+        assert_eq!(relayed[0].0, 200, "{relayed:?}");
+        let got = seen.lock().unwrap().clone();
+        assert!(
+            got.iter().all(|w| !w.to_ascii_lowercase().contains("authorization")),
+            "no key goes to the machine"
+        );
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn with_the_relay_off_the_planner_on_a_machine_is_refused_as_before() {
     within(async {
