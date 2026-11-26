@@ -157,7 +157,7 @@ impl<F: Fetch + 'static> Machines for MachineSide<F> {
                 .service
                 .begin_native_turn(machine)
                 .await
-                .map_err(|()| unavailable())?;
+                .map_err(|_| unavailable())?;
             Ok(Leave::new(move || drop(turn)))
         })
     }

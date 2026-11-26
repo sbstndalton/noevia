@@ -1375,6 +1375,10 @@ fn public_error(error: &reqwest::Error) -> bool {
     false
 }
 
+/// A turn this front could not count on a machine: a measurement there did not leave in time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnNotCounted;
+
 /// A turn this front counts itself on a machine ([`Service::begin_native_turn`]): given back when
 /// dropped, once.
 pub struct NativeTurn {
@@ -1403,9 +1407,12 @@ impl Service {
     /// `chatTurn`), and the turn waits at most [`NATIVE_TURN_WAIT`] for the measurement's requests
     /// to leave. `Err`: they did not leave in time; nothing stays counted. Needs no Node session.
     /// Cancel-safe: dropping the future gives the count back.
-    pub async fn begin_native_turn(self: &Arc<Self>, machine: &str) -> Result<NativeTurn, ()> {
+    pub async fn begin_native_turn(
+        self: &Arc<Self>,
+        machine: &str,
+    ) -> Result<NativeTurn, TurnNotCounted> {
         let wait = {
-            let mut r = self.inner.lock().map_err(|_| ())?;
+            let mut r = self.inner.lock().map_err(|_| TurnNotCounted)?;
             *r.native_turns.entry(machine.to_owned()).or_insert(0) += 1;
             let wait = if r
                 .run
@@ -1445,7 +1452,7 @@ impl Service {
             })
             .await;
             if !matches!(left, Ok(true)) {
-                return Err(());
+                return Err(TurnNotCounted);
             }
         }
         Ok(turn)
