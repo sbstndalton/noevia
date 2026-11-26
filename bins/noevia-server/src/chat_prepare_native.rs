@@ -1188,9 +1188,21 @@ pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcom
     }
 }
 
-/// Defer reason for a new project chat this front does not make: a refusal (above), or a failed
-/// chat-list save.
+/// Defer reason for a new project chat this front does not make because the answer would not be the
+/// served stream (a refusal, above). Benign: core makes (or refuses) the chat itself.
 const NEW_PROJECT_CHAT: &str = "new-project-chat";
+
+/// Defer reason for a new project chat whose chat-list entry could not be written (a failed or
+/// panicked save, or a missing project id). A store fault, kept apart from [`NEW_PROJECT_CHAT`] so
+/// the flip samplers can tell a write failure from the benign refusal. Same fallback: core makes
+/// the chat itself and nothing was written here.
+const NEW_PROJECT_CHAT_SAVE: &str = "new-project-chat-save";
+
+/// True when the chat-list save did not complete: the blocking task panicked or was cancelled, or
+/// the store refused or failed the write.
+fn chat_list_save_failed<E, J>(saved: &Result<Result<(), E>, J>) -> bool {
+    !matches!(saved, Ok(Ok(())))
+}
 
 async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bool) -> Outcome {
     let started_at = crate::identity::now_ms();
@@ -2490,7 +2502,7 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     // nothing and the turn goes to core, which makes the chat itself.
     if let Some(chat_id) = new_chat_id {
         let Some(project_id) = project_id_owned else {
-            return Outcome::Defer(NEW_PROJECT_CHAT);
+            return Outcome::Defer(NEW_PROJECT_CHAT_SAVE);
         };
         let uid = authn.user.id.clone();
         let saved = tokio::task::spawn_blocking(move || {
@@ -2506,8 +2518,8 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
             )
         })
         .await;
-        if !matches!(saved, Ok(Ok(()))) {
-            return Outcome::Defer(NEW_PROJECT_CHAT);
+        if chat_list_save_failed(&saved) {
+            return Outcome::Defer(NEW_PROJECT_CHAT_SAVE);
         }
     }
     let res = staged.start();
@@ -2813,6 +2825,29 @@ mod tests {
             Some(tok.as_str())
         );
         assert!(fields.first().unwrap().1.is_nullish());
+    }
+
+    #[test]
+    fn chat_list_write_failure_has_its_own_defer_token() {
+        // The benign refusal and the write failure must be told apart in the logs.
+        assert_ne!(NEW_PROJECT_CHAT, NEW_PROJECT_CHAT_SAVE);
+        assert_eq!(NEW_PROJECT_CHAT, "new-project-chat");
+        assert_eq!(NEW_PROJECT_CHAT_SAVE, "new-project-chat-save");
+        assert_eq!(
+            Outcome::Defer(NEW_PROJECT_CHAT_SAVE).log_line(),
+            "chat_prepare: deferred reason=new-project-chat-save"
+        );
+        assert_eq!(
+            Outcome::Defer(NEW_PROJECT_CHAT).log_line(),
+            "chat_prepare: deferred reason=new-project-chat"
+        );
+        // A save counts as done only when the task finished and the store accepted the write.
+        let ok: Result<Result<(), &str>, &str> = Ok(Ok(()));
+        let store_refused: Result<Result<(), &str>, &str> = Ok(Err("refused"));
+        let task_failed: Result<Result<(), &str>, &str> = Err("panicked");
+        assert!(!chat_list_save_failed(&ok));
+        assert!(chat_list_save_failed(&store_refused));
+        assert!(chat_list_save_failed(&task_failed));
     }
 
     #[test]
