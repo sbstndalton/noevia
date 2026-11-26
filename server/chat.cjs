@@ -2740,7 +2740,7 @@ function createChatHandler({
             // answer closes it); no token or no chat id refuses it. Not owned: nothing here runs, nothing changes.
             let ownFence = dispatchFence;
             const fenceOwner = require('./turn-fence-front.cjs').active();
-            if (fenceOwner?.owned && isWriteTool(tc.name) !== false) {
+            if (fenceOwner?.guarding && isWriteTool(tc.name) !== false) {
               const guarded = await fenceOwner.guard(authn?.user?.id,
                 typeof body.chatId === 'string' ? require('./chat-lists.cjs').safeChatId(body.chatId) : '',
                 execution.turnFenceReady, { signal: chatSignal.signal, inner: dispatchFence });

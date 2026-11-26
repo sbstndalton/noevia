@@ -163,7 +163,8 @@ function createClient({ port, token, fetchImpl = globalThis.fetch, timeoutMs = T
     });
     let body = null;
     try { body = await require('./http.cjs').readCappedJson(res, 4096); } catch { body = null; }
-    return { status: res.status, body, capability: res.headers?.get?.('x-noevia-capability') ?? null };
+    return { status: res.status, body, capability: res.headers?.get?.('x-noevia-capability') ?? null,
+      fenceOwner: res.headers?.get?.('x-noevia-fence-owner') ?? null };
   }
   return {
     featureContext,

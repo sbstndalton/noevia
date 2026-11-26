@@ -22,13 +22,13 @@ const T1 = '1'.repeat(32);
 /** A scripted front (turn_fence_routes.rs): newest token per chat, its own revokes with held approvals weighed there. */
 function fakeFront(clock) {
   const newest = new Map(), turnOf = new Map(), revokedAt = new Map(), calls = [];
-  const ctl = { down: false, openForced: null };
+  const ctl = { down: false, openForced: null, owns: true };
   const key = (u, c) => JSON.stringify([u, c]);
   const call = async (op, payload) => {
     calls.push({ op, payload: { ...payload } });
     if (ctl.down) throw new Error('ECONNREFUSED');
     const k = key(payload.user, payload.chat);
-    const ok = (body) => ({ status: 200, body, capability: front.CAPABILITY });
+    const ok = (body) => ({ status: 200, body, capability: front.CAPABILITY, ...(ctl.owns ? { fenceOwner: '1' } : {}) });
     if (op === 'start') {
       if (turnOf.get(k) === payload.turn && newest.has(k)) return ok({ token: newest.get(k) });
       const token = require('node:crypto').randomBytes(16).toString('hex');
@@ -49,11 +49,14 @@ function fakeFront(clock) {
   return { call, calls, ctl };
 }
 
-function setup({ owned }) {
+/** `heard`: whether the front's ownership word has been heard once (core drops its revoke copy only after). */
+async function setup({ owned, owns = true }) {
   const clock = { t: 1000, wall: 1_800_000_000_000 };
   const f = fakeFront(clock);
   const owner = front.createFrontFence({ call: f.call, monotonic: () => clock.t, wall: () => clock.wall, owned });
+  f.ctl.owns = owns;
   front.setActiveForTest(owner);
+  if (owned) { await owner.check('qa-prime', 'qa-prime', '0'.repeat(32)); f.calls.length = 0; }
   return { clock, f, owner };
 }
 const localState = () => [turnFenceLocal.size(), turnFenceLocal.revocations()];
@@ -69,13 +72,14 @@ test('the switch is strict: only "1" owns the fences, and only beside TURN_FENCE
   ]) {
     const got = front.configure(env, { call: () => { throw new Error('never called'); } });
     assert.equal(!!got, active, JSON.stringify(env));
-    assert.equal(got?.owned ?? false, owned, JSON.stringify(env));
+    assert.equal(got?.guarding ?? false, owned, JSON.stringify(env));
+    assert.equal(got?.owned ?? false, false, 'nothing heard from the front yet: not owned');
   }
   front.setActiveForTest(null);
 });
 
 test('owned: no revoke and no turn is recorded in Node (turn-fence.cjs) by any revoke path', async () => {
-  const { owner, f } = setup({ owned: true });
+  const { owner, f } = await setup({ owned: true });
   const before = localState();
   const reg = require('./rust-approval-registry.cjs').createApprovalRegistry({
     approvals: async () => ({ status: 200, body: { revoked: true } }), frontFence: owner,
@@ -107,7 +111,7 @@ test('owned: no revoke and no turn is recorded in Node (turn-fence.cjs) by any r
 });
 
 test('not owned (TURN_FENCE alone): the same revokes ARE recorded in Node, as before (the test above can fail)', async () => {
-  const { owner } = setup({ owned: false });
+  const { owner } = await setup({ owned: false });
   const before = turnFenceLocal.revocations();
   const reg = require('./rust-approval-registry.cjs').createApprovalRegistry({
     approvals: async () => ({ status: 200, body: { revoked: true } }), frontFence: owner,
@@ -117,7 +121,7 @@ test('not owned (TURN_FENCE alone): the same revokes ARE recorded in Node, as be
 });
 
 test('owned: a held approval revoked at the front is closed by the front\'s check (Node holds no revoke to do it)', async () => {
-  const { owner, clock } = setup({ owned: true });
+  const { owner, clock } = await setup({ owned: true });
   const token = await owner.start('qa-user', 'qa-chat-h', T1);
   const approvedAt = clock.wall - 1000;
   const open = async () => {
@@ -133,7 +137,7 @@ test('owned: a held approval revoked at the front is closed by the front\'s chec
 });
 
 test('owned: the held approval\'s own time bound still applies in Node, with no state (5 minutes, 1 minute of skew)', async () => {
-  const { owner, clock, f } = setup({ owned: true });
+  const { owner, clock, f } = await setup({ owned: true });
   const token = await owner.start('qa-user', 'qa-chat-t', T1);
   const before = localState();
   f.ctl.openForced = true; // the front says open; Node's time bound is what is tested
@@ -151,7 +155,7 @@ test('owned: the held approval\'s own time bound still applies in Node, with no 
 });
 
 test('owned: a front that cannot confirm the revoke leaves it unconfirmed and Node trust closed, with nothing recorded locally', async () => {
-  const { owner, f } = setup({ owned: true });
+  const { owner, f } = await setup({ owned: true });
   const token = await owner.start('qa-user', 'qa-chat-f', T1);
   const ticket = await owner.check('qa-user', 'qa-chat-f', token);
   const fence = owner.fence(ticket);
@@ -164,7 +168,7 @@ test('owned: a front that cannot confirm the revoke leaves it unconfirmed and No
 });
 
 test('owned: guard() answers a write fence only on a fresh open from the front; not owned it answers nothing', async () => {
-  const on = setup({ owned: true });
+  const on = await setup({ owned: true });
   const token = Promise.resolve(await on.owner.start('qa-user', 'qa-chat-g', T1));
   const fence = await on.owner.guard('qa-user', 'qa-chat-g', token);
   assert.ok(fence && fence.open());
@@ -189,13 +193,13 @@ test('owned: guard() answers a write fence only on a fresh open from the front; 
   const t2 = Promise.resolve(await on.owner.start('qa-user', 'qa-chat-i', T1));
   assert.equal(await on.owner.guard('qa-user', 'qa-chat-i', t2, { inner }), null);
 
-  const off = setup({ owned: false });
+  const off = await setup({ owned: false });
   assert.equal(await off.owner.guard('qa-user', 'qa-chat-g', Promise.resolve('x'.repeat(32))), undefined);
   assert.equal(off.f.calls.length, 0, 'not owned: nothing asked');
 });
 
 test('a write through the guard\'s fence is sent only while it is open (tool-write-fence send)', async () => {
-  const { owner, clock } = setup({ owned: true });
+  const { owner, clock } = await setup({ owned: true });
   const token = Promise.resolve(await owner.start('qa-user', 'qa-chat-w', T1));
   const fence = await owner.guard('qa-user', 'qa-chat-w', token);
   const sent = [];
@@ -205,4 +209,77 @@ test('a write through the guard\'s fence is sent only while it is open (tool-wri
   clock.t += 2500;
   await assert.rejects(writeFences.run(fence, async () => { await writeFences.send(() => sent.push('late')); }), (e) => e.code === writeFences.CODE);
   assert.deepEqual(sent, ['first']);
+});
+
+test('one-sided CHAT_FENCE (core on, front off): the front never says it owns, so Node KEEPS its revoke copy and revokes still apply', async () => {
+  // core: owned switch on; the scripted front is TURN_FENCE-only (no ownership word on any answer).
+  const { owner, clock, f } = await setup({ owned: true, owns: false });
+  assert.equal(owner.guarding, true);
+  const t = await owner.start('qa-u', 'qa-c', T1);
+  assert.equal(owner.owned, false, 'no word from the front: Node does not believe the front owns the fences');
+  const ticket = await owner.check('qa-u', 'qa-c', t, clock.wall - 500);
+  assert.ok(ticket);
+  clock.wall += 100;
+  const before = localState();
+  assert.equal(await owner.revoke('qa-u', 'qa-c'), true);
+  assert.notDeepEqual(localState(), before, 'the revoke IS recorded in Node (turn-fence.cjs), as with TURN_FENCE alone');
+  assert.equal(turnFenceLocal.heldInForce('qa-u', 'qa-c', clock.wall - 500, clock.wall), false, 'Node\'s own copy lapses the held approval');
+  // The write fence of a held approval also consults Node's copy (the front is not the only record).
+  const t2 = await owner.check('qa-u', 'qa-c', t);
+  const fence = owner.fence(t2, { held: { approvedAt: clock.wall - 500 } });
+  assert.equal(fence.open(), false, 'held approval answered before the revoke does not write');
+  void f;
+});
+
+test('core on + front off: EVERY revoke path (grant registry, front relay, native bridge) still records in Node', async () => {
+  const { owner, f } = await setup({ owned: true, owns: false });
+  const reg = require('./rust-approval-registry.cjs').createApprovalRegistry({
+    approvals: async () => ({ status: 200, body: { revoked: true } }), frontFence: owner,
+  });
+  let n = turnFenceLocal.revocations();
+  const grew = (label) => { const now = turnFenceLocal.revocations(); assert.ok(now > n, label); n = now; };
+  assert.equal(await reg.revokeChatGrant('qa-user', 'qa-one-a'), true);
+  grew('the user-facing revoke');
+  assert.equal(reg.frontRevoked('qa-user', 'qa-one-b'), true);
+  grew('the front\'s relay (unretried) must not be the only record');
+  assert.equal(reg.frontRevoked('qa-user', null), true);
+  await new Promise((r) => setImmediate(r));
+  const handle = native.createToolBridge({
+    secret: SECRET, json: (res, status, body) => { res.status = status; res.body = body; },
+    readJson: async (req) => req.body, asUser: async (_u, fn) => fn(),
+    getProject: () => null, executeToolCall: async () => 'unused', recordToolUse() {},
+    currentWorkspace: () => ({ dir: WS, userId: 'qa-user' }), currentUser: () => ({ id: 'qa-user' }),
+    revokeChatGrant: reg.revokeChatGrant, isWriteTool: () => true, log: () => {},
+  });
+  const req = new EventEmitter();
+  Object.assign(req, { url: native.REVOKE_PATH, method: 'POST', body: { user: 'qa-user', chat: 'qa-one-c' }, socket: { remoteAddress: '127.0.0.1' }, headers: { 'x-noevia-store-token': SECRET } });
+  const res = new EventEmitter(); res.end = () => {};
+  const before = turnFenceLocal.revocations();
+  await handle(req, res);
+  assert.equal(res.status ?? res.statusCode, 200);
+  assert.ok(turnFenceLocal.revocations() > before, 'the native revoke bridge');
+  void f;
+});
+
+test('the ownership word is read from the latest answer: heard once drops the copy, a later answer without it keeps it again', async () => {
+  const { owner, clock, f } = await setup({ owned: true });
+  assert.equal(owner.owned, true);
+  f.ctl.owns = false;
+  await owner.start('qa-u', 'qa-c', T1);
+  assert.equal(owner.owned, false, 'the front stopped saying it (restarted with the switch off): keep the copy');
+  clock.wall += 1;
+  await owner.revoke('qa-u', 'qa-c');
+  assert.ok(turnFenceLocal.revocations() > 0, 'the revoke is recorded in Node');
+  assert.equal(turnFenceLocal.heldInForce('qa-u', 'qa-c', clock.wall - 5, clock.wall), false);
+  f.ctl.owns = true;
+  await owner.start('qa-u', 'qa-c2', T1);
+  assert.equal(owner.owned, true);
+});
+
+test('a front that is only heard failing says nothing: not owned', async () => {
+  const f = fakeFront({ wall: 1_800_000_000_000 });
+  f.ctl.down = true;
+  const owner = front.createFrontFence({ call: f.call, owned: true });
+  assert.equal(await owner.start('qa-u', 'qa-c', T1), null);
+  assert.equal(owner.owned, false);
 });

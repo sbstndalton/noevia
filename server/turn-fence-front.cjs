@@ -23,6 +23,10 @@
 // consulted: the front revokes in process on every revoke it learns of, and answers `check` with the held approval's
 // time already weighed against them), and the turns Node runs itself for a live client are fenced by the front as
 // well (guard(): a fresh front check before the write is sent, the write refused when the front does not say open).
+// The switch here only says what Node WANTS (`guarding`); Node believes the front owns the fences (`owned`: no local revoke
+// copy, the held time bound alone) only while the front's latest answer carried the ownership word (OWNER_HEADER). A front
+// with the switch off, an older front, or no answer heard yet leaves `owned` false and Node keeps its own revoke copy as
+// before: one side switched on alone can never drop the only revoke record.
 // What stays here is only a client-side trust cache (the tickets above) and the held approval's pure time bound
 // (approvedAt + HELD_TTL_MS, no state).
 // Every failure is closed: no answer in time (check 2 s, start/revoke 2.5 s), a non-200, a missing capability header
@@ -38,6 +42,9 @@ const OWNED_SWITCH = 'NOEVIA_RUST_CHAT_FENCE';
 const PROTOCOL = 'turn-fence-v1';
 const CAPABILITY_HEADER = 'x-noevia-capability';
 const CAPABILITY = 'turn-fence-owner';
+// Set to '1' on every answer ONLY by a front that owns the fences (its own NOEVIA_RUST_CHAT_FENCE=1). Core drops its own
+// revoke copy only after hearing it; an answer without it (a front that has the switch off, an older one) means: keep it.
+const OWNER_HEADER = 'x-noevia-fence-owner';
 // The front pushes here (store token) when a chat's (or an account's) fences closed; answered synchronously.
 const CLOSED_PATH = '/internal/chat/turn-fence/closed';
 // How long an `open` answer may be acted on, from when its check was sent (the front's WINDOW).
@@ -65,7 +72,7 @@ const keyOf = (user, chat) => JSON.stringify([user, chat]);
  * `monotonic` is Node's monotonic clock (ms), `wall` the wall clock the held approvals and revokes are in.
  */
 function createFrontFence({ call, monotonic = () => performance.now(), wall = Date.now, fences = local,
-  node = crypto.randomBytes(16).toString('hex'), cap = CAP, owned = false } = {}) {
+  node = crypto.randomBytes(16).toString('hex'), cap = CAP, owned: wanted = false } = {}) {
   if (typeof call !== 'function' || !TOKEN.test(node)) throw new Error('turn fence front: call and a 32-hex node id are required');
   const known = new Map(); // key -> token | null
   const closedAt = new Map(); // key -> generation
@@ -73,6 +80,8 @@ function createFrontFence({ call, monotonic = () => performance.now(), wall = Da
   let generation = 0;
   // A generation dropped for room: every check sent before it is untrusted (fail closed, never a lost close).
   let floor = 0;
+  // Whether the front's latest answer said it owns the fences (see the header). Starts false: nothing heard.
+  let frontOwns = false;
 
   const bounded = (map) => {
     while (map.size > cap) {
@@ -95,6 +104,7 @@ function createFrontFence({ call, monotonic = () => performance.now(), wall = Da
     try {
       const r = await call(op, { ...payload, node }, timeoutMs);
       if (!r || r.status !== 200 || r.capability !== CAPABILITY || !r.body || typeof r.body !== 'object') return null;
+      frontOwns = wanted === true && r.fenceOwner === '1';
       return r.body;
     } catch { return null; }
   }
@@ -138,7 +148,7 @@ function createFrontFence({ call, monotonic = () => performance.now(), wall = Da
     const gone = () => { try { return deleted() !== false; } catch { return true; } };
     const trusted = () => !!current && monotonic() < current.until && !closedSince(current.user, current.chat, current.generation);
     // Owned: the front weighs the revokes (its `check` carries approvedAt); here only the time bound, which is pure.
-    const lapsed = () => held !== null && !(owned ? heldWithinTime(held?.approvedAt, now())
+    const lapsed = () => held !== null && !(frontOwns ? heldWithinTime(held?.approvedAt, now())
       : fences.heldInForce(ticket?.user, ticket?.chat, held?.approvedAt, now()));
     const rest = () => !signal?.aborted && !lapsed() && !gone() && (!inner || inner.open());
     return {
@@ -166,7 +176,7 @@ function createFrontFence({ call, monotonic = () => performance.now(), wall = Da
   async function revoke(user, chat, at = wall()) {
     if (!named(user, USER_CAP) || (chat !== null && (!named(chat, CHAT_ID_CAP) || stripped(chat) !== chat))) return false;
     close(user, chat);
-    if (!owned) fences.revoke(user, chat, at);
+    if (!frontOwns) fences.revoke(user, chat, at);
     const body = await ask('revoke', { user, chat, ...(Number.isSafeInteger(at) && at > 0 ? { at } : {}) }, CALL_TIMEOUT_MS);
     return !!body && body.revoked === true;
   }
@@ -180,7 +190,7 @@ function createFrontFence({ call, monotonic = () => performance.now(), wall = Da
    * undefined = not owned, the caller keeps what it had. Never throws.
    */
   async function guard(user, chat, tokenReady, { signal = null, deleted = () => false, inner = null } = {}) {
-    if (!owned) return undefined;
+    if (!wanted) return undefined;
     try {
       if (!named(user, USER_CAP) || !named(chat, CHAT_ID_CAP) || stripped(chat) !== chat) return null;
       let token = null;
@@ -211,7 +221,7 @@ function createFrontFence({ call, monotonic = () => performance.now(), wall = Da
     };
   }
 
-  return { node, owned, start, known: isKnown, check, fence, guard, revoke, close, closedRoute,
+  return { node, get owned() { return frontOwns; }, guarding: wanted === true, start, known: isKnown, check, fence, guard, revoke, close, closedRoute,
     size: () => known.size };
 }
 
@@ -225,7 +235,7 @@ function heldWithinTime(approvedAt, now) {
   return !(approvedAt > now + local.SKEW_MS || now - approvedAt > local.HELD_TTL_MS);
 }
 
-module.exports = { SWITCH, OWNED_SWITCH, ownedEnabled, heldWithinTime, PROTOCOL, CAPABILITY_HEADER, CAPABILITY, CLOSED_PATH, WINDOW_MS, CHECK_TIMEOUT_MS, CALL_TIMEOUT_MS,
+module.exports = { SWITCH, OWNED_SWITCH, OWNER_HEADER, ownedEnabled, heldWithinTime, PROTOCOL, CAPABILITY_HEADER, CAPABILITY, CLOSED_PATH, WINDOW_MS, CHECK_TIMEOUT_MS, CALL_TIMEOUT_MS,
   enabled, createFrontFence, configure, active: () => active,
   /** Tests only. */
   setActiveForTest: (f) => { active = f; } };

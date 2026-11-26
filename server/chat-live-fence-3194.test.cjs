@@ -115,7 +115,7 @@ function fakeFront() {
     calls.push({ op, ...payload });
     if (ctl.down) throw new Error('ECONNREFUSED');
     const k = key(payload.user, payload.chat);
-    const ok = (body) => ({ status: 200, body, capability: front.CAPABILITY });
+    const ok = (body) => ({ status: 200, body, capability: front.CAPABILITY, fenceOwner: "1" });
     if (op === 'start') {
       if (turnOf.get(k) === payload.turn && newest.has(k)) return ok({ token: newest.get(k) });
       const token = require('node:crypto').randomBytes(16).toString('hex');
