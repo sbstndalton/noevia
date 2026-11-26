@@ -874,7 +874,14 @@ impl App {
             } else {
                 notifier
             };
-            Arc::new(turn_fence_routes::Owner::new(notifier))
+            let owner = turn_fence_routes::Owner::new(notifier);
+            // Slice 2: say so on every answer (core keeps its revoke copy until it hears it) and floor the
+            // revoke records at this start.
+            Arc::new(if config.chat_fence {
+                owner.owning_fences()
+            } else {
+                owner
+            })
         });
         Arc::new(App {
             approvals,

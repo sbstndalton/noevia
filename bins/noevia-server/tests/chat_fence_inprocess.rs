@@ -298,6 +298,111 @@ async fn a_revoke_in_process_is_confirmed_only_after_the_ack_or_the_window() {
     assert!(!route_open(&r, "qa-a", &t, Some(WALL - 1)).await);
 }
 
+// ---- fence ownership word and the restart floor -------------------------------------------------------------
+
+async fn headers_of(r: &Router, op: &str, body: Value) -> (StatusCode, Option<String>) {
+    let res = r
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/turn-fence/{op}"))
+                .header(TOKEN_HEADER, TOKEN)
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let word = res
+        .headers()
+        .get(routes::OWNER_HEADER)
+        .map(|v| v.to_str().unwrap().to_owned());
+    (res.status(), word)
+}
+
+/// Core drops its revoke copy only when it has heard this word. A front that does not own the fences (the
+/// switch is off here) must never say it: core-on + front-off keeps core's copy.
+#[tokio::test]
+async fn only_an_owning_front_says_so_on_every_answer() {
+    for owning in [false, true] {
+        let o = Owner::without_startup_gate(acking(Arc::default()), Arc::new(|| WALL));
+        let o = Arc::new(if owning { o.owning_fences() } else { o });
+        let r = router(o);
+        let want = owning.then(|| "1".to_owned());
+        let (s, w) = headers_of(
+            &r,
+            "start",
+            json!({"user": USER, "chat": "qa-a", "turn": TURN_1, "node": NODE_A}),
+        )
+        .await;
+        assert_eq!(
+            (s, w),
+            (StatusCode::OK, want.clone()),
+            "start owning={owning}"
+        );
+        let (s, w) = headers_of(
+            &r,
+            "check",
+            json!({"user": USER, "chat": "qa-a", "token": TURN_1, "node": NODE_A}),
+        )
+        .await;
+        assert_eq!(
+            (s, w),
+            (StatusCode::OK, want.clone()),
+            "check owning={owning}"
+        );
+        let (s, w) = headers_of(
+            &r,
+            "revoke",
+            json!({"user": USER, "chat": null, "node": NODE_A}),
+        )
+        .await;
+        assert_eq!(
+            (s, w),
+            (StatusCode::OK, want.clone()),
+            "revoke owning={owning}"
+        );
+        // A refused request is still the owner's answer (core reads the latest word it hears).
+        let (s, w) = headers_of(&r, "check", json!({"nope": 1})).await;
+        assert_eq!(
+            (s, w),
+            (StatusCode::BAD_REQUEST, want),
+            "bad owning={owning}"
+        );
+    }
+}
+
+/// A restart loses every revoke record: the floor starts at the front's start time, so a held approval answered
+/// before this process started lapses, and one answered after it stands. Without ownership (switch off) nothing
+/// changes: no floor.
+#[tokio::test]
+async fn after_a_restart_the_revoke_floor_starts_at_the_front_s_start_time() {
+    use std::sync::atomic::AtomicI64;
+    for owning in [false, true] {
+        let clock = Arc::new(AtomicI64::new(WALL));
+        let wall = Arc::clone(&clock);
+        let o = Owner::without_startup_gate(
+            acking(Arc::default()),
+            Arc::new(move || wall.load(Ordering::SeqCst)),
+        );
+        let o = Arc::new(if owning { o.owning_fences() } else { o });
+        let r = router(Arc::clone(&o));
+        let t = o.mint(USER, "qa-a", TURN_1).await.unwrap();
+        clock.store(WALL + 5_000, Ordering::SeqCst);
+        // Answered before the front started (the revoke that should have lapsed it could be lost with the restart).
+        assert_eq!(
+            route_open(&r, "qa-a", &t, Some(WALL - 1_000)).await,
+            !owning,
+            "owning={owning}: a pre-start answer lapses only under the floor"
+        );
+        assert!(!route_open(&r, "qa-a", &t, Some(WALL)).await == owning);
+        // Answered after the start: stands.
+        assert!(route_open(&r, "qa-a", &t, Some(WALL + 1_000)).await);
+        // The turn itself (no held time) is unaffected.
+        assert!(route_open(&r, "qa-a", &t, None).await);
+    }
+}
+
 // ---- Node absent -------------------------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -310,8 +415,7 @@ async fn the_notifier_counts_a_provably_absent_node_as_acknowledged() {
             Box::pin(async { false })
         })
     };
-    // Node gone for the whole settle time: the proof waits it out (consecutive refusals) and the notification
-    // counts as acknowledged without asking Node.
+    // Node gone for the whole settle time: acknowledged without asking.
     let gone = Arc::new(NodePresence::with_settle(
         &dead_authority().await,
         Duration::from_millis(100),
@@ -320,28 +424,19 @@ async fn the_notifier_counts_a_provably_absent_node_as_acknowledged() {
     let r = router(Arc::clone(&owner_gone));
     let t = route_start(&r, "qa-a", TURN_1).await;
     assert!(route_open(&r, "qa-a", &t, None).await);
+    // Before the settle time nothing is proven: the inner notifier is asked (and, never acking, the window is
+    // waited out).
     let began = std::time::Instant::now();
     assert!(owner_gone.mint(USER, "qa-a", TURN_2).await.is_some());
-    assert!(began.elapsed() < Duration::from_millis(1_500));
-    assert_eq!(inner_calls.load(Ordering::SeqCst), 0);
+    assert!(began.elapsed() >= Duration::from_millis(1_900));
+    assert_eq!(inner_calls.load(Ordering::SeqCst), 1);
+    // After it: no wait, the inner notifier is not asked again.
+    tokio::time::sleep(Duration::from_millis(150)).await;
     let t = route_start(&r, "qa-a", TURN_3).await;
     assert!(route_open(&r, "qa-a", &t, None).await);
-    assert!(owner_gone.revoke_in_process(USER, Some("qa-a")).await);
-    assert_eq!(inner_calls.load(Ordering::SeqCst), 0);
-
-    // Refused, but not for the whole settle time within the proof's budget: nothing is proven, the inner notifier
-    // is asked (and, never acking, the window is waited out).
-    let slow = Arc::new(NodePresence::with_settle(
-        &dead_authority().await,
-        Duration::from_secs(60),
-    ));
-    let owner_slow = owner(counted.clone().with_node_absent(slow));
-    let r = router(Arc::clone(&owner_slow));
-    let t = route_start(&r, "qa-a", TURN_1).await;
-    assert!(route_open(&r, "qa-a", &t, None).await);
     let began = std::time::Instant::now();
-    assert!(owner_slow.mint(USER, "qa-a", TURN_2).await.is_some());
-    assert!(began.elapsed() >= Duration::from_millis(1_900));
+    assert!(owner_gone.revoke_in_process(USER, Some("qa-a")).await);
+    assert!(began.elapsed() < Duration::from_millis(500));
     assert_eq!(inner_calls.load(Ordering::SeqCst), 1);
 
     // A Node that is listening is never treated as absent, however long it takes to answer.
@@ -431,15 +526,18 @@ mod app_revoke {
             let wall = noevia_server::identity::now_ms();
             assert!(held_open(&app, "qa-a", &token, wall - 500).await);
 
-            // A closed Node port: with the switch on the revoke waits out the settle time (consecutive refusals)
-            // and is then confirmed, with the fences revoked in process; off, it stays pending as before.
+            // First look at a closed Node port: the settle clock starts, nothing is proven yet.
             let first = app.revoke_approvals(USER, "qa-a").await;
-            assert_eq!(first.is_ok(), on, "on={on}");
+            assert!(first.is_err(), "on={on}: Node is not yet provably absent");
             assert_eq!(
                 held_open(&app, "qa-a", &token, wall - 500).await,
                 !on,
                 "on={on}: only the switch lets the revoke reach the fences in process"
             );
+            tokio::time::sleep(noevia_server::node_presence::SETTLE + Duration::from_millis(300))
+                .await;
+            let later = app.revoke_approvals(USER, "qa-a").await;
+            assert_eq!(later.is_ok(), on, "on={on}");
             let project = app.revoke_project_approvals(USER, "qa-project").await;
             assert_eq!(project.is_ok(), on, "on={on}");
             if on {
@@ -465,6 +563,7 @@ mod app_revoke {
         assert!(held_open(&app, "qa-a", &token, wall - 500).await);
         assert!(app.revoke_approvals(USER, "qa-a").await.is_err());
         assert!(!held_open(&app, "qa-a", &token, wall - 500).await);
+        tokio::time::sleep(noevia_server::node_presence::SETTLE + Duration::from_millis(300)).await;
         assert!(
             app.revoke_approvals(USER, "qa-a").await.is_err(),
             "no Node-absent shortcut without the approval-revoke switch"

@@ -73,6 +73,9 @@ pub const PROTOCOL: &str = "turn-fence-v1";
 /// Answer header Node checks before trusting this front as the owner (step C).
 pub const CAPABILITY_HEADER: &str = "x-noevia-capability";
 pub const CAPABILITY: &str = "turn-fence-owner";
+/// Set (to `1`) on every answer only by a front that owns the fences (NOEVIA_RUST_CHAT_FENCE=1). Core keeps its
+/// own revoke copy until it has seen this word; its absence means "keep the copy".
+pub const OWNER_HEADER: &str = "x-noevia-fence-owner";
 pub const BODY_LIMIT: usize = 16 * 1024;
 /// How long Node may act on an `open` answer, from when it sent the check.
 pub const WINDOW: Duration = Duration::from_secs(2);
@@ -163,7 +166,7 @@ impl Notifier {
         Self(Arc::new(move |user, chat| {
             let (inner, presence) = (Arc::clone(&inner), Arc::clone(&presence));
             Box::pin(async move {
-                if presence.confirm_absent(crate::node_presence::ABSENT_WAIT).await {
+                if presence.proven_absent().await {
                     return true;
                 }
                 inner(user, chat).await
@@ -280,6 +283,9 @@ pub struct Owner {
     inner: Mutex<Inner>,
     notifier: Notifier,
     wall: Arc<Wall>,
+    /// Whether this front says it owns the fences (core then keeps no revoke copy of its own): every answer
+    /// carries [`OWNER_HEADER`]. Off by default (the oracle replays and route tests see no new header).
+    owns: bool,
 }
 
 impl std::fmt::Debug for Owner {
@@ -316,7 +322,21 @@ impl Owner {
             }),
             notifier,
             wall,
+            owns: false,
         }
+    }
+
+    /// NOEVIA_RUST_CHAT_FENCE=1: this front advertises that it owns the fences (core drops its revoke copy only
+    /// on that word, [`OWNER_HEADER`]), and, since a restart loses every revoke record, the revoke floor starts
+    /// at the front's own start time: a held approval answered before this process started lapses (fail closed;
+    /// the user answers the card again).
+    pub fn owning_fences(mut self) -> Self {
+        self.owns = true;
+        let start = (self.wall)();
+        if let Ok(mut g) = self.inner.lock() {
+            g.fences.raise_floor(start);
+        }
+        self
     }
 
     /// Ack-or-wait (see the header): bounded by its deadline, at most [`WINDOW`] after the
@@ -509,7 +529,7 @@ impl Owner {
             Ok(a) => a,
             Err(_) => Err(Refusal::Unavailable),
         };
-        match answer {
+        let mut response = match answer {
             Ok(v) => reply(StatusCode::OK, &v),
             Err(Refusal::Bad) => reply(
                 StatusCode::BAD_REQUEST,
@@ -519,7 +539,13 @@ impl Owner {
                 StatusCode::SERVICE_UNAVAILABLE,
                 &json!({"error": "turn fence unavailable"}),
             ),
+        };
+        if self.owns {
+            response
+                .headers_mut()
+                .insert(OWNER_HEADER, HeaderValue::from_static("1"));
         }
+        response
     }
 
     /// Chats with a newest token (tests).

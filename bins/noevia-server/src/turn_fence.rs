@@ -263,6 +263,12 @@ impl TurnFences {
         }
     }
 
+    /// Raises the revoke floor: every held approval answered at or before `at` lapses (the records a restarted
+    /// front no longer has are covered by its start time). Never lowers it.
+    pub fn raise_floor(&mut self, at: i64) {
+        self.floor = self.floor.max(at);
+    }
+
     /// `heldInForce(userId, chatId, approvedAt, now)`.
     pub fn held_in_force(
         &self,
