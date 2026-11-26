@@ -530,3 +530,52 @@ fn with_the_front_owning_the_fences_a_write_without_a_chat_id_never_runs() {
         Admission::Aborted
     );
 }
+
+#[test]
+fn both_switches_are_off_by_default_strict_and_never_echo_a_value() {
+    let base = [
+        ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+        ("UI_DATA_DIR", "/tmp"),
+    ];
+    let lookup = |extra: &[(&str, &str)]| {
+        let env: HashMap<String, String> = base
+            .iter()
+            .chain(extra)
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        Config::from_lookup(|k| env.get(k).cloned())
+    };
+    let off = lookup(&[]).unwrap();
+    assert!(!off.tool_exec.any() && !off.chat_grants);
+    for unset in ["", "0"] {
+        let c = lookup(&[
+            (tool_runner::SWITCH, unset),
+            (noevia_server::chat_grants::SWITCH, unset),
+        ])
+        .unwrap();
+        assert!(!c.tool_exec.any() && !c.chat_grants, "{unset:?}");
+    }
+    let on = lookup(&[
+        (tool_runner::SWITCH, "drive,page-save"),
+        (noevia_server::chat_grants::SWITCH, "1"),
+    ])
+    .unwrap();
+    assert!(on.tool_exec.drive && on.tool_exec.page_save && on.chat_grants);
+    // One switch never turns the other on.
+    let one = lookup(&[(tool_runner::SWITCH, "drive")]).unwrap();
+    assert!(one.tool_exec.drive && !one.tool_exec.page_save && !one.chat_grants);
+    let other = lookup(&[(noevia_server::chat_grants::SWITCH, "1")]).unwrap();
+    assert!(!other.tool_exec.any() && other.chat_grants);
+    for (key, bad) in [
+        (tool_runner::SWITCH, "1"),
+        (tool_runner::SWITCH, "qa-secret-value"),
+        (tool_runner::SWITCH, "drive,mcp"),
+        (noevia_server::chat_grants::SWITCH, "true"),
+        (noevia_server::chat_grants::SWITCH, "qa-secret-value"),
+    ] {
+        let refused = lookup(&[(key, bad)]).err().expect("no start");
+        let text = format!("{refused:?}");
+        assert!(text.contains(key), "{text}");
+        assert!(!text.contains("qa-secret"), "{text}");
+    }
+}
