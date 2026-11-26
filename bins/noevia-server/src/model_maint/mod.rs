@@ -31,6 +31,8 @@ pub mod evidence_live;
 pub mod evidence_recheck;
 pub mod gate;
 pub mod ini;
+// sbstndalton/noevia#3247 slice F: a machine's turn in this front's own admission latch (NOEVIA_RUST_ADMISSION_AUTHORITY).
+pub mod machine_turns;
 pub mod model_state;
 // Port contract row J: the one maintenance lease authority (replaces core model-maintenance-lease.cjs).
 pub mod lease;
@@ -217,6 +219,11 @@ pub struct Maint {
     /// sbstndalton/noevia#2972: this front latches its own inference admission leases
     /// (`NOEVIA_RUST_ADMISSION_LATCH=rust`, [`admission_latch`]); false: Node's latch, as before.
     pub admission_latch: bool,
+    /// sbstndalton/noevia#3247 slice F (`NOEVIA_RUST_ADMISSION_AUTHORITY=1`, [`machine_turns`]): this
+    /// front's own latch also takes a machine's turn; false: Node's latch, as before.
+    pub admission_authority: bool,
+    /// What that latch asks for a machine's turn, once bound ([`machine_turns::bind`]).
+    pub(crate) machine_side: std::sync::OnceLock<Arc<dyn machine_turns::Machines>>,
     /// #2641: Node's lose-at-margin coverage for leases on Node's gate (`NOEVIA_RUST_LEASE_COVERAGE`).
     pub coverage: gate::Coverage,
     /// #2641: repairs the native auto-tune runner owes and runs itself (its own settle included); the
@@ -407,6 +414,12 @@ impl Maint {
             node,
             authority,
             admission_latch: get(crate::config::ADMISSION_LATCH).as_deref() == Some("rust"),
+            // Strict: unset, empty or `0` off; `1` on; anything else refuses the start.
+            admission_authority: crate::node_presence::parse_strict(
+                machine_turns::SWITCH,
+                get(machine_turns::SWITCH).as_deref(),
+            )?,
+            machine_side: std::sync::OnceLock::new(),
             coverage: gate::Coverage {
                 node: get(crate::config::LEASE_COVERAGE).as_deref() == Some("node"),
                 ..gate::Coverage::default()

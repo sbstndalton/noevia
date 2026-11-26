@@ -50,11 +50,16 @@
 //! follow-ups, noevia#2991):
 //!
 //! - the long-document backfill's pause for a Diary exchange (`rag.foreground()`, advisory in Node too);
-//! - a machine's turn (`chatMachines`): crates/engine-admission keeps asking Node's latch for it.
+//! - a machine's turn (`chatMachines`), unless `NOEVIA_RUST_ADMISSION_AUTHORITY=1` (noevia#3247 slice
+//!   F, [`super::machine_turns`]): crates/engine-admission then gives it to this latch, which reads
+//!   the role's machine from this front's registry, checks its readiness and counts the turn in the
+//!   machine service. Without that switch, or before the machine side is bound, it keeps asking
+//!   Node's latch for it and these holds refuse it if they are asked anyway.
 //!
 //! Node does not see these counts: its own maintenance gate counts only what Node itself runs. Every
 //! maintenance lease is granted by this front's authority, which is where the two meet.
 
+use super::machine_turns::{self, Machines};
 use super::node_lease::LoadDecision;
 use super::{gate, lease, Maint};
 use engine_admission::latch::{Fault, GateLease, Holds, Leave, Target, Wait};
@@ -90,6 +95,9 @@ pub struct NativeHolds {
     /// `None`: no runner in this front, so nothing can be owed (`/v1/autotune/flush` answers
     /// `flushed` then too).
     reread: Option<Reread>,
+    /// The machine side given to these holds themselves (tests); the one bound to the maintenance
+    /// configuration ([`machine_turns::bind`]) otherwise.
+    machines: Option<Arc<dyn Machines>>,
 }
 
 impl NativeHolds {
@@ -97,7 +105,25 @@ impl NativeHolds {
         NativeHolds {
             maint,
             reread: None,
+            machines: None,
         }
+    }
+
+    /// With this machine side (used only while `NOEVIA_RUST_ADMISSION_AUTHORITY=1`).
+    #[must_use]
+    pub fn with_machines(mut self, machines: Arc<dyn Machines>) -> NativeHolds {
+        self.machines = Some(machines);
+        self
+    }
+
+    /// What takes a machine's turn here: nothing unless the switch is on and a side is bound.
+    fn machine_side(&self) -> Option<&Arc<dyn Machines>> {
+        if !self.maint.admission_authority {
+            return None;
+        }
+        self.machines
+            .as_ref()
+            .or_else(|| self.maint.machine_side.get())
     }
 
     /// With this front's runner's owed re-read, asked before every budget check that comes before
@@ -285,17 +311,38 @@ impl Holds for NativeHolds {
         Box::pin(self.prepare(model, gone))
     }
 
-    fn machine_target(&self, _role: &str) -> Option<Target> {
-        // Never asked: a machine's turn is latched by Node (crates/engine-admission `native_for`).
-        None
+    fn machine_turns(&self) -> bool {
+        self.machine_side().is_some()
     }
 
-    fn machine_ready<'a>(&'a self, _target: &'a Target) -> Wait<'a, Result<(), Fault>> {
-        Box::pin(async { Err(Fault::default()) })
+    // Each of the three refuses when no machine side takes the turn (the switch is off or nothing
+    // is bound): crates/engine-admission `native_for` never asks then, and if anything did, it
+    // would be given nothing.
+    fn machine_target<'a>(&'a self, role: &'a str) -> Wait<'a, Result<Option<Target>, Fault>> {
+        Box::pin(async move {
+            match self.machine_side() {
+                Some(side) => side.target(role).await,
+                None => Err(machine_turns::unavailable()),
+            }
+        })
     }
 
-    fn begin_turn(&self, _machine: &str) -> Leave {
-        Leave::none()
+    fn machine_ready<'a>(&'a self, target: &'a Target) -> Wait<'a, Result<(), Fault>> {
+        Box::pin(async move {
+            match (self.machine_side(), target.place.as_ref()) {
+                (Some(side), Some(place)) => side.ready(place).await,
+                _ => Err(machine_turns::unavailable()),
+            }
+        })
+    }
+
+    fn begin_turn<'a>(&'a self, machine: &'a str) -> Wait<'a, Result<Leave, Fault>> {
+        Box::pin(async move {
+            match self.machine_side() {
+                Some(side) => side.begin(machine).await,
+                None => Err(machine_turns::unavailable()),
+            }
+        })
     }
 
     fn diary(&self) -> bool {

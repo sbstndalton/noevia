@@ -1,0 +1,2980 @@
+{
+ "version": 1,
+ "recordedFrom": "core 4696025ded3280ecce0f946a77358dcf8dfd9411 server/inference-admission-lease.cjs (createAdmissionRoutes over loopback HTTP) + chat-machines.cjs + machine-health.cjs",
+ "coreCommit": "4696025ded3280ecce0f946a77358dcf8dfd9411",
+ "sources": {
+  "server/inference-admission-lease.cjs": "50fa55d19580a9a57f088a3d44bc828e8fca714656f46bfc16982badd4886471",
+  "server/chat-machines.cjs": "f2dd2ae13892279f6d9f09acb5b977effc1bc6bbfae4ce4114698ad247a17855",
+  "server/machine-health.cjs": "e6969c5d3fe4733a52e7ebcae99a2c133faa72517dfcd59516844ecdfef40cb0",
+  "server/native-machines-client.cjs": "cbc526a472f819141b4f1a438449f58fc648d00761f31a2add831791d160b678"
+ },
+ "node": "v22.23.3",
+ "ttlMs": 80,
+ "settleMs": 150,
+ "sessions": {
+  "own": {
+   "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "incarnation": 1
+  },
+  "other": {
+   "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "incarnation": 1
+  }
+ },
+ "scenarios": [
+  {
+   "name": "grant-renew-release",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 200
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 200,
+      "body": "{\"data\":[{\"id\":\"qa-remote\"}]}"
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "release",
+     0
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health",
+      "http://qa-pi.lan:8080/v1/models",
+      "http://qa-pi.lan:8080/props?model=qa-remote"
+     ],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "renew",
+     "status": 200,
+     "body": {
+      "ttlMs": 80
+     },
+     "fetched": [],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "renew",
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "two-holders-count-two-turns",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 200
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 200,
+      "body": "{\"data\":[{\"id\":\"qa-remote\"}]}"
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "release",
+     0
+    ],
+    [
+     "release",
+     0
+    ],
+    [
+     "renew",
+     1
+    ],
+    [
+     "release",
+     1
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health",
+      "http://qa-pi.lan:8080/v1/models",
+      "http://qa-pi.lan:8080/props?model=qa-remote"
+     ],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "fetched": [],
+     "turns": {
+      "qa-m1": 2
+     },
+     "open": 2
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "fetched": [],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "fetched": [],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "renew",
+     "status": 200,
+     "body": {
+      "ttlMs": 80
+     },
+     "fetched": [],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "health-and-models-are-read-once-inside-the-cache",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 200
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 200,
+      "body": "{\"data\":[{\"id\":\"qa-remote\"}]}"
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "world",
+     {
+      "answers": {
+       "http://qa-pi.lan:8080/health": {
+        "status": 503
+       }
+      }
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "release",
+     0
+    ],
+    [
+     "release",
+     1
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health",
+      "http://qa-pi.lan:8080/v1/models",
+      "http://qa-pi.lan:8080/props?model=qa-remote"
+     ],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "world",
+     "fetched": [],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "fetched": [],
+     "turns": {
+      "qa-m1": 2
+     },
+     "open": 2
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "fetched": [],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "role-runs-here",
+   "world": {
+    "target": null,
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 200
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 200,
+      "body": "{\"data\":[{\"id\":\"qa-remote\"}]}"
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "assignment-moved-to-another-machine",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m2",
+      "name": "QA Rock",
+      "address": "http://qa-rock.lan"
+     },
+     "port": 9090,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-rock.lan:9090"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 200
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 200,
+      "body": "{\"data\":[{\"id\":\"qa-remote\"}]}"
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     },
+     "http://qa-rock.lan:9090/health": {
+      "status": 200
+     },
+     "http://qa-rock.lan:9090/v1/models": {
+      "status": 200,
+      "body": "{\"data\":[{\"id\":\"qa-remote\"}]}"
+     },
+     "http://qa-rock.lan:9090/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m2",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "fetched": [
+      "http://qa-rock.lan:9090/health",
+      "http://qa-rock.lan:9090/v1/models",
+      "http://qa-rock.lan:9090/props?model=qa-remote"
+     ],
+     "turns": {
+      "qa-m2": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "assignment-names-another-model",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-other",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 200
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 200,
+      "body": "{\"data\":[{\"id\":\"qa-remote\"}]}"
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-other "
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "assignment-moves-and-returns",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 200
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 200,
+      "body": "{\"data\":[{\"id\":\"qa-remote\"}]}"
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "world",
+     {
+      "target": null
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "world",
+     {
+      "target": {
+       "role": "smart",
+       "service": "chatSmart",
+       "machine": {
+        "id": "qa-m1",
+        "name": "QA Pi",
+        "address": "http://qa-pi.lan"
+       },
+       "port": 8080,
+       "model": "qa-remote",
+       "baseUrl": "http://qa-pi.lan:8080"
+      }
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "release",
+     0
+    ],
+    [
+     "release",
+     1
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health",
+      "http://qa-pi.lan:8080/v1/models",
+      "http://qa-pi.lan:8080/props?model=qa-remote"
+     ],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "world",
+     "fetched": [],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "fetched": [],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "renew",
+     "status": 200,
+     "body": {
+      "ttlMs": 80
+     },
+     "fetched": [],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "world",
+     "fetched": [],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "fetched": [],
+     "turns": {
+      "qa-m1": 2
+     },
+     "open": 2
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "fetched": [],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "registry-unreadable",
+   "world": {
+    "target": "throw",
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 200
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 200,
+      "body": "{\"data\":[{\"id\":\"qa-remote\"}]}"
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "world",
+     {
+      "target": {
+       "role": "smart",
+       "service": "chatSmart",
+       "machine": {
+        "id": "qa-m1",
+        "name": "QA Pi",
+        "address": "http://qa-pi.lan"
+       },
+       "port": 8080,
+       "model": "qa-remote",
+       "baseUrl": "http://qa-pi.lan:8080"
+      }
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 503,
+     "body": {
+      "error": "The model is busy. Try again shortly.",
+      "code": "machinesUnavailable"
+     },
+     "hdr": {
+      "code": "machinesUnavailable"
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "world",
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health",
+      "http://qa-pi.lan:8080/v1/models",
+      "http://qa-pi.lan:8080/props?model=qa-remote"
+     ],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "turn-not-counted",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 200
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 200,
+      "body": "{\"data\":[{\"id\":\"qa-remote\"}]}"
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    },
+    "beginThrows": true
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "world",
+     {
+      "beginThrows": false
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 503,
+     "body": {
+      "error": "The model is busy. Try again shortly.",
+      "code": "machinesUnavailable"
+     },
+     "hdr": {
+      "code": "machinesUnavailable"
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health",
+      "http://qa-pi.lan:8080/v1/models",
+      "http://qa-pi.lan:8080/props?model=qa-remote"
+     ],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "world",
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "fetched": [],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "machine-down-503",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 503
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "Smart model’s machine (QA Pi) is unreachable: it answered HTTP 503. Check that it is on and serving qa-remote on port 8080, or move the Smart role back to this machine in Settings → Inference machines.",
+      "code": "machineUnreachable"
+     },
+     "hdr": {
+      "code": "machineUnreachable"
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health"
+     ],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "machine-down-404",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 404
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "Smart model’s machine (QA Pi) is unreachable: it answered HTTP 404. Check that it is on and serving qa-remote on port 8080, or move the Smart role back to this machine in Settings → Inference machines.",
+      "code": "machineUnreachable"
+     },
+     "hdr": {
+      "code": "machineUnreachable"
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health"
+     ],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "machine-timeout",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "error": "TimeoutError"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "Smart model’s machine (QA Pi) is unreachable: no answer in time. Check that it is on and serving qa-remote on port 8080, or move the Smart role back to this machine in Settings → Inference machines.",
+      "code": "machineUnreachable"
+     },
+     "hdr": {
+      "code": "machineUnreachable"
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health"
+     ],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "machine-not-on-this-network",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "error": "EPUBLICADDR"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "Smart model’s machine (QA Pi) is unreachable: its address is not on this network. Check that it is on and serving qa-remote on port 8080, or move the Smart role back to this machine in Settings → Inference machines.",
+      "code": "machineUnreachable"
+     },
+     "hdr": {
+      "code": "machineUnreachable"
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health"
+     ],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "machine-refused",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "error": "ECONNREFUSED"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "Smart model’s machine (QA Pi) is unreachable. Check that it is on and serving qa-remote on port 8080, or move the Smart role back to this machine in Settings → Inference machines.",
+      "code": "machineUnreachable"
+     },
+     "hdr": {
+      "code": "machineUnreachable"
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health"
+     ],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "machine-not-found",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "error": "ENOTFOUND"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "Smart model’s machine (QA Pi) is unreachable. Check that it is on and serving qa-remote on port 8080, or move the Smart role back to this machine in Settings → Inference machines.",
+      "code": "machineUnreachable"
+     },
+     "hdr": {
+      "code": "machineUnreachable"
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health"
+     ],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "machine-redirects",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "error": "redirect"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "Smart model’s machine (QA Pi) is unreachable. Check that it is on and serving qa-remote on port 8080, or move the Smart role back to this machine in Settings → Inference machines.",
+      "code": "machineUnreachable"
+     },
+     "hdr": {
+      "code": "machineUnreachable"
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health"
+     ],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "machine-socket-error",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {}
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "Smart model’s machine (QA Pi) is unreachable. Check that it is on and serving qa-remote on port 8080, or move the Smart role back to this machine in Settings → Inference machines.",
+      "code": "machineUnreachable"
+     },
+     "hdr": {
+      "code": "machineUnreachable"
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health"
+     ],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "machine-wants-a-login-is-up",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 401
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 200,
+      "body": "{\"data\":[{\"id\":\"qa-remote\"}]}"
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health",
+      "http://qa-pi.lan:8080/v1/models",
+      "http://qa-pi.lan:8080/props?model=qa-remote"
+     ],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "machine-serves-another-model",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 200
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 200,
+      "body": "{\"data\":[{\"id\":\"qa-other-1\"},{\"id\":\"qa-other-2\"},{\"id\":\"qa-other-3\"},{\"id\":\"qa-other-4\"}]}"
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "The Smart machine (QA Pi) serves qa-other-1, qa-other-2, qa-other-3 and more, not qa-remote. Start qa-remote on port 8080, or choose the model it serves for the Smart role in Settings → Inference machines.",
+      "code": "machineWrongModel"
+     },
+     "hdr": {
+      "code": "machineWrongModel"
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health",
+      "http://qa-pi.lan:8080/v1/models",
+      "http://qa-pi.lan:8080/props?model=qa-remote"
+     ],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "machine-serves-nothing",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 200
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 200,
+      "body": "{\"data\":[]}"
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "The Smart machine (QA Pi) serves no model, not qa-remote. Start qa-remote on port 8080, or choose the model it serves for the Smart role in Settings → Inference machines.",
+      "code": "machineWrongModel"
+     },
+     "hdr": {
+      "code": "machineWrongModel"
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health",
+      "http://qa-pi.lan:8080/v1/models",
+      "http://qa-pi.lan:8080/props?model=qa-remote"
+     ],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "models-unreadable-is-not-the-wrong-model",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 200
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 200,
+      "body": "not json"
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health",
+      "http://qa-pi.lan:8080/v1/models",
+      "http://qa-pi.lan:8080/props?model=qa-remote"
+     ],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "models-http-500-is-not-the-wrong-model",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 200
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 500
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health",
+      "http://qa-pi.lan:8080/v1/models",
+      "http://qa-pi.lan:8080/props?model=qa-remote"
+     ],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "not-a-machine-ask",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 200
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 200,
+      "body": "{\"data\":[{\"id\":\"qa-remote\"}]}"
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "fast",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "Smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": null,
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": 5,
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": null,
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": ""
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote",
+      "embedding": true
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote",
+      "gate": "chat"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote",
+      "diaryExchange": {
+       "user": "u-synthetic"
+      }
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote",
+      "extra": true
+     }
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "Only the Smart role runs research."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "Only the Smart role runs research."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "Only the Smart role runs research."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "Only the Smart role runs research."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "Only the Smart role runs research."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "Only the Smart role runs research."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "Only the Smart role runs research."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "Only the Smart role runs research."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "Only the Smart role runs research."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "A model is required."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "A model is required."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "A model is required."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "Invalid embedding lease."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "Unknown gate."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "A user is required."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health",
+      "http://qa-pi.lan:8080/v1/models",
+      "http://qa-pi.lan:8080/props?model=qa-remote"
+     ],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "no-session-and-other-sessions-ask-nothing",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 200
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 200,
+      "body": "{\"data\":[{\"id\":\"qa-remote\"}]}"
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    }
+   },
+   "session": null,
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "session",
+     {
+      "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "incarnation": 1
+     }
+    ],
+    [
+     "acquire-as",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     },
+     {
+      "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "incarnation": 1
+     }
+    ],
+    [
+     "acquire-as",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     },
+     {
+      "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "incarnation": 2
+     }
+    ],
+    [
+     "acquire-as",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     },
+     null
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 503,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "session",
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire-as",
+     "status": 410,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire-as",
+     "status": 410,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire-as",
+     "status": 410,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health",
+      "http://qa-pi.lan:8080/v1/models",
+      "http://qa-pi.lan:8080/props?model=qa-remote"
+     ],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "one-ticket-is-one-turn",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 200
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 200,
+      "body": "{\"data\":[{\"id\":\"qa-remote\"}]}"
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "reacquire",
+     0,
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "release",
+     0
+    ],
+    [
+     "reacquire",
+     0,
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "renew",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health",
+      "http://qa-pi.lan:8080/v1/models",
+      "http://qa-pi.lan:8080/props?model=qa-remote"
+     ],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "reacquire",
+     "status": 409,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "fetched": [],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "reacquire",
+     "status": 404,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "renew",
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "unrenewed-lease-gives-its-turn-back",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 200
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 200,
+      "body": "{\"data\":[{\"id\":\"qa-remote\"}]}"
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "wait",
+     25
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "wait",
+     25
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "wait",
+     250
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health",
+      "http://qa-pi.lan:8080/v1/models",
+      "http://qa-pi.lan:8080/props?model=qa-remote"
+     ],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "wait",
+     "fetched": [],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "renew",
+     "status": 200,
+     "body": {
+      "ttlMs": 80
+     },
+     "fetched": [],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "wait",
+     "fetched": [],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "renew",
+     "status": 200,
+     "body": {
+      "ttlMs": 80
+     },
+     "fetched": [],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "wait",
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "renew",
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "new-epoch-ends-the-turn",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 200
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 200,
+      "body": "{\"data\":[{\"id\":\"qa-remote\"}]}"
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "session",
+     {
+      "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "incarnation": 1
+     }
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "release",
+     1
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health",
+      "http://qa-pi.lan:8080/v1/models",
+      "http://qa-pi.lan:8080/props?model=qa-remote"
+     ],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "fetched": [],
+     "turns": {
+      "qa-m1": 2
+     },
+     "open": 2
+    },
+    {
+     "op": "session",
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "renew",
+     "status": 410,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "retired-start-ends-the-turn",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 200
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 200,
+      "body": "{\"data\":[{\"id\":\"qa-remote\"}]}"
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ],
+    [
+     "session",
+     null
+    ],
+    [
+     "renew",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health",
+      "http://qa-pi.lan:8080/v1/models",
+      "http://qa-pi.lan:8080/props?model=qa-remote"
+     ],
+     "turns": {
+      "qa-m1": 1
+     },
+     "open": 1
+    },
+    {
+     "op": "session",
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    },
+    {
+     "op": "renew",
+     "status": 410,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "fetched": [],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "given-back-while-readiness-waits",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 200,
+      "wait": true
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 200,
+      "body": "{\"data\":[{\"id\":\"qa-remote\"}]}"
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire-given-back",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire-given-back",
+     "release": 204,
+     "status": 503,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "fetched": [
+      "http://qa-pi.lan:8080/health",
+      "http://qa-pi.lan:8080/v1/models",
+      "http://qa-pi.lan:8080/props?model=qa-remote"
+     ],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  },
+  {
+   "name": "caller-leaves-while-readiness-waits",
+   "world": {
+    "target": {
+     "role": "smart",
+     "service": "chatSmart",
+     "machine": {
+      "id": "qa-m1",
+      "name": "QA Pi",
+      "address": "http://qa-pi.lan"
+     },
+     "port": 8080,
+     "model": "qa-remote",
+     "baseUrl": "http://qa-pi.lan:8080"
+    },
+    "answers": {
+     "http://qa-pi.lan:8080/health": {
+      "status": 200,
+      "wait": true
+     },
+     "http://qa-pi.lan:8080/v1/models": {
+      "status": 200,
+      "body": "{\"data\":[{\"id\":\"qa-remote\"}]}"
+     },
+     "http://qa-pi.lan:8080/props?model=qa-remote": {
+      "status": 200,
+      "body": "{\"default_generation_settings\":{\"n_ctx\":16384},\"modalities\":{\"vision\":false}}"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire-abort",
+     {
+      "role": "smart",
+      "machine": "qa-m1",
+      "model": "qa-remote"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire-abort",
+     "outcome": "gone",
+     "fetched": [
+      "http://qa-pi.lan:8080/health",
+      "http://qa-pi.lan:8080/v1/models",
+      "http://qa-pi.lan:8080/props?model=qa-remote"
+     ],
+     "turns": {},
+     "open": 0
+    }
+   ],
+   "after": {
+    "fetched": [],
+    "turns": {},
+    "open": 0
+   }
+  }
+ ]
+}
