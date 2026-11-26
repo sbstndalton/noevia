@@ -571,5 +571,118 @@ for v in drive,drive page-save,page-save 1 mcp; do
   check "PB23 TOOL_EXEC regex: invalid [$v] refused by check-env-values.sh" '[ $rc = 1 ] && grep -qF "keys=[NOEVIA_RUST_TOOL_EXEC]" <<<"$out"'
 done
 
+# #3312: kit_quiet() under set -u must initialise x= and reset x=; why= each iteration so a failing docker ps
+# retries until deadline instead of aborting the shell, and rollback-web.sh fw_exit still runs kit_fwr to reconcile
+# the firewall allow-list.
+setup q1
+QBIN=$S/qbin; mkdir -p "$QBIN"
+cat >"$QBIN/docker" <<'SH'
+#!/bin/bash
+cmd=$1; shift
+case "$cmd" in
+  ps)
+    n=$(cat "$QSTATE/ps_calls" 2>/dev/null || echo 0)
+    n=$((n+1)); echo "$n" >"$QSTATE/ps_calls"
+    mode=$(cat "$QSTATE/ps_mode")
+    case "$mode" in
+      always-fail) echo "simulated docker ps failure #$n" >&2; exit 1 ;;
+      fail-first)
+        if [ "$n" = 1 ]; then echo "simulated transient docker ps failure #1" >&2; exit 1; fi
+        echo "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ;;
+      fail-after-first)
+        if [ "$n" = 1 ]; then echo "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        else echo "simulated docker ps failure #$n" >&2; exit 1; fi ;;
+    esac ;;
+  inspect)
+    fmt=
+    while [ $# -gt 0 ]; do
+      case "$1" in --format|-f) fmt=$2; shift 2 ;; *) shift ;; esac
+    done
+    case "$fmt" in
+      *NetworkSettings.Networks*) echo "10.0.0.2 " ;;
+      *) echo "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef running 2026-11-20T11:00:00Z 0001-01-01T00:00:00Z 1" ;;
+    esac ;;
+  events)
+    exit 0 ;;
+  *)
+    exit 0 ;;
+esac
+SH
+chmod +x "$QBIN/docker"
+
+# Test 1: persistent docker ps failure on iteration 1 retries until deadline under set -u (no unbound variable)
+QSTATE=$S/q1s; mkdir -p "$QSTATE"; echo always-fail >"$QSTATE/ps_mode"; echo "$T0" >"$FAKE/now"
+run env PATH="$QBIN:$PATH" QSTATE="$QSTATE" bash -c '
+  set -euo pipefail
+  . "$1/lib.sh"
+  trap '\''rm -f "${KIT_BOUND_LEFT:-}"'\'' EXIT
+  kit_quiet cowork web "$2" 60
+' _ "$K" "$((T0 - 40))"
+check "#3312 kit_quiet: failing docker ps on iteration 1 retries until deadline under set -u (no unbound x)" \
+  '[ $rc = 1 ] && grep -q "forward_quiescent=NO reason=ps_failed" <<<"$out" && ! grep -q "unbound variable" <<<"$out" && [ "$(cat "$QSTATE/ps_calls")" -gt 1 ]'
+
+# Test 2: transient docker ps failure on iteration 1 recovers on iteration 2+ and settles to forward_quiescent=yes
+QSTATE=$S/q2s; mkdir -p "$QSTATE"; echo fail-first >"$QSTATE/ps_mode"; echo "$T0" >"$FAKE/now"
+run env PATH="$QBIN:$PATH" QSTATE="$QSTATE" bash -c '
+  set -euo pipefail
+  . "$1/lib.sh"
+  trap '\''rm -f "${KIT_BOUND_LEFT:-}"'\'' EXIT
+  kit_quiet cowork web "$2" 60
+' _ "$K" "$((T0 - 40))"
+check "#3312 kit_quiet: transient docker ps failure on iteration 1 retries and reaches forward_quiescent=yes" \
+  '[ $rc = 0 ] && grep -q "forward_quiescent=yes service=web containers=1" <<<"$out" && ! grep -q "unbound variable" <<<"$out" && [ "$(cat "$QSTATE/ps_calls")" -ge 2 ]'
+
+# Test 3: docker ps failure on iteration 2 after populated iteration 1 resets x= and why= (no stale x reuse)
+QSTATE=$S/q3s; mkdir -p "$QSTATE"; echo fail-after-first >"$QSTATE/ps_mode"; echo "$T0" >"$FAKE/now"
+run env PATH="$QBIN:$PATH" QSTATE="$QSTATE" bash -c '
+  set -euo pipefail
+  . "$1/lib.sh"
+  trap '\''rm -f "${KIT_BOUND_LEFT:-}"'\'' EXIT
+  kit_quiet cowork web "$2" 60
+' _ "$K" "$((T0 - 40))"
+check "#3312 kit_quiet: docker ps failure on iteration 2 resets x and reports reason=ps_failed at deadline" \
+  '[ $rc = 1 ] && grep -q "forward_quiescent=NO reason=ps_failed" <<<"$out" && ! grep -q "forward_quiescent=yes" <<<"$out" && ! grep -q "unbound variable" <<<"$out"'
+
+# Test 4: rollback-web.sh fw_exit EXIT trap with transient docker ps failure on iteration 1 still runs kit_fwr and reconciles allow-list
+QSTATE=$S/q4s; mkdir -p "$QSTATE"; echo fail-first >"$QSTATE/ps_mode"; echo "$T0" >"$FAKE/now"
+FW_LIST=$QSTATE/fw.list; printf '%s\n' '-N NOEVIA_MS02_WEB' >"$FW_LIST"
+FW_HOOK=$QSTATE/fw-hook.sh
+cat >"$FW_HOOK" <<'SH'
+#!/bin/bash
+[ "${1:-}" = allow-web ] || exit 1
+printf '%s\n%s\n' '-N NOEVIA_MS02_WEB' '-A NOEVIA_MS02_WEB -s 10.0.0.2/32 -j ACCEPT' >"$FW_LIST"
+SH
+chmod +x "$FW_HOOK"
+run env PATH="$QBIN:$PATH" QSTATE="$QSTATE" FW_LIST="$FW_LIST" FW_HOOK="$FW_HOOK" bash -c '
+  set -euo pipefail
+  . "$1/lib.sh"
+  PROJ=cowork; WEB=cowork-web-1; FWH="$FW_HOOK"; FWL=(cat "$FW_LIST"); FWX=1; QS="$2"
+  fw_exit() { local rc=$1; [ "$FWX" = 1 ] || return $rc; FWX=0; trap "" TERM INT; set +e
+    if [ "$rc" != 0 ]; then echo "allow_list_check rc=$rc: first until the web service is quiescent $(kit_now)"
+      kit_quiet "$PROJ" web "${QS:-$(kit_epoch)}" 60 || echo "allow_list_trust=NO reason=forward_not_quiescent manual_recovery_required=1"; fi
+    kit_fwr "$FWH" "$WEB" "${FWL[@]}" || { [ "$rc" != 0 ] || rc=1; }; rm -f "${KIT_BOUND_LEFT:-}"; return $rc; }
+  trap '\''fw_exit $?'\'' EXIT
+  exit 1
+' _ "$K" "$((T0 - 40))"
+check "#3312 fw_exit: transient docker ps failure on iteration 1 still runs kit_fwr and reconciles allow-list" \
+  '[ $rc = 1 ] && grep -q "forward_quiescent=yes" <<<"$out" && grep -q "allow_list=reconciled rules=1" <<<"$out" && ! grep -q "unbound variable" <<<"$out" && grep -qx -- "-A NOEVIA_MS02_WEB -s 10.0.0.2/32 -j ACCEPT" "$FW_LIST"'
+
+# Test 5: rollback-web.sh fw_exit EXIT trap with persistent docker ps failure hits forward_not_quiescent and STILL runs kit_fwr
+QSTATE=$S/q5s; mkdir -p "$QSTATE"; echo always-fail >"$QSTATE/ps_mode"; echo "$T0" >"$FAKE/now"
+FW_LIST=$QSTATE/fw.list; printf '%s\n' '-N NOEVIA_MS02_WEB' >"$FW_LIST"
+run env PATH="$QBIN:$PATH" QSTATE="$QSTATE" FW_LIST="$FW_LIST" FW_HOOK="$FW_HOOK" bash -c '
+  set -euo pipefail
+  . "$1/lib.sh"
+  PROJ=cowork; WEB=cowork-web-1; FWH="$FW_HOOK"; FWL=(cat "$FW_LIST"); FWX=1; QS="$2"
+  fw_exit() { local rc=$1; [ "$FWX" = 1 ] || return $rc; FWX=0; trap "" TERM INT; set +e
+    if [ "$rc" != 0 ]; then echo "allow_list_check rc=$rc: first until the web service is quiescent $(kit_now)"
+      kit_quiet "$PROJ" web "${QS:-$(kit_epoch)}" 60 || echo "allow_list_trust=NO reason=forward_not_quiescent manual_recovery_required=1"; fi
+    kit_fwr "$FWH" "$WEB" "${FWL[@]}" || { [ "$rc" != 0 ] || rc=1; }; rm -f "${KIT_BOUND_LEFT:-}"; return $rc; }
+  trap '\''fw_exit $?'\'' EXIT
+  exit 1
+' _ "$K" "$((T0 - 40))"
+check "#3312 fw_exit: persistent docker ps failure reports forward_not_quiescent and still reconciles allow-list" \
+  '[ $rc = 1 ] && grep -q "forward_quiescent=NO reason=ps_failed" <<<"$out" && grep -q "allow_list_trust=NO reason=forward_not_quiescent" <<<"$out" && grep -q "allow_list=reconciled rules=1" <<<"$out" && ! grep -q "unbound variable" <<<"$out" && grep -qx -- "-A NOEVIA_MS02_WEB -s 10.0.0.2/32 -j ACCEPT" "$FW_LIST"'
+
 echo "release-kit web: $passes passed, $fails failed"
 [ "$fails" = 0 ]
