@@ -32,6 +32,140 @@ pub const STARTUP_LOG: &str =
 
 /// Bounded wait for a fresh folder scan (`models.cjs` `folderScanFiles` 8 s timeout).
 const SCAN_WAIT: Duration = Duration::from_secs(8);
+/// Core `embedding-service.cjs` `STALE_MS`.
+const EMBED_STALE_MS: f64 = 15_000.0;
+/// Core `embedding-service.cjs` `INTENT_PENDING_MS`.
+const EMBED_INTENT_PENDING_MS: f64 = 120_000.0;
+/// Core `embedding-service.cjs` `INTENT_MAX_BYTES`.
+const EMBED_INTENT_MAX_BYTES: u64 = 65_536;
+
+/// Native view of the managed embedding service status (`embedding-service.cjs` `status()`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddingServiceStatus {
+    pub managed: bool,
+    pub enabled: bool,
+    pub stale: bool,
+    pub loaded: Vec<String>,
+}
+
+fn intent_pending(data_dir: &std::path::Path, start_id: &str, now_ms: f64) -> bool {
+    if start_id.is_empty() {
+        return false;
+    }
+    let path = data_dir.join(crate::embedding_admin_routes::INTENT_FILE);
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return false;
+    };
+    if meta.len() > EMBED_INTENT_MAX_BYTES {
+        return false;
+    }
+    let Ok(bytes) = std::fs::read(&path) else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return false;
+    };
+    let proto_ok = val.get("protocol").and_then(|v| v.as_str())
+        == Some(crate::embedding_admin_routes::INTENT_PROTOCOL);
+    let start_ok = val.get("start").and_then(|v| v.as_str()) == Some(start_id);
+    let at = val.get("at").and_then(|v| v.as_f64());
+    let done = val.get("done").and_then(|v| v.as_bool());
+    let models_ok = val.get("models").is_some_and(|v| v.is_array());
+    match (proto_ok && start_ok && models_ok, at, done) {
+        (true, Some(at), Some(false)) => {
+            at.is_finite() && at <= now_ms + 1000.0 && now_ms - at <= EMBED_INTENT_PENDING_MS
+        }
+        _ => false,
+    }
+}
+
+/// Pure parser for an embedding service status body (`embedding-worker-status.json`'s `service`
+/// object or `GET /api/v1/embedding-service` response).
+pub fn parse_embedding_service_body(
+    service: &serde_json::Value,
+    stale: bool,
+) -> Option<EmbeddingServiceStatus> {
+    if service.get("managed").and_then(|v| v.as_bool()) != Some(true) {
+        return None;
+    }
+    let enabled = service.get("enabled").and_then(|v| v.as_bool()) != Some(false);
+    let body_stale = service.get("stale").and_then(|v| v.as_bool()) == Some(true);
+    let loaded = service
+        .get("running")
+        .and_then(|r| r.get("loaded"))
+        .and_then(|l| l.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(EmbeddingServiceStatus {
+        managed: true,
+        enabled,
+        stale: stale || body_stale,
+        loaded,
+    })
+}
+
+/// Native reader for the managed embedding service status (models.cjs:203-209, #1795 fix, and
+/// `rust-model-assignments-facts.cjs`).
+///
+/// Prefers the background worker's `embedding-worker-status.json` snapshot when present for this
+/// process start; falls back to a bounded `GET ${MODEL_LOADER_URL}/api/v1/embedding-service` when
+/// no worker snapshot is present.
+pub(crate) async fn embedding_service_status(app: &App) -> Option<EmbeddingServiceStatus> {
+    let data_dir = app.config.data_dir.clone();
+    let start_id = app.config.start_id.clone().unwrap_or_default();
+    let now_ms = crate::identity::now_ms() as f64;
+
+    let (disk_status, pending) = if let Some(dir) = data_dir {
+        let start = start_id.clone();
+        tokio::task::spawn_blocking(move || {
+            let pending = intent_pending(&dir, &start, now_ms);
+            let snap_status = if !start.is_empty() {
+                std::fs::read(dir.join("embedding-worker-status.json"))
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                    .and_then(|val| {
+                        let snap =
+                            project_retrieval::policy::current_snapshot(&val, &start, now_ms)?;
+                        let service = snap.get("service")?;
+                        let at = snap.get("serviceAt")?.as_f64()?;
+                        if !at.is_finite() || at > now_ms {
+                            return None;
+                        }
+                        let stale = (now_ms - at) > EMBED_STALE_MS || pending;
+                        parse_embedding_service_body(service, stale)
+                    })
+            } else {
+                None
+            };
+            (snap_status, pending)
+        })
+        .await
+        .unwrap_or((None, false))
+    } else {
+        (None, false)
+    };
+
+    if let Some(st) = disk_status {
+        return Some(st);
+    }
+
+    if app.config.model_manager_scan.configured() {
+        if let Some(body) = app.config.model_manager_scan.embedding_service().await {
+            if let Some(encoded) = js_json::wtf16::stringify(&body) {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&encoded) {
+                    return parse_embedding_service_body(&val, pending);
+                }
+            }
+        }
+    }
+    None
+}
 
 /// Strict opt-in parser for [`SWITCH`]: unset, empty or `0` is off; `1` is on; any other value
 /// refuses startup without echoing the invalid value.
@@ -214,6 +348,13 @@ pub(crate) async fn installed_facts(app: &App, ids: &[String], need_scan: bool) 
     if any_sidecar && app.config.model_manager_scan.configured() {
         if let Some(backends) = app.config.model_manager_scan.backends().await {
             sidecar_loaded.extend(sidecar_loaded_from_backends(&backends));
+        }
+    }
+    // #1795 / #3262: the managed embedding service reports its own loaded model aliases; include
+    // them when running and fresh so embedding cards never show "Unloaded" while the service runs.
+    if let Some(st) = embedding_service_status(app).await {
+        if st.managed && !st.stale && st.enabled {
+            sidecar_loaded.extend(st.loaded);
         }
     }
 

@@ -255,19 +255,27 @@ pub async fn serve(
         Err(_) => return identity::Rejection::Unavailable.into_response(),
     };
     let admin = id.user.role == server_auth::Role::Admin;
-    let Some((200, bytes)) = app
-        .config
-        .research
-        .node_call(FACTS, &json!({ "admin": admin }), Duration::from_secs(90))
-        .await
-    else {
-        return unavailable();
-    };
-    let Some(facts) = std::str::from_utf8(&bytes)
-        .ok()
-        .and_then(|s| wtf16::parse(s).ok())
-    else {
-        return unavailable();
+    let facts = if app.config.model_assignments_facts_native {
+        let Some(facts) = crate::model_assignments_native::facts(app, admin).await else {
+            return unavailable();
+        };
+        facts
+    } else {
+        let Some((200, bytes)) = app
+            .config
+            .research
+            .node_call(FACTS, &json!({ "admin": admin }), Duration::from_secs(90))
+            .await
+        else {
+            return unavailable();
+        };
+        let Some(facts) = std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|s| wtf16::parse(s).ok())
+        else {
+            return unavailable();
+        };
+        facts
     };
     let Some(body) = project(&facts, admin).as_ref().and_then(wtf16::stringify) else {
         return unavailable();
