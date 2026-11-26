@@ -152,6 +152,17 @@ impl std::fmt::Debug for Retrieval {
 impl Retrieval {
     pub fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Result<Retrieval, String> {
         let mode = Mode::parse(get("NOEVIA_RUST_RETRIEVAL").as_deref())?;
+        Retrieval::with_mode(get, mode)
+    }
+
+    /// A retrieval answering natively whatever `NOEVIA_RUST_RETRIEVAL` says: what native chat
+    /// prepare asks (`NOEVIA_RUST_CHAT_PREPARE_IMAGES=1`, which has its own switch). It never
+    /// answers the research bridge or the store route, which read the configured one.
+    pub fn forced_on(get: &impl Fn(&str) -> Option<String>) -> Retrieval {
+        Retrieval::with_mode(get, Mode::On).unwrap_or_else(|_| Retrieval::off())
+    }
+
+    fn with_mode(get: &impl Fn(&str) -> Option<String>, mode: Mode) -> Result<Retrieval, String> {
         if mode == Mode::Off {
             return Ok(Retrieval::off());
         }
@@ -236,6 +247,49 @@ impl Retrieval {
             },
         )
         .await
+    }
+}
+
+impl Retrieval {
+    /// Whether the project's image search for `question` is certainly empty
+    /// (`searchProjectWithImages(...).images`, rag.cjs), asked by native chat prepare before it
+    /// serves a turn of a multimodal project that has a RAG index. `false` on any hit and on any
+    /// doubt (a deferral of the native search, a slower answer than [`STORE_DEADLINE`], no data
+    /// directory), so the turn stays Core's. The reranker is off here: it orders text hits, which
+    /// this caller does not use (a project with a large file is Core's before this matters).
+    /// Named difference: Node's own wanted versions (a re-index Node runs itself) are not seen.
+    pub async fn no_images(
+        &self,
+        app: &crate::App,
+        user: &str,
+        project: &str,
+        question: &str,
+    ) -> bool {
+        let Some(data_dir) = app.config.data_dir.as_deref() else {
+            return false;
+        };
+        let rerank_env = HashMap::new();
+        let held = || app.config.maint.maintenance_held();
+        let search = self.retrieve_images(
+            Inputs {
+                data_dir,
+                user,
+                project,
+                question,
+                start: app.config.start_id.as_deref().unwrap_or_default(),
+                now_ms: crate::identity::now_ms() as f64,
+                maintenance_held: &held,
+                rerank_env: Some(&rerank_env),
+                versions: Versions::new(),
+                limit: TOP_K,
+                until: None,
+            },
+            Some(self.images),
+        );
+        matches!(
+            tokio::time::timeout(STORE_DEADLINE, search).await,
+            Ok(Outcome::Hits(found)) if found.images.is_empty()
+        )
     }
 }
 

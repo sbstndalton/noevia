@@ -52,6 +52,8 @@ use crate::{reply, App};
 
 /// Environment switch for native chat turn preparation (strict opt-in, default OFF).
 pub const SWITCH: &str = "NOEVIA_RUST_CHAT_PREPARE";
+/// `NOEVIA_RUST_CHAT_PREPARE_IMAGES`: native prepare searches a multimodal project's images itself.
+pub const IMAGES_SWITCH: &str = "NOEVIA_RUST_CHAT_PREPARE_IMAGES";
 /// Secret-free static startup log emitted once when native chat prepare is enabled.
 pub const STARTUP_LOG: &str = "chat prepare: native (NOEVIA_RUST_CHAT_PREPARE=1)";
 
@@ -78,6 +80,54 @@ pub fn parse_switch(raw: Option<&str>) -> Result<bool, String> {
         None | Some("") | Some("0") => Ok(false),
         Some("1") => Ok(true),
         Some(_) => Err(format!("{SWITCH} must be unset, 0 or 1")),
+    }
+}
+
+/// Strict parser for [`IMAGES_SWITCH`]: unset, empty or `0` is off; `1` is on; anything else refuses
+/// startup without echoing the invalid value.
+pub fn parse_images_switch(raw: Option<&str>) -> Result<bool, String> {
+    match raw.map(str::trim) {
+        None | Some("") | Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        Some(_) => Err(format!("{IMAGES_SWITCH} must be unset, 0 or 1")),
+    }
+}
+
+/// port-22: whether a multimodal project's image search is proven empty for this turn
+/// (core's `searchProjectWithImages` finding no image). One search per turn: the answer is kept for
+/// the files step and the images step. An unset probe proves nothing, so every project that may
+/// have a RAG index stays core's (the switch off).
+pub struct ImageProbe<'a> {
+    search: Option<&'a dyn Fn(&str) -> bool>,
+    proven: std::cell::Cell<Option<bool>>,
+}
+
+impl<'a> ImageProbe<'a> {
+    /// No search: the answer is always "not proven".
+    pub fn off() -> ImageProbe<'static> {
+        ImageProbe {
+            search: None,
+            proven: std::cell::Cell::new(None),
+        }
+    }
+    /// `search(project id)` is `true` only when the project's image hits are certainly none.
+    pub fn new(search: &'a dyn Fn(&str) -> bool) -> ImageProbe<'a> {
+        ImageProbe {
+            search: Some(search),
+            proven: std::cell::Cell::new(None),
+        }
+    }
+    fn no_images(&self, project_id: &str) -> bool {
+        if let Some(done) = self.proven.get() {
+            return done;
+        }
+        let done = self.search.is_some_and(|f| f(project_id));
+        self.proven.set(Some(done));
+        done
+    }
+    /// Whether a search ran and found no image.
+    pub fn proven(&self) -> bool {
+        self.proven.get() == Some(true)
     }
 }
 
@@ -708,6 +758,28 @@ pub fn prepare_project_files(
     user_id: &str,
     multimodal_enabled: bool,
 ) -> Result<Option<PreparedRetrieval>, &'static str> {
+    prepare_project_files_with(
+        user_dir,
+        project,
+        message,
+        user_id,
+        multimodal_enabled,
+        &ImageProbe::off(),
+    )
+}
+
+/// [`prepare_project_files`] with the image search of a multimodal project that has a RAG index
+/// (port-22): the turn is native when the search finds no image, because core's `filesContext`
+/// then reports no image and a turn with a `turnImageIds` list uses none (see
+/// [`unattached_images_probed`]); text retrieval for a large file stays core's (`files-rag-index`).
+pub fn prepare_project_files_with(
+    user_dir: &Path,
+    project: &JValue,
+    message: &str,
+    user_id: &str,
+    multimodal_enabled: bool,
+    probe: &ImageProbe<'_>,
+) -> Result<Option<PreparedRetrieval>, &'static str> {
     let files = retrieval::items(project.get("files"));
     if files.is_empty() {
         return Ok(None);
@@ -727,7 +799,7 @@ pub fn prepare_project_files(
     // (rag.cjs searchProjectWithImages). Without an index entry that search is empty (#1776: a read
     // never creates one) and the text half is the non-multimodal one, so the turn is native; any
     // entry at core's index path (or one that cannot be ruled out) stays on core.
-    if multimodal_enabled && !no_rag_index(user_dir, project_id) {
+    if multimodal_enabled && !no_rag_index(user_dir, project_id) && !probe.no_images(project_id) {
         return Err("files-multimodal");
     }
     // Load external source texts via symlink-safe bounded reader (`server_projects::sources::text`).
@@ -926,6 +998,18 @@ pub fn unattached_images(
     multimodal: bool,
     user_dir: &Path,
 ) -> Result<Option<chat_prepare::vision::Images>, &'static str> {
+    unattached_images_probed(project, body, multimodal, user_dir, false)
+}
+
+/// [`unattached_images`] where `no_images` says the files step's image search found none (port-22):
+/// with a `turnImageIds` list core then makes no asset plan and retrieves no image, as without an index.
+pub fn unattached_images_probed(
+    project: &JValue,
+    body: &JValue,
+    multimodal: bool,
+    user_dir: &Path,
+    no_images: bool,
+) -> Result<Option<chat_prepare::vision::Images>, &'static str> {
     match project.get("assets") {
         JValue::Undefined | JValue::Null => return Ok(None),
         JValue::Arr(a) if a.is_empty() => return Ok(None),
@@ -933,6 +1017,7 @@ pub fn unattached_images(
         _ => return Err("assets-shape"),
     }
     if multimodal
+        && !no_images
         && !project
             .get("id")
             .as_str()
@@ -1239,6 +1324,14 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     let ud = user_dir.clone();
     let uid = authn.user.id.clone();
     let msg_owned = message.to_owned();
+    // port-22: the project-image search native prepare asks itself (NOEVIA_RUST_CHAT_PREPARE_IMAGES=1).
+    let image_search = app
+        .config
+        .chat_prepare_images
+        .clone()
+        .map(|r| (r, Arc::clone(app), tokio::runtime::Handle::current()));
+    let no_images_proven = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let proven_out = Arc::clone(&no_images_proven);
     let ws_loaded = tokio::task::spawn_blocking(move || {
         let read_opt = |name: &str| -> Result<Option<Vec<u8>>, &'static str> {
             match std::fs::read(ud.join(name)) {
@@ -1304,10 +1397,19 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
             }
         }
         // Check retrieval if project has files.
+        let search = |pid: &str| -> bool {
+            image_search.as_ref().is_some_and(|(r, a, handle)| {
+                handle.block_on(r.no_images(a, &uid, pid, &msg_owned))
+            })
+        };
+        let probe = ImageProbe::new(&search);
         let retrieval = match &project {
-            Some(p) => prepare_project_files(&ud, p, &msg_owned, &uid, multimodal_enabled)?,
+            Some(p) => {
+                prepare_project_files_with(&ud, p, &msg_owned, &uid, multimodal_enabled, &probe)?
+            }
             None => None,
         };
+        proven_out.store(probe.proven(), std::sync::atomic::Ordering::SeqCst);
         // Check tombstones: a tombstoned chat id stays on Core.
         if let Some(cid) = chat_id_str.as_deref().filter(|c| !c.is_empty()) {
             let safe = chat_turn::after::safe_chat_id(cid);
@@ -1395,7 +1497,10 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         return Outcome::Defer("turn-images");
     }
     if let Some(p) = &project {
-        if let Err(reason) = unattached_images(p, &body, multimodal_enabled, &user_dir) {
+        let proven = no_images_proven.load(std::sync::atomic::Ordering::SeqCst);
+        if let Err(reason) =
+            unattached_images_probed(p, &body, multimodal_enabled, &user_dir, proven)
+        {
             return Outcome::Defer(reason);
         }
     }
