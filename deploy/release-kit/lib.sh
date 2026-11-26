@@ -6,9 +6,76 @@ kit_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 kit_stamp() { date -u +%Y%m%dT%H%M%SZ; }
 kit_epoch() { date -u +%s; }
 log() { echo "[$(date -u +%H:%M:%SZ)] $*"; }
+# kit_bound <seconds> <command...> (noevia#3085, #3094): an external command (never a shell function) in its own session
+# and process group. At the deadline that group and every process below it (recorded then) get TERM, 5 s later KILL; the
+# status is then 124 and a bound_timeout line goes to stderr. Otherwise the command's own status. No wait is without a
+# deadline: after the KILL the call has 10 s to end; whatever outlives it is reported (bound_survivors=), recorded for
+# kit_bound_stop, never waited for. The command never inherits fd 5 (the cutover's own output) or fds 7/8 (the release
+# locks), so nothing that outlives KILL can hold a lock (patch15: no exception, the cutover's rollback included).
+# The watcher (patch15, noevia#3094) is a plain `bash -c` child, no setsid: its pid is fixed from the fork on, so KILL by
+# pid reaches it at every stage of its start. It waits for the deadline with `read -t` on a FIFO whose only writer is this
+# call, which closes it the moment the command ends: a watcher that has not started yet reads end-of-file and exits
+# without signalling anything; it is KILLed and reaped by pid besides. (A deadline reached in the same instant as the
+# command's own end is the one case left; then it signals the just-ended pid at its deadline, as any timeout would.)
+KIT_BOUND_WATCH='read -r -t "$1" _; [ $? -gt 128 ] || exit 0; echo t > "$3"; d(){ local c; for c in $(pgrep -P "$1"); do d "$c"; echo "$c"; done; }; t=$(d "$2"); kill -TERM -- -"$2" "$2" $t; read -r -t 5 _; kill -KILL -- -"$2" "$2" $t; exit 0'
+KIT_BOUND_LEFT=$(mktemp /tmp/kit-bound-left.XXXXXXXX); KIT_BOUND_W=
+# kit_bound_reap <pid> <seconds>: reaps the child once it has ended; 1 (and no wait) if it still runs at the deadline.
+kit_bound_reap() { local i; for i in $(seq 1 $(($2 * 10))); do [ "$(kit_bound_alive "$1")" = 0 ] && { wait "$1" 2>/dev/null || true; return 0; }; sleep 0.1; done; return 1; }
+# kit_bound_disarm <watcher>: KILL by pid, reaped within 10 s (else reported), dropped from KIT_BOUND_W.
+kit_bound_disarm() { { kill -KILL "$1"; kit_bound_reap "$1" 10; } 2>/dev/null || echo "bound_watch_unreaped pid=$1" >&2; KIT_BOUND_W=${KIT_BOUND_W// $1/}; }
+kit_bound() {
+  local s p w f z q r d= rc=0 n; s=$1; shift; f=$(mktemp); z=$(mktemp -u /tmp/kit-bound-fence.XXXXXXXX)
+  mkfifo -m 600 "$z" && exec {q}<>"$z" {r}<"$z" && rm -f "$z" || { rm -f "$z" "$f"; echo "bound_error=fence call=$1" >&2; return 125; }
+  # In a subshell (command substitution) nothing else would stop the command on a TERM/INT to the group (noevia#3094).
+  [ "$BASHPID" = "$$" ] || { trap 'set +e; kit_bound_stop; exit 143' TERM; trap 'set +e; kit_bound_stop; exit 130' INT; }
+  setsid -w "$@" 5>&- 7>&- 8>&- {q}>&- {r}<&- & p=$!
+  bash -c "$KIT_BOUND_WATCH" kit_bound_watch "$s" "$p" "$f" <&$r >/dev/null 2>&1 5>&- 7>&- 8>&- {q}>&- {r}<&- & w=$!
+  KIT_BOUND_W="$KIT_BOUND_W $w"; exec {r}<&-
+  wait -n -p d "$p" "$w" || rc=$?
+  if [ "$d" = "$p" ] && [ ! -s "$f" ]; then exec {q}>&-; q=; kit_bound_disarm "$w"; [ -s "$f" ] || { rm -f "$f"; return "$rc"; }; fi
+  # The deadline passed: the watcher finishes its KILL (it ends 5 s after its TERM), then the call has 10 s to end.
+  [ "$d" = "$w" ] || kit_bound_reap "$w" 10 || true
+  [ -z "$q" ] || exec {q}>&-; KIT_BOUND_W=${KIT_BOUND_W// $w/}
+  kill -KILL -- -"$p" 2>/dev/null || true
+  [ "$d" = "$p" ] || kit_bound_reap "$p" 10 || echo "bound_unreaped pid=$p state=$(awk '{print $3}' /proc/$p/stat 2>/dev/null)" >&2
+  rm -f "$f"; echo "bound_timeout=${s}s call=$1 ${2:-}" >&2
+  n=$(kit_bound_alive $(pgrep -g "$p")); [ "$n" = 0 ] || { echo "$p" >> "$KIT_BOUND_LEFT"; echo "bound_survivors=$n pgid=$p (outlived KILL; reported, never waited for)" >&2; }
+  return 124
+}
+# kit_bound_stop (noevia#3094): a signal handler's first step, before anything that changes state. Every live background
+# child of this shell (only kit_bound starts those: the bounded command and its watcher) and every group a timed-out call
+# left alive: a child not yet leading its own group is still starting (forked, setsid not done) and gets KILL at once, so
+# its command never starts; every group gets TERM with every process below it, KILL 5 s later. Only what has ended is
+# reaped (noevia#3085: nothing is waited for without a deadline; at most about 11 s). Watchers (patch15) are KILLed by pid
+# first and not counted as jobs. Prints interrupt_cleanup jobs=<n> below=<b> left=<m> starting=<s> watchers=<w> and returns
+# 1 if any outlived KILL. Nothing to stop: silent, 0.
+kit_bound_uniq() { printf '%s\n' "$@" | sort -un | tr '\n' ' '; }
+kit_bound_desc() { local c; for c in $(pgrep -P "$1"); do kit_bound_desc "$c"; echo "$c"; done; }
+kit_bound_alive() { local p n=0 st; for p in "$@"; do st=$(awk '{print $3}' /proc/$p/stat 2>/dev/null) || continue; [ -n "$st" ] && [ "$st" != Z ] && n=$((n+1)); done; echo $n; }
+kit_bound_stop() {
+  local j g= s= t= a p i n wn=0 kw=
+  j=$(jobs -p 2>/dev/null) || j=
+  for p in $j; do [ "$(kit_bound_alive "$p")" = 0 ] && continue
+    case " $KIT_BOUND_W " in *" $p "*) kill -KILL "$p" 2>/dev/null; wn=$((wn+1)); kw="$kw $p"; continue;; esac
+    if [ "$(awk '{print $5}' /proc/$p/stat 2>/dev/null)" = "$p" ]; then g="$g $p"; else s="$s $p"; fi; done
+  if [ -s "$KIT_BOUND_LEFT" ]; then for p in $(sort -u "$KIT_BOUND_LEFT"); do [ -z "$(pgrep -g "$p")" ] || g="$g $p"; done; fi
+  for p in $kw; do kit_bound_reap "$p" 2 2>/dev/null || true; done; KIT_BOUND_W=
+  [ -n "$g$s" ] || return 0
+  g=$(kit_bound_uniq $g); s=$(kit_bound_uniq $s)
+  for p in $s; do t="$t $(kit_bound_desc "$p" | tr '\n' ' ')"; kill -KILL "$p" 2>/dev/null; kill -KILL -- -"$p" 2>/dev/null; done
+  for p in $g; do t="$t $(kit_bound_desc "$p" | tr '\n' ' ') $(pgrep -g "$p" | tr '\n' ' ')"; done
+  t=$(kit_bound_uniq $t); a=$(kit_bound_uniq $g $s $t)
+  for p in $g; do kill -TERM -- -"$p" 2>/dev/null; done; kill -TERM $g $t 2>/dev/null
+  for i in $(seq 1 50); do [ "$(kit_bound_alive $a)" = 0 ] && break; sleep 0.1; done
+  for p in $g $s; do kill -KILL -- -"$p" 2>/dev/null; done; kill -KILL $g $s $t 2>/dev/null
+  for i in $(seq 1 50); do [ "$(kit_bound_alive $a)" = 0 ] && break; sleep 0.1; done
+  for p in $g $s; do [ "$(kit_bound_alive "$p")" = 0 ] && { wait "$p" 2>/dev/null || true; }; done
+  n=$(kit_bound_alive $a)
+  echo "interrupt_cleanup jobs=$(wc -w <<<"$g $s") below=$(( $(wc -w <<<"$a") - $(wc -w <<<"$g $s") )) left=$n starting=$(wc -w <<<"$s") watchers=$wn $(date -u +%TZ)"; [ "$n" = 0 ]
+}
 
 # Every key a kit.conf may hold (one kit.conf serves every script of a release kit; README.md describes each).
-KIT_CONF_KEYS="APPDATA COMPOSE_DIR PROJECT FLIPS_DIR GATE WEB EGRESS WEB_URL WEB_ANCHOR_KEY WEB_VERSION WEB_IMAGE RELEASE_ID RELEASE_VERSION ROLLBACK_VERSION ROLLBACK_IMAGE RELEASE_KEYS PREFLIGHT_FILES TARGET_TREE DIARY DIARY_VERSION DIARY_IMAGE DIARY_OLD_TAG DIARY_OLD_IMAGE DIARY_STATE DIARY_FLIPS_DIR BACKUP_ROOT DIARY_BACKUP_PREFIX DIARY_HEALTH_URL"
+KIT_CONF_KEYS="APPDATA FW_HOOK FW_LIST_FILE COMPOSE_DIR PROJECT FLIPS_DIR GATE WEB EGRESS WEB_URL WEB_ANCHOR_KEY WEB_VERSION WEB_IMAGE RELEASE_ID RELEASE_VERSION ROLLBACK_VERSION ROLLBACK_IMAGE RELEASE_KEYS PREFLIGHT_FILES TARGET_TREE DIARY DIARY_VERSION DIARY_IMAGE DIARY_OLD_TAG DIARY_OLD_IMAGE DIARY_STATE DIARY_FLIPS_DIR BACKUP_ROOT DIARY_BACKUP_PREFIX DIARY_HEALTH_URL"
 # kit_conf <file>: reads KEY=VALUE lines of a kit.conf (never sourced: no shell runs from it) into
 # CONF_<KEY> variables. Blank lines and # comments are skipped; an unknown key, a repeated key or a value with a
 # character outside [A-Za-z0-9_./:@+,-] is refused, so a path or id can never carry a command.
@@ -309,3 +376,56 @@ kit_row_holds() { local k p s js
     js=0; case "$p" in *.cjs | *.js | *.mjs) js=1 ;; esac
     kit_code_lines "$1/$p" "$js" | grep -F -- "$s" >/dev/null || return 1
   done <"$2"; return 0; }
+
+# kit_fwr <hook> <web> <list command...> (patch15/16, noevia#3116): up.sh's MS-02 hook empties the web allow-list before every
+# web recreate and refills it from the running web after (allow-web); an up that fails or is interrupted in between leaves it
+# empty. kit_fwv: the list (<list command>) holds exactly the running web's addresses (none = web not running = not
+# verified). kit_fwr: else the hook's allow-web (bounded), checked again; one line allow_list=verified|reconciled|NOT_RECONCILED.
+# patch19 (noevia#3116): the list is checked with or without the hook; a missing hook cannot reconcile, so a list that does
+# not hold the running web is NOT_RECONCILED (rc 1); a list that does is verified, reported with hook=MISSING:<path>.
+# patch20 (noevia#3116): kit_fwv compares complete managed rules, not source addresses: every rule line of the list (all but
+# the chain's own -N line) is exactly one "-A NOEVIA_MS02_WEB -s <address>/32 -j ACCEPT" per running web address (the hook's
+# allow-web form); a wrong action, another match, an extra or a duplicate rule is not verified.
+kit_fwips() { kit_bound 15 docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$1" | tr ' ' '\n' | grep . | LC_ALL=C sort; }
+kit_fwrules() { awk 'NF{print "-A NOEVIA_MS02_WEB -s "$1"/32 -j ACCEPT"}' | LC_ALL=C sort; }
+kit_fwv() { local w=$1 l a; shift; l=$(kit_bound 15 "$@") || return 1; a=$(kit_fwips "$w") || return 1; [ -n "$a" ] && [ "$(grep -vx -e '-N NOEVIA_MS02_WEB' <<<"$l" | grep . | LC_ALL=C sort)" = "$(kit_fwrules <<<"$a")" ]; }
+kit_fwr() { local fw=$1 w=$2 a=verified rc=0 h=; shift 2; [ -f "$fw" ] || h=" hook=MISSING:$fw"
+  if ! kit_fwv "$w" "$@"; then
+    if [ -n "$h" ]; then a="NOT_RECONCILED hook_missing=1 manual_recovery_required=1 (restore $fw; once web runs: bash $fw allow-web)"
+    else a=reconciled; kit_bound 60 bash "$fw" allow-web || rc=$?; kit_fwv "$w" "$@" || a="NOT_RECONCILED rc=$rc manual_recovery_required=1 (once web runs: bash $fw allow-web)"; fi; fi
+  echo "allow_list=$a rules=$(kit_bound 15 "$@" 2>/dev/null | grep -c '^-A ' || true)$h $(date -u +%TZ)"; [ "${a%% *}" != NOT_RECONCILED ]; }
+
+# kit_quiet <project> <service> <since-epoch> <deadline-s> (patch16, noevia#3094): KILL ends a client, not a request it already
+# sent; the daemon finishes that one (a stop runs out its grace period, then KILL; create, start, rename, remove complete).
+# Before a rollback writes, the service's containers must be quiescent: none restarting or being removed; the longest stop
+# timeout of them (unset = 10 s) + 20 s passed since <since> (when the interrupted call was stopped: no request can be sent
+# after it); no lifecycle event (create start kill die stop destroy rename restart pause unpause oom update; exec and health
+# events do not count) for 20 s, after a kill event for the stop timeout + 10 s; the same state snapshot (id, status, start,
+# finish) for 20 s. Every docker call bounded; a failed read is not quiet. Prints forward_quiescent=yes|NO; 1 at the deadline
+# (at least the stop timeout + 60 s). The event log is best effort (the daemon keeps only recent events); the wait from
+# <since> does not depend on it. StopTimeout through index/with: docker inspect gives Config as a map without the key when
+# it is unset (a plain {{.Config.StopTimeout}} then fails; found by r10 sa-rb attempt 1).
+kit_quiet() {
+  local P=$1 S=$2 s0=$3 dl=$4 t0 now l x= ev tl la st need ps= pt why= n=0
+  t0=$(kit_epoch); pt=$t0
+  while :; do now=$(kit_epoch); n=$((n+1)); x=; why=
+    if l=$(kit_bound 15 docker ps -aq --no-trunc --filter "label=com.docker.compose.project=$P" --filter "label=com.docker.compose.service=$S"); then
+      x=; [ -z "$l" ] || x=$(kit_bound 15 docker inspect --format '{{.Id}} {{.State.Status}} {{.State.StartedAt}} {{.State.FinishedAt}} {{with index .Config "StopTimeout"}}{{.}}{{else}}-{{end}}' $l) || why=inspect_failed
+    else why=ps_failed; fi
+    st=$(awk '{v=$5; if (v !~ /^[0-9]+$/) v=10; if (v>m) m=v} END{print (m>0?m:10)}' <<<"$x")
+    [ $dl -ge $((st + 60)) ] || dl=$((st + 60))
+    [ "$x" = "$ps" ] || { ps=$x; pt=$now; }
+    if [ -z "$why" ]; then ev=$(kit_bound 15 docker events --since $((s0 - 900)) --until "$now" --filter type=container --filter "label=com.docker.compose.project=$P" --filter "label=com.docker.compose.service=$S" --format '{{.Time}} {{.Action}}') || why=events_failed; fi
+    if [ -z "$why" ]; then
+      read -r tl la < <(awk '{a=$2; sub(/:.*/,"",a)} a ~ /^(create|start|kill|die|stop|destroy|rename|restart|pause|unpause|oom|update)$/ {t=$1; b=a} END{print (t==""?0:t)" "(b==""?"none":b)}' <<<"$ev")
+      need=20; [ "$la" != kill ] || need=$((st + 10))
+      if awk '$2=="restarting"||$2=="removing"{f=1} END{exit !f}' <<<"$x"; then why=transitional
+      elif [ $((now - s0)) -lt $((st + 20)) ]; then why=stop_timeout_window
+      elif [ $((now - tl)) -lt $need ]; then why=recent_event_$la
+      elif [ $((now - pt)) -lt 20 ]; then why=state_changed
+      else echo "forward_quiescent=yes service=$S containers=$(grep -c . <<<"$x") stop_timeout=${st}s since_stop=$((now - s0))s last_event=$la@$((now - tl))s_ago checks=$n at=$now $(date -u +%TZ)"; return 0; fi
+    fi
+    [ $((now - t0)) -lt $dl ] || { echo "forward_quiescent=NO reason=$why service=$S waited=$((now - t0))s checks=$n at=$now $(date -u +%TZ) (nothing written)"; return 1; }
+    sleep 2
+  done
+}
