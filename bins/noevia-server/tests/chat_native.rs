@@ -1336,6 +1336,9 @@ fn set_policy(data: &Path, user: &str, tool: &str, mode: &str) {
 static FRONT_SAVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Slice 1 (`NOEVIA_RUST_CHAT_BRIDGES=1`): the front's saves again, through the one switch.
 static FRONT_BRIDGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Chat executor slices 2 and 3: the next fronts start with NOEVIA_RUST_TOOL_EXEC=drive,page-save and
+/// NOEVIA_RUST_CHAT_GRANTS=1 (and the front's saves, so a call answered here is counted here).
+static FRONT_TOOLS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The four bridge calls the front makes none of with those switches on.
 /// Recorded turns the second pass leaves out: each is a first-time turn, and this process already learnt
 /// what it teaches when the first pass ran it (the memory is process-wide, as in the server).
@@ -1402,6 +1405,11 @@ async fn front_with(core: SocketAddr, extra: &[(&'static str, String)]) -> Front
     }
     if FRONT_BRIDGES.load(std::sync::atomic::Ordering::SeqCst) {
         env.insert("NOEVIA_RUST_CHAT_BRIDGES", "1".into());
+        env.insert("NOEVIA_RUST_USAGE_WRITES", "1".into());
+    }
+    if FRONT_TOOLS.load(std::sync::atomic::Ordering::SeqCst) {
+        env.insert("NOEVIA_RUST_TOOL_EXEC", "drive,page-save".into());
+        env.insert("NOEVIA_RUST_CHAT_SAVES", "1".into());
         env.insert("NOEVIA_RUST_USAGE_WRITES", "1".into());
     }
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
@@ -1928,6 +1936,34 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
     }
     FRONT_BRIDGES.store(false, std::sync::atomic::Ordering::SeqCst);
     eprintln!("front bridges: {with_bridges} recorded turns ran with NOEVIA_RUST_CHAT_BRIDGES=1");
+    // Chat executor slice 2: the same turns with NOEVIA_RUST_TOOL_EXEC=drive,page-save. None of the recorded tools is
+    // of a family the runner takes, so every call still goes to core's execute bridge with the recorded body, and a
+    // call core refused before any executor (a name not offered, arguments that are not a JSON object) is answered
+    // here with the text core recorded: the turn is still the recorded one.
+    FRONT_TOOLS.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut with_tools = 0;
+    for case in &cases {
+        let name = case.get("name").as_str().unwrap().to_string();
+        if SKIPPED.iter().any(|(n, _)| *n == name)
+            || SAVES_NOT_REPEATED.iter().any(|(n, _)| *n == name)
+            || only.as_ref().is_some_and(|o| *o != name)
+            || case.get("input").get("titles").get("autoNamed") == &JValue::Bool(false)
+        {
+            continue;
+        }
+        with_tools += 1;
+        match run_case(&fixture, case, &current, None, false, false).await {
+            Ok(()) => ran.push(format!("{name} (front tools)")),
+            Err(e) => {
+                eprintln!("DIFFERS {name} (front tools): {e}");
+                failures.push(format!("{name} (front tools): {e}"));
+            }
+        }
+    }
+    FRONT_TOOLS.store(false, std::sync::atomic::Ordering::SeqCst);
+    eprintln!(
+        "front tools: {with_tools} recorded turns ran with NOEVIA_RUST_TOOL_EXEC=drive,page-save"
+    );
     if only.is_none() {
         if let Err(e) = a_client_leaving_while_core_is_quiet_ends_cores_stream(&cases[0]).await {
             failures.push(e);
@@ -1954,6 +1990,11 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
                 + CONDENSE_FAILS.len()
                 + with_saves
                 + with_bridges
+                + with_tools
+        );
+        assert!(
+            with_tools > 100,
+            "{with_tools} turns ran with the front's tool runner"
         );
         assert!(
             with_saves > 100,

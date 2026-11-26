@@ -2650,6 +2650,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "toml",
+ "tool-dispatch",
  "tool-gate",
  "tool-rate-limit",
  "toolboxes-permitted",

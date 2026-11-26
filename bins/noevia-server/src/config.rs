@@ -36,6 +36,13 @@ pub struct Config {
     /// the acknowledgements Node used to give (`/internal/approvals/revoke`, the fence closed-push) count as given
     /// while Node is provably absent (node_presence.rs). Strict like the others.
     pub approval_revoke: bool,
+    /// NOEVIA_RUST_TOOL_EXEC=<families> (chat executor slice 2, tool_runner.rs): the tool families a native turn
+    /// runs in this process instead of through core's execute bridge. Strict: unset, empty or `0` none; a comma
+    /// list of `drive`, `page-save`; else no start.
+    pub tool_exec: crate::tool_runner::Families,
+    /// NOEVIA_RUST_CHAT_GRANTS=1 (chat executor slice 3, chat_grants.rs): a native turn's chat-wide grants are
+    /// checked, redeemed and revoked in this process. Strict like the others.
+    pub chat_grants: bool,
     /// NOEVIA_RUST_EMBEDDING_OWNER=1 (slice 2, noevia#3259): beside a Node that is provably absent (and has
     /// stayed so) the embedding workers' ownership is the front's own, without Node's proof. Strict like the others.
     pub embedding_owner: bool,
@@ -592,6 +599,12 @@ impl Config {
             crate::embedding_background::OWNER_SWITCH,
             get(crate::embedding_background::OWNER_SWITCH).as_deref(),
         )?;
+        let tool_exec =
+            crate::tool_runner::Families::parse(get(crate::tool_runner::SWITCH).as_deref())?;
+        let chat_grants = crate::node_presence::parse_strict(
+            crate::chat_grants::SWITCH,
+            get(crate::chat_grants::SWITCH).as_deref(),
+        )?;
         let node_presence = std::sync::Arc::new(crate::node_presence::NodePresence::new(
             &upstream.authority(),
         ));
@@ -684,6 +697,8 @@ impl Config {
             code_relay,
             chat_fence,
             approval_revoke,
+            tool_exec,
+            chat_grants,
             embedding_owner,
             node_presence,
             turn_fence_node: (

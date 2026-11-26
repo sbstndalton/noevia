@@ -16,9 +16,9 @@
     clippy::panic
 )]
 use noevia_server::turn_fence::{
-    admit_execute, is_token, parse_execute_fence, positive_safe_ms, safe_chat_id, text_field,
-    Admission, ExecuteFacts, FenceCall, GrantAsk, GrantHandles, TurnFences, CAP, CHAT_ID_CAP,
-    HELD_TTL_MS, SCOPE_CAP, SKEW_MS, USER_CAP,
+    is_token, parse_execute_fence, positive_safe_ms, safe_chat_id, text_field, Admission,
+    ExecuteFacts, FenceCall, GrantAsk, GrantHandles, TurnFences, CAP, CHAT_ID_CAP, HELD_TTL_MS,
+    SCOPE_CAP, SKEW_MS, USER_CAP,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -325,7 +325,17 @@ impl World {
         let deleted = fence
             .as_ref()
             .is_some_and(|f| self.tombstones.contains(&f.chat));
-        let granted = match admit_execute(&self.f, &mut self.g, &call, deleted, self.clock) {
+        // Chat executor slice 2: through the native tool runner admission (tool_runner.rs), the entry production
+        // calls. The fixture was recorded from a core that kept its own fences, so the front-owned rule is off here
+        // (tests/tool_runner.rs covers it).
+        let granted = match noevia_server::tool_runner::admit(
+            &self.f,
+            &mut self.g,
+            &call,
+            deleted,
+            self.clock,
+            false,
+        ) {
             Admission::Refused => return json!({"status": 200, "redeem": "refused", "sent": 0}),
             Admission::Unavailable => {
                 return json!({"status": 200, "redeem": "unavailable", "sent": 0})
