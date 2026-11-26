@@ -187,10 +187,18 @@ where
         Ok(false) => {
             let answer = core().await.ok_or(Failed::Core)?;
             if !r.roles.get("code").truthy() && !r.roles.get("smart").truthy() {
-                r.last_loaded = match answer.get("engine").get("model") {
+                let node_model = match answer.get("engine").get("model") {
                     JValue::Undefined => JValue::Null,
                     model => model.clone(),
                 };
+                // #3261: with NOEVIA_RUST_MODEL_FACTS=1 the front never sends firstLoaded to Node,
+                // so Node's LAST_LOADED_MODEL stays null while the front's maint.last_loaded() is
+                // populated. Keep the front's copy instead of letting Node's null clobber it.
+                if !app.config.model_facts_native
+                    || (!r.last_loaded.truthy() && node_model.truthy())
+                {
+                    r.last_loaded = node_model;
+                }
             }
             answer.get("paused").clone()
         }

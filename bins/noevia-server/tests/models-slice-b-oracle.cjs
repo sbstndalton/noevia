@@ -451,6 +451,13 @@ async function run() {
       assert.equal(aNode.status, 200);
       assert.equal(aRust.status, 200);
       assert.deepEqual(aRust.body, aNode.body, `assignments (${label}, running) must match Node vs Rust`);
+      if (label === 'member') {
+        for (const svc of aRust.body.services || []) {
+          for (const secretField of ['baseUrl', 'options', 'source', 'modelSource', 'models', 'deploymentModel']) {
+            assert.equal(Object.hasOwn(svc, secretField), false, `member assignments (${svc.id}) must hide ${secretField}`);
+          }
+        }
+      }
     }
 
     // D. Inference machines ?health=1 (reachable, unreachable/refused, timeout, measured /props)

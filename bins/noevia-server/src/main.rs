@@ -451,6 +451,15 @@ async fn server_main() -> ExitCode {
     if app.config.machine_probes_native {
         println!("{}", noevia_server::machine_probes_native::STARTUP_LOG);
     }
+    if app.config.download_tracker_native {
+        println!("{}", noevia_server::model_downloads_native::STARTUP_LOG);
+    }
+    if app.config.model_state_forget_native {
+        println!(
+            "{}",
+            noevia_server::model_maint::model_state::FORGET_STARTUP_LOG
+        );
+    }
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     // #697: the memory watchdog (Core's inference-budget-watch.cjs, which Core no longer starts:
     // rust-budget-watch). Its first reading is one interval from now; it stops with the server.
