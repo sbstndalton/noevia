@@ -163,7 +163,7 @@ impl Notifier {
         Self(Arc::new(move |user, chat| {
             let (inner, presence) = (Arc::clone(&inner), Arc::clone(&presence));
             Box::pin(async move {
-                if presence.proven_absent().await {
+                if presence.confirm_absent(crate::node_presence::ABSENT_WAIT).await {
                     return true;
                 }
                 inner(user, chat).await

@@ -310,7 +310,8 @@ async fn the_notifier_counts_a_provably_absent_node_as_acknowledged() {
             Box::pin(async { false })
         })
     };
-    // Node gone for the whole settle time: acknowledged without asking.
+    // Node gone for the whole settle time: the proof waits it out (consecutive refusals) and the notification
+    // counts as acknowledged without asking Node.
     let gone = Arc::new(NodePresence::with_settle(
         &dead_authority().await,
         Duration::from_millis(100),
@@ -319,19 +320,28 @@ async fn the_notifier_counts_a_provably_absent_node_as_acknowledged() {
     let r = router(Arc::clone(&owner_gone));
     let t = route_start(&r, "qa-a", TURN_1).await;
     assert!(route_open(&r, "qa-a", &t, None).await);
-    // Before the settle time nothing is proven: the inner notifier is asked (and, never acking, the window is
-    // waited out).
     let began = std::time::Instant::now();
     assert!(owner_gone.mint(USER, "qa-a", TURN_2).await.is_some());
-    assert!(began.elapsed() >= Duration::from_millis(1_900));
-    assert_eq!(inner_calls.load(Ordering::SeqCst), 1);
-    // After it: no wait, the inner notifier is not asked again.
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(began.elapsed() < Duration::from_millis(1_500));
+    assert_eq!(inner_calls.load(Ordering::SeqCst), 0);
     let t = route_start(&r, "qa-a", TURN_3).await;
     assert!(route_open(&r, "qa-a", &t, None).await);
-    let began = std::time::Instant::now();
     assert!(owner_gone.revoke_in_process(USER, Some("qa-a")).await);
-    assert!(began.elapsed() < Duration::from_millis(500));
+    assert_eq!(inner_calls.load(Ordering::SeqCst), 0);
+
+    // Refused, but not for the whole settle time within the proof's budget: nothing is proven, the inner notifier
+    // is asked (and, never acking, the window is waited out).
+    let slow = Arc::new(NodePresence::with_settle(
+        &dead_authority().await,
+        Duration::from_secs(60),
+    ));
+    let owner_slow = owner(counted.clone().with_node_absent(slow));
+    let r = router(Arc::clone(&owner_slow));
+    let t = route_start(&r, "qa-a", TURN_1).await;
+    assert!(route_open(&r, "qa-a", &t, None).await);
+    let began = std::time::Instant::now();
+    assert!(owner_slow.mint(USER, "qa-a", TURN_2).await.is_some());
+    assert!(began.elapsed() >= Duration::from_millis(1_900));
     assert_eq!(inner_calls.load(Ordering::SeqCst), 1);
 
     // A Node that is listening is never treated as absent, however long it takes to answer.
@@ -421,18 +431,15 @@ mod app_revoke {
             let wall = noevia_server::identity::now_ms();
             assert!(held_open(&app, "qa-a", &token, wall - 500).await);
 
-            // First look at a closed Node port: the settle clock starts, nothing is proven yet.
+            // A closed Node port: with the switch on the revoke waits out the settle time (consecutive refusals)
+            // and is then confirmed, with the fences revoked in process; off, it stays pending as before.
             let first = app.revoke_approvals(USER, "qa-a").await;
-            assert!(first.is_err(), "on={on}: Node is not yet provably absent");
+            assert_eq!(first.is_ok(), on, "on={on}");
             assert_eq!(
                 held_open(&app, "qa-a", &token, wall - 500).await,
                 !on,
                 "on={on}: only the switch lets the revoke reach the fences in process"
             );
-            tokio::time::sleep(noevia_server::node_presence::SETTLE + Duration::from_millis(300))
-                .await;
-            let later = app.revoke_approvals(USER, "qa-a").await;
-            assert_eq!(later.is_ok(), on, "on={on}");
             let project = app.revoke_project_approvals(USER, "qa-project").await;
             assert_eq!(project.is_ok(), on, "on={on}");
             if on {
@@ -458,7 +465,6 @@ mod app_revoke {
         assert!(held_open(&app, "qa-a", &token, wall - 500).await);
         assert!(app.revoke_approvals(USER, "qa-a").await.is_err());
         assert!(!held_open(&app, "qa-a", &token, wall - 500).await);
-        tokio::time::sleep(noevia_server::node_presence::SETTLE + Duration::from_millis(300)).await;
         assert!(
             app.revoke_approvals(USER, "qa-a").await.is_err(),
             "no Node-absent shortcut without the approval-revoke switch"

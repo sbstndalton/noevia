@@ -62,7 +62,7 @@ impl Revoker {
     }
     pub async fn ack(&self, user: &str, chat: Option<&str>) -> Result<(), Pending> {
         if let Some(presence) = &self.absent {
-            if presence.proven_absent().await {
+            if presence.confirm_absent(crate::node_presence::ABSENT_WAIT).await {
                 return Ok(());
             }
         }

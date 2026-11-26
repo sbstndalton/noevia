@@ -33,17 +33,42 @@ pub fn parse_strict(name: &str, raw: Option<&str>) -> Result<bool, String> {
 /// How long refusals must have lasted before Node counts as absent: past the 2 s grant dispatch window
 /// (rust-approval-registry.cjs DISPATCH_WINDOW_MS) and the turn-fence trust window, plus a margin.
 pub const SETTLE: Duration = Duration::from_millis(2_500);
+/// How long a caller that can wait (a revoke, a fence notification, an embedding proof) lets
+/// [`NodePresence::confirm_absent`] run: the settle time plus a margin for the polling step.
+pub const ABSENT_WAIT: Duration = Duration::from_millis(3_000);
 /// One connect attempt; a loopback refusal is immediate, so anything slower is "no answer".
 pub const CONNECT: Duration = Duration::from_millis(250);
 /// How often [`NodePresence::confirm_absent`] asks again.
 const POLL: Duration = Duration::from_millis(250);
 
+/// Refusals further apart than this are not "continuous": [`NodePresence::confirm_absent`] samples every
+/// [`POLL`] and a sample takes at most [`CONNECT`], so a longer silence between two refusals means Node may have
+/// been up in between (a restart that listened and stopped again), and the settle clock starts afresh.
+const GAP: Duration = Duration::from_millis(750);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    /// Node's listener accepted a connection.
+    Present,
+    /// Nothing listens (refused).
+    Refused,
+    /// No answer in time or another error: nothing is proven either way.
+    Unknown,
+}
+
+#[derive(Debug, Default)]
+struct Clock {
+    /// When the current run of consecutive refusals began.
+    since: Option<Instant>,
+    /// The latest refusal of that run.
+    last: Option<Instant>,
+}
+
 #[derive(Debug)]
 pub struct NodePresence {
     addr: String,
     settle: Duration,
-    /// When the refusals began (`None`: Node answered, or nothing has been refused since the last doubt).
-    refused_since: Mutex<Option<Instant>>,
+    clock: Mutex<Clock>,
 }
 
 impl NodePresence {
@@ -57,42 +82,58 @@ impl NodePresence {
         Self {
             addr: authority.to_owned(),
             settle,
-            refused_since: Mutex::new(None),
+            clock: Mutex::new(Clock::default()),
         }
     }
 
-    /// One look. `true` only when the listener has been refusing for the whole settle time.
-    pub async fn proven_absent(&self) -> bool {
+    async fn look(&self) -> (Look, bool) {
         let seen = tokio::time::timeout(CONNECT, TcpStream::connect(&self.addr)).await;
-        let Ok(mut since) = self.refused_since.lock() else {
-            return false;
+        let Ok(mut clock) = self.clock.lock() else {
+            return (Look::Unknown, false);
         };
         match seen {
             // Accepted: Node is there.
             Ok(Ok(_)) => {
-                *since = None;
-                false
+                *clock = Clock::default();
+                (Look::Present, false)
             }
             Ok(Err(e)) if e.kind() == ErrorKind::ConnectionRefused => {
-                let first = *since.get_or_insert_with(Instant::now);
-                first.elapsed() >= self.settle
+                let now = Instant::now();
+                // Only CONSECUTIVE refusals count: a long silence since the last one (a stale first refusal,
+                // Node up and down again in between) starts the run over.
+                let stale = clock.last.is_none_or(|last| now.duration_since(last) > GAP);
+                if stale || clock.since.is_none() {
+                    clock.since = Some(now);
+                }
+                clock.last = Some(now);
+                let long = clock
+                    .since
+                    .is_some_and(|since| now.duration_since(since) >= self.settle);
+                (Look::Refused, long)
             }
             // No answer in time or any other error: nothing is proven.
             _ => {
-                *since = None;
-                false
+                *clock = Clock::default();
+                (Look::Unknown, false)
             }
         }
     }
 
-    /// Looks again every [`POLL`] until Node is proven absent or `wait` has passed.
+    /// One look. `true` only when the listener has been refusing, look after look, for the whole settle time.
+    pub async fn proven_absent(&self) -> bool {
+        self.look().await.1
+    }
+
+    /// Looks again every [`POLL`] until Node is proven absent or `wait` has passed. It gives up at once when
+    /// Node is answering (or the connect gave no answer): only refusals are worth waiting on.
     pub async fn confirm_absent(&self, wait: Duration) -> bool {
         let end = Instant::now() + wait;
         loop {
-            if self.proven_absent().await {
+            let (seen, long) = self.look().await;
+            if long {
                 return true;
             }
-            if Instant::now() >= end {
+            if seen != Look::Refused || Instant::now() >= end {
                 return false;
             }
             tokio::time::sleep(POLL).await;
@@ -135,8 +176,53 @@ mod tests {
         // The first refusal starts the clock and proves nothing yet.
         assert!(!p.proven_absent().await);
         assert!(!p.proven_absent().await);
-        tokio::time::sleep(FAST + Duration::from_millis(50)).await;
-        assert!(p.proven_absent().await);
+        // Consecutive refusals (each within the gap of the last) reach the settle time.
+        assert!(p.confirm_absent(Duration::from_secs(2)).await);
+    }
+
+    /// The stale-timer case: one refusal, a long gap (Node was up or the proof was simply not asked), then a
+    /// refusal. That is NOT a settle time of continuous refusals.
+    #[tokio::test]
+    async fn a_stale_refusal_does_not_count_towards_the_settle_time() {
+        let p = NodePresence::with_settle(&dead_port().await, FAST);
+        assert!(!p.proven_absent().await);
+        tokio::time::sleep(FAST + GAP + Duration::from_millis(100)).await;
+        assert!(
+            !p.proven_absent().await,
+            "a stale first refusal plus one fresh one is not absent"
+        );
+        // The run began again at the fresh refusal and still has to last the settle time.
+        assert!(p.confirm_absent(Duration::from_secs(2)).await);
+    }
+
+    /// Node restarts (listens, then goes away again) while the proof is only asked now and then: the absence
+    /// clock of the first outage must not carry over into the second.
+    #[tokio::test]
+    async fn a_node_restart_does_not_carry_the_absence_clock_over() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let p = NodePresence::with_settle(&addr, FAST);
+        drop(l);
+        assert!(!p.proven_absent().await); // first outage: clock starts
+        // Node is back on the same port for a while (nobody asks), then goes away again.
+        let l = tokio::net::TcpListener::bind(&addr).await.unwrap();
+        tokio::time::sleep(FAST + GAP).await;
+        drop(l);
+        assert!(
+            !p.proven_absent().await,
+            "the second outage starts its own clock"
+        );
+        assert!(p.confirm_absent(Duration::from_secs(2)).await);
+    }
+
+    /// `confirm_absent` does not wait out its budget on a Node that answers.
+    #[tokio::test]
+    async fn confirm_absent_returns_at_once_when_node_answers() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let p = NodePresence::with_settle(&l.local_addr().unwrap().to_string(), FAST);
+        let began = std::time::Instant::now();
+        assert!(!p.confirm_absent(Duration::from_secs(5)).await);
+        assert!(began.elapsed() < Duration::from_millis(500));
     }
 
     #[tokio::test]
@@ -159,8 +245,7 @@ mod tests {
             !p.proven_absent().await,
             "a new outage starts a new settle time"
         );
-        tokio::time::sleep(FAST + Duration::from_millis(50)).await;
-        assert!(p.proven_absent().await);
+        assert!(p.confirm_absent(Duration::from_secs(2)).await);
     }
 
     #[tokio::test]
