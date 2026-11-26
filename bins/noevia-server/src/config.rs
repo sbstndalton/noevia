@@ -28,6 +28,19 @@ pub struct Config {
     /// NOEVIA_RUST_CODE_RELAY=1: the front owns the Code engine relay (code_relay.rs). Strict: unset, empty
     /// or `0` off; `1` on; else no start.
     pub code_relay: bool,
+    /// NOEVIA_RUST_CHAT_FENCE=1 (chat executor slice 2, step D): the native prepare takes its turn token from this
+    /// front's own fence owner instead of Node's `turn-fence` op. Needs NOEVIA_RUST_TURN_FENCE=1 (without it this
+    /// is inert). Strict: unset, empty or `0` off; `1` on; else no start.
+    pub chat_fence: bool,
+    /// NOEVIA_RUST_APPROVAL_REVOKE=1 (slice 2): a revoke also revokes the front's own turn fences in-process, and
+    /// the acknowledgements Node used to give (`/internal/approvals/revoke`, the fence closed-push) count as given
+    /// while Node is provably absent (node_presence.rs). Strict like the others.
+    pub approval_revoke: bool,
+    /// NOEVIA_RUST_EMBEDDING_OWNER=1 (slice 2, noevia#3259): beside a Node that is provably absent (and has
+    /// stayed so) the embedding workers' ownership is the front's own, without Node's proof. Strict like the others.
+    pub embedding_owner: bool,
+    /// Whether Node's listener (`upstream`) is provably gone: see node_presence.rs.
+    pub node_presence: std::sync::Arc<crate::node_presence::NodePresence>,
     /// Node's address and the store token, for the turn fences' closed-push.
     pub turn_fence_node: (String, Option<String>),
     pub host: String,
@@ -567,6 +580,21 @@ impl Config {
         )?;
         let code_relay =
             crate::code_relay::parse_switch(get(crate::code_relay::SWITCH).as_deref())?;
+        let chat_fence = crate::node_presence::parse_strict(
+            crate::turn_fence_routes::CHAT_FENCE_SWITCH,
+            get(crate::turn_fence_routes::CHAT_FENCE_SWITCH).as_deref(),
+        )?;
+        let approval_revoke = crate::node_presence::parse_strict(
+            crate::approval_revocation::SWITCH,
+            get(crate::approval_revocation::SWITCH).as_deref(),
+        )?;
+        let embedding_owner = crate::node_presence::parse_strict(
+            crate::embedding_background::OWNER_SWITCH,
+            get(crate::embedding_background::OWNER_SWITCH).as_deref(),
+        )?;
+        let node_presence = std::sync::Arc::new(crate::node_presence::NodePresence::new(
+            &upstream.authority(),
+        ));
         let model_manager = crate::model_manager_routes::Settings::from_lookup(&get);
         let model_manager_scan_native = crate::model_manager_scan::parse_switch(
             get(crate::model_manager_scan::SWITCH).as_deref(),
@@ -641,12 +669,23 @@ impl Config {
             trust_proxy: get("TRUST_PROXY").as_deref() == Some("true"),
             retrieval: std::sync::Arc::new(crate::native_retrieval::Retrieval::from_lookup(&get)?),
             research,
-            approval_revocation: crate::approval_revocation::Revoker::new(
-                format!("http://{}", upstream.authority()),
-                get("NOEVIA_PROJECT_STORE_TOKEN"),
-            ),
+            approval_revocation: {
+                let revoker = crate::approval_revocation::Revoker::new(
+                    format!("http://{}", upstream.authority()),
+                    get("NOEVIA_PROJECT_STORE_TOKEN"),
+                );
+                if approval_revoke {
+                    revoker.with_node_absent(std::sync::Arc::clone(&node_presence))
+                } else {
+                    revoker
+                }
+            },
             turn_fence,
             code_relay,
+            chat_fence,
+            approval_revoke,
+            embedding_owner,
+            node_presence,
             turn_fence_node: (
                 format!("http://{}", upstream.authority()),
                 get("NOEVIA_PROJECT_STORE_TOKEN"),
@@ -1726,6 +1765,46 @@ mod export_tests {
             let err = lookup(&pairs).unwrap_err();
             assert!(err.contains(crate::model_facts_native::SWITCH), "{err}");
             assert!(!err.contains(bad), "err must not echo raw value: {err}");
+        }
+    }
+
+    #[test]
+    fn slice2_switches_are_strict_and_off_by_default() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        let read = |c: &Config| (c.chat_fence, c.approval_revoke, c.embedding_owner);
+        assert_eq!(read(&lookup(&base).unwrap()), (false, false, false));
+        let keys = [
+            crate::turn_fence_routes::CHAT_FENCE_SWITCH,
+            crate::approval_revocation::SWITCH,
+            crate::embedding_background::OWNER_SWITCH,
+        ];
+        for (i, key) in keys.into_iter().enumerate() {
+            for off in ["", "0"] {
+                let mut pairs = base.to_vec();
+                pairs.push((key, off));
+                assert_eq!(
+                    read(&lookup(&pairs).unwrap()),
+                    (false, false, false),
+                    "{key}={off:?}"
+                );
+            }
+            let mut on = base.to_vec();
+            on.push((key, "1"));
+            let c = lookup(&on).unwrap();
+            assert_eq!(read(&c), (i == 0, i == 1, i == 2), "{key}");
+            for bad in ["true", "on", "2", " 1", "1 ", "01", "secret-val"] {
+                let mut pairs = base.to_vec();
+                pairs.push((key, bad));
+                let err = lookup(&pairs).unwrap_err();
+                assert!(err.contains(key), "{key}={bad:?}: {err}");
+                assert!(
+                    !err.contains("secret-val"),
+                    "must not echo the value: {err}"
+                );
+            }
         }
     }
 

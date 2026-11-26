@@ -23,10 +23,22 @@ struct Proof {
     token: Zeroizing<String>,
     start: String,
 }
+/// Whether Node is PROVEN absent right now (the front's node_presence.rs): `true` only on that proof, never on
+/// a timeout or any other doubt.
+pub type NodeAbsent = Arc<
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> + Send + Sync,
+>;
+
 #[derive(Clone)]
 pub struct Http {
     admission: Option<Arc<Admission>>,
     proof: Option<Arc<Proof>>,
+    /// noevia#3259: the runtime check behind a local proof. `NOEVIA_FRONT_ONLY=1` says the supervisor started
+    /// no Node, but two owners must never run at once, so every local proof also asks this (when set). With
+    /// `takeover`, a paired front whose Node proof cannot be had takes the local proof the same way, but only
+    /// while this says Node is absent.
+    node_absent: Option<NodeAbsent>,
+    takeover: bool,
     /// A front with no Node (noevia#2988): there is no Core to ask. No Node worker exists, so the
     /// ownership proof holds by construction; only this process's own foreground work can still
     /// defer the outbox and media workers.
@@ -108,6 +120,8 @@ impl Http {
         Ok(Self {
             admission: None,
             proof: None,
+            node_absent: None,
+            takeover: false,
             local: false,
             client: Client::builder()
                 .no_proxy()
@@ -134,6 +148,27 @@ impl Http {
     pub fn with_local_ownership(mut self) -> Self {
         self.local = true;
         self
+    }
+    /// noevia#3259: every local proof (this front runs without Node) additionally needs `absent` to say Node
+    /// is provably not there, so a Node that appears beside the front-only owner stops it instead of running a
+    /// second owner.
+    pub fn with_node_check(mut self, absent: NodeAbsent) -> Self {
+        self.node_absent = Some(absent);
+        self
+    }
+    /// `NOEVIA_RUST_EMBEDDING_OWNER=1`: beside Node the ownership proof is Node's answer as always; when that
+    /// cannot be had and `absent` says Node is provably gone, the front's own proof stands in for it.
+    pub fn with_node_takeover(mut self, absent: NodeAbsent) -> Self {
+        self.node_absent = Some(absent);
+        self.takeover = true;
+        self
+    }
+    /// The runtime half of the local proof: no check configured counts as by construction (as before).
+    async fn node_gone(&self) -> bool {
+        match &self.node_absent {
+            None => true,
+            Some(absent) => absent().await,
+        }
     }
     pub fn with_ownership(mut self, core: &str, token: &str, start: &str) -> Self {
         self.proof = Some(Arc::new(Proof {
@@ -242,8 +277,19 @@ impl Http {
     /// proof bound to this front's start, after refusing its own worker startup.
     pub async fn ownership(&self, base: &str, token: &str, start: &str) -> Result<(), String> {
         if self.local {
+            return if self.node_gone().await {
+                Ok(())
+            } else {
+                Err("embedding worker ownership unconfirmed".into())
+            };
+        }
+        let paired = self.ownership_paired(base, token, start).await;
+        if paired.is_err() && self.takeover && self.node_gone().await {
             return Ok(());
         }
+        paired
+    }
+    async fn ownership_paired(&self, base: &str, token: &str, start: &str) -> Result<(), String> {
         let (status, body) = self
             .request(
                 api(&url(base)?, "/internal/embedding-worker-owner")?,
@@ -265,8 +311,20 @@ impl Http {
     }
     pub async fn outbox_ready(&self, base: &str, token: &str, start: &str) -> Result<bool, String> {
         if self.local {
+            return Ok(self.node_gone().await && !crate::foreground::busy());
+        }
+        let paired = self.outbox_ready_paired(base, token, start).await;
+        if paired.is_err() && self.takeover && self.node_gone().await {
             return Ok(!crate::foreground::busy());
         }
+        paired
+    }
+    async fn outbox_ready_paired(
+        &self,
+        base: &str,
+        token: &str,
+        start: &str,
+    ) -> Result<bool, String> {
         let (status, body) = self
             .request(
                 api(&url(base)?, "/internal/embedding-worker-owner")?,
@@ -293,8 +351,23 @@ impl Http {
         foreground: bool,
     ) -> Result<bool, String> {
         if self.local {
+            return Ok(self.node_gone().await && (!foreground || !crate::foreground::busy()));
+        }
+        let paired = self
+            .media_ready_paired(base, token, start, foreground)
+            .await;
+        if paired.is_err() && self.takeover && self.node_gone().await {
             return Ok(!foreground || !crate::foreground::busy());
         }
+        paired
+    }
+    async fn media_ready_paired(
+        &self,
+        base: &str,
+        token: &str,
+        start: &str,
+        foreground: bool,
+    ) -> Result<bool, String> {
         let (status, body) = self
             .request(
                 api(&url(base)?, "/internal/embedding-worker-owner")?,
@@ -381,6 +454,23 @@ impl Http {
         if self.local {
             return Ok(());
         }
+        let paired = self
+            .source_changed_paired(base, token, start, user, project, file)
+            .await;
+        if paired.is_err() && self.takeover && self.node_gone().await {
+            return Ok(());
+        }
+        paired
+    }
+    async fn source_changed_paired(
+        &self,
+        base: &str,
+        token: &str,
+        start: &str,
+        user: &str,
+        project: &str,
+        file: &str,
+    ) -> Result<(), String> {
         let (status, body) = self
             .request(
                 api(

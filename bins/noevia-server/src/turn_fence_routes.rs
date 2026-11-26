@@ -50,6 +50,21 @@ pub const SWITCH: &str = "NOEVIA_RUST_TURN_FENCE";
 /// Printed once at startup when the switch is on (no secrets).
 pub const STARTUP_LOG: &str =
     "noevia-server: Rust owns the turn fences /v1/turn-fence/* (NOEVIA_RUST_TURN_FENCE=1)";
+/// Chat executor slice 2, step D (strict `^1$`, off by default; core reads the same key for steps E/F and the
+/// live-client guard): the native prepare takes its turn token from [`Owner::mint`], not Node's `turn-fence` op.
+/// It acts only beside [`SWITCH`]: the owner does not exist without it.
+pub const CHAT_FENCE_SWITCH: &str = "NOEVIA_RUST_CHAT_FENCE";
+
+/// The line printed at start when [`CHAT_FENCE_SWITCH`] is on (`turn_fence`: whether [`SWITCH`] is on too).
+pub fn chat_fence_startup_note(turn_fence: bool) -> String {
+    if turn_fence {
+        "noevia-server: the native chat prepare mints its turn token in this process (NOEVIA_RUST_CHAT_FENCE=1)"
+            .to_owned()
+    } else {
+        "noevia-server: NOEVIA_RUST_CHAT_FENCE=1 does nothing without NOEVIA_RUST_TURN_FENCE=1 (no fence owner)"
+            .to_owned()
+    }
+}
 pub const ROUTE_PREFIX: &str = "/v1/turn-fence";
 pub const OPS: [&str; 3] = ["start", "check", "revoke"];
 /// Node's closed-push route (step C adds it to core).
@@ -58,6 +73,9 @@ pub const PROTOCOL: &str = "turn-fence-v1";
 /// Answer header Node checks before trusting this front as the owner (step C).
 pub const CAPABILITY_HEADER: &str = "x-noevia-capability";
 pub const CAPABILITY: &str = "turn-fence-owner";
+/// Set (to `1`) on every answer only by a front that owns the fences (NOEVIA_RUST_CHAT_FENCE=1). Core keeps its
+/// own revoke copy until it has seen this word; its absence means "keep the copy".
+pub const OWNER_HEADER: &str = "x-noevia-fence-owner";
 pub const BODY_LIMIT: usize = 16 * 1024;
 /// How long Node may act on an `open` answer, from when it sent the check.
 pub const WINDOW: Duration = Duration::from_secs(2);
@@ -137,6 +155,21 @@ impl Notifier {
                     .ok()
                     .flatten()
                     .unwrap_or(false)
+            })
+        }))
+    }
+
+    /// With Node provably absent (node_presence.rs) there is no Node trust to close: the notification counts as
+    /// acknowledged at once instead of waiting out the window. Anything short of that proof asks Node as before.
+    pub fn with_node_absent(self, presence: Arc<crate::node_presence::NodePresence>) -> Self {
+        let inner = self.0;
+        Self(Arc::new(move |user, chat| {
+            let (inner, presence) = (Arc::clone(&inner), Arc::clone(&presence));
+            Box::pin(async move {
+                if presence.proven_absent().await {
+                    return true;
+                }
+                inner(user, chat).await
             })
         }))
     }
@@ -250,6 +283,9 @@ pub struct Owner {
     inner: Mutex<Inner>,
     notifier: Notifier,
     wall: Arc<Wall>,
+    /// Whether this front says it owns the fences (core then keeps no revoke copy of its own): every answer
+    /// carries [`OWNER_HEADER`]. Off by default (the oracle replays and route tests see no new header).
+    owns: bool,
 }
 
 impl std::fmt::Debug for Owner {
@@ -286,7 +322,21 @@ impl Owner {
             }),
             notifier,
             wall,
+            owns: false,
         }
+    }
+
+    /// NOEVIA_RUST_CHAT_FENCE=1: this front advertises that it owns the fences (core drops its revoke copy only
+    /// on that word, [`OWNER_HEADER`]), and, since a restart loses every revoke record, the revoke floor starts
+    /// at the front's own start time: a held approval answered before this process started lapses (fail closed;
+    /// the user answers the card again).
+    pub fn owning_fences(mut self) -> Self {
+        self.owns = true;
+        let start = (self.wall)();
+        if let Ok(mut g) = self.inner.lock() {
+            g.fences.raise_floor(start);
+        }
+        self
     }
 
     /// Ack-or-wait (see the header): bounded by its deadline, at most [`WINDOW`] after the
@@ -296,6 +346,109 @@ impl Owner {
         if !matches!(tokio::time::timeout_at(c.deadline, ack).await, Ok(true)) {
             tokio::time::sleep_until(c.deadline).await;
         }
+    }
+
+    /// The state change of a `start` (`node`: the calling Node process's id, `None` for the front's own
+    /// native prepare) and the ack-or-wait still owed before the token may be handed out.
+    fn start_state(
+        &self,
+        user: &str,
+        chat: &str,
+        turn: &str,
+        node: Option<&str>,
+    ) -> Result<(String, Option<Close>), Refusal> {
+        let now = Instant::now();
+        let (token, deadline) = {
+            let mut g = self.inner.lock().map_err(|_| Refusal::Unavailable)?;
+            if let Some(node) = node {
+                g.observe(node);
+            }
+            let prior = g.fences.newest(user, chat).map(str::to_owned);
+            let token = g.fences.start_turn(user, chat, turn).ok_or(Refusal::Bad)?;
+            // The same token again (a retried request) supersedes nothing.
+            let superseded = prior.is_some_and(|p| p != token);
+            let deadline = if superseded {
+                g.deadline(user, Some(chat), now)
+            } else {
+                // Nothing this process knows of is superseded, but a front that just
+                // started cannot know what an earlier process answered open for.
+                g.startup_deadline(now)
+            };
+            (token, deadline)
+        };
+        let close = deadline.map(|d| Close {
+            user: user.to_owned(),
+            chat: Some(chat.to_owned()),
+            deadline: d,
+        });
+        Ok((token, close))
+    }
+
+    /// The state change of a `revoke` and the ack-or-wait still owed before it may be confirmed.
+    fn revoke_state(
+        &self,
+        user: &str,
+        chat: Option<&str>,
+        at: Option<i64>,
+        node: Option<&str>,
+    ) -> Result<Option<Close>, Refusal> {
+        let wall = (self.wall)();
+        let now = Instant::now();
+        let deadline = {
+            let mut g = self.inner.lock().map_err(|_| Refusal::Unavailable)?;
+            if let Some(node) = node {
+                g.observe(node);
+            }
+            g.fences.revoke(user, chat, at, wall);
+            g.deadline(user, chat, now)
+        };
+        Ok(deadline.map(|d| Close {
+            user: user.to_owned(),
+            chat: chat.map(str::to_owned),
+            deadline: d,
+        }))
+    }
+
+    /// The front's own start (chat executor slice 2, step D: `chat_prepare_native` takes the turn's token here
+    /// instead of asking Node's `turn-fence` op, which asked this owner over HTTP). Same state, same token
+    /// rules and the same ack-or-wait as `POST /v1/turn-fence/start`, with no Node process id (the call is not
+    /// Node's, so it never wipes the turns on a Node change). `chat` must already be stripped
+    /// ([`safe_chat_id`]); `None` for anything the route would refuse or for a start that did not finish in
+    /// [`ROUTE_TIMEOUT`] (fail closed: the turn then has no token and a write turn defers).
+    pub async fn mint(&self, user: &str, chat: &str, turn: &str) -> Option<String> {
+        if !plain_user(user) || !plain_chat(chat) || !is_token(turn) {
+            return None;
+        }
+        let work = async {
+            let (token, close) = self.start_state(user, chat, turn, None).ok()?;
+            if let Some(c) = close {
+                self.close(c).await;
+            }
+            Some(token)
+        };
+        tokio::time::timeout(ROUTE_TIMEOUT, work)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// The front's own revoke (chat executor slice 2): the chat's (`None`: the account's) held approvals
+    /// answered up to now lapse, exactly as `POST /v1/turn-fence/revoke` does, then the ack-or-wait. `true`
+    /// only once it is confirmed (Node closed its trust, or the window ran out, or Node is provably absent).
+    pub async fn revoke_in_process(&self, user: &str, chat: Option<&str>) -> bool {
+        if !plain_user(user) || chat.is_some_and(|c| !plain_chat(c)) {
+            return false;
+        }
+        let work = async {
+            if let Some(c) = self.revoke_state(user, chat, None, None).ok()? {
+                self.close(c).await;
+            }
+            Some(())
+        };
+        matches!(
+            tokio::time::timeout(ROUTE_TIMEOUT, work).await,
+            Ok(Some(()))
+        )
     }
 
     /// The answer, and the ack-or-wait still owed before it may be given.
@@ -313,28 +466,7 @@ impl Owner {
                     .filter(|t| is_token(t))
                     .ok_or(Refusal::Bad)?;
                 only(body, &["user", "chat", "turn", "node"])?;
-                let now = Instant::now();
-                let (token, deadline) = {
-                    let mut g = self.inner.lock().map_err(|_| Refusal::Unavailable)?;
-                    g.observe(node);
-                    let prior = g.fences.newest(user, chat).map(str::to_owned);
-                    let token = g.fences.start_turn(user, chat, turn).ok_or(Refusal::Bad)?;
-                    // The same token again (a retried request) supersedes nothing.
-                    let superseded = prior.is_some_and(|p| p != token);
-                    let deadline = if superseded {
-                        g.deadline(user, Some(chat), now)
-                    } else {
-                        // Nothing this process knows of is superseded, but a front that just
-                        // started cannot know what an earlier process answered open for.
-                        g.startup_deadline(now)
-                    };
-                    (token, deadline)
-                };
-                let close = deadline.map(|d| Close {
-                    user: user.to_owned(),
-                    chat: Some(chat.to_owned()),
-                    deadline: d,
-                });
+                let (token, close) = self.start_state(user, chat, turn, Some(node))?;
                 Ok((json!({ "token": token }), close))
             }
             "check" => {
@@ -372,19 +504,7 @@ impl Owner {
                 };
                 let at = body.get("at").and_then(positive_safe_ms);
                 only(body, &["user", "chat", "at", "node"])?;
-                let wall = (self.wall)();
-                let now = Instant::now();
-                let deadline = {
-                    let mut g = self.inner.lock().map_err(|_| Refusal::Unavailable)?;
-                    g.observe(node);
-                    g.fences.revoke(user, chat, at, wall);
-                    g.deadline(user, chat, now)
-                };
-                let close = deadline.map(|d| Close {
-                    user: user.to_owned(),
-                    chat: chat.map(str::to_owned),
-                    deadline: d,
-                });
+                let close = self.revoke_state(user, chat, at, Some(node))?;
                 Ok((json!({ "revoked": true }), close))
             }
             _ => Err(Refusal::Bad),
@@ -409,7 +529,7 @@ impl Owner {
             Ok(a) => a,
             Err(_) => Err(Refusal::Unavailable),
         };
-        match answer {
+        let mut response = match answer {
             Ok(v) => reply(StatusCode::OK, &v),
             Err(Refusal::Bad) => reply(
                 StatusCode::BAD_REQUEST,
@@ -419,7 +539,13 @@ impl Owner {
                 StatusCode::SERVICE_UNAVAILABLE,
                 &json!({"error": "turn fence unavailable"}),
             ),
+        };
+        if self.owns {
+            response
+                .headers_mut()
+                .insert(OWNER_HEADER, HeaderValue::from_static("1"));
         }
+        response
     }
 
     /// Chats with a newest token (tests).
@@ -487,6 +613,16 @@ fn chat(body: &Map<String, Value>) -> Result<&str, Refusal> {
         .and_then(|v| text_field(v, CHAT_ID_CAP))
         .filter(|c| safe_chat_id(c) == *c)
         .ok_or(Refusal::Bad)
+}
+
+/// The route's `user` rule for a caller that is not parsing JSON.
+fn plain_user(u: &str) -> bool {
+    !u.is_empty() && u.encode_utf16().count() <= USER_CAP && !u.chars().any(char::is_control)
+}
+
+/// The route's `chat` rule for such a caller: non-empty, within the cap and already stripped.
+fn plain_chat(c: &str) -> bool {
+    !c.is_empty() && c.encode_utf16().count() <= CHAT_ID_CAP && safe_chat_id(c) == c
 }
 
 fn node(body: &Map<String, Value>) -> Result<&str, Refusal> {

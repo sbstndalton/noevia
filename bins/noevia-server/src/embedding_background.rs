@@ -8,6 +8,24 @@ use embedding_worker::{
     Options,
 };
 use std::sync::Arc;
+
+/// Chat executor slice 2 (strict `^1$`, off by default): beside a Node that is provably absent (it has refused
+/// every connection for the settle time) the embedding workers' ownership is this front's own, without Node's
+/// proof. A Node that answers, or that is only just gone, still gets the paired proof it always did.
+pub const OWNER_SWITCH: &str = "NOEVIA_RUST_EMBEDDING_OWNER";
+
+/// A proof may wait this long for the settle time of node_presence.rs (the worker's own start and its retries);
+/// a caller with a shorter deadline (the 250 ms publication probe) simply fails closed meanwhile.
+const PROOF_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+fn node_absent(app: &Arc<App>) -> embedding_worker::http::NodeAbsent {
+    let presence = Arc::clone(&app.config.node_presence);
+    Arc::new(move || {
+        let presence = Arc::clone(&presence);
+        Box::pin(async move { presence.confirm_absent(PROOF_WAIT).await })
+    })
+}
+
 fn try_start(
     app: &Arc<App>,
     get: impl Fn(&str) -> Option<String>,
@@ -59,9 +77,14 @@ fn try_start(
             })
             .unwrap_or(default)
     };
-    // A front without Node has no Core to prove ownership: no Node worker exists (noevia#2988).
+    // A front without Node has no Core to prove ownership: no Node worker exists (noevia#2988). That is what
+    // the supervisor says, so it is checked at run time as well (noevia#3259): every proof asks that nothing listens where Node would, and a Node that turns up stops
+    // this owner (two owners never run at once).
     let http = if app.config.front_only {
         http.with_local_ownership()
+            .with_node_check(node_absent(app))
+    } else if app.config.embedding_owner {
+        http.with_node_takeover(node_absent(app))
     } else {
         http
     };

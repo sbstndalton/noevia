@@ -1606,6 +1606,74 @@ async fn native_turns_take_core_s_turn_fence() {
     assert_eq!(f.node.fences.lock().unwrap().len(), 2);
 }
 
+/// Chat executor slice 2, step D (`NOEVIA_RUST_CHAT_FENCE=1` beside `NOEVIA_RUST_TURN_FENCE=1`): the native prepare
+/// takes the turn's token from this front's own fence owner. Node's `turn-fence` op is never asked (a Node-off
+/// front has no one to ask), the turn is still served natively, and the token is the owner's newest for the chat
+/// as core keys it. Without TURN_FENCE there is no owner: the switch is inert and Node's op is asked as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_turns_mint_their_fence_in_process_under_chat_fence() {
+    let f = spawn_front(
+        true,
+        true,
+        true,
+        &[
+            ("NOEVIA_RUST_TURN_FENCE", "1"),
+            ("NOEVIA_RUST_CHAT_FENCE", "1"),
+        ],
+    )
+    .await;
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-fchat.1","message":"QA synthetic: hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(r#""type":"done""#), "{sse}");
+    // The owner's startup gate may tell Node the fences closed (a loopback push, answered or not); nothing else.
+    assert!(
+        f.node
+            .hits
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|h| h == "POST /internal/chat/turn-fence/closed"),
+        "{:?}",
+        *f.node.hits.lock().unwrap()
+    );
+    assert!(
+        f.node.fences.lock().unwrap().is_empty(),
+        "Node's turn-fence op is not asked: {:?}",
+        *f.node.fences.lock().unwrap()
+    );
+    let owner = f.app.turn_fences.as_ref().unwrap();
+    assert_eq!(owner.size(), 1, "the turn's token is the owner's");
+    // A turn without a chat has nothing to fence.
+    let (st, _) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"message":"QA synthetic: no chat","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200);
+    assert_eq!(owner.size(), 1);
+
+    // CHAT_FENCE without TURN_FENCE: no owner, inert; Node's op answers as before.
+    let g = spawn_front(true, true, true, &[("NOEVIA_RUST_CHAT_FENCE", "1")]).await;
+    assert!(g.app.turn_fences.is_none());
+    let (st, sse) = post_chat(
+        g.addr,
+        Some(&g.jar),
+        Some(&g.csrf),
+        r#"{"chatId":"qa-fchat-2","message":"QA synthetic: hi","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert_eq!(g.node.fences.lock().unwrap().len(), 1);
+}
+
 /// port-18: the Compact action is prepared natively: a free chat's compaction streams core's pre-handoff
 /// events, then the executor's forced fit ends it with `done` (no round, so the engine is never asked
 /// to answer, no title, no `sources`), with nothing from Node. Core's refusals (no chat id), a
