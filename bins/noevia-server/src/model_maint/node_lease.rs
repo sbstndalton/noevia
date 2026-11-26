@@ -61,6 +61,9 @@ pub struct NodeLeases {
     client: reqwest::Client,
     base: String,
     token: Option<HeaderValue>,
+    /// sbstndalton/noevia#3247 slice F (`NOEVIA_RUST_MAINT_AUTHORITY=1`): the latch in this process,
+    /// asked instead of Node's while it is eligible. `None` (the default): Node's latch, as before.
+    native: Option<super::native_latch::Native>,
 }
 
 impl std::fmt::Debug for NodeLeases {
@@ -68,6 +71,7 @@ impl std::fmt::Debug for NodeLeases {
         f.debug_struct("NodeLeases")
             .field("base", &self.base)
             .field("token", &self.token.is_some())
+            .field("native", &self.native.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -97,6 +101,74 @@ impl NodeLeases {
             client,
             base: base.unwrap_or("").trim_end_matches('/').to_owned(),
             token,
+            native: None,
+        })
+    }
+
+    /// Slice F: the lease calls are answered by `native`'s latch, in this process, for as long as it
+    /// is eligible (no Node can be running an inference; native_latch.rs), and by Node's otherwise.
+    #[must_use]
+    pub fn with_native(mut self, native: super::native_latch::Native) -> NodeLeases {
+        self.native = Some(native);
+        self
+    }
+
+    /// The latch in this process for a new ask, when it may answer one.
+    fn local(&self) -> Option<&super::native_latch::Latch> {
+        self.native
+            .as_ref()
+            .filter(|n| (n.eligible)())
+            .map(|n| &n.latch)
+    }
+
+    /// The latch in this process for a call about latch `id`: always for a latch it granted itself
+    /// (also once it is no longer eligible, so a latch is renewed and released where it was taken).
+    fn local_lease(&self, id: &str) -> Option<&super::native_latch::Latch> {
+        self.native
+            .as_ref()
+            .filter(|n| n.latch.issued(id) || (n.eligible)())
+            .map(|n| &n.latch)
+    }
+
+    /// The latch in this process for the give-back of `ticket`: where it was asked for.
+    fn local_ticket(&self, ticket: &str) -> Option<&super::native_latch::Latch> {
+        self.native
+            .as_ref()
+            .filter(|n| n.latch.latched_under(ticket) || (n.eligible)())
+            .map(|n| &n.latch)
+    }
+
+    /// Whether a new maintenance hold would be latched in this process now (not by Node).
+    pub fn latches_here(&self) -> bool {
+        self.local().is_some()
+    }
+
+    /// Reads a granted latch (`201`), Node's or this process's.
+    fn grant_of(body: &Value, asked: Instant) -> Result<LeaseGrant, LeaseFault> {
+        let id = body
+            .get("lease")
+            .and_then(Value::as_str)
+            .filter(|l| is_lease_id(l))
+            .ok_or(LeaseFault::Unavailable)?;
+        let ttl = body
+            .get("ttlMs")
+            .and_then(Value::as_u64)
+            .filter(|t| *t > 0)
+            .ok_or(LeaseFault::Unavailable)?;
+        let ms = |key: &str| {
+            body.get(key)
+                .and_then(Value::as_u64)
+                .filter(|t| *t > 0)
+                .map(Duration::from_millis)
+                .ok_or(LeaseFault::Unavailable)
+        };
+        Ok(LeaseGrant {
+            id: id.to_owned(),
+            generation: body.get("generation").and_then(Value::as_u64).unwrap_or(0),
+            ttl: Duration::from_millis(ttl),
+            renew_every: ms("renewMs")?,
+            hard: ms("hardMs")?,
+            asked,
         })
     }
 
@@ -135,9 +207,6 @@ impl NodeLeases {
         recovery: bool,
     ) -> Result<LeaseGrant, LeaseFault> {
         let asked = Instant::now();
-        let mut req = self
-            .request(reqwest::Method::POST, PATH)
-            .ok_or(LeaseFault::Unavailable)?;
         let mut ask = serde_json::Map::new();
         if recovery {
             ask.insert("recovery".into(), true.into());
@@ -149,6 +218,20 @@ impl NodeLeases {
         if let Some(t) = ticket.filter(|t| is_lease_id(t)) {
             ask.insert("ticket".into(), t.into());
         }
+        if let Some(latch) = self.local() {
+            let body = (!ask.is_empty()).then(|| Value::Object(ask).to_string());
+            let answer = latch
+                .handle("POST", PATH, body.as_deref())
+                .ok_or(LeaseFault::Unavailable)?;
+            return match answer.status {
+                201 => Self::grant_of(&answer.body.unwrap_or(Value::Null), asked),
+                409 => Err(LeaseFault::Busy),
+                _ => Err(LeaseFault::Unavailable),
+            };
+        }
+        let mut req = self
+            .request(reqwest::Method::POST, PATH)
+            .ok_or(LeaseFault::Unavailable)?;
         if !ask.is_empty() {
             req = req
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -160,31 +243,7 @@ impl NodeLeases {
                 let bytes = res.bytes().await.map_err(|_| LeaseFault::Unavailable)?;
                 let body: Value =
                     serde_json::from_slice(&bytes).map_err(|_| LeaseFault::Unavailable)?;
-                let id = body
-                    .get("lease")
-                    .and_then(Value::as_str)
-                    .filter(|l| is_lease_id(l))
-                    .ok_or(LeaseFault::Unavailable)?;
-                let ttl = body
-                    .get("ttlMs")
-                    .and_then(Value::as_u64)
-                    .filter(|t| *t > 0)
-                    .ok_or(LeaseFault::Unavailable)?;
-                let ms = |key: &str| {
-                    body.get(key)
-                        .and_then(Value::as_u64)
-                        .filter(|t| *t > 0)
-                        .map(Duration::from_millis)
-                        .ok_or(LeaseFault::Unavailable)
-                };
-                Ok(LeaseGrant {
-                    id: id.to_owned(),
-                    generation: body.get("generation").and_then(Value::as_u64).unwrap_or(0),
-                    ttl: Duration::from_millis(ttl),
-                    renew_every: ms("renewMs")?,
-                    hard: ms("hardMs")?,
-                    asked,
-                })
+                Self::grant_of(&body, asked)
             }
             409 => Err(LeaseFault::Busy),
             _ => Err(LeaseFault::Unavailable),
@@ -193,6 +252,14 @@ impl NodeLeases {
 
     /// `Some(true)`: renewed; `Some(false)`: the lease has ended; `None`: no answer.
     pub async fn renew(&self, id: &str) -> Option<bool> {
+        if let Some(latch) = self.local_lease(id) {
+            let answer = latch.handle("POST", &format!("{PATH}/{id}/renew"), None)?;
+            return match answer.status {
+                200 => Some(true),
+                404 => Some(false),
+                _ => None,
+            };
+        }
         let res = self
             .request(reqwest::Method::POST, &format!("{PATH}/{id}/renew"))?
             .send()
@@ -243,6 +310,13 @@ impl NodeLeases {
         if !required {
             return false;
         }
+        // A recovery is required where the next hold will be asked: here while eligible, at Node
+        // once a Node has registered (it then closes its own chat until the repair is proven).
+        if let Some(latch) = self.local() {
+            return latch
+                .handle("POST", &format!("{PATH}/recovery/{ticket}"), None)
+                .is_some_and(|a| a.status == 204);
+        }
         let Some(req) = self.request(reqwest::Method::POST, &format!("{PATH}/recovery/{ticket}"))
         else {
             return false;
@@ -256,6 +330,22 @@ impl NodeLeases {
         lease: &str,
         generation: u64,
     ) -> bool {
+        // The proof names a latch: it is judged where that latch was taken.
+        let here = self
+            .native
+            .as_ref()
+            .filter(|n| n.latch.issued(lease) || (n.eligible)())
+            .map(|n| &n.latch);
+        if let Some(latch) = here {
+            let proof = serde_json::json!({"lease":lease,"generation":generation}).to_string();
+            return latch
+                .handle(
+                    "DELETE",
+                    &format!("{PATH}/recovery/{ticket}"),
+                    Some(proof.as_str()),
+                )
+                .is_some_and(|a| a.status == 204);
+        }
         let Some(req) = self.request(
             reqwest::Method::DELETE,
             &format!("{PATH}/recovery/{ticket}"),
@@ -271,6 +361,11 @@ impl NodeLeases {
 
     /// Core's idempotent DELETE acknowledges that its local admission is clear.
     pub(super) async fn release_confirmed(&self, id: &str) -> bool {
+        if let Some(latch) = self.local_lease(id) {
+            return latch
+                .handle("DELETE", &format!("{PATH}/{id}"), None)
+                .is_some_and(|a| a.status == 204);
+        }
         let Some(req) = self.request(reqwest::Method::DELETE, &format!("{PATH}/{id}")) else {
             return false;
         };
@@ -282,6 +377,11 @@ impl NodeLeases {
     pub async fn release_ticket(&self, ticket: &str) -> bool {
         if !is_lease_id(ticket) {
             return false;
+        }
+        if let Some(latch) = self.local_ticket(ticket) {
+            return latch
+                .handle("DELETE", &format!("{PATH}/ticket/{ticket}"), None)
+                .is_some_and(|a| a.status == 204);
         }
         let Some(req) = self.request(reqwest::Method::DELETE, &format!("{PATH}/ticket/{ticket}"))
         else {

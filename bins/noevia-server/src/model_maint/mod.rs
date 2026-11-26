@@ -38,6 +38,7 @@ pub mod lease;
 pub mod load_advisor;
 // Council p29-3: the load decision (core overBudget) in the front; inert, NOEVIA_RUST_LOAD_REFUSAL.
 pub mod load_refusal;
+pub mod native_latch;
 pub mod node_lease;
 // Track R11: `PUT /api/models/preset` behind NOEVIA_RUST_MODEL_WRITES (model_writes_routes.rs).
 pub mod preset;
@@ -368,10 +369,24 @@ impl Maint {
             .no_proxy()
             .build()
             .map_err(|e| format!("model card client: {e}"))?;
-        let node = Arc::new(node_lease::NodeLeases::new(
+        let authority = lease::Authority::new();
+        let mut node = node_lease::NodeLeases::new(
             first(get, &["NOEVIA_LEGACY_UPSTREAM"]).as_deref(),
             get("NOEVIA_PROJECT_STORE_TOKEN").as_deref(),
-        )?);
+        )?;
+        // sbstndalton/noevia#3247 slice F: strict (unset, empty or `0` off; `1` on; anything else
+        // refuses the start). On, this front's maintenance holds are latched in this process, but
+        // only while no Node can be running an inference (native_latch.rs); off, nothing changes.
+        if crate::node_presence::parse_strict(
+            native_latch::SWITCH,
+            get(native_latch::SWITCH).as_deref(),
+        )? {
+            node = node.with_native(native_latch::production(
+                &authority,
+                get(crate::config::FRONT_ONLY).as_deref() == Some("1"),
+            ));
+        }
+        let node = Arc::new(node);
         Ok(Maint {
             kind,
             router,
@@ -390,7 +405,7 @@ impl Maint {
             card_base,
             source_client,
             node,
-            authority: lease::Authority::new(),
+            authority,
             admission_latch: get(crate::config::ADMISSION_LATCH).as_deref() == Some("rust"),
             coverage: gate::Coverage {
                 node: get(crate::config::LEASE_COVERAGE).as_deref() == Some("node"),

@@ -328,6 +328,13 @@ impl Authority {
             .is_some_and(|n| n.incarnation == incarnation)
     }
 
+    /// sbstndalton/noevia#3247 slice F: whether a Node process start has ever registered with this
+    /// authority. It never becomes false again: once a Node has been here, this front's maintenance
+    /// holds ask Node's latch again (native_latch.rs).
+    pub fn node_registered(&self) -> bool {
+        self.lock().node.is_some()
+    }
+
     /// sbstndalton/noevia#2972, `maintenance.enter()` for this front's own admission latch: counts
     /// one inference unless a maintenance lease is held or a recovery is owed (`Err`: the holder's
     /// reason, empty when there is none to show). Check and count in the one step a grant is decided
