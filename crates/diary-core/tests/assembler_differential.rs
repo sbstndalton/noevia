@@ -212,16 +212,19 @@ fn every_case_matches_python() -> TestResult {
     let cases = fx["cases"].as_array().ok_or("cases")?;
     assert!(cases.len() >= 200);
     let twins = &fx["degraded_twins"];
-    let row_level: Vec<&str> = fx["row_level_degraded"]
+    let _row_level: Vec<&str> = fx["row_level_degraded"]
         .as_array()
         .ok_or("row_level_degraded")?
         .iter()
         .filter_map(Value::as_str)
         .collect();
+    // Diary S1: long words (>256 chars) in messages, session turns, and retrieved rows are now
+    // focused in Rust and match Python (`long_session*`, `long_word_message*`, `row_over_cap*`,
+    // `p14_long_word_row*`). Only genuine >MAX_WORDS inputs (`many_words_message*`) still decline.
+    let still_declined = ["many_words_message", "many_words_message_untraced"];
     for case in cases {
         let name = case["name"].as_str().unwrap_or("");
-        if row_level.contains(&name) || twins[name].is_string() {
-            // D3 (noevia-rs#699): Python focuses any input; beyond the entity-focus caps Rust declines.
+        if still_declined.contains(&name) {
             declined_beyond_focus_caps(case, prompt)?;
             continue;
         }

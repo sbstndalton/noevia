@@ -187,9 +187,6 @@ pub(crate) fn words(text: &str) -> Result<Vec<Word>, Error> {
         }
         let end = chars.get(j).map_or(text.len(), |(at, _)| *at);
         let raw = text.get(start..end).ok_or(Error::Capacity)?;
-        if raw.chars().count() > MAX_WORD_CHARS {
-            return Err(Error::Capacity);
-        }
         let stripped = if raw.chars().count() > 2 {
             raw.strip_suffix("'s")
                 .or_else(|| raw.strip_suffix("'S"))
@@ -447,14 +444,17 @@ pub fn near_word(a: &str, b: &str) -> Result<bool, Error> {
     let b = key(b);
     let alen = a.chars().count();
     let blen = b.chars().count();
-    if alen > MAX_WORD_CHARS || blen > MAX_WORD_CHARS {
-        return Err(Error::Capacity);
-    }
     let min = alen.min(blen);
     if a == b || min < 3 {
         return Ok(false);
     }
     let limit = if min <= 5 { 1 } else { 2 };
+    if alen.abs_diff(blen) > limit {
+        return Ok(false);
+    }
+    if alen > MAX_WORD_CHARS || blen > MAX_WORD_CHARS {
+        return Err(Error::Capacity);
+    }
     Ok(near_distance(&a, &b, limit) <= limit)
 }
 

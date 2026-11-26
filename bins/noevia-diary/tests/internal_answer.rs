@@ -399,7 +399,31 @@ async fn a_refused_or_damaged_embedding_configuration_is_declined_without_any_ca
     );
 }
 
-/// noevia-rs#699: entity-focus input beyond its caps (a 300-character word) is declined with a reason
+/// Diary S1: a 302-character word (e.g. a URL or token in a diary entry or question, as seen in
+/// diary2 B4) is focused normally instead of declining with `entity_focus_capacity`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn long_word_over_256_chars_is_answered_not_declined() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    build_tenant(root, true);
+    let (engine, _embed, _seen) = stub_engines().await;
+    let app = Arc::new(noevia_diary::server::App::new(
+        noevia_diary::config::parse(&config(root, &engine, true)).unwrap(),
+    ));
+    let mut long_word = request("context", false);
+    long_word["message"] = json!(format!("What did Maya say about {}?", "k".repeat(302)));
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/internal/answer?tenant={UID}"))
+        .header("x-noevia-diary-control", "ctl")
+        .body(Body::from(long_word.to_string()))
+        .unwrap();
+    let resp = noevia_diary::server::handle(app.clone(), req).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert!(resp.headers().get("x-noevia-diary-decline").is_none());
+}
+
+/// noevia-rs#699: entity-focus input beyond its caps (>MAX_WORDS) is declined with a reason
 /// code, so Python (which focuses any input) answers; no engine is called and nothing is written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn input_beyond_the_entity_focus_caps_is_declined_with_a_reason() {
@@ -411,7 +435,7 @@ async fn input_beyond_the_entity_focus_caps_is_declined_with_a_reason() {
         noevia_diary::config::parse(&config(root, &engine, true)).unwrap(),
     ));
     let mut long_word = request("context", false);
-    long_word["message"] = json!(format!("What did Maya say about {}?", "k".repeat(300)));
+    long_word["message"] = json!(format!("What did Maya say? {}", "word ".repeat(8_200)));
     let req = Request::builder()
         .method("POST")
         .uri(format!("/internal/answer?tenant={UID}"))
