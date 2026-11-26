@@ -19,6 +19,7 @@ use std::{
 pub struct Service {
     inner: Mutex<Runtime>,
     mutations: Mutex<()>,
+    pub(crate) probes: crate::machine_probes_native::ProbeCache,
 }
 #[derive(Default)]
 struct Runtime {
@@ -853,19 +854,23 @@ pub async fn start(app: &Arc<App>, body: &Value) -> Result<Value, registry::Refu
         let r = app.machines.inner.lock().map_err(|_| unavailable())?;
         check(&r)?;
     }
-    let Some((200, ready)) = app
-        .config
-        .research
-        .node_call_text(
-            "/internal/inference-machines/ready",
-            registry::encode_json(&json!({"target":target})),
-            Duration::from_secs(15),
-        )
-        .await
-    else {
-        return Err(unavailable());
+    let ready = if app.config.machine_probes_native {
+        crate::machine_probes_native::ready(app, &target).await
+    } else {
+        let Some((200, ready)) = app
+            .config
+            .research
+            .node_call_text(
+                "/internal/inference-machines/ready",
+                registry::encode_json(&json!({"target":target})),
+                Duration::from_secs(15),
+            )
+            .await
+        else {
+            return Err(unavailable());
+        };
+        registry::parse_json(&String::from_utf8_lossy(&ready)).ok_or_else(unavailable)?
     };
-    let ready = registry::parse_json(&String::from_utf8_lossy(&ready)).ok_or_else(unavailable)?;
     if ready["ok"] != true {
         return Err(registry::fail(
             503,
@@ -1236,6 +1241,9 @@ async fn public_view(
     health: bool,
     changed: Vec<String>,
 ) -> Result<Value, registry::Refusal> {
+    if app.config.machine_probes_native {
+        return crate::machine_probes_native::public_view(app, view, health, changed).await;
+    }
     let Some((200, bytes)) = app
         .config
         .research

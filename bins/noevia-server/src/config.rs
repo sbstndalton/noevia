@@ -157,6 +157,14 @@ pub struct Config {
     /// `models/facts` installed) run natively in Rust without calling Node's `/internal/*` bridges.
     /// Strict: unset, empty or `0` is off; `1` is on; any other value refuses startup.
     pub model_facts_native: bool,
+    /// NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS=1: `GET /api/models/assignments` facts run natively in
+    /// Rust without calling Node's `/internal/model-assignments/facts` bridge.
+    /// Strict: unset, empty or `0` is off; `1` is on; any other value refuses startup.
+    pub model_assignments_facts_native: bool,
+    /// NOEVIA_RUST_MACHINE_PROBES=1: inference-machines ready and probe checks run natively in
+    /// Rust without calling Node's `/internal/inference-machines/{ready,probes}` bridges.
+    /// Strict: unset, empty or `0` is off; `1` is on; any other value refuses startup.
+    pub machine_probes_native: bool,
     /// NOEVIA_RUST_FRAMING_SETTINGS=1: the front answers GET and PUT /api/admin/framing-settings
     /// (framing_settings_routes.rs). Strict: unset, empty or `0` is off (Node's); `1` is on; any
     /// other value refuses startup.
@@ -537,6 +545,12 @@ impl Config {
         let model_facts_native = crate::model_facts_native::parse_switch(
             get(crate::model_facts_native::SWITCH).as_deref(),
         )?;
+        let model_assignments_facts_native = crate::model_assignments_native::parse_switch(
+            get(crate::model_assignments_native::SWITCH).as_deref(),
+        )?;
+        let machine_probes_native = crate::machine_probes_native::parse_switch(
+            get(crate::machine_probes_native::SWITCH).as_deref(),
+        )?;
         // Under the scan switch the front skips Node's /internal/auto-roles/invalidate; that is only
         // safe when the front also serves /api/auto-roles (its model-read caches would go stale
         // under Node otherwise), so the two switches flip together.
@@ -681,6 +695,8 @@ impl Config {
             model_manager,
             model_manager_scan_native,
             model_facts_native,
+            model_assignments_facts_native,
+            machine_probes_native,
             framing_settings,
             auto_roles_native,
             inference_budget,

@@ -330,6 +330,16 @@ impl Loader {
         }
     }
 
+    /// Core's `embedding-service.cjs` status probe: `GET /api/v1/embedding-service` (4 s timeout),
+    /// returning the JSON body of a 2xx answer with `managed: true`, else `None`.
+    pub async fn embedding_service(&self) -> Option<JValue> {
+        let (status, body) = self
+            .get_bounded("/api/v1/embedding-service", "", Duration::from_secs(4))
+            .await?;
+        let body = body?;
+        (status.is_success() && body.get("managed").as_bool() == Some(true)).then_some(body)
+    }
+
     /// Core's freshFolderScan: `GET /api/v1/models` now, the `models` array of a 2xx answer, else `None`.
     pub async fn fresh_scan(&self) -> Option<Vec<JValue>> {
         let (status, body) = self

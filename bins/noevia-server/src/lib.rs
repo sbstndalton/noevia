@@ -104,7 +104,9 @@ pub mod mcp_manifest;
 pub mod mcp_routes;
 #[cfg(feature = "rust-storage-reads")]
 pub mod mcp_tools;
+pub mod machine_probes_native;
 pub mod model_assignments;
+pub mod model_assignments_native;
 pub mod model_decider;
 pub mod model_downloads_read;
 pub mod model_facts_native;
