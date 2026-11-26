@@ -101,12 +101,15 @@ function createFrontFence({ call, monotonic = () => performance.now(), wall = Da
     || (closedAt.get(keyOf(user, chat)) ?? 0) > g || (userClosedAt.get(user) ?? 0) > g;
 
   async function ask(op, payload, timeoutMs) {
+    // Ownership is believed only for as long as the front keeps saying so: a good answer carrying the word sets it, EVERY
+    // other outcome (no answer, a timeout, a non-200, a missing capability, a front that came back without the switch)
+    // clears it. (Not cleared while a call is in flight: overlapping revokes would otherwise see each other's flight.)
     try {
       const r = await call(op, { ...payload, node }, timeoutMs);
-      if (!r || r.status !== 200 || r.capability !== CAPABILITY || !r.body || typeof r.body !== 'object') return null;
+      if (!r || r.status !== 200 || r.capability !== CAPABILITY || !r.body || typeof r.body !== 'object') { frontOwns = false; return null; }
       frontOwns = wanted === true && r.fenceOwner === '1';
       return r.body;
-    } catch { return null; }
+    } catch { frontOwns = false; return null; }
   }
 
   /** The token of a turn starting now in this chat, from the front (null: none, and the chat's writes are refused).
@@ -176,8 +179,12 @@ function createFrontFence({ call, monotonic = () => performance.now(), wall = Da
   async function revoke(user, chat, at = wall()) {
     if (!named(user, USER_CAP) || (chat !== null && (!named(chat, CHAT_ID_CAP) || stripped(chat) !== chat))) return false;
     close(user, chat);
-    if (!frontOwns) fences.revoke(user, chat, at);
+    const believed = frontOwns;
+    if (!believed) fences.revoke(user, chat, at);
     const body = await ask('revoke', { user, chat, ...(Number.isSafeInteger(at) && at > 0 ? { at } : {}) }, CALL_TIMEOUT_MS);
+    // The copy was skipped on the strength of an earlier answer; if this call did not confirm the front still owns the
+    // fences (it failed, or answered without the word), the revoke must be stored somewhere: here, as without the switch.
+    if (believed && !frontOwns) fences.revoke(user, chat, at);
     return !!body && body.revoked === true;
   }
 

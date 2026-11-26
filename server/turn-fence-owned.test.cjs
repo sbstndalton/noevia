@@ -154,7 +154,7 @@ test('owned: the held approval\'s own time bound still applies in Node, with no 
   assert.deepEqual(localState(), before, 'a pure function: no state read or written');
 });
 
-test('owned: a front that cannot confirm the revoke leaves it unconfirmed and Node trust closed, with nothing recorded locally', async () => {
+test('owned: a front that cannot confirm the revoke leaves it unconfirmed, Node trust closed, and the revoke KEPT locally (nothing else holds it)', async () => {
   const { owner, f } = await setup({ owned: true });
   const token = await owner.start('qa-user', 'qa-chat-f', T1);
   const ticket = await owner.check('qa-user', 'qa-chat-f', token);
@@ -164,7 +164,8 @@ test('owned: a front that cannot confirm the revoke leaves it unconfirmed and No
   f.ctl.down = true;
   assert.equal(await owner.revoke('qa-user', 'qa-chat-f'), false, 'not confirmed to the user');
   assert.equal(fence.open(), false, 'Node trust closed at once');
-  assert.equal(turnFenceLocal.revocations(), before, 'and no local copy kept');
+  assert.equal(turnFenceLocal.revocations(), before + 1, 'the front did not confirm it: core stores the revoke itself');
+  assert.equal(owner.owned, false);
 });
 
 test('owned: guard() answers a write fence only on a fresh open from the front; not owned it answers nothing', async () => {
@@ -282,4 +283,47 @@ test('a front that is only heard failing says nothing: not owned', async () => {
   const owner = front.createFrontFence({ call: f.call, owned: true });
   assert.equal(await owner.start('qa-u', 'qa-c', T1), null);
   assert.equal(owner.owned, false);
+});
+
+test('the front owned the fences, then went down or came back without the switch: core keeps its copy on every revoke path and held approvals lapse', async () => {
+  for (const mode of ['down', 'switch-off']) {
+    const { owner, clock, f } = await setup({ owned: true });
+    assert.equal(owner.owned, true, 'heard the word');
+    if (mode === 'down') f.ctl.down = true; else f.ctl.owns = false;
+    const reg = require('./rust-approval-registry.cjs').createApprovalRegistry({
+      approvals: async () => ({ status: 200, body: { revoked: true } }), frontFence: owner,
+    });
+    const at = Date.now() - 1; // a held approval answered before the revokes (the registry stamps real time)
+    const later = () => Date.now() + 5;
+    let n = turnFenceLocal.revocations();
+    const grew = (label) => { const now = turnFenceLocal.revocations(); assert.ok(now > n, `${mode}: ${label}`); n = now; };
+    await reg.revokeChatGrant(`qa-${mode}`, 'qa-r1');
+    grew('grant registry');
+    assert.equal(turnFenceLocal.heldInForce(`qa-${mode}`, 'qa-r1', at, later()), false, `${mode}: held approval lapses`);
+    // The flag was true again for the next path: the front relay (its call is asynchronous).
+    if (mode === 'switch-off') { f.ctl.owns = true; await owner.start(`qa-${mode}`, 'qa-s', T1); f.ctl.owns = false; }
+    else { f.ctl.down = false; await owner.start(`qa-${mode}`, 'qa-s', T1); f.ctl.down = true; }
+    reg.frontRevoked(`qa-${mode}`, 'qa-r2');
+    await new Promise((r) => setTimeout(r, 20));
+    grew('front relay');
+    assert.equal(turnFenceLocal.heldInForce(`qa-${mode}`, 'qa-r2', at, later()), false, `${mode}: relay: held approval lapses`);
+    // The native bridge.
+    if (mode === 'down') f.ctl.down = false; else f.ctl.owns = true;
+    await owner.start(`qa-${mode}`, 'qa-t', T1);
+    assert.equal(owner.owned, true);
+    if (mode === 'down') f.ctl.down = true; else f.ctl.owns = false;
+    const handle = native.createToolBridge({
+      secret: SECRET, json: (res, status, body) => { res.status = status; res.body = body; },
+      readJson: async (req) => req.body, asUser: async (_u, fn) => fn(),
+      getProject: () => null, executeToolCall: async () => 'unused', recordToolUse() {},
+      currentWorkspace: () => ({ dir: WS, userId: `qa-${mode}` }), currentUser: () => ({ id: `qa-${mode}` }),
+      revokeChatGrant: reg.revokeChatGrant, isWriteTool: () => true, log: () => {},
+    });
+    const req = new EventEmitter();
+    Object.assign(req, { url: native.REVOKE_PATH, method: 'POST', body: { user: `qa-${mode}`, chat: 'qa-r3' }, socket: { remoteAddress: '127.0.0.1' }, headers: { 'x-noevia-store-token': SECRET } });
+    const res = new EventEmitter(); res.end = () => {};
+    await handle(req, res);
+    grew('native bridge');
+    assert.equal(turnFenceLocal.heldInForce(`qa-${mode}`, 'qa-r3', at, later()), false, `${mode}: bridge: held approval lapses`);
+  }
 });
