@@ -33,6 +33,9 @@ fn source(value: &JValue, allowed: &[&str]) -> JValue {
 }
 
 async fn effective_seconds(app: &App) -> Option<f64> {
+    if app.config.model_facts_native {
+        return crate::model_facts_native::effective_idle_seconds(app).await;
+    }
     // Node's current router listing has an 8s timeout. Allow for its loopback transport.
     let (status, bytes) = app
         .config

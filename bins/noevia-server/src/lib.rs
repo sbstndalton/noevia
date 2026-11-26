@@ -107,6 +107,7 @@ pub mod mcp_tools;
 pub mod model_assignments;
 pub mod model_decider;
 pub mod model_downloads_read;
+pub mod model_facts_native;
 pub mod model_kind;
 pub mod model_maint;
 pub mod model_manager_routes;
