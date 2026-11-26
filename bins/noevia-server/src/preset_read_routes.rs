@@ -27,26 +27,35 @@ pub async fn serve(app: &App, admin: bool, model: Option<String>) -> Response<Bo
         );
     }
     let model = model.unwrap_or_default();
-    let Some((200, bytes)) = app
-        .config
-        .research
-        .node_call(
-            FACTS,
-            &serde_json::json!({ "model": model }),
-            Duration::from_secs(5),
-        )
-        .await
-    else {
-        return unavailable();
-    };
-    if bytes.len() > MAX_FACTS_BYTES {
-        return unavailable();
-    }
-    let Some(facts) = std::str::from_utf8(&bytes)
-        .ok()
-        .and_then(|s| js_json::parse(s).ok())
-    else {
-        return unavailable();
+    let facts = if app.config.model_facts_native {
+        let facts = crate::model_facts_native::preset_facts(app, &model).await;
+        if js_json::stringify(&facts).is_none_or(|s| s.len() > MAX_FACTS_BYTES) {
+            return unavailable();
+        }
+        facts
+    } else {
+        let Some((200, bytes)) = app
+            .config
+            .research
+            .node_call(
+                FACTS,
+                &serde_json::json!({ "model": model }),
+                Duration::from_secs(5),
+            )
+            .await
+        else {
+            return unavailable();
+        };
+        if bytes.len() > MAX_FACTS_BYTES {
+            return unavailable();
+        }
+        let Some(facts) = std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|s| js_json::parse(s).ok())
+        else {
+            return unavailable();
+        };
+        facts
     };
     let (status, reason) = match facts.get("kind").as_str() {
         Some("preset") => {

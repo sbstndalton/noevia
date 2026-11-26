@@ -525,6 +525,9 @@ pub(crate) async fn installed_cached(app: &crate::App) -> Result<Vec<JValue>, ()
 /// The model names a live sidecar (embedding or reranker) depends on, from Core's facts (`sidecarModelNames`).
 /// `None` when Core did not answer: the caller fails closed.
 pub(crate) async fn sidecar_names(app: &crate::App) -> Option<HashSet<String>> {
+    if app.config.model_facts_native {
+        return crate::model_facts_native::sidecar_names(app);
+    }
     sidecar_names_via(&app.config.research).await
 }
 
@@ -616,9 +619,15 @@ async fn installed_list_with(
     if let (Some(first), Some(o)) = (first_loaded, ask.as_object_mut()) {
         o.insert("firstLoaded".into(), first.into());
     }
-    let facts = node_facts(app, &ask, INSTALLED_DEADLINE)
-        .await
-        .ok_or(ListFault::Node)?;
+    let facts = if app.config.model_facts_native {
+        crate::model_facts_native::installed_facts(app, &ids, presetted && fresh_scan.is_none())
+            .await
+            .ok_or(ListFault::Node)?
+    } else {
+        node_facts(app, &ask, INSTALLED_DEADLINE)
+            .await
+            .ok_or(ListFault::Node)?
+    };
     let sidecars = strings(facts.get("sidecarNames"));
     let sidecar_loaded = strings(facts.get("sidecarLoaded"));
     let scan = match (fresh_scan, facts.get("scan")) {

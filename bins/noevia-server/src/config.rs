@@ -153,6 +153,10 @@ pub struct Config {
     /// Strict: unset, empty or `0` is off; `1` is on (requires `NOEVIA_RUST_MODEL_MANAGER` != `node`);
     /// any other value refuses startup.
     pub model_manager_scan_native: bool,
+    /// NOEVIA_RUST_MODEL_FACTS=1: read-only model facts (`preset-read`, `idle-unload-read`,
+    /// `models/facts` installed) run natively in Rust without calling Node's `/internal/*` bridges.
+    /// Strict: unset, empty or `0` is off; `1` is on; any other value refuses startup.
+    pub model_facts_native: bool,
     /// NOEVIA_RUST_FRAMING_SETTINGS=1: the front answers GET and PUT /api/admin/framing-settings
     /// (framing_settings_routes.rs). Strict: unset, empty or `0` is off (Node's); `1` is on; any
     /// other value refuses startup.
@@ -530,6 +534,9 @@ impl Config {
         let model_manager_scan_native = crate::model_manager_scan::parse_switch(
             get(crate::model_manager_scan::SWITCH).as_deref(),
         )?;
+        let model_facts_native = crate::model_facts_native::parse_switch(
+            get(crate::model_facts_native::SWITCH).as_deref(),
+        )?;
         // Under the scan switch the front skips Node's /internal/auto-roles/invalidate; that is only
         // safe when the front also serves /api/auto-roles (its model-read caches would go stale
         // under Node otherwise), so the two switches flip together.
@@ -673,6 +680,7 @@ impl Config {
             model_pull_hub: crate::model_pull_routes::Hub::default(),
             model_manager,
             model_manager_scan_native,
+            model_facts_native,
             framing_settings,
             auto_roles_native,
             inference_budget,
@@ -1567,6 +1575,31 @@ mod export_tests {
         let err = lookup(&split).unwrap_err();
         assert!(err.contains(crate::model_manager_scan::SWITCH), "{err}");
         assert!(err.contains(crate::model_manager_routes::SWITCH), "{err}");
+    }
+
+    #[test]
+    fn model_facts_switch_is_strict_and_off_by_default() {
+        let base = [
+            ("UI_DATA_DIR", "/data"),
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:8022"),
+            ("PUBLIC_ORIGIN", "http://127.0.0.1:8021"),
+        ];
+        assert!(!lookup(&base).unwrap().model_facts_native);
+        for off in ["", "0"] {
+            let mut pairs = base.to_vec();
+            pairs.push((crate::model_facts_native::SWITCH, off));
+            assert!(!lookup(&pairs).unwrap().model_facts_native);
+        }
+        let mut on = base.to_vec();
+        on.push((crate::model_facts_native::SWITCH, "1"));
+        assert!(lookup(&on).unwrap().model_facts_native);
+        for bad in ["true", "rust", "yes", "on", "2", "secret-val"] {
+            let mut pairs = base.to_vec();
+            pairs.push((crate::model_facts_native::SWITCH, bad));
+            let err = lookup(&pairs).unwrap_err();
+            assert!(err.contains(crate::model_facts_native::SWITCH), "{err}");
+            assert!(!err.contains(bad), "err must not echo raw value: {err}");
+        }
     }
 
     #[test]
