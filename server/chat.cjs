@@ -2734,9 +2734,22 @@ function createChatHandler({
             }
             if (chatSignal.signal.aborted) { dispatchFence?.started(); return 'ERROR: exchange cancelled; tool was not run.'; }
             if (policyMode(userId, tc.name) === 'block' || (permission !== 'ask' && policyMode(userId, tc.name) === 'ask') || revokedSkills()) { dispatchFence?.started(); return 'ERROR: permission changed before dispatch; tool was not run.'; }
-            const options = { chatKey, exchangeKey, routes: toolRoutes, writeFence: dispatchFence, ...(editTarget !== null ? { editTarget: editTargets.targetDigest(editTarget, editAccount) } : {}) };
+            // noevia#3194 (NOEVIA_RUST_CHAT_FENCE=1, with the front owning the fences): this turn is Node's own, for a live
+            // client, and was not fenced at all before (only a redeemed grant's own fence stood). A write is sent only
+            // under a fence the front just said open for THIS turn's token (a newer turn, a revoke, a deleted chat or no
+            // answer closes it); no token or no chat id refuses it. Not owned: nothing here runs, nothing changes.
+            let ownFence = dispatchFence;
+            const fenceOwner = require('./turn-fence-front.cjs').active();
+            if (fenceOwner?.owned && isWriteTool(tc.name) !== false) {
+              const guarded = await fenceOwner.guard(authn?.user?.id,
+                typeof body.chatId === 'string' ? require('./chat-lists.cjs').safeChatId(body.chatId) : '',
+                execution.turnFenceReady, { signal: chatSignal.signal, inner: dispatchFence });
+              if (!guarded) return notChecked();
+              ownFence = guarded;
+            }
+            const options = { chatKey, exchangeKey, routes: toolRoutes, writeFence: ownFence, ...(editTarget !== null ? { editTarget: editTargets.targetDigest(editTarget, editAccount) } : {}) };
             // Early refusal only. The executor rechecks at its actual outbound write after all awaits.
-            if (dispatchFence && !dispatchFence.open()) return notChecked();
+            if (ownFence && !ownFence.open()) return notChecked();
             markWriteAttempt();
             // Set before the call, so a write that throws still counts as a round that wrote (#1456).
             if (isWriteTool(tc.name)) roundWrote = true;

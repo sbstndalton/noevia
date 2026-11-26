@@ -801,7 +801,8 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
       if (!who || !chat) { json(res, 400, { error: 'user and chat are required.' }); return true; }
       if (path === REVOKE_PATH) {
         // noevia-rs#566: a held approval of this chat answered up to now lapses, whatever the grant registry answers.
-        turnFence.revoke(who, require('./chat-lists.cjs').safeChatId(chat), now());
+        // Owned by the front (NOEVIA_RUST_CHAT_FENCE=1): the front holds the revoke; Node keeps no copy.
+        if (!frontFence()?.owned) turnFence.revoke(who, require('./chat-lists.cjs').safeChatId(chat), now());
         if (typeof revokeChatGrant !== 'function') { json(res, 503, { error: 'chat-wide grants are not available' }); return true; }
         try {
           const revoked = await asUser(who, async () => (await revokeChatGrant(who, chat)) === true);
