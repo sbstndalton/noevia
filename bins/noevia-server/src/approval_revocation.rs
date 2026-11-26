@@ -170,7 +170,9 @@ impl crate::App {
     /// ack-or-wait; a revoke it could not confirm is not confirmed to the caller (`Pending`, retried by the
     /// caller as any other). Neither switch, or no fence owner: nothing.
     async fn revoke_turn_fences(&self, user: &str, chat: Option<&str>) -> Result<(), Pending> {
-        if !(self.config.approval_revoke || self.config.chat_fence) {
+        // Chat executor slice 3: with the grants in this process (NOEVIA_RUST_CHAT_GRANTS=1) its revokes reach
+        // the fences here too, not only through Node's relay.
+        if !(self.config.approval_revoke || self.config.chat_fence || self.config.chat_grants) {
             return Ok(());
         }
         let Some(owner) = &self.turn_fences else {

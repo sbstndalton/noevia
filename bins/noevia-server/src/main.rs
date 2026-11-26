@@ -426,6 +426,16 @@ async fn server_main() -> ExitCode {
     if app.config.approval_revoke {
         println!("{}", noevia_server::approval_revocation::STARTUP_LOG);
     }
+    if let Some(note) = app.config.tool_exec.startup_note(
+        app.config.turn_fence,
+        app.config.google.tools,
+        app.config.chat_grants,
+    ) {
+        println!("{note}");
+    }
+    if app.config.chat_grants {
+        println!("{}", noevia_server::chat_grants::STARTUP_LOG);
+    }
     // NOEVIA_RUST_CODE_RELAY=1: the Code engine relay's listener (code_relay.rs); never stops the start.
     let get = |k: &str| std::env::var(k).ok();
     noevia_server::code_relay::boot(&app, &get, noevia_server::code_relay::interface_addresses)

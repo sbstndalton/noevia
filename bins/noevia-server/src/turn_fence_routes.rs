@@ -451,6 +451,16 @@ impl Owner {
         )
     }
 
+    /// Chat executor slice 3 (tool_runner.rs): this front's own read of the fences for a call it runs itself,
+    /// with the owner's clock (ms). The caller acts on the answer with no await after it but the effect, so no
+    /// trust window is handed out and nothing is recorded as confirmed to Node. `None`: the state is
+    /// poisoned (closed).
+    pub fn with_fences<R>(&self, f: impl FnOnce(&TurnFences, i64) -> R) -> Option<R> {
+        let wall = (self.wall)();
+        let g = self.inner.lock().ok()?;
+        Some(f(&g.fences, wall))
+    }
+
     /// The answer, and the ack-or-wait still owed before it may be given.
     fn answer(
         &self,
