@@ -323,3 +323,33 @@ fn normalized_fuzzy_focus_never_becomes_absence() -> Result<(), Error> {
     assert_eq!(out.exact.len(), 1);
     Ok(())
 }
+
+#[test]
+fn long_word_in_message_or_row_focuses_without_capacity_decline() -> Result<(), Error> {
+    let long_tok = "k".repeat(302);
+    let msg = format!("What did Alder Brannock say about {long_tok}?");
+    let analysis = analyse(&msg, &[], None)?;
+    assert_eq!(analysis.entities.len(), 1);
+    assert_eq!(
+        analysis.entities.first().map(|e| e.name.as_str()),
+        Some("Alder Brannock")
+    );
+    let partition = TemporalPartition::identity(2)?;
+    let rows = vec![
+        Row {
+            header: String::new(),
+            text: format!("Alder Brannock noted {long_tok} at the harbour."),
+            day: Some("2030-01-01".to_owned()),
+            score: NumericValue::Number(0.9),
+        },
+        Row {
+            header: String::new(),
+            text: "Unrelated note about weather.".to_owned(),
+            day: Some("2030-01-02".to_owned()),
+            score: NumericValue::Number(0.8),
+        },
+    ];
+    let focused = focus_candidates(&analysis, &rows, &partition, None, &NumericValue::Null)?;
+    assert_eq!(focused.kept_ranks, vec![1]);
+    Ok(())
+}
