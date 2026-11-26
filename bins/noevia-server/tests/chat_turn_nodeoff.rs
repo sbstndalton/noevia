@@ -1,0 +1,608 @@
+//! Regression / oracle tests for sbstndalton/noevia#3307:
+//! Under Node-free boot (`NOEVIA_FRONT_ONLY=1`, as started by `web-supervisor.sh` with
+//! `NOEVIA_RUST_SUPERVISOR=1`), `NOEVIA_PROJECT_STORE_TOKEN` is intentionally omitted because
+//! there is no Node process to share a loopback secret with. `POST /api/chat` must allow native
+//! paths (`chat_admission`, `chat_edge`, `code_routes::cowork`, `chat_prepare_native`) to serve
+//! without requiring `NOEVIA_PROJECT_STORE_TOKEN`, while failing closed with 502 (and zero calls
+//! to Node) whenever a request defers to the legacy relay.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::{Request, Response};
+use noevia_server::config::Config;
+use noevia_server::serve::{serve, Limits};
+use server_store::rusqlite::Connection;
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+const SCHEMA: &str = include_str!("../../../crates/server-store/tests/fixtures/node-schema.sql");
+const CODE: &str = "synthetic-nodeoff-chat-code";
+const ORIGIN: &str = "http://127.0.0.1:18021";
+const START: &str = "0123456789abcdef0123456789abcdef";
+const UNAVAILABLE_BODY: &str = r#"{"error":"The server is not answering. Please retry."}"#;
+
+type UpBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
+
+fn json_res(status: u16, body: String) -> Response<UpBody> {
+    Response::builder()
+        .status(status)
+        .header("content-type", "application/json")
+        .body(Full::new(Bytes::from(body)).map_err(|e| match e {}).boxed())
+        .unwrap()
+}
+
+/// Sentinel upstream standing in for absent Node: records every request that ever tries to reach
+/// `NOEVIA_LEGACY_UPSTREAM` so tests can assert zero Node traffic.
+struct SentinelNode {
+    addr: SocketAddr,
+    hits: Mutex<Vec<String>>,
+}
+
+async fn sentinel_node() -> Arc<SentinelNode> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let node = Arc::new(SentinelNode {
+        addr: listener.local_addr().unwrap(),
+        hits: Mutex::new(Vec::new()),
+    });
+    let n = Arc::clone(&node);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let n = Arc::clone(&n);
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
+                    let n = Arc::clone(&n);
+                    async move {
+                        let line = format!("{} {}", req.method(), req.uri().path());
+                        n.hits.lock().unwrap().push(line);
+                        Ok::<_, std::io::Error>(json_res(
+                            503,
+                            r#"{"error":"node absent","code":"QA_NODE_OFF"}"#.to_owned(),
+                        ))
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+    node
+}
+
+/// Synthetic local llama.cpp engine answering `/v1/models`, `/props`, `/gate/*` (404), and
+/// `/v1/chat/completions`.
+struct MockEngine {
+    addr: SocketAddr,
+    chat_requests: Mutex<Vec<serde_json::Value>>,
+}
+
+async fn mock_engine() -> Arc<MockEngine> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let eng = Arc::new(MockEngine {
+        addr: listener.local_addr().unwrap(),
+        chat_requests: Mutex::new(Vec::new()),
+    });
+    let e = Arc::clone(&eng);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let e = Arc::clone(&e);
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
+                    let e = Arc::clone(&e);
+                    async move {
+                        let method = req.method().as_str().to_owned();
+                        let path = req.uri().path().to_owned();
+                        let raw = req.collect().await.unwrap().to_bytes();
+                        if path.starts_with("/gate/") {
+                            return Ok::<_, std::io::Error>(json_res(
+                                404,
+                                r#"{"error":"no gate here"}"#.to_owned(),
+                            ));
+                        }
+                        if path == "/models" || path == "/v1/models" {
+                            let body = serde_json::json!({
+                                "object": "list",
+                                "data": [
+                                    { "id": "good", "status": { "value": "loaded", "args": [] } }
+                                ]
+                            })
+                            .to_string();
+                            return Ok(json_res(200, body));
+                        }
+                        if path == "/props" {
+                            return Ok(json_res(
+                                200,
+                                r#"{"n_ctx":16384,"default_generation_settings":{"n_ctx":16384},"total_slots":2,"build_info":"qa-stub"}"#.to_owned(),
+                            ));
+                        }
+                        if method == "POST" && path == "/v1/chat/completions" {
+                            let v: serde_json::Value =
+                                serde_json::from_slice(&raw).unwrap_or_default();
+                            e.chat_requests.lock().unwrap().push(v.clone());
+                            let model = v
+                                .get("model")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("good")
+                                .to_owned();
+                            let stream = v.get("stream").and_then(|x| x.as_bool()).unwrap_or(false);
+                            if !stream {
+                                return Ok(json_res(
+                                    200,
+                                    serde_json::json!({
+                                        "id": "qa-title",
+                                        "object": "chat.completion",
+                                        "created": 0,
+                                        "model": model,
+                                        "choices": [{ "index": 0, "message": { "role": "assistant", "content": "QA Title" }, "finish_reason": "stop" }],
+                                        "usage": { "prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8 }
+                                    })
+                                    .to_string(),
+                                ));
+                            }
+                            let sse = format!(
+                                "data: {{\"id\":\"qa-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":\"Hello Node-free.\"}},\"finish_reason\":null}}]}}\n\ndata: {{\"id\":\"qa-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}}}\n\ndata: [DONE]\n\n"
+                            );
+                            return Ok(Response::builder()
+                                .status(200)
+                                .header("content-type", "text/event-stream")
+                                .body(
+                                    Full::new(Bytes::from(sse))
+                                        .map_err(|err| match err {})
+                                        .boxed(),
+                                )
+                                .unwrap());
+                        }
+                        Ok(json_res(404, r#"{"error":"not found"}"#.to_owned()))
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+    eng
+}
+
+/// Base Node-free environment: matches `web-supervisor.sh` under `NOEVIA_RUST_SUPERVISOR=1` —
+/// `NOEVIA_FRONT_ONLY=1` and NO `NOEVIA_PROJECT_STORE_TOKEN` or `NOEVIA_PROJECT_STORE_PORT`.
+fn nodeoff_env(
+    data: &Path,
+    node_addr: SocketAddr,
+    engine_addr: SocketAddr,
+    prepare_on: bool,
+) -> HashMap<&'static str, String> {
+    let mut env: HashMap<&str, String> = HashMap::new();
+    env.insert("NOEVIA_FRONT_ONLY", "1".into());
+    env.insert("NOEVIA_LEGACY_UPSTREAM", format!("http://{node_addr}"));
+    env.insert("UI_PORT", "1".into());
+    env.insert("UI_DATA_DIR", data.display().to_string());
+    env.insert("NOEVIA_WEB_DIST", data.join("dist").display().to_string());
+    env.insert("PUBLIC_ORIGIN", ORIGIN.into());
+    env.insert("NOEVIA_START_ID", START.into());
+    env.insert("MODEL_MANAGER_KIND", "llamacpp".into());
+    env.insert("INFERENCE_BASE_URL", format!("http://{engine_addr}"));
+    env.insert("NOEVIA_CHAT_EXECUTOR", "native".into());
+    env.insert(
+        "NOEVIA_RUST_CHAT_PREPARE",
+        if prepare_on { "1" } else { "0" }.into(),
+    );
+    env.insert("NOEVIA_RUST_ADMISSION_LATCH", "rust".into());
+    env.insert("NOEVIA_RUST_AUTO_ROLES_NATIVE", "1".into());
+    env.insert("NOEVIA_RUST_LOAD_REFUSAL", "rust".into());
+    env.insert("NOEVIA_RUST_INFERENCE_BUDGET", "1".into());
+    env.insert("NOEVIA_RUST_TURN_FENCE", "1".into());
+    let ini_path = data.join("models.ini");
+    std::fs::write(
+        &ini_path,
+        "[good]\nmodel = /nonexistent/good.gguf\nctx-size = 16384\n",
+    )
+    .unwrap();
+    env.insert("LLAMACPP_PRESETS_PATH", ini_path.display().to_string());
+    env
+}
+
+/// Process-wide native admission latch installed WITHOUT `NOEVIA_PROJECT_STORE_TOKEN`.
+fn ensure_nodeoff_latch() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::Builder::new()
+            .name("nodeoff-shared-latch".into())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async move {
+                    let node = sentinel_node().await;
+                    let engine = mock_engine().await;
+                    let dir = tempfile::tempdir().unwrap();
+                    let data = dir.path().to_path_buf();
+                    let env = nodeoff_env(&data, node.addr, engine.addr, true);
+                    assert!(
+                        !env.contains_key("NOEVIA_PROJECT_STORE_TOKEN"),
+                        "shared latch env must omit NOEVIA_PROJECT_STORE_TOKEN"
+                    );
+                    let app = noevia_server::App::new(
+                        Config::from_lookup(|k| env.get(k).cloned()).unwrap(),
+                    );
+                    let _ = noevia_server::model_maint::admission_latch::install(
+                        &app.config.maint,
+                        app.config.autotune.as_ref(),
+                        false,
+                    );
+                    tx.send(()).unwrap();
+                    let _keep = (node, engine, app, dir);
+                    std::future::pending::<()>().await;
+                });
+            })
+            .unwrap();
+        rx.recv_timeout(std::time::Duration::from_secs(30))
+            .expect("nodeoff shared latch did not start");
+    });
+}
+
+struct TestFront {
+    _dir: tempfile::TempDir,
+    user_dir: std::path::PathBuf,
+    addr: SocketAddr,
+    jar: String,
+    csrf: String,
+    node: Arc<SentinelNode>,
+    engine: Arc<MockEngine>,
+}
+
+async fn spawn_front(prepare_on: bool, overrides: &[(&'static str, Option<&str>)]) -> TestFront {
+    ensure_nodeoff_latch();
+    let node = sentinel_node().await;
+    let engine = mock_engine().await;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().to_path_buf();
+    let c = Connection::open(server_store::db_path(&data)).unwrap();
+    c.execute_batch(SCHEMA).unwrap();
+    c.execute(
+        "INSERT INTO settings VALUES('setup_code_hash', ?1)",
+        [server_auth::js::digest(CODE)],
+    )
+    .unwrap();
+    let mut env = nodeoff_env(&data, node.addr, engine.addr, prepare_on);
+    for &(k, v) in overrides {
+        match v {
+            Some(val) => {
+                env.insert(k, val.to_owned());
+            }
+            None => {
+                env.remove(k);
+            }
+        }
+    }
+    let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(serve(
+        listener,
+        Arc::clone(&app),
+        Limits::default(),
+        std::future::pending(),
+    ));
+    let setup = format!(
+        r#"{{"setupCode":"{CODE}","username":"owner","password":"synthetic nodeoff password","diaryEnabled":false}}"#
+    );
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let req = format!(
+        "POST /api/setup/complete HTTP/1.1\r\nhost: front.test\r\nconnection: close\r\norigin: {ORIGIN}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{setup}",
+        setup.len()
+    );
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).await.unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.starts_with("HTTP/1.1 201"), "{text}");
+    let cookies: Vec<String> = text
+        .lines()
+        .filter_map(|l| {
+            l.strip_prefix("set-cookie: ")
+                .map(|v| v.split(';').next().unwrap().to_string())
+        })
+        .collect();
+    let csrf = cookies[1].split_once('=').unwrap().1.to_string();
+    let jar = cookies.join("; ");
+    let user: String = c
+        .query_row("SELECT id FROM users", [], |r| r.get(0))
+        .unwrap();
+    let user_dir = server_projects::store::user_dir(&data, &user).unwrap();
+    assert!(
+        !user_dir.exists(),
+        "brand-new Node-free account starts with no user_dir on disk"
+    );
+    node.hits.lock().unwrap().clear();
+    TestFront {
+        _dir: dir,
+        user_dir,
+        addr,
+        jar,
+        csrf,
+        node,
+        engine,
+    }
+}
+
+async fn send_json(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    jar: Option<&str>,
+    csrf: Option<&str>,
+    body: &str,
+) -> (u16, String, String) {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let mut hdrs = format!(
+        "{method} {path} HTTP/1.1\r\nhost: front.test\r\nconnection: close\r\norigin: {ORIGIN}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n",
+        body.len()
+    );
+    if let Some(j) = jar {
+        hdrs.push_str(&format!("cookie: {j}\r\n"));
+    }
+    if let Some(c) = csrf {
+        hdrs.push_str(&format!("x-csrf-token: {c}\r\n"));
+    }
+    hdrs.push_str("\r\n");
+    s.write_all(hdrs.as_bytes()).await.unwrap();
+    s.write_all(body.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).await.unwrap();
+    let raw = String::from_utf8(out).unwrap();
+    let (head, rest) = raw.split_once("\r\n\r\n").unwrap();
+    let status = head
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    (status, head.to_owned(), rest.to_owned())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nodeoff_chat_serves_manual_auto_and_missing_project_without_project_store_token() {
+    // Run B switches: full native chat stack, NOEVIA_FRONT_ONLY=1, NO NOEVIA_PROJECT_STORE_TOKEN.
+    let f = spawn_front(
+        true,
+        &[
+            ("NOEVIA_RUST_CHAT_FENCE", Some("1")),
+            ("NOEVIA_RUST_CHAT_SAVES", Some("1")),
+            ("NOEVIA_RUST_CHAT_BRIDGES", Some("1")),
+            ("NOEVIA_RUST_USAGE_WRITES", Some("1")),
+            ("NOEVIA_RUST_MAINT_AUTHORITY", Some("1")),
+            ("NOEVIA_RUST_ADMISSION_AUTHORITY", Some("1")),
+        ],
+    )
+    .await;
+
+    // 1. Unauthenticated POST /api/chat -> 401.
+    let (status, _, _) = send_json(
+        f.addr,
+        "POST",
+        "/api/chat",
+        None,
+        None,
+        r#"{"chatId":"6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9601","message":"anon","history":[]}"#,
+    )
+    .await;
+    assert_eq!(status, 401);
+
+    // 2. Manual default turn -> 200 SSE stream, zero Node hits.
+    let (status, head, body) = send_json(
+        f.addr,
+        "POST",
+        "/api/chat",
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9602","message":"QA synthetic: manual default turn","history":[]}"#,
+    )
+    .await;
+    assert_eq!(status, 200, "manual-default failed: {head}\n{body}");
+    assert!(
+        f.user_dir.is_dir(),
+        "first Node-free POST /api/chat must materialize user_dir"
+    );
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("content-type: text/event-stream"),
+        "expected SSE content-type, got: {head}"
+    );
+    assert!(
+        body.contains("Hello Node-free."),
+        "expected streamed delta, got: {body}"
+    );
+    assert!(
+        body.contains(r#""type":"done""#),
+        "expected done frame: {body}"
+    );
+
+    // 3. Configure auto-roles natively, then run an Automatic turn -> 200 SSE stream.
+    let (status, _, rbody) = send_json(
+        f.addr,
+        "PUT",
+        "/api/auto-roles",
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"fast":"good","smart":"good","code":"good"}"#,
+    )
+    .await;
+    assert_eq!(status, 200, "auto-roles put failed: {rbody}");
+
+    let (status, head, body) = send_json(
+        f.addr,
+        "POST",
+        "/api/chat",
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9603","message":"QA synthetic: hi, how are you today?","history":[]}"#,
+    )
+    .await;
+    assert_eq!(status, 200, "auto-fast failed: {head}\n{body}");
+    assert!(
+        body.contains(r#""type":"done""#),
+        "expected done frame: {body}"
+    );
+
+    // 4. Missing project -> 404 JSON (not 502).
+    let (status, _, body) = send_json(
+        f.addr,
+        "POST",
+        "/api/chat",
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"no-such-qa-proj","chatId":"6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9606","message":"missing project","history":[]}"#,
+    )
+    .await;
+    assert_eq!(
+        status, 404,
+        "missing project expected 404, got {status}: {body}"
+    );
+
+    assert!(
+        !f.engine.chat_requests.lock().unwrap().is_empty(),
+        "expected mock engine to receive native chat completions"
+    );
+    assert!(
+        f.node.hits.lock().unwrap().is_empty(),
+        "Node-free chat must never touch Node: {:?}",
+        f.node.hits.lock().unwrap()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nodeoff_run_a_pb22_switches_serve_readonly_chat_without_token() {
+    // Run A switch profile (NOEVIA_RUST_CHAT_FENCE / CHAT_SAVES / CHAT_BRIDGES OFF),
+    // NOEVIA_FRONT_ONLY=1, NO NOEVIA_PROJECT_STORE_TOKEN.
+    let f = spawn_front(true, &[]).await;
+
+    let (status, head, body) = send_json(
+        f.addr,
+        "POST",
+        "/api/chat",
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9610","message":"QA synthetic: PB22 Run A turn","history":[]}"#,
+    )
+    .await;
+    assert_eq!(status, 200, "Run A manual turn failed: {head}\n{body}");
+    assert!(
+        f.user_dir.is_dir(),
+        "Run A first Node-free POST /api/chat must materialize user_dir"
+    );
+    assert!(
+        body.contains(r#""type":"done""#),
+        "expected done frame: {body}"
+    );
+
+    let (status, _, body) = send_json(
+        f.addr,
+        "POST",
+        "/api/chat",
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"no-such-qa-proj","chatId":"6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9611","message":"missing","history":[]}"#,
+    )
+    .await;
+    assert_eq!(
+        status, 404,
+        "Run A missing project failed: {status}: {body}"
+    );
+    assert!(
+        f.node.hits.lock().unwrap().is_empty(),
+        "Node-free Run A chat must never touch Node: {:?}",
+        f.node.hits.lock().unwrap()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nodeoff_and_tokenless_deferred_chat_fail_closed_502_without_contacting_node() {
+    // 1. NOEVIA_FRONT_ONLY=1 without token and prepare OFF -> defers -> 502, zero Node hits.
+    let f = spawn_front(false, &[]).await;
+    let (status, head, body) = send_json(
+        f.addr,
+        "POST",
+        "/api/chat",
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9620","message":"deferred","history":[]}"#,
+    )
+    .await;
+    assert_eq!(
+        status, 502,
+        "expected 502 on deferred Node-free turn: {head}\n{body}"
+    );
+    assert!(
+        head.to_ascii_lowercase().contains("x-noevia-api: 1"),
+        "missing x-noevia-api header: {head}"
+    );
+    assert_eq!(body, UNAVAILABLE_BODY);
+    assert!(
+        f.node.hits.lock().unwrap().is_empty(),
+        "Node-free deferred turn must not contact Node: {:?}",
+        f.node.hits.lock().unwrap()
+    );
+
+    // 2. Defense in depth: NOEVIA_FRONT_ONLY=1 even if a token env var is present -> still 502, zero Node hits.
+    let f_leaked = spawn_front(
+        false,
+        &[(
+            "NOEVIA_PROJECT_STORE_TOKEN",
+            Some("synthetic-unused-token-0123456789abcdef"),
+        )],
+    )
+    .await;
+    let (status, _, body) = send_json(
+        f_leaked.addr,
+        "POST",
+        "/api/chat",
+        Some(&f_leaked.jar),
+        Some(&f_leaked.csrf),
+        r#"{"chatId":"6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9621","message":"deferred-leaked","history":[]}"#,
+    )
+    .await;
+    assert_eq!(status, 502);
+    assert_eq!(body, UNAVAILABLE_BODY);
+    assert!(
+        f_leaked.node.hits.lock().unwrap().is_empty(),
+        "NOEVIA_FRONT_ONLY=1 must never relay to Node even if token is set: {:?}",
+        f_leaked.node.hits.lock().unwrap()
+    );
+
+    // 3. Paired mode (NOEVIA_FRONT_ONLY unset) with NOEVIA_PROJECT_STORE_TOKEN omitted -> 502, zero Node hits.
+    let f_paired_no_tok = spawn_front(false, &[("NOEVIA_FRONT_ONLY", None)]).await;
+    let (status, _, body) = send_json(
+        f_paired_no_tok.addr,
+        "POST",
+        "/api/chat",
+        Some(&f_paired_no_tok.jar),
+        Some(&f_paired_no_tok.csrf),
+        r#"{"chatId":"6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9622","message":"paired-no-token","history":[]}"#,
+    )
+    .await;
+    assert_eq!(status, 502);
+    assert_eq!(body, UNAVAILABLE_BODY);
+    assert!(
+        f_paired_no_tok.node.hits.lock().unwrap().is_empty(),
+        "paired relay without token must fail closed without contacting Node: {:?}",
+        f_paired_no_tok.node.hits.lock().unwrap()
+    );
+}

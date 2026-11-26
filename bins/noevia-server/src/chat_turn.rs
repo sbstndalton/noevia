@@ -71,25 +71,21 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     }
     let (mut parts, body) = req.into_parts();
     let creds = identity::creds_of(&parts);
+    let (gate_creds, gate_path) = (creds.clone(), path.clone());
     let layer = Arc::clone(&app.identity);
     let now = identity::now_ms();
-    let gated = tokio::task::spawn_blocking(move || layer.gate_blocking(&creds, &path, now)).await;
+    let gated =
+        tokio::task::spawn_blocking(move || layer.gate_blocking(&gate_creds, &gate_path, now))
+            .await;
     let authn = match gated {
         Ok(Ok(id)) => id,
         Ok(Err(rejection)) => return rejection.into_response(),
         Err(_) => return identity::Rejection::Unavailable.into_response(),
     };
-    let token = app.config.research.front_token().and_then(sensitive);
-    let (Some(token), Some(user)) = (token, sensitive(&authn.user.id)) else {
-        return unavailable();
-    };
     // Node's inference gate first: a call is counted only once the gate let it in.
     let lease = match chat_admission::admit(app, chat_admission::Gate::Chat).await {
         Ok(lease) => lease,
         Err(answer) => return *answer,
-    };
-    let Some(lease_id) = chat_admission::header_value(&lease) else {
-        return unavailable();
     };
     // The edge (chat_edge.rs), in routes/chat.cjs's order, the gate held: the budget before the body.
     let Some(limited) = chat_edge::charge(app, &authn.user.id) else {
@@ -154,6 +150,33 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     // in code_routes.rs `cowork`): a task it made must not be answered as lost, and a client that
     // leaves drops this future (and so the gate's lease) while the blocking start finishes on its
     // own. Then the gate is given back at once, before the answer: the task holds its own lease.
+    // Node-free boot (`NOEVIA_FRONT_ONLY=1`, sbstndalton/noevia#3307): with no Node process to
+    // run `workspace.get` on a new account's first request, create `users/<uuid>` here (with the
+    // legacy-claim and concurrent-deletion fence in `project_routes::ensure_account`) before
+    // native Cowork or native chat prepare runs.
+    if app.config.front_only {
+        if let Some(data_dir) = app.config.data_dir.as_deref() {
+            let missing = server_projects::store::user_dir(data_dir, &authn.user.id)
+                .is_ok_and(|d| !d.is_dir());
+            if missing {
+                let ensuring = crate::project_routes::ensure_account(
+                    app,
+                    data_dir,
+                    &creds,
+                    &path,
+                    now,
+                    &authn.user.id,
+                    authn.account_role == server_auth::Role::Admin,
+                );
+                let Some(ensured) = chat_admission::until_lost(&lease, ensuring).await else {
+                    return chat_admission::lost_answer(chat_admission::Gate::Chat);
+                };
+                if let Err(answer) = ensured {
+                    return *answer;
+                }
+            }
+        }
+    }
     if front_cowork(target, harness) {
         if let Some(answer) = crate::code_routes::cowork(app, &authn, &bytes).await {
             lease.release().await;
@@ -196,6 +219,24 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
             };
         }
     }
+    // Legacy relay to Core (`/internal/chat/turn` or `/internal/chat/cowork`, sbstndalton/noevia#3307):
+    // a front started without Node (`NOEVIA_FRONT_ONLY=1`) never relays to Node, and a paired front
+    // never relays without its per-start loopback secret (`NOEVIA_PROJECT_STORE_TOKEN`), the
+    // authenticated user header, and the admission lease header. Checking here lets native paths
+    // (`chat_admission`, `chat_edge`, `code_routes::cowork`, `chat_prepare_native`) serve in
+    // Node-free boot without needing `NOEVIA_PROJECT_STORE_TOKEN`, while still failing closed 502
+    // whenever a turn defers to Node.
+    if app.config.front_only {
+        return unavailable();
+    }
+    let token = app.config.research.front_token().and_then(sensitive);
+    let (Some(token), Some(user), Some(lease_id)) = (
+        token,
+        sensitive(&authn.user.id),
+        chat_admission::header_value(&lease),
+    ) else {
+        return unavailable();
+    };
     // Track R8 P7a: the request body again (shared, not copied), for the native preparation in
     // shadow (logs only).
     let bytes = bytes::Bytes::from(bytes);
