@@ -733,20 +733,29 @@ impl FrontGate {
     /// waiting by a running inference: the authority admits nothing new while one is owed, and what
     /// runs is ending ([`lease::Authority::try_recovery`]); Node's own count, which this replaces,
     /// never saw the front's inferences either.
+    ///
+    /// The check for a running inference and the take are one step (noevia#3287): the hold is set
+    /// under the authority's own lock, where an inference is counted, so none is counted between
+    /// the two. What keeps inferences out afterwards is the authority's lease, as before.
     fn hold(self: &Arc<Self>, recovery: bool) -> Result<Leave, HoldFault> {
         if self.held.load(Ordering::Acquire)
             || (self.barriers.load(Ordering::Acquire) > 0 && !recovery)
         {
             return Err(HoldFault::Busy { chat_active: false });
         }
-        if !recovery && self.authority.inferences() > 0 {
-            return Err(HoldFault::Busy { chat_active: true });
-        }
-        if self
-            .held
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
+        let take = || {
+            self.held
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        };
+        let taken = if recovery {
+            take()
+        } else {
+            self.authority
+                .if_no_inference(take)
+                .ok_or(HoldFault::Busy { chat_active: true })?
+        };
+        if !taken {
             return Err(HoldFault::Busy { chat_active: false });
         }
         let me = Arc::clone(self);
