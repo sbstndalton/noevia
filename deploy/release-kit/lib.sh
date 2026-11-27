@@ -241,6 +241,13 @@ kit_switch_requires() {
     "NOEVIA_RUST_CHAT_BRIDGES NOEVIA_RUST_USAGE_WRITES" \
     "CODE_ENGINE_RELAY_PORT NOEVIA_RUST_CODE_RELAY"
 }
+# Coupled rollback pairs (sbstndalton/noevia#3333): rolling back either key via rollback-switch.sh
+# automatically adds the partner when present in .env or web override so a coupled port-only state
+# (CODE_ENGINE_RELAY_PORT set without NOEVIA_RUST_CODE_RELAY=1 -> Node relay ON) is never left behind.
+kit_rollback_pairs() {
+  printf '%s\n' \
+    "NOEVIA_RUST_CODE_RELAY CODE_ENGINE_RELAY_PORT"
+}
 # kit_env_last <env-file> <key>: the value of the key's last assignment (`export ` prefix, spaces and quotes allowed), empty when absent.
 kit_env_last() {
   awk -v k="$2" '{ l = $0; sub(/^[ \t]+/, "", l); sub(/^export[ \t]+/, "", l); i = index(l, "="); if (i < 2) next
