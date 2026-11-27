@@ -68,6 +68,80 @@ pub fn native() -> bool {
     *ON.get_or_init(|| switch_on(std::env::var(SWITCH).ok().as_deref()))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BindState {
+    Pending,
+    Ready,
+    Failed,
+}
+
+fn bind_channel() -> &'static tokio::sync::watch::Sender<BindState> {
+    static TX: OnceLock<tokio::sync::watch::Sender<BindState>> = OnceLock::new();
+    TX.get_or_init(|| tokio::sync::watch::channel(BindState::Pending).0)
+}
+
+/// Whether this process intends to bind the in-app MCP listener on loopback (`NOEVIA_RUST_MCP_INTERNAL=1`
+/// with a valid plan and secrets key). Used by discovery (#3240/#3284) so its first pass waits briefly for
+/// the local bind instead of logging a startup race failure and falling back to a 30–90 s retry window.
+pub(crate) fn expect_bind(app: &crate::App) -> bool {
+    if !native() {
+        return false;
+    }
+    let internal = crate::mcp_discovery_backend::internal_server_url(&app.config.mcp);
+    let port = std::env::var("MCP_INTERNAL_PORT").ok();
+    let dav = std::env::var("COWORK_DAV_PORT").ok();
+    matches!(
+        plan(
+            port.as_deref(),
+            internal.as_deref(),
+            app.config.port,
+            dav.as_deref()
+        ),
+        Plan::Serve { .. }
+    ) && app
+        .mcp
+        .as_ref()
+        .and_then(|m| crate::mcp_discovery_backend::internal_token_key(m))
+        .is_some()
+}
+
+/// Whether `start()` has not yet reported `Ready` or `Failed`.
+pub(crate) fn bind_pending() -> bool {
+    *bind_channel().borrow() == BindState::Pending
+}
+
+/// Waits up to `timeout` for `start()` to finish binding the local in-app MCP listener.
+/// Returns `true` when bound (`Ready`), `false` on bind failure or timeout.
+pub(crate) async fn wait_bound(timeout: Duration) -> bool {
+    wait_bound_on(bind_channel(), timeout).await
+}
+
+async fn wait_bound_on(
+    tx: &tokio::sync::watch::Sender<BindState>,
+    timeout: Duration,
+) -> bool {
+    let mut rx = tx.subscribe();
+    let cur = *rx.borrow_and_update();
+    if cur != BindState::Pending {
+        return cur == BindState::Ready;
+    }
+    let ready =
+        match tokio::time::timeout(timeout, rx.wait_for(|s| *s != BindState::Pending)).await {
+            Ok(Ok(s)) => *s == BindState::Ready,
+            _ => false,
+        };
+    ready
+}
+
+struct BindGuard(bool);
+impl Drop for BindGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            let _ = bind_channel().send(BindState::Failed);
+        }
+    }
+}
+
 /// The strict `^1$` reading.
 pub fn switch_on(value: Option<&str>) -> bool {
     value == Some("1")
@@ -721,6 +795,7 @@ pub async fn start(
     app: &Arc<crate::App>,
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) -> Option<tokio::task::JoinHandle<()>> {
+    let mut guard = BindGuard(true);
     if !native() {
         return None;
     }
@@ -772,20 +847,45 @@ pub async fn start(
         header_read: Duration::from_secs(15),
         ..serve::Limits::default()
     };
-    Some(tokio::spawn(serve::serve_router(
+    let handle = tokio::spawn(serve::serve_router(
         listener,
         router(server, Some(Arc::clone(&app.code_net))),
         limits,
         async move {
             let _ = stop.wait_for(|s| *s).await;
         },
-    )))
+    ));
+    guard.0 = false;
+    let _ = bind_channel().send(BindState::Ready);
+    crate::mcp_discovery_backend::nudge_internal_bound(app);
+    Some(handle)
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn bind_wait_wakes_on_ready_and_failed() {
+        let (tx, _rx) = tokio::sync::watch::channel(BindState::Pending);
+        let tx2 = tx.clone();
+        let waiter = tokio::spawn(async move {
+            wait_bound_on(&tx2, Duration::from_secs(5)).await
+        });
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        let _ = tx.send(BindState::Ready);
+        assert!(waiter.await.unwrap());
+
+        let (txf, _rxf) = tokio::sync::watch::channel(BindState::Pending);
+        let txf2 = txf.clone();
+        let waiter_fail = tokio::spawn(async move {
+            wait_bound_on(&txf2, Duration::from_secs(5)).await
+        });
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        let _ = txf.send(BindState::Failed);
+        assert!(!waiter_fail.await.unwrap());
+    }
 
     #[test]
     fn the_switch_is_strict() {

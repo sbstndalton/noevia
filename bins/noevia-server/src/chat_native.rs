@@ -2041,8 +2041,8 @@ impl Host for FrontHost {
 
     async fn write_target(&self, name: &str, args: &str, chat_key: Option<&str>) -> Target {
         // Chat executor slice 2: a Drive write's target from this front's own Drive tools (NOEVIA_RUST_TOOL_EXEC
-        // with `drive`; None: core's bridge).
-        if self.app.config.tool_exec.drive {
+        // with `drive` or `mcp`; None: core's bridge).
+        if self.app.config.tool_exec.drive || self.app.config.tool_exec.mcp {
             if let Some(found) = crate::tool_runner::target(
                 &self.app,
                 &self.data_dir,

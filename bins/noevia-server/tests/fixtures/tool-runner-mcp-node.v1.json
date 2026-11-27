@@ -1,0 +1,880 @@
+{
+  "version": 1,
+  "coreHead": "4696025d",
+  "largeRows": [
+    {
+      "id": "row-0",
+      "title": "Synthetic item number 0 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-1",
+      "title": "Synthetic item number 1 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-2",
+      "title": "Synthetic item number 2 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-3",
+      "title": "Synthetic item number 3 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-4",
+      "title": "Synthetic item number 4 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-5",
+      "title": "Synthetic item number 5 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-6",
+      "title": "Synthetic item number 6 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-7",
+      "title": "Synthetic item number 7 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-8",
+      "title": "Synthetic item number 8 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-9",
+      "title": "Synthetic item number 9 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-10",
+      "title": "Synthetic item number 10 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-11",
+      "title": "Synthetic item number 11 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-12",
+      "title": "Synthetic item number 12 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-13",
+      "title": "Synthetic item number 13 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-14",
+      "title": "Synthetic item number 14 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-15",
+      "title": "Synthetic item number 15 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-16",
+      "title": "Synthetic item number 16 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-17",
+      "title": "Synthetic item number 17 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-18",
+      "title": "Synthetic item number 18 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-19",
+      "title": "Synthetic item number 19 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-20",
+      "title": "Synthetic item number 20 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-21",
+      "title": "Synthetic item number 21 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-22",
+      "title": "Synthetic item number 22 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-23",
+      "title": "Synthetic item number 23 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-24",
+      "title": "Synthetic item number 24 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-25",
+      "title": "Synthetic item number 25 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-26",
+      "title": "Synthetic item number 26 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-27",
+      "title": "Synthetic item number 27 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-28",
+      "title": "Synthetic item number 28 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-29",
+      "title": "Synthetic item number 29 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-30",
+      "title": "Synthetic item number 30 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-31",
+      "title": "Synthetic item number 31 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-32",
+      "title": "Synthetic item number 32 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-33",
+      "title": "Synthetic item number 33 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-34",
+      "title": "Synthetic item number 34 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-35",
+      "title": "Synthetic item number 35 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-36",
+      "title": "Synthetic item number 36 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-37",
+      "title": "Synthetic item number 37 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-38",
+      "title": "Synthetic item number 38 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-39",
+      "title": "Synthetic item number 39 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-40",
+      "title": "Synthetic item number 40 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-41",
+      "title": "Synthetic item number 41 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-42",
+      "title": "Synthetic item number 42 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-43",
+      "title": "Synthetic item number 43 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-44",
+      "title": "Synthetic item number 44 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-45",
+      "title": "Synthetic item number 45 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-46",
+      "title": "Synthetic item number 46 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-47",
+      "title": "Synthetic item number 47 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-48",
+      "title": "Synthetic item number 48 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-49",
+      "title": "Synthetic item number 49 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-50",
+      "title": "Synthetic item number 50 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-51",
+      "title": "Synthetic item number 51 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-52",
+      "title": "Synthetic item number 52 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-53",
+      "title": "Synthetic item number 53 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-54",
+      "title": "Synthetic item number 54 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-55",
+      "title": "Synthetic item number 55 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-56",
+      "title": "Synthetic item number 56 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-57",
+      "title": "Synthetic item number 57 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-58",
+      "title": "Synthetic item number 58 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-59",
+      "title": "Synthetic item number 59 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-60",
+      "title": "Synthetic item number 60 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-61",
+      "title": "Synthetic item number 61 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-62",
+      "title": "Synthetic item number 62 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-63",
+      "title": "Synthetic item number 63 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-64",
+      "title": "Synthetic item number 64 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-65",
+      "title": "Synthetic item number 65 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-66",
+      "title": "Synthetic item number 66 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-67",
+      "title": "Synthetic item number 67 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-68",
+      "title": "Synthetic item number 68 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-69",
+      "title": "Synthetic item number 69 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-70",
+      "title": "Synthetic item number 70 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-71",
+      "title": "Synthetic item number 71 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-72",
+      "title": "Synthetic item number 72 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-73",
+      "title": "Synthetic item number 73 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-74",
+      "title": "Synthetic item number 74 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-75",
+      "title": "Synthetic item number 75 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-76",
+      "title": "Synthetic item number 76 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-77",
+      "title": "Synthetic item number 77 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-78",
+      "title": "Synthetic item number 78 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-79",
+      "title": "Synthetic item number 79 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-80",
+      "title": "Synthetic item number 80 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-81",
+      "title": "Synthetic item number 81 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-82",
+      "title": "Synthetic item number 82 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-83",
+      "title": "Synthetic item number 83 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-84",
+      "title": "Synthetic item number 84 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-85",
+      "title": "Synthetic item number 85 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-86",
+      "title": "Synthetic item number 86 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-87",
+      "title": "Synthetic item number 87 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-88",
+      "title": "Synthetic item number 88 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-89",
+      "title": "Synthetic item number 89 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-90",
+      "title": "Synthetic item number 90 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-91",
+      "title": "Synthetic item number 91 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-92",
+      "title": "Synthetic item number 92 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-93",
+      "title": "Synthetic item number 93 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-94",
+      "title": "Synthetic item number 94 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-95",
+      "title": "Synthetic item number 95 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-96",
+      "title": "Synthetic item number 96 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-97",
+      "title": "Synthetic item number 97 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-98",
+      "title": "Synthetic item number 98 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-99",
+      "title": "Synthetic item number 99 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-100",
+      "title": "Synthetic item number 100 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-101",
+      "title": "Synthetic item number 101 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-102",
+      "title": "Synthetic item number 102 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-103",
+      "title": "Synthetic item number 103 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-104",
+      "title": "Synthetic item number 104 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-105",
+      "title": "Synthetic item number 105 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-106",
+      "title": "Synthetic item number 106 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-107",
+      "title": "Synthetic item number 107 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-108",
+      "title": "Synthetic item number 108 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-109",
+      "title": "Synthetic item number 109 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-110",
+      "title": "Synthetic item number 110 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-111",
+      "title": "Synthetic item number 111 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-112",
+      "title": "Synthetic item number 112 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-113",
+      "title": "Synthetic item number 113 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-114",
+      "title": "Synthetic item number 114 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    },
+    {
+      "id": "row-115",
+      "title": "Synthetic item number 115 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-0",
+      "emptyField": null
+    },
+    {
+      "id": "row-116",
+      "title": "Synthetic item number 116 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-1",
+      "emptyField": null
+    },
+    {
+      "id": "row-117",
+      "title": "Synthetic item number 117 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-2",
+      "emptyField": null
+    },
+    {
+      "id": "row-118",
+      "title": "Synthetic item number 118 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-3",
+      "emptyField": null
+    },
+    {
+      "id": "row-119",
+      "title": "Synthetic item number 119 with enough padding text to exceed the eight thousand char cap",
+      "folder": "/qa/folder-4",
+      "emptyField": null
+    }
+  ],
+  "cases": [
+    {
+      "id": "ok",
+      "name": "qa_ok",
+      "args": {
+        "note": "hello"
+      },
+      "route": "srv1",
+      "editTarget": null,
+      "text": "saved:hello",
+      "failed": false,
+      "notRun": false
+    },
+    {
+      "id": "is_error",
+      "name": "qa_is_error",
+      "args": {},
+      "route": "srv1",
+      "editTarget": null,
+      "text": "ERROR from tool: disk full",
+      "failed": true,
+      "notRun": false
+    },
+    {
+      "id": "empty",
+      "name": "qa_empty",
+      "args": {},
+      "route": "srv1",
+      "editTarget": null,
+      "text": "(the tool returned no output)",
+      "failed": false,
+      "notRun": false
+    },
+    {
+      "id": "structured",
+      "name": "qa_structured",
+      "args": {},
+      "route": "srv1",
+      "editTarget": null,
+      "text": "{\"ok\":true,\"count\":3}",
+      "failed": false,
+      "notRun": false
+    },
+    {
+      "id": "large_reduced",
+      "name": "qa_large",
+      "args": {},
+      "route": "srv1",
+      "editTarget": null,
+      "text": "[120 records, tab-separated, first line is the column names; 1 column(s) omitted because they were empty in every record: emptyField]\n[showing 72 of 120 records; 48 omitted to fit. Narrow the query if you need them.]\nid\ttitle\tfolder\nrow-0\tSynthetic item number 0 with enough padding text to exceed the eight thousand char cap\t/qa/folder-0\nrow-1\tSynthetic item number 1 with enough padding text to exceed the eight thousand char cap\t/qa/folder-1\nrow-2\tSynthetic item number 2 with enough padding text to exceed the eight thousand char cap\t/qa/folder-2\nrow-3\tSynthetic item number 3 with enough padding text to exceed the eight thousand char cap\t/qa/folder-3\nrow-4\tSynthetic item number 4 with enough padding text to exceed the eight thousand char cap\t/qa/folder-4\nrow-5\tSynthetic item number 5 with enough padding text to exceed the eight thousand char cap\t/qa/folder-0\nrow-6\tSynthetic item number 6 with enough padding text to exceed the eight thousand char cap\t/qa/folder-1\nrow-7\tSynthetic item number 7 with enough padding text to exceed the eight thousand char cap\t/qa/folder-2\nrow-8\tSynthetic item number 8 with enough padding text to exceed the eight thousand char cap\t/qa/folder-3\nrow-9\tSynthetic item number 9 with enough padding text to exceed the eight thousand char cap\t/qa/folder-4\nrow-10\tSynthetic item number 10 with enough padding text to exceed the eight thousand char cap\t/qa/folder-0\nrow-11\tSynthetic item number 11 with enough padding text to exceed the eight thousand char cap\t/qa/folder-1\nrow-12\tSynthetic item number 12 with enough padding text to exceed the eight thousand char cap\t/qa/folder-2\nrow-13\tSynthetic item number 13 with enough padding text to exceed the eight thousand char cap\t/qa/folder-3\nrow-14\tSynthetic item number 14 with enough padding text to exceed the eight thousand char cap\t/qa/folder-4\nrow-15\tSynthetic item number 15 with enough padding text to exceed the eight thousand char cap\t/qa/folder-0\nrow-16\tSynthetic item number 16 with enough padding text to exceed the eight thousand char cap\t/qa/folder-1\nrow-17\tSynthetic item number 17 with enough padding text to exceed the eight thousand char cap\t/qa/folder-2\nrow-18\tSynthetic item number 18 with enough padding text to exceed the eight thousand char cap\t/qa/folder-3\nrow-19\tSynthetic item number 19 with enough padding text to exceed the eight thousand char cap\t/qa/folder-4\nrow-20\tSynthetic item number 20 with enough padding text to exceed the eight thousand char cap\t/qa/folder-0\nrow-21\tSynthetic item number 21 with enough padding text to exceed the eight thousand char cap\t/qa/folder-1\nrow-22\tSynthetic item number 22 with enough padding text to exceed the eight thousand char cap\t/qa/folder-2\nrow-23\tSynthetic item number 23 with enough padding text to exceed the eight thousand char cap\t/qa/folder-3\nrow-24\tSynthetic item number 24 with enough padding text to exceed the eight thousand char cap\t/qa/folder-4\nrow-25\tSynthetic item number 25 with enough padding text to exceed the eight thousand char cap\t/qa/folder-0\nrow-26\tSynthetic item number 26 with enough padding text to exceed the eight thousand char cap\t/qa/folder-1\nrow-27\tSynthetic item number 27 with enough padding text to exceed the eight thousand char cap\t/qa/folder-2\nrow-28\tSynthetic item number 28 with enough padding text to exceed the eight thousand char cap\t/qa/folder-3\nrow-29\tSynthetic item number 29 with enough padding text to exceed the eight thousand char cap\t/qa/folder-4\nrow-30\tSynthetic item number 30 with enough padding text to exceed the eight thousand char cap\t/qa/folder-0\nrow-31\tSynthetic item number 31 with enough padding text to exceed the eight thousand char cap\t/qa/folder-1\nrow-32\tSynthetic item number 32 with enough padding text to exceed the eight thousand char cap\t/qa/folder-2\nrow-33\tSynthetic item number 33 with enough padding text to exceed the eight thousand char cap\t/qa/folder-3\nrow-34\tSynthetic item number 34 with enough padding text to exceed the eight thousand char cap\t/qa/folder-4\nrow-35\tSynthetic item number 35 with enough padding text to exceed the eight thousand char cap\t/qa/folder-0\nrow-36\tSynthetic item number 36 with enough padding text to exceed the eight thousand char cap\t/qa/folder-1\nrow-37\tSynthetic item number 37 with enough padding text to exceed the eight thousand char cap\t/qa/folder-2\nrow-38\tSynthetic item number 38 with enough padding text to exceed the eight thousand char cap\t/qa/folder-3\nrow-39\tSynthetic item number 39 with enough padding text to exceed the eight thousand char cap\t/qa/folder-4\nrow-40\tSynthetic item number 40 with enough padding text to exceed the eight thousand char cap\t/qa/folder-0\nrow-41\tSynthetic item number 41 with enough padding text to exceed the eight thousand char cap\t/qa/folder-1\nrow-42\tSynthetic item number 42 with enough padding text to exceed the eight thousand char cap\t/qa/folder-2\nrow-43\tSynthetic item number 43 with enough padding text to exceed the eight thousand char cap\t/qa/folder-3\nrow-44\tSynthetic item number 44 with enough padding text to exceed the eight thousand char cap\t/qa/folder-4\nrow-45\tSynthetic item number 45 with enough padding text to exceed the eight thousand char cap\t/qa/folder-0\nrow-46\tSynthetic item number 46 with enough padding text to exceed the eight thousand char cap\t/qa/folder-1\nrow-47\tSynthetic item number 47 with enough padding text to exceed the eight thousand char cap\t/qa/folder-2\nrow-48\tSynthetic item number 48 with enough padding text to exceed the eight thousand char cap\t/qa/folder-3\nrow-49\tSynthetic item number 49 with enough padding text to exceed the eight thousand char cap\t/qa/folder-4\nrow-50\tSynthetic item number 50 with enough padding text to exceed the eight thousand char cap\t/qa/folder-0\nrow-51\tSynthetic item number 51 with enough padding text to exceed the eight thousand char cap\t/qa/folder-1\nrow-52\tSynthetic item number 52 with enough padding text to exceed the eight thousand char cap\t/qa/folder-2\nrow-53\tSynthetic item number 53 with enough padding text to exceed the eight thousand char cap\t/qa/folder-3\nrow-54\tSynthetic item number 54 with enough padding text to exceed the eight thousand char cap\t/qa/folder-4\nrow-55\tSynthetic item number 55 with enough padding text to exceed the eight thousand char cap\t/qa/folder-0\nrow-56\tSynthetic item number 56 with enough padding text to exceed the eight thousand char cap\t/qa/folder-1\nrow-57\tSynthetic item number 57 with enough padding text to exceed the eight thousand char cap\t/qa/folder-2\nrow-58\tSynthetic item number 58 with enough padding text to exceed the eight thousand char cap\t/qa/folder-3\nrow-59\tSynthetic item number 59 with enough padding text to exceed the eight thousand char cap\t/qa/folder-4\nrow-60\tSynthetic item number 60 with enough padding text to exceed the eight thousand char cap\t/qa/folder-0\nrow-61\tSynthetic item number 61 with enough padding text to exceed the eight thousand char cap\t/qa/folder-1\nrow-62\tSynthetic item number 62 with enough padding text to exceed the eight thousand char cap\t/qa/folder-2\nrow-63\tSynthetic item number 63 with enough padding text to exceed the eight thousand char cap\t/qa/folder-3\nrow-64\tSynthetic item number 64 with enough padding text to exceed the eight thousand char cap\t/qa/folder-4\nrow-65\tSynthetic item number 65 with enough padding text to exceed the eight thousand char cap\t/qa/folder-0\nrow-66\tSynthetic item number 66 with enough padding text to exceed the eight thousand char cap\t/qa/folder-1\nrow-67\tSynthetic item number 67 with enough padding text to exceed the eight thousand char cap\t/qa/folder-2\nrow-68\tSynthetic item number 68 with enough padding text to exceed the eight thousand char cap\t/qa/folder-3\nrow-69\tSynthetic item number 69 with enough padding text to exceed the eight thousand char cap\t/qa/folder-4\nrow-70\tSynthetic item number 70 with enough padding text to exceed the eight thousand char cap\t/qa/folder-0\nrow-71\tSynthetic item number 71 with enough padding text to exceed the eight thousand char cap\t/qa/folder-1",
+      "failed": false,
+      "notRun": false
+    },
+    {
+      "id": "http_500",
+      "name": "qa_http_500",
+      "args": {},
+      "route": "srv1",
+      "editTarget": null,
+      "text": "ERROR calling qa_http_500: tool call failed (HTTP 500)",
+      "failed": false,
+      "notRun": false
+    },
+    {
+      "id": "unknown_on_server",
+      "name": "qa_ok",
+      "args": {},
+      "route": "srv2",
+      "editTarget": null,
+      "text": "ERROR: unknown tool \"qa_ok\" on MCP server \"srv2\"",
+      "failed": true,
+      "notRun": false
+    },
+    {
+      "id": "ambiguous_unrouted",
+      "name": "qa_ambig",
+      "args": {},
+      "route": null,
+      "editTarget": null,
+      "text": "ERROR: tool \"qa_ambig\" is offered by more than one MCP server, so it was not run.",
+      "failed": true,
+      "notRun": false
+    },
+    {
+      "id": "disambiguated_s2",
+      "name": "qa_ambig",
+      "args": {},
+      "route": "srv2",
+      "editTarget": null,
+      "text": "from-s2",
+      "failed": false,
+      "notRun": false
+    },
+    {
+      "id": "edit_target_non_internal",
+      "name": "qa_ok",
+      "args": {},
+      "route": "srv1",
+      "editTarget": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "text": "ERROR: qa_ok was approved as a project file edit, but \"qa_ok\" was offered by MCP server \"srv1\"; it was not run.",
+      "failed": true,
+      "notRun": false
+    },
+    {
+      "id": "not_allowed",
+      "name": "qa_ok",
+      "args": {},
+      "route": "srv1",
+      "editTarget": null,
+      "text": "ERROR: tool \"qa_ok\" is not enabled for this project",
+      "failed": true,
+      "notRun": false
+    },
+    {
+      "id": "nextcloud_allowed",
+      "name": "nc_list",
+      "args": {},
+      "route": "nextcloud",
+      "editTarget": null,
+      "text": "nc:nc_list:auth=true:uid=u1",
+      "failed": false,
+      "notRun": false
+    },
+    {
+      "id": "nextcloud_disallowed_origin",
+      "name": "nc_list",
+      "args": {},
+      "route": "nextcloud",
+      "editTarget": null,
+      "text": "ERROR: this tool needs your Nextcloud account. Connect Nextcloud in Settings → Storage, then try again. (If it is already connected, the administrator has not listed its address in MCP_NEXTCLOUD_ORIGINS.)",
+      "failed": true,
+      "notRun": false
+    },
+    {
+      "id": "fenced_closed",
+      "name": "qa_ok",
+      "args": {},
+      "route": "srv1",
+      "editTarget": null,
+      "text": "ERROR: The permission changed before the write was sent; tool was not run. Ask again.",
+      "failed": true,
+      "notRun": true
+    },
+    {
+      "id": "http_429",
+      "name": "qa_http_429",
+      "args": {},
+      "route": "srv1",
+      "editTarget": null,
+      "text": "ERROR: qa_http_429 was rate limited by its provider (HTTP 429). This is retryable, but not now: wait about 12 s before calling it again. Answer from the results you already have, or say the search is rate limited.",
+      "failed": true,
+      "notRun": false
+    }
+  ]
+}

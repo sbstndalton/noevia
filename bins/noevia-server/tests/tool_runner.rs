@@ -569,7 +569,7 @@ fn both_switches_are_off_by_default_strict_and_never_echo_a_value() {
     for (key, bad) in [
         (tool_runner::SWITCH, "1"),
         (tool_runner::SWITCH, "qa-secret-value"),
-        (tool_runner::SWITCH, "drive,mcp"),
+        (tool_runner::SWITCH, "drive,unknown"),
         (noevia_server::chat_grants::SWITCH, "true"),
         (noevia_server::chat_grants::SWITCH, "qa-secret-value"),
     ] {
