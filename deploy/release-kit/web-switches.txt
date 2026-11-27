@@ -59,7 +59,7 @@ NOEVIA_RUST_EMBEDDING_OWNER ^1$ front
 NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS ^1$ front
 NOEVIA_RUST_MACHINE_PROBES ^1$ front
 NOEVIA_RUST_MAINT_AUTHORITY ^1$ front
-NOEVIA_RUST_TOOL_EXEC ^(drive|page-save|drive,page-save|page-save,drive)$ front
+NOEVIA_RUST_TOOL_EXEC ^(drive|page-save|mcp|drive,(page-save|mcp)|page-save,(drive|mcp)|mcp,(drive|page-save)|drive,(page-save,mcp|mcp,page-save)|page-save,(drive,mcp|mcp,drive)|mcp,(drive,page-save|page-save,drive))$ front
 NOEVIA_RUST_CHAT_GRANTS ^1$ front
 NOEVIA_RUST_ADMISSION_AUTHORITY ^1$ front
 NOEVIA_RUST_DOWNLOAD_TRACKER ^1$ front
