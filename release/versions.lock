@@ -30,8 +30,8 @@
 # ARG NOEVIA_RS_SHA256 (CI checks): assemble-release.sh fetches noevia-rs into the release tree's
 # rs/, and build/web.Dockerfile builds the Rust front (bins/noevia-server, NOEVIA_FRONT=rust) from
 # it. A ref from before bins/noevia-server builds a web image without the front.
-NOEVIA_RS_REF=70d51bf14d117bb541c1a1ca3f194e90dca5943e
-NOEVIA_RS_SHA256=653b84688e998e5c101f8ba8f5f751d1845332dc466056d42c92f504fcb34481
+NOEVIA_RS_REF=d12b30ba7a89d118b32a615601459213ab6b75de
+NOEVIA_RS_SHA256=1b18ebcb89e930140fca9e9bad92873d090bcb461ec3cba52803e24b5ab05141
 NOEVIA_WEB_REF=7abaef9919842d808bdefd55083af3acf0290004
 NOEVIA_WEB_SHA256=da7c0523ff42f66264d9f18fc62079d92b3e489b1d44068b4b03debe8d660a2a
 NOEVIA_CORE_REF=4696025ded3280ecce0f946a77358dcf8dfd9411
