@@ -22,7 +22,7 @@ const T1 = '1'.repeat(32);
 /** A scripted front (turn_fence_routes.rs): newest token per chat, its own revokes with held approvals weighed there. */
 function fakeFront(clock) {
   const newest = new Map(), turnOf = new Map(), revokedAt = new Map(), calls = [];
-  const ctl = { down: false, openForced: null, owns: true };
+  const ctl = { down: false, openForced: null, owns: true, revokeBody: null };
   const key = (u, c) => JSON.stringify([u, c]);
   const call = async (op, payload) => {
     calls.push({ op, payload: { ...payload } });
@@ -41,12 +41,18 @@ function fakeFront(clock) {
       return ok({ open: ctl.openForced ?? (newest.get(k) === payload.token && !revoked), windowMs: 2000 });
     }
     if (op === 'revoke') {
+      if (ctl.revokeBody !== null) return ok(ctl.revokeBody);
       revokedAt.set(k, Math.max(revokedAt.get(k) ?? 0, payload.at ?? clock.wall));
       return ok({ revoked: true });
     }
     return { status: 400, body: {}, capability: front.CAPABILITY };
   };
-  return { call, calls, ctl };
+  /** Simulates a front process restart: wipes all in-memory turn tokens and revoke records. */
+  const restart = ({ owns = ctl.owns } = {}) => {
+    newest.clear(); turnOf.clear(); revokedAt.clear();
+    ctl.owns = owns;
+  };
+  return { call, calls, ctl, restart };
 }
 
 /** `heard`: whether the front's ownership word has been heard once (core drops its revoke copy only after). */
@@ -78,19 +84,19 @@ test('the switch is strict: only "1" owns the fences, and only beside TURN_FENCE
   front.setActiveForTest(null);
 });
 
-test('owned: no revoke and no turn is recorded in Node (turn-fence.cjs) by any revoke path', async () => {
+test('owned: no turn is recorded in Node (turn-fence.cjs), while every revoke path keeps a local hold-window copy (#3282)', async () => {
   const { owner, f } = await setup({ owned: true });
-  const before = localState();
+  const beforeTurns = turnFenceLocal.size();
   const reg = require('./rust-approval-registry.cjs').createApprovalRegistry({
     approvals: async () => ({ status: 200, body: { revoked: true } }), frontFence: owner,
   });
-  // 1. the user-facing revoke: confirmed only by the front, nothing recorded here
+  // 1. the user-facing revoke: confirmed by the front AND copied locally for HELD_TTL_MS
   assert.equal(await reg.revokeChatGrant('qa-user', 'qa-chat-a'), true);
   // 2. the front's own revoke acknowledged here (project deletion: account-wide, and one chat)
   assert.equal(reg.frontRevoked('qa-user', 'qa-chat-a'), true);
   assert.equal(reg.frontRevoked('qa-user', null), true);
   await new Promise((r) => setImmediate(r));
-  // 3. a turn start
+  // 3. a turn start: turn tokens remain front-only
   assert.ok(await owner.start('qa-user', 'qa-chat-a', T1));
   // 4. the native revoke bridge
   const handle = native.createToolBridge({
@@ -105,8 +111,9 @@ test('owned: no revoke and no turn is recorded in Node (turn-fence.cjs) by any r
   const res = new EventEmitter(); res.end = () => {};
   await handle(req, res);
   assert.equal(res.status ?? res.statusCode, 200);
-  assert.deepEqual(localState(), before, 'turn-fence.cjs holds nothing');
-  // ...and the front was told each of the revokes (it is the holder)
+  assert.equal(turnFenceLocal.size(), beforeTurns, 'turn-fence.cjs holds no turn tokens');
+  assert.ok(turnFenceLocal.revocations() > 0, 'local hold-window revoke copy kept for #3282');
+  // ...and the front was told each of the revokes
   assert.ok(f.calls.filter((c) => c.op === 'revoke').length >= 3, JSON.stringify(f.calls.map((c) => c.op)));
 });
 
@@ -325,5 +332,122 @@ test('the front owned the fences, then went down or came back without the switch
     await handle(req, res);
     grew('native bridge');
     assert.equal(turnFenceLocal.heldInForce(`qa-${mode}`, 'qa-r3', at, later()), false, `${mode}: bridge: held approval lapses`);
+  }
+});
+
+
+test('#3282 (R1): front restart within HELD_TTL_MS (with CHAT_FENCE off OR on) drops turn tokens AND still lapses a revoked held approval', async () => {
+  for (const restartOwns of [false, true]) {
+    const user = `qa-r1-${restartOwns ? 'on' : 'off'}`;
+    const chat = 'qa-chat-r1';
+    const { owner, clock, f } = await setup({ owned: true });
+    assert.equal(owner.owned, true);
+    const tok1 = await owner.start(user, chat, T1);
+    assert.ok(tok1);
+    const approvedAt = clock.wall - 1000;
+    // Before revoke: held approval is open.
+    const tBefore = await owner.check(user, chat, tok1, approvedAt);
+    assert.ok(tBefore && owner.fence(tBefore, { held: { approvedAt } }).open());
+    // Revoke while front owns the fences.
+    assert.equal(await owner.revoke(user, chat, clock.wall), true);
+    assert.equal(owner.owned, true);
+
+    // Front restarts 30 s later (inside HELD_TTL_MS = 5 min), losing all in-memory state.
+    clock.wall += 30_000;
+    clock.t += 30_000;
+    f.restart({ owns: restartOwns });
+
+    // 1. Old turn token is dropped by the front restart (check returns null / closed).
+    assert.equal(await owner.check(user, chat, tok1, approvedAt), null, `restart(owns=${restartOwns}): old token must be dropped`);
+    assert.equal(owner.owned, restartOwns);
+
+    // 2. Even if a fresh turn starts on the restarted front (whose memory has NO revoke record) and the front
+    // answers open:true, Node's local hold-window copy still lapses the held approval answered before the revoke!
+    const tok2 = await owner.start(user, chat, '2'.repeat(32));
+    assert.ok(tok2);
+    const tAfter = await owner.check(user, chat, tok2, approvedAt);
+    assert.ok(tAfter, 'restarted front forgot the revoke and answered open');
+    assert.equal(
+      owner.fence(tAfter, { held: { approvedAt } }).open(),
+      false,
+      `restart(owns=${restartOwns}): local hold-window copy must still lapse held approval answered before revoke`,
+    );
+    assert.equal(
+      turnFenceLocal.heldInForce(user, chat, approvedAt, clock.wall),
+      false,
+      `restart(owns=${restartOwns}): turnFenceLocal must still hold the revoke`,
+    );
+
+    // 3. A brand-new held approval answered AFTER the revoke is still allowed on the new turn.
+    const freshApprovedAt = clock.wall - 100;
+    const tFresh = await owner.check(user, chat, tok2, freshApprovedAt);
+    assert.ok(tFresh && owner.fence(tFresh, { held: { approvedAt: freshApprovedAt } }).open());
+  }
+});
+
+test('#3282 (R1): frontRevoked and native revoke bridge also survive a front restart inside HELD_TTL_MS', async () => {
+  const user = 'qa-r1-paths';
+  const { owner, clock, f } = await setup({ owned: true });
+  const reg = require('./rust-approval-registry.cjs').createApprovalRegistry({
+    approvals: async () => ({ status: 200, body: { revoked: true } }),
+    frontFence: owner,
+    fenceNow: () => clock.wall,
+  });
+  const approvedAt = clock.wall - 500;
+  // Front relay revoke (e.g., chat delete) while owned=true: must record locally SYNCHRONOUSLY before any microtask.
+  assert.equal(reg.frontRevoked(user, 'qa-chat-relay'), true);
+  assert.equal(turnFenceLocal.heldInForce(user, 'qa-chat-relay', approvedAt, clock.wall), false, 'frontRevoked must record locally synchronously');
+  // Native bridge revoke while owned=true.
+  const handle = native.createToolBridge({
+    secret: SECRET, json: (res, status, body) => { res.status = status; res.body = body; },
+    readJson: async (req) => req.body, asUser: async (_u, fn) => fn(),
+    getProject: () => null, executeToolCall: async () => 'unused', recordToolUse() {},
+    currentWorkspace: () => ({ dir: WS, userId: user }), currentUser: () => ({ id: user }),
+    revokeChatGrant: async () => true, isWriteTool: () => true, log: () => {}, now: () => clock.wall,
+  });
+  const req = new EventEmitter();
+  Object.assign(req, { url: native.REVOKE_PATH, method: 'POST', body: { user, chat: 'qa-chat-bridge' }, socket: { remoteAddress: '127.0.0.1' }, headers: { 'x-noevia-store-token': SECRET } });
+  const res = new EventEmitter(); res.end = () => {};
+  await handle(req, res);
+  assert.equal(res.status ?? res.statusCode, 200);
+
+  // Restart front with CHAT_FENCE off inside the hold window.
+  clock.wall += 60_000;
+  clock.t += 60_000;
+  f.restart({ owns: false });
+  assert.equal(turnFenceLocal.heldInForce(user, 'qa-chat-relay', approvedAt, clock.wall), false, 'relay revoke survived restart');
+  assert.equal(turnFenceLocal.heldInForce(user, 'qa-chat-bridge', approvedAt, clock.wall), false, 'bridge revoke survived restart');
+});
+
+test('#3283 (R2): front 200 with OWNER_HEADER and revoked !== true still records the revoke locally', async () => {
+  for (const [label, badBody] of [['revoked-false', { revoked: false }], ['missing-revoked', {}], ['revoked-string', { revoked: 'true' }]]) {
+    const user = `qa-r2-${label}`;
+    const chat = 'qa-chat-r2';
+    const { owner, clock, f } = await setup({ owned: true });
+    const token = await owner.start(user, chat, T1);
+    assert.ok(token);
+    const approvedAt = clock.wall - 500;
+    assert.equal(owner.owned, true);
+
+    // Front answers 200 + x-noevia-fence-owner: 1, but revoked !== true (and did NOT record it in front memory).
+    f.ctl.revokeBody = badBody;
+    const confirmed = await owner.revoke(user, chat, clock.wall);
+    assert.equal(confirmed, false, `${label}: revoke() must return false when body.revoked !== true`);
+    assert.equal(owner.owned, true, `${label}: front still sent OWNER_HEADER`);
+    f.ctl.revokeBody = null;
+
+    // Even though the front did not record the revoke and answers open:true, Node recorded it locally!
+    assert.equal(
+      turnFenceLocal.heldInForce(user, chat, approvedAt, clock.wall + 100),
+      false,
+      `${label}: revoke must be recorded locally even on 200+OWNER_HEADER with revoked!==true`,
+    );
+    const ticket = await owner.check(user, chat, token, approvedAt);
+    assert.ok(ticket, 'front had no record and answered open');
+    assert.equal(
+      owner.fence(ticket, { held: { approvedAt } }).open(),
+      false,
+      `${label}: write fence must close via local revoke copy`,
+    );
   }
 });
