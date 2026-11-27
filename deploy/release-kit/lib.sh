@@ -446,22 +446,48 @@ kit_quiet() {
   done
 }
 
-# kit_switch_swk <web-switches.txt> [env-file] [extra-switches-file] (noevia#3313):
-# Derive the extended-regex SWK allow-list dynamically from web-switches.txt plus any live switch keys in
-# <env-file> / <extra-switches-file> (e.g. prop/switches.txt), so NOEVIA_RUST_ADMISSION_LATCH,
-# NOEVIA_RUST_LOAD_REFUSAL, and future live switches are never silently missed by switchset.sh, qual.sh,
-# diag-full.sh, or port4.sh. Prints only valid uppercase key names joined by "|", never values or secrets.
-kit_switch_swk() {
-  local ws=${1:?web-switches.txt} envf=${2:-} extra=${3:-} swk
+# Legacy retired port-switch keys that older qual/diag-full renders still strip under SW=unset.
+_kit_legacy_port_switches() {
+  printf '%s\n' AUTOTUNE_RUNNER_IMPL NOEVIA_RUST_KIWIX_TOOLS NOEVIA_RUST_EMBEDDING_ADMIN NOEVIA_RUST_BROWSER NOEVIA_RUST_CURRENT_TIME NOEVIA_RUST_INAPP_WRITES NOEVIA_RUST_COWORK
+}
+
+# kit_switch_swk_port <web-switches.txt>:
+# Derive the port-switch regex (web-switches.txt keys plus legacy retired port keys) used by qual.sh and
+# diag-full.sh under SW=unset. Fails closed if web-switches.txt is unreadable.
+kit_switch_swk_port() {
+  local ws=${1:?web-switches.txt} swk
+  [ -r "$ws" ] || return 1
   swk=$(
     {
-      if [ -r "$ws" ]; then awk '!/^[[:space:]]*(#|$)/ {print $1}' "$ws"; fi
+      awk '!/^[[:space:]]*(#|$)/ {print $1}' "$ws"
+      _kit_legacy_port_switches
+    } | grep -E '^[A-Z0-9_]+$' | LC_ALL=C sort -u | paste -sd'|' -
+  )
+  [ -n "$swk" ] || return 1
+  printf '%s\n' "$swk"
+}
+
+# kit_switch_swk [--with-legacy] <web-switches.txt> [env-file] [extra-switches-file] (noevia#3313, PB25):
+# Derive the extended-regex SWK allow-list dynamically from web-switches.txt plus any live switch keys in
+# <env-file> / <extra-switches-file> (e.g. prop/switches.txt), so NOEVIA_RUST_NODE_PRESENCE_EAGER,
+# NOEVIA_RUST_ADMISSION_LATCH, NOEVIA_RUST_LOAD_REFUSAL, and future live switches are never silently missed
+# by switchset.sh, qual.sh, diag-full.sh, or port4.sh. Fails closed if web-switches.txt is unreadable and
+# filters both env-file and extra-switches-file to known switch key prefixes (never values or secrets).
+kit_switch_swk() {
+  local with_legacy=0
+  if [ "${1:-}" = --with-legacy ]; then with_legacy=1; shift; fi
+  local ws=${1:?web-switches.txt} envf=${2:-} extra=${3:-} swk
+  [ -r "$ws" ] || return 1
+  swk=$(
+    {
+      awk '!/^[[:space:]]*(#|$)/ {print $1}' "$ws"
+      if [ "$with_legacy" = 1 ]; then _kit_legacy_port_switches; fi
       if [ -n "$envf" ] && [ -r "$envf" ]; then
         grep -E '^(export[[:space:]]+)?(NOEVIA_(RUST|CHAT|CODE)_[A-Z0-9_]+|AUTOTUNE_RUNNER_IMPL|CODE_ENGINE_RELAY_PORT)=' "$envf" \
           | sed -E 's/^export[[:space:]]+//' | cut -d= -f1 || true
       fi
       if [ -n "$extra" ] && [ -r "$extra" ]; then
-        grep -E '^[A-Z0-9_]+=' "$extra" | cut -d= -f1 || true
+        grep -E '^(NOEVIA_(RUST|CHAT|CODE)_[A-Z0-9_]+|AUTOTUNE_RUNNER_IMPL|CODE_ENGINE_RELAY_PORT)=' "$extra" | cut -d= -f1 || true
       fi
     } | grep -E '^[A-Z0-9_]+$' | LC_ALL=C sort -u | paste -sd'|' -
   )

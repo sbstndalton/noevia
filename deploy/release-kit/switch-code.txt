@@ -32,3 +32,4 @@ NOEVIA_RUST_CHAT_GRANTS rs/bins/noevia-server/src/chat_grants.rs pub const SWITC
 NOEVIA_RUST_ADMISSION_AUTHORITY rs/bins/noevia-server/src/model_maint/machine_turns.rs pub const SWITCH: &str = "NOEVIA_RUST_ADMISSION_AUTHORITY";
 NOEVIA_RUST_DOWNLOAD_TRACKER rs/bins/noevia-server/src/model_downloads_native.rs pub const SWITCH: &str = "NOEVIA_RUST_DOWNLOAD_TRACKER";
 NOEVIA_RUST_MODEL_STATE_FORGET rs/bins/noevia-server/src/model_maint/model_state.rs pub const FORGET_SWITCH: &str = "NOEVIA_RUST_MODEL_STATE_FORGET";
+NOEVIA_RUST_NODE_PRESENCE_EAGER rs/bins/noevia-server/src/node_presence.rs pub const EAGER_SWITCH: &str = "NOEVIA_RUST_NODE_PRESENCE_EAGER";
