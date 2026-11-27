@@ -848,3 +848,184 @@ def test_a_refused_seed_address_is_refused_for_the_child_too(tmp_path):
     assert statuses['python'] == statuses['rust-owner']
     assert statuses['python'][1]['active']['profile'] == 'unavailable'
     shutil.rmtree(tmp_path, ignore_errors=True)
+
+
+
+# ---------------- Diary S2b: child tenant eviction & tombstone guards ----------------
+
+def test_parent_middleware_evict_hook_auth_validation_and_callback():
+    evicted = []
+    app_seen = []
+
+    async def inner(scope, receive, send):
+        app_seen.append(scope.get("path"))
+        await send({"type": "http.response.start", "status": 204, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    mw = rust_parent.ParentMiddleware(
+        inner, secret=lambda: "sec", is_recovered=lambda _u: False, on_evict=evicted.append
+    )
+
+    def run(method, path, query, headers):
+        sent = []
+        async def send(m):
+            sent.append(m)
+        scope = {
+            "type": "http",
+            "method": method,
+            "path": path,
+            "query_string": query.encode(),
+            "headers": headers,
+        }
+        asyncio.run(mw(scope, None, send))
+        return sent
+
+    # 1. Missing parent secret -> 401, callback not called.
+    sent = run("POST", "/internal/tenant/evict", f"tenant={QA}", [(b"x-noevia-diary-evict", b"1")])
+    assert sent[0]["status"] == 401 and not evicted
+
+    # 2. Missing x-noevia-diary-evict header -> NOT intercepted (falls through to app).
+    sent = run("POST", "/internal/tenant/evict", f"tenant={QA}", [(b"x-noevia-diary-parent", b"sec")])
+    assert sent[0]["status"] == 204 and app_seen == ["/internal/tenant/evict"] and not evicted
+
+    # 3. Invalid tenant UUID -> 400, callback not called.
+    sent = run(
+        "POST", "/internal/tenant/evict", "tenant=not-a-uuid",
+        [(b"x-noevia-diary-parent", b"sec"), (b"x-noevia-diary-evict", b"1")],
+    )
+    assert sent[0]["status"] == 400 and not evicted
+
+    # 4. Valid parent secret + evict header + UUID -> calls on_evict(lowercased uid), returns 200.
+    sent = run(
+        "POST", "/internal/tenant/evict", f"tenant={QA.upper()}",
+        [(b"x-noevia-diary-parent", b"sec"), (b"x-noevia-diary-evict", b"1")],
+    )
+    assert sent[0]["status"] == 200 and sent[1]["body"] == b'{"ok":true}'
+    assert evicted == [QA]
+
+
+def test_parent_leases_410_raises_writer_busy_without_redundant_release():
+    calls = []
+
+    def handler(request):
+        calls.append((request.method, request.url.path))
+        return httpx.Response(410, json={"detail": "tenant deleted"})
+
+    leases = rust_parent.ParentLeases(
+        "http://127.0.0.1:9", "tok", transport=httpx.MockTransport(handler), release_delays=(0.0,)
+    )
+    with pytest.raises(tenant_writer.WriterBusy) as exc:
+        leases.acquire(QA, 0.5)
+    assert exc.value.reason == "tenant deleted"
+    assert calls == [("POST", "/internal/lease")]
+
+
+def test_evict_deleted_tenant_closes_state_sessions_backup_and_blocks_background_writers(monkeypatch, tmp_path):
+    import types
+    from datetime import date
+    import agent.app as appmod
+    from agent.embedding import EmbeddingConfig, SharedEmbedding
+    from agent.embedding_migration import EmbeddingMigration
+    import sqlite3
+
+    uid = "77777777-7777-4777-8777-777777777777"
+    applied = []
+    closed = {"backend": 0, "llm_main": 0, "llm_aux": 0, "retrieval": 0, "journal": 0, "backup": 0}
+
+    class DummyClose:
+        def __init__(self, key):
+            self.key = key
+        def close(self):
+            closed[self.key] += 1
+
+    class DummyLock:
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def local(self):
+            return self
+
+    fake_state = types.SimpleNamespace(
+        tenant_id=uid,
+        store=types.SimpleNamespace(
+            closed=False,
+            _write_lock=DummyLock(),
+            document_path=lambda d: f"{d}.md",
+            backend=types.SimpleNamespace(
+                close=lambda: closed.__setitem__("backend", closed["backend"] + 1),
+                get_text=lambda _doc: ("text", None),
+            ),
+        ),
+        backend=DummyClose("backend"),
+        llm_main=DummyClose("llm_main"),
+        llm_aux=DummyClose("llm_aux"),
+        retrieval=types.SimpleNamespace(
+            close=lambda: closed.__setitem__("retrieval", closed["retrieval"] + 1),
+            prepare_reindex=lambda _doc, _txt: "plan",
+            apply_reindex=lambda plan: applied.append(plan),
+        ),
+        journal=DummyClose("journal"),
+    )
+    fake_backup = DummyClose("backup")
+
+    with appmod._tenant_lock:
+        appmod._deleted_tenants.pop(uid, None)
+        appmod._tenant_states[f"{uid}:hash"] = fake_state
+        appmod.SESSIONS[f"{uid}:sess1"] = {"turns": [{"role": "user", "content": "secret"}]}
+    with appmod._backup_backends_lock:
+        appmod._backup_backends[uid] = fake_backup
+
+    try:
+        appmod._evict_deleted_tenant(uid)
+
+        assert appmod._tenant_deleted(uid) is True
+        assert fake_state.store.closed is True
+        assert closed["backend"] == 1 and closed["llm_main"] == 1 and closed["llm_aux"] == 1
+        assert closed["retrieval"] == 1 and closed["journal"] == 1 and closed["backup"] == 1
+        with appmod._tenant_lock:
+            assert not any(k.startswith(f"{uid}:") for k in appmod._tenant_states)
+            assert not any(k.startswith(f"{uid}:") for k in appmod.SESSIONS)
+        with appmod._backup_backends_lock:
+            assert uid not in appmod._backup_backends
+
+        # _reindex_today on a stale AppState reference must be a no-op (never calls apply_reindex).
+        appmod._reindex_today(fake_state, date(2026, 11, 27))
+        assert applied == [], 'must not reindex deleted tenant'
+
+        # EmbeddingMigration._fill racing eviction during _embed_rows must NOT write to the deleted tenant.
+        tdir = tmp_path / "users" / uid
+        tdir.mkdir(parents=True)
+        idx = tdir / "managed-index.db"
+        conn = sqlite3.connect(idx)
+        conn.execute("CREATE TABLE chunks (id INTEGER PRIMARY KEY, doc TEXT, body TEXT, content_hash TEXT)")
+        conn.execute("CREATE TABLE vec_meta (key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute("INSERT INTO chunks VALUES (1, 'd.md', 'hello', 'h1')")
+        conn.commit()
+        conn.close()
+
+        skipped = {"deleted": False}
+
+        class FakeEmbedder:
+            def embed(self, _target, texts, _kind):
+                # Eviction arrives mid-embedding!
+                skipped["deleted"] = True
+                return [[0.1, 0.2] for _ in texts]
+
+        from agent.config import Config
+        raw_cfg = Config({
+            "llm": {"embed_base_url": "http://127.0.0.1:9/v1", "embed_model": "m", "embed_profile": "qwen3"},
+            "retrieval": {"db_path": str(tmp_path / "index.db")},
+        })
+        cfg = EmbeddingConfig(raw_cfg, state_file=tmp_path / "emb.json")
+        mig = EmbeddingMigration(
+            SharedEmbedding(cfg, FakeEmbedder()),
+            tmp_path / "index.db",
+            load_vec=lambda _c: True,
+            skip_user=lambda u: skipped["deleted"] and u == uid,
+        )
+        res = mig._fill(idx, cfg.active(), cfg.version)
+        assert res["embedded"] == 0
+    finally:
+        with appmod._tenant_lock:
+            appmod._deleted_tenants.pop(uid, None)
