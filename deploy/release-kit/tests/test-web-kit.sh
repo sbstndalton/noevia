@@ -813,5 +813,25 @@ up4b=$(grep -c '^up ' "$FAKE/events" || true)
 check "PB24 pair: paired rollback cleans stranded override-only line in ONE recreate" \
   '[ $rc = 0 ] && [ $((up4b - up4a)) = 1 ] && [ "$(h "$A/config/.env")" = "$before_env4" ] && [ "$(h "$C/docker-compose.override.yml")" = "$before_ovr4" ]'
 
+
+# ---- #3313: dynamic SWK (kit_switch_swk + switchset.sh) covers ADMISSION_LATCH, LOAD_REFUSAL, and future keys ----
+run bash -c '. "$1/lib.sh"; kit_switch_swk "$1/web-switches.txt"' _ "$kit"
+check "#3313: kit_switch_swk includes NOEVIA_RUST_ADMISSION_LATCH and NOEVIA_RUST_LOAD_REFUSAL from web-switches.txt" \
+  '[ $rc = 0 ] && grep -qE "(^|\|)NOEVIA_RUST_ADMISSION_LATCH(\||$)" <<<"$out" && grep -qE "(^|\|)NOEVIA_RUST_LOAD_REFUSAL(\||$)" <<<"$out"'
+
+setup sw3313
+sw_env="$A/sw3313.env"
+printf 'NOEVIA_RUST_ADMISSION_LATCH=rust\nNOEVIA_RUST_LOAD_REFUSAL=rust\nNOEVIA_RUST_FUTURE_SWITCH=1\nSECRET_TOKEN=must-never-echo-3313\n' >"$sw_env"
+run bash -c '. "$1/lib.sh"; kit_switch_swk "$1/web-switches.txt" "$2"' _ "$kit" "$sw_env"
+check "#3313: kit_switch_swk picks up future NOEVIA_RUST_* keys from .env and never echoes secrets" \
+  '[ $rc = 0 ] && grep -qE "(^|\|)NOEVIA_RUST_FUTURE_SWITCH(\||$)" <<<"$out" && ! grep -q "SECRET_TOKEN" <<<"$out" && ! grep -q "must-never-echo-3313" <<<"$out"'
+cp -p "$kit/switchset.sh" "$K/switchset.sh"
+printf 'NOEVIA_RUST_ADMISSION_LATCH=rust\nNOEVIA_RUST_LOAD_REFUSAL=rust\nSECRET_API_KEY=qa-secret-never-shown\n' >>"$A/config/.env"
+awk '/^      NOEVIA_RUST_STATS: /{print; print "      NOEVIA_RUST_ADMISSION_LATCH: ${NOEVIA_RUST_ADMISSION_LATCH:-}"; print "      NOEVIA_RUST_LOAD_REFUSAL: ${NOEVIA_RUST_LOAD_REFUSAL:-}"; next} {print}' "$C/docker-compose.override.yml" >"$C/ovr.tmp" && mv "$C/ovr.tmp" "$C/docker-compose.override.yml"
+printf 'NOEVIA_RUST_ADMISSION_LATCH=rust\nNOEVIA_RUST_LOAD_REFUSAL=rust\nSECRET_API_KEY=qa-secret-never-shown\n' >>"$FAKE/c/cowork-web-1/Env"
+run env SWITCHSET_APPDATA="$A" SWITCHSET_COMPOSE_DIR="$C" SWITCHSET_WEB_CONTAINER="cowork-web-1" bash "$K/switchset.sh" "$A/config/.env"
+check "#3313: switchset.sh reports ADMISSION_LATCH and LOAD_REFUSAL across env, override, web, and render (no secrets)" \
+  '[ $rc = 0 ] && grep -qx "NOEVIA_RUST_ADMISSION_LATCH=rust" <<<"$out" && grep -qx "NOEVIA_RUST_LOAD_REFUSAL=rust" <<<"$out" && grep -qx "env:NOEVIA_RUST_ADMISSION_LATCH=rust" <<<"$out" && grep -qx "env:NOEVIA_RUST_LOAD_REFUSAL=rust" <<<"$out" && grep -qx "override:NOEVIA_RUST_ADMISSION_LATCH" <<<"$out" && grep -qx "override:NOEVIA_RUST_LOAD_REFUSAL" <<<"$out" && grep -qx "web:NOEVIA_RUST_ADMISSION_LATCH=rust" <<<"$out" && grep -qx "web:NOEVIA_RUST_LOAD_REFUSAL=rust" <<<"$out" && ! grep -q "qa-secret-never-shown" <<<"$out"'
+
 echo "release-kit web: $passes passed, $fails failed"
 [ "$fails" = 0 ]
