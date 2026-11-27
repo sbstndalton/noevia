@@ -105,9 +105,12 @@ impl<E: std::fmt::Display> From<E> for Error {
 #[derive(Default)]
 pub struct Writers {
     slots: Mutex<HashMap<String, Arc<Slot>>>,
+    /// Per-tenant write fence expiry (`Instant`).
     fenced: Mutex<HashMap<String, Instant>>,
-    /// Tenants deleted natively by this process (`DIARY_RUST_TENANT_DELETE=1`), 24h tombstone.
+    /// Tenants deleted natively by this process (`DIARY_RUST_TENANT_DELETE=1`), expiry `Instant`.
     natively_deleted: Mutex<HashMap<String, Instant>>,
+    /// Optional SQLite path persisting 24h native deletion tombstones across restarts.
+    tombstone_db: Mutex<Option<PathBuf>>,
     /// Live leases: id → (tenant, since, the caller's holder nonce).
     leases: Mutex<HashMap<u64, (String, Instant, String)>>,
     next: std::sync::atomic::AtomicU64,
@@ -115,6 +118,18 @@ pub struct Writers {
     native_writes: Mutex<HashMap<String, (u64, u64)>>,
     /// Holder nonces whose caller gave up (`lease_release_holder`): a grant to one is returned.
     cancelled: Mutex<HashMap<String, Instant>>,
+}
+
+/// Owned writer-slot guard for native deletion (`Send + 'static`, safe to hold across `.await`).
+pub struct DeleteSlotGuard {
+    slot: Arc<Slot>,
+    id: u64,
+}
+
+impl Drop for DeleteSlotGuard {
+    fn drop(&mut self) {
+        self.slot.free(self.id);
+    }
 }
 
 #[derive(Default)]
@@ -297,6 +312,22 @@ impl Writers {
         Ok(f(&held))
     }
 
+    /// Acquire the tenant's writer slot for native deletion, ignoring any existing fence so repeat
+    /// `DELETE /api/internal/tenant` stays idempotent. Waits up to `wait` for any in-flight write
+    /// or Python lease to finish.
+    pub fn acquire_delete_lock(
+        &self,
+        uid: &str,
+        wait: Option<Duration>,
+    ) -> Result<DeleteSlotGuard, Refused> {
+        let slot = self.slot(uid);
+        let id = self.id();
+        if !slot.take(id, wait.map(|w| Instant::now() + w)) {
+            return Err(Refused::Busy);
+        }
+        Ok(DeleteSlotGuard { slot, id })
+    }
+
     /// Hold the tenant's writer slot for native deletion, ignoring any existing fence so repeat
     /// `DELETE /api/internal/tenant` stays idempotent. Waits up to `wait` for any in-flight write
     /// or Python lease to finish.
@@ -306,46 +337,118 @@ impl Writers {
         wait: Option<Duration>,
         f: impl FnOnce() -> T,
     ) -> Result<T, Refused> {
-        let slot = self.slot(uid);
-        let id = self.id();
-        if !slot.take(id, wait.map(|w| Instant::now() + w)) {
-            return Err(Refused::Busy);
-        }
-        let _held = WriteGuard {
-            uid: uid.to_string(),
-            slot,
-            id,
-            joined: false,
-            _writers: std::marker::PhantomData,
-        };
+        let _held = self.acquire_delete_lock(uid, wait)?;
         Ok(f())
     }
 
-    /// Record a 24h native deletion tombstone and write fence for `uid`.
-    pub fn mark_deleted_natively(&self, uid: &str) {
-        let now = Instant::now();
+    /// Attach a persistent SQLite tombstone store (outside `users/<uid>`), reload any unexpired
+    /// tombstones (<24h), and prune expired rows. Called on startup only when
+    /// `DIARY_RUST_TENANT_DELETE=1`.
+    pub fn attach_tombstone_store(&self, path: PathBuf) -> Result<(), Error> {
+        {
+            let mut slot = self.tombstone_db.lock().unwrap_or_else(|e| e.into_inner());
+            *slot = Some(path.clone());
+        }
+        if !path.exists() {
+            return Ok(());
+        }
+        let mut conn = Connection::open(&path)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.execute_batch(
+            "PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS tenant_tombstones (uid TEXT PRIMARY KEY, expires_at REAL NOT NULL);",
+        )?;
+        let now = now_epoch();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM tenant_tombstones WHERE expires_at <= ?1",
+            [now],
+        )?;
+        let rows: Vec<(String, f64)> = {
+            let mut stmt =
+                tx.prepare("SELECT uid, expires_at FROM tenant_tombstones WHERE expires_at > ?1")?;
+            let mapped =
+                stmt.query_map([now], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)))?;
+            mapped.collect::<Result<Vec<_>, _>>()?
+        };
+        tx.commit()?;
+        let now_inst = Instant::now();
+        let max_s = FENCE_TTL.as_secs_f64();
+        let mut fenced = self.fenced.lock().unwrap_or_else(|e| e.into_inner());
+        let mut deleted = self
+            .natively_deleted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for (uid, expires_at) in rows {
+            let rem = (expires_at - now).clamp(0.0, max_s);
+            if rem <= 0.0 {
+                continue;
+            }
+            let uid = uid.to_ascii_lowercase();
+            let deadline = now_inst + Duration::from_secs_f64(rem);
+            fenced.insert(uid.clone(), deadline);
+            deleted.insert(uid, deadline);
+        }
+        Ok(())
+    }
+
+    /// Record a 24h native deletion tombstone and write fence for `uid`, persisting it outside
+    /// `users/<uid>` when a tombstone store is attached.
+    pub fn mark_deleted_natively(&self, uid: &str) -> Result<(), Error> {
+        let now_inst = Instant::now();
+        let deadline = now_inst + FENCE_TTL;
         {
             let mut map = self.fenced.lock().unwrap_or_else(|e| e.into_inner());
-            map.retain(|_, at| at.elapsed() < FENCE_TTL);
-            map.insert(uid.to_string(), now);
+            map.retain(|_, exp| now_inst < *exp);
+            map.insert(uid.to_string(), deadline);
         }
         {
             let mut map = self
                 .natively_deleted
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            map.retain(|_, at| at.elapsed() < FENCE_TTL);
-            map.insert(uid.to_string(), now);
+            map.retain(|_, exp| now_inst < *exp);
+            map.insert(uid.to_string(), deadline);
         }
+        let path = self
+            .tombstone_db
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(path) = path {
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            let mut conn = Connection::open(&path)?;
+            conn.busy_timeout(Duration::from_secs(5))?;
+            conn.execute_batch(
+                "PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS tenant_tombstones (uid TEXT PRIMARY KEY, expires_at REAL NOT NULL);",
+            )?;
+            let now = now_epoch();
+            let expires_at = now + FENCE_TTL.as_secs_f64();
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(
+                "DELETE FROM tenant_tombstones WHERE expires_at <= ?1",
+                [now],
+            )?;
+            tx.execute(
+                "INSERT OR REPLACE INTO tenant_tombstones (uid, expires_at) VALUES (?1, ?2)",
+                rusqlite::params![uid.to_ascii_lowercase(), expires_at],
+            )?;
+            tx.commit()?;
+        }
+        Ok(())
     }
 
     /// True if `uid` was deleted natively by this process within the 24h tombstone window.
     pub fn is_deleted_natively(&self, uid: &str) -> bool {
+        let now = Instant::now();
         let mut map = self
             .natively_deleted
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        map.retain(|_, at| at.elapsed() < FENCE_TTL);
+        map.retain(|_, exp| now < *exp);
         map.contains_key(uid)
     }
 
@@ -358,8 +461,9 @@ impl Writers {
     }
 
     pub fn is_fenced(&self, uid: &str) -> bool {
+        let now = Instant::now();
         let mut map = self.fenced.lock().unwrap_or_else(|e| e.into_inner());
-        map.retain(|_, at| at.elapsed() < FENCE_TTL);
+        map.retain(|_, exp| now < *exp);
         map.contains_key(uid)
     }
 
@@ -375,7 +479,7 @@ impl Writers {
         self.fenced
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(uid.to_string(), Instant::now());
+            .insert(uid.to_string(), Instant::now() + FENCE_TTL);
         let slot = self.slot(uid);
         if lease.is_some_and(|l| self.lease_holds(l, uid) && slot.join(l)) {
             slot.unjoin(lease.unwrap_or_default());
@@ -387,8 +491,10 @@ impl Writers {
     }
 
     /// A lease on the tenant's writer slot for the Python child (main mode), waiting at most
-    /// `wait`. A fence does not refuse it: the fence stops this process's own writes, and Python's
-    /// own deletion and its 410s run under its lock.
+    /// `wait`. Refuses tenants deleted natively (`is_deleted_natively`) both before and after
+    /// acquiring the slot so background Python threads (`_reindex_today`, `EmbeddingMigration`)
+    /// cannot acquire a lease and resurrect a deleted or partial-failed tenant. Python's own
+    /// `/internal/fence` (used when `DIARY_RUST_TENANT_DELETE=0`) does not refuse leases.
     pub fn lease_acquire(&self, uid: &str, wait: Duration) -> Result<u64, Refused> {
         self.lease_acquire_for(uid, wait, "")
     }
@@ -401,10 +507,19 @@ impl Writers {
         wait: Duration,
         holder: &str,
     ) -> Result<u64, Refused> {
+        if self.is_deleted_natively(uid) {
+            return Err(Refused::Fenced);
+        }
         let slot = self.slot(uid);
         let id = self.id();
         if !slot.take(id, Some(Instant::now() + wait)) {
             return Err(Refused::Busy);
+        }
+        // Re-check under the acquired slot: if a native deletion finished while we waited,
+        // release immediately and refuse.
+        if self.is_deleted_natively(uid) {
+            slot.free(id);
+            return Err(Refused::Fenced);
         }
         let cancelled = {
             let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
