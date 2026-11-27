@@ -148,12 +148,15 @@ install -d -m 0700 "$B"; cp -p "$ENV" "$B/.env"; cp -p "$OVR" "$B/override.yml";
 khash >"$B/key-before.sha256"; insp "$WEB" '{{.Id}} restarts={{.RestartCount}} started={{.State.StartedAt}}' >"$B/web-before.txt"; echo "$EG0" >"$B/egress-before.txt"
 (cd "$B" && sha256sum .env override.yml base.yml >SHA256SUMS); echo "backup=$B"
 # ---- edits (temp files beside the targets, then mv; all keys in the pair edited before ONE recreate) ----
+T=; TS=; TO=; TOS=
+cleanup_temps() { rm -f "${T:-}" "${TS:-}" "${TO:-}" "${TOS:-}"; }
+trap 'cleanup_temps' EXIT
 T=$(mktemp "$A/config/.sw.XXXXXX"); cp -p "$B/.env" "$T"
 for ((i = 0; i < NKEYS; i++)); do
   k=${KEYS[$i]}; n=${NEWS[$i]}; o=${OLDS[$i]}
   TS=$(mktemp "$A/config/.sws.XXXXXX")
   if [ "$R" = 1 ]; then env_drop "$T" "$k" >"$TS"; else env_put "$T" "$k" "$n" >"$TS"; fi
-  mv -f "$TS" "$T"
+  mv -f "$TS" "$T"; TS=
 done
 chmod --reference="$ENV" "$T"; chown --reference="$ENV" "$T"
 dl=$(diff "$B/.env" "$T" | grep '^[<>]' || true)
@@ -195,7 +198,7 @@ for ((i = 0; i < NKEYS; i++)); do
   else
     cp -p "$TO" "$TOS"
   fi
-  mv -f "$TOS" "$TO"
+  mv -f "$TOS" "$TO"; TOS=
 done
 chmod --reference="$OVR" "$TO"; chown --reference="$OVR" "$TO"
 ol=$(diff "$B/override.yml" "$TO" | grep -c '^[<>]' || true)
@@ -259,7 +262,7 @@ kept() { local why=$1 i all_gone=1 ev oc vals="" st=""; trap - ERR TERM INT; set
 fail() { if [ "$R" = 1 ]; then kept "$1"; else restore "$1"; fi; }
 WARN=; warn() { echo "WARN $1 (another container: reported only, the switch is kept)"; WARN="$WARN$1 "; }
 trap 'fail err_line_$LINENO' ERR; trap 'fail signal_TERM' TERM; trap 'fail signal_INT' INT
-mv -Tf "$T" "$ENV"; mv -Tf "$TO" "$OVR"
+mv -Tf "$T" "$ENV"; T=; mv -Tf "$TO" "$OVR"; TO=
 echo "files committed (env $NKEYS key(s), override $want_tot line(s)); compose resolved $cv_summary; web up $(kit_now)"
 timeout 300 bash "$UP" "${UPC[@]}" >"$B/up-web.out" 2>&1 || fail web_up_failed
 [ "$(insp "$WEB" '{{.Image}}')" = "$IMG0" ] || fail image_changed
@@ -283,7 +286,10 @@ read -r _ r0 _ s0 <<<"$EG0"; read -r _ r1 _ s1 <<<"$EG1"
 [ "$EG1" = "$EG0" ] || warn "egress_changed_during_check:$EG(restarts=$r0->$r1,status=$s0->$s1)"
 if [ "$R" = 1 ]; then
   rem_dep=$(kit_env_dep_gaps "$ENV" 2>/dev/null || true)
-  [ -z "$rem_dep" ] || echo "WARN remaining_dependency_gap:$rem_dep (dependent key still set in .env; use paired rollback-switch.sh)"
+  if [ -n "$rem_dep" ]; then
+    echo "WARN remaining_dependency_gap:$rem_dep (dependent key still set in .env; use paired rollback-switch.sh)"
+    WARN="${WARN}remaining_dependency_gap:$rem_dep "
+  fi
 fi
 trap - ERR TERM INT
 val_summary=""
