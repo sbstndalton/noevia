@@ -833,5 +833,61 @@ run env SWITCHSET_APPDATA="$A" SWITCHSET_COMPOSE_DIR="$C" SWITCHSET_WEB_CONTAINE
 check "#3313: switchset.sh reports ADMISSION_LATCH and LOAD_REFUSAL across env, override, web, and render (no secrets)" \
   '[ $rc = 0 ] && grep -qx "NOEVIA_RUST_ADMISSION_LATCH=rust" <<<"$out" && grep -qx "NOEVIA_RUST_LOAD_REFUSAL=rust" <<<"$out" && grep -qx "env:NOEVIA_RUST_ADMISSION_LATCH=rust" <<<"$out" && grep -qx "env:NOEVIA_RUST_LOAD_REFUSAL=rust" <<<"$out" && grep -qx "override:NOEVIA_RUST_ADMISSION_LATCH" <<<"$out" && grep -qx "override:NOEVIA_RUST_LOAD_REFUSAL" <<<"$out" && grep -qx "web:NOEVIA_RUST_ADMISSION_LATCH=rust" <<<"$out" && grep -qx "web:NOEVIA_RUST_LOAD_REFUSAL=rust" <<<"$out" && ! grep -q "qa-secret-never-shown" <<<"$out"'
 
+
+# ---- PB25 SIGPIPE regressions: rollback-web.sh:81 + qual.sh:99 / diag-full.sh:94 (waitlog) ----
+cutover rbw_sigpipe
+python3 - "$C/docker-compose.override.yml" <<'PYPAD'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text()
+anchor = "      NOEVIA_RUST_STATS: ${NOEVIA_RUST_STATS:-0}\n"
+assert anchor in txt
+pad = "      NOEVIA_RUST_DRIVE_TOOLS: ${NOEVIA_RUST_DRIVE_TOOLS:-}\n" + "".join(
+    f"      # web_pad_{i:05d}_0123456789abcdef0123456789abcdef0123456789abcdef\n" for i in range(2500)
+)
+p.write_text(txt.replace(anchor, anchor + pad, 1))
+PYPAD
+run env DRY=1 bash "$K/rollback-web.sh" "$B"
+check "PB25 SIGPIPE: rollback-web.sh detects stale override line on >128KB override under pipefail+trap-PIPE" \
+  '[ $rc = 0 ] && grep -qF "stale_override_lines=[NOEVIA_RUST_DRIVE_TOOLS ]" <<<"$out"'
+
+setup sp_waitlog
+wl_bin="$S/wl_bin"; mkdir -p "$wl_bin"
+cat >"$wl_bin/docker" <<'DSH'
+#!/usr/bin/env bash
+if [ "${1:-}" = logs ]; then
+  printf '%s\n' '{"event":"egress.control_ready"}'
+  python3 -c 'import sys; sys.stdout.write(("log_pad_0123456789abcdef0123456789abcdef0123456789abcdef\n") * 4000)'
+  exit $?
+fi
+exit 1
+DSH
+chmod +x "$wl_bin/docker"
+run env PATH="$wl_bin:$PATH" bash -c 'set -euo pipefail; trap "" HUP PIPE; W=w; docker logs $W 2>&1 | grep -qF "{\"event\":\"egress.control_ready\"}"'
+check "PB25 SIGPIPE (negative): old docker logs | grep -qF FAILS with EPIPE on >128KB logs under pipefail+trap-PIPE" '[ $rc != 0 ]'
+run env PATH="$wl_bin:$PATH" bash -c 'set -euo pipefail; trap "" HUP PIPE; . "$1/lib.sh"; kit_waitlog w "{\"event\":\"egress.control_ready\"}" 5' _ "$kit"
+check "PB25 SIGPIPE: kit_waitlog succeeds on >128KB logs under pipefail+trap-PIPE" '[ $rc = 0 ] && grep -qE "^[0-9]+s$" <<<"$out"'
+
+sp_hk="$S/hk_sp"; mkdir -p "$sp_hk"
+for f in qual.sh diag-full.sh; do
+  cat >"$sp_hk/$f" <<'HSH'
+#!/bin/bash
+set -euo pipefail; trap '' HUP PIPE
+W=w
+waitlog(){ local p=$1 t0=$(date +%s); while [ $(( $(date +%s)-t0 )) -lt ${2:-60} ]; do docker logs $W 2>&1 | grep -qF "$p" && { echo "$(( $(date +%s)-t0 ))s"; return 0; }; sleep 1; done; echo TIMEOUT; return 1; }
+waitlog '{"event":"egress.control_ready"}' 2
+HSH
+done
+run env PATH="$wl_bin:$PATH" bash "$sp_hk/qual.sh"
+check "PB25 SIGPIPE (negative): unpatched qual.sh waitlog FAILS (TIMEOUT) on >128KB logs" '[ $rc != 0 ] && grep -q "TIMEOUT" <<<"$out"'
+run bash "$kit/fix-host-kit-sigpipe.sh" "$sp_hk"
+check "PB25 SIGPIPE: fix-host-kit-sigpipe.sh patches qual.sh and diag-full.sh" '[ $rc = 0 ] && grep -q "fix_host_kit_sigpipe=ok" <<<"$out"'
+run bash "$kit/fix-host-kit-sigpipe.sh" "$sp_hk"
+check "PB25 SIGPIPE: fix-host-kit-sigpipe.sh is idempotent" '[ $rc = 0 ] && grep -q "fix_host_kit_sigpipe=ok" <<<"$out"'
+for f in qual.sh diag-full.sh; do
+  run env PATH="$wl_bin:$PATH" bash "$sp_hk/$f"
+  check "PB25 SIGPIPE: patched $f waitlog PASSES on >128KB logs under pipefail+trap-PIPE" '[ $rc = 0 ] && grep -qE "^[0-9]+s$" <<<"$out"'
+done
+
 echo "release-kit web: $passes passed, $fails failed"
 [ "$fails" = 0 ]

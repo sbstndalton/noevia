@@ -468,3 +468,20 @@ kit_switch_swk() {
   [ -n "$swk" ] || return 1
   printf '%s\n' "$swk"
 }
+
+# kit_waitlog <container> <fixed-pattern> [timeout-s] (PB25):
+# Wait until container logs contain <fixed-pattern> using count-form grep (never `docker logs | grep -qF`,
+# which triggers SIGPIPE/EPIPE on large logs under pipefail + ignored PIPE).
+kit_waitlog() {
+  local w=$1 p=$2 dl=${3:-60} t0 now
+  t0=$(kit_epoch)
+  while :; do
+    if [ "$(docker logs "$w" 2>&1 | grep -cF -- "$p" || true)" != 0 ]; then
+      echo "$(( $(kit_epoch) - t0 ))s"
+      return 0
+    fi
+    now=$(kit_epoch)
+    [ $((now - t0)) -lt "$dl" ] || { echo TIMEOUT; return 1; }
+    sleep 1
+  done
+}

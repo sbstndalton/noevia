@@ -44,7 +44,7 @@ if [ "$(docker inspect "$DI" --format '{{.Image}}' 2>/dev/null)" != "$OLD_ID" ] 
   if [ $KEEP = 0 ]; then
     for k in $(diary_switch_keys); do
       if [ "$(env_get "$W/env" "$k")" != - ]; then env_put "$W/env" "$k" - >"$W/e"; mv "$W/e" "$W/env"; dropped="$dropped$k "; fi
-      if ovr_block "$W/ovr" diary | grep -qxF -- "$(ovr_line "$k")"; then ovr_drop "$W/ovr" diary "$k" >"$W/o"; mv "$W/o" "$W/ovr"; [[ " $dropped" == *" $k "* ]] || dropped="$dropped$k(override) "; fi
+      if [ "$(ovr_block "$W/ovr" diary | grep -cxF -- "$(ovr_line "$k")" || true)" != 0 ]; then ovr_drop "$W/ovr" diary "$k" >"$W/o"; mv "$W/o" "$W/ovr"; [[ " $dropped" == *" $k "* ]] || dropped="$dropped$k(override) "; fi
     done
   fi
   for k in $(env_keys_differing "$config" "$W/env"); do [ "$k" = DIARY_VERSION ] || [[ " $(diary_switch_keys) " == *" $k "* ]] || die "env_edit_beyond_diary_keys:$k"; done
