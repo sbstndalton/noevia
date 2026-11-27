@@ -36,8 +36,10 @@ import secrets
 import sys
 import time
 from typing import Callable, Optional
+from urllib.parse import parse_qs
 
 import httpx
+from starlette.concurrency import run_in_threadpool
 
 log = logging.getLogger("diary.rust")
 
@@ -45,6 +47,7 @@ PARENT_HEADER = b"x-noevia-diary-parent"
 ASSERTED_HEADER = b"x-noevia-diary-asserted"
 WRITTEN_HEADER = b"x-noevia-diary-written"
 RECOVERED_HEADER = b"x-noevia-diary-recovered"
+EVICT_HEADER = b"x-noevia-diary-evict"
 CONTROL_HEADER = "x-noevia-diary-control"
 INTERNAL_PREFIX = b"x-noevia-diary-"
 UNVERIFIED = b'{"detail":"invalid tenant assertion"}'
@@ -197,6 +200,8 @@ class ParentLeases:
                 lease = None
             if isinstance(lease, str) and lease.isdigit():
                 return lease
+        if resp.status_code == 410:
+            raise tenant_writer.WriterBusy(uid, "tenant deleted")
         if resp.status_code != 503:
             log.error("Diary writer lease refused by the Rust parent (HTTP %d)", resp.status_code)
             self._release({"holder": holder})
@@ -224,17 +229,19 @@ class ParentMiddleware:
     """Pure ASGI, outermost in child mode (see the module doc)."""
 
     def __init__(self, app, secret: Callable[[], str], is_recovered: Callable[[str], bool],
-                 on_written: Optional[Callable[[str], None]] = None):
+                 on_written: Optional[Callable[[str], None]] = None,
+                 on_evict: Optional[Callable[[str], None]] = None):
         self.app = app
         self.secret = secret
         self.is_recovered = is_recovered
         self.on_written = on_written or (lambda _uid: None)
+        self.on_evict = on_evict
 
     async def __call__(self, scope, receive, send):
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
-        supplied, asserted, written, kept, user = b"", False, False, [], ""
+        supplied, asserted, written, evict, kept, user = b"", False, False, False, [], ""
         for name, value in scope.get("headers") or []:
             lower = name.lower()
             if lower == PARENT_HEADER:
@@ -243,6 +250,8 @@ class ParentMiddleware:
                 asserted = value == b"1"
             elif lower == WRITTEN_HEADER:
                 written = value == b"1"
+            elif lower == EVICT_HEADER:
+                evict = value == b"1"
             elif lower.startswith(INTERNAL_PREFIX):
                 continue
             else:
@@ -255,6 +264,24 @@ class ParentMiddleware:
                         "headers": [(b"content-length", str(len(UNVERIFIED)).encode()),
                                     (b"content-type", b"application/json")]})
             await send({"type": "http.response.body", "body": UNVERIFIED})
+            return
+        if evict and scope.get("method") == "POST" and scope.get("path") == "/internal/tenant/evict":
+            qs = parse_qs((scope.get("query_string") or b"").decode("latin-1"), keep_blank_values=False)
+            uid = (qs.get("tenant") or [""])[0].lower()
+            if not _UUID_RE.fullmatch(uid):
+                body = b'{"error":"invalid user"}'
+                await send({"type": "http.response.start", "status": 400,
+                            "headers": [(b"content-length", str(len(body)).encode()),
+                                        (b"content-type", b"application/json")]})
+                await send({"type": "http.response.body", "body": body})
+                return
+            if self.on_evict is not None:
+                await run_in_threadpool(self.on_evict, uid)
+            body = b'{"ok":true}'
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": [(b"content-length", str(len(body)).encode()),
+                                    (b"content-type", b"application/json")]})
+            await send({"type": "http.response.body", "body": body})
             return
         scope = dict(scope)
         scope["headers"] = kept

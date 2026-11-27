@@ -204,9 +204,12 @@ class EmbeddingMigration:
         refused: set = set()
         active = target == self.config.active()
         cooling = self._cooling(path) if active else set()
+        uid = tenant_writer.tenant_of(path)
         while True:
             if self._stop.is_set() or self.config.version != version:
                 return {"embedded": embedded, "aborted": True}
+            if uid and self._skip_user(uid):
+                return {"embedded": embedded}
             conn = self._open(path)
             if conn is None:
                 return {"embedded": embedded, "unavailable": True}
@@ -228,10 +231,14 @@ class EmbeddingMigration:
                 if self._stop.is_set() or self.config.version != version:
                     return {"embedded": embedded, "aborted": True}
                 n = 0
+                if uid and self._skip_user(uid):
+                    return {"embedded": embedded}
                 if done:
                     # D5: a writer tenant's index is written only under its writer lock (WriterBusy:
                     # this file counts as failed and is retried by the next pass).
-                    with tenant_writer.hold(tenant_writer.tenant_of(path)), tenant_writer.index_publication(path):
+                    with tenant_writer.hold(uid), tenant_writer.index_publication(path):
+                        if uid and self._skip_user(uid):
+                            return {"embedded": embedded}
                         conn.execute("BEGIN IMMEDIATE")
                         try:
                             # The embedding took a while: check again, now that nothing else can write.
@@ -369,11 +376,16 @@ class EmbeddingMigration:
 
     def _drop_everywhere(self, target: Target) -> None:
         for f in self._files():
+            uid = tenant_writer.tenant_of(f)
+            if uid and self._skip_user(uid):
+                continue
             conn = self._open(f)
             if conn is None:
                 continue
             try:
-                with tenant_writer.hold(tenant_writer.tenant_of(f)), tenant_writer.index_publication(f):
+                with tenant_writer.hold(uid), tenant_writer.index_publication(f):
+                    if uid and self._skip_user(uid):
+                        continue
                     conn.execute("BEGIN IMMEDIATE")
                     try:
                         slots.drop_slot(conn, target)

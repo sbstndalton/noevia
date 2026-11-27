@@ -891,7 +891,8 @@ if _PARENT_MODE:
     # R9 main mode: the Rust parent verified every assertion and owns the nonces (rust_parent doc).
     app.add_middleware(rust_parent.ParentMiddleware,
                        secret=lambda: _parent[0].forward_secret if _parent else "",
-                       is_recovered=_rust_recovered, on_written=_rust_wrote)
+                       is_recovered=_rust_recovered, on_written=_rust_wrote,
+                       on_evict=lambda uid: _evict_deleted_tenant(uid))
 else:
     if _RUST_ROUTES or _RUST_WRITERS:
         app.add_middleware(rust_forward.ForwardMiddleware, routes=_RUST_ROUTES, is_deleted=_tenant_deleted,
@@ -1016,27 +1017,16 @@ def delete_tenant(request: Request) -> JSONResponse:
         return _delete_tenant(user_id)
 
 
-def _delete_tenant(user_id: str) -> JSONResponse:
-    root = Path(_base_cfg.get("retrieval.db_path")).parent / "users" / user_id
-    backup_effect.require_clear(root)
-    # Reserve future-incarnation admission and prove current/old process absence or fencing
-    # BEFORE destroying cached state or publishing a tombstone.
-    rust_forward.fence_tenant(user_id)
-    backup_effect.require_clear(root)
-    # Under _tenant_lock only bookkeeping (#804): tombstone first, so every new
-    # request for this tenant is refused (410) from here on, then unregister its
-    # states and sessions. _close_state waits for the tenant's store write lock,
-    # which can be held across network I/O (WebDAV writes, embedding reindex), so
-    # closing and deleting happen after the lock is released — other tenants'
-    # requests never wait on this tenant's storage.
+def _evict_deleted_tenant(user_id: str) -> None:
+    """Tombstone a deleted tenant in Python memory and close/evict its cached states, sessions,
+    and backup backends. Used both by `_delete_tenant` and by the Rust parent's internal eviction
+    call during native `DELETE /api/internal/tenant` (Diary S2)."""
     with _tenant_lock:
         _mark_tenant_deleted_locked(user_id)
         doomed = [_tenant_states.pop(key) for key in list(_tenant_states) if key.startswith(f"{user_id}:")]
         for key in list(SESSIONS):
             if key.startswith(f"{user_id}:"):
                 SESSIONS.pop(key, None)
-    # After the tombstone: a backup request that cached a backend before it is
-    # dropped here; one that starts after it is refused (api_storage_backup).
     with _backup_backends_lock:
         backup_backend = _backup_backends.pop(user_id, None)
     if backup_backend is not None:
@@ -1044,11 +1034,18 @@ def _delete_tenant(user_id: str) -> JSONResponse:
             backup_backend.close()
         except Exception:  # noqa: BLE001
             pass
-    # Closing marks each store closed after any in-flight guarded write
-    # finishes; later writes through a stale reference raise StoreClosed
-    # instead of recreating files under the deleted root.
     for state in doomed:
         _close_state(state)
+
+
+def _delete_tenant(user_id: str) -> JSONResponse:
+    root = Path(_base_cfg.get("retrieval.db_path")).parent / "users" / user_id
+    backup_effect.require_clear(root)
+    # Reserve future-incarnation admission and prove current/old process absence or fencing
+    # BEFORE destroying cached state or publishing a tombstone.
+    rust_forward.fence_tenant(user_id)
+    backup_effect.require_clear(root)
+    _evict_deleted_tenant(user_id)
     # D5: the Rust process (when it writes for tenants) finishes its write in flight and refuses
     # the tenant from here on, before the root disappears.
     backup_effect.require_clear(root)
@@ -1288,10 +1285,15 @@ def _reindex_today(st: AppState, day) -> None:
     exchange starts its own background run; edits mark the document dirty).
     """
     try:
+        uid = getattr(st, "tenant_id", None)
+        if st.store.closed or (uid and _tenant_deleted(uid)):
+            return
         document = st.store.document_path(day)
         text, _ = st.store.backend.get_text(document)
         plan = st.retrieval.prepare_reindex(document, text)
         with st.store._write_lock:
+            if st.store.closed or (uid and _tenant_deleted(uid)):
+                return
             current, _ = st.store.backend.get_text(document)
             if current != text:
                 log.info("background reindex skipped: the document changed while it was being embedded")
