@@ -80,10 +80,14 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
   a quoted `"1"` are refused, never read as off. A forward `switch.sh` refuses to run while another switch in the `.env` holds such a
   value (a `0`, explicit off, is accepted on a `^1$` row except for a held key; `env_switch_value_not_strict:<keys>`; every line of a key counts), `check-env-values.sh` is the same check for a cutover or
   host check, and `rollback-web.sh` names a kept one as a warning (`rollback_warns_non_strict_switch_values`) without blocking.
-- **Switch dependencies (PB23).** `lib.sh kit_switch_requires` lists pairs `<dependent> <required>` (today `NOEVIA_RUST_CHAT_BRIDGES` needs
-  `NOEVIA_RUST_USAGE_WRITES=1`). A forward `switch.sh` refuses a flip that would leave the dependent on without the required key exactly `1`
-  (`env_dependency_missing:<dependent>><required>`, judged on the `.env` as the flip leaves it, so flip the required key first), and
-  `check-env-values.sh` refuses such a `.env` for a cutover or host check (`env_values=REFUSED dependencies=[...]`). Rollbacks are never blocked.
+- **Switch dependencies (PB23/PB24).** `lib.sh kit_switch_requires` lists pairs `<dependent> <required>` (`NOEVIA_RUST_CHAT_BRIDGES` needs
+  `NOEVIA_RUST_USAGE_WRITES=1`; `CODE_ENGINE_RELAY_PORT` needs `NOEVIA_RUST_CODE_RELAY=1`). A forward `switch.sh` refuses a flip that would leave the
+  dependent on without the required key exactly `1` (`env_dependency_missing:<dependent>><required>`, judged on the `.env` as the full single or
+  paired flip leaves it), and `check-env-values.sh` refuses such a `.env` for a cutover or host check (`env_values=REFUSED dependencies=[...]`).
+  Rollbacks are never blocked (a single-key rollback that leaves a dependent key set prints a `WARN remaining_dependency_gap:` line).
+- **Paired multi-key flips (PB24).** `switch.sh KEY1 NEW1 OLD1 --pair KEY2 NEW2 OLD2 [...]` edits all `.env` and `override.yml` lines, validates the
+  composed diff for exactly those keys, and recreates `web` **once** (restoring all files on failure). `rollback-switch.sh KEY1 KEY2 [...]` removes
+  all present keys (including partial or override-only states) in **one** recreate. Both scripts answer `pair_mode=supported` to `--supports-pair`.
   `rollback-switch.sh` can still remove a line whose value is not an allowed one. The Rust front refuses to start on the same
   misspellings, naming the variable only (noevia-rs#717).
 - **Times come from the clock (#2632).** Every printed time is `date -u`; `stamp.sh` writes record files with a
@@ -152,6 +156,9 @@ outside `[A-Za-z0-9_./:@+,-]`, is refused. See `kit.conf.example`.
 `switch.sh CODE_ENGINE_RELAY_PORT <port> -` sets exactly one `.env` line and one web override line (`CODE_ENGINE_RELAY_PORT: ${CODE_ENGINE_RELAY_PORT:-}`,
 the same line the code-sandbox override example `deploy/examples/code-sandbox.override.yml` gives web), with its DRY and its `rollback-switch.sh`. The
 code-sandbox side needs no further file: the live override already has the `code` network with web's `egress` alias, and the sandbox reaches the relay only
-on that network. Today the key is unset, so there is no relay (a Code task on an inference machine refuses to start: `machineRelayOff`). Order for the
-relay flip (#3249): set the port first (Core's Node relay then listens on it: a visible change, its own DRY and watch), then `NOEVIA_RUST_CODE_RELAY=1`
-(the front takes the port over, Core binds nothing). Removing the port (`rollback-switch.sh`) goes back to no relay. This kit does not set either.
+on that network. Today the key is unset, so there is no relay (a Code task on an inference machine refuses to start: `machineRelayOff`). Setting `CODE_ENGINE_RELAY_PORT` without `NOEVIA_RUST_CODE_RELAY=1` is NOT inert: Core (`server/code-machine.cjs` `startEngineRelayFromEnv`)
+opens its own Node relay listener on that port, so a port-only flip or a single-key `NOEVIA_RUST_CODE_RELAY` rollback lands on "Node relay ON" instead
+of today's "no relay". `lib.sh kit_switch_requires` enforces `CODE_ENGINE_RELAY_PORT -> NOEVIA_RUST_CODE_RELAY`, refusing port-only `.env` files and
+single-key port flips. Flip and roll back both keys together in ONE web recreate using PB24 paired mode:
+`switch.sh NOEVIA_RUST_CODE_RELAY 1 - --pair CODE_ENGINE_RELAY_PORT 8095 -` and
+`rollback-switch.sh NOEVIA_RUST_CODE_RELAY CODE_ENGINE_RELAY_PORT`. This kit does not set either.

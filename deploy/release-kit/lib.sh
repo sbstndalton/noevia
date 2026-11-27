@@ -233,23 +233,39 @@ kit_env_bad_values() {
 # assignment of a key wins). One row per pair: "<dependent> <required>"; add rows here, with a test in tests/test-web-kit.sh.
 #   NOEVIA_RUST_CHAT_BRIDGES implies CHAT_SAVES, and its usage half (tool-used, usage) needs core's NOEVIA_RUST_USAGE_WRITES=1 beside it so
 #   usage.json keeps one writer pairing (rs#723, chat_saves.rs): a front with BRIDGES=1 and USAGE_WRITES unset would split the usage records.
-kit_switch_requires() { printf '%s\n' "NOEVIA_RUST_CHAT_BRIDGES NOEVIA_RUST_USAGE_WRITES"; }
+#   CODE_ENGINE_RELAY_PORT starts Core's Node relay listener whenever NOEVIA_RUST_CODE_RELAY is not 1 (core code-machine.cjs:203
+#   startEngineRelayFromEnv); a port-only state lands on "Node relay ON" instead of today's "no relay". Both keys must flip and roll back
+#   together in one recreate via switch.sh --pair / rollback-switch.sh <K1> <K2> (PB24).
+kit_switch_requires() {
+  printf '%s\n' \
+    "NOEVIA_RUST_CHAT_BRIDGES NOEVIA_RUST_USAGE_WRITES" \
+    "CODE_ENGINE_RELAY_PORT NOEVIA_RUST_CODE_RELAY"
+}
 # kit_env_last <env-file> <key>: the value of the key's last assignment (`export ` prefix, spaces and quotes allowed), empty when absent.
 kit_env_last() {
   awk -v k="$2" '{ l = $0; sub(/^[ \t]+/, "", l); sub(/^export[ \t]+/, "", l); i = index(l, "="); if (i < 2) next
     n = substr(l, 1, i - 1); sub(/[ \t]+$/, "", n); if (n != k) next
     v = substr(l, i + 1); gsub(/["\x27 \t\r]/, "", v); last = v } END { print last }' "$1"
 }
-# kit_env_dep_gaps <env-file> [KEY NEW]: the dependencies the .env breaks, "<dependent>><required>" space separated, key names only, never a value.
-# With KEY NEW the .env is read as if KEY were set to NEW ('-' = absent): the state a flip would leave. A dependent counts as ON for any value
-# but empty and 0 (fail closed: the strict-value check refuses the typos); the required key must be exactly 1. Returns 1 when the .env cannot be read.
+# kit_env_dep_gaps <env-file> [KEY NEW ...]: the dependencies the .env breaks, "<dependent>><required>" space separated, key names only, never a value.
+# With KEY NEW pairs the .env is read as if every KEY were set to its NEW ('-' = absent): the state a single or paired flip would leave. A dependent
+# counts as ON for any value but empty and 0 (fail closed: the strict-value check refuses the typos); the required key must be exactly 1. Returns 1 when
+# the .env cannot be read or virtual arguments are malformed.
 kit_env_dep_gaps() {
-  local env=$1 vk=${2:-} vv=${3:-} d r dv rv out=""
-  [ -r "$env" ] || return 1
+  local env=$1 d r dv rv out="" i
+  shift
+  [ -r "$env" ] && [ $(( $# % 2 )) = 0 ] || return 1
+  local -a vks=("$@")
   while read -r d r; do
     [ -n "$d" ] || continue
-    if [ "$d" = "$vk" ]; then dv=$vv; [ "$dv" != - ] || dv=; else dv=$(kit_env_last "$env" "$d"); fi
-    if [ "$r" = "$vk" ]; then rv=$vv; [ "$rv" != - ] || rv=; else rv=$(kit_env_last "$env" "$r"); fi
+    dv=$(kit_env_last "$env" "$d")
+    rv=$(kit_env_last "$env" "$r")
+    i=0
+    while [ $((i + 1)) -lt "${#vks[@]}" ]; do
+      if [ "${vks[$i]}" = "$d" ]; then dv=${vks[$((i + 1))]}; [ "$dv" != - ] || dv=; fi
+      if [ "${vks[$i]}" = "$r" ]; then rv=${vks[$((i + 1))]}; [ "$rv" != - ] || rv=; fi
+      i=$((i + 2))
+    done
     case "$dv" in '' | 0) continue ;; esac
     [ "$rv" = 1 ] || out="$out$d>$r "
   done < <(kit_switch_requires)
