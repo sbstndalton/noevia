@@ -435,7 +435,7 @@ HV=qa-held-value-9
 # PB22: the shipped table releases SUPERVISOR and ACK and keeps NODE held. The mechanism tests below run on the historical three-key
 # table (held3) so they keep proving what a held key does; the shipped table has its own checks (setup h0).
 held3() { printf '%s\n' '# fixture: the three-key table of the #3200 release (tests the mechanism, not the shipped table)' NOEVIA_RUST_SUPERVISOR NOEVIA_RUST_SUPERVISOR_ACK NOEVIA_RUST_SUPERVISOR_NODE >"$K/held-switches.txt"; }
-setup h0; check "PB22/PB23: the shipped held table releases SUPERVISOR and ACK, keeps NODE held plus the 9 PB23 holds" '[ "$(grep -vE "^#|^$" "$K/held-switches.txt" | sort | tr "\n" " ")" = "NOEVIA_RUST_ADMISSION_AUTHORITY NOEVIA_RUST_CHAT_FENCE NOEVIA_RUST_CHAT_GRANTS NOEVIA_RUST_DOWNLOAD_TRACKER NOEVIA_RUST_MACHINE_PROBES NOEVIA_RUST_MAINT_AUTHORITY NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS NOEVIA_RUST_MODEL_STATE_FORGET NOEVIA_RUST_SUPERVISOR_NODE NOEVIA_RUST_TOOL_EXEC " ] && ! grep -qx NOEVIA_RUST_SUPERVISOR "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_SUPERVISOR_ACK "$K/held-switches.txt" && [ -x "$kit/check-env-held.sh" ]'
+setup h0; check "PB22/PB24: the shipped held table releases SUPERVISOR, ACK, MAINT_AUTHORITY, TOOL_EXEC, CHAT_GRANTS; keeps NODE held plus 6 remaining holds" '[ "$(grep -vE "^#|^$" "$K/held-switches.txt" | sort | tr "\n" " ")" = "NOEVIA_RUST_ADMISSION_AUTHORITY NOEVIA_RUST_CHAT_FENCE NOEVIA_RUST_DOWNLOAD_TRACKER NOEVIA_RUST_MACHINE_PROBES NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS NOEVIA_RUST_MODEL_STATE_FORGET NOEVIA_RUST_SUPERVISOR_NODE " ] && ! grep -qx NOEVIA_RUST_SUPERVISOR "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_SUPERVISOR_ACK "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MAINT_AUTHORITY "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_TOOL_EXEC "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_CHAT_GRANTS "$K/held-switches.txt" && [ -x "$kit/check-env-held.sh" ]'
 for line in "NOEVIA_RUST_SUPERVISOR=1" "NOEVIA_RUST_SUPERVISOR_ACK=1"; do
   cp "$A/config/.env" "$S/env.keep"; printf '%s\n' "$line" >>"$A/config/.env"; run bash "$K/check-env-held.sh" "$A/config/.env"
   check "PB22: with the shipped table [${line%%=*}] is no longer held" '[ $rc = 0 ] && grep -qx env_held=ok <<<"$out"'; run bash "$K/check-env-values.sh" "$A/config/.env"
@@ -530,7 +530,7 @@ touch -d 2026-11-20T04:50:30Z "$S/y.GO"; run bash "$K/stamp.sh" --check "$S/y.GO
 check "stamp.sh --check passes a time within two minutes" '[ $rc = 0 ]'
 
 # ---------------- PB23: rows, holds, dependency check ----------------
-check "PB23 rows: 10 ^1$ front switches, CHAT_FENCE ^1$ both, and TOOL_EXEC family regex once each" 'for r in "CHAT_BRIDGES ^1\$ front" "CHAT_FENCE ^1\$ both" "APPROVAL_REVOKE ^1\$ front" "EMBEDDING_OWNER ^1\$ front" "MODEL_ASSIGNMENTS_FACTS ^1\$ front" "MACHINE_PROBES ^1\$ front" "MAINT_AUTHORITY ^1\$ front" "TOOL_EXEC ^(drive|page-save|drive,page-save|page-save,drive)\$ front" "CHAT_GRANTS ^1\$ front" "ADMISSION_AUTHORITY ^1\$ front" "DOWNLOAD_TRACKER ^1\$ front" "MODEL_STATE_FORGET ^1\$ front"; do [ "$(grep -cxF "NOEVIA_RUST_$r" "$kit/web-switches.txt")" = 1 ] || exit 1; done'
+check "PB23 rows: 10 ^1$ front switches, CHAT_FENCE ^1$ both, and TOOL_EXEC family regex once each" 'for r in "CHAT_BRIDGES ^1\$ front" "CHAT_FENCE ^1\$ both" "APPROVAL_REVOKE ^1\$ front" "EMBEDDING_OWNER ^1\$ front" "MODEL_ASSIGNMENTS_FACTS ^1\$ front" "MACHINE_PROBES ^1\$ front" "MAINT_AUTHORITY ^1\$ front" "TOOL_EXEC ^(drive|page-save|mcp|drive,(page-save|mcp)|page-save,(drive|mcp)|mcp,(drive|page-save)|drive,(page-save,mcp|mcp,page-save)|page-save,(drive,mcp|mcp,drive)|mcp,(drive,page-save|page-save,drive))\$ front" "CHAT_GRANTS ^1\$ front" "ADMISSION_AUTHORITY ^1\$ front" "DOWNLOAD_TRACKER ^1\$ front" "MODEL_STATE_FORGET ^1\$ front"; do [ "$(grep -cxF "NOEVIA_RUST_$r" "$kit/web-switches.txt")" = 1 ] || exit 1; done'
 check "PB23 rows: 13 switch-code rows (CHAT_FENCE one per side, 11 front-only)" '[ "$(grep -cE "^NOEVIA_RUST_(CHAT_BRIDGES|CHAT_FENCE|APPROVAL_REVOKE|EMBEDDING_OWNER|MODEL_ASSIGNMENTS_FACTS|MACHINE_PROBES|MAINT_AUTHORITY|TOOL_EXEC|CHAT_GRANTS|ADMISSION_AUTHORITY|DOWNLOAD_TRACKER|MODEL_STATE_FORGET) " "$kit/switch-code.txt")" = 13 ]'
 setup d1; run bash "$K/check-env-values.sh" "$A/config/.env"; check "PB23 dep: a .env without CHAT_BRIDGES passes" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
 cp "$A/config/.env" "$S/env.keep"
@@ -552,23 +552,25 @@ printf 'NOEVIA_RUST_USAGE_WRITES=1\n' >>"$A/config/.env"; run env DRY=1 bash "$K
 check "PB23 dep: with USAGE_WRITES=1 live switch.sh plans CHAT_BRIDGES (DRY)" '[ $rc = 0 ] && grep -q "^DRY: compose resolves web NOEVIA_RUST_CHAT_BRIDGES=\[1\]" <<<"$out" && ! grep -q env_dependency_missing <<<"$out"'
 setup d3; printf 'NOEVIA_RUST_CHAT_BRIDGES=1\n' >>"$A/config/.env"; run env ROLLBACK=1 bash "$K/switch.sh" NOEVIA_RUST_CHAT_BRIDGES - 1
 check "PB23 dep: a rollback is never blocked by the dependency check" '! grep -q env_dependency_missing <<<"$out"'
-setup d4; for k in NOEVIA_RUST_CHAT_FENCE NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS NOEVIA_RUST_MACHINE_PROBES NOEVIA_RUST_MAINT_AUTHORITY NOEVIA_RUST_CHAT_GRANTS NOEVIA_RUST_ADMISSION_AUTHORITY NOEVIA_RUST_DOWNLOAD_TRACKER NOEVIA_RUST_MODEL_STATE_FORGET; do run env DRY=1 bash "$K/switch.sh" $k 1 -
-  check "PB23 hold: switch.sh refuses to set [$k] (held until its flip blockers close)" '[ $rc = 64 ] && grep -q switch_error=held_switch_refused <<<"$out"'; done
-run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_TOOL_EXEC drive -
-check "PB23 hold: switch.sh refuses to set [NOEVIA_RUST_TOOL_EXEC] (held until #3290/#3291 close)" '[ $rc = 64 ] && grep -q switch_error=held_switch_refused <<<"$out"'
-for k in NOEVIA_RUST_CHAT_FENCE NOEVIA_RUST_MAINT_AUTHORITY NOEVIA_RUST_TOOL_EXEC NOEVIA_RUST_ADMISSION_AUTHORITY NOEVIA_RUST_DOWNLOAD_TRACKER; do
+setup d4; for k in NOEVIA_RUST_CHAT_FENCE NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS NOEVIA_RUST_MACHINE_PROBES NOEVIA_RUST_ADMISSION_AUTHORITY NOEVIA_RUST_DOWNLOAD_TRACKER NOEVIA_RUST_MODEL_STATE_FORGET; do run env DRY=1 bash "$K/switch.sh" $k 1 -
+  check "PB24 hold: switch.sh refuses to set [$k] (held until its flip blockers close)" '[ $rc = 64 ] && grep -q switch_error=held_switch_refused <<<"$out"'; done
+for k in NOEVIA_RUST_MAINT_AUTHORITY NOEVIA_RUST_CHAT_GRANTS; do run env DRY=1 bash "$K/switch.sh" $k 1 -
+  check "PB24 hold lifted: switch.sh plans [$k] (DRY)" '[ $rc = 0 ] && ! grep -q held_switch_refused <<<"$out"'; done
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_TOOL_EXEC drive,page-save,mcp -
+check "PB24 hold lifted: switch.sh plans [NOEVIA_RUST_TOOL_EXEC=drive,page-save,mcp] (DRY)" '[ $rc = 0 ] && ! grep -q held_switch_refused <<<"$out"'
+for k in NOEVIA_RUST_CHAT_FENCE NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS NOEVIA_RUST_ADMISSION_AUTHORITY NOEVIA_RUST_DOWNLOAD_TRACKER; do
   cp "$A/config/.env" "$S/env.keep"; printf '%s=1\n' "$k" >>"$A/config/.env"; run bash "$K/check-env-held.sh" "$A/config/.env"
-  check "PB23 hold: a .env carrying [$k] is refused by check-env-held.sh, key named" '[ $rc = 1 ] && grep -qF "keys=['"$k"']" <<<"$out"'
+  check "PB24 hold: a .env carrying [$k] is refused by check-env-held.sh, key named" '[ $rc = 1 ] && grep -qF "keys=['"$k"']" <<<"$out"'
   cp "$S/env.keep" "$A/config/.env"
 done
 setup d5; cp "$A/config/.env" "$S/env.keep"
-for v in drive page-save drive,page-save page-save,drive; do
+for v in drive page-save mcp drive,page-save page-save,drive drive,mcp mcp,drive page-save,mcp mcp,page-save drive,page-save,mcp drive,mcp,page-save page-save,drive,mcp page-save,mcp,drive mcp,drive,page-save mcp,page-save,drive; do
   cp "$S/env.keep" "$A/config/.env"; printf 'NOEVIA_RUST_TOOL_EXEC=%s\n' "$v" >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
-  check "PB23 TOOL_EXEC regex: [$v] matches web-switches.txt" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+  check "PB24 TOOL_EXEC regex: [$v] matches web-switches.txt" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
 done
-for v in drive,drive page-save,page-save 1 mcp; do
+for v in drive,drive page-save,page-save mcp,mcp drive,mcp,drive 1 all drive,foo; do
   cp "$S/env.keep" "$A/config/.env"; printf 'NOEVIA_RUST_TOOL_EXEC=%s\n' "$v" >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
-  check "PB23 TOOL_EXEC regex: invalid [$v] refused by check-env-values.sh" '[ $rc = 1 ] && grep -qF "keys=[NOEVIA_RUST_TOOL_EXEC]" <<<"$out"'
+  check "PB24 TOOL_EXEC regex: invalid [$v] refused by check-env-values.sh" '[ $rc = 1 ] && grep -qF "keys=[NOEVIA_RUST_TOOL_EXEC]" <<<"$out"'
 done
 
 # #3312: kit_quiet() under set -u must initialise x= and reset x=; why= each iteration so a failing docker ps
