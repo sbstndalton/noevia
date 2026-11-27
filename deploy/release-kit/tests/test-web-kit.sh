@@ -893,5 +893,141 @@ leftovers=$(find "$A/config" "$C" -maxdepth 1 \( -name ".sw.*" -o -name ".sws.*"
 check "#3333: mid-loop error in switch.sh cleans up all .sw.* and .sws.* temp files (leftovers=$leftovers)" \
   '[ $rc != 0 ] && [ "$leftovers" = 0 ]'
 
+# ---- PB25 SIGPIPE regressions: rollback-web.sh:81 + qual.sh:99 / diag-full.sh:94 (waitlog) ----
+cutover rbw_sigpipe
+python3 - "$C/docker-compose.override.yml" <<'PYPAD'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text()
+anchor = "      NOEVIA_RUST_STATS: ${NOEVIA_RUST_STATS:-0}\n"
+assert anchor in txt
+pad = "      NOEVIA_RUST_DRIVE_TOOLS: ${NOEVIA_RUST_DRIVE_TOOLS:-}\n" + "".join(
+    f"      # web_pad_{i:05d}_0123456789abcdef0123456789abcdef0123456789abcdef\n" for i in range(2500)
+)
+p.write_text(txt.replace(anchor, anchor + pad, 1))
+PYPAD
+run env DRY=1 bash "$K/rollback-web.sh" "$B"
+check "PB25 SIGPIPE: rollback-web.sh detects stale override line on >128KB override under pipefail+trap-PIPE" \
+  '[ $rc = 0 ] && grep -qF "stale_override_lines=[NOEVIA_RUST_DRIVE_TOOLS ]" <<<"$out"'
+
+setup sp_waitlog
+wl_bin="$S/wl_bin"; mkdir -p "$wl_bin"
+cat >"$wl_bin/docker" <<'DSH'
+#!/usr/bin/env bash
+if [ "${1:-}" = logs ]; then
+  printf '%s\n' '{"event":"egress.control_ready"}'
+  python3 -c 'import sys; sys.stdout.write(("log_pad_0123456789abcdef0123456789abcdef0123456789abcdef\n") * 4000)'
+  exit $?
+fi
+exit 1
+DSH
+chmod +x "$wl_bin/docker"
+run env PATH="$wl_bin:$PATH" bash -c 'set -euo pipefail; trap "" HUP PIPE; W=w; docker logs $W 2>&1 | grep -qF "{\"event\":\"egress.control_ready\"}"'
+check "PB25 SIGPIPE (negative): old docker logs | grep -qF FAILS with EPIPE on >128KB logs under pipefail+trap-PIPE" '[ $rc != 0 ]'
+run env PATH="$wl_bin:$PATH" bash -c 'set -euo pipefail; trap "" HUP PIPE; . "$1/lib.sh"; kit_waitlog w "{\"event\":\"egress.control_ready\"}" 5' _ "$kit"
+check "PB25 SIGPIPE: kit_waitlog succeeds on >128KB logs under pipefail+trap-PIPE" '[ $rc = 0 ] && grep -qE "^[0-9]+s$" <<<"$out"'
+
+sp_hk="$S/hk_sp"; mkdir -p "$sp_hk"
+for f in qual.sh diag-full.sh; do
+  cat >"$sp_hk/$f" <<'HSH'
+#!/bin/bash
+set -euo pipefail; trap '' HUP PIPE
+W=w
+waitlog(){ local p=$1 t0=$(date +%s); while [ $(( $(date +%s)-t0 )) -lt ${2:-60} ]; do docker logs $W 2>&1 | grep -qF "$p" && { echo "$(( $(date +%s)-t0 ))s"; return 0; }; sleep 1; done; echo TIMEOUT; return 1; }
+waitlog '{"event":"egress.control_ready"}' 2
+HSH
+done
+run env PATH="$wl_bin:$PATH" bash "$sp_hk/qual.sh"
+check "PB25 SIGPIPE (negative): unpatched qual.sh waitlog FAILS (TIMEOUT) on >128KB logs" '[ $rc != 0 ] && grep -q "TIMEOUT" <<<"$out"'
+run bash "$kit/fix-host-kit-sigpipe.sh" "$sp_hk"
+check "PB25 SIGPIPE: fix-host-kit-sigpipe.sh patches qual.sh and diag-full.sh" '[ $rc = 0 ] && grep -q "fix_host_kit_sigpipe=ok" <<<"$out"'
+run bash "$kit/fix-host-kit-sigpipe.sh" "$sp_hk"
+check "PB25 SIGPIPE: fix-host-kit-sigpipe.sh is idempotent" '[ $rc = 0 ] && grep -q "fix_host_kit_sigpipe=ok" <<<"$out"'
+for f in qual.sh diag-full.sh; do
+  run env PATH="$wl_bin:$PATH" bash "$sp_hk/$f"
+  check "PB25 SIGPIPE: patched $f waitlog PASSES on >128KB logs under pipefail+trap-PIPE" '[ $rc = 0 ] && grep -qE "^[0-9]+s$" <<<"$out"'
+done
+
+# ---- PB25: NOEVIA_RUST_NODE_PRESENCE_EAGER row + kit_switch_swk wiring (qual.sh, diag-full.sh, port4.sh) ----
+setup pb25_eager
+for v in 1 0 ""; do
+  printf 'NOEVIA_RUST_NODE_PRESENCE_EAGER=%s\n' "$v" >"$A/e_ok.env"
+  run bash "$K/check-env-values.sh" "$A/e_ok.env"
+  check "PB25 eager: check-env-values accepts NOEVIA_RUST_NODE_PRESENCE_EAGER=[$v]" '[ $rc = 0 ] && grep -q "env_values=ok" <<<"$out"'
+done
+for badv in true on yes 2 " 1" "1 "; do
+  printf 'NOEVIA_RUST_NODE_PRESENCE_EAGER=%s\n' "$badv" >"$A/e_bad.env"
+  run bash "$K/check-env-values.sh" "$A/e_bad.env"
+  check "PB25 eager: check-env-values refuses strict-invalid value for NOEVIA_RUST_NODE_PRESENCE_EAGER without echoing value" \
+    '[ $rc = 1 ] && grep -q "NOEVIA_RUST_NODE_PRESENCE_EAGER" <<<"$out" && ! grep -qF "=$badv" <<<"$out"'
+done
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_NODE_PRESENCE_EAGER true -
+check "PB25 eager: switch.sh refuses non-strict value true (rc 64)" '[ $rc = 64 ] && grep -q "switch_error=value_refused" <<<"$out"'
+before_e=$(h "$A/config/.env" "$C/docker-compose.override.yml")
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_NODE_PRESENCE_EAGER 1 -
+dg_e=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out" | head -1)
+check "PB25 eager: forward DRY plans NOEVIA_RUST_NODE_PRESENCE_EAGER=1" '[ $rc = 0 ] && [[ "$dg_e" =~ ^[0-9a-f]{12}$ ]]'
+tick 70
+run env CONFIRM_DRY="$dg_e" bash "$K/switch.sh" NOEVIA_RUST_NODE_PRESENCE_EAGER 1 -
+check "PB25 eager: forward flip sets NOEVIA_RUST_NODE_PRESENCE_EAGER=1" '[ $rc = 0 ] && [ "$(cenv NOEVIA_RUST_NODE_PRESENCE_EAGER)" = 1 ]'
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_NODE_PRESENCE_EAGER
+check "PB25 eager: rollback restores .env and override byte-identical" '[ $rc = 0 ] && [ "$(cenv NOEVIA_RUST_NODE_PRESENCE_EAGER)" = - ] && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$before_e" ]'
+
+mtree="$S/pb25_tree"
+mkdir -p "$mtree/rs/bins/noevia-server/src" "$mtree/core/server"
+printf 'pub const EAGER_SWITCH: &str = "NOEVIA_RUST_NODE_PRESENCE_EAGER";\n' >"$mtree/rs/bins/noevia-server/src/node_presence.rs"
+grep -E '^NOEVIA_RUST_NODE_PRESENCE_EAGER ' "$kit/web-switches.txt" >"$S/ws_one.txt"
+grep -E '^NOEVIA_RUST_NODE_PRESENCE_EAGER ' "$kit/switch-code.txt" >"$S/sc_one.txt"
+run env KIT_WEB_SWITCHES="$S/ws_one.txt" KIT_SWITCH_CODE="$S/sc_one.txt" bash "$kit/check-switch-rows.sh" "$mtree"
+check "PB25 eager: check-switch-rows passes when front node_presence.rs defines EAGER_SWITCH" '[ $rc = 0 ] && grep -q "row ok NOEVIA_RUST_NODE_PRESENCE_EAGER side=front" <<<"$out" && grep -q "code rows ok NOEVIA_RUST_NODE_PRESENCE_EAGER" <<<"$out"'
+: >"$mtree/rs/bins/noevia-server/src/node_presence.rs"
+run env KIT_WEB_SWITCHES="$S/ws_one.txt" KIT_SWITCH_CODE="$S/sc_one.txt" bash "$kit/check-switch-rows.sh" "$mtree"
+check "PB25 eager: check-switch-rows refuses when node_presence.rs lacks EAGER_SWITCH" '[ $rc = 1 ] && grep -q "ROW_WRONG NOEVIA_RUST_NODE_PRESENCE_EAGER" <<<"$out"'
+
+run bash -c '. "$1/lib.sh"; kit_switch_swk "$1/web-switches.txt"' _ "$kit"
+check "PB25 swk: kit_switch_swk includes NOEVIA_RUST_NODE_PRESENCE_EAGER" '[ $rc = 0 ] && grep -qE "(^|\|)NOEVIA_RUST_NODE_PRESENCE_EAGER(\||$)" <<<"$out"'
+run bash -c '. "$1/lib.sh"; kit_switch_swk "$2/nonexistent-ws.txt" "$3"' _ "$kit" "$S" "$A/config/.env"
+check "PB25 swk: kit_switch_swk fails closed when web-switches.txt is unreadable" '[ $rc != 0 ] && [ -z "$out" ]'
+printf 'NOEVIA_RUST_EXTRA_ONE=1\nSECRET_EXTRA_KEY=must-not-appear\n' >"$S/extra.txt"
+run bash -c '. "$1/lib.sh"; kit_switch_swk "$1/web-switches.txt" "" "$2"' _ "$kit" "$S/extra.txt"
+check "PB25 swk: kit_switch_swk filters extra-file to switch key prefixes only" '[ $rc = 0 ] && grep -qE "(^|\|)NOEVIA_RUST_EXTRA_ONE(\||$)" <<<"$out" && ! grep -q "SECRET_EXTRA_KEY" <<<"$out"'
+run bash -c '. "$1/lib.sh"; kit_switch_swk_port "$1/web-switches.txt"' _ "$kit"
+check "PB25 swk: kit_switch_swk_port includes web-switches and legacy port keys" '[ $rc = 0 ] && grep -qE "(^|\|)NOEVIA_RUST_NODE_PRESENCE_EAGER(\||$)" <<<"$out" && grep -qE "(^|\|)AUTOTUNE_RUNNER_IMPL(\||$)" <<<"$out" && grep -qE "(^|\|)NOEVIA_RUST_COWORK(\||$)" <<<"$out"'
+
+hk="$S/hostkit_static"; mkdir -p "$hk/prop"
+cp "$kit/lib.sh" "$kit/web-switches.txt" "$hk/"
+printf 'NOEVIA_RUST_FUTURE_HOST=1\nSECRET_HOST=never-leak\n' >"$S/host.env"
+printf 'NOEVIA_RUST_PROP_ONLY=1\n' >"$hk/prop/switches.txt"
+for f in qual.sh diag-full.sh; do
+  cat >"$hk/$f" <<'HSH'
+#!/bin/bash
+set -u; K=${1:?}; A=${2:?}; P=$K/prop
+SWK='NOEVIA_CODE_EXECUTOR|NOEVIA_CHAT_EXECUTOR'
+printf 'SWK_PORT=%s\nSWK=%s\n' "${SWK_PORT:-}" "$SWK"
+HSH
+done
+cat >"$hk/port4.sh" <<'HSH'
+#!/bin/bash
+set -u; K=$(cd "$(dirname "$0")" && pwd)
+fail(){ echo "P4_FAIL $*"; exit 1; }
+SWK='NOEVIA_CODE_EXECUTOR|NOEVIA_CHAT_EXECUTOR'
+printf 'SWK=%s\n' "$SWK"
+HSH
+run bash "$hk/qual.sh" "$hk" "$S"
+check "PB25 swk (negative): old static qual.sh misses NOEVIA_RUST_NODE_PRESENCE_EAGER" '! grep -q "NOEVIA_RUST_NODE_PRESENCE_EAGER" <<<"$out"'
+run bash "$kit/wire-host-kit-swk.sh" "$hk"
+check "PB25 swk: wire-host-kit-swk.sh succeeds on static qual/diag-full/port4" '[ $rc = 0 ] && grep -q "wire_host_kit_swk=ok" <<<"$out"'
+run bash "$kit/wire-host-kit-swk.sh" "$hk"
+check "PB25 swk: wire-host-kit-swk.sh is idempotent on already-wired kit" '[ $rc = 0 ] && grep -q "wire_host_kit_swk=ok" <<<"$out"'
+mkdir -p "$S/host_a/config"; cp "$S/host.env" "$S/host_a/config/.env"
+for f in qual.sh diag-full.sh; do
+  run bash "$hk/$f" "$hk" "$S/host_a"
+  check "PB25 swk: wired $f dynamically derives SWK_PORT and SWK incl NODE_PRESENCE_EAGER + env + prop" \
+    '[ $rc = 0 ] && grep -q "NOEVIA_RUST_NODE_PRESENCE_EAGER" <<<"$out" && grep -q "NOEVIA_RUST_FUTURE_HOST" <<<"$out" && grep -q "NOEVIA_RUST_PROP_ONLY" <<<"$out" && ! grep -q "SECRET_HOST" <<<"$out"'
+done
+run env PORT4_ENV="$S/host_a/config/.env" bash "$hk/port4.sh"
+check "PB25 swk: wired port4.sh dynamically derives SWK incl NODE_PRESENCE_EAGER + env" \
+  '[ $rc = 0 ] && grep -q "NOEVIA_RUST_NODE_PRESENCE_EAGER" <<<"$out" && grep -q "NOEVIA_RUST_FUTURE_HOST" <<<"$out" && ! grep -q "SECRET_HOST" <<<"$out"'
+
 echo "release-kit web: $passes passed, $fails failed"
 [ "$fails" = 0 ]

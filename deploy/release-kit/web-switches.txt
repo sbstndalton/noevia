@@ -64,3 +64,5 @@ NOEVIA_RUST_CHAT_GRANTS ^1$ front
 NOEVIA_RUST_ADMISSION_AUTHORITY ^1$ front
 NOEVIA_RUST_DOWNLOAD_TRACKER ^1$ front
 NOEVIA_RUST_MODEL_STATE_FORGET ^1$ front
+# PB25 (rs#738, sbstndalton/noevia#3332): start the Node-absence sampler eagerly at boot and attach Retry-After: 3 on pending-revocation 503s (front only, strict ^1$).
+NOEVIA_RUST_NODE_PRESENCE_EAGER ^1$ front
