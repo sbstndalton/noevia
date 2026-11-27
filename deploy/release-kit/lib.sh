@@ -445,3 +445,26 @@ kit_quiet() {
     sleep 2
   done
 }
+
+# kit_switch_swk <web-switches.txt> [env-file] [extra-switches-file] (noevia#3313):
+# Derive the extended-regex SWK allow-list dynamically from web-switches.txt plus any live switch keys in
+# <env-file> / <extra-switches-file> (e.g. prop/switches.txt), so NOEVIA_RUST_ADMISSION_LATCH,
+# NOEVIA_RUST_LOAD_REFUSAL, and future live switches are never silently missed by switchset.sh, qual.sh,
+# diag-full.sh, or port4.sh. Prints only valid uppercase key names joined by "|", never values or secrets.
+kit_switch_swk() {
+  local ws=${1:?web-switches.txt} envf=${2:-} extra=${3:-} swk
+  swk=$(
+    {
+      if [ -r "$ws" ]; then awk '!/^[[:space:]]*(#|$)/ {print $1}' "$ws"; fi
+      if [ -n "$envf" ] && [ -r "$envf" ]; then
+        grep -E '^(export[[:space:]]+)?(NOEVIA_(RUST|CHAT|CODE)_[A-Z0-9_]+|AUTOTUNE_RUNNER_IMPL|CODE_ENGINE_RELAY_PORT)=' "$envf" \
+          | sed -E 's/^export[[:space:]]+//' | cut -d= -f1 || true
+      fi
+      if [ -n "$extra" ] && [ -r "$extra" ]; then
+        grep -E '^[A-Z0-9_]+=' "$extra" | cut -d= -f1 || true
+      fi
+    } | grep -E '^[A-Z0-9_]+$' | LC_ALL=C sort -u | paste -sd'|' -
+  )
+  [ -n "$swk" ] || return 1
+  printf '%s\n' "$swk"
+}
