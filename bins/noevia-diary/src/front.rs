@@ -200,6 +200,10 @@ impl Front {
         &self.delete_gate
     }
 
+    pub(crate) fn http(&self) -> &Client<HttpConnector, Body> {
+        &self.http
+    }
+
     /// DIARY_RUST_EXCHANGE=on: the exchange settings this process read at start.
     pub fn set_exchange_setup(&self, setup: crate::exchange::Setup) {
         let _ = self.exchange_setup.set(Arc::new(setup));
@@ -247,6 +251,18 @@ impl Front {
         }
         let mut app = App::new(cfg);
         app.write_wait = Some(self.write_wait);
+        if self.tenant_delete {
+            if let Err(err) = app
+                .writers
+                .attach_tombstone_store(app.data_root.join(crate::tenant_delete::TOMBSTONE_DB_FILE))
+            {
+                eprintln!(
+                    "noevia-diary: tombstone store unavailable ({})",
+                    first_clause(err.message())
+                );
+                return Err("tombstone store unavailable");
+            }
+        }
         if let Some(setup) = self.exchange_setup.get() {
             let _ = app.exchange.set(setup.clone());
         }
@@ -386,6 +402,18 @@ fn stamp_tenant(headers: &HeaderMap) -> Option<String> {
     server::is_uuid(&uid).then_some(uid)
 }
 
+/// Effective tenant UUID for deletion gating and tombstones: honours `DIARY_LEGACY_USER_ID`
+/// (`app.legacy_user_id`) when `x-cowork-user-id` is empty, matching `diary/agent/app.py`.
+fn effective_tenant(headers: &HeaderMap, app: &App) -> Option<String> {
+    let header_uid = header_str(headers, "x-cowork-user-id");
+    let uid = if header_uid.is_empty() {
+        app.legacy_user_id.to_ascii_lowercase()
+    } else {
+        header_uid.to_ascii_lowercase()
+    };
+    server::is_uuid(&uid).then_some(uid)
+}
+
 /// The public listener's handler.
 pub async fn public(front: Arc<Front>, req: Request<Body>) -> Response<Body> {
     let Some(app) = front.app().cloned() else {
@@ -454,19 +482,24 @@ pub async fn public(front: Arc<Front>, req: Request<Body>) -> Response<Body> {
             return resp;
         }
     }
-    // Enforce 24h tombstone for any tenant deleted natively by this process: authenticate first
-    // (so unauthenticated callers get 401 and never learn deletion state), serve probe-level 200
-    // on GET /api/health, and return 410 Gone on all other routes without touching Python.
-    if let Some(uid) = stamp_tenant(&parts.headers) {
-        if app.writers.is_deleted_natively(&uid) {
-            return crate::tenant_delete::tombstone_response(
-                &app,
-                &parts.method,
-                &path,
-                &parts.headers,
-                asserted,
-            )
-            .await;
+    // Enforce 24h tombstone for any tenant deleted natively by this process (only when
+    // DIARY_RUST_TENANT_DELETE=1; never intercepts service-wide /api/internal/embedding, which
+    // returns Python's 400 service-wide response when X-Cowork-User-ID is supplied): authenticate
+    // first so unauthenticated callers get 401 and never learn deletion state, serve probe-level
+    // 200 on GET /api/health, and return 410 Gone on all other routes without touching Python.
+    if front.tenant_delete && !crate::tenant_delete::is_service_wide_embedding(&parts.method, &path)
+    {
+        if let Some(uid) = effective_tenant(&parts.headers, &app) {
+            if app.writers.is_deleted_natively(&uid) {
+                return crate::tenant_delete::tombstone_response(
+                    &app,
+                    &parts.method,
+                    &path,
+                    &parts.headers,
+                    asserted,
+                )
+                .await;
+            }
         }
     }
     // S4: the embedding endpoints are this process's while it owns the configuration (never the
@@ -703,9 +736,47 @@ pub async fn public(front: Arc<Front>, req: Request<Body>) -> Response<Body> {
     .await
 }
 
+/// Response body wrapper that keeps a `ForwardGuard` alive until the child's response stream
+/// reaches EOF, errors, or is dropped (so streaming SSE endpoints such as `/v1/chat/completions`
+/// remain drained by `DeleteGate::begin_delete`).
+struct GuardedBody<B> {
+    inner: B,
+    guard: Option<crate::tenant_delete::ForwardGuard>,
+}
+
+impl<B> http_body::Body for GuardedBody<B>
+where
+    B: http_body::Body + Unpin,
+{
+    type Data = B::Data;
+    type Error = B::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        let res = std::pin::Pin::new(&mut self.inner).poll_frame(cx);
+        if matches!(
+            res,
+            std::task::Poll::Ready(None) | std::task::Poll::Ready(Some(Err(_)))
+        ) {
+            self.guard = None;
+        }
+        res
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.inner.size_hint()
+    }
+}
+
 /// Send one request to the child and stream its reply back.
 async fn forward(
-    front: &Front,
+    front: &Arc<Front>,
     method: Method,
     raw_path: &str,
     query: &[u8],
@@ -721,26 +792,43 @@ async fn forward(
     let Ok(uri) = url.parse::<axum::http::Uri>() else {
         return raw(503, CHILD_DOWN);
     };
+    let path = server::decoded_path(raw_path);
     let tenant = stamp_tenant(&headers);
-    // Diary S2: coordinate child forwards with native deletion so an in-flight child request
-    // drains before rmtree and no new forward can start while deleting or after tombstoning.
-    let _forward_guard = if let (Some(uid), Some(app)) = (tenant.as_deref(), front.app()) {
-        match front
-            .delete_gate
-            .enter_forward(uid, &app.writers, app.write_wait)
+    let gate_tenant = front.app().and_then(|app| effective_tenant(&headers, app));
+    // Diary S2 (`DIARY_RUST_TENANT_DELETE=1`): coordinate child forwards with native deletion so
+    // an in-flight child request (including streamed response bodies) drains before rmtree and no
+    // new forward can start while deleting or after tombstoning. Authenticates BEFORE touching
+    // DeleteGate so unauthenticated callers receive 401 instead of 503 Busy.
+    let forward_guard = if front.tenant_delete
+        && !crate::tenant_delete::is_service_wide_embedding(&method, &path)
+    {
+        if let (Some(uid), Some(app)) = (gate_tenant.as_deref(), front.app()) {
+            match server::check_auth(app, &headers) {
+                Ok(true) => {}
+                Ok(false) => return crate::tenant_delete::unauthorized(&method, &path),
+                Err(()) => return server::internal_error(),
+            }
+            match crate::tenant_delete::DeleteGate::enter_forward(
+                front,
+                uid,
+                &app.writers,
+                app.write_wait,
+            )
             .await
-        {
-            crate::tenant_delete::ForwardSlot::Allowed(g) => Some(g),
-            crate::tenant_delete::ForwardSlot::Deleted => {
-                let path = server::decoded_path(raw_path);
-                return crate::tenant_delete::tombstone_response(
-                    app, &method, &path, &headers, asserted,
-                )
-                .await;
+            {
+                crate::tenant_delete::ForwardSlot::Allowed(g) => Some(g),
+                crate::tenant_delete::ForwardSlot::Deleted => {
+                    return crate::tenant_delete::tombstone_response(
+                        app, &method, &path, &headers, asserted,
+                    )
+                    .await;
+                }
+                crate::tenant_delete::ForwardSlot::Busy => {
+                    return server::reply(crate::workspace::Reply::Busy);
+                }
             }
-            crate::tenant_delete::ForwardSlot::Busy => {
-                return server::reply(crate::workspace::Reply::Busy);
-            }
+        } else {
+            None
         }
     } else {
         None
@@ -817,9 +905,14 @@ async fn forward(
             front.settle(&app.writers, &uid, sent, tell, stamp == Some(true));
         }
     }
-    builder
-        .body(Body::new(resp.into_body()))
-        .unwrap_or_default()
+    let resp_body = match forward_guard {
+        Some(guard) => Body::new(GuardedBody {
+            inner: resp.into_body(),
+            guard: Some(guard),
+        }),
+        None => Body::new(resp.into_body()),
+    };
+    builder.body(resp_body).unwrap_or_default()
 }
 
 /// The control listener's handler: the child's start-up config, then this process's internal

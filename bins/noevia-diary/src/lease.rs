@@ -111,19 +111,22 @@ pub async fn internal(
                         h.granted = Some(id);
                     }
                 }
-                r.is_ok()
+                r.map(|_| ())
             });
-            let ok = task.await.unwrap_or(false);
+            let res = task.await;
             let id = handoff
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .granted
                 .take();
             drop(guard);
-            match (ok, id) {
-                (true, Some(id)) => status(200, json!({"lease": id.to_string()})),
-                (false, _) => status(503, json!({"detail": "busy"})),
-                (true, None) => status(500, json!({})),
+            match (res, id) {
+                (Ok(Ok(())), Some(id)) => status(200, json!({"lease": id.to_string()})),
+                (Ok(Err(crate::write::Refused::Fenced)), _) => {
+                    status(410, json!({"detail": "tenant deleted"}))
+                }
+                (Ok(Err(crate::write::Refused::Busy)), _) => status(503, json!({"detail": "busy"})),
+                _ => status(500, json!({})),
             }
         }
         ("DELETE", "/internal/lease") => {
