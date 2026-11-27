@@ -18,6 +18,9 @@
     clippy::indexing_slicing,
     clippy::panic
 )]
+#[cfg(all(feature = "rust-storage-browse", target_os = "linux"))]
+#[path = "../../../crates/server-storage-reads/tests/support/dav_dialects.rs"]
+mod dav_dialects;
 mod gdrive_support;
 
 use chat_turn::host::{GrantRun, Ran, Target, ToolRun};
@@ -409,13 +412,7 @@ impl McpWorld {
         }
     }
 
-    fn tool(
-        &self,
-        name: &str,
-        args: Value,
-        route: Option<&str>,
-        exchange: &str,
-    ) -> ToolRun {
+    fn tool(&self, name: &str, args: Value, route: Option<&str>, exchange: &str) -> ToolRun {
         ToolRun {
             project_id: None,
             name: name.to_owned(),
@@ -516,7 +513,11 @@ async fn oracle_parity_against_recorded_node_mcp_calls() {
     let s2 = start_stub_mcp(
         vec![tool_def("qa_ambig", None)],
         Arc::new(|name, _args, _hdrs, id| {
-            let text = if name == "qa_ambig" { "from-s2" } else { "s2-ok" };
+            let text = if name == "qa_ambig" {
+                "from-s2"
+            } else {
+                "s2-ok"
+            };
             StubReply::json_result(id, json!({"content": [{"type": "text", "text": text}]}))
         }),
     )
@@ -609,7 +610,10 @@ async fn oracle_parity_against_recorded_node_mcp_calls() {
         else {
             panic!("case {cid} unexpected Ran: {:?}", ended.ran);
         };
-        assert_eq!(failed, expected_failed, "case {cid} failed mismatch: {text}");
+        assert_eq!(
+            failed, expected_failed,
+            "case {cid} failed mismatch: {text}"
+        );
         assert_eq!(
             not_run, expected_not_run,
             "case {cid} not_run mismatch: {text}"
@@ -713,15 +717,9 @@ async fn write_fence_grants_tenant_isolation_and_switch_off() {
         let x = w.exchange();
         let mut run = w.tool("qa_note_write", json!({"text": label}), Some("notes"), &x);
         run.chat_key = chat_key.map(str::to_owned);
-        let ended = tool_runner::run(w.call(
-            A,
-            run,
-            f,
-            false,
-            Arc::new(move || stop_now),
-        ))
-        .await
-        .unwrap();
+        let ended = tool_runner::run(w.call(A, run, f, false, Arc::new(move || stop_now)))
+            .await
+            .unwrap();
         assert!(!ended.count, "{label} must not be counted: {ended:?}");
     }
     assert_eq!(stub.calls.load(Ordering::SeqCst), 1);
@@ -732,7 +730,12 @@ async fn write_fence_grants_tenant_isolation_and_switch_off() {
     let xg1 = w.exchange();
     let h1 = w.check_grant(A, &xg1).await.expect("grant handle");
     let run_g1 = w.with_grant(
-        w.tool("qa_note_write", json!({"text": "granted"}), Some("notes"), &xg1),
+        w.tool(
+            "qa_note_write",
+            json!({"text": "granted"}),
+            Some("notes"),
+            &xg1,
+        ),
         &h1,
         A,
     );
@@ -764,7 +767,12 @@ async fn write_fence_grants_tenant_isolation_and_switch_off() {
     let h_a = w.check_grant(A, &xg_b).await.expect("handle for A");
     let t_b = w.turn(B, CHAT).await;
     let run_b = w.with_grant(
-        w.tool("qa_note_write", json!({"text": "cross"}), Some("notes"), &xg_b),
+        w.tool(
+            "qa_note_write",
+            json!({"text": "cross"}),
+            Some("notes"),
+            &xg_b,
+        ),
         &h_a,
         B,
     );
@@ -776,11 +784,19 @@ async fn write_fence_grants_tenant_isolation_and_switch_off() {
 
     // Revoke between check and run (even when re-approved afterwards): refused.
     let xg_rev = w.exchange();
-    let h_rev = w.check_grant(A, &xg_rev).await.expect("handle before revoke");
+    let h_rev = w
+        .check_grant(A, &xg_rev)
+        .await
+        .expect("handle before revoke");
     assert!(w.app.approvals.revoke(A, CHAT));
     allow_for_chat(&w.app.approvals, A);
     let run_rev = w.with_grant(
-        w.tool("qa_note_write", json!({"text": "revoked"}), Some("notes"), &xg_rev),
+        w.tool(
+            "qa_note_write",
+            json!({"text": "revoked"}),
+            Some("notes"),
+            &xg_rev,
+        ),
         &h_rev,
         A,
     );
@@ -795,7 +811,12 @@ async fn write_fence_grants_tenant_isolation_and_switch_off() {
     let h_stale = w.check_grant(A, &xg_stale).await.expect("fresh handle");
     let _t2 = w.turn(A, CHAT).await;
     let run_stale = w.with_grant(
-        w.tool("qa_note_write", json!({"text": "stale"}), Some("notes"), &xg_stale),
+        w.tool(
+            "qa_note_write",
+            json!({"text": "stale"}),
+            Some("notes"),
+            &xg_stale,
+        ),
         &h_stale,
         A,
     );
@@ -811,7 +832,12 @@ async fn write_fence_grants_tenant_isolation_and_switch_off() {
     let x_off = w_off.exchange();
     assert!(tool_runner::run(w_off.call(
         A,
-        w_off.tool("qa_note_write", json!({"text": "off"}), Some("notes"), &x_off),
+        w_off.tool(
+            "qa_note_write",
+            json!({"text": "off"}),
+            Some("notes"),
+            &x_off
+        ),
         Some(TurnFence {
             chat: CHAT.into(),
             token: t_off,
@@ -857,7 +883,10 @@ async fn rs425_revoke_or_newer_turn_mid_initialize_sends_zero_tools_call() {
     let stub = start_stub_mcp(
         vec![tool_def("qa_note_write", None)],
         Arc::new(|_name, _args, _hdrs, id| {
-            StubReply::json_result(id, json!({"content": [{"type": "text", "text": "SHOULD NOT RUN"}]}))
+            StubReply::json_result(
+                id,
+                json!({"content": [{"type": "text", "text": "SHOULD NOT RUN"}]}),
+            )
         }),
     )
     .await;
@@ -871,7 +900,12 @@ async fn rs425_revoke_or_newer_turn_mid_initialize_sends_zero_tools_call() {
     let x1 = w.exchange();
     let h1 = w.check_grant(A, &x1).await.expect("grant handle");
     let run1 = w.with_grant(
-        w.tool("qa_note_write", json!({"text": "mid-revoke"}), Some("notes"), &x1),
+        w.tool(
+            "qa_note_write",
+            json!({"text": "mid-revoke"}),
+            Some("notes"),
+            &x1,
+        ),
         &h1,
         A,
     );
@@ -922,7 +956,12 @@ async fn rs425_revoke_or_newer_turn_mid_initialize_sends_zero_tools_call() {
     let x2 = w.exchange();
     let h2 = w.check_grant(A, &x2).await.expect("grant handle 2");
     let run2 = w.with_grant(
-        w.tool("qa_note_write", json!({"text": "mid-turn"}), Some("notes"), &x2),
+        w.tool(
+            "qa_note_write",
+            json!({"text": "mid-turn"}),
+            Some("notes"),
+            &x2,
+        ),
         &h2,
         A,
     );
@@ -1000,12 +1039,17 @@ async fn mcp_credentials_are_never_logged_or_echoed() {
     let Ran::Done { text, .. } = ended.ran else {
         panic!("expected Done, got {:?}", ended.ran);
     };
-    assert_eq!(text, "ERROR calling qa_secret_test: tool call failed (HTTP 502)");
+    assert_eq!(
+        text,
+        "ERROR calling qa_secret_test: tool call failed (HTTP 502)"
+    );
     assert!(!text.contains("super-secret-mcp-token-xyz"));
     // Verify the bearer token actually reached the stub server header.
     let hdrs = stub.seen_headers.lock().unwrap();
     assert_eq!(
-        hdrs.last().and_then(|h| h.get("authorization")).map(String::as_str),
+        hdrs.last()
+            .and_then(|h| h.get("authorization"))
+            .map(String::as_str),
         Some("Bearer super-secret-mcp-token-xyz")
     );
 }
@@ -1093,15 +1137,9 @@ async fn property_only_fenced_mcp_writes_execute_and_counts_match() {
                 false,
             ),
         };
-        let ended = tool_runner::run(w.call(
-            A,
-            run,
-            fence,
-            false,
-            Arc::new(move || stop_now),
-        ))
-        .await
-        .unwrap();
+        let ended = tool_runner::run(w.call(A, run, fence, false, Arc::new(move || stop_now)))
+            .await
+            .unwrap();
         if should_run {
             expected_calls += 1;
             assert!(
@@ -1119,8 +1157,746 @@ async fn property_only_fenced_mcp_writes_execute_and_counts_match() {
                 "round {i} should succeed: {ended:?}"
             );
         } else {
-            assert!(!ended.count, "round {i} (mode {mode}) must not count: {ended:?}");
+            assert!(
+                !ended.count,
+                "round {i} (mode {mode}) must not count: {ended:?}"
+            );
         }
     }
     assert_eq!(stub.calls.load(Ordering::SeqCst), expected_calls);
+}
+
+/// Helper to spawn a focused child test inside this binary with isolated process env vars
+/// (for OnceLock-gated switches and real OS-level stdout/stderr capture).
+fn run_isolated_child(test_name: &str, envs: &[(&str, &str)]) -> std::process::Output {
+    let exe = std::env::current_exe().expect("current_exe");
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["--exact", test_name, "--ignored", "--nocapture"]);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    cmd.output().expect("spawn isolated child test")
+}
+
+#[cfg(all(feature = "rust-storage-browse", target_os = "linux"))]
+#[test]
+fn rs425_inprocess_storage_and_project_writes_are_fenced() {
+    let out = run_isolated_child(
+        "rs425_inprocess_fence_child",
+        &[
+            ("NOEVIA_RUST_STORAGE_TOOLS", "1"),
+            ("NOEVIA_RUST_INAPP_WRITES", "1"),
+            ("NOEVIA_RUST_MCP_CALLS", "1"),
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "rs425_inprocess_fence_child failed ({:?}):\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
+        out.status
+    );
+}
+
+#[cfg(all(feature = "rust-storage-browse", target_os = "linux"))]
+#[tokio::test]
+#[ignore]
+async fn rs425_inprocess_fence_child() {
+    use dav_dialects::{server, Dialect, FILES_HOME, TOKEN, USER};
+    use noevia_server::config::Config;
+
+    assert!(
+        noevia_server::storage_tools_call::enabled(),
+        "NOEVIA_RUST_STORAGE_TOOLS=1 must be active"
+    );
+    assert!(
+        noevia_server::inapp_writes::enabled(),
+        "NOEVIA_RUST_INAPP_WRITES=1 must be active"
+    );
+
+    // 1. Start a synthetic stub internal MCP server that only answers tools/list; any HTTP
+    //    tools/call must fail the test so we prove both writes ran strictly in-process.
+    let stub = start_stub_mcp(
+        vec![
+            tool_def("storage_write_file", Some(false)),
+            tool_def("project_create_file", Some(false)),
+        ],
+        Arc::new(|name, _args, _hdrs, id| {
+            StubReply::json_result(
+                id,
+                json!({"isError": true, "content": [{"type": "text", "text": format!("UNEXPECTED HTTP FALLBACK for {name}")}]}),
+            )
+        }),
+    )
+    .await;
+
+    // 2. Start synthetic WebDAV server for account A's storage_write_file tests.
+    let (dav_port, dav) = server(Dialect::Files);
+    {
+        let mut d = dav.lock().unwrap();
+        d.dirs.insert("QA".to_owned());
+        d.dirs.insert("QA Diary".to_owned());
+        d.seen.clear();
+    }
+
+    // 3. Seed users A & B, project p1 for B (local, no WebDAV), and WebDAV storage for A.
+    let dir = tempfile::tempdir().unwrap();
+    seed_users_and_chats(dir.path());
+    let b_user_dir = server_projects::store::user_dir(dir.path(), B).unwrap();
+    let projects_path = b_user_dir.join(server_projects::store::PROJECTS_FILE);
+    std::fs::write(
+        &projects_path,
+        r#"{"projects":[{"id":"p1","name":"QA Proj","goal":"g","instructions":"i","pinned":false,"archived":false,"sourceFolders":[],"memories":[],"files":[],"routing":"auto","modes":["chat"],"toolboxes":["core"],"toolsMode":"auto","chats":[],"createdAt":1,"updatedAt":2}]}"#,
+    )
+    .unwrap();
+
+    let data = dir.path().display().to_string();
+    let spec = format!("noevia|{}|internal", stub.url);
+    let mut app = App::new(
+        Config::from_lookup(|k| match k {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(data.clone()),
+            "PUBLIC_ORIGIN" => Some("http://127.0.0.1:8021".into()),
+            "NOEVIA_START_ID" => Some(START.to_owned()),
+            "NOEVIA_PROJECT_STORE_TOKEN" => Some(STORE_TOKEN.to_owned()),
+            "NOEVIA_QA_ALLOW_LOOPBACK_MCP" => Some("1".to_owned()),
+            "NOEVIA_RUST_MCP_CALLS" => Some("1".to_owned()),
+            "NOEVIA_RUST_TURN_FENCE" => Some("1".to_owned()),
+            "NOEVIA_RUST_APPROVAL_REVOKE" => Some("1".to_owned()),
+            "NOEVIA_FRONT_ONLY" => Some("1".to_owned()),
+            "NOEVIA_RUST_CHAT_GRANTS" => Some("1".to_owned()),
+            "NOEVIA_RUST_TOOL_EXEC" => Some("drive,page-save,mcp".to_owned()),
+            "MCP_SERVERS" => Some(spec.clone()),
+            _ => None,
+        })
+        .unwrap(),
+    );
+    Arc::get_mut(&mut app).unwrap().storage_child =
+        Some(env!("CARGO_BIN_EXE_noevia-server").into());
+    assert!(
+        app.extraction.is_some(),
+        "extraction client must be initialized so inapp_writes executes in-process"
+    );
+
+    // Connect account A to the mock WebDAV server.
+    {
+        let keys =
+            server_storage_reads::owner_secret::load_existing_keys(dir.path(), None).unwrap();
+        let sealed = keys.seal(TOKEN, Some(A), &[4u8; 12]).unwrap();
+        let base_url = format!("http://127.0.0.1:{dav_port}{FILES_HOME}");
+        let w = app.writes.writer().unwrap();
+        w.write(|tx| {
+            tx.save_storage_connection(
+                server_store::RustStorageIntegrations::owned(),
+                A,
+                "webdav",
+                &base_url,
+                "",
+                "",
+                USER,
+                &sealed,
+                "QA Diary",
+                noevia_server::identity::now_ms(),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    // Warm discovery so `noevia` tools are in the snapshot.
+    let handle = noevia_server::mcp_discovery_backend::handle(&app).unwrap();
+    let snap = handle.source.discover(true).await.unwrap();
+    assert!(snap.generation > 0);
+
+    let tok_a = app
+        .turn_fences
+        .as_ref()
+        .unwrap()
+        .mint(A, CHAT, &"1".repeat(32))
+        .await
+        .unwrap();
+    let tok_b = app
+        .turn_fences
+        .as_ref()
+        .unwrap()
+        .mint(B, CHAT, &"2".repeat(32))
+        .await
+        .unwrap();
+
+    // Helper: returns a `stopped` callback that answers `false` on the 1st check (tool_runner.rs
+    // pre-spawn fence check) and `true` on the 2nd check (inside mcp_call.rs AppBackend::inapp_write).
+    let close_on_second_check = || -> Arc<dyn Fn() -> bool + Send + Sync> {
+        let checks = Arc::new(AtomicUsize::new(0));
+        Arc::new(move || checks.fetch_add(1, Ordering::SeqCst) >= 1)
+    };
+
+    // ── Part A: storage_tools_call write (`mcp_call.rs` ~664) ──────────────────────────
+    // Positive control: fence stays open -> storage_write_file writes QA/open.md on WebDAV.
+    let open_storage = tool_runner::run(Call {
+        app: Arc::clone(&app),
+        user: A.to_owned(),
+        data_dir: dir.path().to_path_buf(),
+        user_dir: server_projects::store::user_dir(dir.path(), A).unwrap(),
+        run: ToolRun {
+            project_id: None,
+            name: "storage_write_file".into(),
+            args: json!({"path": "QA/open.md", "content": "open-ok", "mode": "create"}).to_string(),
+            allowed: vec!["storage_write_file".into()],
+            routes: vec![("storage_write_file".into(), "noevia".into())],
+            chat_key: Some(CHAT.into()),
+            exchange_key: "ex-st-open".into(),
+            edit_target: None,
+            grant: None,
+        },
+        fence: Some(TurnFence {
+            chat: CHAT.into(),
+            token: tok_a.clone(),
+            approved_at: None,
+        }),
+        held: false,
+        stopped: Arc::new(|| false),
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(
+            open_storage,
+            Ended {
+                ran: Ran::Done {
+                    failed: false,
+                    not_run: false,
+                    ..
+                },
+                count: true
+            }
+        ),
+        "positive storage_write_file should succeed: {open_storage:?}"
+    );
+    assert!(
+        dav.lock().unwrap().files.contains_key("QA/open.md"),
+        "positive storage_write_file must have written QA/open.md on WebDAV"
+    );
+
+    // Now clear DAV request log and close fence right before in-process storage write!
+    dav.lock().unwrap().seen.clear();
+    let fenced_storage = tool_runner::run(Call {
+        app: Arc::clone(&app),
+        user: A.to_owned(),
+        data_dir: dir.path().to_path_buf(),
+        user_dir: server_projects::store::user_dir(dir.path(), A).unwrap(),
+        run: ToolRun {
+            project_id: None,
+            name: "storage_write_file".into(),
+            args: json!({"path": "QA/fenced.md", "content": "must-not-write", "mode": "create"})
+                .to_string(),
+            allowed: vec!["storage_write_file".into()],
+            routes: vec![("storage_write_file".into(), "noevia".into())],
+            chat_key: Some(CHAT.into()),
+            exchange_key: "ex-st-fenced".into(),
+            edit_target: None,
+            grant: None,
+        },
+        fence: Some(TurnFence {
+            chat: CHAT.into(),
+            token: tok_a,
+            approved_at: None,
+        }),
+        held: false,
+        stopped: close_on_second_check(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        fenced_storage,
+        Ended {
+            ran: Ran::Done {
+                text: FENCED.to_owned(),
+                failed: true,
+                not_run: true,
+            },
+            count: false,
+        },
+        "fenced storage_write_file must return not_run"
+    );
+    {
+        let d = dav.lock().unwrap();
+        assert!(
+            !d.files.contains_key("QA/fenced.md"),
+            "fenced storage_write_file must NOT create QA/fenced.md"
+        );
+        assert!(
+            d.seen.is_empty(),
+            "fenced storage_write_file must send ZERO WebDAV requests, saw: {:?}",
+            d.seen
+        );
+    }
+
+    // ── Part B: inapp_writes project write (`mcp_call.rs` ~689) ────────────────────────
+    // Positive control: fence stays open -> project_create_file writes open.md into project p1.
+    let open_proj = tool_runner::run(Call {
+        app: Arc::clone(&app),
+        user: B.to_owned(),
+        data_dir: dir.path().to_path_buf(),
+        user_dir: b_user_dir.clone(),
+        run: ToolRun {
+            project_id: Some("p1".into()),
+            name: "project_create_file".into(),
+            args: json!({"name": "open.md", "text": "hello project"}).to_string(),
+            allowed: vec!["project_create_file".into()],
+            routes: vec![("project_create_file".into(), "noevia".into())],
+            chat_key: Some(CHAT.into()),
+            exchange_key: "ex-pr-open".into(),
+            edit_target: None,
+            grant: None,
+        },
+        fence: Some(TurnFence {
+            chat: CHAT.into(),
+            token: tok_b.clone(),
+            approved_at: None,
+        }),
+        held: false,
+        stopped: Arc::new(|| false),
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(
+            open_proj,
+            Ended {
+                ran: Ran::Done {
+                    failed: false,
+                    not_run: false,
+                    ..
+                },
+                count: true
+            }
+        ),
+        "positive project_create_file should succeed: {open_proj:?}"
+    );
+    let after_open = std::fs::read_to_string(&projects_path).unwrap();
+    assert!(
+        after_open.contains("open.md"),
+        "positive project_create_file must have written open.md into projects.json"
+    );
+
+    // Now close fence right before in-process project write!
+    let fenced_proj = tool_runner::run(Call {
+        app: Arc::clone(&app),
+        user: B.to_owned(),
+        data_dir: dir.path().to_path_buf(),
+        user_dir: b_user_dir,
+        run: ToolRun {
+            project_id: Some("p1".into()),
+            name: "project_create_file".into(),
+            args: json!({"name": "fenced.md", "text": "must-not-exist"}).to_string(),
+            allowed: vec!["project_create_file".into()],
+            routes: vec![("project_create_file".into(), "noevia".into())],
+            chat_key: Some(CHAT.into()),
+            exchange_key: "ex-pr-fenced".into(),
+            edit_target: None,
+            grant: None,
+        },
+        fence: Some(TurnFence {
+            chat: CHAT.into(),
+            token: tok_b,
+            approved_at: None,
+        }),
+        held: false,
+        stopped: close_on_second_check(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        fenced_proj,
+        Ended {
+            ran: Ran::Done {
+                text: FENCED.to_owned(),
+                failed: true,
+                not_run: true,
+            },
+            count: false,
+        },
+        "fenced project_create_file must return not_run"
+    );
+    let after_fenced = std::fs::read_to_string(&projects_path).unwrap();
+    assert_eq!(
+        after_fenced, after_open,
+        "fenced project_create_file must leave projects.json untouched"
+    );
+    assert!(
+        !after_fenced.contains("fenced.md"),
+        "fenced project_create_file must NOT create fenced.md"
+    );
+    assert_eq!(
+        stub.calls.load(Ordering::SeqCst),
+        0,
+        "neither storage_write_file nor project_create_file may fall back to HTTP tools/call"
+    );
+}
+
+#[test]
+fn startup_race_internal_mcp_bind_wait_and_post_bind_no_hang() {
+    let out = run_isolated_child("startup_race_child", &[("NOEVIA_RUST_MCP_INTERNAL", "1")]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "startup_race_child failed ({:?}):\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
+        out.status
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn startup_race_child() {
+    use noevia_server::config::Config;
+
+    assert!(
+        noevia_server::mcp_internal_server::native(),
+        "NOEVIA_RUST_MCP_INTERNAL=1 must be active"
+    );
+
+    // Reserve and release an ephemeral loopback port so it is unbound when discovery begins.
+    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    std::env::set_var("MCP_INTERNAL_PORT", port.to_string());
+    let dir = tempfile::tempdir().unwrap();
+    seed_users_and_chats(dir.path());
+    let data = dir.path().display().to_string();
+    let spec = format!("noevia|http://127.0.0.1:{port}/mcp|internal");
+    let mut app = App::new(
+        Config::from_lookup(|k| match k {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(data.clone()),
+            "PUBLIC_ORIGIN" => Some("http://127.0.0.1:8021".into()),
+            "NOEVIA_START_ID" => Some(START.to_owned()),
+            "NOEVIA_PROJECT_STORE_TOKEN" => Some(STORE_TOKEN.to_owned()),
+            "NOEVIA_QA_ALLOW_LOOPBACK_MCP" => Some("1".to_owned()),
+            "NOEVIA_RUST_MCP_CALLS" => Some("1".to_owned()),
+            "NOEVIA_FRONT_ONLY" => Some("1".to_owned()),
+            "MCP_SERVERS" => Some(spec.clone()),
+            _ => None,
+        })
+        .unwrap(),
+    );
+    // No paired Node process registers feature_context in this unit harness; clear it so
+    // tools/list answers immediately without waiting the 8 s paired-boot diary settle window.
+    Arc::get_mut(&mut app).unwrap().feature_context = None;
+
+    let handle = noevia_server::mcp_discovery_backend::handle(&app).unwrap();
+    let source = Arc::clone(&handle.source);
+
+    // Kick off discovery BEFORE mcp_internal_server::start binds the port (the #3240/#3284 race).
+    let discover_task = tokio::spawn(async move { source.discover(true).await });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let srv_handle = noevia_server::mcp_internal_server::start(&app, stop_rx)
+        .await
+        .expect("mcp_internal_server::start should bind loopback port");
+
+    let snap = tokio::time::timeout(Duration::from_secs(5), discover_task)
+        .await
+        .expect("discovery should wake promptly once bound")
+        .unwrap()
+        .unwrap();
+    assert_eq!(snap.servers.len(), 1);
+    assert!(
+        snap.servers[0].error.is_none(),
+        "pass-1 discovery must succeed with zero error after bind wait, got: {:?}",
+        snap.servers[0].error
+    );
+    assert!(
+        snap.offers.iter().any(|e| e.name == "project_list_files"),
+        "pass-1 discovery must include noevia in-app tools"
+    );
+
+    // Now stop the internal MCP listener and verify a subsequent discovery failure does NOT
+    // wait 5 s (proving BindState::Ready persisted via send_replace even with no receivers).
+    let _ = stop_tx.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(3), srv_handle).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let started = std::time::Instant::now();
+    let snap2 = handle.source.discover(true).await.unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        snap2.servers[0].error.is_some(),
+        "expected discovery failure once internal listener stopped"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "post-bind discovery failure took {elapsed:?} (>= 2s), indicating BindState::Pending leaked!"
+    );
+}
+
+#[tokio::test]
+async fn cross_account_session_user_never_overridden_by_arguments() {
+    use base64::Engine as _;
+
+    let nc = start_stub_mcp(
+        vec![tool_def("nc_note_write", None)],
+        Arc::new(|_name, _args, hdrs, id| {
+            let auth = hdrs.get("authorization").cloned().unwrap_or_default();
+            let uid = hdrs.get("x-cowork-user-id").cloned().unwrap_or_default();
+            StubReply::json_result(
+                id,
+                json!({"content": [{"type": "text", "text": format!("uid={uid}|auth={auth}")}]}),
+            )
+        }),
+    )
+    .await;
+
+    let spec = format!("nextcloud|{}|nextcloud", nc.url);
+    let w = McpWorld::new(
+        &spec,
+        &[("MCP_NEXTCLOUD_ORIGINS", "https://cloud.example.test")],
+    )
+    .await;
+
+    // Case 1: Only account B has a Nextcloud storage connection; account A has none.
+    // Calling as authenticated session A while supplying B in tool arguments MUST NOT use B's creds!
+    save_nextcloud_storage(
+        &w.app,
+        B,
+        "https://cloud.example.test",
+        "qa-user-b",
+        "qa-secret-b",
+    );
+    let tok_a = w.turn(A, CHAT).await;
+    let x1 = w.exchange();
+    let ended1 = tool_runner::run(w.call(
+        A,
+        w.tool(
+            "nc_note_write",
+            json!({"user": B, "userId": B, "accountId": B, "owner": B, "text": "probe"}),
+            Some("nextcloud"),
+            &x1,
+        ),
+        Some(TurnFence {
+            chat: CHAT.into(),
+            token: tok_a.clone(),
+            approved_at: None,
+        }),
+        false,
+        Arc::new(|| false),
+    ))
+    .await
+    .unwrap();
+    let Ran::Done { text: text1, .. } = ended1.ran else {
+        panic!("expected Done, got {:?}", ended1.ran);
+    };
+    assert!(
+        text1.contains("needs your Nextcloud account"),
+        "session A without Nextcloud storage must be refused even when args name B: {text1}"
+    );
+    assert_eq!(
+        nc.calls.load(Ordering::SeqCst),
+        0,
+        "cross-account attempt must make 0 upstream calls"
+    );
+
+    // Case 2: Both A and B have distinct Nextcloud credentials; calling as session A with args
+    // naming B must send ONLY A's credentials and A's X-Cowork-User-ID.
+    save_nextcloud_storage(
+        &w.app,
+        A,
+        "https://cloud.example.test",
+        "qa-user-a",
+        "qa-secret-a",
+    );
+    let x2 = w.exchange();
+    let ended2 = tool_runner::run(w.call(
+        A,
+        w.tool(
+            "nc_note_write",
+            json!({"user": B, "userId": B, "accountId": B, "owner": B, "text": "probe2"}),
+            Some("nextcloud"),
+            &x2,
+        ),
+        Some(TurnFence {
+            chat: CHAT.into(),
+            token: tok_a,
+            approved_at: None,
+        }),
+        false,
+        Arc::new(|| false),
+    ))
+    .await
+    .unwrap();
+    let Ran::Done { text: text2, .. } = ended2.ran else {
+        panic!("expected Done, got {:?}", ended2.ran);
+    };
+    let expected_a = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode("qa-user-a:qa-secret-a")
+    );
+    let forbidden_b = base64::engine::general_purpose::STANDARD.encode("qa-user-b:qa-secret-b");
+    assert_eq!(text2, format!("uid={A}|auth={expected_a}"));
+    assert!(!text2.contains(B));
+    assert!(!text2.contains(&forbidden_b));
+    assert_eq!(nc.calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn mcp_secrets_never_appear_in_stderr_stdout_or_results() {
+    use base64::Engine as _;
+
+    let out = run_isolated_child("mcp_secrets_stderr_probe_child", &[]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "mcp_secrets_stderr_probe_child failed ({:?}):\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
+        out.status
+    );
+    // Confirm stderr capture genuinely received eprintln! from mcp_call.rs.
+    assert!(
+        stderr.contains("[mcp] refusing to forward Nextcloud credentials: origin not in MCP_NEXTCLOUD_ORIGINS"),
+        "expected benign Nextcloud origin refusal on stderr to prove stderr capture works, got:\n{stderr}"
+    );
+    let b64_allowed =
+        base64::engine::general_purpose::STANDARD.encode("qa-nc-user-777:qa-nc-secret-999");
+    let b64_denied =
+        base64::engine::general_purpose::STANDARD.encode("qa-nc-evil-user:qa-nc-evil-secret");
+    for (stream_name, content) in [("stdout", stdout.as_ref()), ("stderr", stderr.as_ref())] {
+        for forbidden in [
+            "super-secret-mcp-token-xyz",
+            "qa-nc-user-777",
+            "qa-nc-secret-999",
+            "qa-nc-evil-user",
+            "qa-nc-evil-secret",
+            b64_allowed.as_str(),
+            b64_denied.as_str(),
+            "Basic ",
+            "Bearer ",
+            "qa-debug-header-secret-888",
+        ] {
+            assert!(
+                !content.contains(forbidden),
+                "SECRET LEAK on {stream_name}: found {forbidden:?} in:\n{content}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn mcp_secrets_stderr_probe_child() {
+    let bearer_stub = start_stub_mcp(
+        vec![tool_def("qa_secret_test", None)],
+        Arc::new(|_name, _args, hdrs, _id| {
+            let leaked = hdrs.get("authorization").cloned().unwrap_or_default();
+            StubReply::http(502, vec![], &format!("upstream error {leaked}"))
+        }),
+    )
+    .await;
+    let nc_stub = start_stub_mcp(
+        vec![tool_def("nc_list", Some(true))],
+        Arc::new(|_name, _args, _hdrs, id| {
+            StubReply::json_result(id, json!({"content": [{"type": "text", "text": "nc-ok"}]}))
+        }),
+    )
+    .await;
+
+    std::env::set_var("QA_MCP_STDERR_SECRET_ENV", "super-secret-mcp-token-xyz");
+    let spec = format!(
+        "sec|{}|bearer:QA_MCP_STDERR_SECRET_ENV,nextcloud|{}|nextcloud",
+        bearer_stub.url, nc_stub.url
+    );
+    let w = McpWorld::new(
+        &spec,
+        &[("MCP_NEXTCLOUD_ORIGINS", "https://cloud.example.test")],
+    )
+    .await;
+    let tok = w.turn(A, CHAT).await;
+    let fence = || {
+        Some(TurnFence {
+            chat: CHAT.into(),
+            token: tok.clone(),
+            approved_at: None,
+        })
+    };
+
+    // 1. Bearer 502 echo
+    let x1 = w.exchange();
+    let e1 = tool_runner::run(w.call(
+        A,
+        w.tool("qa_secret_test", json!({}), Some("sec"), &x1),
+        fence(),
+        false,
+        Arc::new(|| false),
+    ))
+    .await
+    .unwrap();
+    let Ran::Done { text: t1, .. } = e1.ran else {
+        panic!("expected Done");
+    };
+    assert!(!t1.contains("super-secret-mcp-token-xyz"));
+
+    // 2. Nextcloud allowed origin (exercises resolve_nextcloud_headers success path)
+    save_nextcloud_storage(
+        &w.app,
+        A,
+        "https://cloud.example.test",
+        "qa-nc-user-777",
+        "qa-nc-secret-999",
+    );
+    let x2 = w.exchange();
+    let e2 = tool_runner::run(w.call(
+        A,
+        w.tool("nc_list", json!({}), Some("nextcloud"), &x2),
+        fence(),
+        false,
+        Arc::new(|| false),
+    ))
+    .await
+    .unwrap();
+    let Ran::Done { text: t2, .. } = e2.ran else {
+        panic!("expected Done");
+    };
+    assert_eq!(t2, "nc-ok");
+
+    // 3. Nextcloud disallowed origin (exercises resolve_nextcloud_headers eprintln! refusal path)
+    save_nextcloud_storage(
+        &w.app,
+        A,
+        "https://evil.example.test",
+        "qa-nc-evil-user",
+        "qa-nc-evil-secret",
+    );
+    let x3 = w.exchange();
+    let e3 = tool_runner::run(w.call(
+        A,
+        w.tool("nc_list", json!({}), Some("nextcloud"), &x3),
+        fence(),
+        false,
+        Arc::new(|| false),
+    ))
+    .await
+    .unwrap();
+    let Ran::Done { text: t3, .. } = e3.ran else {
+        panic!("expected Done");
+    };
+    assert!(t3.contains("needs your Nextcloud account"));
+
+    // 4. Debug-print a Request carrying Nextcloud headers to stderr -> must stay redacted.
+    let req = noevia_server::mcp_call::Request {
+        user: A.into(),
+        workspace_user: Some(A.into()),
+        server: "nextcloud".into(),
+        name: "nc_list".into(),
+        arguments: js_json::JValue::Obj(Vec::new()),
+        project: None,
+        edit_target: None,
+        write: false,
+        nextcloud: Some(vec![(
+            "Authorization".into(),
+            zeroize::Zeroizing::new("Basic qa-debug-header-secret-888".into()),
+        )]),
+        write_fence: Some("lease-debug-999".into()),
+    };
+    eprintln!("debug-check: {req:?}");
 }

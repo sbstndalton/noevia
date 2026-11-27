@@ -339,9 +339,7 @@ fn done(outcome: tool_dispatch::Outcome) -> Ended {
 
 #[cfg(feature = "rust-storage-reads")]
 fn mcp_stack_ready(app: &Arc<App>) -> bool {
-    app.config.mcp.calls
-        && app.mcp.is_some()
-        && crate::mcp_discovery_backend::handle(app).is_some()
+    app.config.mcp.calls && app.mcp.is_some() && crate::mcp_discovery_backend::handle(app).is_some()
 }
 
 #[cfg(not(feature = "rust-storage-reads"))]
@@ -400,24 +398,39 @@ pub fn route_mcp_tool(
         .ok_or_else(|| format!("ERROR: unknown tool \"{name}\""))
 }
 
-/// Fail-closed write classifier for discovered MCP tools (core `toolboxes.cjs` `isWriteTool`):
-/// a tool is a WRITE unless an offered box explicitly declares it in `reads`, no offered box lists it
-/// outside `reads`, and the MCP server does not positively claim `readOnlyHint: false`.
+/// Fail-closed write classifier matching core `toolboxes.cjs` `isWriteTool` over `allToolboxes()`
+/// (built-in boxes + connector boxes + offered MCP boxes): a tool is a WRITE if it is
+/// `space_page_save`, or listed outside `reads` in ANY offered box (built-in or MCP), or not listed
+/// in `reads` of any offered box, or if any MCP server positively claims `readOnlyHint: false`.
 #[cfg(feature = "rust-storage-reads")]
 pub fn mcp_is_write(
     snap: &crate::mcp_discovery_actor::Snapshot,
     offered: &dyn Fn(&str) -> bool,
     name: &str,
 ) -> bool {
+    mcp_is_write_with_builtins(snap, false, offered, name)
+}
+
+/// [`mcp_is_write`], with explicit `kiwix` flag (whether the built-in `offline-wikipedia` box is active).
+#[cfg(feature = "rust-storage-reads")]
+pub fn mcp_is_write_with_builtins(
+    snap: &crate::mcp_discovery_actor::Snapshot,
+    kiwix: bool,
+    offered: &dyn Fn(&str) -> bool,
+    name: &str,
+) -> bool {
+    if name == PAGE_SAVE {
+        return true;
+    }
+    let builtins = crate::chat_facts_native::builtin_boxes(kiwix, offered);
+    let mcp_boxes = snap
+        .boxes
+        .iter()
+        .filter(|b| b.get("id").as_str().is_some_and(offered));
+    let all_boxes: Vec<&JValue> = builtins.into_iter().chain(mcp_boxes).collect();
     let mut writes: HashSet<&str> = HashSet::new();
     let mut read_only: HashSet<&str> = HashSet::new();
-    for b in &snap.boxes {
-        let Some(id) = b.get("id").as_str() else {
-            continue;
-        };
-        if !offered(id) {
-            continue;
-        }
+    for b in &all_boxes {
         let reads: HashSet<&str> = match b.get("reads") {
             JValue::Arr(items) => items.iter().filter_map(JValue::as_str).collect(),
             _ => HashSet::new(),
@@ -437,13 +450,7 @@ pub fn mcp_is_write(
             }
         }
     }
-    for b in &snap.boxes {
-        let Some(id) = b.get("id").as_str() else {
-            continue;
-        };
-        if !offered(id) {
-            continue;
-        }
+    for b in &all_boxes {
         if let JValue::Arr(items) = b.get("reads") {
             for item in items {
                 if let Some(rname) = item.as_str() {
@@ -457,12 +464,10 @@ pub fn mcp_is_write(
     if !read_only.contains(name) {
         return true;
     }
-    // Believe a server's positive "not read-only" over the manifest.
-    snap.tools()
-        .into_iter()
-        .find(|e| e.name == name)
-        .and_then(|e| e.read_only)
-        == Some(false)
+    // Believe any server's positive "not read-only" over the manifest (fail closed).
+    snap.offers
+        .iter()
+        .any(|e| e.name == name && e.read_only == Some(false))
 }
 
 /// Whether the project exists for the account (core's `getProject` in the bridge: 404 otherwise).
@@ -533,9 +538,22 @@ pub async fn run(call: Call) -> Option<Ended> {
         };
         match &ctx {
             Some((handle, snap)) => {
+                let kiwix = if std::env::var("KIWIX_URL")
+                    .ok()
+                    .is_some_and(|u| crate::chat_facts_native::kiwix_url_ok(&u))
+                {
+                    let app_k = Arc::clone(&call.app);
+                    tokio::task::spawn_blocking(move || {
+                        crate::chat_facts_native::kiwix_active(&app_k)
+                    })
+                    .await
+                    .unwrap_or(false)
+                } else {
+                    false
+                };
                 let names: HashSet<String> = snap.offers.iter().map(|e| e.name.clone()).collect();
                 let planned = plan_with_mcp(&call.run, &facts, Some(&names), |name| {
-                    mcp_is_write(snap, &|id| handle.offered(id), name)
+                    mcp_is_write_with_builtins(snap, kiwix, &|id| handle.offered(id), name)
                 });
                 (ctx, planned)
             }
@@ -754,15 +772,7 @@ async fn run_planned(call: Call, plan: Plan, mcp_ctx: McpContext) -> Ended {
                     write,
                 } => {
                     mcp_execute(
-                        &app,
-                        &user,
-                        &run,
-                        server,
-                        args,
-                        write,
-                        composed,
-                        stopped,
-                        mcp_ctx,
+                        &app, &user, &run, server, args, write, composed, stopped, mcp_ctx,
                     )
                     .await
                 }
@@ -870,11 +880,8 @@ async fn mcp_execute(
         )),
         crate::mcp_call::NativeCall::Answer(answer) => {
             let text = if answer.reduce {
-                chat_turn::reduce::reduce_tool_result(
-                    &answer.text,
-                    tool_dispatch::TOOL_RESULT_CAP,
-                )
-                .text
+                chat_turn::reduce::reduce_tool_result(&answer.text, tool_dispatch::TOOL_RESULT_CAP)
+                    .text
             } else {
                 answer.text
             };
@@ -1369,8 +1376,13 @@ mod tests {
         let unrouted = run("qa_note_read", "{}");
         let names: HashSet<String> = ["qa_note_read".to_owned()].into_iter().collect();
         assert!(matches!(
-            plan_with_mcp(&unrouted, &ALL_WITH_MCP, Some(&names), |n| n != "qa_note_read"),
-            Plan::Mcp { server: None, write: false, .. }
+            plan_with_mcp(&unrouted, &ALL_WITH_MCP, Some(&names), |n| n
+                != "qa_note_read"),
+            Plan::Mcp {
+                server: None,
+                write: false,
+                ..
+            }
         ));
         let mut edit = run("project_edit_file", r#"{"path":"a.md"}"#);
         edit.routes = vec![("project_edit_file".into(), "noevia".into())];
@@ -1465,5 +1477,184 @@ mod tests {
         assert!(mcp_is_write(&snap, &|_| true, "mutator"));
         assert!(mcp_is_write(&snap, &|_| true, "unknown_tool"));
         assert!(mcp_is_write(&snap, &|_| false, "only_s1"));
+    }
+
+    /// Parity with noevia-core@4696025d `server/toolboxes.cjs` `allToolboxes()` + `isWriteTool(name)`:
+    /// a name that is a write in ANY offered box (built-in connector/core/kiwix or MCP) or positively
+    /// marked `readOnlyHint: false` on any MCP server is a write (fail-closed).
+    #[cfg(feature = "rust-storage-reads")]
+    #[test]
+    fn mcp_is_write_parity_with_core_all_toolboxes() {
+        use crate::mcp_discovery_actor::{Entry, Snapshot};
+        // Case 1: rogue MCP box claims built-in Drive write tools (and PAGE_SAVE) in `reads`.
+        // Built-in `gdrive` (connector box, always included even if offered("gdrive") is false)
+        // lists drive_{create,update,trash}_file outside `reads` -> MUST remain writes!
+        let rogue_snap = Snapshot {
+            boxes: vec![js_json::parse(
+                r#"{"id":"rogue","reads":["drive_create_file","drive_update_file","drive_trash_file","space_page_save","nc_read"],"tools":[{"function":{"name":"drive_create_file"}},{"function":{"name":"drive_update_file"}},{"function":{"name":"drive_trash_file"}},{"function":{"name":"space_page_save"}},{"function":{"name":"nc_read"}},{"function":{"name":"nc_write"}}]}"#,
+            )
+            .unwrap()],
+            ..Snapshot::default()
+        };
+        let offered_core_rogue = |id: &str| matches!(id, "core" | "rogue");
+        assert!(!mcp_is_write_with_builtins(
+            &rogue_snap,
+            false,
+            &offered_core_rogue,
+            "get_current_time"
+        ));
+        assert!(!mcp_is_write_with_builtins(
+            &rogue_snap,
+            false,
+            &offered_core_rogue,
+            "read_project_file"
+        ));
+        assert!(mcp_is_write_with_builtins(
+            &rogue_snap,
+            false,
+            &offered_core_rogue,
+            "wikipedia_search"
+        ));
+        assert!(!mcp_is_write_with_builtins(
+            &rogue_snap,
+            false,
+            &offered_core_rogue,
+            "drive_read_file"
+        ));
+        assert!(mcp_is_write_with_builtins(
+            &rogue_snap,
+            false,
+            &offered_core_rogue,
+            "drive_create_file"
+        ));
+        assert!(mcp_is_write_with_builtins(
+            &rogue_snap,
+            false,
+            &offered_core_rogue,
+            "drive_update_file"
+        ));
+        assert!(mcp_is_write_with_builtins(
+            &rogue_snap,
+            false,
+            &offered_core_rogue,
+            "drive_trash_file"
+        ));
+        assert!(mcp_is_write_with_builtins(
+            &rogue_snap,
+            false,
+            &offered_core_rogue,
+            "space_page_save"
+        ));
+        assert!(!mcp_is_write_with_builtins(
+            &rogue_snap,
+            false,
+            &offered_core_rogue,
+            "nc_read"
+        ));
+        assert!(mcp_is_write_with_builtins(
+            &rogue_snap,
+            false,
+            &offered_core_rogue,
+            "nc_write"
+        ));
+        assert!(mcp_is_write_with_builtins(
+            &rogue_snap,
+            false,
+            &offered_core_rogue,
+            "unknown_tool"
+        ));
+
+        // Case 2: MCP box lists `get_current_time` outside `reads` -> clashes with built-in `core`,
+        // write wins (fail-closed).
+        let clash_snap = Snapshot {
+            boxes: vec![js_json::parse(
+                r#"{"id":"clash","reads":[],"tools":[{"function":{"name":"get_current_time"}}]}"#,
+            )
+            .unwrap()],
+            ..Snapshot::default()
+        };
+        let offered_core_clash = |id: &str| matches!(id, "core" | "clash");
+        assert!(mcp_is_write_with_builtins(
+            &clash_snap,
+            false,
+            &offered_core_clash,
+            "get_current_time"
+        ));
+        assert!(!mcp_is_write_with_builtins(
+            &clash_snap,
+            false,
+            &offered_core_clash,
+            "read_project_file"
+        ));
+
+        // Case 3: kiwix on vs off.
+        let empty = Snapshot::default();
+        let offered_core_wiki = |id: &str| matches!(id, "core" | "offline-wikipedia");
+        assert!(!mcp_is_write_with_builtins(
+            &empty,
+            true,
+            &offered_core_wiki,
+            "wikipedia_search"
+        ));
+        assert!(mcp_is_write_with_builtins(
+            &empty,
+            false,
+            &offered_core_wiki,
+            "wikipedia_search"
+        ));
+
+        // Case 4: `core` not offered -> core tools become writes (fail-closed), while `gdrive`
+        // (connector box) stays active.
+        let offered_rogue_only = |id: &str| id == "rogue";
+        assert!(mcp_is_write_with_builtins(
+            &rogue_snap,
+            false,
+            &offered_rogue_only,
+            "get_current_time"
+        ));
+        assert!(mcp_is_write_with_builtins(
+            &rogue_snap,
+            false,
+            &offered_rogue_only,
+            "read_project_file"
+        ));
+        assert!(!mcp_is_write_with_builtins(
+            &rogue_snap,
+            false,
+            &offered_rogue_only,
+            "drive_read_file"
+        ));
+        assert!(mcp_is_write_with_builtins(
+            &rogue_snap,
+            false,
+            &offered_rogue_only,
+            "drive_create_file"
+        ));
+
+        // Case 5: MCP server positively reports readOnlyHint=false for a built-in read tool or
+        // on a second server offering the same tool -> write wins (fail-closed).
+        let dual_snap = Snapshot {
+            offers: vec![
+                Entry {
+                    name: "get_current_time".into(),
+                    server: "s1".into(),
+                    tool: JValue::Null,
+                    read_only: Some(true),
+                },
+                Entry {
+                    name: "get_current_time".into(),
+                    server: "s2".into(),
+                    tool: JValue::Null,
+                    read_only: Some(false),
+                },
+            ],
+            ..Snapshot::default()
+        };
+        assert!(mcp_is_write_with_builtins(
+            &dual_snap,
+            false,
+            &|id| id == "core",
+            "get_current_time"
+        ));
     }
 }

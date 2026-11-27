@@ -72,15 +72,30 @@ pub struct Inputs<'a> {
     pub has_repositories: bool,
 }
 
-/// buildFacts over core's built-in boxes as index.cjs wires them (without core's `version`/`kind`
-/// header, which only the file carries).
-pub fn build(inputs: &Inputs<'_>) -> JValue {
-    let builtin: Vec<JValue> = boxes()
+/// Core's built-in boxes offered for `(kiwix, offered)` (`toolboxes.cjs` `builtinToolboxes()`):
+/// connector boxes (`gdrive`) are always included; other built-ins (`core`, and `offline-wikipedia`
+/// when `kiwix` is active) are included when `offered(id)` is true.
+pub(crate) fn builtin_boxes(kiwix: bool, offered: &dyn Fn(&str) -> bool) -> Vec<&'static JValue> {
+    boxes()
         .iter()
         .filter(|b| {
             let id = b.get("id").as_str().unwrap_or_default();
-            (id != KIWIX || inputs.kiwix) && (CONNECTORS.contains(&id) || (inputs.offered)(id))
+            (id != KIWIX || kiwix) && (CONNECTORS.contains(&id) || offered(id))
         })
+        .collect()
+}
+
+/// Whether the Offline Wikipedia built-in box is currently active (`false` if unavailable/unconfigured,
+/// fail-closed for write classification since `offline-wikipedia` contains only reads).
+pub(crate) fn kiwix_active(app: &App) -> bool {
+    kiwix_box(app).unwrap_or(false)
+}
+
+/// buildFacts over core's built-in boxes as index.cjs wires them (without core's `version`/`kind`
+/// header, which only the file carries).
+pub fn build(inputs: &Inputs<'_>) -> JValue {
+    let builtin: Vec<JValue> = builtin_boxes(inputs.kiwix, inputs.offered)
+        .into_iter()
         .cloned()
         .collect();
     let strs =

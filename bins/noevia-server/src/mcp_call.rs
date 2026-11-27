@@ -35,9 +35,12 @@ use crate::App;
 use axum::body::Body;
 use axum::http::Response;
 use js_json::JValue;
+use std::fmt;
 use std::future::Future;
+use std::ops::Deref;
 use std::sync::{Arc, Mutex};
 use tool_rate_limit::RateLimit;
+use zeroize::{Zeroize, Zeroizing};
 
 /// What a call answers when the front itself cannot make it.
 pub const UNAVAILABLE: &str = "MCP tools are unavailable right now. Try again in a moment.";
@@ -46,7 +49,7 @@ pub const UNAVAILABLE: &str = "MCP tools are unavailable right now. Try again in
 const PER_USER_AUTH: [&str; 3] = ["nextcloud", "personal", "oauth"];
 
 /// One call, as Node asks for it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Request {
     /// The signed-in account (core `authn.user.id`); empty when there is none.
     pub user: String,
@@ -61,10 +64,51 @@ pub struct Request {
     pub edit_target: Option<String>,
     /// Whether the tool writes (core `isWriteTool(name)`; the approval gate has already let it through).
     pub write: bool,
-    /// core `mcpAuthHeaders()` for this scope: the Nextcloud pass-through, or `None`.
-    pub nextcloud: Option<Vec<(String, String)>>,
+    /// core `mcpAuthHeaders()` for this scope: the Nextcloud pass-through, or `None` (values zeroized on drop).
+    pub nextcloud: Option<Vec<(String, Zeroizing<String>)>>,
     /// noevia-rs#566: core's lease for the call's write fence (write_fence.rs), asked before each `tools/call`.
     pub write_fence: Option<String>,
+}
+
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let nextcloud_redacted = self
+            .nextcloud
+            .as_ref()
+            .map(|h| format!("[REDACTED; {} header(s)]", h.len()));
+        let fence_redacted = self.write_fence.as_ref().map(|_| "[REDACTED]");
+        f.debug_struct("Request")
+            .field("user", &self.user)
+            .field("workspace_user", &self.workspace_user)
+            .field("server", &self.server)
+            .field("name", &self.name)
+            .field("arguments", &self.arguments)
+            .field("project", &self.project)
+            .field("edit_target", &self.edit_target)
+            .field("write", &self.write)
+            .field("nextcloud", &nextcloud_redacted)
+            .field("write_fence", &fence_redacted)
+            .finish()
+    }
+}
+
+/// Outbound HTTP headers whose names and values are zeroized on drop.
+struct ZeroizingHeaders(Vec<(String, String)>);
+
+impl Deref for ZeroizingHeaders {
+    type Target = [(String, String)];
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for ZeroizingHeaders {
+    fn drop(&mut self) {
+        for (k, v) in &mut self.0 {
+            k.zeroize();
+            v.zeroize();
+        }
+    }
 }
 
 impl Request {
@@ -88,7 +132,7 @@ impl Request {
                 items
                     .iter()
                     .map(|(k, v)| match v {
-                        JValue::Str(v) => Ok((k.clone(), v.clone())),
+                        JValue::Str(v) => Ok((k.clone(), Zeroizing::new(v.clone()))),
                         _ => Err("invalid nextcloud"),
                     })
                     .collect::<Result<Vec<_>, _>>()?,
@@ -329,7 +373,7 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
     // Track R13/R14: the in-process server's call identity (the token's uid, pid and edit pin),
     // for the front's own answer (in-app writes, then reads; the two tool sets never overlap).
     let mut inapp: Option<(String, Option<String>, Option<String>)> = None;
-    let headers: Vec<(String, String)> = match server.auth.as_str() {
+    let headers = ZeroizingHeaders(match server.auth.as_str() {
         "personal" => {
             let needs = || {
                 Answer::plain(format!(
@@ -395,11 +439,14 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
             }
         }
         "nextcloud" => match &req.nextcloud {
-            Some(h) if !h.is_empty() => h.clone(),
+            Some(h) if !h.is_empty() => h
+                .iter()
+                .map(|(k, v)| (k.clone(), (**v).clone()))
+                .collect(),
             _ => return Answer::plain("ERROR: this tool needs your Nextcloud account. Connect Nextcloud in Settings → Storage, then try again. (If it is already connected, the administrator has not listed its address in MCP_NEXTCLOUD_ORIGINS.)".into()),
         },
         _ => Vec::new(),
-    };
+    });
     if server.directory && !b.url_public(&server.url).await {
         return Answer::plain(format!(
             "ERROR: {name} was not run: its server's address no longer resolves to a public host."
@@ -457,9 +504,8 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
                     b.reject(user, &server.id, &old.generation).await;
                 }
                 Credential::Ready(next) => {
-                    let again = b
-                        .call(&server, &bearer(&next.access), name, &req.arguments)
-                        .await;
+                    let retry_headers = ZeroizingHeaders(bearer(&next.access));
+                    let again = b.call(&server, &retry_headers, name, &req.arguments).await;
                     if matches!(&again, Err(f) if f.http_status == Some(401)) {
                         b.reject(user, &server.id, &next.generation).await;
                     }
@@ -980,11 +1026,10 @@ pub fn resolve_nextcloud_headers(
     app: &Arc<App>,
     user: &str,
     origins: &[String],
-) -> Option<Vec<(String, String)>> {
+) -> Option<Vec<(String, Zeroizing<String>)>> {
     use base64::Engine as _;
     use server_auth::{Credential, Identity, PublicUser};
     use server_storage_reads::{owner_secret, protocol::Kind};
-    use zeroize::Zeroizing;
 
     let data_dir = app.config.data_dir.as_ref()?;
     let role = crate::text_write_op::account_role(app, user).ok()??;
@@ -1031,9 +1076,15 @@ pub fn resolve_nextcloud_headers(
     raw.push(b':');
     raw.extend_from_slice(&conn.secret);
     let basic = Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(&*raw));
+    let mut auth = Zeroizing::new(String::with_capacity(6 + basic.len()));
+    auth.push_str("Basic ");
+    auth.push_str(&basic);
     Some(vec![
-        ("Authorization".to_owned(), format!("Basic {}", *basic)),
-        ("X-Cowork-User-ID".to_owned(), user.to_owned()),
+        ("Authorization".to_owned(), auth),
+        (
+            "X-Cowork-User-ID".to_owned(),
+            Zeroizing::new(user.to_owned()),
+        ),
     ])
 }
 
@@ -1052,7 +1103,10 @@ mod tests {
         );
         assert_eq!(
             r.nextcloud,
-            Some(vec![("Authorization".to_string(), "Basic x".to_string())])
+            Some(vec![(
+                "Authorization".to_string(),
+                Zeroizing::new("Basic x".to_string())
+            )])
         );
         for bad in [
             r#"{"name":"t"}"#,
@@ -1075,5 +1129,55 @@ mod tests {
             result_to_text(&r),
             Err("Cannot convert object to primitive value".into())
         );
+    }
+
+    #[test]
+    fn request_debug_redacts_nextcloud_headers_and_write_fence() {
+        let req = Request {
+            user: "u1".into(),
+            workspace_user: Some("u1".into()),
+            server: "nextcloud".into(),
+            name: "nc_list".into(),
+            arguments: JValue::Obj(Vec::new()),
+            project: None,
+            edit_target: None,
+            write: true,
+            nextcloud: Some(vec![
+                (
+                    "Authorization".into(),
+                    Zeroizing::new("Basic c2VjcmV0LXVzZXI6c2VjcmV0LXBhc3M=".into()),
+                ),
+                (
+                    "X-Custom-Secret".into(),
+                    Zeroizing::new("qa-secret-header-val-777".into()),
+                ),
+            ]),
+            write_fence: Some("lease-secret-token-999".into()),
+        };
+        let compact = format!("{req:?}");
+        let pretty = format!("{req:#?}");
+        for rendered in [&compact, &pretty] {
+            for forbidden in [
+                "Authorization",
+                "Basic ",
+                "c2VjcmV0LXVzZXI6c2VjcmV0LXBhc3M=",
+                "X-Custom-Secret",
+                "qa-secret-header-val-777",
+                "lease-secret-token-999",
+            ] {
+                assert!(
+                    !rendered.contains(forbidden),
+                    "Debug output leaked {forbidden:?}: {rendered}"
+                );
+            }
+            assert!(
+                rendered.contains("REDACTED"),
+                "expected REDACTED marker: {rendered}"
+            );
+            assert!(
+                rendered.contains("nc_list"),
+                "expected non-secret fields: {rendered}"
+            );
+        }
     }
 }
