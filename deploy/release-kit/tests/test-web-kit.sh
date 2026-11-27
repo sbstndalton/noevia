@@ -833,5 +833,103 @@ run env SWITCHSET_APPDATA="$A" SWITCHSET_COMPOSE_DIR="$C" SWITCHSET_WEB_CONTAINE
 check "#3313: switchset.sh reports ADMISSION_LATCH and LOAD_REFUSAL across env, override, web, and render (no secrets)" \
   '[ $rc = 0 ] && grep -qx "NOEVIA_RUST_ADMISSION_LATCH=rust" <<<"$out" && grep -qx "NOEVIA_RUST_LOAD_REFUSAL=rust" <<<"$out" && grep -qx "env:NOEVIA_RUST_ADMISSION_LATCH=rust" <<<"$out" && grep -qx "env:NOEVIA_RUST_LOAD_REFUSAL=rust" <<<"$out" && grep -qx "override:NOEVIA_RUST_ADMISSION_LATCH" <<<"$out" && grep -qx "override:NOEVIA_RUST_LOAD_REFUSAL" <<<"$out" && grep -qx "web:NOEVIA_RUST_ADMISSION_LATCH=rust" <<<"$out" && grep -qx "web:NOEVIA_RUST_LOAD_REFUSAL=rust" <<<"$out" && ! grep -q "qa-secret-never-shown" <<<"$out"'
 
+
+# ---- PB24 delta6 residual: hostcheck.sh + post.sh validation of prop/switches.post.txt ----
+setup sp_val
+PDIR="$S/prop"; mkdir -p "$PDIR"
+cat >"$PDIR/switches.txt" <<'EOF'
+NOEVIA_RUST_AUTH=1
+env:NOEVIA_RUST_AUTH=1
+override:NOEVIA_RUST_AUTH
+override:NOEVIA_RUST_TOOL_EXEC
+web:NOEVIA_RUST_AUTH=1
+web:NOEVIA_RUST_TOOL_EXEC=
+EOF
+LC_ALL=C sort -u "$PDIR/switches.txt" -o "$PDIR/switches.txt"
+cat >"$S/batch-switches.env" <<'EOF'
+# PB24-style batch including a key with a pre-existing empty override line
+NOEVIA_RUST_TOOL_EXEC=drive,page-save,mcp
+NOEVIA_RUST_CHAT_GRANTS=1
+EOF
+{
+  grep -vxE "web:(NOEVIA_RUST_TOOL_EXEC|NOEVIA_RUST_CHAT_GRANTS)=" "$PDIR/switches.txt" || true
+  printf '%s\n' \
+    "NOEVIA_RUST_TOOL_EXEC=drive,page-save,mcp" "env:NOEVIA_RUST_TOOL_EXEC=drive,page-save,mcp" "override:NOEVIA_RUST_TOOL_EXEC" "web:NOEVIA_RUST_TOOL_EXEC=drive,page-save,mcp" \
+    "NOEVIA_RUST_CHAT_GRANTS=1" "env:NOEVIA_RUST_CHAT_GRANTS=1" "override:NOEVIA_RUST_CHAT_GRANTS" "web:NOEVIA_RUST_CHAT_GRANTS=1"
+} | LC_ALL=C sort -u >"$PDIR/switches.post.txt"
+
+run bash "$kit/check-switches-post.sh" "$PDIR/switches.post.txt" "$kit/held-switches.txt" "$PDIR/switches.txt" "$S/batch-switches.env"
+check "PB25 switches.post: valid file passes non-empty + exact line-count formula (6-1-1+8=12) + no held keys" \
+  '[ $rc = 0 ] && grep -q "switches_post=ok lines=12 expected=12 pre=6 batch=2 keys=3 held=0" <<<"$out"'
+
+: >"$PDIR/empty.post.txt"
+run bash "$kit/check-switches-post.sh" "$PDIR/empty.post.txt" "$kit/held-switches.txt" "$PDIR/switches.txt" "$S/batch-switches.env"
+check "PB25 switches.post: empty 0-byte file is refused" '[ $rc = 1 ] && grep -q "empty_or_missing" <<<"$out"'
+
+run bash "$kit/check-switches-post.sh" "$PDIR/does-not-exist.txt" "$kit/held-switches.txt"
+check "PB25 switches.post: missing file is refused" '[ $rc = 1 ] && grep -q "empty_or_missing" <<<"$out"'
+
+head -n 11 "$PDIR/switches.post.txt" >"$PDIR/trunc.post.txt"
+run bash "$kit/check-switches-post.sh" "$PDIR/trunc.post.txt" "$kit/held-switches.txt" "$PDIR/switches.txt" "$S/batch-switches.env"
+check "PB25 switches.post: truncated file fails line_count_mismatch" '[ $rc = 1 ] && grep -q "line_count_mismatch got=11 want=12" <<<"$out"'
+
+{ cat "$PDIR/switches.post.txt"; printf 'NOEVIA_RUST_SUPERVISOR_NODE=1\n'; } | LC_ALL=C sort -u >"$PDIR/held.post.txt"
+run bash "$kit/check-switches-post.sh" "$PDIR/held.post.txt" "$kit/held-switches.txt"
+check "PB25 switches.post: held key in switches.post.txt is refused by name" '[ $rc = 1 ] && grep -q "held_keys_present:\[NOEVIA_RUST_SUPERVISOR_NODE\]" <<<"$out"'
+
+printf 'RENDER_FAILED\n' >"$PDIR/rf.post.txt"
+run bash "$kit/check-switches-post.sh" "$PDIR/rf.post.txt" "$kit/held-switches.txt"
+check "PB25 switches.post: RENDER_FAILED content is refused" '[ $rc = 1 ] && grep -q "contains_render_failed" <<<"$out"'
+
+run bash "$kit/check-switches-post.sh" "$PDIR/switches.post.txt" "$PDIR/no-held-file.txt"
+check "PB25 switches.post: missing held-switches.txt fails closed" '[ $rc = 1 ] && grep -q "held_table_unreadable" <<<"$out"'
+
+sed 's/NOEVIA_RUST_CHAT_GRANTS=1/NOEVIA_RUST_CHAT_GRANTS=9/' "$PDIR/switches.post.txt" | LC_ALL=C sort -u >"$PDIR/tamper.post.txt"
+run bash "$kit/check-switches-post.sh" "$PDIR/tamper.post.txt" "$kit/held-switches.txt" "$PDIR/switches.txt" "$S/batch-switches.env"
+check "PB25 switches.post: tampered value with same line count fails content_differs_from_rederived" '[ $rc = 1 ] && grep -q "content_differs_from_rederived" <<<"$out"'
+
+hksp="$S/hk_sp_post"; mkdir -p "$hksp/prop"
+cp "$kit/lib.sh" "$kit/held-switches.txt" "$kit/check-switches-post.sh" "$hksp/"
+cp "$PDIR/switches.txt" "$PDIR/switches.post.txt" "$hksp/prop/"
+cp "$S/batch-switches.env" "$hksp/"
+cat >"$hksp/switchset.sh" <<'SSH'
+#!/bin/bash
+cat "${FAKE_SS_FILE:?}"
+SSH
+chmod +x "$hksp/switchset.sh"
+cat >"$hksp/hostcheck.sh" <<'HSH'
+#!/bin/bash
+set -u; K=$(cd "$(dirname "$0")" && pwd); P=$K/prop; N=0; F=0
+chk(){ N=$((N+1)); if [ "$2" = "$3" ]; then echo "HC ok   $1 $2 ($4)"; else echo "HC DIFF $1 kit=$2 live=$3 ($4)"; F=$((F+1)); fi; }
+SS=$(timeout 60 bash "$K/switchset.sh" 2>/dev/null); chk switch_table_sha "$(sha256sum < "$P/switches.txt" 2>/dev/null | cut -c1-12)" "$(printf '%s\n' "$SS" | sha256sum | cut -c1-12)" "prop/switches.txt vs switchset.sh (keys: $(grep -E '^[A-Z_]+=' <<<"$SS" | cut -d= -f1 | tr '\n' ,))"
+[ "$F" = 0 ] && { echo hostcheck=OK; exit 0; } || { echo "hostcheck=FAILED differing=$F"; exit 1; }
+HSH
+cat >"$hksp/post.sh" <<'PSH'
+#!/bin/bash
+set -u; K=$(cd "$(dirname "$0")" && pwd); F=0; fail(){ echo "POST_FAIL $*"; F=1; }; ok(){ echo "ok $*"; }
+[ "$(timeout 60 bash $K/switchset.sh)" = "$(cat $K/prop/switches.post.txt)" ] && ok "switch_set_expected_after_batch keys=$(grep -E '^[A-Z_]+=' $K/prop/switches.post.txt | cut -d= -f1 | tr '\n' ,)" || fail switch_set_changed
+[ $F = 0 ] && { echo "post=verified"; exit 0; } || { echo "post=FAILED"; exit 1; }
+PSH
+
+cp "$hksp/prop/switches.post.txt" "$S/good.post.txt"
+: >"$hksp/prop/switches.post.txt"; : >"$S/empty.ss"
+run env FAKE_SS_FILE="$S/empty.ss" bash "$hksp/post.sh"
+check "PB25 switches.post (negative): old post.sh FALSE-PASSES when both switches.post.txt and switchset.sh are empty" '[ $rc = 0 ] && grep -q "post=verified" <<<"$out"'
+
+run bash "$kit/wire-host-kit-switches-post.sh" "$hksp"
+check "PB25 switches.post: wire-host-kit-switches-post.sh wires hostcheck.sh and post.sh" '[ $rc = 0 ] && grep -q "wire_host_kit_switches_post=ok" <<<"$out"'
+run bash "$kit/wire-host-kit-switches-post.sh" "$hksp"
+check "PB25 switches.post: wire-host-kit-switches-post.sh is idempotent" '[ $rc = 0 ] && grep -q "wire_host_kit_switches_post=ok" <<<"$out"'
+
+run env FAKE_SS_FILE="$S/empty.ss" bash "$hksp/post.sh"
+check "PB25 switches.post: wired post.sh FAILS when both switches.post.txt and switchset.sh are empty" '[ $rc = 1 ] && grep -q "POST_FAIL switch_set_changed" <<<"$out"'
+run env FAKE_SS_FILE="$hksp/prop/switches.txt" bash "$hksp/hostcheck.sh"
+check "PB25 switches.post: wired hostcheck.sh FAILS when switches.post.txt is empty" '[ $rc = 1 ] && grep -q "HC DIFF prop_switches_post" <<<"$out"'
+cp "$S/good.post.txt" "$hksp/prop/switches.post.txt"
+run env FAKE_SS_FILE="$hksp/prop/switches.txt" bash "$hksp/hostcheck.sh"
+check "PB25 switches.post: wired hostcheck.sh PASSES with valid switches.post.txt" '[ $rc = 0 ] && grep -q "HC ok   prop_switches_post" <<<"$out" && grep -q "hostcheck=OK" <<<"$out"'
+run env FAKE_SS_FILE="$hksp/prop/switches.post.txt" bash "$hksp/post.sh"
+check "PB25 switches.post: wired post.sh PASSES with valid switches.post.txt and matching switchset.sh" '[ $rc = 0 ] && grep -q "ok switch_set_expected_after_batch" <<<"$out" && grep -q "post=verified" <<<"$out"'
+
 echo "release-kit web: $passes passed, $fails failed"
 [ "$fails" = 0 ]
