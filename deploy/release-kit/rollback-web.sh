@@ -78,7 +78,7 @@ while read -r k _ side _ || [ -n "$k" ]; do
   case "$k" in '' | '#'*) continue ;; esac
   v=$(env_get "$W/env" "$k")
   if [ "$v" = - ] || [ -z "$v" ]; then
-    ovr_block "$OVR" web | grep -qxF -- "$(ovr_line "$k")" && stale="$stale$k "
+    [ "$(ovr_block "$W/ovr" web | grep -cxF -- "$(ovr_line "$k")" || true)" != 0 ] && stale="$stale$k "
     continue
   fi
   # noevia#3173: a key the pre-cutover .env already held with this value ran on the target before the cutover; putting the

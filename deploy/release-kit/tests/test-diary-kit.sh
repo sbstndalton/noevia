@@ -272,5 +272,27 @@ check "S0: diary-switches.txt matches diary_switch_keys exactly" '
   diff <(bash -c ". \"$K/lib.sh\"; diary_switch_keys | tr \" \" \"\n\" | LC_ALL=C sort") \
        <(awk "!/^[[:space:]]*(#|$)/ { print \$1 }" "$K/diary-switches.txt" | LC_ALL=C sort)'
 
+
+# ---- PB25 SIGPIPE regression: rollback-diary.sh:47 with production-size (>128 KB) override ----
+setup rbd_sigpipe
+flip DIARY_RUST_ANSWER shadow -
+check "PB25 SIGPIPE setup: DIARY_RUST_ANSWER flipped to shadow and present in override" '[ $rc = 0 ] && grep -qF "DIARY_RUST_ANSWER:" "$C/docker-compose.override.yml"'
+python3 - "$C/docker-compose.override.yml" <<'PYPAD'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+src = p.read_text()
+anchor = "      DIARY_RUST_ANSWER: ${DIARY_RUST_ANSWER:-}\n"
+assert anchor in src, "DIARY_RUST_ANSWER anchor missing in override"
+pad = "".join(f"      # padding_line_{i:05d}_0123456789abcdef0123456789abcdef0123456789abcdef\n" for i in range(2500))
+p.write_text(src.replace(anchor, anchor + pad, 1))
+PYPAD
+check "PB25 SIGPIPE setup: diary override inflated past 128KB" '[ "$(wc -c < "$C/docker-compose.override.yml")" -gt 131072 ]'
+mkdir -p "$S/bak_sp"
+cp -a "$A/state/diary" "$S/bak_sp/state-diary"
+(cd "$S/bak_sp/state-diary" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum) >"$S/bak_sp/manifest-stop.sha"
+run bash "$K/rollback-diary.sh" "$S/bak_sp"
+check "PB25 SIGPIPE: rollback-diary.sh removes diary override switch line on >128KB override under pipefail+trap-PIPE" \
+  '[ $rc = 0 ] && ! grep -qF "DIARY_RUST_ANSWER:" "$C/docker-compose.override.yml" && ! grep -q "^DIARY_RUST_ANSWER=" "$A/config/.env" && grep -q "rollback-diary=verified" <<<"$out"'
+
 echo "release-kit diary: $passes passed, $fails failed"
 [ "$fails" = 0 ]
