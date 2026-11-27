@@ -19,16 +19,14 @@
 // - its own revokes (turn-fence.cjs revoke()), applied in addition to the front's answer: the grants stay in Node
 //   until step E, and the front keeps revokes in memory only.
 // NOEVIA_RUST_CHAT_FENCE=1 (strict, beside TURN_FENCE; chat executor slice 2, steps E/F and noevia#3194) makes the
-// front the ONLY holder of fence state ("owned"): Node keeps no revoke records of its own (turn-fence.cjs is not
-// consulted: the front revokes in process on every revoke it learns of, and answers `check` with the held approval's
-// time already weighed against them), and the turns Node runs itself for a live client are fenced by the front as
-// well (guard(): a fresh front check before the write is sent, the write refused when the front does not say open).
-// The switch here only says what Node WANTS (`guarding`); Node believes the front owns the fences (`owned`: no local revoke
-// copy, the held time bound alone) only while the front's latest answer carried the ownership word (OWNER_HEADER). A front
-// with the switch off, an older front, or no answer heard yet leaves `owned` false and Node keeps its own revoke copy as
-// before: one side switched on alone can never drop the only revoke record.
-// What stays here is only a client-side trust cache (the tickets above) and the held approval's pure time bound
-// (approvedAt + HELD_TTL_MS, no state).
+// front the turn-token owner ("owned") and fences the turns Node runs itself for a live client (guard(): a fresh
+// front check before the write is sent, the write refused when the front does not say open).
+// The switch here says what Node WANTS (`guarding`); `owned` tracks whether the front's latest answer carried the
+// ownership word (OWNER_HEADER). Even while `owned` is true, Node keeps a local revoke copy in turn-fence.cjs for
+// the hold window (HELD_TTL_MS, 5 min) and checks it in fence() (sbstndalton/noevia#3282, #3283): if the front
+// restarts inside HELD_TTL_MS (especially with CHAT_FENCE off) or answers 200+OWNER_HEADER with revoked !== true,
+// the revoke is still held locally and any held approval answered at or before it lapses. Turn tokens stay in the
+// front alone (turn-fence.cjs keeps no turn records).
 // Every failure is closed: no answer in time (check 2 s, start/revoke 2.5 s), a non-200, a missing capability header
 // or a malformed body. Nothing is retried blindly (a retried start would reuse the same turn id; a revoke is asked
 // again only when the user asks again). Nothing here logs ids, tokens or text.
@@ -150,9 +148,10 @@ function createFrontFence({ call, monotonic = () => performance.now(), wall = Da
     let current = ticket;
     const gone = () => { try { return deleted() !== false; } catch { return true; } };
     const trusted = () => !!current && monotonic() < current.until && !closedSince(current.user, current.chat, current.generation);
-    // Owned: the front weighs the revokes (its `check` carries approvedAt); here only the time bound, which is pure.
-    const lapsed = () => held !== null && !(frontOwns ? heldWithinTime(held?.approvedAt, now())
-      : fences.heldInForce(ticket?.user, ticket?.chat, held?.approvedAt, now()));
+    // Always consult local revokes as well as the time bound (sbstndalton/noevia#3282): heldInForce enforces the
+    // same HELD_TTL_MS/SKEW_MS time bound as heldWithinTime AND lapses any held approval covered by a local revoke
+    // even if the front restarted inside the hold window (including with CHAT_FENCE off).
+    const lapsed = () => held !== null && !fences.heldInForce(ticket?.user, ticket?.chat, held?.approvedAt, now());
     const rest = () => !signal?.aborted && !lapsed() && !gone() && (!inner || inner.open());
     return {
       open: () => trusted() && rest(),
@@ -179,12 +178,10 @@ function createFrontFence({ call, monotonic = () => performance.now(), wall = Da
   async function revoke(user, chat, at = wall()) {
     if (!named(user, USER_CAP) || (chat !== null && (!named(chat, CHAT_ID_CAP) || stripped(chat) !== chat))) return false;
     close(user, chat);
-    const believed = frontOwns;
-    if (!believed) fences.revoke(user, chat, at);
+    // Always keep a local revoke copy for HELD_TTL_MS (sbstndalton/noevia#3282, #3283): survives a front restart
+    // inside the hold window (even with CHAT_FENCE off) and covers a 200+OWNER_HEADER reply where revoked !== true.
+    fences.revoke(user, chat, at);
     const body = await ask('revoke', { user, chat, ...(Number.isSafeInteger(at) && at > 0 ? { at } : {}) }, CALL_TIMEOUT_MS);
-    // The copy was skipped on the strength of an earlier answer; if this call did not confirm the front still owns the
-    // fences (it failed, or answered without the word), the revoke must be stored somewhere: here, as without the switch.
-    if (believed && !frontOwns) fences.revoke(user, chat, at);
     return !!body && body.revoked === true;
   }
 
