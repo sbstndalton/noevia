@@ -55,7 +55,7 @@ RELEASE_VERSION=$V
 ROLLBACK_VERSION=$OV
 ROLLBACK_IMAGE=$OID
 CONF
-  mkdir -p "$FAKE/c/cowork-egress-rs-1"; echo cowork >"$FAKE/c/cowork-egress-rs-1/Project"; echo "sha256:egress" >"$FAKE/c/cowork-egress-rs-1/Image"
+  mkdir -p "$FAKE/c/cowork-egress-rs-1"; echo cowork >"$FAKE/c/cowork-egress-rs-1/Project"; echo "sha256:egress" >"$FAKE/c/cowork-egress-rs-1/Image"; printf 'e%.0s' {1..64} >"$FAKE/c/cowork-egress-rs-1/Id"
   up web
 }
 up() { (cd "$C" && bash "$A/tools/preflight/up.sh" --env-file "$A/config/.env" -f "$C/docker-compose.yml" -f "$C/docker-compose.override.yml" -- "$1") >/dev/null; }
@@ -352,7 +352,7 @@ check "#3201: a tree without the supervisor script reads nothing there" '[ $rc =
 tree s5; printf 'NOEVIA_QA_SUP ^1$ supervisor\nNOEVIA_QA_FRONT2 ^1$ front\n' >>"$S/ws.txt"; supsh 'strict_switch NOEVIA_QA_SUP'; printf 'pub const S: &str = "NOEVIA_QA_SUP"; const T: &str = "NOEVIA_QA_FRONT2";\n' >>"$R/rs/bins/noevia-server/src/qa.rs"; rows
 check "#3201: a key the supervisor script and the front both read is not a plain row of either side" '[ $rc = 1 ] && grep -q "^ROW_WRONG NOEVIA_QA_SUP declared=supervisor code_reads=supervisor+front" <<<"$out" && grep -q "^row ok NOEVIA_QA_FRONT2 side=front" <<<"$out"'
 # the repo's own supervisor script and the shipped rows: SUPERVISOR is read there; the front's NODE key is not a row
-tree s6; mkdir -p "$R/noevia/build"; cp "$kit/../../build/web-supervisor.sh" "$R/noevia/build/web-supervisor.sh"
+tree s6; mkdir -p "$R/noevia/build"; sup_src=${SUPERVISOR_SH:-$kit/../../build/web-supervisor.sh}; [ -f "$sup_src" ] || sup_src=$here/../../../build/web-supervisor.sh; cp "$sup_src" "$R/noevia/build/web-supervisor.sh"
 check "#3201: the shipped web-switches.txt carries both supervisor rows, default hold in held-switches.txt" 'grep -qx "NOEVIA_RUST_SUPERVISOR ^1\$ supervisor" "$kit/web-switches.txt" && grep -qx "NOEVIA_RUST_SUPERVISOR_ACK ^1\$ supervisor" "$kit/web-switches.txt"'
 run bash -c ". '$kit/lib.sh'; kit_reads_sides '$R' NOEVIA_RUST_SUPERVISOR; kit_reads_sides '$R' NOEVIA_RUST_SUPERVISOR_NODE"
 check "#3201: this repo's web-supervisor.sh is read as the supervisor side for SUPERVISOR and for its NODE key separately" '[ "$(sed -n 1p <<<"$out")" = supervisor ] && [ "$(sed -n 2p <<<"$out")" = supervisor ]'
@@ -632,16 +632,59 @@ run env PATH="$QBIN:$PATH" QSTATE="$QSTATE" bash -c '
 check "#3312 kit_quiet: transient docker ps failure on iteration 1 retries and reaches forward_quiescent=yes" \
   '[ $rc = 0 ] && grep -q "forward_quiescent=yes service=web containers=1" <<<"$out" && ! grep -q "unbound variable" <<<"$out" && [ "$(cat "$QSTATE/ps_calls")" -ge 2 ]'
 
-# Test 3: docker ps failure on iteration 2 after populated iteration 1 resets x= and why= (no stale x reuse)
-QSTATE=$S/q3s; mkdir -p "$QSTATE"; echo fail-after-first >"$QSTATE/ps_mode"; echo "$T0" >"$FAKE/now"
+# Test 3 (#3317 discriminating): docker ps succeeds on iter 1, fails on iter 2 (advancing clock +25s past the 20s stability window),
+# then succeeds on iter 3+. Because x= is reset on iter 2, ps/pt MUST reset on iter 3 and require another full 20s stability window
+# (checks >= 12); without x= reset, stale x==ps would falsely pass immediately on iter 3 (checks == 3).
+QSTATE=$S/q3s; mkdir -p "$QSTATE"; echo fail-second-then-ok >"$QSTATE/ps_mode"; echo "$T0" >"$FAKE/now"
+cat >"$QBIN/docker" <<'SH2'
+#!/bin/bash
+cmd=$1; shift
+case "$cmd" in
+  ps)
+    n=$(cat "$QSTATE/ps_calls" 2>/dev/null || echo 0)
+    n=$((n+1)); echo "$n" >"$QSTATE/ps_calls"
+    mode=$(cat "$QSTATE/ps_mode")
+    case "$mode" in
+      always-fail) echo "simulated docker ps failure #$n" >&2; exit 1 ;;
+      fail-first)
+        if [ "$n" = 1 ]; then echo "simulated transient docker ps failure #1" >&2; exit 1; fi
+        echo "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ;;
+      fail-second-then-ok)
+        if [ "$n" = 2 ]; then
+          echo $(( $(cat "$FAKE/now") + 25 )) >"$FAKE/now"
+          echo "simulated docker ps failure #2" >&2; exit 1
+        fi
+        echo "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ;;
+    esac ;;
+  inspect)
+    fmt=
+    while [ $# -gt 0 ]; do case "$1" in --format|-f) fmt=$2; shift 2 ;; *) shift ;; esac; done
+    case "$fmt" in
+      *NetworkSettings.Networks*) echo "10.0.0.2 " ;;
+      *) echo "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef running 2026-11-20T11:00:00Z 0001-01-01T00:00:00Z 1" ;;
+    esac ;;
+  events) exit 0 ;;
+  *) exit 0 ;;
+esac
+SH2
+chmod +x "$QBIN/docker"
 run env PATH="$QBIN:$PATH" QSTATE="$QSTATE" bash -c '
   set -euo pipefail
   . "$1/lib.sh"
   trap '\''rm -f "${KIT_BOUND_LEFT:-}"'\'' EXIT
-  kit_quiet cowork web "$2" 60
+  kit_quiet cowork web "$2" 90
 ' _ "$K" "$((T0 - 40))"
-check "#3312 kit_quiet: docker ps failure on iteration 2 resets x and reports reason=ps_failed at deadline" \
-  '[ $rc = 1 ] && grep -q "forward_quiescent=NO reason=ps_failed" <<<"$out" && ! grep -q "forward_quiescent=yes" <<<"$out" && ! grep -q "unbound variable" <<<"$out"'
+check "#3317 kit_quiet: docker ps failure on iter 2 resets x and pt (discriminating: must wait full 20s after iter 3, checks >= 12)" \
+  '[ $rc = 0 ] && grep -q "forward_quiescent=yes" <<<"$out" && ! grep -q "unbound variable" <<<"$out" && [ "$(cat "$QSTATE/ps_calls")" -ge 12 ]'
+
+# #3316 regression: dropped switch must NOT appear in kept_later_keys=[...]
+cutover r316; later NOEVIA_CODE_EXECUTOR rust web; later NOEVIA_RUST_MCP_CALLS 1 web
+mkdir -p "$A/releases/$OV/rs/bins/noevia-server/src" "$A/releases/$OV/core/server"
+printf 'pub const K: &str = "NOEVIA_RUST_MCP_CALLS";\n' >"$A/releases/$OV/rs/bins/noevia-server/src/m.rs"
+printf 'process.env.NOEVIA_RUST_MCP_CALLS;\n' >"$A/releases/$OV/core/server/m.cjs"
+run bash "$K/rollback-web.sh" "$B" --drop-unsupported
+check "#3316 rollback-web: dropped switch is excluded from kept_later_keys=[...] ([[ glob match)" \
+  '[ $rc = 0 ] && grep -qF "dropped_switches=[NOEVIA_CODE_EXECUTOR ]" <<<"$out" && grep -qF "kept_later_keys=[NOEVIA_RUST_MCP_CALLS ]" <<<"$out" && ! grep -qE "kept_later_keys=\[[^]]*NOEVIA_CODE_EXECUTOR" <<<"$out"'
 
 # Test 4: rollback-web.sh fw_exit EXIT trap with transient docker ps failure on iteration 1 still runs kit_fwr and reconciles allow-list
 QSTATE=$S/q4s; mkdir -p "$QSTATE"; echo fail-first >"$QSTATE/ps_mode"; echo "$T0" >"$FAKE/now"

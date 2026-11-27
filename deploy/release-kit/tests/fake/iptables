@@ -1,2 +1,8 @@
 #!/bin/bash
+if [[ "$*" == *"-S NOEVIA_MS02_WEB"* ]]; then
+  if [ -f "${FAKE:-}/fw_list" ]; then cat "$FAKE/fw_list"
+  else printf '%s
+%s
+' '-N NOEVIA_MS02_WEB' '-A NOEVIA_MS02_WEB -s 10.0.0.2/32 -j ACCEPT'; fi
+fi
 exit 0
