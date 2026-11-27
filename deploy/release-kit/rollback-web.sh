@@ -139,6 +139,6 @@ OL=$(docker logs "$WEB" 2>&1) || OL=
 [ "$(grep -cE '"event":"egress\.(issuer_unavailable|key_superseded|control_rekey_refused|control_rekeyed)"' <<<"$OL" || true)" = 0 ] || die old_issuer_refusal_or_rekey
 if [ -s "$B/key-before.sha256" ]; then [ "$(sha256sum "$KD/current.key" | cut -d' ' -f1)" = "$(cat "$B/key-before.sha256")" ] || die key_changed; fi
 dropped=$(cat "$MARK.dropped" 2>/dev/null || true)
-kept=$(for k in $later; do [ " $dropped" == *" $k "* ] || printf '%s ' "$k"; done)
+kept=$(for k in $later; do [[ " $dropped" == *" $k "* ]] || printf '%s ' "$k"; done)
 committed=0; rm -f "$MARK" "$MARK.later" "$MARK.dropped" "$MARK.egress" "$MARK.ovr"
 echo "rollback=verified image=${OID:7:12} egress_untouched=$EG old_control_ready=yes issuer=kept sqlite_restore=not_performed kept_later_keys=[$kept] dropped_switches=[$(echo $dropped)${dropped:+ }] $(kit_now)"
