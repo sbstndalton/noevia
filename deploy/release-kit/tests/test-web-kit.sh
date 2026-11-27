@@ -834,6 +834,65 @@ check "#3313: switchset.sh reports ADMISSION_LATCH and LOAD_REFUSAL across env, 
   '[ $rc = 0 ] && grep -qx "NOEVIA_RUST_ADMISSION_LATCH=rust" <<<"$out" && grep -qx "NOEVIA_RUST_LOAD_REFUSAL=rust" <<<"$out" && grep -qx "env:NOEVIA_RUST_ADMISSION_LATCH=rust" <<<"$out" && grep -qx "env:NOEVIA_RUST_LOAD_REFUSAL=rust" <<<"$out" && grep -qx "override:NOEVIA_RUST_ADMISSION_LATCH" <<<"$out" && grep -qx "override:NOEVIA_RUST_LOAD_REFUSAL" <<<"$out" && grep -qx "web:NOEVIA_RUST_ADMISSION_LATCH=rust" <<<"$out" && grep -qx "web:NOEVIA_RUST_LOAD_REFUSAL=rust" <<<"$out" && ! grep -q "qa-secret-never-shown" <<<"$out"'
 
 
+# ---- #3333: CODE_RELAY single-key rollback, exit 3 on WARN, single-key <override-only>, temp-file cleanup ----
+setup cr3333a
+before_env=$(h "$A/config/.env"); before_ovr=$(h "$C/docker-compose.override.yml")
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_CODE_RELAY 1 - --pair CODE_ENGINE_RELAY_PORT 8095 -
+dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out" | head -1)
+tick 70
+run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_CODE_RELAY 1 - --pair CODE_ENGINE_RELAY_PORT 8095 -
+check "#3333 setup: paired CODE_RELAY + CODE_ENGINE_RELAY_PORT flipped on" '[ $rc = 0 ] && [ "$(cenv NOEVIA_RUST_CODE_RELAY)" = 1 ] && [ "$(cenv CODE_ENGINE_RELAY_PORT)" = 8095 ]'
+up_a=$(grep -c '^up ' "$FAKE/events" || true)
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_CODE_RELAY
+up_b=$(grep -c '^up ' "$FAKE/events" || true)
+check "#3333: single-key rollback-switch.sh NOEVIA_RUST_CODE_RELAY auto-removes paired CODE_ENGINE_RELAY_PORT in ONE recreate" \
+  '[ $rc = 0 ] && [ $((up_b - up_a)) = 1 ] && grep -qF "paired_rollback_adds=CODE_ENGINE_RELAY_PORT" <<<"$out" && [ "$(h "$A/config/.env")" = "$before_env" ] && [ "$(h "$C/docker-compose.override.yml")" = "$before_ovr" ] && [ "$(cenv NOEVIA_RUST_CODE_RELAY)" = - ] && [ "$(cenv CODE_ENGINE_RELAY_PORT)" = - ]'
+
+setup cr3333b
+before_env_b=$(h "$A/config/.env"); before_ovr_b=$(h "$C/docker-compose.override.yml")
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_CODE_RELAY 1 - --pair CODE_ENGINE_RELAY_PORT 8095 -
+dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out" | head -1)
+tick 70
+run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_CODE_RELAY 1 - --pair CODE_ENGINE_RELAY_PORT 8095 -
+up_a=$(grep -c '^up ' "$FAKE/events" || true)
+run bash "$K/rollback-switch.sh" CODE_ENGINE_RELAY_PORT
+up_b=$(grep -c '^up ' "$FAKE/events" || true)
+check "#3333: single-key rollback-switch.sh CODE_ENGINE_RELAY_PORT auto-removes paired NOEVIA_RUST_CODE_RELAY in ONE recreate" \
+  '[ $rc = 0 ] && [ $((up_b - up_a)) = 1 ] && grep -qF "paired_rollback_adds=NOEVIA_RUST_CODE_RELAY" <<<"$out" && [ "$(h "$A/config/.env")" = "$before_env_b" ] && [ "$(h "$C/docker-compose.override.yml")" = "$before_ovr_b" ]'
+
+setup cr3333c
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_CODE_RELAY 1 - --pair CODE_ENGINE_RELAY_PORT 8095 -
+dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out" | head -1)
+tick 70
+run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_CODE_RELAY 1 - --pair CODE_ENGINE_RELAY_PORT 8095 -
+run env ROLLBACK=1 bash "$K/switch.sh" NOEVIA_RUST_CODE_RELAY - 1
+check "#3333: direct ROLLBACK=1 switch.sh leaving CODE_ENGINE_RELAY_PORT warns and exits 3 (verified_with_warnings)" \
+  '[ $rc = 3 ] && grep -q "WARN remaining_dependency_gap:CODE_ENGINE_RELAY_PORT>NOEVIA_RUST_CODE_RELAY" <<<"$out" && grep -q "^switch=verified_with_warnings " <<<"$out"'
+
+setup cr3333d
+before_env_d=$(h "$A/config/.env"); before_ovr_d=$(h "$C/docker-compose.override.yml")
+awk '/^      NOEVIA_RUST_STATS: /{print; print "      NOEVIA_RUST_DRIVE_TOOLS: ${NOEVIA_RUST_DRIVE_TOOLS:-}"; next} {print}' "$C/docker-compose.override.yml" >"$C/ovr.tmp" && mv "$C/ovr.tmp" "$C/docker-compose.override.yml"
+up_a=$(grep -c '^up ' "$FAKE/events" || true)
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_DRIVE_TOOLS
+up_b=$(grep -c '^up ' "$FAKE/events" || true)
+check "#3333: single-key rollback-switch.sh cleans stranded <override-only> line in ONE recreate" \
+  '[ $rc = 0 ] && [ $((up_b - up_a)) = 1 ] && [ "$(h "$A/config/.env")" = "$before_env_d" ] && [ "$(h "$C/docker-compose.override.yml")" = "$before_ovr_d" ]'
+
+setup cr3333e
+err_bin="$S/err_bin"; mkdir -p "$err_bin"
+cat >"$err_bin/awk" <<'ASH'
+#!/usr/bin/env bash
+for a in "$@"; do
+  case "$a" in *NOEVIA_RUST_DRIVE_TOOLS:*) exit 99 ;; esac
+done
+exec /usr/bin/awk "$@"
+ASH
+chmod +x "$err_bin/awk"
+run env PATH="$err_bin:$PATH" DRY=1 bash "$K/switch.sh" NOEVIA_RUST_DRIVE_TOOLS 1 -
+leftovers=$(find "$A/config" "$C" -maxdepth 1 \( -name ".sw.*" -o -name ".sws.*" \) 2>/dev/null | wc -l | tr -d " ")
+check "#3333: mid-loop error in switch.sh cleans up all .sw.* and .sws.* temp files (leftovers=$leftovers)" \
+  '[ $rc != 0 ] && [ "$leftovers" = 0 ]'
+
 # ---- PB25 SIGPIPE regressions: rollback-web.sh:81 + qual.sh:99 / diag-full.sh:94 (waitlog) ----
 cutover rbw_sigpipe
 python3 - "$C/docker-compose.override.yml" <<'PYPAD'
