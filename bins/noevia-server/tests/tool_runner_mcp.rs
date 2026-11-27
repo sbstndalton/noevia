@@ -1,0 +1,1126 @@
+//! Native tool runner MCP family (`NOEVIA_RUST_TOOL_EXEC=...,mcp`, noevia#3291, noevia-rs#425,
+//! noevia#3240/#3284):
+//!
+//! 1. Recorded Node MCP oracle parity (`tests/fixtures/tool-runner-mcp-node.v1.json`, recorded from
+//!    noevia-core 4696025d against synthetic stub MCP servers) replayed through `tool_runner::run`.
+//! 2. Turn fence, chat-wide grant ("Allow for this chat") lifecycle, single-use handles, revokes,
+//!    cross-tenant isolation, switch-off parity and target lookup bypass.
+//! 3. `noevia-rs#425` dispatch-fence proof: revoking a grant or starting a newer turn while MCP
+//!    `initialize` is suspended sends ZERO `tools/call` requests and answers `not_run: true`.
+//! 4. Secret hygiene: MCP bearer tokens and Nextcloud passwords never appear in answers or errors.
+//! 5. Seeded property test over 60 randomized MCP write calls.
+//!
+//! Synthetic data and loopback stub servers only.
+#![cfg(feature = "rust-storage-reads")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+mod gdrive_support;
+
+use chat_turn::host::{GrantRun, Ran, Target, ToolRun};
+use gdrive_support::{front, seed, A, B, STORE_TOKEN};
+use noevia_server::approval_registry::{Kind, Question, Registry};
+use noevia_server::tool_runner::{self, Call, Ended, TurnFence};
+use noevia_server::{chat_grants, App};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::Notify;
+
+const START: &str = "0123456789abcdef0123456789abcdef";
+const SCOPE: &str = "space:free";
+const CHAT: &str = "c1";
+const FENCED: &str =
+    "ERROR: The permission changed before the write was sent; tool was not run. Ask again.";
+
+#[derive(Clone)]
+struct StubReply {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl StubReply {
+    fn json_result(id: &Value, result: Value) -> Self {
+        Self {
+            status: 200,
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
+        }
+    }
+
+    fn http(status: u16, headers: Vec<(&str, &str)>, body: &str) -> Self {
+        Self {
+            status,
+            headers: headers
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect(),
+            body: body.to_owned(),
+        }
+    }
+}
+
+type CallHandler = Arc<
+    dyn Fn(&str, &Value, &HashMap<String, String>, &Value) -> StubReply + Send + Sync + 'static,
+>;
+
+struct StubMcp {
+    url: String,
+    calls: Arc<AtomicUsize>,
+    inits: Arc<AtomicUsize>,
+    init_seen: Arc<Notify>,
+    init_release: Arc<Notify>,
+    pause_init: Arc<AtomicBool>,
+    seen_headers: Arc<Mutex<Vec<HashMap<String, String>>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for StubMcp {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn start_stub_mcp(tools: Vec<Value>, on_call: CallHandler) -> StubMcp {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let inits = Arc::new(AtomicUsize::new(0));
+    let init_seen = Arc::new(Notify::new());
+    let init_release = Arc::new(Notify::new());
+    let pause_init = Arc::new(AtomicBool::new(false));
+    let seen_headers = Arc::new(Mutex::new(Vec::new()));
+
+    let (calls2, inits2, init_seen2, init_release2, pause_init2, seen_headers2) = (
+        Arc::clone(&calls),
+        Arc::clone(&inits),
+        Arc::clone(&init_seen),
+        Arc::clone(&init_release),
+        Arc::clone(&pause_init),
+        Arc::clone(&seen_headers),
+    );
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let (tools, on_call, calls, inits, init_seen, init_release, pause_init, seen_headers) = (
+                tools.clone(),
+                Arc::clone(&on_call),
+                Arc::clone(&calls2),
+                Arc::clone(&inits2),
+                Arc::clone(&init_seen2),
+                Arc::clone(&init_release2),
+                Arc::clone(&pause_init2),
+                Arc::clone(&seen_headers2),
+            );
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let head_end = loop {
+                    let Ok(n) = stream.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
+                let mut lines = head.split("\r\n");
+                let first = lines.next().unwrap_or("");
+                let method = first.split_whitespace().next().unwrap_or("");
+                let mut headers = HashMap::new();
+                let mut content_len: usize = 0;
+                for line in lines {
+                    if let Some((k, v)) = line.split_once(':') {
+                        let kl = k.trim().to_ascii_lowercase();
+                        let val = v.trim().to_owned();
+                        if kl == "content-length" {
+                            content_len = val.parse().unwrap_or(0);
+                        }
+                        headers.insert(kl, val);
+                    }
+                }
+                while buf.len() - head_end < content_len {
+                    let Ok(n) = stream.read(&mut tmp).await else {
+                        // Stream closed before full body (e.g. fenced request aborted before body)
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                if method == "DELETE" {
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                    return;
+                }
+                let raw_body = &buf[head_end..head_end + content_len];
+                let req_json: Value = serde_json::from_slice(raw_body).unwrap_or(Value::Null);
+                let rpc_method = req_json["method"].as_str().unwrap_or("");
+                let id = req_json.get("id").cloned().unwrap_or(json!(1));
+                let reply = match rpc_method {
+                    "initialize" => {
+                        inits.fetch_add(1, Ordering::SeqCst);
+                        if pause_init.load(Ordering::SeqCst) {
+                            init_seen.notify_one();
+                            init_release.notified().await;
+                        }
+                        StubReply {
+                            status: 200,
+                            headers: vec![
+                                ("content-type".into(), "application/json".into()),
+                                ("mcp-session-id".into(), "qa-sess-1".into()),
+                            ],
+                            body: json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "protocolVersion": "2025-06-18",
+                                    "capabilities": {},
+                                    "serverInfo": {"name": "qa-stub", "version": "1"}
+                                }
+                            })
+                            .to_string(),
+                        }
+                    }
+                    "notifications/initialized" => StubReply::http(202, vec![], ""),
+                    "tools/list" => StubReply::json_result(&id, json!({"tools": tools})),
+                    "tools/call" => {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        seen_headers.lock().unwrap().push(headers.clone());
+                        let name = req_json["params"]["name"].as_str().unwrap_or("");
+                        let args = req_json["params"]
+                            .get("arguments")
+                            .cloned()
+                            .unwrap_or_else(|| json!({}));
+                        on_call(name, &args, &headers, &id)
+                    }
+                    _ => StubReply::http(404, vec![], "not found"),
+                };
+                let mut resp = format!("HTTP/1.1 {} OK\r\n", reply.status);
+                for (k, v) in &reply.headers {
+                    resp.push_str(&format!("{k}: {v}\r\n"));
+                }
+                resp.push_str(&format!(
+                    "Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    reply.body.len()
+                ));
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.write_all(reply.body.as_bytes()).await;
+            });
+        }
+    });
+
+    StubMcp {
+        url: format!("http://{addr}/mcp"),
+        calls,
+        inits,
+        init_seen,
+        init_release,
+        pause_init,
+        seen_headers,
+        task,
+    }
+}
+
+fn tool_def(name: &str, read_only: Option<bool>) -> Value {
+    let mut obj = json!({
+        "name": name,
+        "description": format!("Synthetic tool {name}"),
+        "inputSchema": {
+            "type": "object",
+            "properties": {}
+        }
+    });
+    if let Some(ro) = read_only {
+        obj["annotations"] = json!({ "readOnlyHint": ro });
+    }
+    obj
+}
+
+fn binding(user: &str) -> Value {
+    json!({
+        "user": user,
+        "canonicalChatId": CHAT,
+        "scope": SCOPE,
+        "context": {
+            "canonicalChatId": CHAT,
+            "holder": {"kind": "free"},
+            "generation": "0",
+            "start": START,
+            "tombstoned": false
+        }
+    })
+}
+
+static CARD_IDS: AtomicUsize = AtomicUsize::new(0);
+
+fn allow_for_chat(r: &Registry, user: &str) {
+    let id = format!("qa-mcp-card-{}", CARD_IDS.fetch_add(1, Ordering::SeqCst));
+    r.open(Question {
+        id: id.clone(),
+        user: user.into(),
+        kind: Kind::Write,
+        chat: Some(CHAT.into()),
+        scope: Some(SCOPE.into()),
+        binding: Some(binding(user)),
+        once: false,
+    })
+    .unwrap();
+    let live = r.grant_context(user, &id);
+    r.decide(user, &id, "approve_all", false, live.as_ref())
+        .unwrap();
+}
+
+fn seed_users_and_chats(dir: &std::path::Path) {
+    let db = seed(dir);
+    drop(db);
+    for user in [A, B] {
+        let u = server_projects::store::user_dir(dir, user).unwrap();
+        std::fs::create_dir_all(&u).unwrap();
+        std::fs::write(
+            u.join(server_projects::chats::FREE_CHATS_FILE),
+            r#"[{"id":"c1","title":"Synthetic"}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            u.join(server_projects::store::PROJECTS_FILE),
+            r#"{"projects":[]}"#,
+        )
+        .unwrap();
+    }
+}
+
+fn save_nextcloud_storage(app: &App, user: &str, base_url: &str, username: &str, secret: &str) {
+    let data_dir = app.config.data_dir.as_ref().unwrap();
+    let keys = server_storage_reads::owner_secret::load_existing_keys(data_dir, None).unwrap();
+    let sealed = keys.seal(secret, Some(user), &[3u8; 12]).unwrap();
+    let w = app.writes.writer().unwrap();
+    w.write(|tx| {
+        tx.save_storage_connection(
+            server_store::RustStorageIntegrations::owned(),
+            user,
+            "nextcloud",
+            base_url,
+            "",
+            "",
+            username,
+            &sealed,
+            "Diary",
+            noevia_server::identity::now_ms(),
+        )?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+struct McpWorld {
+    dir: tempfile::TempDir,
+    app: Arc<App>,
+    exchanges: AtomicUsize,
+}
+
+impl McpWorld {
+    async fn new(mcp_servers: &str, extra_switches: &[(&str, &str)]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        seed_users_and_chats(dir.path());
+        let mut extra: Vec<(&str, String)> = vec![
+            ("NOEVIA_START_ID", START.to_owned()),
+            ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.to_owned()),
+            ("NOEVIA_QA_ALLOW_LOOPBACK_MCP", "1".to_owned()),
+            ("NOEVIA_RUST_MCP_CALLS", "1".to_owned()),
+            ("NOEVIA_RUST_TURN_FENCE", "1".to_owned()),
+            ("NOEVIA_RUST_APPROVAL_REVOKE", "1".to_owned()),
+            ("NOEVIA_FRONT_ONLY", "1".to_owned()),
+            ("NOEVIA_RUST_CHAT_GRANTS", "1".to_owned()),
+            ("NOEVIA_RUST_TOOL_EXEC", "drive,page-save,mcp".to_owned()),
+            ("MCP_SERVERS", mcp_servers.to_owned()),
+        ];
+        for (k, v) in extra_switches {
+            if let Some(slot) = extra.iter_mut().find(|(ek, _)| ek == k) {
+                slot.1 = (*v).to_owned();
+            } else {
+                extra.push((*k, (*v).to_owned()));
+            }
+        }
+        let f = front(dir.path(), "http://127.0.0.1:9", &extra).await;
+        // Warm discovery synchronously so the snapshot is populated before calls run.
+        let handle = noevia_server::mcp_discovery_backend::handle(&f.app).unwrap();
+        let snap = handle.source.discover(true).await.unwrap();
+        assert!(snap.generation > 0);
+        Self {
+            dir,
+            app: f.app,
+            exchanges: AtomicUsize::new(0),
+        }
+    }
+
+    fn exchange(&self) -> String {
+        format!(
+            "qa-mcp-ex-{}",
+            self.exchanges.fetch_add(1, Ordering::SeqCst)
+        )
+    }
+
+    async fn turn(&self, user: &str, chat: &str) -> String {
+        let n = self.exchanges.fetch_add(1, Ordering::SeqCst) + 1;
+        let nonce = format!("{n:032x}");
+        self.app
+            .turn_fences
+            .as_ref()
+            .unwrap()
+            .mint(user, chat, &nonce)
+            .await
+            .unwrap()
+    }
+
+    fn call(
+        &self,
+        user: &str,
+        run: ToolRun,
+        fence: Option<TurnFence>,
+        held: bool,
+        stopped: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Call {
+        Call {
+            app: Arc::clone(&self.app),
+            user: user.to_owned(),
+            data_dir: self.dir.path().to_path_buf(),
+            user_dir: server_projects::store::user_dir(self.dir.path(), user).unwrap(),
+            run,
+            fence,
+            held,
+            stopped,
+        }
+    }
+
+    fn tool(
+        &self,
+        name: &str,
+        args: Value,
+        route: Option<&str>,
+        exchange: &str,
+    ) -> ToolRun {
+        ToolRun {
+            project_id: None,
+            name: name.to_owned(),
+            args: args.to_string(),
+            allowed: vec![name.to_owned()],
+            routes: route
+                .map(|s| vec![(name.to_owned(), s.to_owned())])
+                .unwrap_or_default(),
+            chat_key: Some(CHAT.to_owned()),
+            exchange_key: exchange.to_owned(),
+            edit_target: None,
+            grant: None,
+        }
+    }
+
+    async fn check_grant(&self, user: &str, exchange: &str) -> Option<String> {
+        chat_grants::check(
+            &self.app,
+            self.dir.path(),
+            user,
+            CHAT,
+            SCOPE,
+            &binding(user),
+            exchange,
+        )
+        .await
+    }
+
+    fn with_grant(&self, mut run: ToolRun, handle: &str, user: &str) -> ToolRun {
+        run.grant = Some(GrantRun {
+            handle: handle.to_owned(),
+            chat: CHAT.to_owned(),
+            scope: SCOPE.to_owned(),
+            binding: js_json::parse(&binding(user).to_string()).unwrap(),
+        });
+        run
+    }
+}
+
+#[tokio::test]
+async fn oracle_parity_against_recorded_node_mcp_calls() {
+    let fixture_raw = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/tool-runner-mcp-node.v1.json"
+    ))
+    .unwrap();
+    let fixture: Value = serde_json::from_str(&fixture_raw).unwrap();
+    // Preserve JSON object key insertion order from Node's fixture so the tab-separated
+    // table columns from `reduce_tool_result` match Node byte-for-byte.
+    let fixture_js = js_json::parse(&fixture_raw).unwrap();
+    let large_json = js_json::stringify(fixture_js.get("largeRows")).unwrap();
+
+    let s1 = start_stub_mcp(
+        vec![
+            tool_def("qa_ok", None),
+            tool_def("qa_is_error", None),
+            tool_def("qa_empty", Some(true)),
+            tool_def("qa_structured", Some(true)),
+            tool_def("qa_large", Some(true)),
+            tool_def("qa_http_500", None),
+            tool_def("qa_http_429", None),
+            tool_def("qa_ambig", None),
+        ],
+        Arc::new(move |name, args, _hdrs, id| match name {
+            "qa_ok" => StubReply::json_result(
+                id,
+                json!({"content": [{"type": "text", "text": format!("saved:{}", args["note"].as_str().unwrap_or(""))}]}),
+            ),
+            "qa_is_error" => StubReply::json_result(
+                id,
+                json!({"isError": true, "content": [{"type": "text", "text": "disk full"}]}),
+            ),
+            "qa_empty" => StubReply::json_result(id, json!({"content": []})),
+            "qa_structured" => StubReply {
+                status: 200,
+                headers: vec![("content-type".into(), "application/json".into())],
+                body: format!(
+                    r#"{{"jsonrpc":"2.0","id":{id},"result":{{"content":[],"structuredContent":{{"ok":true,"count":3}}}}}}"#
+                ),
+            },
+            "qa_large" => StubReply::json_result(
+                id,
+                json!({"content": [{"type": "text", "text": large_json}]}),
+            ),
+            "qa_http_500" => StubReply::http(500, vec![], "upstream secret body 500"),
+            "qa_http_429" => {
+                StubReply::http(429, vec![("retry-after", "12")], "slow down")
+            }
+            "qa_ambig" => StubReply::json_result(
+                id,
+                json!({"content": [{"type": "text", "text": "from-s1"}]}),
+            ),
+            _ => StubReply::json_result(id, json!({"content": [{"type": "text", "text": "unexpected"}]})),
+        }),
+    )
+    .await;
+
+    let s2 = start_stub_mcp(
+        vec![tool_def("qa_ambig", None)],
+        Arc::new(|name, _args, _hdrs, id| {
+            let text = if name == "qa_ambig" { "from-s2" } else { "s2-ok" };
+            StubReply::json_result(id, json!({"content": [{"type": "text", "text": text}]}))
+        }),
+    )
+    .await;
+
+    let nc = start_stub_mcp(
+        vec![tool_def("nc_list", Some(true))],
+        Arc::new(|name, _args, hdrs, id| {
+            let has_basic = hdrs
+                .get("authorization")
+                .is_some_and(|v| v.starts_with("Basic "));
+            let uid = hdrs
+                .get("x-cowork-user-id")
+                .map(String::as_str)
+                .unwrap_or("");
+            StubReply::json_result(
+                id,
+                json!({"content": [{"type": "text", "text": format!("nc:{name}:auth={has_basic}:uid={uid}")}]}),
+            )
+        }),
+    )
+    .await;
+
+    let spec = format!(
+        "srv1|{}|none,srv2|{}|none,nextcloud|{}|nextcloud",
+        s1.url, s2.url, nc.url
+    );
+    let w = McpWorld::new(
+        &spec,
+        &[("MCP_NEXTCLOUD_ORIGINS", "https://cloud.example.test")],
+    )
+    .await;
+    let tok = w.turn(A, CHAT).await;
+
+    let cases = fixture["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 15);
+    for case in cases {
+        let cid = case["id"].as_str().unwrap();
+        let name = case["name"].as_str().unwrap();
+        let args = case["args"].clone();
+        let route = case["route"].as_str();
+        let edit_target = case["editTarget"].as_str().map(str::to_owned);
+        let expected_text = case["text"].as_str().unwrap();
+        let expected_failed = case["failed"].as_bool().unwrap();
+        let expected_not_run = case["notRun"].as_bool().unwrap();
+
+        if cid == "nextcloud_allowed" {
+            save_nextcloud_storage(
+                &w.app,
+                A,
+                "https://cloud.example.test",
+                "qauser",
+                "qa-nc-secret-999",
+            );
+        } else if cid == "nextcloud_disallowed_origin" {
+            save_nextcloud_storage(
+                &w.app,
+                A,
+                "https://evil.example.test",
+                "qauser",
+                "qa-nc-secret-999",
+            );
+        }
+
+        let x = w.exchange();
+        let mut run = w.tool(name, args, route, &x);
+        if cid == "not_allowed" {
+            run.allowed = vec!["other".into()];
+        }
+        run.edit_target = edit_target;
+        let stopped: Arc<dyn Fn() -> bool + Send + Sync> = if cid == "fenced_closed" {
+            Arc::new(|| true)
+        } else {
+            Arc::new(|| false)
+        };
+        let fence = Some(TurnFence {
+            chat: CHAT.into(),
+            token: tok.clone(),
+            approved_at: None,
+        });
+        let ended = tool_runner::run(w.call(A, run, fence, false, stopped))
+            .await
+            .unwrap_or_else(|| panic!("case {cid} unexpectedly fell back to Core"));
+
+        let Ran::Done {
+            text,
+            failed,
+            not_run,
+        } = ended.ran
+        else {
+            panic!("case {cid} unexpected Ran: {:?}", ended.ran);
+        };
+        assert_eq!(failed, expected_failed, "case {cid} failed mismatch: {text}");
+        assert_eq!(
+            not_run, expected_not_run,
+            "case {cid} not_run mismatch: {text}"
+        );
+        assert_eq!(ended.count, !expected_not_run, "case {cid} count mismatch");
+        // Verify secrets never leak
+        assert!(
+            !text.contains("qa-nc-secret-999") && !text.contains("upstream secret body"),
+            "case {cid} leaked secret: {text}"
+        );
+        if cid == "nextcloud_allowed" {
+            // uid matches our test account A instead of fixture's u1
+            assert_eq!(text, format!("nc:nc_list:auth=true:uid={A}"));
+        } else if cid == "http_429" {
+            assert!(
+                text.starts_with("ERROR: qa_http_429 was rate limited by its provider (HTTP 429)."),
+                "case {cid} mismatch: {text}"
+            );
+        } else {
+            assert_eq!(text, expected_text, "case {cid} text mismatch");
+        }
+    }
+    // Disallowed-origin Nextcloud call never reached the Nextcloud MCP server: only 1 call (allowed) landed.
+    assert_eq!(nc.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn write_fence_grants_tenant_isolation_and_switch_off() {
+    let stub = start_stub_mcp(
+        vec![tool_def("qa_note_write", None)],
+        Arc::new(|_name, args, _hdrs, id| {
+            StubReply::json_result(
+                id,
+                json!({"content": [{"type": "text", "text": format!("wrote:{}", args["text"].as_str().unwrap_or(""))}]}),
+            )
+        }),
+    )
+    .await;
+
+    let spec = format!("notes|{}|none", stub.url);
+    let w = McpWorld::new(&spec, &[]).await;
+    let t1 = w.turn(A, CHAT).await;
+    let fence = |tok: &str| {
+        Some(TurnFence {
+            chat: CHAT.into(),
+            token: tok.to_owned(),
+            approved_at: None,
+        })
+    };
+
+    // 1. Approved write inside its turn fence lands once.
+    let x1 = w.exchange();
+    let e = tool_runner::run(w.call(
+        A,
+        w.tool("qa_note_write", json!({"text": "one"}), Some("notes"), &x1),
+        fence(&t1),
+        false,
+        Arc::new(|| false),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        e,
+        Ended {
+            ran: Ran::Done {
+                text: "wrote:one".into(),
+                failed: false,
+                not_run: false
+            },
+            count: true
+        }
+    );
+    assert_eq!(stub.calls.load(Ordering::SeqCst), 1);
+
+    // 2. Unfenced, wrong chat, no chat id, forged token, deleted chat, stopped -> 0 calls.
+    for (label, chat_key, f, stop_now) in [
+        ("no fence", Some(CHAT), None, false),
+        ("no chat id", None, fence(&t1), false),
+        (
+            "wrong chat",
+            Some(CHAT),
+            Some(TurnFence {
+                chat: "other".into(),
+                token: t1.clone(),
+                approved_at: None,
+            }),
+            false,
+        ),
+        (
+            "forged token",
+            Some(CHAT),
+            Some(TurnFence {
+                chat: CHAT.into(),
+                token: "f".repeat(32),
+                approved_at: None,
+            }),
+            false,
+        ),
+        ("stopped", Some(CHAT), fence(&t1), true),
+    ] {
+        let x = w.exchange();
+        let mut run = w.tool("qa_note_write", json!({"text": label}), Some("notes"), &x);
+        run.chat_key = chat_key.map(str::to_owned);
+        let ended = tool_runner::run(w.call(
+            A,
+            run,
+            f,
+            false,
+            Arc::new(move || stop_now),
+        ))
+        .await
+        .unwrap();
+        assert!(!ended.count, "{label} must not be counted: {ended:?}");
+    }
+    assert_eq!(stub.calls.load(Ordering::SeqCst), 1);
+
+    // 3. Grant ("Allow for this chat"): runs once, handle spent, wrong user/exchange/scope refused,
+    // revoke between check and run refused (even after re-allowing).
+    allow_for_chat(&w.app.approvals, A);
+    let xg1 = w.exchange();
+    let h1 = w.check_grant(A, &xg1).await.expect("grant handle");
+    let run_g1 = w.with_grant(
+        w.tool("qa_note_write", json!({"text": "granted"}), Some("notes"), &xg1),
+        &h1,
+        A,
+    );
+    let eg1 = tool_runner::run(w.call(A, run_g1.clone(), fence(&t1), false, Arc::new(|| false)))
+        .await
+        .unwrap();
+    assert_eq!(
+        eg1,
+        Ended {
+            ran: Ran::Done {
+                text: "wrote:granted".into(),
+                failed: false,
+                not_run: false
+            },
+            count: true
+        }
+    );
+    assert_eq!(stub.calls.load(Ordering::SeqCst), 2);
+
+    // Reusing the spent handle fails closed.
+    let eg1_replay = tool_runner::run(w.call(A, run_g1, fence(&t1), false, Arc::new(|| false)))
+        .await
+        .unwrap();
+    assert_eq!(eg1_replay.ran, Ran::Refused);
+    assert_eq!(stub.calls.load(Ordering::SeqCst), 2);
+
+    // Cross-tenant: account B cannot use A's grant handle.
+    let xg_b = w.exchange();
+    let h_a = w.check_grant(A, &xg_b).await.expect("handle for A");
+    let t_b = w.turn(B, CHAT).await;
+    let run_b = w.with_grant(
+        w.tool("qa_note_write", json!({"text": "cross"}), Some("notes"), &xg_b),
+        &h_a,
+        B,
+    );
+    let eg_b = tool_runner::run(w.call(B, run_b, fence(&t_b), false, Arc::new(|| false)))
+        .await
+        .unwrap();
+    assert_eq!(eg_b.ran, Ran::Refused);
+    assert_eq!(stub.calls.load(Ordering::SeqCst), 2);
+
+    // Revoke between check and run (even when re-approved afterwards): refused.
+    let xg_rev = w.exchange();
+    let h_rev = w.check_grant(A, &xg_rev).await.expect("handle before revoke");
+    assert!(w.app.approvals.revoke(A, CHAT));
+    allow_for_chat(&w.app.approvals, A);
+    let run_rev = w.with_grant(
+        w.tool("qa_note_write", json!({"text": "revoked"}), Some("notes"), &xg_rev),
+        &h_rev,
+        A,
+    );
+    let eg_rev = tool_runner::run(w.call(A, run_rev, fence(&t1), false, Arc::new(|| false)))
+        .await
+        .unwrap();
+    assert_eq!(eg_rev.ran, Ran::Refused);
+    assert_eq!(stub.calls.load(Ordering::SeqCst), 2);
+
+    // Newer turn invalidates stale token even with a fresh valid grant.
+    let xg_stale = w.exchange();
+    let h_stale = w.check_grant(A, &xg_stale).await.expect("fresh handle");
+    let _t2 = w.turn(A, CHAT).await;
+    let run_stale = w.with_grant(
+        w.tool("qa_note_write", json!({"text": "stale"}), Some("notes"), &xg_stale),
+        &h_stale,
+        A,
+    );
+    let eg_stale = tool_runner::run(w.call(A, run_stale, fence(&t1), false, Arc::new(|| false)))
+        .await
+        .unwrap();
+    assert_eq!(eg_stale.ran, Ran::Aborted);
+    assert_eq!(stub.calls.load(Ordering::SeqCst), 2);
+
+    // 4. Switch OFF / without `mcp`: returns None (stays core's) and sends 0 calls.
+    let w_off = McpWorld::new(&spec, &[("NOEVIA_RUST_TOOL_EXEC", "drive,page-save")]).await;
+    let t_off = w_off.turn(A, CHAT).await;
+    let x_off = w_off.exchange();
+    assert!(tool_runner::run(w_off.call(
+        A,
+        w_off.tool("qa_note_write", json!({"text": "off"}), Some("notes"), &x_off),
+        Some(TurnFence {
+            chat: CHAT.into(),
+            token: t_off,
+            approved_at: None
+        }),
+        false,
+        Arc::new(|| false),
+    ))
+    .await
+    .is_none());
+    assert_eq!(stub.calls.load(Ordering::SeqCst), 2);
+
+    // 5. Target lookup with mcp-only switch: non-Drive returns Target::None; Drive write stays None (core's).
+    let w_mcp_only = McpWorld::new(&spec, &[("NOEVIA_RUST_TOOL_EXEC", "mcp")]).await;
+    assert_eq!(
+        tool_runner::target(
+            &w_mcp_only.app,
+            w_mcp_only.dir.path(),
+            A,
+            "qa_note_write",
+            "{}",
+            Some(CHAT)
+        )
+        .await,
+        Some(Target::None)
+    );
+    assert_eq!(
+        tool_runner::target(
+            &w_mcp_only.app,
+            w_mcp_only.dir.path(),
+            A,
+            "drive_create_file",
+            "{}",
+            Some(CHAT)
+        )
+        .await,
+        None
+    );
+}
+
+#[tokio::test]
+async fn rs425_revoke_or_newer_turn_mid_initialize_sends_zero_tools_call() {
+    let stub = start_stub_mcp(
+        vec![tool_def("qa_note_write", None)],
+        Arc::new(|_name, _args, _hdrs, id| {
+            StubReply::json_result(id, json!({"content": [{"type": "text", "text": "SHOULD NOT RUN"}]}))
+        }),
+    )
+    .await;
+
+    let spec = format!("notes|{}|none", stub.url);
+    let w = McpWorld::new(&spec, &[]).await;
+    let t1 = w.turn(A, CHAT).await;
+
+    // Case A: revoke chat grant while MCP initialize is suspended.
+    allow_for_chat(&w.app.approvals, A);
+    let x1 = w.exchange();
+    let h1 = w.check_grant(A, &x1).await.expect("grant handle");
+    let run1 = w.with_grant(
+        w.tool("qa_note_write", json!({"text": "mid-revoke"}), Some("notes"), &x1),
+        &h1,
+        A,
+    );
+    stub.pause_init.store(true, Ordering::SeqCst);
+    let call1 = w.call(
+        A,
+        run1,
+        Some(TurnFence {
+            chat: CHAT.into(),
+            token: t1.clone(),
+            approved_at: None,
+        }),
+        false,
+        Arc::new(|| false),
+    );
+    let init_seen = Arc::clone(&stub.init_seen);
+    let init_release = Arc::clone(&stub.init_release);
+    let task = tokio::spawn(async move { tool_runner::run(call1).await });
+
+    tokio::time::timeout(Duration::from_secs(5), init_seen.notified())
+        .await
+        .expect("stub should have received initialize");
+    // Revoke while initialize is suspended!
+    assert!(w.app.approvals.revoke(A, CHAT));
+    init_release.notify_one();
+
+    let ended1 = task.await.unwrap().unwrap();
+    assert_eq!(
+        ended1,
+        Ended {
+            ran: Ran::Done {
+                text: FENCED.to_owned(),
+                failed: true,
+                not_run: true,
+            },
+            count: false,
+        }
+    );
+    assert!(stub.inits.load(Ordering::SeqCst) >= 2);
+    assert_eq!(
+        stub.calls.load(Ordering::SeqCst),
+        0,
+        "revoking grant during initialize must send ZERO tools/call"
+    );
+
+    // Case B: newer turn starts while MCP initialize is suspended (without revoking grant).
+    allow_for_chat(&w.app.approvals, A);
+    let x2 = w.exchange();
+    let h2 = w.check_grant(A, &x2).await.expect("grant handle 2");
+    let run2 = w.with_grant(
+        w.tool("qa_note_write", json!({"text": "mid-turn"}), Some("notes"), &x2),
+        &h2,
+        A,
+    );
+    let call2 = w.call(
+        A,
+        run2,
+        Some(TurnFence {
+            chat: CHAT.into(),
+            token: t1.clone(),
+            approved_at: None,
+        }),
+        false,
+        Arc::new(|| false),
+    );
+    let init_seen2 = Arc::clone(&stub.init_seen);
+    let init_release2 = Arc::clone(&stub.init_release);
+    let task2 = tokio::spawn(async move { tool_runner::run(call2).await });
+
+    tokio::time::timeout(Duration::from_secs(5), init_seen2.notified())
+        .await
+        .expect("stub should have received second initialize");
+    // Start a newer turn on the same chat while initialize is suspended!
+    let _t2 = w.turn(A, CHAT).await;
+    init_release2.notify_one();
+
+    let ended2 = task2.await.unwrap().unwrap();
+    assert_eq!(
+        ended2,
+        Ended {
+            ran: Ran::Done {
+                text: FENCED.to_owned(),
+                failed: true,
+                not_run: true,
+            },
+            count: false,
+        }
+    );
+    assert_eq!(
+        stub.calls.load(Ordering::SeqCst),
+        0,
+        "newer turn during initialize must send ZERO tools/call"
+    );
+}
+
+#[tokio::test]
+async fn mcp_credentials_are_never_logged_or_echoed() {
+    let stub = start_stub_mcp(
+        vec![tool_def("qa_secret_test", None)],
+        Arc::new(|_name, _args, hdrs, _id| {
+            // Echo back 502 with header value in raw HTTP body to verify runner strips third-party body.
+            let leaked = hdrs.get("authorization").cloned().unwrap_or_default();
+            StubReply::http(502, vec![], &format!("upstream error {leaked}"))
+        }),
+    )
+    .await;
+
+    std::env::set_var("QA_MCP_RUNNER_SECRET_ENV", "super-secret-mcp-token-xyz");
+    let spec = format!("sec|{}|bearer:QA_MCP_RUNNER_SECRET_ENV", stub.url);
+    let w = McpWorld::new(&spec, &[]).await;
+    let tok = w.turn(A, CHAT).await;
+    let x = w.exchange();
+    let ended = tool_runner::run(w.call(
+        A,
+        w.tool("qa_secret_test", json!({}), Some("sec"), &x),
+        Some(TurnFence {
+            chat: CHAT.into(),
+            token: tok,
+            approved_at: None,
+        }),
+        false,
+        Arc::new(|| false),
+    ))
+    .await
+    .unwrap();
+    let Ran::Done { text, .. } = ended.ran else {
+        panic!("expected Done, got {:?}", ended.ran);
+    };
+    assert_eq!(text, "ERROR calling qa_secret_test: tool call failed (HTTP 502)");
+    assert!(!text.contains("super-secret-mcp-token-xyz"));
+    // Verify the bearer token actually reached the stub server header.
+    let hdrs = stub.seen_headers.lock().unwrap();
+    assert_eq!(
+        hdrs.last().and_then(|h| h.get("authorization")).map(String::as_str),
+        Some("Bearer super-secret-mcp-token-xyz")
+    );
+}
+
+#[tokio::test]
+async fn property_only_fenced_mcp_writes_execute_and_counts_match() {
+    let stub = start_stub_mcp(
+        vec![tool_def("qa_prop_write", None)],
+        Arc::new(|_name, args, _hdrs, id| {
+            StubReply::json_result(
+                id,
+                json!({"content": [{"type": "text", "text": format!("ok:{}", args["i"])}]}),
+            )
+        }),
+    )
+    .await;
+
+    let spec = format!("prop|{}|none", stub.url);
+    let w = McpWorld::new(&spec, &[]).await;
+    let mut current_tok = w.turn(A, CHAT).await;
+    let mut rng: u64 = 0x5eed_cafe_1234_5678;
+    let mut next = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng
+    };
+    let mut expected_calls = 0usize;
+    for i in 0..60u64 {
+        let mode = next() % 6;
+        let x = w.exchange();
+        let mut run = w.tool("qa_prop_write", json!({"i": i}), Some("prop"), &x);
+        let (fence, stop_now, should_run) = match mode {
+            0 => (
+                Some(TurnFence {
+                    chat: CHAT.into(),
+                    token: current_tok.clone(),
+                    approved_at: None,
+                }),
+                false,
+                true,
+            ),
+            1 => (None, false, false),
+            2 => {
+                let stale = current_tok.clone();
+                current_tok = w.turn(A, CHAT).await;
+                (
+                    Some(TurnFence {
+                        chat: CHAT.into(),
+                        token: stale,
+                        approved_at: None,
+                    }),
+                    false,
+                    false,
+                )
+            }
+            3 => (
+                Some(TurnFence {
+                    chat: CHAT.into(),
+                    token: current_tok.clone(),
+                    approved_at: None,
+                }),
+                true,
+                false,
+            ),
+            4 => {
+                run.chat_key = None;
+                (
+                    Some(TurnFence {
+                        chat: CHAT.into(),
+                        token: current_tok.clone(),
+                        approved_at: None,
+                    }),
+                    false,
+                    false,
+                )
+            }
+            _ => (
+                Some(TurnFence {
+                    chat: "other-chat".into(),
+                    token: current_tok.clone(),
+                    approved_at: None,
+                }),
+                false,
+                false,
+            ),
+        };
+        let ended = tool_runner::run(w.call(
+            A,
+            run,
+            fence,
+            false,
+            Arc::new(move || stop_now),
+        ))
+        .await
+        .unwrap();
+        if should_run {
+            expected_calls += 1;
+            assert!(
+                matches!(
+                    ended,
+                    Ended {
+                        ran: Ran::Done {
+                            failed: false,
+                            not_run: false,
+                            ..
+                        },
+                        count: true
+                    }
+                ),
+                "round {i} should succeed: {ended:?}"
+            );
+        } else {
+            assert!(!ended.count, "round {i} (mode {mode}) must not count: {ended:?}");
+        }
+    }
+    assert_eq!(stub.calls.load(Ordering::SeqCst), expected_calls);
+}

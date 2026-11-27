@@ -589,15 +589,55 @@ fn credential<T>(answer: Result<T, Fail>) -> Credential<T> {
     }
 }
 
+/// How an in-flight MCP call is told its caller has gone.
+enum StopSignal {
+    Watch(tokio::sync::watch::Receiver<bool>),
+    Check(Arc<dyn Fn() -> bool + Send + Sync>),
+}
+
+impl StopSignal {
+    fn clone_signal(&self) -> Self {
+        match self {
+            StopSignal::Watch(rx) => StopSignal::Watch(rx.clone()),
+            StopSignal::Check(f) => StopSignal::Check(Arc::clone(f)),
+        }
+    }
+
+    async fn wait(self) {
+        match self {
+            StopSignal::Watch(mut rx) => {
+                // A dropped sender (the request went away) ends the wait as a stop does.
+                let _ = rx.wait_for(|gone| *gone).await;
+            }
+            StopSignal::Check(f) => {
+                while !f() {
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+            }
+        }
+    }
+}
+
+/// What [`call_native`] answered an in-process MCP call from `tool_runner.rs`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NativeCall {
+    Answer(Answer),
+    /// Refused at the call's closed write fence (nothing sent / written).
+    Fenced,
+    /// The front could not build its MCP clients.
+    Unavailable,
+}
+
 /// [`Backend`] over this front: the broker, the directory table, the clients.
 struct AppBackend {
     app: Arc<App>,
     mcp: Arc<Mcp>,
     calls: Arc<Calls>,
     servers: Vec<ServerSpec>,
-    /// Fires when the caller (Node's request) has gone.
-    stop: tokio::sync::watch::Receiver<bool>,
-    /// The call's write fence, when core sent one.
+    /// Fires when the caller has gone.
+    stop: StopSignal,
+    /// The call's write fence, checked right before every outbound `tools/call` (each retry included)
+    /// and before every in-process write (`inapp_write` / storage write).
     fence: Option<crate::write_fence::WriteFence>,
 }
 
@@ -618,7 +658,16 @@ impl Backend for AppBackend {
         // noevia#2858: the in-app storage file tools, reads and writes (storage_tools_call.rs,
         // behind NOEVIA_RUST_STORAGE_TOOLS); their names never overlap the project tools'.
         #[cfg(feature = "rust-storage-browse")]
-        if crate::storage_tools_call::is_tool(name) {
+        if crate::storage_tools_call::is_tool(name) && crate::storage_tools_call::enabled() {
+            // noevia-rs#425: check the write fence right before an in-process storage write so a
+            // revoke or newer turn that landed during earlier awaits writes nothing.
+            if write || crate::storage_tools_call::writes(name) {
+                if let Some(fence) = &self.fence {
+                    if !fence.open().await {
+                        return Some(JValue::Null);
+                    }
+                }
+            }
             let app = Arc::clone(&self.app);
             let (owner, tool, given) = (uid.to_string(), name.to_string(), arguments.clone());
             let claimed = crate::storage_tools_call::claim(
@@ -636,6 +685,12 @@ impl Backend for AppBackend {
             || !edit_target_lookup::inapp::TOOLS.contains(&name)
         {
             return None;
+        }
+        // noevia-rs#425: check the write fence right before an in-process project file write.
+        if let Some(fence) = &self.fence {
+            if !fence.open().await {
+                return Some(JValue::Null);
+            }
         }
         let app = Arc::clone(&self.app);
         let (uid, pid, name, arguments, target) = (
@@ -773,16 +828,24 @@ impl Backend for AppBackend {
         name: &str,
         arguments: &JValue,
     ) -> Result<JValue, Failed> {
+        if self
+            .fence
+            .as_ref()
+            .is_some_and(crate::write_fence::WriteFence::refused)
+        {
+            return Err(Failed {
+                http_status: None,
+                retry_after: None,
+                message: CallFailure::Fenced.text(),
+            });
+        }
         let egress = if server.directory {
             &self.calls.guarded
         } else {
             &self.calls.open
         };
-        let mut stop = self.stop.clone();
-        let stopped = async move {
-            // A dropped sender (the request went away) ends the wait as a stop does.
-            let _ = stop.wait_for(|gone| *gone).await;
-        };
+        let stop = self.stop.clone_signal();
+        let stopped = stop.wait();
         crate::mcp_egress::call_tool(
             egress,
             &server.url,
@@ -845,7 +908,7 @@ pub async fn op(app: &Arc<App>, mcp: &Arc<Mcp>, body: &JValue) -> Response<Body>
         mcp: Arc::clone(mcp),
         calls,
         servers,
-        stop,
+        stop: StopSignal::Watch(stop),
         fence: fence.clone(),
     };
     let task = tokio::spawn(async move {
@@ -876,6 +939,102 @@ pub async fn op(app: &Arc<App>, mcp: &Arc<Mcp>, body: &JValue) -> Response<Body>
         ),
         Err(_) => internal_error(500, "the call failed"),
     }
+}
+
+/// Runs one MCP call in process for [`crate::tool_runner`] (noevia#3291, noevia-rs#425), carrying the
+/// call's composed [`crate::write_fence::WriteFence`] directly to `tools/call` (each retry included) and
+/// to any in-process write.
+pub async fn call_native(
+    app: &Arc<App>,
+    mcp: &Arc<Mcp>,
+    request: &Request,
+    fence: Option<crate::write_fence::WriteFence>,
+    stopped: Arc<dyn Fn() -> bool + Send + Sync>,
+) -> NativeCall {
+    let Some(calls) = calls_of(app, mcp) else {
+        return NativeCall::Unavailable;
+    };
+    let servers = crate::mcp_discovery_backend::server_specs(app).await;
+    let backend = AppBackend {
+        app: Arc::clone(app),
+        mcp: Arc::clone(mcp),
+        calls,
+        servers,
+        stop: StopSignal::Check(stopped),
+        fence: fence.clone(),
+    };
+    let answer = execute(&backend, &backend.calls.limits, request).await;
+    if fence
+        .as_ref()
+        .is_some_and(crate::write_fence::WriteFence::refused)
+    {
+        return NativeCall::Fenced;
+    }
+    NativeCall::Answer(answer)
+}
+
+/// Resolves the Nextcloud pass-through headers (`Authorization: Basic …`, `X-Cowork-User-ID`) for `user`
+/// from the front's own `storage_connections` table, enforcing the `MCP_NEXTCLOUD_ORIGINS` allow-list
+/// (core `mcp-wiring.cjs` `mcpAuthHeaders`). Blocking; never logs a credential or username.
+pub fn resolve_nextcloud_headers(
+    app: &Arc<App>,
+    user: &str,
+    origins: &[String],
+) -> Option<Vec<(String, String)>> {
+    use base64::Engine as _;
+    use server_auth::{Credential, Identity, PublicUser};
+    use server_storage_reads::{owner_secret, protocol::Kind};
+    use zeroize::Zeroizing;
+
+    let data_dir = app.config.data_dir.as_ref()?;
+    let role = crate::text_write_op::account_role(app, user).ok()??;
+    let identity = Identity {
+        user: PublicUser {
+            id: user.to_owned(),
+            username: String::new(),
+            display_name: String::new(),
+            role,
+            disabled: false,
+            diary_enabled: false,
+            onboarded: true,
+        },
+        account_role: role,
+        credential: Credential::Legacy,
+    };
+    let previous = std::env::var("SECRETS_KEY_PREVIOUS")
+        .ok()
+        .map(Zeroizing::new);
+    let keys =
+        owner_secret::load_existing_keys(data_dir, previous.as_deref().map(String::as_str)).ok();
+    let store = app.identity.store_blocking().ok()?;
+    let projected = owner_secret::project_connection_with(&store, &identity, keys.as_ref()).ok()?;
+    let conn = projected.connection();
+    if !matches!(conn.kind, Kind::Nextcloud | Kind::WebDav)
+        || conn.username.is_empty()
+        || conn.secret.is_empty()
+    {
+        return None;
+    }
+    let origin_ok = url::Url::parse(&conn.base_url)
+        .map(|u| u.origin().ascii_serialization())
+        .is_ok_and(|origin| origins.contains(&origin));
+    if !origin_ok {
+        eprintln!(
+            "[mcp] refusing to forward Nextcloud credentials: origin not in MCP_NEXTCLOUD_ORIGINS"
+        );
+        return None;
+    }
+    let mut raw = Zeroizing::new(Vec::with_capacity(
+        conn.username.len() + 1 + conn.secret.len(),
+    ));
+    raw.extend_from_slice(conn.username.as_bytes());
+    raw.push(b':');
+    raw.extend_from_slice(&conn.secret);
+    let basic = Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(&*raw));
+    Some(vec![
+        ("Authorization".to_owned(), format!("Basic {}", *basic)),
+        ("X-Cowork-User-ID".to_owned(), user.to_owned()),
+    ])
 }
 
 #[cfg(test)]

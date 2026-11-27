@@ -46,7 +46,7 @@ use std::sync::Arc;
 pub const SWITCH: &str = "NOEVIA_RUST_TOOL_EXEC";
 /// What a start is refused with (the value is never echoed).
 pub const INVALID: &str =
-    "NOEVIA_RUST_TOOL_EXEC must be unset, 0 or a comma list of: drive, page-save";
+    "NOEVIA_RUST_TOOL_EXEC must be unset, 0 or a comma list of: drive, page-save, mcp";
 /// specialist-page-save.cjs `NAME`.
 pub const PAGE_SAVE: &str = "space_page_save";
 /// gdrive-tools.cjs: what the model is told when this front could not run a Drive tool.
@@ -70,6 +70,7 @@ const ARGS_CAP: usize = 8 * 1024 * 1024;
 pub struct Families {
     pub drive: bool,
     pub page_save: bool,
+    pub mcp: bool,
 }
 
 impl Families {
@@ -85,6 +86,7 @@ impl Families {
             let slot = match name {
                 "drive" => &mut f.drive,
                 "page-save" => &mut f.page_save,
+                "mcp" => &mut f.mcp,
                 _ => return Err(INVALID.to_owned()),
             };
             if *slot {
@@ -96,7 +98,7 @@ impl Families {
     }
 
     pub fn any(self) -> bool {
-        self.drive || self.page_save
+        self.drive || self.page_save || self.mcp
     }
 
     /// The line printed at start when a family is on (no secrets).
@@ -110,6 +112,9 @@ impl Families {
         }
         if self.page_save {
             names.push("page-save");
+        }
+        if self.mcp {
+            names.push("mcp");
         }
         let mut note = format!(
             "noevia-server: a native turn's tool calls of these families run in this process ({SWITCH}): {}",
@@ -136,6 +141,8 @@ pub struct Facts {
     pub families: Families,
     /// This front runs Drive tools (`NOEVIA_RUST_DRIVE_TOOLS=1` and a Drive broker).
     pub drive_ready: bool,
+    /// This front runs MCP tools (`NOEVIA_RUST_MCP_CALLS=1`, an MCP broker and a discovery snapshot).
+    pub mcp_ready: bool,
     /// The turn-fence owner exists (`NOEVIA_RUST_TURN_FENCE=1`).
     pub owner: bool,
     /// The call names a grant, and whether grant handles are this front's (`NOEVIA_RUST_CHAT_GRANTS=1`).
@@ -153,12 +160,18 @@ pub enum Plan {
     Drive { args: JValue, write: bool },
     /// The coworker page save.
     PageSave(JValue),
+    /// An MCP tool call (routed from the offer's `routes` or the front's discovery snapshot).
+    Mcp {
+        server: Option<String>,
+        args: JValue,
+        write: bool,
+    },
 }
 
 impl Plan {
     fn write(&self) -> bool {
         match self {
-            Plan::Drive { write, .. } => *write,
+            Plan::Drive { write, .. } | Plan::Mcp { write, .. } => *write,
             Plan::PageSave(_) => true,
             Plan::Core | Plan::Refused(_) => false,
         }
@@ -202,12 +215,24 @@ fn drive_names() -> Vec<String> {
 
 /// Where `run` goes. Pure: the same call and facts always give the same plan.
 pub fn plan(run: &ToolRun, facts: &Facts) -> Plan {
+    plan_with_mcp(run, facts, None, |_| true)
+}
+
+/// [`plan`], with the front's discovered MCP tool names and fail-closed write classifier.
+pub fn plan_with_mcp(
+    run: &ToolRun,
+    facts: &Facts,
+    mcp_names: Option<&HashSet<String>>,
+    mcp_write: impl Fn(&str) -> bool,
+) -> Plan {
     if !facts.families.any() || !fits(run) {
         return Plan::Core;
     }
-    // An approved project file edit is the in-app tool server's; a grant handle that is not this front's is
-    // core's to take out.
-    if run.edit_target.is_some() || facts.grant == Some(false) {
+    // A grant handle that is not this front's is core's to take out. An approved project file edit
+    // belongs to the in-app MCP server, so without the MCP family enabled it stays core's.
+    if facts.grant == Some(false)
+        || (run.edit_target.is_some() && !(facts.families.mcp && facts.mcp_ready))
+    {
         return Plan::Core;
     }
     let allowed: HashSet<String> = run.allowed.iter().cloned().collect();
@@ -217,25 +242,33 @@ pub fn plan(run: &ToolRun, facts: &Facts) -> Plan {
         .project_id
         .as_deref()
         .is_some_and(|p| p.starts_with(server_projects::store::SPECIALIST_PREFIX));
+    let mcp_set = (facts.families.mcp && facts.mcp_ready)
+        .then_some(mcp_names)
+        .flatten();
     let offer = tool_dispatch::Offer {
         allowed: Some(&allowed),
         routes: Some(&run.routes),
         specialist: coworker.then_some(PAGE_SAVE),
         kiwix: &[],
         drive: &drive,
-        mcp: None,
+        mcp: mcp_set,
     };
     match tool_dispatch::route(&run.name, &run.args, &offer) {
         // Only what core refuses before it looks at any executor: a name this front does not know may be
-        // an MCP tool, the encyclopedia's or unknown, which core decides.
+        // an MCP tool (when MCP is off), the encyclopedia's or unknown, which core decides.
         tool_dispatch::Route::Refused(text) if !text.starts_with("ERROR: unknown tool ") => {
             Plan::Refused(text)
         }
-        tool_dispatch::Route::Specialist(args) if facts.families.page_save && facts.owner => {
+        tool_dispatch::Route::Specialist(args)
+            if run.edit_target.is_none() && facts.families.page_save && facts.owner =>
+        {
             Plan::PageSave(args)
         }
         tool_dispatch::Route::Drive(args)
-            if facts.families.drive && facts.drive_ready && facts.owner =>
+            if run.edit_target.is_none()
+                && facts.families.drive
+                && facts.drive_ready
+                && facts.owner =>
         {
             match drive_tools::Tool::from_name(&run.name) {
                 Some(tool) => Plan::Drive {
@@ -243,6 +276,15 @@ pub fn plan(run: &ToolRun, facts: &Facts) -> Plan {
                     write: tool.is_write(),
                 },
                 None => Plan::Core,
+            }
+        }
+        tool_dispatch::Route::Mcp { server, args }
+            if facts.families.mcp && facts.mcp_ready && facts.owner =>
+        {
+            Plan::Mcp {
+                server,
+                args,
+                write: mcp_write(&run.name),
             }
         }
         _ => Plan::Core,
@@ -295,18 +337,132 @@ fn done(outcome: tool_dispatch::Outcome) -> Ended {
     }
 }
 
+#[cfg(feature = "rust-storage-reads")]
+fn mcp_stack_ready(app: &Arc<App>) -> bool {
+    app.config.mcp.calls
+        && app.mcp.is_some()
+        && crate::mcp_discovery_backend::handle(app).is_some()
+}
+
+#[cfg(not(feature = "rust-storage-reads"))]
+fn mcp_stack_ready(_app: &Arc<App>) -> bool {
+    false
+}
+
 /// What the plan needs to know of the front for `call`.
 pub fn facts(app: &Arc<App>, run: &ToolRun) -> Facts {
     let families = app.config.tool_exec;
     Facts {
         families,
         drive_ready: families.drive && app.config.google.tools && crate::gdrive::of(app).is_some(),
+        mcp_ready: families.mcp && mcp_stack_ready(app),
         owner: app.turn_fences.is_some(),
         // With the grants in this process every handle a native turn holds was minted here (its grant check
         // never asks core), so a handle this desk does not know is spent, expired or forged: refused at the
         // admission, never sent on.
         grant: run.grant.as_ref().map(|_| app.config.chat_grants),
     }
+}
+
+/// core `mcp-wiring.cjs` `routeMcpTool(name, serverId)`: routes by `(server, name)` over the discovery
+/// snapshot; refuses an unrouted name offered by more than one server rather than guessing.
+#[cfg(feature = "rust-storage-reads")]
+pub fn route_mcp_tool(
+    snap: &crate::mcp_discovery_actor::Snapshot,
+    name: &str,
+    server_id: Option<&str>,
+) -> Result<String, String> {
+    let mut servers: Vec<&str> = Vec::new();
+    for entry in &snap.offers {
+        if entry.name == name && !servers.contains(&entry.server.as_str()) {
+            servers.push(entry.server.as_str());
+        }
+    }
+    if let Some(sid) = server_id {
+        if servers.contains(&sid) {
+            return Ok(sid.to_owned());
+        }
+        return Err(format!(
+            "ERROR: unknown tool \"{name}\" on MCP server \"{sid}\""
+        ));
+    }
+    if servers.len() > 1 {
+        eprintln!(
+            "[mcp] refused a call to \"{name}\" without a server: offered by multiple MCP servers"
+        );
+        return Err(format!(
+            "ERROR: tool \"{name}\" is offered by more than one MCP server, so it was not run."
+        ));
+    }
+    servers
+        .first()
+        .map(|s| (*s).to_owned())
+        .ok_or_else(|| format!("ERROR: unknown tool \"{name}\""))
+}
+
+/// Fail-closed write classifier for discovered MCP tools (core `toolboxes.cjs` `isWriteTool`):
+/// a tool is a WRITE unless an offered box explicitly declares it in `reads`, no offered box lists it
+/// outside `reads`, and the MCP server does not positively claim `readOnlyHint: false`.
+#[cfg(feature = "rust-storage-reads")]
+pub fn mcp_is_write(
+    snap: &crate::mcp_discovery_actor::Snapshot,
+    offered: &dyn Fn(&str) -> bool,
+    name: &str,
+) -> bool {
+    let mut writes: HashSet<&str> = HashSet::new();
+    let mut read_only: HashSet<&str> = HashSet::new();
+    for b in &snap.boxes {
+        let Some(id) = b.get("id").as_str() else {
+            continue;
+        };
+        if !offered(id) {
+            continue;
+        }
+        let reads: HashSet<&str> = match b.get("reads") {
+            JValue::Arr(items) => items.iter().filter_map(JValue::as_str).collect(),
+            _ => HashSet::new(),
+        };
+        if let JValue::Arr(tools) = b.get("tools") {
+            for t in tools {
+                if let Some(tname) = t
+                    .get("function")
+                    .get("name")
+                    .as_str()
+                    .filter(|n| !n.is_empty())
+                {
+                    if !reads.contains(tname) {
+                        writes.insert(tname);
+                    }
+                }
+            }
+        }
+    }
+    for b in &snap.boxes {
+        let Some(id) = b.get("id").as_str() else {
+            continue;
+        };
+        if !offered(id) {
+            continue;
+        }
+        if let JValue::Arr(items) = b.get("reads") {
+            for item in items {
+                if let Some(rname) = item.as_str() {
+                    if !writes.contains(rname) {
+                        read_only.insert(rname);
+                    }
+                }
+            }
+        }
+    }
+    if !read_only.contains(name) {
+        return true;
+    }
+    // Believe a server's positive "not read-only" over the manifest.
+    snap.tools()
+        .into_iter()
+        .find(|e| e.name == name)
+        .and_then(|e| e.read_only)
+        == Some(false)
 }
 
 /// Whether the project exists for the account (core's `getProject` in the bridge: 404 otherwise).
@@ -355,17 +511,54 @@ pub fn admit<G>(
     }
 }
 
+#[cfg(feature = "rust-storage-reads")]
+type McpContext = Option<(
+    Arc<crate::mcp_discovery_backend::Handle>,
+    Arc<crate::mcp_discovery_actor::Snapshot>,
+)>;
+
+#[cfg(not(feature = "rust-storage-reads"))]
+type McpContext = ();
+
 /// Runs `call` here when [`plan`] says so. `None`: core's bridge, as before.
 pub async fn run(call: Call) -> Option<Ended> {
-    let facts = facts(&call.app, &call.run);
-    let plan = plan(&call.run, &facts);
+    let mut facts = facts(&call.app, &call.run);
+    #[cfg(feature = "rust-storage-reads")]
+    let (mcp_ctx, plan) = if facts.mcp_ready {
+        let ctx = match crate::mcp_discovery_backend::handle(&call.app) {
+            Some(handle) => crate::mcp_discovery::discovered(handle)
+                .await
+                .map(|snap| (Arc::clone(handle), snap)),
+            None => None,
+        };
+        match &ctx {
+            Some((handle, snap)) => {
+                let names: HashSet<String> = snap.offers.iter().map(|e| e.name.clone()).collect();
+                let planned = plan_with_mcp(&call.run, &facts, Some(&names), |name| {
+                    mcp_is_write(snap, &|id| handle.offered(id), name)
+                });
+                (ctx, planned)
+            }
+            None => {
+                facts.mcp_ready = false;
+                (None, plan(&call.run, &facts))
+            }
+        }
+    } else {
+        (None, plan(&call.run, &facts))
+    };
+    #[cfg(not(feature = "rust-storage-reads"))]
+    let (mcp_ctx, plan) = {
+        facts.mcp_ready = false;
+        ((), plan(&call.run, &facts))
+    };
     if plan == Plan::Core {
         return None;
     }
-    Some(run_planned(call, plan).await)
+    Some(run_planned(call, plan, mcp_ctx).await)
 }
 
-async fn run_planned(call: Call, plan: Plan) -> Ended {
+async fn run_planned(call: Call, plan: Plan, mcp_ctx: McpContext) -> Ended {
     let Call {
         app,
         user,
@@ -543,17 +736,36 @@ async fn run_planned(call: Call, plan: Plan) -> Ended {
     // On its own task: the executor ends by itself whatever becomes of the turn, and a panic in it is this
     // call's failure only.
     let task = {
-        let (app, user, data_dir, run, composed) = (
+        let (app, user, data_dir, run, composed, stopped) = (
             Arc::clone(&app),
             user.clone(),
             data_dir.clone(),
             run.clone(),
             composed.clone(),
+            Arc::clone(&stopped),
         );
         tokio::spawn(async move {
             match plan {
                 Plan::Drive { args, .. } => drive(&app, &user, &run, args, composed).await,
                 Plan::PageSave(args) => page_save(&data_dir, &user, &run, &args, composed).await,
+                Plan::Mcp {
+                    server,
+                    args,
+                    write,
+                } => {
+                    mcp_execute(
+                        &app,
+                        &user,
+                        &run,
+                        server,
+                        args,
+                        write,
+                        composed,
+                        stopped,
+                        mcp_ctx,
+                    )
+                    .await
+                }
                 Plan::Core | Plan::Refused(_) => Executed::Text(String::new()),
             }
         })
@@ -581,6 +793,113 @@ enum Executed {
     Text(String),
     /// Refused at the call's closed write fence: not run.
     Fenced,
+}
+
+/// Runs one MCP tool call natively over [`crate::mcp_call::call_native`] with the composed write fence
+/// carried to `tools/call` (each retry included) and any in-process write, plus Nextcloud pass-through
+/// headers from the front's storage table and core's result reducer.
+#[cfg(feature = "rust-storage-reads")]
+#[allow(clippy::too_many_arguments)]
+async fn mcp_execute(
+    app: &Arc<App>,
+    user: &str,
+    run: &ToolRun,
+    server: Option<String>,
+    args: JValue,
+    write: bool,
+    fence: Option<WriteFence>,
+    stopped: Arc<dyn Fn() -> bool + Send + Sync>,
+    mcp_ctx: McpContext,
+) -> Executed {
+    let Some((handle, snap)) = mcp_ctx else {
+        return Executed::Text(format!(
+            "ERROR calling {}: {}",
+            run.name,
+            crate::mcp_call::UNAVAILABLE
+        ));
+    };
+    let Some(mcp) = app.mcp.as_ref().map(Arc::clone) else {
+        return Executed::Text(format!(
+            "ERROR calling {}: {}",
+            run.name,
+            crate::mcp_call::UNAVAILABLE
+        ));
+    };
+    let server_id = match route_mcp_tool(&snap, &run.name, server.as_deref()) {
+        Ok(id) => id,
+        Err(msg) => return Executed::Text(msg),
+    };
+    let server_auth = snap
+        .server(&server_id)
+        .map(|f| f.spec.auth.as_str())
+        .unwrap_or("");
+    let has_edit_target = run.edit_target.as_deref().is_some_and(|t| !t.is_empty());
+    let nextcloud = if server_auth == "nextcloud" && !has_edit_target {
+        let (app2, u, origins) = (
+            Arc::clone(app),
+            user.to_owned(),
+            handle.nextcloud_origins.clone(),
+        );
+        tokio::task::spawn_blocking(move || {
+            crate::mcp_call::resolve_nextcloud_headers(&app2, &u, &origins)
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    let request = crate::mcp_call::Request {
+        user: user.to_owned(),
+        workspace_user: Some(user.to_owned()),
+        server: server_id,
+        name: run.name.clone(),
+        arguments: args,
+        project: run.project_id.clone(),
+        edit_target: run.edit_target.clone(),
+        write,
+        nextcloud,
+        write_fence: None,
+    };
+    match crate::mcp_call::call_native(app, &mcp, &request, fence, stopped).await {
+        crate::mcp_call::NativeCall::Fenced => Executed::Fenced,
+        crate::mcp_call::NativeCall::Unavailable => Executed::Text(format!(
+            "ERROR calling {}: {}",
+            run.name,
+            crate::mcp_call::UNAVAILABLE
+        )),
+        crate::mcp_call::NativeCall::Answer(answer) => {
+            let text = if answer.reduce {
+                chat_turn::reduce::reduce_tool_result(
+                    &answer.text,
+                    tool_dispatch::TOOL_RESULT_CAP,
+                )
+                .text
+            } else {
+                answer.text
+            };
+            Executed::Text(text)
+        }
+    }
+}
+
+#[cfg(not(feature = "rust-storage-reads"))]
+#[allow(clippy::too_many_arguments)]
+async fn mcp_execute(
+    _app: &Arc<App>,
+    _user: &str,
+    run: &ToolRun,
+    _server: Option<String>,
+    _args: JValue,
+    _write: bool,
+    _fence: Option<WriteFence>,
+    _stopped: Arc<dyn Fn() -> bool + Send + Sync>,
+    _mcp_ctx: McpContext,
+) -> Executed {
+    Executed::Text(format!(
+        "ERROR calling {}: MCP tools are unavailable right now. Try again in a moment.",
+        run.name
+    ))
 }
 
 /// gdrive-tools.cjs `execute` over this front's own Drive tools (`askNative('tool', ...)`).
@@ -736,7 +1055,8 @@ pub async fn target(
     chat_key: Option<&str>,
 ) -> Option<Target> {
     let families = app.config.tool_exec;
-    if !(families.drive && app.config.google.tools && crate::gdrive::of(app).is_some()) {
+    let drive_on = families.drive && app.config.google.tools && crate::gdrive::of(app).is_some();
+    if !drive_on && !families.mcp {
         return None;
     }
     if name.is_empty()
@@ -744,6 +1064,13 @@ pub async fn target(
         || args.len() > ARGS_CAP
         || chat_key.is_some_and(|k| !within(k, CHAT_ID_CAP))
     {
+        return None;
+    }
+    let is_drive_write =
+        drive_tools::Tool::from_name(name).is_some_and(drive_tools::Tool::is_write);
+    // When only `mcp` is enabled (not `drive`), Drive writes stay core's to look up; every non-Drive
+    // tool (including MCP writes) has no Drive target and needs no Node round trip.
+    if is_drive_write && !drive_on {
         return None;
     }
     let (data, u) = (data_dir.to_path_buf(), user.to_owned());
@@ -755,7 +1082,7 @@ pub async fn target(
         return Some(Target::Refused(LOOKUP_FAILED.to_owned()));
     }
     // `!names.has(name) || READS.includes(name)`: no target.
-    if !drive_tools::Tool::from_name(name).is_some_and(drive_tools::Tool::is_write) {
+    if !is_drive_write {
         return Some(Target::None);
     }
     let body = JValue::obj([
@@ -810,8 +1137,22 @@ mod tests {
         families: Families {
             drive: true,
             page_save: true,
+            mcp: false,
         },
         drive_ready: true,
+        mcp_ready: false,
+        owner: true,
+        grant: None,
+    };
+
+    const ALL_WITH_MCP: Facts = Facts {
+        families: Families {
+            drive: true,
+            page_save: true,
+            mcp: true,
+        },
+        drive_ready: true,
+        mcp_ready: true,
         owner: true,
         grant: None,
     };
@@ -825,14 +1166,32 @@ mod tests {
             Families::parse(Some("drive")),
             Ok(Families {
                 drive: true,
-                page_save: false
+                page_save: false,
+                mcp: false,
             })
         );
         assert_eq!(
             Families::parse(Some("page-save,drive")),
             Ok(Families {
                 drive: true,
-                page_save: true
+                page_save: true,
+                mcp: false,
+            })
+        );
+        assert_eq!(
+            Families::parse(Some("mcp")),
+            Ok(Families {
+                drive: false,
+                page_save: false,
+                mcp: true,
+            })
+        );
+        assert_eq!(
+            Families::parse(Some("drive,page-save,mcp")),
+            Ok(Families {
+                drive: true,
+                page_save: true,
+                mcp: true,
             })
         );
         for bad in [
@@ -842,10 +1201,11 @@ mod tests {
             "drive,",
             ",drive",
             "drive,drive",
+            "mcp,mcp",
             " drive",
             "drive ",
             "Drive",
-            "mcp",
+            "MCP",
             "kiwix",
             "drive;page-save",
             "qa-secret-value",
@@ -884,6 +1244,7 @@ mod tests {
                 families: Families {
                     drive: false,
                     page_save: true,
+                    mcp: false,
                 },
                 ..ALL
             },
@@ -905,7 +1266,8 @@ mod tests {
                 &Facts {
                     families: Families {
                         drive: true,
-                        page_save: false
+                        page_save: false,
+                        mcp: false,
                     },
                     ..ALL
                 }
@@ -984,13 +1346,124 @@ mod tests {
         let all = Families {
             drive: true,
             page_save: true,
+            mcp: true,
         };
         let note = all.startup_note(false, false, false).unwrap();
-        assert!(note.contains("drive, page-save"));
+        assert!(note.contains("drive, page-save, mcp"));
         assert!(note.contains("NOEVIA_RUST_TURN_FENCE=1"));
         assert!(note.contains("NOEVIA_RUST_DRIVE_TOOLS=1"));
         assert!(note.contains("NOEVIA_RUST_CHAT_GRANTS=1"));
         let quiet = all.startup_note(true, true, true).unwrap();
         assert!(!quiet.contains("inert"));
+    }
+
+    #[test]
+    fn mcp_family_plans_routed_and_discovered_tools_and_preserves_edit_target() {
+        let mut routed = run("qa_note_write", r#"{"text":"hi"}"#);
+        routed.routes = vec![("qa_note_write".into(), "qa-srv".into())];
+        assert_eq!(plan(&routed, &ALL), Plan::Core);
+        assert!(matches!(
+            plan_with_mcp(&routed, &ALL_WITH_MCP, None, |_| true),
+            Plan::Mcp { server: Some(ref s), write: true, .. } if s == "qa-srv"
+        ));
+        let unrouted = run("qa_note_read", "{}");
+        let names: HashSet<String> = ["qa_note_read".to_owned()].into_iter().collect();
+        assert!(matches!(
+            plan_with_mcp(&unrouted, &ALL_WITH_MCP, Some(&names), |n| n != "qa_note_read"),
+            Plan::Mcp { server: None, write: false, .. }
+        ));
+        let mut edit = run("project_edit_file", r#"{"path":"a.md"}"#);
+        edit.routes = vec![("project_edit_file".into(), "noevia".into())];
+        edit.edit_target = Some("a".repeat(64));
+        assert!(matches!(
+            plan_with_mcp(&edit, &ALL_WITH_MCP, None, |_| true),
+            Plan::Mcp { server: Some(ref s), write: true, .. } if s == "noevia"
+        ));
+        let mut drive_edit = run("drive_create_file", "{}");
+        drive_edit.edit_target = Some("a".repeat(64));
+        assert_eq!(
+            plan_with_mcp(&drive_edit, &ALL_WITH_MCP, None, |_| true),
+            Plan::Core
+        );
+        for facts in [
+            Facts {
+                mcp_ready: false,
+                ..ALL_WITH_MCP
+            },
+            Facts {
+                owner: false,
+                ..ALL_WITH_MCP
+            },
+            Facts {
+                grant: Some(false),
+                ..ALL_WITH_MCP
+            },
+        ] {
+            assert_eq!(
+                plan_with_mcp(&routed, &facts, Some(&names), |_| true),
+                Plan::Core
+            );
+        }
+    }
+
+    #[cfg(feature = "rust-storage-reads")]
+    #[test]
+    fn route_mcp_tool_and_write_classifier_fail_closed() {
+        use crate::mcp_discovery_actor::{Entry, Snapshot};
+        let snap = Snapshot {
+            offers: vec![
+                Entry {
+                    name: "shared".into(),
+                    server: "s1".into(),
+                    tool: JValue::Null,
+                    read_only: Some(true),
+                },
+                Entry {
+                    name: "shared".into(),
+                    server: "s2".into(),
+                    tool: JValue::Null,
+                    read_only: Some(true),
+                },
+                Entry {
+                    name: "only_s1".into(),
+                    server: "s1".into(),
+                    tool: JValue::Null,
+                    read_only: Some(true),
+                },
+                Entry {
+                    name: "claims_write".into(),
+                    server: "s1".into(),
+                    tool: JValue::Null,
+                    read_only: Some(false),
+                },
+            ],
+            boxes: vec![js_json::parse(
+                r#"{"id":"b1","reads":["only_s1","claims_write"],"tools":[{"function":{"name":"only_s1"}},{"function":{"name":"claims_write"}},{"function":{"name":"mutator"}}]}"#,
+            )
+            .unwrap()],
+            ..Snapshot::default()
+        };
+        assert_eq!(route_mcp_tool(&snap, "shared", Some("s2")), Ok("s2".into()));
+        assert_eq!(
+            route_mcp_tool(&snap, "shared", Some("s3")),
+            Err(r#"ERROR: unknown tool "shared" on MCP server "s3""#.into())
+        );
+        assert_eq!(
+            route_mcp_tool(&snap, "shared", None),
+            Err(
+                r#"ERROR: tool "shared" is offered by more than one MCP server, so it was not run."#
+                    .into()
+            )
+        );
+        assert_eq!(route_mcp_tool(&snap, "only_s1", None), Ok("s1".into()));
+        assert_eq!(
+            route_mcp_tool(&snap, "missing", None),
+            Err(r#"ERROR: unknown tool "missing""#.into())
+        );
+        assert!(!mcp_is_write(&snap, &|_| true, "only_s1"));
+        assert!(mcp_is_write(&snap, &|_| true, "claims_write"));
+        assert!(mcp_is_write(&snap, &|_| true, "mutator"));
+        assert!(mcp_is_write(&snap, &|_| true, "unknown_tool"));
+        assert!(mcp_is_write(&snap, &|_| false, "only_s1"));
     }
 }

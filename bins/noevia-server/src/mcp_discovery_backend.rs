@@ -204,6 +204,27 @@ pub fn warm(app: &Arc<App>) {
     });
 }
 
+/// Called once `mcp_internal_server::start` has bound 127.0.0.1:MCP_INTERNAL_PORT (#3240/#3284): if an
+/// earlier discovery pass already recorded the in-app server down, force one immediate refresh so tools
+/// are not missing for the 30–90 s retry window.
+pub(crate) fn nudge_internal_bound(app: &Arc<App>) {
+    let Some(handle) = app.mcp_discovery.get().and_then(|o| o.as_ref()) else {
+        return;
+    };
+    let snap = handle.source.current();
+    let internal_down = snap
+        .servers
+        .iter()
+        .any(|f| f.spec.auth == "internal" && f.error.is_some());
+    if !internal_down {
+        return;
+    }
+    let source = Arc::clone(&handle.source);
+    tokio::spawn(async move {
+        let _ = source.discover(true).await;
+    });
+}
+
 /// What the actor works in.
 pub struct AppBackend {
     app: Weak<App>,
@@ -591,7 +612,7 @@ impl Backend for AppBackend {
         server: &ServerSpec,
         headers: &[(String, String)],
     ) -> Result<Vec<JValue>, String> {
-        let Some((_, mcp)) = self.mcp() else {
+        let Some((app, mcp)) = self.mcp() else {
             return Err("fetch failed".into());
         };
         let egress = if server.directory {
@@ -599,7 +620,21 @@ impl Backend for AppBackend {
         } else {
             &self.open
         };
-        crate::mcp_egress::list_tools(egress, &server.url, headers, &mcp.rpc_id).await
+        let first = crate::mcp_egress::list_tools(egress, &server.url, headers, &mcp.rpc_id).await;
+        if first.is_err()
+            && server.auth == "internal"
+            && crate::mcp_internal_server::expect_bind(&app)
+            && crate::mcp_internal_server::bind_pending()
+        {
+            // #3240/#3284: warm discovery can fire before main.rs binds 127.0.0.1:MCP_INTERNAL_PORT.
+            // Wait briefly for the local bind signal and retry once so the very first snapshot has
+            // noevia's in-app tools with no 30–90 s gap.
+            if crate::mcp_internal_server::wait_bound(std::time::Duration::from_secs(5)).await {
+                return crate::mcp_egress::list_tools(egress, &server.url, headers, &mcp.rpc_id)
+                    .await;
+            }
+        }
+        first
     }
 }
 
