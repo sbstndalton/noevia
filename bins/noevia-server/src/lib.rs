@@ -819,6 +819,14 @@ pub struct App {
 }
 
 impl App {
+    /// sbstndalton/noevia#3332: start the Node-absence sampler eagerly at server startup when
+    /// `NOEVIA_RUST_NODE_PRESENCE_EAGER=1` (must be called inside a Tokio runtime). No-op when off.
+    pub fn start_node_presence(&self) {
+        if self.config.node_presence_eager {
+            self.config.node_presence.start();
+        }
+    }
+
     /// `connectorRate.rateLimited(key, limit, 60000)`: counts this call, true when it is over.
     pub(crate) fn connector_rate(&self, key: &str, limit: u64) -> bool {
         self.diary_connector_rate

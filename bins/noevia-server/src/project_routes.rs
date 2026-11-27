@@ -17,7 +17,7 @@ use crate::identity::{self, Rejection};
 use crate::reply;
 use crate::App;
 use axum::body::Body;
-use axum::http::{HeaderName, HeaderValue, Request, Response, StatusCode};
+use axum::http::{header, HeaderName, HeaderValue, Request, Response, StatusCode};
 use axum::response::IntoResponse;
 use server_projects::{
     assets, chat_delete, chat_move, chats, context, context_window, free_chats, history, lifecycle,
@@ -827,21 +827,13 @@ pub async fn serve(
         | Route::DeleteFreeChat { chat }
         | Route::DeleteChat { chat, .. } => {
             if app.revoke_approvals(&user, chat).await.is_err() {
-                return reply::error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Approval revocation pending; retry",
-                    true,
-                );
+                return revocation_pending(app);
             }
             Some((Arc::clone(app), user.clone(), Some(chat.clone()), None))
         }
         Route::DeleteProject { project } => {
             if app.revoke_project_approvals(&user, project).await.is_err() {
-                return reply::error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Approval revocation pending; retry",
-                    true,
-                );
+                return revocation_pending(app);
             }
             Some((Arc::clone(app), user.clone(), None, Some(project.clone())))
         }
@@ -1096,11 +1088,7 @@ pub async fn serve(
         _ => Ok(()),
     };
     if revocation.is_err() {
-        return reply::error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Approval revocation pending; retry",
-            true,
-        );
+        return revocation_pending(app);
     }
     if let (Some((app, authn, data_dir)), Ok(Ok(r))) = (sweep_inputs, &done) {
         if r.status == 200 {
@@ -1286,6 +1274,22 @@ impl Regate {
 }
 
 /// The answer to a request the gate refused on a later pass.
+/// Pending-revocation 503: attaches `Retry-After: 3` under `NOEVIA_RUST_NODE_PRESENCE_EAGER=1` (#3332).
+fn revocation_pending(app: &App) -> Response<Body> {
+    let mut res = reply::error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Approval revocation pending; retry",
+        true,
+    );
+    if app.config.node_presence_eager {
+        res.headers_mut().insert(
+            header::RETRY_AFTER,
+            HeaderValue::from_static(crate::node_presence::RETRY_AFTER_SECS),
+        );
+    }
+    res
+}
+
 fn refusal(refused: Refused) -> Response<Body> {
     match refused {
         Refused::Removed => reply::json(

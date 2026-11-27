@@ -46,6 +46,10 @@ pub struct Config {
     /// NOEVIA_RUST_EMBEDDING_OWNER=1 (slice 2, noevia#3259): beside a Node that is provably absent (and has
     /// stayed so) the embedding workers' ownership is the front's own, without Node's proof. Strict like the others.
     pub embedding_owner: bool,
+    /// NOEVIA_RUST_NODE_PRESENCE_EAGER=1 (sbstndalton/noevia#3332): start the Node-absence sampler
+    /// eagerly at server startup and include `Retry-After: 3` on pending-revocation 503 responses.
+    /// Strict: unset, empty or `0` off; `1` on; else no start.
+    pub node_presence_eager: bool,
     /// Whether Node's listener (`upstream`) is provably gone: see node_presence.rs.
     pub node_presence: std::sync::Arc<crate::node_presence::NodePresence>,
     /// Node's address and the store token, for the turn fences' closed-push.
@@ -613,6 +617,10 @@ impl Config {
             crate::chat_grants::SWITCH,
             get(crate::chat_grants::SWITCH).as_deref(),
         )?;
+        let node_presence_eager = crate::node_presence::parse_strict(
+            crate::node_presence::EAGER_SWITCH,
+            get(crate::node_presence::EAGER_SWITCH).as_deref(),
+        )?;
         let node_presence = std::sync::Arc::new(crate::node_presence::NodePresence::new(
             &upstream.authority(),
         ));
@@ -714,6 +722,7 @@ impl Config {
             tool_exec,
             chat_grants,
             embedding_owner,
+            node_presence_eager,
             node_presence,
             turn_fence_node: (
                 format!("http://{}", upstream.authority()),
@@ -1836,6 +1845,34 @@ mod export_tests {
                     "must not echo the value: {err}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn node_presence_eager_switch_is_strict_and_off_by_default() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(!lookup(&base).unwrap().node_presence_eager);
+        let key = crate::node_presence::EAGER_SWITCH;
+        for off in ["", "0"] {
+            let mut pairs = base.to_vec();
+            pairs.push((key, off));
+            assert!(!lookup(&pairs).unwrap().node_presence_eager, "{off:?}");
+        }
+        let mut on = base.to_vec();
+        on.push((key, "1"));
+        assert!(lookup(&on).unwrap().node_presence_eager);
+        for bad in ["true", "on", "2", " 1", "1 ", "01", "secret-val"] {
+            let mut pairs = base.to_vec();
+            pairs.push((key, bad));
+            let err = lookup(&pairs).unwrap_err();
+            assert!(err.contains(key), "{bad:?}: {err}");
+            assert!(
+                !err.contains("secret-val"),
+                "must not echo the value: {err}"
+            );
         }
     }
 
