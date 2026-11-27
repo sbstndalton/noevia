@@ -181,6 +181,21 @@ fn error(status: StatusCode, message: &str) -> Response<Body> {
     reply(status, &json!({ "error": message }))
 }
 
+/// Pending-revocation 503: attaches `Retry-After: 3` under `NOEVIA_RUST_NODE_PRESENCE_EAGER=1` (#3332).
+fn revocation_pending(app: &crate::App) -> Response<Body> {
+    let mut res = error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Approval revocation pending; retry",
+    );
+    if app.config.node_presence_eager {
+        res.headers_mut().insert(
+            axum::http::header::RETRY_AFTER,
+            axum::http::HeaderValue::from_static(crate::node_presence::RETRY_AFTER_SECS),
+        );
+    }
+    res
+}
+
 fn store_error(e: &StoreError) -> Response<Body> {
     match e {
         StoreError::Busy => reply(
@@ -1117,10 +1132,7 @@ async fn revoking_chat_change(
     // Each revoke completes only once its chat is drained (re-review 689d17a P1-1).
     if let Some((user, chat)) = &target {
         if app.revoke_approvals(user, chat).await.is_err() {
-            return error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Approval revocation pending; retry",
-            );
+            return revocation_pending(&app);
         }
     }
     let response = next
@@ -1128,10 +1140,7 @@ async fn revoking_chat_change(
         .await;
     if let Some((user, chat)) = &target {
         if app.revoke_approvals(user, chat).await.is_err() {
-            return error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Approval revocation pending; retry",
-            );
+            return revocation_pending(&app);
         }
     }
     response
@@ -1239,10 +1248,7 @@ async fn approvals_op(
             if op == "revoke" {
                 return match app.revoke_approvals(&user, &chat).await {
                     Ok(revoked) => reply(StatusCode::OK, &json!({"revoked":revoked})),
-                    Err(_) => error(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "Approval revocation pending; retry",
-                    ),
+                    Err(_) => revocation_pending(&app),
                 };
             }
             // Re-review 689d17a P1-2: a caller that does not name the redeem protocol (a Core from
@@ -1283,10 +1289,7 @@ async fn approvals_op(
             match answer {
                 Ok((None, _)) => {
                     app.drain_approval_invalidations();
-                    error(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "Approval revocation pending; retry",
-                    )
+                    revocation_pending(&app)
                 }
                 Ok((Some(body), Ok(invalidated))) => {
                     if app
@@ -1294,17 +1297,11 @@ async fn approvals_op(
                         .await
                         .is_err()
                     {
-                        return error(
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            "Approval revocation pending; retry",
-                        );
+                        return revocation_pending(&app);
                     }
                     reply(StatusCode::OK, &body)
                 }
-                Ok((_, Err(_))) => error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Approval revocation pending; retry",
-                ),
+                Ok((_, Err(_))) => revocation_pending(&app),
                 Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"),
             }
         }

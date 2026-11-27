@@ -27,6 +27,15 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::time::Instant;
 
+/// sbstndalton/noevia#3332 (strict `^1$`, off by default): start the Node-absence sampler eagerly at
+/// server startup so the settle clock finishes before the first revoke, and attach `Retry-After: 3`
+/// on pending-revocation 503 responses while absence is not yet proven.
+pub const EAGER_SWITCH: &str = "NOEVIA_RUST_NODE_PRESENCE_EAGER";
+/// Printed once at startup when [`EAGER_SWITCH`] is on (no secrets).
+pub const EAGER_STARTUP_LOG: &str = "noevia-server: Node-absence sampler starts eagerly at boot and pending revocations send Retry-After: 3 (NOEVIA_RUST_NODE_PRESENCE_EAGER=1)";
+/// Retry-After seconds sent on a pending-revocation 503 under [`EAGER_SWITCH`] (ceil of [`SETTLE`]).
+pub const RETRY_AFTER_SECS: &str = "3";
+
 /// A strict `^1$` switch (the slice 2 switches): unset, empty or `0` is off, exactly `1` is on, anything else
 /// refuses the start without echoing the value.
 pub fn parse_strict(name: &str, raw: Option<&str>) -> Result<bool, String> {
@@ -203,9 +212,17 @@ impl NodePresence {
         });
     }
 
+    /// Starts the background sampler eagerly (inside a Tokio runtime). Idempotent: safe to call at boot
+    /// (sbstndalton/noevia#3332) and again on later [`NodePresence::proven_absent`] / [`NodePresence::confirm_absent`]
+    /// calls. Does not weaken [`SETTLE`] or [`GAP`]: a listening Node still resets the clock to present.
+    pub fn start(&self) {
+        self.ensure_sampler();
+    }
+
     /// `true` only when the listener has been refusing, look after look with no gap, for the whole settle time.
-    /// Never waits: the first call only starts the sampler (the first refusal starts the clock), a caller that
-    /// cannot wait (a user's revoke) fails "pending" as it always did and its retry succeeds.
+    /// Never waits: unless [`NodePresence::start`] already warmed the sampler, the first call only starts it
+    /// (the first refusal starts the clock), so a caller that cannot wait (a user's revoke) fails "pending"
+    /// and its retry succeeds.
     pub async fn proven_absent(&self) -> bool {
         self.ensure_sampler();
         self.shared.absent_now()
@@ -428,5 +445,43 @@ mod tests {
         assert!(p.confirm_absent(Duration::from_secs(3)).await);
         let q = NodePresence::with_settle(&dead_port().await, Duration::from_secs(30));
         assert!(!q.confirm_absent(Duration::from_millis(600)).await);
+    }
+
+    #[tokio::test]
+    async fn eager_start_proves_absence_before_first_check() {
+        // Without start(), the first proven_absent() only starts the sampler and returns false even after waiting.
+        let lazy = NodePresence::with_settle(&dead_port().await, FAST);
+        tokio::time::sleep(FAST + Duration::from_millis(350)).await;
+        assert!(
+            !lazy.proven_absent().await,
+            "lazy sampler must not be absent on first check"
+        );
+
+        // With start(), the sampler runs from boot so the very first proven_absent() after SETTLE is true.
+        let eager = NodePresence::with_settle(&dead_port().await, FAST);
+        eager.start();
+        eager.start(); // idempotent
+        assert!(
+            !eager.proven_absent().await,
+            "settle window must still hold before SETTLE elapses"
+        );
+        tokio::time::sleep(FAST + Duration::from_millis(350)).await;
+        assert!(
+            eager.proven_absent().await,
+            "first check after SETTLE must be absent when eagerly started"
+        );
+    }
+
+    #[tokio::test]
+    async fn eager_start_never_marks_listening_node_absent() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let eager = NodePresence::with_settle(&addr, FAST);
+        eager.start();
+        tokio::time::sleep(FAST + Duration::from_millis(350)).await;
+        assert!(
+            !eager.proven_absent().await,
+            "a listening Node must never be marked absent"
+        );
     }
 }
