@@ -105,9 +105,19 @@ pub(crate) fn expect_bind(app: &crate::App) -> bool {
         .is_some()
 }
 
+/// Records a terminal bind state on `tx` even when no receiver is currently subscribed
+/// (`tokio::sync::watch::Sender::send` drops the update when receiver_count == 0).
+fn set_bind_state(tx: &tokio::sync::watch::Sender<BindState>, state: BindState) {
+    let _ = tx.send_replace(state);
+}
+
+fn bind_pending_on(tx: &tokio::sync::watch::Sender<BindState>) -> bool {
+    *tx.borrow() == BindState::Pending
+}
+
 /// Whether `start()` has not yet reported `Ready` or `Failed`.
 pub(crate) fn bind_pending() -> bool {
-    *bind_channel().borrow() == BindState::Pending
+    bind_pending_on(bind_channel())
 }
 
 /// Waits up to `timeout` for `start()` to finish binding the local in-app MCP listener.
@@ -116,20 +126,17 @@ pub(crate) async fn wait_bound(timeout: Duration) -> bool {
     wait_bound_on(bind_channel(), timeout).await
 }
 
-async fn wait_bound_on(
-    tx: &tokio::sync::watch::Sender<BindState>,
-    timeout: Duration,
-) -> bool {
+async fn wait_bound_on(tx: &tokio::sync::watch::Sender<BindState>, timeout: Duration) -> bool {
     let mut rx = tx.subscribe();
     let cur = *rx.borrow_and_update();
     if cur != BindState::Pending {
         return cur == BindState::Ready;
     }
-    let ready =
-        match tokio::time::timeout(timeout, rx.wait_for(|s| *s != BindState::Pending)).await {
-            Ok(Ok(s)) => *s == BindState::Ready,
-            _ => false,
-        };
+    let ready = match tokio::time::timeout(timeout, rx.wait_for(|s| *s != BindState::Pending)).await
+    {
+        Ok(Ok(s)) => *s == BindState::Ready,
+        _ => false,
+    };
     ready
 }
 
@@ -137,7 +144,7 @@ struct BindGuard(bool);
 impl Drop for BindGuard {
     fn drop(&mut self) {
         if self.0 {
-            let _ = bind_channel().send(BindState::Failed);
+            set_bind_state(bind_channel(), BindState::Failed);
         }
     }
 }
@@ -856,7 +863,7 @@ pub async fn start(
         },
     ));
     guard.0 = false;
-    let _ = bind_channel().send(BindState::Ready);
+    set_bind_state(bind_channel(), BindState::Ready);
     crate::mcp_discovery_backend::nudge_internal_bound(app);
     Some(handle)
 }
@@ -870,21 +877,52 @@ mod tests {
     async fn bind_wait_wakes_on_ready_and_failed() {
         let (tx, _rx) = tokio::sync::watch::channel(BindState::Pending);
         let tx2 = tx.clone();
-        let waiter = tokio::spawn(async move {
-            wait_bound_on(&tx2, Duration::from_secs(5)).await
-        });
+        let waiter = tokio::spawn(async move { wait_bound_on(&tx2, Duration::from_secs(5)).await });
         tokio::time::sleep(Duration::from_millis(15)).await;
         let _ = tx.send(BindState::Ready);
         assert!(waiter.await.unwrap());
 
         let (txf, _rxf) = tokio::sync::watch::channel(BindState::Pending);
         let txf2 = txf.clone();
-        let waiter_fail = tokio::spawn(async move {
-            wait_bound_on(&txf2, Duration::from_secs(5)).await
-        });
+        let waiter_fail =
+            tokio::spawn(async move { wait_bound_on(&txf2, Duration::from_secs(5)).await });
         tokio::time::sleep(Duration::from_millis(15)).await;
-        let _ = txf.send(BindState::Failed);
+        set_bind_state(&txf, BindState::Failed);
         assert!(!waiter_fail.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn bind_state_persists_with_no_live_receiver() {
+        // Drop the initial receiver immediately (same as bind_channel().0) so receiver_count == 0.
+        let (tx, rx) = tokio::sync::watch::channel(BindState::Pending);
+        drop(rx);
+        assert!(bind_pending_on(&tx));
+        set_bind_state(&tx, BindState::Ready);
+        assert!(
+            !bind_pending_on(&tx),
+            "Ready state must survive with 0 receivers"
+        );
+        let start = std::time::Instant::now();
+        assert!(wait_bound_on(&tx, Duration::from_secs(5)).await);
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "wait_bound_on must return immediately after Ready, not wait 5s"
+        );
+
+        let (txf, rxf) = tokio::sync::watch::channel(BindState::Pending);
+        drop(rxf);
+        assert!(bind_pending_on(&txf));
+        set_bind_state(&txf, BindState::Failed);
+        assert!(
+            !bind_pending_on(&txf),
+            "Failed state must survive with 0 receivers"
+        );
+        let start_f = std::time::Instant::now();
+        assert!(!wait_bound_on(&txf, Duration::from_secs(5)).await);
+        assert!(
+            start_f.elapsed() < Duration::from_millis(500),
+            "wait_bound_on must return immediately after Failed, not wait 5s"
+        );
     }
 
     #[test]
