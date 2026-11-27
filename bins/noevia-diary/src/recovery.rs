@@ -52,6 +52,14 @@ pub fn unserve(app: &crate::server::App, uid: &str) {
     }
 }
 
+/// Drop all cached recovery state for a deleted tenant.
+pub fn forget(app: &crate::server::App, uid: &str) {
+    app.recovered
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(uid);
+}
+
 /// Shift 4, step 4 (DIARY_RUST_RECOVERY=on in main mode, the embedding owner here, a writer
 /// tenant of this process): Python's `_recover_state` for the tenant's reads, in this process.
 /// Under the tenant's writer slot (Python takes the writer lock before its recover lock): the

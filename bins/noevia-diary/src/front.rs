@@ -152,6 +152,10 @@ pub struct Front {
     /// DIARY_RUST_CONFIG=on: this process installed its own start-up config; the child's POST is
     /// compared and acknowledged, never installed.
     own_installed: std::sync::atomic::AtomicBool,
+    /// Diary S2 (`DIARY_RUST_TENANT_DELETE=1`): serve `DELETE /api/internal/tenant` natively.
+    tenant_delete: bool,
+    /// Diary S2: per-tenant forward drain / deletion gate.
+    delete_gate: crate::tenant_delete::DeleteGate,
     http: Client<HttpConnector, Body>,
 }
 
@@ -180,8 +184,20 @@ impl Front {
             recovery_here: false,
             exchange_setup: OnceLock::new(),
             own_installed: std::sync::atomic::AtomicBool::new(false),
+            tenant_delete: false,
+            delete_gate: crate::tenant_delete::DeleteGate::default(),
             http,
         }
+    }
+
+    /// Diary S2 (`DIARY_RUST_TENANT_DELETE=1`): serve `DELETE /api/internal/tenant` natively.
+    pub fn with_tenant_delete(mut self, on: bool) -> Self {
+        self.tenant_delete = on;
+        self
+    }
+
+    pub(crate) fn delete_gate(&self) -> &crate::tenant_delete::DeleteGate {
+        &self.delete_gate
     }
 
     /// DIARY_RUST_EXCHANGE=on: the exchange settings this process read at start.
@@ -267,7 +283,7 @@ impl Front {
     }
 
     /// S3: is this process the tenant's writer (the child's DIARY_RUST_WRITES: UUIDs or `*`)?
-    fn is_writer(&self, uid: &str) -> bool {
+    pub(crate) fn is_writer(&self, uid: &str) -> bool {
         self.native_writers
             .get()
             .is_some_and(|w| w.iter().any(|w| w == "*" || w == uid))
@@ -287,7 +303,7 @@ impl Front {
         }
     }
 
-    fn forget(&self, uid: &str) {
+    pub(crate) fn forget(&self, uid: &str) {
         self.recovered
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -429,6 +445,30 @@ pub async fn public(front: Arc<Front>, req: Request<Body>) -> Response<Body> {
     };
 
     let path = server::decoded_path(&raw_path);
+    // Diary S2 (`DIARY_RUST_TENANT_DELETE=1`): serve `DELETE /api/internal/tenant` natively
+    // for tenants whose writer slot is owned by this process (`DIARY_RUST_WRITES`).
+    if front.tenant_delete && parts.method == Method::DELETE && path == "/api/internal/tenant" {
+        if let Some(resp) =
+            crate::tenant_delete::handle(&front, &app, &parts.headers, asserted).await
+        {
+            return resp;
+        }
+    }
+    // Enforce 24h tombstone for any tenant deleted natively by this process: authenticate first
+    // (so unauthenticated callers get 401 and never learn deletion state), serve probe-level 200
+    // on GET /api/health, and return 410 Gone on all other routes without touching Python.
+    if let Some(uid) = stamp_tenant(&parts.headers) {
+        if app.writers.is_deleted_natively(&uid) {
+            return crate::tenant_delete::tombstone_response(
+                &app,
+                &parts.method,
+                &path,
+                &parts.headers,
+                asserted,
+            )
+            .await;
+        }
+    }
     // S4: the embedding endpoints are this process's while it owns the configuration (never the
     // child's, which only follows it).
     if let Some(owner) = front.owner.get() {
@@ -682,6 +722,29 @@ async fn forward(
         return raw(503, CHILD_DOWN);
     };
     let tenant = stamp_tenant(&headers);
+    // Diary S2: coordinate child forwards with native deletion so an in-flight child request
+    // drains before rmtree and no new forward can start while deleting or after tombstoning.
+    let _forward_guard = if let (Some(uid), Some(app)) = (tenant.as_deref(), front.app()) {
+        match front
+            .delete_gate
+            .enter_forward(uid, &app.writers, app.write_wait)
+            .await
+        {
+            crate::tenant_delete::ForwardSlot::Allowed(g) => Some(g),
+            crate::tenant_delete::ForwardSlot::Deleted => {
+                let path = server::decoded_path(raw_path);
+                return crate::tenant_delete::tombstone_response(
+                    app, &method, &path, &headers, asserted,
+                )
+                .await;
+            }
+            crate::tenant_delete::ForwardSlot::Busy => {
+                return server::reply(crate::workspace::Reply::Busy);
+            }
+        }
+    } else {
+        None
+    };
     // Shift 4, step 4: a request the child serves that is not a read may undo what this process's
     // recovery covered (Python marks its state unrecovered after workspace operations).
     if method != Method::GET {
@@ -1048,11 +1111,21 @@ pub async fn run(args: Args) -> u8 {
             return 2;
         }
     };
+    let tenant_delete = match crate::tenant_delete::from_env() {
+        Ok(v) => v,
+        Err(msg) => {
+            eprintln!("noevia-diary: {msg}");
+            return 2;
+        }
+    };
     let recovery_here = std::env::var("DIARY_RUST_RECOVERY")
         .map(|v| v.trim().eq_ignore_ascii_case("on"))
         .unwrap_or(false);
-    let front =
-        Arc::new(Front::new(token, secret, args.child_port).with_recovery_here(recovery_here));
+    let front = Arc::new(
+        Front::new(token, secret, args.child_port)
+            .with_recovery_here(recovery_here)
+            .with_tenant_delete(tenant_delete),
+    );
     let public_l = match tokio::net::TcpListener::bind((args.host.as_str(), args.port)).await {
         Ok(l) => l,
         Err(e) => {

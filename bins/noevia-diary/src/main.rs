@@ -8,6 +8,10 @@ fn main() -> ExitCode {
         println!("{}", noevia_diary::version_line());
         return ExitCode::SUCCESS;
     }
+    if let Err(msg) = noevia_diary::tenant_delete::from_env() {
+        eprintln!("noevia-diary: {msg}");
+        return ExitCode::from(2);
+    }
     // R9 S2a: the container's main process (DIARY_MAIN=rust), with the Python app as its child.
     let args: Vec<String> = std::env::args_os()
         .skip(1)

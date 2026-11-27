@@ -19,6 +19,7 @@ pub mod recovery;
 pub mod reindex;
 pub mod server;
 pub mod storage_gate;
+pub mod tenant_delete;
 pub mod workspace;
 pub mod write;
 pub mod writes;
