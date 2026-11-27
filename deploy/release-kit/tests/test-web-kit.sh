@@ -1126,5 +1126,34 @@ run env PORT4_ENV="$S/host_a/config/.env" bash "$hk/port4.sh"
 check "PB25 swk: wired port4.sh dynamically derives SWK incl NODE_PRESENCE_EAGER + env" \
   '[ $rc = 0 ] && grep -q "NOEVIA_RUST_NODE_PRESENCE_EAGER" <<<"$out" && grep -q "NOEVIA_RUST_FUTURE_HOST" <<<"$out" && ! grep -q "SECRET_HOST" <<<"$out"'
 
+# ---- PB25 kit follow-up: wire verifies lib.sh fns (a); empty/unreadable web-switches fail closed (f); no temp per source (h) ----
+: >"$S/ws_empty.txt"; printf '# only a comment\n\n' >"$S/ws_comment.txt"; mkdir -p "$S/ws_dir"
+for w in ws_empty.txt ws_comment.txt ws_dir nonexistent-ws.txt; do
+  run bash -c '. "$1/lib.sh"; kit_switch_swk_port "$2/$3"' _ "$kit" "$S" "$w"
+  check "PB25 kit fix: kit_switch_swk_port fails closed on $w" '[ $rc != 0 ] && [ -z "$out" ]'
+  run bash -c '. "$1/lib.sh"; kit_switch_swk --with-legacy "$2/$3" "" ""' _ "$kit" "$S" "$w"
+  check "PB25 kit fix: kit_switch_swk --with-legacy fails closed on $w (no legacy-only list)" '[ $rc != 0 ] && [ -z "$out" ]'
+done
+run bash -c '. "$1/lib.sh"; kit_switch_swk "$2/ws_empty.txt" "" ""' _ "$kit" "$S"
+check "PB25 kit fix: kit_switch_swk fails closed on an empty web-switches.txt" '[ $rc != 0 ] && [ -z "$out" ]'
+run bash -c '. "$1/lib.sh"; kit_switch_swk_port "$1/web-switches.txt" && kit_switch_swk --with-legacy "$1/web-switches.txt"' _ "$kit"
+check "PB25 kit fix: the real web-switches.txt still derives both lists" '[ $rc = 0 ] && grep -q NOEVIA_RUST_NODE_PRESENCE_EAGER <<<"$out"'
+# (a) wire refuses a lib.sh without the functions
+for miss in kit_switch_swk_port kit_switch_swk with_legacy; do
+  hk2="$S/hostkit_nolib_$miss"; mkdir -p "$hk2"; cp -r "$hk"/. "$hk2/"
+  case "$miss" in
+    with_legacy) sed -i 's/--with-legacy/--legacy-gone/g' "$hk2/lib.sh";;
+    *) sed -i "s/^${miss}[[:space:]]*()/_renamed_${miss}()/" "$hk2/lib.sh";;
+  esac
+  cp "$S/hostkit_static/qual.sh" "$hk2/qual.sh" 2>/dev/null || true
+  run bash "$kit/wire-host-kit-swk.sh" "$hk2"
+  check "PB25 kit fix: wire-host-kit-swk.sh refuses a lib.sh lacking $miss" '[ $rc = 64 ] && grep -q "wire_swk_error=lib_missing_kit_switch_swk" <<<"$out"'
+done
+# (h) sourcing lib.sh leaves no temp file behind
+n0=$(find /tmp -maxdepth 1 -name 'kit-bound-left.*' 2>/dev/null | wc -l)
+for i in 1 2 3; do bash -c '. "$1/lib.sh"' _ "$kit"; done
+n1=$(find /tmp -maxdepth 1 -name 'kit-bound-left.*' 2>/dev/null | wc -l)
+check "PB25 kit fix: sourcing lib.sh leaves no kit-bound-left temp file (before=$n0 after=$n1)" '[ "$n1" -le "$n0" ]'
+
 echo "release-kit web: $passes passed, $fails failed"
 [ "$fails" = 0 ]
