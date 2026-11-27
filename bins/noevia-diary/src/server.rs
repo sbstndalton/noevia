@@ -166,7 +166,7 @@ pub(crate) fn detail(status: u16, text: &str) -> Response<Body> {
     json_response(status, &json!({ "detail": text }))
 }
 
-fn error(status: u16, text: &str) -> Response<Body> {
+pub(crate) fn error(status: u16, text: &str) -> Response<Body> {
     json_response(status, &json!({ "error": text }))
 }
 
@@ -203,7 +203,7 @@ pub fn decline() -> Response<Body> {
 // ---------------------------------------------------------------- request view
 
 /// The first value of a header, latin-1 decoded (Starlette `headers.get`), or "".
-fn header(headers: &HeaderMap, name: &str) -> String {
+pub(crate) fn header(headers: &HeaderMap, name: &str) -> String {
     headers
         .get(name)
         .map(|v| py::latin1(v.as_bytes()))
@@ -267,7 +267,7 @@ pub enum Route {
 
 impl Route {
     /// The routes whose 401 is FastAPI's HTTPException (`{"detail": ...}`).
-    fn d4b(self) -> bool {
+    pub(crate) fn d4b(self) -> bool {
         matches!(
             self,
             Route::Files
@@ -760,15 +760,6 @@ async fn serve(
     let Some(r) = r else {
         return decline();
     };
-    if r.write()
-        && crate::backup::pending(
-            &app.data_root
-                .join("users")
-                .join(header(&headers, "x-cowork-user-id").to_ascii_lowercase()),
-        )
-    {
-        return crate::backup::uncertain();
-    }
     if r.write() && !flag(&headers, WRITER_HEADER) {
         // This process is not the tenant's writer.
         return decline();
@@ -812,6 +803,19 @@ async fn serve(
         Ok(false) if r.d4b() => return detail(401, "unauthorized"),
         Ok(false) => return error(401, "unauthorized"),
         Ok(true) => {}
+    }
+
+    // Check backup-effect guard only AFTER auth, assertion, and UUID validation so
+    // unauthenticated or malformed-tenant callers never probe disk or learn backup state.
+    if r.write()
+        && is_uuid(&header_uid)
+        && crate::backup::pending(
+            &app.data_root
+                .join("users")
+                .join(header_uid.to_ascii_lowercase()),
+        )
+    {
+        return crate::backup::uncertain();
     }
 
     match r {

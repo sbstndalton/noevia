@@ -106,6 +106,8 @@ impl<E: std::fmt::Display> From<E> for Error {
 pub struct Writers {
     slots: Mutex<HashMap<String, Arc<Slot>>>,
     fenced: Mutex<HashMap<String, Instant>>,
+    /// Tenants deleted natively by this process (`DIARY_RUST_TENANT_DELETE=1`), 24h tombstone.
+    natively_deleted: Mutex<HashMap<String, Instant>>,
     /// Live leases: id → (tenant, since, the caller's holder nonce).
     leases: Mutex<HashMap<u64, (String, Instant, String)>>,
     next: std::sync::atomic::AtomicU64,
@@ -293,6 +295,66 @@ impl Writers {
             return Err(Refused::Fenced);
         }
         Ok(f(&held))
+    }
+
+    /// Hold the tenant's writer slot for native deletion, ignoring any existing fence so repeat
+    /// `DELETE /api/internal/tenant` stays idempotent. Waits up to `wait` for any in-flight write
+    /// or Python lease to finish.
+    pub fn with_delete_lock<T>(
+        &self,
+        uid: &str,
+        wait: Option<Duration>,
+        f: impl FnOnce() -> T,
+    ) -> Result<T, Refused> {
+        let slot = self.slot(uid);
+        let id = self.id();
+        if !slot.take(id, wait.map(|w| Instant::now() + w)) {
+            return Err(Refused::Busy);
+        }
+        let _held = WriteGuard {
+            uid: uid.to_string(),
+            slot,
+            id,
+            joined: false,
+            _writers: std::marker::PhantomData,
+        };
+        Ok(f())
+    }
+
+    /// Record a 24h native deletion tombstone and write fence for `uid`.
+    pub fn mark_deleted_natively(&self, uid: &str) {
+        let now = Instant::now();
+        {
+            let mut map = self.fenced.lock().unwrap_or_else(|e| e.into_inner());
+            map.retain(|_, at| at.elapsed() < FENCE_TTL);
+            map.insert(uid.to_string(), now);
+        }
+        {
+            let mut map = self
+                .natively_deleted
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            map.retain(|_, at| at.elapsed() < FENCE_TTL);
+            map.insert(uid.to_string(), now);
+        }
+    }
+
+    /// True if `uid` was deleted natively by this process within the 24h tombstone window.
+    pub fn is_deleted_natively(&self, uid: &str) -> bool {
+        let mut map = self
+            .natively_deleted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, at| at.elapsed() < FENCE_TTL);
+        map.contains_key(uid)
+    }
+
+    /// Drop any recorded native-write counter for a deleted tenant.
+    pub fn forget_native_writes(&self, uid: &str) {
+        self.native_writes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(uid);
     }
 
     pub fn is_fenced(&self, uid: &str) -> bool {
