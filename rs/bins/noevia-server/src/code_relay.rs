@@ -7,33 +7,33 @@
 //!
 //! On, the front listens on `CODE_ENGINE_RELAY_PORT` at web's code-network address (crate
 //! code-engine-relay `bind`, Node's rules: never every interface, a name that is not this machine's keeps
-//! the relay off, a bind that fails turns it off; the front always starts). A direct Code start on a
-//! machine opens one relay lease ([`State::open`]) and its harness is given the relay as its engine (the
-//! relay's URL, the lease's `ncr_` token as its key, the machine's model). The sandbox never reaches the
-//! machine itself: the relay forwards `POST /v1/chat/completions` (model forced, no key) and answers
-//! `GET /v1/models`, for a live token only, and re-checks on every request that the account's Code role
-//! is still on the same machine with the same model. Core, told the same switch, keeps its relay object
-//! but binds nothing (index.cjs `listen: false`): one port, one owner.
+//! the relay off, a bind that fails turns it off; the front always starts). Both direct Code starts and
+//! Planner tasks / Planner reviews run on an inference machine (noevia#3224): the Planner, reviewer, and
+//! auditor talk to the machine directly through `FrontRoles` (`<machine>/v1`, no key, checked via
+//! [`FrontMachines`]), while each coding-agent turn opens its own relay lease ([`turn_opener`] ->
+//! [`State::open_for`]) and its harness is given the relay as its engine (the relay's URL, the lease's
+//! `ncr_` token as its key, the machine's model). The sandbox never reaches the machine itself: the relay
+//! forwards `POST /v1/chat/completions` (model forced, no key) and answers `GET /v1/models`, for a live
+//! token only, and re-checks on every request that the account's Code role is still on the same machine
+//! with the same model. Core, told the same switch, keeps its relay object but binds nothing (index.cjs
+//! `listen: false`): one port, one owner.
 //!
-//! The lease is held by the start's inference gate ([`RelayGate`]): it moves into the run's lease when the
-//! Executor enters the gate and closes when the run ends; a start that never enters (refused, or failed
-//! before its run) closes it when the gate is dropped. Closing revokes the token and cuts every request in
-//! flight.
+//! Each relay lease is scoped strictly to one Executor agent turn ([`turn_opener`], noevia#3258): it is
+//! opened just before the sandbox agent starts (never during planning or while a human decides on a
+//! Planner `approve_plan` or `review_change` card) and closed immediately when that turn ends on any path
+//! (completion, failure, cancel, deny, timeout, or panic). Closing revokes the `ncr_` token and cuts every
+//! request in flight.
 //!
 //! What it reads of the machines is the front's own: the registry row (machine_service.rs), the account's
 //! roles file, `ready` and `contextTokens` from engine-admission's machine_turn (chat-machines.cjs), and the
 //! on-this-network client (model_stream::net: no redirect, no proxy, the address checked at connect time).
 //!
 //! Named differences from Node (each a refusal, a log detail or a cleanup, never a different success):
-//! - the lease is opened when the start resolves its engine, before the task has an id: relay log events
-//!   carry the project id as `taskId`;
 //! - the relay's per-request re-check reads the roles of the account whose task opened the lease
 //!   (noevia#2720 item 1; Node's `autoRoles()` read its request context), on the blocking pool;
 //! - a relayed request is not counted as a turn on the machine (#1880 `beginTurn`): the front's machine
 //!   turns are Node's chat session's (machine_service.rs), so a measurement on that machine is not stopped
-//!   by a Code request;
-//! - the Planner and the Planner review still do not run on a machine: the engine facts give no `role`
-//!   there, so they answer Node's "not set up" / "no reviewer" refusals, unchanged.
+//!   by a Code request.
 use crate::App;
 use code_engine_relay::{Forward, Machines, Opened, Ready, Refusal, Target, Upstream};
 use engine_admission::machine_health::NetFetch;
@@ -378,7 +378,7 @@ pub fn front_target(app: Weak<App>, rt: tokio::runtime::Handle) -> TargetReader 
 }
 
 impl State {
-    /// Open the relay for one direct start of `owner`'s task (`label`: the log's `taskId`).
+    /// Open the relay for one start of `owner`'s task (`label`: the log's `taskId`).
     pub async fn open(
         &self,
         owner: &str,
@@ -386,6 +386,18 @@ impl State {
         model: Option<&str>,
     ) -> Result<Opened, Refusal> {
         self.relay.open_for(owner, label, model, None).await
+    }
+
+    /// Open the relay for one executor turn of `owner`'s task, optionally enforcing that the
+    /// account's Code role still points at `expect` (the machine target key pinned by the Planner).
+    pub async fn open_for(
+        &self,
+        owner: &str,
+        task_id: &str,
+        model: Option<&str>,
+        expect: Option<Option<&str>>,
+    ) -> Result<Opened, Refusal> {
+        self.relay.open_for(owner, task_id, model, expect).await
     }
 }
 
@@ -553,34 +565,13 @@ pub async fn boot(
     }
 }
 
-/// The start's inference gate on a machine: the front's own gate, plus the relay lease the run holds (or
-/// the relay's refusal, which fails the task's job when its run enters the gate).
-pub struct RelayGate {
-    pub inner: Arc<dyn code_harness::service::Inference>,
-    opened: Mutex<Option<Result<Opened, Refusal>>>,
-}
+/// Guard that revokes the relay lease the instant the executor turn exits (even if a cancel hook
+/// still holds another `Arc<Opened>` clone).
+struct DropClose(Arc<Opened>);
 
-impl RelayGate {
-    pub fn new(
-        inner: Arc<dyn code_harness::service::Inference>,
-        opened: Result<Opened, Refusal>,
-    ) -> RelayGate {
-        RelayGate {
-            inner,
-            opened: Mutex::new(Some(opened)),
-        }
-    }
-}
-
-/// The run's lease: the inner gate's lease and the relay lease, given back together.
-struct Held {
-    inner: code_harness::executor::Lease,
-    _opened: Opened,
-}
-
-impl code_harness::executor::Holding for Held {
-    fn on_lost(&mut self, hook: Box<dyn FnOnce() + Send>) {
-        self.inner.on_lost(hook);
+impl Drop for DropClose {
+    fn drop(&mut self) {
+        self.0.close();
     }
 }
 
@@ -595,32 +586,42 @@ pub fn refused(r: &Refusal) -> code_harness::executor::Fail {
     }
 }
 
-impl code_harness::service::Inference for RelayGate {
-    fn enter(&self) -> Result<code_harness::executor::Lease, code_harness::executor::Fail> {
-        let inner = self.inner.enter()?;
-        let taken = self
-            .opened
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        match taken {
-            Some(Ok(opened)) => Ok(Box::new(Held {
-                inner,
-                _opened: opened,
-            })),
-            Some(Err(r)) => Err(refused(&r)),
-            // One gate, one run: a second entry has no lease (never reached by a direct task).
-            None => Err(refused(&Refusal {
-                code: "machineRelayOff".into(),
-                message:
-                    "The relay lease for this task has already been used. Start the task again."
-                        .into(),
-            })),
-        }
-    }
-    fn paused(&self) -> bool {
-        self.inner.paused()
-    }
+/// Build a per-turn engine opener over `relay` for `user`'s Code task (noevia#3258): each
+/// executor turn opens its own lease right before the agent runs and revokes it immediately on
+/// completion, error, cancel, deny, timeout, or panic. Never opens a lease while a human decides
+/// on a Planner `approve_plan` or `review_change` card.
+pub fn turn_opener(
+    relay: Arc<State>,
+    rt: tokio::runtime::Handle,
+    user: String,
+) -> code_harness::executor::TurnOpener {
+    Arc::new(move |task_id, model, machine| {
+        let expect = machine.map(|m| {
+            m.as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    relay_target(m).and_then(|(t, _)| code_engine_relay::target_key(Some(&t)))
+                })
+        });
+        let expect_ref = expect.as_ref().map(|o| o.as_deref());
+        let opened = rt
+            .block_on(relay.open_for(&user, task_id, model, expect_ref))
+            .map_err(|r| refused(&r))?;
+        let engine = code_harness::executor::Engine {
+            base_url: Some(opened.base_url.clone()),
+            api_key: Some(opened.token.clone()),
+            model: Some(opened.model.clone()),
+            context_tokens: opened.context_tokens,
+        };
+        let opened = Arc::new(opened);
+        let revoke = Arc::clone(&opened);
+        Ok(code_harness::executor::TurnEngine {
+            engine,
+            lease: Box::new(DropClose(opened)),
+            close: Some(Arc::new(move || revoke.close())),
+        })
+    })
 }
 
 #[cfg(test)]
@@ -682,5 +683,149 @@ mod tests {
         assert_eq!(port_of("http://10.0.0.9:8080"), 8080);
         assert_eq!(port_of("http://10.0.0.9"), 80);
         assert_eq!(port_of("not a url"), 0);
+    }
+
+    /// #3258: `turn_opener` revokes the `ncr_` token immediately on cancel hook, normal drop, and
+    /// panic unwind (crash), refusing subsequent requests with 401.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn turn_opener_revokes_ncr_token_on_cancel_drop_and_panic_unwind() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        // Minimal synthetic inference machine on loopback.
+        let m_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let m_port = m_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = m_listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let Ok(n) = c.read(&mut buf).await else {
+                        return;
+                    };
+                    let head = String::from_utf8_lossy(buf.get(..n).unwrap_or_default());
+                    let line = head.lines().next().unwrap_or("");
+                    let body = if line.starts_with("GET /health ") {
+                        r#"{"status":"ok"}"#
+                    } else if line.starts_with("GET /v1/models ") {
+                        r#"{"object":"list","data":[{"id":"qa-code"}]}"#
+                    } else if line.starts_with("GET /props ") {
+                        r#"{"default_generation_settings":{"n_ctx":32768}}"#
+                    } else {
+                        "{}"
+                    };
+                    let out = format!(
+                        "HTTP/1.1 200 OK
+content-type: application/json
+content-length: {}
+connection: close
+
+{body}",
+                        body.len()
+                    );
+                    let _ = c.write_all(out.as_bytes()).await;
+                });
+            }
+        });
+
+        let relay_port = {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let target_base = format!("http://127.0.0.1:{m_port}");
+        let target: TargetReader = Arc::new(move |_owner: &str| {
+            Some((
+                Target {
+                    machine_id: "qa-m".into(),
+                    machine_name: "QA machine".into(),
+                    base_url: target_base.clone(),
+                    model: "qa-code".into(),
+                },
+                "code".into(),
+            ))
+        });
+        let env = HashMap::from([
+            ("CODE_ENGINE_RELAY_PORT", relay_port.to_string()),
+            ("CODE_ENGINE_RELAY_BIND", "127.0.0.1".into()),
+            ("CODE_ENGINE_RELAY_HOST", "localhost".into()),
+        ]);
+        let machines = Arc::new(FrontMachines::new().unwrap());
+        let state = serve_with(machines, target, &|k| env.get(k).cloned(), || {
+            vec!["127.0.0.1".into()]
+        })
+        .await;
+        let opener = turn_opener(
+            Arc::clone(&state),
+            tokio::runtime::Handle::current(),
+            "qa-u".into(),
+        );
+        let client = reqwest::Client::new();
+
+        // 1. Cancel hook revokes immediately even while the lease guard has not been dropped yet.
+        let opened = tokio::task::spawn_blocking({
+            let opener = Arc::clone(&opener);
+            move || opener("task-cancel", None, None).unwrap()
+        })
+        .await
+        .unwrap();
+        let base = opened.engine.base_url.clone().unwrap();
+        let token = opened.engine.api_key.clone().unwrap();
+        assert_eq!(state.relay.active(), 1);
+        let live = client
+            .get(format!("{base}/models"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(live.status().as_u16(), 200);
+        (opened.close.as_ref().unwrap())();
+        assert_eq!(state.relay.active(), 0);
+        let dead = client
+            .get(format!("{base}/models"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(dead.status().as_u16(), 401);
+        drop(opened);
+
+        // 2. Panic unwind (crash) drops the lease guard and revokes the token.
+        let (base, token) = tokio::task::spawn_blocking({
+            let opener = Arc::clone(&opener);
+            let client = client.clone();
+            let rt = tokio::runtime::Handle::current();
+            move || {
+                let opened = opener("task-panic", None, None).unwrap();
+                let base = opened.engine.base_url.clone().unwrap();
+                let token = opened.engine.api_key.clone().unwrap();
+                let status = rt
+                    .block_on(
+                        client
+                            .get(format!("{base}/models"))
+                            .bearer_auth(&token)
+                            .send(),
+                    )
+                    .unwrap()
+                    .status()
+                    .as_u16();
+                assert_eq!(status, 200);
+                #[allow(clippy::panic)]
+                let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                    let _guard = opened;
+                    panic!("simulated executor crash");
+                }));
+                assert!(panicked.is_err());
+                (base, token)
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(state.relay.active(), 0);
+        let dead = client
+            .get(format!("{base}/models"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(dead.status().as_u16(), 401);
     }
 }

@@ -320,6 +320,12 @@ enum Agent {
     /// Reads the engine its pinned opencode.json gives it (the relay), asks it for its models and one
     /// completion (naming another model), then commits as [`Agent::Commit`].
     Relay,
+    /// Uses the relay engine (verifying the live `ncr_` token returns 200), then raises a permission
+    /// card and finishes the prompt once the host replies (used for cancel, deny, and timeout proofs).
+    RelayAsk,
+    /// Uses the relay engine (verifying the live `ncr_` token returns 200), then drops the ACP socket
+    /// abruptly without answering `session/prompt` (simulates a mid-turn agent crash).
+    RelayCrash,
 }
 
 #[derive(Default)]
@@ -362,6 +368,7 @@ async fn sandbox(mode: Arc<Mutex<Agent>>, state: Arc<Mutex<Sandbox>>) -> SocketA
                 let (r, mut w) = c.into_split();
                 let mut lines = BufReader::new(r).lines();
                 let mut tree = String::new();
+                let mut pending_prompt: Option<Value> = None;
                 while let Ok(Some(line)) = lines.next_line().await {
                     let m: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
                     let out = match m["method"].as_str() {
@@ -376,26 +383,42 @@ async fn sandbox(mode: Arc<Mutex<Agent>>, state: Arc<Mutex<Sandbox>>) -> SocketA
                         Some("session/prompt") => {
                             state.lock().unwrap().prompts += 1;
                             let mode = *mode.lock().unwrap();
-                            if mode == Agent::Ask {
-                                ask.clone()
-                            } else {
-                                if mode == Agent::Relay {
+                            match mode {
+                                Agent::Ask => ask.clone(),
+                                Agent::RelayAsk => {
                                     use_the_engine(&tree, &state).await;
+                                    pending_prompt = Some(m["id"].clone());
+                                    ask.clone()
                                 }
-                                let t = PathBuf::from(&tree);
-                                tokio::task::spawn_blocking(move || {
-                                    std::fs::write(
-                                        t.join("src/qa.js"),
-                                        "console.log('QA greeting');\n",
-                                    )
+                                Agent::RelayCrash => {
+                                    use_the_engine(&tree, &state).await;
+                                    break;
+                                }
+                                Agent::Commit | Agent::Relay => {
+                                    if mode == Agent::Relay {
+                                        use_the_engine(&tree, &state).await;
+                                    }
+                                    let t = PathBuf::from(&tree);
+                                    tokio::task::spawn_blocking(move || {
+                                        std::fs::write(
+                                            t.join("src/qa.js"),
+                                            "console.log('QA greeting');\n",
+                                        )
+                                        .unwrap();
+                                        git(&t, &["add", "src/qa.js"]);
+                                        git(&t, &["commit", "-qm", "QA greeting"]);
+                                    })
+                                    .await
                                     .unwrap();
-                                    git(&t, &["add", "src/qa.js"]);
-                                    git(&t, &["commit", "-qm", "QA greeting"]);
-                                })
-                                .await
-                                .unwrap();
-                                rpc(&m["id"], json!({"stopReason": "end_turn"}))
+                                    rpc(&m["id"], json!({"stopReason": "end_turn"}))
+                                }
                             }
+                        }
+                        None if m["result"].is_object() => {
+                            let Some(pid) = pending_prompt.take() else {
+                                continue;
+                            };
+                            rpc(&pid, json!({"stopReason": "end_turn"}))
                         }
                         _ => continue,
                     };
@@ -563,6 +586,7 @@ struct Opts {
 
 struct Rig {
     _dir: tempfile::TempDir,
+    app: Arc<noevia_server::App>,
     data: PathBuf,
     repo: PathBuf,
     addr: SocketAddr,
@@ -709,12 +733,13 @@ async fn rig(o: Opts) -> Rig {
     .await;
     tokio::spawn(serve(
         listener,
-        app,
+        Arc::clone(&app),
         Limits::default(),
         std::future::pending(),
     ));
     Rig {
         _dir: dir,
+        app,
         data,
         repo,
         addr,
@@ -741,6 +766,14 @@ fn dechunk(mut rest: &[u8]) -> Vec<u8> {
 }
 
 impl Rig {
+    /// Open leases currently held in the front's Code engine relay.
+    fn relay_active(&self) -> usize {
+        self.app
+            .code_relay
+            .get()
+            .map_or(0, |state| state.relay.active())
+    }
+
     /// One request as `user` (with the CSRF pair), answered in full.
     async fn call(
         &self,
@@ -2164,6 +2197,11 @@ async fn an_approved_plan_runs_its_agent_on_the_machine_through_the_relay() {
         assert_eq!(status, 202, "{started}");
         let task = started["taskId"].as_str().unwrap().to_string();
         let card = r.card(&task, "approve_plan").await;
+        assert_eq!(
+            r.relay_active(),
+            0,
+            "noevia#3258: no relay lease may stay open while the human decides on the plan card"
+        );
         let card_id = card["id"].as_str().unwrap().to_string();
         let (status, ok) = r
             .call(
@@ -2193,6 +2231,399 @@ async fn an_approved_plan_runs_its_agent_on_the_machine_through_the_relay() {
         assert!(
             got.iter().all(|w| !w.to_ascii_lowercase().contains("authorization")),
             "no key goes to the machine"
+        );
+        // #3258: while the human decides on `review_change`, the agent's relay lease is already closed.
+        assert_eq!(
+            r.relay_active(),
+            0,
+            "relay lease must be closed while waiting on review_change"
+        );
+        let after = reqwest::Client::new()
+            .get(format!("{base}/models"))
+            .bearer_auth(&key)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(after.status().as_u16(), 401, "old ncr_ token must be refused");
+    })
+    .await;
+}
+
+/// noevia#3258: while a Planner task waits on its `approve_plan` card (and after plan-card deny or
+/// cancel), no relay lease is open at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn planner_plan_card_keeps_no_relay_lease_open_on_deny_or_cancel() {
+    within(async {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let roles: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let m = machine_with(Arc::clone(&seen), Some(Arc::clone(&roles))).await;
+        let port = free_port().await;
+        let r = rig(Opts {
+            pipeline: true,
+            code_machine: true,
+            machine: Some(m),
+            relay: true,
+            relay_port: Some(port),
+            ..Opts::default()
+        })
+        .await;
+
+        // 1. Deny on approve_plan: relay never opens.
+        let (status, started) = r
+            .start(json!({"repository": "qa-repo", "prompt": GREET, "promptPreparation": "planner", "approvePlan": true}))
+            .await;
+        assert_eq!(status, 202, "{started}");
+        let task = started["taskId"].as_str().unwrap().to_string();
+        let card = r.card(&task, "approve_plan").await;
+        assert_eq!(r.relay_active(), 0, "no relay lease while waiting on plan card");
+        let (status, ok) = r
+            .call(
+                OWNER,
+                "POST",
+                &r.code(&format!("/{task}/approve")),
+                Some(json!({"decision": "deny", "approvalId": card["id"]})),
+            )
+            .await;
+        assert_eq!(status, 200, "{ok}");
+        assert_eq!(r.ended(&task).await["status"], json!("failed"));
+        assert_eq!(r.relay_active(), 0);
+        assert_eq!(r.sandbox.lock().unwrap().prompts, 0);
+
+        // 2. Cancel on approve_plan: relay never opens.
+        let (status, started) = r
+            .start(json!({"repository": "qa-repo", "prompt": GREET, "promptPreparation": "planner", "approvePlan": true}))
+            .await;
+        assert_eq!(status, 202, "{started}");
+        let task = started["taskId"].as_str().unwrap().to_string();
+        let _card = r.card(&task, "approve_plan").await;
+        assert_eq!(r.relay_active(), 0, "no relay lease while waiting on plan card");
+        r.cancel_and_quiet(&task).await;
+        assert_eq!(r.relay_active(), 0);
+        assert_eq!(r.sandbox.lock().unwrap().prompts, 0);
+    })
+    .await;
+}
+
+/// noevia#3258: revoke proofs for cancel, deny, and crash — once a live `ncr_` relay token is
+/// issued to a Planner-approved executor turn (verified 200 while running), cancelling the task,
+/// denying a tool card, or crashing the agent each revokes the lease so the old `ncr_` token is
+/// refused with 401.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn code_relay_revokes_ncr_token_on_cancel_deny_and_crash() {
+    within(async {
+        let client = reqwest::Client::new();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let roles: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let m = machine_with(Arc::clone(&seen), Some(Arc::clone(&roles))).await;
+        let port = free_port().await;
+        let r = rig(Opts {
+            pipeline: true,
+            code_machine: true,
+            machine: Some(m),
+            relay: true,
+            relay_port: Some(port),
+            ..Opts::default()
+        })
+        .await;
+
+        // 1. Cancel mid-turn while holding a live ncr_ token.
+        {
+            *r.agent.lock().unwrap() = Agent::RelayAsk;
+            let (status, started) = r
+                .start(json!({"repository": "qa-repo", "prompt": GREET, "promptPreparation": "planner", "approvePlan": true}))
+                .await;
+            assert_eq!(status, 202, "{started}");
+            let task = started["taskId"].as_str().unwrap().to_string();
+            let plan = r.card(&task, "approve_plan").await;
+            assert_eq!(r.relay_active(), 0, "no lease during plan decision");
+            let (status, _) = r
+                .call(
+                    OWNER,
+                    "POST",
+                    &r.code(&format!("/{task}/approve")),
+                    Some(json!({"decision": "approve", "approvalId": plan["id"]})),
+                )
+                .await;
+            assert_eq!(status, 200);
+            let _perm = r.card(&task, "execute_command").await;
+            let (base, key) = r.sandbox.lock().unwrap().engine.clone().unwrap();
+            assert!(key.starts_with("ncr_"));
+            assert_eq!(r.relay_active(), 1, "lease is live while agent runs");
+            let live = client
+                .get(format!("{base}/models"))
+                .bearer_auth(&key)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(live.status().as_u16(), 200, "token works while turn is active");
+
+            r.cancel_and_quiet(&task).await;
+            assert_eq!(r.relay_active(), 0, "lease revoked on cancel");
+            let dead = client
+                .get(format!("{base}/models"))
+                .bearer_auth(&key)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(dead.status().as_u16(), 401, "old ncr_ token refused after cancel");
+        }
+
+        // 2. Deny on a waiting tool approval card while holding a live ncr_ token.
+        {
+            {
+                let mut sb = r.sandbox.lock().unwrap();
+                sb.engine = None;
+                sb.relayed.clear();
+            }
+            *r.agent.lock().unwrap() = Agent::RelayAsk;
+            let (status, started) = r
+                .start(json!({"repository": "qa-repo", "prompt": GREET, "promptPreparation": "planner", "approvePlan": true}))
+                .await;
+            assert_eq!(status, 202, "{started}");
+            let task = started["taskId"].as_str().unwrap().to_string();
+            let plan = r.card(&task, "approve_plan").await;
+            assert_eq!(r.relay_active(), 0, "no lease during plan decision");
+            let (status, _) = r
+                .call(
+                    OWNER,
+                    "POST",
+                    &r.code(&format!("/{task}/approve")),
+                    Some(json!({"decision": "approve", "approvalId": plan["id"]})),
+                )
+                .await;
+            assert_eq!(status, 200);
+            let perm = r.card(&task, "execute_command").await;
+            let (base, key) = r.sandbox.lock().unwrap().engine.clone().unwrap();
+            assert!(key.starts_with("ncr_"));
+            assert_eq!(r.relay_active(), 1);
+            let live = client
+                .get(format!("{base}/models"))
+                .bearer_auth(&key)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(live.status().as_u16(), 200);
+
+            let (status, ok) = r
+                .call(
+                    OWNER,
+                    "POST",
+                    &r.code(&format!("/{task}/approve")),
+                    Some(json!({"decision": "deny", "approvalId": perm["id"]})),
+                )
+                .await;
+            assert_eq!(status, 200, "{ok}");
+            let _end = r.ended(&task).await;
+            assert_eq!(r.relay_active(), 0, "lease revoked after deny");
+            let dead = client
+                .get(format!("{base}/models"))
+                .bearer_auth(&key)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(dead.status().as_u16(), 401, "old ncr_ token refused after deny");
+        }
+
+        // 3. Crash (sandbox drops connection abruptly mid-turn) while holding a live ncr_ token.
+        {
+            {
+                let mut sb = r.sandbox.lock().unwrap();
+                sb.engine = None;
+                sb.relayed.clear();
+            }
+            *r.agent.lock().unwrap() = Agent::RelayCrash;
+            let (status, started) = r
+                .start(json!({"repository": "qa-repo", "prompt": GREET, "promptPreparation": "planner", "approvePlan": true}))
+                .await;
+            assert_eq!(status, 202, "{started}");
+            let task = started["taskId"].as_str().unwrap().to_string();
+            let plan = r.card(&task, "approve_plan").await;
+            assert_eq!(r.relay_active(), 0, "no lease during plan decision");
+            let (status, _) = r
+                .call(
+                    OWNER,
+                    "POST",
+                    &r.code(&format!("/{task}/approve")),
+                    Some(json!({"decision": "approve", "approvalId": plan["id"]})),
+                )
+                .await;
+            assert_eq!(status, 200);
+            let end = r.ended(&task).await;
+            assert_eq!(end["status"], json!("failed"), "{end}");
+            let (base, key) = r.sandbox.lock().unwrap().engine.clone().unwrap();
+            assert!(key.starts_with("ncr_"));
+            let relayed = r.sandbox.lock().unwrap().relayed.clone();
+            assert_eq!(relayed[0].0, 200, "token was live before crash: {relayed:?}");
+            assert_eq!(r.relay_active(), 0, "lease revoked on crash");
+            let dead = client
+                .get(format!("{base}/models"))
+                .bearer_auth(&key)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(dead.status().as_u16(), 401, "old ncr_ token refused after crash");
+        }
+    })
+    .await;
+}
+
+/// noevia#3258: revoke proof for approval timeout — when a waiting tool approval card expires
+/// without a human answer, the turn ends and the old `ncr_` relay token is refused with 401.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn code_relay_revokes_ncr_token_on_timeout() {
+    within(async {
+        use code_harness::executor::Engine;
+        use code_harness::service::{default_harnesses, Options, Project, Repo, Resolved, Service};
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let repo = base.join("qa-repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        git(&repo, &["init", "-q", "--template=", "-b", "main"]);
+        std::fs::write(repo.join("README.md"), "The QA project.").unwrap();
+        std::fs::write(repo.join("src/qa.js"), "console.log('QA');\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "QA first"]);
+
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let m = machine(Arc::clone(&seen)).await;
+        let relay_port = free_port().await;
+        let target_base = format!("http://127.0.0.1:{}", m.port());
+        let target: noevia_server::code_relay::TargetReader = Arc::new(move |_| {
+            Some((
+                code_engine_relay::Target {
+                    machine_id: "qa-m".into(),
+                    machine_name: "QA machine".into(),
+                    base_url: target_base.clone(),
+                    model: "qa-code".into(),
+                },
+                "code".into(),
+            ))
+        });
+        let env = HashMap::from([
+            ("CODE_ENGINE_RELAY_PORT", relay_port.to_string()),
+            ("CODE_ENGINE_RELAY_BIND", "127.0.0.1".into()),
+            ("CODE_ENGINE_RELAY_HOST", "localhost".into()),
+        ]);
+        let relay = noevia_server::code_relay::serve_with(
+            Arc::new(noevia_server::code_relay::FrontMachines::new().unwrap()),
+            target,
+            &|k| env.get(k).cloned(),
+            || vec!["127.0.0.1".into()],
+        )
+        .await;
+
+        let agent = Arc::new(Mutex::new(Agent::RelayAsk));
+        let sandbox_state = Arc::new(Mutex::new(Sandbox::default()));
+        let sandbox_addr = sandbox(Arc::clone(&agent), Arc::clone(&sandbox_state)).await;
+
+        let service = Arc::new(Service::new(Options {
+            repos: vec![Repo {
+                id: "qa-repo".into(),
+                path: repo.display().to_string(),
+            }],
+            harnesses: default_harnesses(None, Some("0.0.0-qa")),
+            sandboxed: true,
+            transport: Some(code_acp::Transport::Socket(sandbox_addr.to_string())),
+            tree_root: None,
+            harness_user: None,
+            egress: None,
+            engine: Arc::new(Engine::default),
+            inference: None,
+            guard: Arc::new(|| false),
+            log: Arc::new(|_| {}),
+            now: Arc::new(server_projects::task_store::date_now),
+            timeout: Duration::from_millis(250),
+            base_path: std::env::var("PATH").ok(),
+            base_lang: None,
+            new_id: Arc::new(server_projects::source_jobs::new_id),
+            epoch: server_projects::source_jobs::new_id(),
+            pipeline: None,
+        }));
+
+        let tenant_dir = base.join("tenant");
+        std::fs::create_dir_all(&tenant_dir).unwrap();
+        let tenant_str = tenant_dir.display().to_string();
+        let opener = noevia_server::code_relay::turn_opener(
+            Arc::clone(&relay),
+            tokio::runtime::Handle::current(),
+            OWNER.into(),
+        );
+        let svc = Arc::clone(&service);
+        let td = tenant_str.clone();
+        let started = tokio::task::spawn_blocking(move || {
+            let record = js_json::JValue::obj([("id", js_json::JValue::Str(PROJECT.into()))]);
+            let project = Project {
+                id: PROJECT,
+                record: &record,
+            };
+            let body =
+                js_json::wtf16::parse(r#"{"repository":"qa-repo","prompt":"QA timeout"}"#).unwrap();
+            let resolve = || {
+                Ok(Resolved {
+                    turn_opener: Some(Arc::clone(&opener)),
+                    ..Resolved::default()
+                })
+            };
+            svc.start(&td, Some(OWNER), &project, &resolve, &body)
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        let task_id = started.get("taskId").as_str().unwrap().to_string();
+
+        // Wait until the approval timeout fires and the task's journal records a terminal event.
+        let journal_path = tenant_dir.join("jobs").join(format!("{task_id}.jsonl"));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let events = loop {
+            let events: Vec<Value> = std::fs::read_to_string(&journal_path)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .collect();
+            let done = events.iter().any(|e| {
+                matches!(
+                    e["type"].as_str(),
+                    Some("job.completed" | "job.failed" | "job.cancelled" | "job.interrupted")
+                )
+            });
+            if done {
+                break events;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timeout task did not finish: {events:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert!(
+            events.iter().any(|e| {
+                e["type"].as_str() == Some("approval.decided")
+                    && e["data"]["decision"].as_str() == Some("timeout")
+            }),
+            "expected approval.decided timeout in journal: {events:?}"
+        );
+
+        // The agent got a live ncr_ token (200 while waiting), then the 250 ms timeout ended the
+        // turn and revoked it (401 afterward).
+        let (relay_base, key) = sandbox_state.lock().unwrap().engine.clone().unwrap();
+        assert!(key.starts_with("ncr_"));
+        let relayed = sandbox_state.lock().unwrap().relayed.clone();
+        assert_eq!(
+            relayed[0].0, 200,
+            "token was live before timeout: {relayed:?}"
+        );
+        assert_eq!(relay.relay.active(), 0, "lease revoked after timeout");
+        let after = reqwest::Client::new()
+            .get(format!("{relay_base}/models"))
+            .bearer_auth(&key)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            after.status().as_u16(),
+            401,
+            "old ncr_ token refused after timeout"
         );
     })
     .await;

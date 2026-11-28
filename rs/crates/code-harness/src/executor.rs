@@ -148,6 +148,22 @@ pub struct Deps {
 /// A per-start maintenance gate (the host learns it with the task's engine).
 pub type Gate = Arc<dyn Fn() -> Result<Lease, Fail> + Send + Sync>;
 
+/// A per-turn engine and its lease guard: dropped when the executor turn ends (completion,
+/// failure, cancel, timeout, or panic), with an optional `close` hook fired immediately when
+/// the turn is cancelled.
+pub struct TurnEngine {
+    pub engine: Engine,
+    /// Dropped when the turn finishes (on any exit path, including unwind).
+    pub lease: Box<dyn Send + Sync>,
+    /// Optional immediate-revoke hook invoked on cancel (idempotent with dropping `lease`).
+    pub close: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// Opens a per-turn engine (e.g. a Code engine relay lease, noevia#3258) just before one agent
+/// turn runs: `(task_id, model, machine)`.
+pub type TurnOpener =
+    Arc<dyn Fn(&str, Option<&str>, Option<&JValue>) -> Result<TurnEngine, Fail> + Send + Sync>;
+
 /// `start(...)`'s argument.
 #[derive(Clone, Default)]
 pub struct StartRequest {
@@ -164,6 +180,13 @@ pub struct StartRequest {
     pub tenant_id: Option<String>,
     /// This task's engine, when the host resolved it for this start (else [`Deps::engine`]).
     pub engine: Option<Engine>,
+    /// Optional per-turn engine opener (e.g. Code engine relay, noevia#3258): called when the
+    /// agent turn actually starts and dropped as soon as it ends, so no relay lease stays open
+    /// while a human decides on a Planner plan card or review card.
+    pub turn_opener: Option<TurnOpener>,
+    /// The machine target pinned by a Planner session for this turn (`opts.machine`), checked
+    /// by `turn_opener` so role drift across plan approval is refused.
+    pub machine: Option<JValue>,
     /// This task's lease, when the host's gate is per start (else [`Deps::inference`]).
     pub inference: Option<Gate>,
     /// The Planner review (features.plannerReview, decided once for this task): `None` is off.
@@ -180,6 +203,8 @@ impl std::fmt::Debug for StartRequest {
             .field("harness", &self.harness)
             .field("model", &self.model)
             .field("engine", &self.engine)
+            .field("turn_opener", &self.turn_opener.is_some())
+            .field("machine", &self.machine.is_some())
             .field("review", &self.review.is_some())
             .finish_non_exhaustive()
     }
@@ -236,6 +261,7 @@ struct Handle {
     done: Mutex<bool>,
     cleanup_confirmed: Mutex<bool>,
     network: Mutex<JValue>,
+    last_engine_key: Mutex<Option<String>>,
 }
 
 struct TaskHost {
@@ -413,6 +439,7 @@ impl Executor {
             done: Mutex::new(false),
             cleanup_confirmed: Mutex::new(true),
             network: Mutex::new(JValue::Undefined),
+            last_engine_key: Mutex::new(None),
         };
         let wants_network = req
             .capabilities
@@ -847,6 +874,9 @@ impl Executor {
         // engine that panics reviews without a key.
         let engine_key = match &req.engine {
             Some(e) => e.api_key.clone(),
+            None if req.turn_opener.is_some() => {
+                handle.last_engine_key.lock().ok().and_then(|k| k.clone())
+            }
             None => catch_unwind(AssertUnwindSafe(|| (self.deps.engine)()))
                 .ok()
                 .and_then(|e| e.api_key),
@@ -907,7 +937,26 @@ impl Executor {
         let mut meta_seen = JValue::Null;
         let mut opened: Option<Arc<Session>> = None;
         let outcome = (|| -> Result<JValue, Fail> {
-            let endpoint = req.engine.clone().unwrap_or_else(|| (self.deps.engine)());
+            let _turn_lease: Option<Box<dyn Send + Sync>>;
+            let endpoint = if let Some(open) = &req.turn_opener {
+                if cancel.is_cancelled() {
+                    return Err(Fail::new(None, "Cancelled"));
+                }
+                let opened = open(task_id, req.model.as_deref(), req.machine.as_ref())?;
+                if let Some(close) = opened.close {
+                    cancel.on_cancel(Box::new(move || close()));
+                }
+                _turn_lease = Some(opened.lease);
+                opened.engine
+            } else {
+                _turn_lease = None;
+                req.engine.clone().unwrap_or_else(|| (self.deps.engine)())
+            };
+            if req.turn_opener.is_some() {
+                if let Ok(mut key) = handle.last_engine_key.lock() {
+                    *key = endpoint.api_key.clone();
+                }
+            }
             let chosen = req
                 .model
                 .clone()

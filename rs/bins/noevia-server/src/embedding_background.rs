@@ -33,6 +33,22 @@ struct OwnerLock {
     held: std::sync::Mutex<Option<std::fs::File>>,
 }
 
+/// Opens without following a symlink in the last component (a planted link is refused, not locked or
+/// created through) and without blocking on a special file (a planted FIFO answers at once and is
+/// then refused as not regular). Matches `chat_framing_native::no_follow`.
+fn no_follow(options: &mut std::fs::OpenOptions) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        #[allow(clippy::cast_possible_wrap)]
+        options.custom_flags(
+            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+        );
+    }
+    #[cfg(not(unix))]
+    let _ = options;
+}
+
 impl OwnerLock {
     fn new(data_dir: Option<&std::path::Path>) -> Self {
         Self {
@@ -41,9 +57,15 @@ impl OwnerLock {
         }
     }
 
-    /// Whether this process holds the lock (taking it now if it is free).
-    fn hold(&self) -> bool {
-        use std::os::unix::fs::OpenOptionsExt;
+    /// Fast path once the lock is already held: no filesystem syscalls or blocking-pool hop.
+    fn is_held(&self) -> bool {
+        self.held.lock().is_ok_and(|h| h.is_some())
+    }
+
+    /// Cold-path open + `try_lock`, run on the blocking pool so filesystem syscalls never stall an
+    /// async worker thread. Refuses symlinks (`O_NOFOLLOW`), non-regular files (`is_file()`), and
+    /// FIFOs without blocking (`O_NONBLOCK`).
+    fn hold_blocking(&self) -> bool {
         let Some(path) = &self.path else {
             return false;
         };
@@ -53,26 +75,45 @@ impl OwnerLock {
         if held.is_some() {
             return true;
         }
-        let Ok(file) = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .open(path)
-        else {
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).truncate(false).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        no_follow(&mut options);
+        let Ok(file) = options.open(path) else {
             return false;
         };
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
+            return false;
+        }
         if file.try_lock().is_err() {
             return false;
         }
         *held = Some(file);
         true
     }
+
+    /// Whether this process holds the lock (taking it on the blocking pool on the cold path).
+    async fn hold(self: &Arc<Self>) -> bool {
+        if self.is_held() {
+            return true;
+        }
+        if self.path.is_none() {
+            return false;
+        }
+        let lock = Arc::clone(self);
+        tokio::task::spawn_blocking(move || lock.hold_blocking())
+            .await
+            .unwrap_or(false)
+    }
 }
 
 /// The runtime check of every local proof: Node provably absent, re-checked with a look of its own right now
-/// (#3275: the sampler's reading may predate a Node that just came back), and this process the one owner of the
-/// data directory.
+/// (#3275, #3259: the sampler's reading may predate a Node that just came back), and this process the one
+/// owner of the data directory.
 fn node_absent_with(
     presence: Arc<crate::node_presence::NodePresence>,
     lock: Arc<OwnerLock>,
@@ -80,7 +121,7 @@ fn node_absent_with(
     Arc::new(move || {
         let presence = Arc::clone(&presence);
         let lock = Arc::clone(&lock);
-        Box::pin(async move { presence.confirm_absent_now(PROOF_WAIT).await && lock.hold() })
+        Box::pin(async move { presence.confirm_absent_now(PROOF_WAIT).await && lock.hold().await })
     })
 }
 
@@ -267,5 +308,162 @@ mod tests {
     async fn no_data_directory_never_proves() {
         let presence = proven_absent().await;
         assert!(!node_absent_with(presence, Arc::new(OwnerLock::new(None)))().await);
+    }
+
+    /// #3393 review hardening: a planted symlink at `<data>/embedding-worker-owner.lock` (both
+    /// dangling and pointing to an existing regular file) is refused via `O_NOFOLLOW` without
+    /// creating or locking the target.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlink_owner_lock_is_refused_without_touching_target() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let presence = proven_absent().await;
+        let lock_path = dir.path().join(OWNER_LOCK);
+
+        // Case 1: dangling symlink.
+        let dangling_target = dir.path().join("outside-dangling");
+        symlink(&dangling_target, &lock_path).unwrap();
+        let lock = Arc::new(OwnerLock::new(Some(dir.path())));
+        let check = node_absent_with(Arc::clone(&presence), Arc::clone(&lock));
+        assert!(!check().await, "dangling symlink must be refused");
+        assert!(
+            !dangling_target.exists(),
+            "dangling target must not be created"
+        );
+        assert!(!lock.is_held());
+
+        // Case 2: symlink to an existing regular file.
+        std::fs::remove_file(&lock_path).unwrap();
+        let existing_target = dir.path().join("outside-existing");
+        std::fs::write(&existing_target, b"keep").unwrap();
+        symlink(&existing_target, &lock_path).unwrap();
+        assert!(!check().await, "symlink to regular file must be refused");
+        assert!(!lock.is_held());
+        // Target file remains unlocked and untouched.
+        let verify = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&existing_target)
+            .unwrap();
+        assert!(
+            verify.try_lock().is_ok(),
+            "symlink target must not be locked"
+        );
+        assert_eq!(std::fs::read(&existing_target).unwrap(), b"keep");
+    }
+
+    /// #3393 review hardening: a planted FIFO at `<data>/embedding-worker-owner.lock` is refused
+    /// immediately via `O_NONBLOCK` + `metadata().is_file()` without blocking, both with no reader
+    /// (`ENXIO`) and with an open reader (`is_file() == false`).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fifo_owner_lock_is_refused_without_blocking() {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let presence = proven_absent().await;
+        let lock_path = dir.path().join(OWNER_LOCK);
+        let status = std::process::Command::new("mkfifo")
+            .arg(&lock_path)
+            .status()
+            .unwrap();
+        assert!(status.success(), "mkfifo failed");
+
+        let lock = Arc::new(OwnerLock::new(Some(dir.path())));
+        let check = node_absent_with(Arc::clone(&presence), Arc::clone(&lock));
+
+        // Case 1: FIFO with no reader (O_WRONLY | O_NONBLOCK returns ENXIO immediately).
+        let res = tokio::time::timeout(Duration::from_secs(2), check())
+            .await
+            .unwrap();
+        assert!(!res, "FIFO without reader must be refused");
+        assert!(!lock.is_held());
+
+        // Case 2: FIFO with an open reader (open succeeds immediately, is_file() refuses it).
+        #[allow(clippy::cast_possible_wrap)]
+        let _reader = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+            .open(&lock_path)
+            .unwrap();
+        let res = tokio::time::timeout(Duration::from_secs(2), check())
+            .await
+            .unwrap();
+        assert!(!res, "FIFO with open reader must be refused by is_file()");
+        assert!(!lock.is_held());
+    }
+
+    /// #3259: front-only mode (`with_local_ownership().with_node_check(node_absent_with(...))`)
+    /// never trusts `NOEVIA_FRONT_ONLY=1` alone: it refuses `ownership`, `outbox_ready`, and
+    /// `media_ready` while Node answers OR while another front holds `OwnerLock`, and confirms
+    /// only when Node is provably absent AND this process holds `OwnerLock`.
+    #[tokio::test]
+    async fn front_only_ownership_guard_checks_node_presence_and_owner_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let presence = proven_absent().await;
+        let addr = presence.authority().to_owned();
+
+        let http_for = |p: Arc<NodePresence>, l: Arc<OwnerLock>| {
+            Http::new("http://127.0.0.1:9", None, "http://127.0.0.1:9", None)
+                .unwrap()
+                .with_local_ownership()
+                .with_node_check(node_absent_with(p, l))
+        };
+
+        // 1. Node answers on the upstream address -> front-only refuses all three proofs.
+        let node = tokio::net::TcpListener::bind(&addr).await.unwrap();
+        let lock_a = Arc::new(OwnerLock::new(Some(dir.path())));
+        let http_a = http_for(Arc::clone(&presence), Arc::clone(&lock_a));
+        assert!(http_a
+            .ownership("http://127.0.0.1:9", "t", "s")
+            .await
+            .is_err());
+        assert!(!http_a
+            .outbox_ready("http://127.0.0.1:9", "t", "s")
+            .await
+            .unwrap());
+        assert!(!http_a
+            .media_ready("http://127.0.0.1:9", "t", "s", true)
+            .await
+            .unwrap());
+        assert!(!lock_a.is_held(), "failed proof must not acquire OwnerLock");
+        drop(node);
+
+        // 2. Re-prove absence now that Node is stopped -> front A confirms and acquires OwnerLock.
+        presence.sample_once().await;
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            presence.sample_once().await;
+        }
+        assert!(http_a
+            .ownership("http://127.0.0.1:9", "t", "s")
+            .await
+            .is_ok());
+        assert!(http_a
+            .outbox_ready("http://127.0.0.1:9", "t", "s")
+            .await
+            .unwrap());
+        assert!(http_a
+            .media_ready("http://127.0.0.1:9", "t", "s", false)
+            .await
+            .unwrap());
+        assert!(lock_a.is_held());
+
+        // 3. A second front-only process on the same data directory is refused by OwnerLock.
+        let lock_b = Arc::new(OwnerLock::new(Some(dir.path())));
+        let http_b = http_for(Arc::clone(&presence), Arc::clone(&lock_b));
+        assert!(
+            http_b
+                .ownership("http://127.0.0.1:9", "t", "s")
+                .await
+                .is_err(),
+            "second front-only owner on same data dir must be refused"
+        );
+        assert!(!http_b
+            .outbox_ready("http://127.0.0.1:9", "t", "s")
+            .await
+            .unwrap());
+        assert!(!lock_b.is_held());
     }
 }
