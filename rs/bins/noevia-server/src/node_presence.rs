@@ -124,10 +124,7 @@ impl Shared {
 
     /// Whether the refusals seen so far were continuous (no look more than [`GAP`] apart), the latest one is
     /// fresh, and they have lasted the settle time.
-    fn absent_now(&self) -> bool {
-        let Ok(clock) = self.clock.lock() else {
-            return false;
-        };
+    fn is_absent(&self, clock: &Clock) -> bool {
         let now = Instant::now();
         match (clock.last_look, clock.since, clock.last) {
             (Some(Look::Refused), Some(since), Some(last)) => {
@@ -137,14 +134,19 @@ impl Shared {
         }
     }
 
+    fn absent_now(&self) -> bool {
+        let Ok(clock) = self.clock.lock() else {
+            return false;
+        };
+        self.is_absent(&clock)
+    }
+
     /// Not proven absent, and the latest look did not see Node answering.
     fn absence_unproven(&self) -> bool {
-        if self.absent_now() {
+        let Ok(clock) = self.clock.lock() else {
             return false;
-        }
-        self.clock
-            .lock()
-            .is_ok_and(|c| c.last_look != Some(Look::Present))
+        };
+        !self.is_absent(&clock) && clock.last_look != Some(Look::Present)
     }
 
     /// `Some(false)` when Node answered (or the look proved nothing): waiting for refusals is pointless.

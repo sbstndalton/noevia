@@ -427,10 +427,11 @@ pub async fn internal_op(app: Option<Arc<App>>, op: &str, raw: &[u8]) -> Respons
     }
     // Track R5: one MCP tool call (mcp_call.rs), behind NOEVIA_RUST_MCP_CALLS.
     if op == "call" {
-        let answer = crate::mcp_call::op(&app, &mcp, &body).await;
-        // sbstndalton/noevia#3327: the parse tree's copy of the call's Nextcloud credentials.
-        crate::mcp_call::scrub_request_body(&mut body);
-        return answer;
+        // sbstndalton/noevia#3327: `op` parses and scrubs `body`'s Nextcloud credentials synchronously
+        // before any `.await`; dropping `body` here keeps the scrubbed tree out of the awaited future.
+        let call = crate::mcp_call::op(&app, &mcp, &mut body);
+        drop(body);
+        return call.await;
     }
     mcp.sweep_once(&app).await;
     let user = word(&body, "user", 256);

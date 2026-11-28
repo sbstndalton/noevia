@@ -115,7 +115,7 @@ jobs:
       # the featureless server library, binaries and unit tests stay warning-free. (Its integration tests
       # need the shipped default feature set.)
       - name: cargo clippy noevia-server --no-default-features
-        if: steps.pkgs.outputs.any == true
+        if: steps.pkgs.outputs.any == 'true'
         run: |
           cargo clippy --locked -p noevia-server --no-default-features --lib --bins -- -D warnings
           cargo clippy --locked -p noevia-server --no-default-features --lib --profile test -- -D warnings
