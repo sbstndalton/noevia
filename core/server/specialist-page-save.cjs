@@ -57,7 +57,8 @@ function createPageSave({ store }) {
     try {
       // The call's write fence (tool-write-fence.cjs) is checked as the save is sent to the front, and its lease
       // travels with it: the front checks it again right before it writes the page.
-      res = await writeFence.send((lease) => store.specialistPageSave({
+      // noevia#3059: only to a front that enforces the lease (tool-write-fence.cjs delegate).
+      res = await writeFence.delegate((lease) => store.specialistPageSave({
         user: userId, projectId: project.id, chatId: chatKey,
         ...(args.spaceId ? { spaceId: args.spaceId } : {}), title: args.title, content: args.content, ...writeFence.field(lease),
       }));

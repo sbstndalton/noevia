@@ -149,8 +149,11 @@ async fn redirect_is_refused_and_the_second_origin_sees_nothing() {
         }
     });
 
+    // No proxy discovery: an HTTP proxy configured on the runner must not intercept the
+    // synthetic loopback request before it reaches origin A.
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
         .build()
         .unwrap();
     let engine = EngineCompletion::new(Loopback {

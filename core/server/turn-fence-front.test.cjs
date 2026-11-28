@@ -642,8 +642,9 @@ test('#3232: concurrent renewals across distinct chats are capped (fail closed a
 });
 
 test('every write executor sends through tool-write-fence.cjs send() (a bypass fails this)', () => {
-  const sites = [['toolboxes.cjs', /fence\.send\(/], ['gdrive-tools.cjs', /writeFence\.send\(/], ['mcp-wiring.cjs', /tool-write-fence\.cjs'\)\.send\(/],
-    ['mcp-wiring.cjs', /writeFence\.send\(\(lease\) => nativeCalls\.call/], ['specialist-page-save.cjs', /writeFence\.send\(\(lease\) => store\.specialistPageSave/],
+  // noevia#3059: a write delegated to the front goes through delegate() (send() behind the front capability check).
+  const sites = [['toolboxes.cjs', /fence\.send\(/], ['gdrive-tools.cjs', /writeFence\.delegate\(\(lease\) => askNative\('tool'/], ['mcp-wiring.cjs', /tool-write-fence\.cjs'\)\.send\(/],
+    ['mcp-wiring.cjs', /writeFence\.delegate\(\(lease\) => nativeCalls\.call/], ['specialist-page-save.cjs', /writeFence\.delegate\(\(lease\) => store\.specialistPageSave/],
     ['gdrive-broker.cjs', /tool-write-fence\.cjs'\)\.send\(outbound\)/]];
   for (const [file, re] of sites) assert.match(fs.readFileSync(path.join(__dirname, file), 'utf8'), re, file);
 });

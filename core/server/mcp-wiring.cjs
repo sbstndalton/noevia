@@ -625,7 +625,8 @@ function createMcpWiring({
       // The call's write fence (tool-write-fence.cjs) is checked as the call is sent to the front, and its lease
       // travels with it: the front checks it again right before each tools/call it sends, each retry included.
       const writeFence = require('./tool-write-fence.cjs');
-      answer = await writeFence.send((lease) => nativeCalls.call({ ...payload, ...writeFence.field(lease) }, { signal }));
+      // noevia#3059: a write goes only to a front that enforces the lease (a read is sent either way).
+      answer = await writeFence.delegate((lease) => nativeCalls.call({ ...payload, ...writeFence.field(lease) }, { signal }), { write: payload.write });
       if (writeFence.refusedByFront(answer)) throw writeFence.closed();
     } catch (err) {
       if (err?.code === require('./tool-write-fence.cjs').CODE) throw err;

@@ -1,4 +1,7 @@
 'use strict';
+// noevia#3059: these fakes stand in for the current front, which enforces the writeFence lease (rust-write-fence-v1)
+// and is confirmed so by the web supervisor; tool-write-fence.test (frontUnfenced) covers an older front.
+process.env.NOEVIA_FRONT_WRITE_FENCE = '1';
 const skipWasm = !require('node:fs').existsSync(process.env.DAV_PARSE_WASM || require('./dav-parse-wasm.cjs').DEFAULT_WASM) && process.env.DAV_PARSE_WASM_REQUIRED !== '1' && 'dav-parse.wasm not built';
 // Guards a wrong test signature (options passed twice makes node:test take the second object as the body, so the body never runs and the
 // test reports ok): when the module is there, every guarded body must have run.

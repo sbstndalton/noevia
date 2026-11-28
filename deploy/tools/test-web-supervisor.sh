@@ -46,6 +46,7 @@ echo "\$name LCLAIM=\${NOEVIA_LEGACY_CLAIM_BIN:-}" >> "$work/log"
 echo "\$name PID=\$\$" >> "$work/log"
 echo "\$name START=\${NOEVIA_START_ID-unset}" >> "$work/log"
 echo "\$name TFENCE=\${NOEVIA_RUST_TURN_FENCE-unset}" >> "$work/log"
+echo "\$name WFENCE=\${NOEVIA_FRONT_WRITE_FENCE:-}" >> "$work/log"
 echo "\$name KCONF=\${NOEVIA_FRONT_CLIENT_IP:-}" >> "$work/log"
 trap 'echo "\$name TERM" >> "$work/log"; if [ "\$name" = front ] && [ "\${STUB_FRONT_STUCK:-}" = 1 ]; then while :; do sleep 0.05; done; fi; if [ "\$name" = front ] && [ "\${STUB_FRONT_DRAIN:-}" = 1 ]; then sleep 0.15; echo "front JOINED" >> "$work/log"; fi; if [ "\$name" = node ] && [ "\${STUB_NODE_DRAIN:-}" = 1 ]; then sleep 3; echo "node HOOKS-DONE" >> "$work/log"; fi; exit 0' TERM
 # The supervisor TERMs the survivor as soon as one child exits. A front told to die at once would
@@ -341,6 +342,15 @@ check "a front with client-address-header confirms the client address to Node on
 reset; touch "$work/die-front"
 run NOEVIA_FRONT_CLIENT_IP=1 >/dev/null 2>"$work/err"
 check "a front without it leaves Node unconfirmed (an inherited value is dropped) and still starts" 'grep -q "^node KCONF=$" "$work/log" && grep -q "no client-address-header" "$work/err"'
+
+# The write fence (noevia#3059): Node delegates approved writes to the front only when the front reports
+# rust-write-fence-v1 (it checks the writeFence lease before every effect); an older front gets none.
+reset; touch "$work/die-front"
+run STUB_FEATURES="$BASE_FEATURES rust-write-fence-v1" >/dev/null 2>&1
+check "a front with rust-write-fence-v1 confirms the write fence to Node only" 'grep -q "^node WFENCE=1$" "$work/log" && grep -q "^front WFENCE=$" "$work/log"'
+reset; touch "$work/die-front"
+run NOEVIA_FRONT_WRITE_FENCE=1 >/dev/null 2>"$work/err"
+check "a front without it leaves Node's delegated writes refused (an inherited value is dropped) and still starts" 'grep -q "^node WFENCE=$" "$work/log" && grep -q "no rust-write-fence-v1" "$work/err"'
 
 # #2027: only the verified front can be supplied as the filesystem claim helper.
 reset; touch "$work/die-front"

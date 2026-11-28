@@ -1,4 +1,7 @@
 'use strict';
+// noevia#3059: these fakes stand in for the current front, which enforces the writeFence lease (rust-write-fence-v1)
+// and is confirmed so by the web supervisor; tool-write-fence.test (frontUnfenced) covers an older front.
+process.env.NOEVIA_FRONT_WRITE_FENCE = '1';
 // #2446 slice 4b: the registration of `space_page_save` (specialist-page-save.cjs): offered only in a coworker's
 // hidden project, a write that is never standing-approved, and a thin call to the front that carries the
 // conversation's ids. The grants and limits are the front's (noevia-rs server-specialists tools.rs).

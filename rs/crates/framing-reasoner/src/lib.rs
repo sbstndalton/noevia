@@ -35,7 +35,11 @@
 //!   (Node resolves or fails on it further on; a caller falls back either way).
 //! - D4 a non-2xx reply's body is cancelled here; Node leaves it unread.
 //! - D5 redirects are refused (a compatibility change): Node's `fetch` follows a 3xx to wherever
-//!   `Location` points, carrying the provider headers and the body along. The native completion
+//!   `Location` points under the Fetch standard's default redirect rules. A 301 or 302 answer to
+//!   the POST (and any 303) is re-sent as a GET with no body; a 307 or 308 re-sends the POST with
+//!   its body. On a change of origin `fetch` drops the `Authorization` header, while the other
+//!   provider headers are carried along (an `x-api-key` style header still reaches the new
+//!   origin). The native completion
 //!   does not follow: the transport injected through [`CompletionDeps::fetch`] must not follow
 //!   redirects, and a 3xx it hands back is [`CompletionError::Status`] (no follow, no retry), so
 //!   neither the provider authorization header nor the request body ever reaches the second
