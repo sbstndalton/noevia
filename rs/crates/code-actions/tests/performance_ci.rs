@@ -24,8 +24,47 @@ fn rust_job(workflow: &str) -> Result<&str, String> {
     Ok(rest.get(..end).unwrap_or(rest))
 }
 
+/// Whether a line of the job uses a YAML anchor (`&name`), alias (`*name`) or merge key (`<<:`), which could
+/// bring in a job-level `if:` or `continue-on-error:` without the key appearing at its indent (#3136). The
+/// guard reads the workflow as text, so the rust job may use none of them.
+fn yaml_indirection(line: &str) -> bool {
+    let item = line.trim_start();
+    if item.starts_with('#') {
+        return false;
+    }
+    let item = item.strip_prefix('-').map_or(item, str::trim_start);
+    if item.starts_with('&')
+        || item.starts_with('*')
+        || item.contains("<<:")
+        || item.contains("<< :")
+    {
+        return true;
+    }
+    // `key: &anchor`, `key: *alias`, also after a flow mapping's `{` or `,`; shell text such as
+    // `echo "a: *b"` has no plain key before its colon.
+    item.match_indices(':').any(|(at, _)| {
+        let value = item.get(at + 1..).unwrap_or("");
+        let v = value.trim_start();
+        if !value.starts_with(' ') || !(v.starts_with('&') || v.starts_with('*')) {
+            return false;
+        }
+        let before = item.get(..at).unwrap_or("");
+        let key = before.rsplit(['{', ',']).next().unwrap_or(before).trim();
+        !key.is_empty()
+            && key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '"' | '\''))
+    })
+}
+
 fn check(workflow: &str) -> Result<(), String> {
     let rust = rust_job(workflow)?;
+    if let Some(line) = rust.lines().find(|line| yaml_indirection(line)) {
+        return Err(format!(
+            "Rust job cannot use YAML anchors, aliases or merge keys: {}",
+            line.trim()
+        ));
+    }
     let (_, steps) = rust
         .split_once("    steps:\n")
         .ok_or("Rust job has no steps")?;
@@ -132,4 +171,130 @@ fn guard_rejects_conditions_that_can_skip_qualification() {
     }
     let missing = WORKFLOW.replacen(&step, "", 1);
     rejected(&missing, "missing phase");
+}
+
+/// #3130: comments of any indent inside the qualification step keep it in scope, and a comment in an
+/// unconditional step (the qualification or an earlier one) is not mistaken for a condition.
+#[test]
+fn comments_neither_end_the_step_nor_condition_it() {
+    let step = format!("{STEP_NAME}\n{STEP_RUN}\n");
+    assert!(WORKFLOW.contains(&step), "fixture drifted");
+    for comment in [
+        "    # less indented than the step\n",
+        "      # at the step's dash\n",
+        "# at column zero\n",
+        "          # deeper\n",
+    ] {
+        // A comment, then a conditional key of the same step: still the step's key.
+        for key in [
+            "        if: github.event_name == 'push'\n",
+            "        continue-on-error: true\n",
+        ] {
+            let workflow = WORKFLOW.replacen(
+                &step,
+                &format!("{STEP_NAME}\n{STEP_RUN}\n{comment}{key}"),
+                1,
+            );
+            let problem = rejected(&workflow, &format!("{comment}{key}"));
+            assert!(problem.contains("must be unconditional"), "{problem}");
+            let workflow = WORKFLOW.replacen(
+                &step,
+                &format!("{STEP_NAME}\n{comment}{key}{STEP_RUN}\n"),
+                1,
+            );
+            rejected(&workflow, &format!("{comment}{key}"));
+        }
+        // A comment in the otherwise unconditional step, before or after its run line: accepted.
+        for body in [
+            format!("{STEP_NAME}\n{comment}{STEP_RUN}\n"),
+            format!("{STEP_NAME}\n{STEP_RUN}\n{comment}"),
+        ] {
+            let workflow = WORKFLOW.replacen(&step, &body, 1);
+            check(&workflow).unwrap_or_else(|problem| panic!("{comment:?}: {problem}"));
+        }
+        // A comment in an earlier, unrelated step: accepted, and a condition there is that step's own.
+        let debug = "run: cargo test --locked --workspace";
+        let Some(at) = WORKFLOW.find(debug) else {
+            panic!("debug suite missing from the fixture");
+        };
+        let line_start = WORKFLOW[..at].rfind('\n').map_or(0, |n| n + 1);
+        let workflow = format!(
+            "{}{comment}{}",
+            &WORKFLOW[..line_start],
+            &WORKFLOW[line_start..]
+        );
+        check(&workflow).unwrap_or_else(|problem| panic!("earlier step {comment:?}: {problem}"));
+    }
+}
+
+/// #3136: an anchor, alias or merge key in the rust job could carry a job-level `if:` or
+/// `continue-on-error:` the text scan cannot see, so the guard refuses them.
+#[test]
+fn guard_refuses_yaml_anchors_aliases_and_merge_keys_in_the_job() {
+    let routing = format!("    {ROUTING_ONLY_IF}\n");
+    assert!(WORKFLOW.contains(&routing), "fixture drifted");
+    for (case, replacement) in [
+        ("merge key", format!("{routing}    <<: *skippable\n")),
+        (
+            "spaced merge key",
+            format!("{routing}    << : *skippable\n"),
+        ),
+        (
+            "flow merge key",
+            format!("{routing}    env: {{ <<: *skippable }}\n"),
+        ),
+        (
+            "aliased key",
+            format!("{routing}    continue-on-error: *yes\n"),
+        ),
+        (
+            "anchored key",
+            "    if: &routing ${{ !cancelled() }}\n".to_string(),
+        ),
+        (
+            "aliased mapping",
+            format!("{routing}    strategy: *matrix\n"),
+        ),
+        (
+            "aliased flow value",
+            format!("{routing}    env: {{ A: 1, B: *b }}\n"),
+        ),
+    ] {
+        let workflow = WORKFLOW.replacen(&routing, &replacement, 1);
+        let problem = rejected(&workflow, case);
+        assert!(
+            problem.contains("anchors, aliases or merge keys"),
+            "{case}: {problem}"
+        );
+    }
+    // In the steps too: an aliased step or a merged step body.
+    let step = format!("{STEP_NAME}\n{STEP_RUN}\n");
+    for (case, extra) in [
+        ("aliased step", "      - *conditional\n"),
+        (
+            "anchored step",
+            "      - &later\n        name: x\n        run: true\n",
+        ),
+        (
+            "merged step body",
+            "      - name: x\n        <<: *conditional\n        run: true\n",
+        ),
+    ] {
+        let workflow = WORKFLOW.replacen(&step, &format!("{step}{extra}"), 1);
+        let problem = rejected(&workflow, case);
+        assert!(
+            problem.contains("anchors, aliases or merge keys"),
+            "{case}: {problem}"
+        );
+    }
+    // Shell text that only looks like YAML syntax is not refused.
+    for text in [
+        "echo a && echo b",
+        "ls *.rs",
+        "cat <<EOF",
+        "echo \"key: *glob\"",
+    ] {
+        assert!(!yaml_indirection(&format!("        run: {text}")), "{text}");
+    }
+    assert!(!yaml_indirection("      # <<: *commented out"));
 }

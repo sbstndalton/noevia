@@ -213,6 +213,35 @@ class Synthetic(unittest.TestCase):
                                     check=True).stdout
             self.assertTrue(name == "stable" or name in listed.split(), (name, listed))
 
+    def test_no_installed_toolchains_is_not_a_toolchain(self):
+        # #3160: rustup's "no installed toolchains" (exit 0) must not become RUSTUP_TOOLCHAIN=no.
+        for listing in ["", "\n", "no installed toolchains\n", "  no installed toolchains  \n",
+                        "No installed toolchains\n", "error: weird output: not a name\n"]:
+            self.assertIsNone(changed_areas.toolchain_from_list(listing), repr(listing))
+        pinned = "1.92.0-x86_64-unknown-linux-gnu (default)\n"
+        self.assertEqual(changed_areas.toolchain_from_list(pinned), "1.92.0-x86_64-unknown-linux-gnu")
+        self.assertEqual(changed_areas.toolchain_from_list("nightly-x86_64-unknown-linux-gnu\n"
+                                                           "stable-x86_64-unknown-linux-gnu (default)\n"), "stable")
+        self.assertEqual(changed_areas.toolchain_from_list("1.90.0-x86_64-unknown-linux-gnu\n"
+                                                           "1.92.0-x86_64-unknown-linux-gnu (active, default)\n"),
+                         "1.92.0-x86_64-unknown-linux-gnu")
+
+    def test_installed_toolchain_reads_rustups_list(self):
+        from unittest import mock
+        def fake(stdout, code=0):
+            changed_areas.installed_toolchain.cache_clear()
+            return mock.patch.object(changed_areas.subprocess, "run",
+                                     return_value=subprocess.CompletedProcess(["rustup"], code, stdout, ""))
+        self.addCleanup(changed_areas.installed_toolchain.cache_clear)
+        with fake("no installed toolchains\n"):
+            self.assertIsNone(changed_areas.installed_toolchain())
+        with fake(""):
+            self.assertIsNone(changed_areas.installed_toolchain())
+        with fake("stable-x86_64-unknown-linux-gnu (default)\n", code=1):
+            self.assertIsNone(changed_areas.installed_toolchain())
+        with fake("1.92.0-x86_64-unknown-linux-gnu (default)\n"):
+            self.assertEqual(changed_areas.installed_toolchain(), "1.92.0-x86_64-unknown-linux-gnu")
+
 
 
 class WorkflowCachePolicy(unittest.TestCase):

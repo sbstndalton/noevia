@@ -5,16 +5,44 @@
 // current file plus one rotated file, each at most `maxBytes`. Never throws into a chat turn.
 const fs = require('node:fs'), path = require('node:path');
 
-function createDecisionLog({ dir, name = 'system-one-decisions.jsonl', maxBytes = 1024 * 1024, now = () => new Date(), echo = console.info } = {}) {
-  const file = path.join(dir, name);
+// One writer at a time across processes (#3102). The front (noevia-server, chat_framing_native.rs
+// `decision_log`) appends to the same file and rotates to the same backup. Both create `<file>.lock`
+// exclusively (O_CREAT|O_EXCL) around the size check, the rotation and the append, so two rotations near
+// the cap can never move a fresh file over the backup. A lock older than LOCK_STALE_MS (its writer died
+// holding it) is broken. A writer that cannot take the lock within LOCK_WAIT_MS still appends its line but
+// never rotates: the line is kept and the backup is never replaced unlocked.
+const LOCK_SUFFIX = '.lock', LOCK_WAIT_MS = 250, LOCK_STALE_MS = 5000;
+const pause = (() => { const cell = new Int32Array(new SharedArrayBuffer(4)); return (ms) => Atomics.wait(cell, 0, 0, ms); })();
+
+/** Takes `lock` (true) or gives up after `wait` ms (false); never throws. */
+function takeLock(lock, { wait = LOCK_WAIT_MS, stale = LOCK_STALE_MS } = {}) {
+  const until = Date.now() + wait;
+  for (;;) {
+    try {
+      const fd = fs.openSync(lock, 'wx', 0o600);
+      try { fs.writeSync(fd, String(process.pid)); } catch { /* the name is the lock */ } finally { fs.closeSync(fd); }
+      return true;
+    } catch (e) { if (e.code !== 'EEXIST') return false; }
+    try { if (Date.now() - fs.lstatSync(lock).mtimeMs > stale) { fs.unlinkSync(lock); continue; } }
+    catch { /* released meanwhile, or not ours to break */ }
+    if (Date.now() >= until) return false;
+    pause(1);
+  }
+}
+
+function createDecisionLog({ dir, name = 'system-one-decisions.jsonl', maxBytes = 1024 * 1024, now = () => new Date(), echo = console.info, lockWaitMs = LOCK_WAIT_MS } = {}) {
+  const file = path.join(dir, name), lock = file + LOCK_SUFFIX;
   return function record(kind, entry) {
     try { echo?.(`[system-one] ${kind}`, JSON.stringify(entry)); } catch { /* console gone */ }
+    let held = false;
     try {
       const line = JSON.stringify({ at: now().toISOString(), kind, ...entry }) + '\n';
+      held = takeLock(lock, { wait: lockWaitMs });
       let size = 0; try { size = fs.statSync(file).size; } catch { /* first write */ }
-      if (size + line.length > maxBytes) fs.renameSync(file, `${file}.1`);
+      if (held && size + line.length > maxBytes) fs.renameSync(file, `${file}.1`);
       fs.appendFileSync(file, line, { mode: 0o600 });
     } catch { /* a full disk must not break a chat */ }
+    finally { if (held) { try { fs.unlinkSync(lock); } catch { /* already gone */ } } }
   };
 }
 
@@ -43,7 +71,7 @@ function summarize(lines) {
   return out;
 }
 
-module.exports = { createDecisionLog, summarize };
+module.exports = { createDecisionLog, summarize, takeLock, LOCK_SUFFIX, LOCK_STALE_MS };
 
 if (require.main === module) {
   // node decision-log.cjs /app/server/ui-data  → a summary, no individual rows printed.

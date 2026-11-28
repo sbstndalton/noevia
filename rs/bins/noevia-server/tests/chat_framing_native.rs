@@ -713,3 +713,144 @@ fn a_planted_fifo_never_blocks_a_read_or_a_write() {
         .expect("no open blocked");
     assert!(!kept && !wrote);
 }
+
+/// The lockfile core's decision-log.cjs takes too (#3102): held by a live writer, the line is still
+/// appended but nothing rotates; left behind by a dead one (stale), it is broken and the rotation runs.
+#[test]
+fn the_decision_log_rotates_only_under_the_shared_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(fx::DECISION_FILE);
+    let backup = dir.path().join(format!("{}.1", fx::DECISION_FILE));
+    let lock = dir
+        .path()
+        .join(format!("{}{}", fx::DECISION_FILE, fx::DECISION_LOCK_SUFFIX));
+    std::fs::write(&file, vec![b'x'; fx::DECISION_MAX_BYTES - 10]).unwrap();
+    std::fs::write(&lock, "1").unwrap();
+    let entry = wtf16::parse(r#"{"selected":"fast"}"#).unwrap();
+    fx::decision_log(dir.path(), "route", &entry);
+    assert!(!backup.exists(), "no rotation without the lock");
+    assert!(std::fs::read_to_string(&file)
+        .unwrap()
+        .ends_with("\"kind\":\"route\",\"selected\":\"fast\"}\n"));
+    assert!(lock.exists(), "another writer's lock is left alone");
+    let old = std::time::SystemTime::now() - fx::DECISION_LOCK_STALE - Duration::from_secs(1);
+    std::fs::File::options()
+        .write(true)
+        .open(&lock)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    fx::decision_log(dir.path(), "route", &entry);
+    assert!(backup.exists(), "rotated once the stale lock was broken");
+    assert!(!lock.exists(), "released");
+}
+
+/// #3102 boundary: core (node processes running core/server/decision-log.cjs) and this process (threads)
+/// write at once right at the cap. Exactly one rotation; the backup keeps every line it had; every record
+/// is kept once, as a whole line; no lock is left behind.
+#[test]
+fn core_and_the_front_rotating_at_once_keep_every_record() {
+    const WORKER: &str = r"
+const { createDecisionLog } = require(process.argv[1]);
+const [dir, id, n, startAt] = process.argv.slice(2);
+const log = createDecisionLog({ dir, echo: null });
+while (Date.now() < Number(startAt)) { /* start together */ }
+for (let i = 0; i < Number(n); i++) log('route', { w: 'node' + id, i: String(i) });
+";
+    let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../core/server/decision-log.cjs");
+    assert!(
+        core.exists(),
+        "core's decision-log.cjs at {}",
+        core.display()
+    );
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("skipped: no node on PATH to run core's writer");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(fx::DECISION_FILE);
+    let fill = "{\"kind\":\"fill\"}\n";
+    let fills = (fx::DECISION_MAX_BYTES - 200) / fill.len();
+    std::fs::write(&file, fill.repeat(fills)).unwrap();
+    let (procs, threads, each) = (4, 4, 150);
+    let now_ms = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    };
+    let start_at = now_ms() + 1500;
+    let children: Vec<_> = (0..procs)
+        .map(|id| {
+            std::process::Command::new("node")
+                .arg("-e")
+                .arg(WORKER)
+                .arg(&core)
+                .arg(dir.path())
+                .arg(id.to_string())
+                .arg(each.to_string())
+                .arg(start_at.to_string())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    std::thread::scope(|s| {
+        for t in 0..threads {
+            let dir = dir.path();
+            s.spawn(move || {
+                while now_ms() < start_at {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                for i in 0..each {
+                    let entry = wtf16::parse(&format!(r#"{{"w":"rs{t}","i":"{i}"}}"#)).unwrap();
+                    fx::decision_log(dir, "route", &entry);
+                }
+            });
+        }
+    });
+    for mut c in children {
+        assert!(c.wait().unwrap().success(), "core's writer exited cleanly");
+    }
+    let backup =
+        std::fs::read_to_string(dir.path().join(format!("{}.1", fx::DECISION_FILE))).unwrap();
+    let current = std::fs::read_to_string(&file).unwrap();
+    assert!(backup.len() <= fx::DECISION_MAX_BYTES && current.len() <= fx::DECISION_MAX_BYTES);
+    let mut seen = std::collections::HashMap::<String, usize>::new();
+    let mut kept_fills = 0;
+    for raw in backup.lines().chain(current.lines()) {
+        let line = wtf16::parse(raw).unwrap_or_else(|_| panic!("a whole line: {raw:?}"));
+        if line.get("kind").as_str() == Some("fill") {
+            kept_fills += 1;
+            continue;
+        }
+        let key = format!(
+            "{}:{}",
+            line.get("w").as_str().unwrap(),
+            line.get("i").as_str().unwrap()
+        );
+        *seen.entry(key).or_default() += 1;
+    }
+    assert_eq!(kept_fills, fills, "the rotated file was never replaced");
+    for w in (0..procs)
+        .map(|id| format!("node{id}"))
+        .chain((0..threads).map(|t| format!("rs{t}")))
+    {
+        for i in 0..each {
+            assert_eq!(
+                seen.get(&format!("{w}:{i}")),
+                Some(&1),
+                "record {w}:{i} kept once"
+            );
+        }
+    }
+    assert_eq!(seen.len(), (procs + threads) * each);
+    assert!(!dir
+        .path()
+        .join(format!("{}{}", fx::DECISION_FILE, fx::DECISION_LOCK_SUFFIX))
+        .exists());
+}

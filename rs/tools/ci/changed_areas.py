@@ -69,11 +69,30 @@ def installed_toolchain():
         r = subprocess.run(["rustup", "toolchain", "list"], capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    names = [line.split()[0] for line in r.stdout.splitlines() if line.strip()] if r.returncode == 0 else []
+    return toolchain_from_list(r.stdout) if r.returncode == 0 else None
+
+
+TOOLCHAIN_NAME = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def toolchain_from_list(listing):
+    """The toolchain to name from `rustup toolchain list` output, or None when it lists none.
+
+    rustup prints `no installed toolchains` (exit 0) when there are none (#3160): that line, and any
+    line whose first word is not a toolchain name, is skipped rather than read as a toolchain "no".
+    """
+    rows = []
+    for line in listing.splitlines():
+        words = line.split()
+        if not words or line.strip().lower().startswith("no installed"):
+            continue
+        if TOOLCHAIN_NAME.fullmatch(words[0]):
+            rows.append((words[0], "default" in line[line.index(words[0]) + len(words[0]):]))
+    names = [name for name, _ in rows]
     for name in names:
         if name == "stable" or name.startswith("stable-"):
             return "stable"
-    defaults = [line.split()[0] for line in r.stdout.splitlines() if "default" in line]
+    defaults = [name for name, default in rows if default]
     return (defaults or names or [None])[0]
 
 

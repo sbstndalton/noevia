@@ -23,9 +23,10 @@
 //!   the configuration it installed at start-up). A file that is missing falls back to the environment
 //!   as core's seeded configuration does; a damaged one keeps `unavailable` as core's stand-in does; a
 //!   seeded value core refused at start-up and still holds back is not known here.
-//! - D2 the decision log has two writers (core for its own turns, this process for native ones), each
-//!   appending whole lines; a rotation racing the other writer's append may put that one line in the
-//!   rotated file.
+//! - D2 the decision log has two writers (core for its own turns, this process for native ones). Both
+//!   take the same lockfile (`system-one-decisions.jsonl.lock`, created exclusively; decision-log.cjs
+//!   `takeLock`) around the size check, the rotation and the append (#3102), so concurrent rotations
+//!   near the cap never move a fresh file over the backup.
 //! - D4 a packet the validator refuses for its schema is logged with its reason only, not core's `detail`
 //!   (`path: rule`, whose path names keys the model wrote).
 //! - D3 the load guard is [`crate::model_maint`]'s `load_decision` (core's own guard over its bridge
@@ -49,6 +50,10 @@ use crate::App;
 /// decision-log.cjs defaults.
 pub const DECISION_FILE: &str = "system-one-decisions.jsonl";
 pub const DECISION_MAX_BYTES: usize = 1024 * 1024;
+/// decision-log.cjs `LOCK_SUFFIX`, `LOCK_WAIT_MS` and `LOCK_STALE_MS`: the lockfile both writers share.
+pub const DECISION_LOCK_SUFFIX: &str = ".lock";
+pub const DECISION_LOCK_WAIT: Duration = Duration::from_millis(250);
+pub const DECISION_LOCK_STALE: Duration = Duration::from_secs(5);
 
 /// framing-reasoner.cjs.
 pub const KINDS: [&str; 2] = ["search", "action"];
@@ -126,9 +131,12 @@ pub fn decision_log(dir: &Path, kind: &str, entry: &JValue) {
     let line = decision_line(now_ms(), kind, entry);
     let _held = file_lock();
     let file = dir.join(DECISION_FILE);
+    // Core's writer too (#3102): without the lock the line is still appended, but nothing rotates.
+    let shared = take_decision_lock(&dir.join(format!("{DECISION_FILE}{DECISION_LOCK_SUFFIX}")));
     let size = std::fs::symlink_metadata(&file).map_or(0, |m| m.len() as usize);
     // `line.length`: UTF-16 units, as core counts them.
-    if size + line.encode_utf16().count() > DECISION_MAX_BYTES
+    if shared.is_some()
+        && size + line.encode_utf16().count() > DECISION_MAX_BYTES
         && std::fs::rename(&file, dir.join(format!("{DECISION_FILE}.1"))).is_err()
     {
         return;
@@ -136,8 +144,50 @@ pub fn decision_log(dir: &Path, kind: &str, entry: &JValue) {
     let _ = append_0600(&file, line.as_bytes());
 }
 
+/// The decision log's lockfile, held until dropped (decision-log.cjs `takeLock`).
+struct DecisionLock(std::path::PathBuf);
+
+impl Drop for DecisionLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Creates `lock` exclusively (never through a planted link), waiting up to [`DECISION_LOCK_WAIT`]; a lock
+/// older than [`DECISION_LOCK_STALE`] (its writer died holding it) is broken. `None` when not taken.
+fn take_decision_lock(lock: &Path) -> Option<DecisionLock> {
+    let until = std::time::Instant::now() + DECISION_LOCK_WAIT;
+    loop {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        match options.open(lock) {
+            Ok(mut f) => {
+                let _ = write!(f, "{}", std::process::id());
+                return Some(DecisionLock(lock.to_path_buf()));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return None,
+        }
+        let stale = std::fs::symlink_metadata(lock)
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > DECISION_LOCK_STALE));
+        if stale && std::fs::remove_file(lock).is_ok() {
+            continue;
+        }
+        if std::time::Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// One writer at a time in this process for the trace and decision files: a rotation never races this
-/// process's own append (core appends its own turns' lines unlocked, as before: D2).
+/// process's own append (core is kept in step by the decision log's lockfile: D2).
 static FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn file_lock() -> std::sync::MutexGuard<'static, ()> {
