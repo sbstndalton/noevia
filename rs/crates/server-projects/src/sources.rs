@@ -67,10 +67,13 @@ pub(crate) fn open_text(
         openat(&root, "project-sources", flags, Mode::empty()).map_err(|_| TextUnavailable)?;
     let project =
         openat(&sources, id.as_str(), flags, Mode::empty()).map_err(|_| TextUnavailable)?;
+    // NONBLOCK: a FIFO (or other special file) planted at `<ref>.txt` opens at once instead of
+    // waiting for a writer, so the caller's `is_file()` check refuses it and no blocking-pool thread
+    // hangs (`GET .../sources/text`, `GET /api/workspace/search`). A regular file ignores the flag.
     let fd = openat(
         &project,
         format!("{reference}.txt"),
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
         Mode::empty(),
     )
     .map_err(|_| TextUnavailable)?;
@@ -112,10 +115,11 @@ pub fn text_readable(dir: &std::path::Path, project: &str, reference: &str) -> O
         Ok(fd) => fd,
         Err(e) => return gone(e),
     };
+    // NONBLOCK, as in [`open_text`]: a FIFO here never holds the scan.
     match openat(
         &project,
         format!("{reference}.txt"),
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
         Mode::empty(),
     ) {
         Ok(_) => Some(true),
@@ -190,6 +194,41 @@ pub fn get(ctx: Ctx<'_>, raw_project: &str, name: Option<&str>) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A FIFO at `<ref>.txt` (no writer) opens at once and is refused by the `is_file()` check: no read
+    /// waits for a writer. Run on a thread with a deadline, so a regression fails instead of hanging.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_fifo_text_file_is_refused_at_once_instead_of_blocking(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("project-sources").join("project1");
+        std::fs::create_dir_all(&source)?;
+        let reference = "b".repeat(64);
+        let fifo = source.join(format!("{reference}.txt"));
+        use rustix::fs::{mknodat, FileType, Mode, CWD};
+        mknodat(CWD, &fifo, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0)?;
+        let dir = root.path().to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let opened = open_text(&dir, "project1", &reference)
+                .map(|f| f.metadata().map(|m| m.is_file()).ok());
+            let read = text(
+                &dir,
+                "project1",
+                &JValue::obj([("textRef", JValue::Str(reference.clone()))]),
+            );
+            let readable = text_readable(&dir, "project1", &reference);
+            let _ = tx.send((opened, read, readable));
+        });
+        let (opened, read, readable) = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .map_err(|_| "opening a FIFO blocked")?;
+        assert_eq!(opened, Ok(Some(false)), "opened, and not a regular file");
+        assert_eq!(read, Err(TextUnavailable));
+        assert_eq!(readable, Some(true));
+        Ok(())
+    }
     #[test]
     fn original_source_contract_keeps_pointer_and_refuses_symlink_and_internal(
     ) -> Result<(), Box<dyn std::error::Error>> {

@@ -13,7 +13,10 @@
 //!   write's use of a grant and every revoke of it are ordered). The answer is a [`DispatchFence`]: open only
 //!   within the dispatch window measured from when the redeem was asked, while the chat was not revoked since
 //!   the check's mark, the account had no project-wide revoke, no revoke is pending, and until it is retired.
-//!   The executor asks it right before every outbound effect.
+//!   The executor asks it right before every outbound effect. noevia#3293: the window covers the redeem up to
+//!   the call's dispatch ([`DispatchFence::dispatch`], asked as the runner hands the call to its executor), not
+//!   the executor's own connect, token and read time before its write: once dispatched, the clock bound is
+//!   [`DISPATCHED_MAX`] (the executor's own budgets end it sooner), while every revoke still closes it at once.
 //! - **revoke** ([`Desk::revoke`]): recorded before anything is asked, so a check racing it is already denied;
 //!   an unconfirmed revoke stays recorded, shadows every grant of that chat and is retried with a bounded
 //!   backoff, one try at a time; a confirmation clears the record only if it covers its newest revoke; the
@@ -41,8 +44,16 @@ pub const STARTUP_LOG: &str =
 pub const RETRY_FIRST: Duration = Duration::from_secs(1);
 pub const RETRY_MAX: Duration = Duration::from_secs(60);
 /// Unconfirmed revokes held at once. Past it every grant check is denied until the oldest could have lapsed
-/// (fail closed: the card asks).
+/// (fail closed: the card asks). noevia#3294: a record exists only while a revoke's confirmation fails
+/// (core or a party unreachable) and lapses after the grant TTL, one per chat; a single front's accounts
+/// would need thousands of distinct chats revoked within an hour of such an outage to reach it, so 4096
+/// keeps the table small (a few hundred KiB at most) with a wide margin. Tested at the cap in
+/// tests/chat_grants.rs.
 pub const MAX_PENDING: usize = 4096;
+/// noevia#3293: how long a dispatched fence ([`DispatchFence::dispatch`]) may stay open by the clock. The
+/// executor's own deadlines (the Drive transfer budget, an MCP call's timeout) end a call well before it,
+/// and the runner retires the fence when the executor returns; this only bounds a fence nobody retired.
+pub const DISPATCHED_MAX: Duration = Duration::from_secs(300);
 
 /// What a handle holds: the registry's ticket and what was read before it was asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -319,6 +330,8 @@ impl Desk {
             mark: grant.mark,
             account: grant.account,
             until: sent + window,
+            run_until: sent + DISPATCHED_MAX.max(window),
+            dispatched: Arc::new(AtomicBool::new(false)),
             retired: Arc::new(AtomicBool::new(false)),
         };
         if !self.stands(user, chat, grant) {
@@ -449,13 +462,18 @@ pub struct DispatchFence {
     chat: String,
     mark: u64,
     account: u64,
+    /// The dispatch window's end: the call must be dispatched by then.
     until: Instant,
+    /// The clock's end once dispatched ([`DISPATCHED_MAX`]).
+    run_until: Instant,
+    dispatched: Arc<AtomicBool>,
     retired: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for DispatchFence {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DispatchFence")
+            .field("dispatched", &self.dispatched.load(Ordering::SeqCst))
             .field("retired", &self.retired.load(Ordering::SeqCst))
             .finish_non_exhaustive()
     }
@@ -465,14 +483,32 @@ impl DispatchFence {
     /// Whether the write may be sent now. The clock only ends the fence early; a revoke closes it whatever
     /// the clock says.
     pub fn open(&self) -> bool {
+        let end = if self.dispatched.load(Ordering::SeqCst) {
+            self.run_until
+        } else {
+            self.until
+        };
         !self.retired.load(Ordering::SeqCst)
-            && Instant::now() < self.until
+            && Instant::now() < end
             && !self
                 .desk
                 .registry
                 .revoked_after(&self.user, &self.chat, self.mark)
             && self.desk.registry.account_epoch(&self.user) == Some(self.account)
             && !self.desk.pending(&self.user, &self.chat)
+    }
+
+    /// noevia#3293: the call is handed to its executor now. Open (inside the dispatch window, no revoke),
+    /// the window has done its work: from here the executor's connect, token and reads before its write do
+    /// not count against it, and only a revoke, the retirement or [`DISPATCHED_MAX`] close the fence.
+    /// Closed, it stays closed (`false`): the call is not run.
+    pub fn dispatch(&self) -> bool {
+        if !self.open() {
+            return false;
+        }
+        self.dispatched.store(true, Ordering::SeqCst);
+        // Asked again: a revoke racing the mark still closes it.
+        self.open()
     }
 
     /// `started()`: the execution ended or was abandoned; the fence is closed for good.

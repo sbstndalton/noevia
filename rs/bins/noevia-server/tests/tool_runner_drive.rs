@@ -402,6 +402,59 @@ async fn drive_gets_one_patch_per_call_inside_its_fence_and_none_otherwise() {
     assert_eq!(w.patches(), 3);
 }
 
+/// noevia#3293: a slow Drive before the write (its connect, token and reads) is not counted against the
+/// grant's 2 s dispatch window: the window ends as the call is handed to the executor, and the PATCH still
+/// goes out once, inside the turn's fence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_drive_before_the_write_does_not_use_up_the_dispatch_window() {
+    let w = world(ON).await;
+    let t1 = w.mint('a').await;
+    allow(&w.app.approvals, A);
+    let x = w.read(&t1).await;
+    let h = w.handle(A, &x).await.expect("a handle");
+    // From here every Drive answer before the write takes longer than the whole window.
+    let slow = noevia_server::approval_registry::DISPATCH_WINDOW + Duration::from_millis(600);
+    w.up.set(move |r: &Seen| {
+        let path = r.path.split('?').next().unwrap_or("");
+        match (r.method.as_str(), path) {
+            ("PATCH", "/upload/drive/v3/files/f1") => reply(
+                "200 OK",
+                r#"{"id":"f1","name":"QA f1.txt","mimeType":"text/plain","version":"8"}"#,
+            ),
+            ("POST", "/token") => (
+                slow,
+                reply("200 OK", r#"{"access_token":"access-1","expires_in":3600}"#).1,
+            ),
+            ("GET", "/drive/v3/files/f1") if !r.path.contains("alt=media") => {
+                (slow, reply("200 OK", FILE).1)
+            }
+            ("GET", "/drive/v3/files/f1") => (
+                slow,
+                b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nqa ok".to_vec(),
+            ),
+            _ => reply("404 Not Found", ""),
+        }
+    });
+    let before = w.up.seen().len();
+    let began = std::time::Instant::now();
+    let e = tool_runner::run(w.call(A, w.granted(&x, &h, A), &t1)).await;
+    assert!(updated(&e), "{e:?}");
+    assert_eq!(w.patches(), 1);
+    let seen = w.up.seen();
+    let patch = seen
+        .iter()
+        .rposition(|s| s.method == "PATCH")
+        .expect("a PATCH");
+    assert!(
+        seen[before..patch].iter().any(|s| s.method != "PATCH"),
+        "Drive was asked before the write"
+    );
+    assert!(
+        began.elapsed() > noevia_server::approval_registry::DISPATCH_WINDOW,
+        "the write went out after the window would have ended"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_the_family_or_without_the_grants_switch_the_call_stays_cores() {
     // The family off: nothing runs here, and the card target is core's.

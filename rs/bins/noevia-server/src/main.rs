@@ -393,6 +393,8 @@ async fn server_main() -> ExitCode {
         app.config.autotune.as_ref(),
         std::env::var(noevia_server::model_maint::autotune_deps::IMPL_ENV).as_deref() == Ok("node"),
     );
+    // noevia#3305: who decides loads (NOEVIA_RUST_LOAD_REFUSAL), once.
+    app.config.maint.announce_loads();
     // #2303: a calibration interrupted by a restart restores the preset it was testing (Core's boot
     // `modelManager.calibration?.recover()`, which is off now that the worker is native).
     // The recovery takes the launch slot before the routes serve, so no launch races it.

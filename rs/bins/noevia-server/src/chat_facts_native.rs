@@ -49,6 +49,21 @@ pub fn native() -> bool {
     *ON.get_or_init(|| std::env::var("NOEVIA_RUST_CHAT_FACTS").is_ok_and(|v| v == "1"))
 }
 
+/// noevia#3289: the line logged the first time this process builds facts with [`native`] on (counts only:
+/// no ids, names or values), so a flip of `NOEVIA_RUST_CHAT_FACTS` can be proven from the log.
+fn first_build_line(seen: &std::sync::atomic::AtomicBool, facts: &JValue) -> Option<String> {
+    if seen.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+    let boxes = match facts.get("builtin") {
+        JValue::Arr(b) => b.len(),
+        _ => 0,
+    };
+    Some(format!(
+        "chat_facts: native (NOEVIA_RUST_CHAT_FACTS=1) built, boxes={boxes}"
+    ))
+}
+
 /// The built-in boxes of the contract file (empty if it cannot be read, which its test rules out).
 fn boxes() -> &'static [JValue] {
     static BOXES: OnceLock<Vec<JValue>> = OnceLock::new();
@@ -273,6 +288,14 @@ pub async fn facts(app: &Arc<App>) -> Option<Arc<JValue>> {
     .await
     .ok()
     .flatten()
+    .inspect(|facts| {
+        static SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if native() {
+            if let Some(line) = first_build_line(&SEEN, facts) {
+                eprintln!("{line}");
+            }
+        }
+    })
 }
 
 #[cfg(test)]
@@ -287,6 +310,30 @@ mod tests {
 
     fn fixture() -> JValue {
         wtf16::parse(include_str!("../tests/fixtures/chat-facts-node.v1.json")).unwrap()
+    }
+
+    #[test]
+    fn the_first_native_build_is_logged_once_with_counts_only() {
+        let seen = std::sync::atomic::AtomicBool::new(false);
+        let facts = build(&Inputs {
+            kiwix: true,
+            offered: &|_| true,
+            harness_enabled: false,
+            has_repositories: false,
+        });
+        let n = match facts.get("builtin") {
+            JValue::Arr(b) => b.len(),
+            _ => panic!("no builtin"),
+        };
+        assert!(n > 0);
+        assert_eq!(
+            first_build_line(&seen, &facts).as_deref(),
+            Some(
+                format!("chat_facts: native (NOEVIA_RUST_CHAT_FACTS=1) built, boxes={n}").as_str()
+            )
+        );
+        assert_eq!(first_build_line(&seen, &facts), None);
+        assert_eq!(first_build_line(&seen, &JValue::Obj(Vec::new())), None);
     }
 
     #[test]

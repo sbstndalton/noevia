@@ -1336,10 +1336,12 @@ fn set_policy(data: &Path, user: &str, tool: &str, mode: &str) {
 static FRONT_SAVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Slice 1 (`NOEVIA_RUST_CHAT_BRIDGES=1`): the front's saves again, through the one switch.
 static FRONT_BRIDGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Chat executor slices 2 and 3: the next fronts start with NOEVIA_RUST_TOOL_EXEC=drive,page-save and
-/// NOEVIA_RUST_CHAT_GRANTS=1 (and the front's saves, so a call answered here is counted here).
+/// Chat executor slice 2: the next fronts start with NOEVIA_RUST_TOOL_EXEC=drive,page-save (and the front's
+/// saves, so a call answered here is counted here). They do NOT set NOEVIA_RUST_CHAT_GRANTS or
+/// NOEVIA_RUST_TURN_FENCE: without the turn-fence owner the families are inert (tool_runner.rs
+/// `startup_note`), so every recorded call still goes to core's execute bridge with its recorded body. The
+/// grant and fence paths run in tests/tool_runner_drive.rs and tests/chat_grants.rs.
 static FRONT_TOOLS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The four bridge calls the front makes none of with those switches on.
 /// Recorded turns the second pass leaves out: each is a first-time turn, and this process already learnt
 /// what it teaches when the first pass ran it (the memory is process-wide, as in the server).
 const SAVES_NOT_REPEATED: &[(&str, &str)] = &[
@@ -1352,6 +1354,7 @@ const SAVES_NOT_REPEATED: &[(&str, &str)] = &[
         "the first pass learnt that this provider rejects the effort, so a second turn sends the hint at once without the warning",
     ),
 ];
+/// The four bridge calls the front makes none of with the front's saves on.
 const SAVES_BRIDGES: [&str; 4] = [
     "POST /internal/chat/native/title-auto-named",
     "POST /internal/chat/native/title-save",
