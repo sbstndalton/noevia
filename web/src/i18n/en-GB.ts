@@ -45,6 +45,7 @@ export const EN_GB = {
   'sidebar.files': "Files",
   'sidebar.fileInProject': "{name}, in {project}",
   'sidebar.searchPagesTruncated': "Page search may be incomplete. Narrow the search to see more matches.",
+  'sidebar.searchFilesTruncated': "File search may be incomplete. Narrow the search to see more matches.",
   'sidebar.searchResults.one': '{count} result',
   'sidebar.searchResults.other': '{count} results',
   'sidebar.showPinned': 'Show pinned items',

@@ -14,14 +14,14 @@ import { AccountMenu } from './AccountMenu';
 import { ModeSwitch } from './ModeSwitch';
 import { ContextMenu, ConfirmDialog } from './ContextMenu';
 import type { MenuItem } from './ContextMenu';
-import { SEARCH_MAX_QUERY, buildSearchResults, chatMatchesQuery, matchingDestinations, matchingProjectFiles, parseSidebarQuery, searchResultKey } from '../sidebar-search';
+import { SEARCH_MAX_QUERY, buildSearchResults, chatMatchesQuery, highlightSegments, matchingDestinations, matchingProjectFiles, mergeProjectFileHits, parseSidebarQuery, searchResultKey } from '../sidebar-search';
 import { hasTag, tagTree } from '../chat-organise';
 import type { TagNode } from '../chat-organise';
 import { chatMoveTargets } from '../chat-move';
-import type { SearchResultKind } from '../sidebar-search';
+import type { ProjectFileTextSearch, SearchResultKind } from '../sidebar-search';
 import { createPageSearchSession } from '../space-page-search';
 import type { PageSearch } from '../space-page-search';
-import { fetchToolboxes, fetchProfile, searchChatText } from '../api';
+import { fetchToolboxes, fetchProfile, projectFileTextSearchOffered, searchChatText, searchProjectFileText } from '../api';
 import { downloadChatExport } from '../chat-export';
 import type { McpStatus } from '../api';
 import { useSpaceTier } from '../space-tier';
@@ -299,6 +299,21 @@ export function Sidebar({
     }, 300);
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [pageSearchOn, textQuery, queryTooLong]);
+  // #2953: project files whose text holds the query (the workspace list has their names only). Same pause as the message
+  // search and kept only for the query it answered. A server without the search answers nothing and is not asked again,
+  // so the Files group is then the name matches alone, as before.
+  const [fileTextHits, setFileTextHits] = useState<(ProjectFileTextSearch & { query: string }) | null>(null);
+  const fileTextSearchOn = mode !== 'code' && !pageTagQuery;
+  useEffect(() => {
+    if (!fileTextSearchOn || !projectFileTextSearchOffered() || textQuery.length < 2 || queryTooLong) { setFileTextHits(null); return; }
+    let live = true;
+    const timer = window.setTimeout(() => {
+      searchProjectFileText(textQuery)
+        .then((r) => { if (live) setFileTextHits({ ...r, query: textQuery }); })
+        .catch(() => { if (live) setFileTextHits({ files: [], truncated: false, query: textQuery }); });
+    }, 300);
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [fileTextSearchOn, textQuery, queryTooLong]);
   // #741: a tag (sidebar Tags section, a graph's tag hub) filters the lists through the search box,
   // so the filter shows what it is and Escape clears it the usual way.
   const [openTags, setOpenTags] = useState<Record<string, boolean>>({});
@@ -519,7 +534,11 @@ export function Sidebar({
   const pagesPending = pageSearchOn && textQuery.length >= 2 && !queryTooLong && pageHits?.query !== textQuery;
   const pages = pageSearchOn && pageHits?.query === textQuery ? pageHits.hits.map((hit) => ({ ...hit, id: `${hit.spaceId}/${hit.pageId}` })) : [];
   // #2950: project files whose name matches (the workspace lists each project's sources by name).
-  const files = query && !code && !queryTooLong ? matchingProjectFiles(projects, textQuery) : [];
+  // #2953: then the files the server found by their text, one row per file.
+  const fileTextAnswer = fileTextSearchOn && fileTextHits?.query === textQuery ? fileTextHits : null;
+  const files = query && !code && !queryTooLong ? mergeProjectFileHits(matchingProjectFiles(projects, textQuery), fileTextAnswer?.files ?? [], projects) : [];
+  // Like the pages: the no-results line waits for the file text search while the server may still answer it.
+  const filesPending = fileTextSearchOn && projectFileTextSearchOffered() && textQuery.length >= 2 && !queryTooLong && fileTextHits?.query !== textQuery;
   const searchResults = query ? buildSearchResults(code ? [] : pinnedChats, code ? [] : pinnedProjects, code ? [] : unpinnedProjects, code ? [] : boundedRecentChats, destinations, pages, files) : [];
   const searchResultIndex = new Map(searchResults.map((r, i) => [searchResultKey(r.kind, r.id), i]));
   const searchResultRefs = useRef<Map<string, HTMLElement>>(new Map());
@@ -585,12 +604,15 @@ export function Sidebar({
     {files.map(file => <button
       key={file.id}
       ref={registerSearchResult('file', file.id)}
-      className="nav-item side-destination side-page side-file"
+      className={`nav-item side-destination side-page side-file${file.excerpt ? ' has-excerpt' : ''}`}
       data-testid="search-file"
       aria-label={t('sidebar.fileInProject', { name: file.name, project: file.projectName })}
+      aria-description={file.excerpt || undefined}
       onKeyDown={onSearchResultKeyDown('file', file.id)}
       onClick={() => { onOpenProject(file.projectId); setExpanded(false); setSearching(false); setQuery(''); }}
-    ><ShellIcon name="file" size={17}/><SidebarLabel text={file.name} highlight={textQuery}/><small className="side-page-space" title={file.projectName}>{file.projectName}</small></button>)}
+    ><ShellIcon name="file" size={17}/>{file.excerpt
+      ? <span className="side-file-text"><SidebarLabel text={file.name} highlight={textQuery}/><small className="side-file-excerpt" data-testid="search-file-excerpt">{highlightSegments(file.excerpt, textQuery).map(s => s.match ? <mark key={s.key} className="sidebar-search-highlight">{s.text}</mark> : <span key={s.key}>{s.text}</span>)}</small></span>
+      : <SidebarLabel text={file.name} highlight={textQuery}/>}<small className="side-page-space" title={file.projectName}>{file.projectName}</small></button>)}
   </div>;
   const manualItems = (p: Project): MenuItem[] => {
     if(order.sort!=='manual')return [];
@@ -851,9 +873,10 @@ export function Sidebar({
       {pageResults}
       {fileResults}
       {queryTooLong && <p className="side-hint" role="status">{t('sidebar.searchTooLong', { max: SEARCH_MAX_QUERY })}</p>}
-      {query && !queryTooLong && !pagesPending && searchResults.length === 0 && <p className="side-hint" role="status">{t('sidebar.noSearchResults')}</p>}
+      {query && !queryTooLong && !pagesPending && !filesPending && searchResults.length === 0 && <p className="side-hint" role="status">{t('sidebar.noSearchResults')}</p>}
       {messageHitsTruncated && <p className="side-hint" role="status">{t('sidebar.searchTruncated')}</p>}
       {pageSearchOn && pageHits?.query === textQuery && pageHits.incomplete && <p className="side-hint" role="status">{t('sidebar.searchPagesTruncated')}</p>}
+      {!queryTooLong && fileTextAnswer?.truncated && <p className="side-hint" role="status">{t('sidebar.searchFilesTruncated')}</p>}
       {['Pinned','Projects'].map(group => {
         const entries = group==='Pinned' ? pinnedProjects : unpinnedProjects;
         if(group==='Pinned' && !entries.length && !pinnedChats.length)return null;
