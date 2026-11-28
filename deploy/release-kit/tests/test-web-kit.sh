@@ -1240,5 +1240,19 @@ else
   check "#3231: readable again, rollback-switch.sh succeeds"     '[ $rc = 0 ] && [ "$(cenv NOEVIA_RUST_RETRIEVAL)" = - ]'
 fi
 
+# ---------------- #3230: key_in_base_compose refuses with exit 1 (nothing changed), then rollback-switch.sh succeeds after removing the base line ----------------
+setup u3230
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+tick 61; run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+cp -p "$C/docker-compose.yml" "$C/docker-compose.yml.bak3230"
+printf '      - NOEVIA_RUST_RETRIEVAL=${NOEVIA_RUST_RETRIEVAL:-}
+' >>"$C/docker-compose.yml"
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_RETRIEVAL
+check "#3230: key_in_base_compose refuses rollback-switch.sh with exit 1 and changes nothing"   '[ $rc = 1 ] && grep -q "switch_error=key_in_base_compose" <<<"$out" && [ "$(cenv NOEVIA_RUST_RETRIEVAL)" = shadow ]'
+mv "$C/docker-compose.yml.bak3230" "$C/docker-compose.yml"
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_RETRIEVAL
+check "#3230: after removing the exact base-compose line, re-running rollback-switch.sh succeeds"   '[ $rc = 0 ] && [ "$(cenv NOEVIA_RUST_RETRIEVAL)" = - ]'
+
 echo "release-kit web: $passes passed, $fails failed"
 [ "$fails" = 0 ]
