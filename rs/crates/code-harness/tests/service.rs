@@ -683,6 +683,7 @@ fn a_start_runs_on_what_was_resolved_for_it_and_a_lost_lease_stops_it() {
             inference: Some(g.clone() as Arc<dyn Inference>),
             context: String::new(),
             facts: None,
+            ..Resolved::default()
         })
     };
     let body = wtf16::parse(r#"{"repository":"qa-repo","prompt":"QA: resolved."}"#).unwrap();

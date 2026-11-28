@@ -362,6 +362,7 @@ fn every_node_task_run_replays() {
             engine: None,
             inference: None,
             review: None,
+            ..StartRequest::default()
         });
         let started = match started {
             Ok(v) => v,

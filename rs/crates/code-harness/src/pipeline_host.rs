@@ -24,10 +24,13 @@
 //!   `null` (the Rust fold does not keep them; the pipeline never reads them).
 //! - A per-turn `machine` (a Planner pinned on an inference machine) is refused as Node's
 //!   `model_mismatch` without a relay: the front refuses a Code role on a machine before any start.
-//!   With the relay (noevia#3224) the start's own lease is the run's engine: the turn goes on with it
-//!   (the relay re-checks the target on every request, so a role that moved ends the run there).
+//!   With the relay (noevia#3224, #3258) each executor turn opens its own relay lease when
+//!   `run_executor` starts and closes it when the turn ends (re-checking the pinned machine target
+//!   on open and on every relayed request), so no lease stays open while a human decides on a card.
 
-use crate::executor::{ClaimRequest, Engine, Executor, Fail as XFail, Gate, Lease, RunHandle};
+use crate::executor::{
+    ClaimRequest, Engine, Executor, Fail as XFail, Gate, Lease, RunHandle, TurnOpener,
+};
 use crate::executor::{StartRequest, INFERENCE_PAUSED};
 use code_acp::Cancel;
 use code_pipeline::driver::{self, Connect, Fail, JobCtx, Pin, Signal};
@@ -334,9 +337,10 @@ fn strings(v: &JValue) -> Vec<String> {
 pub struct PipeHarness {
     pub executor: Arc<Executor>,
     pub engine: Option<Engine>,
-    /// The start's engine is a relay lease on the Code role's machine (noevia#3224): a per-turn
-    /// `machine` is that machine, not a role that moved.
+    /// The start's engine is a relay lease on the Code role's machine (noevia#3224, #3258): a
+    /// per-turn `machine` is opened through `turn_opener` for the duration of that turn only.
     relayed: bool,
+    turn_opener: Option<TurnOpener>,
     handles: Mutex<HashMap<u64, RunHandle>>,
     next: AtomicU64,
 }
@@ -347,9 +351,17 @@ impl PipeHarness {
             executor,
             engine,
             relayed,
+            turn_opener: None,
             handles: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
         }
+    }
+
+    /// Attach a per-turn engine opener (Code engine relay) so each executor turn opens and closes
+    /// its own relay lease instead of keeping one open across Planner cards (noevia#3258).
+    pub fn with_turn_opener(mut self, opener: Option<TurnOpener>) -> Self {
+        self.turn_opener = opener;
+        self
     }
     fn run(&self, h: driver::RunHandle) -> Option<RunHandle> {
         self.handles
@@ -415,6 +427,11 @@ impl driver::Harness for PipeHarness {
             prompt_preparation: text("promptPreparation"),
             context: text("context"),
             engine: self.engine.clone(),
+            turn_opener: self.turn_opener.clone(),
+            machine: opts
+                .get("machine")
+                .truthy()
+                .then(|| opts.get("machine").clone()),
             ..StartRequest::default()
         };
         let cancel = Cancel::new();

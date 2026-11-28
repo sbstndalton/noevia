@@ -194,6 +194,9 @@ pub struct Project<'a> {
 #[derive(Default)]
 pub struct Resolved {
     pub engine: Option<Engine>,
+    /// Optional per-turn engine opener (Code engine relay, noevia#3258): opens a lease when an
+    /// executor turn actually starts and revokes it as soon as the turn ends.
+    pub turn_opener: Option<crate::executor::TurnOpener>,
     pub inference: Option<Arc<dyn Inference>>,
     pub context: String,
     /// Whatever else the host learned for this start (the front: core's engine facts), for its
@@ -820,6 +823,8 @@ impl Service {
                 context: resolved.context,
                 tenant_id: user_id.map(str::to_string),
                 engine: resolved.engine,
+                turn_opener: resolved.turn_opener,
+                machine: None,
                 inference: resolved
                     .inference
                     .map(|g| Arc::new(move || g.enter()) as crate::executor::Gate),
@@ -876,15 +881,18 @@ impl Service {
                 start: start.clone(),
             }),
             workspaces: Arc::new(PipeWorkspaces(tenant.workspaces.clone())),
-            harness: Arc::new(PipeHarness::new(
-                tenant.executor.clone(),
-                resolved.engine.clone(),
-                // The host put the Code role on a machine and gave the relay's lease as the engine.
-                resolved
-                    .facts
-                    .as_ref()
-                    .is_some_and(|f| f.get("machine").as_bool() == Some(true)),
-            )),
+            harness: Arc::new(
+                PipeHarness::new(
+                    tenant.executor.clone(),
+                    resolved.engine.clone(),
+                    // The host put the Code role on a machine with a per-turn relay opener.
+                    resolved
+                        .facts
+                        .as_ref()
+                        .is_some_and(|f| f.get("machine").as_bool() == Some(true)),
+                )
+                .with_turn_opener(resolved.turn_opener.clone()),
+            ),
             approvals: Arc::new(Asker(self.registry.clone())),
             tree: tenant.workspaces.clone(),
         };

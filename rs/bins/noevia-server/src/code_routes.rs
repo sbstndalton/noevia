@@ -858,7 +858,6 @@ async fn resolve(
     project: String,
     record: JValue,
     native: Arc<std::sync::atomic::AtomicBool>,
-    named: Option<String>,
 ) -> Result<Resolved, Fail> {
     let down = || fail(503, UNAVAILABLE);
     // The whole native answer (registry, roles file, settings, core's tune state) has one deadline:
@@ -926,33 +925,34 @@ async fn resolve(
     let Some(relay) = relay else {
         return Ok(Resolved {
             engine: Some(engine),
+            turn_opener: None,
             inference: Some(Arc::new(gate)),
             context: facts.get("context").as_str().unwrap_or("").to_string(),
             facts: Some(facts),
         });
     };
-    // A direct task on a machine (code-harness.cjs runExecutor's `relay.open`): the harness's engine
-    // is the relay. A refusal fails the task's job when its run enters the gate, as Node's run throws.
-    let opened = relay.open(&user, &project, named.as_deref()).await;
-    let engine = match &opened {
-        Ok(o) => Engine {
-            base_url: Some(o.base_url.clone()),
-            api_key: Some(o.token.clone()),
-            model: Some(o.model.clone()),
-            context_tokens: o.context_tokens,
-        },
-        Err(_) => Engine::default(),
-    };
+    // A task on a machine (code-harness.cjs runExecutor's `relay.open`, noevia#3258): each
+    // executor turn opens its own relay lease right before the agent runs and closes it as soon as
+    // the turn ends. No lease is opened here, so Planner plan/review cards never hold a live token.
     let gate = FrontGate {
-        model: engine.model.clone().unwrap_or_else(|| "code".into()),
+        model: facts
+            .get("role")
+            .get("model")
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| engine.model.clone())
+            .unwrap_or_else(|| "code".into()),
         ..gate
     };
     Ok(Resolved {
-        engine: Some(engine),
-        inference: Some(Arc::new(crate::code_relay::RelayGate::new(
-            Arc::new(gate),
-            opened,
-        ))),
+        engine: None,
+        turn_opener: Some(crate::code_relay::turn_opener(
+            relay,
+            tokio::runtime::Handle::current(),
+            user,
+        )),
+        inference: Some(Arc::new(gate)),
         context: facts.get("context").as_str().unwrap_or("").to_string(),
         facts: Some(facts),
     })
@@ -990,12 +990,6 @@ async fn start(
     let (app, rt) = (Arc::clone(app), tokio::runtime::Handle::current());
     let native = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = Arc::clone(&native);
-    // The model the task names (code-service.cjs `body.model`): the relay refuses another one.
-    let named = match body.get("model") {
-        JValue::Str(m) if !m.is_empty() => Some(m.clone()),
-        v if v.truthy() => wtf16::stringify(v),
-        _ => None,
-    };
     tokio::task::spawn_blocking(move || {
         let _held = permit;
         let project = Project {
@@ -1009,7 +1003,6 @@ async fn start(
                 project_id.clone(),
                 record.clone(),
                 Arc::clone(&flag),
-                named.clone(),
             ))
         };
         service.start(&dir, Some(&user), &project, &resolve, &body)
