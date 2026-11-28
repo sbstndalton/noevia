@@ -436,9 +436,20 @@ fn the_pull_matches_node() {
             continue;
         }
         let (status, answer) = outcome_parts(&out);
+        // Named difference (sbstndalton/noevia#3304): an invalid llama.cpp checkpoint is refused
+        // locally with 400 instead of Node's legacy 502 wrapper, keeping the same error JSON and
+        // zero router / download-tracker calls.
+        let local_bad_checkpoint = c.get("kind").as_str() == Some("llamacpp")
+            && c.get("body").get("error").as_str() == Some(manager::LLAMACPP_CHECKPOINT)
+            && matches!(c.get("calls"), JValue::Arr(calls) if calls.is_empty());
+        let expected_status = if local_bad_checkpoint {
+            JValue::Num(400.0)
+        } else {
+            c.get("status").clone()
+        };
         assert_eq!(
             status.map_or(JValue::Undefined, |s| JValue::Num(f64::from(s))),
-            *c.get("status"),
+            expected_status,
             "{}",
             show(c)
         );

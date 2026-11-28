@@ -556,3 +556,113 @@ async fn issue_3280_embedding_intent_pending_marks_embedding_card_stale() {
     assert_eq!(st, 200, "{rows}");
     assert_eq!(rows[0]["loaded"], true);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bad_model_name_is_refused_locally_with_400_before_router() {
+    for tracker_on in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        seed(d.path());
+
+        let node = upstream().await;
+        node.set(|r| match r.path.as_str() {
+            "/internal/auto-roles/invalidate" => reply("200 OK", r#"{"ok":true}"#),
+            "/internal/model-manager-scan/clear" => reply("200 OK", r#"{"cleared":true}"#),
+            p if p.starts_with("/internal/inference-admission/lease/") => {
+                if r.method == "PUT" {
+                    let id = p.rsplit('/').next().unwrap_or("lease-bad-model");
+                    reply(
+                        "201 Created",
+                        &format!(
+                            r#"{{"lease":"{id}","ttlMs":60000,"headers":{{"x-noevia-lease":"qaLease1"}}}}"#
+                        ),
+                    )
+                } else {
+                    reply("204 No Content", "")
+                }
+            }
+            _ => reply("200 OK", r#"{"ok":true}"#),
+        });
+
+        let router = upstream().await;
+        router.set(|r| match (r.method.as_str(), r.path.as_str()) {
+            ("GET", "/models") => reply("200 OK", r#"{"data":[]}"#),
+            ("POST", "/models") => reply(
+                "500 Internal Server Error",
+                r#"{"error":"router must not be reached"}"#,
+            ),
+            _ => reply("404 Not Found", "{}"),
+        });
+
+        let f = front_env(
+            d.path(),
+            true,
+            &[
+                ("NOEVIA_LEGACY_UPSTREAM", node.base()),
+                ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()),
+                ("MODEL_MANAGER_KIND", "llamacpp".into()),
+                ("MODEL_MANAGER_BASE_URL", router.base()),
+                ("NOEVIA_RUST_MODEL_WRITES", "rust".into()),
+                ("NOEVIA_RUST_AUTO_ROLES_NATIVE", "1".into()),
+                ("NOEVIA_RUST_MODEL_MANAGER_SCAN", "1".into()),
+                (
+                    "NOEVIA_RUST_DOWNLOAD_TRACKER",
+                    if tracker_on { "1" } else { "0" }.into(),
+                ),
+            ],
+        )
+        .await;
+
+        let post_extra = format!("Origin: http://{}\r\nX-CSRF-Token: csrf\r\n", f.addr);
+        for bad in [
+            "bad checkpoint",
+            "bad",
+            "/qa-model",
+            "org/model:",
+            "org/model:bad quant",
+        ] {
+            let payload = serde_json::to_vec(&json!({ "checkpoint": bad })).unwrap();
+            let (st, body) = raw(
+                f.addr,
+                "POST",
+                "/api/models/pull",
+                ADMIN,
+                &post_extra,
+                &payload,
+            )
+            .await;
+            assert_eq!(
+                st, 400,
+                "tracker_on={tracker_on} bad={bad:?} expected local 400, got {st}: {body}"
+            );
+            assert_eq!(
+                body,
+                json!({ "error": "Choose a Hugging Face repository and quantization" }),
+                "tracker_on={tracker_on} bad={bad:?}"
+            );
+        }
+
+        let router_pulls: Vec<_> = router
+            .seen()
+            .into_iter()
+            .filter(|s| s.method == "POST" && s.path == "/models")
+            .collect();
+        assert!(
+            router_pulls.is_empty(),
+            "bad model names must never reach router POST /models (tracker_on={tracker_on}): {router_pulls:?}"
+        );
+        let dl_hits: Vec<_> = node
+            .seen()
+            .into_iter()
+            .filter(|s| s.path.contains("/internal/models/downloads/"))
+            .collect();
+        assert!(
+            dl_hits.is_empty(),
+            "bad model names must never touch download tracker bridge: {dl_hits:?}"
+        );
+        if tracker_on {
+            let (st, list) = get(f.addr, "/api/models/downloads", ADMIN).await;
+            assert_eq!(st, 200, "{list}");
+            assert_eq!(list, json!([]), "bad model names must not be tracked");
+        }
+    }
+}

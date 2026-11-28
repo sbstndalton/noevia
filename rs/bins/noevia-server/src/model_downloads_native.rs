@@ -189,12 +189,61 @@ pub fn persist_jobs_atomic(path: &Path, jobs: &[TrackedJob]) -> std::io::Result<
     write_res
 }
 
+/// Incremental byte-buffered SSE frame parser (`\n\n`-delimited blocks, `\r` stripped).
+///
+/// Buffers raw bytes until a complete `\n\n` boundary before UTF-8 decoding so multi-byte UTF-8
+/// characters split across HTTP read chunks are never corrupted (sbstndalton/noevia#3303).
+struct SseBuffer {
+    bytes: Vec<u8>,
+}
+
+impl SseBuffer {
+    fn new() -> Self {
+        Self { bytes: Vec::new() }
+    }
+
+    /// Append `chunk` (stripping `\r` bytes; `0x0D` and `0x0A` never occur inside multi-byte UTF-8
+    /// sequences), enforce [`SSE_MAX_BUFFER`], and drain all complete JSON `data:` events.
+    fn push_chunk(&mut self, chunk: &[u8]) -> Result<Vec<Value>, ()> {
+        for &b in chunk {
+            if b != b'\r' {
+                self.bytes.push(b);
+            }
+        }
+        if self.bytes.len() > SSE_MAX_BUFFER {
+            return Err(());
+        }
+        let mut events = Vec::new();
+        while let Some(end) = self.bytes.windows(2).position(|w| w == b"\n\n") {
+            let Some(head) = self.bytes.get(..end) else {
+                break;
+            };
+            let block = String::from_utf8_lossy(head).into_owned();
+            self.bytes.drain(..end + 2);
+            let data: String = block
+                .split('\n')
+                .filter_map(|line| line.strip_prefix("data:").map(str::trim))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if !data.is_empty() {
+                if let Ok(val) = serde_json::from_str::<Value>(&data) {
+                    events.push(val);
+                }
+            }
+        }
+        Ok(events)
+    }
+}
+
 /// In-process download tracker shared by `GET /api/models/downloads` and `POST /api/models/pull`
 /// when `NOEVIA_RUST_DOWNLOAD_TRACKER=1`.
 pub struct DownloadTracker {
     state_file: Option<PathBuf>,
     maint: Arc<Maint>,
-    jobs: Mutex<Vec<TrackedJob>>,
+    jobs: Arc<Mutex<Vec<TrackedJob>>>,
+    /// Serializes disk writes on blocking threads only; never acquired on an async worker thread
+    /// and always ordered before `jobs` so `jobs` is never held across `fsync` (#3302).
+    persist_lock: Arc<Mutex<()>>,
     sse_active: Arc<AtomicBool>,
     sse_timeout: Duration,
 }
@@ -230,7 +279,8 @@ impl DownloadTracker {
         Self {
             state_file,
             maint,
-            jobs: Mutex::new(initial),
+            jobs: Arc::new(Mutex::new(initial)),
+            persist_lock: Arc::new(Mutex::new(())),
             sse_active: Arc::new(AtomicBool::new(false)),
             sse_timeout: SSE_TIMEOUT,
         }
@@ -276,18 +326,55 @@ impl DownloadTracker {
         }
     }
 
-    /// Record a requested pull (`POST /api/models/pull` before calling the router).
+    /// Persist the latest `jobs` snapshot on a blocking thread, serializing disk writes with
+    /// `persist_lock` while keeping `jobs` unlocked throughout `persist_jobs_atomic` (`fsync`).
+    fn persist_latest_blocking(
+        state_file: &Path,
+        persist_lock: &Mutex<()>,
+        jobs: &Mutex<Vec<TrackedJob>>,
+    ) {
+        let _persist_guard = persist_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let snapshot = jobs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Err(err) = persist_jobs_atomic(state_file, &snapshot) {
+            eprintln!("download tracker persist failed: {err}");
+        }
+    }
+
+    /// Offload blocking disk write + `fsync` onto Tokio's blocking pool without holding any lock
+    /// across `.await` (sbstndalton/noevia#3302).
+    async fn persist_latest_async(&self) {
+        let Some(path) = self.state_file.clone() else {
+            return;
+        };
+        let persist_lock = Arc::clone(&self.persist_lock);
+        let jobs = Arc::clone(&self.jobs);
+        let _ = tokio::task::spawn_blocking(move || {
+            Self::persist_latest_blocking(&path, &persist_lock, &jobs);
+        })
+        .await;
+    }
+
+    /// Pure in-memory update under a short `jobs` critical section (never performs disk I/O).
+    fn update_memory(&self, model: &str, status: &str, progress: Option<f64>) -> bool {
+        let now_ms = u64::try_from(identity::now_ms()).unwrap_or(0);
+        let mut guard = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        Self::apply_update(&mut guard, model, status, progress, now_ms)
+    }
+
+    /// Record a requested pull (`POST /api/models/pull` before calling the router; runs on a
+    /// blocking thread).
     ///
     /// Returns `false` (fail-closed) if no llama.cpp router is configured or if atomic persistence
     /// to disk fails — leaving BOTH disk and in-memory state untouched (no half-written state).
+    /// Releases `jobs` before performing disk I/O + `fsync` (#3302).
     pub fn requested(self: &Arc<Self>, model: &str) -> bool {
         if self.maint.kind != server_stats::Kind::LlamaCpp || self.maint.router.is_none() {
             return false;
         }
         let now_ms = u64::try_from(identity::now_ms()).unwrap_or(0);
         {
-            let mut guard = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
-            let mut candidate = guard.clone();
+            let _persist_guard = self.persist_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut candidate = self.jobs.lock().unwrap_or_else(|e| e.into_inner()).clone();
             Self::apply_update(&mut candidate, model, "requested", None, now_ms);
             if let Some(path) = &self.state_file {
                 if let Err(err) = persist_jobs_atomic(path, &candidate) {
@@ -295,36 +382,54 @@ impl DownloadTracker {
                     return false;
                 }
             }
-            *guard = candidate;
+            let diverged = {
+                let mut guard = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+                Self::apply_update(&mut guard, model, "requested", None, now_ms);
+                if *guard != candidate {
+                    Some(guard.clone())
+                } else {
+                    None
+                }
+            };
+            if let (Some(path), Some(latest)) = (&self.state_file, diverged) {
+                if let Err(err) = persist_jobs_atomic(path, &latest) {
+                    eprintln!("download tracker persist failed: {err}");
+                }
+            }
         }
         self.connect();
         true
     }
 
-    /// Record a rejected pull (`POST /api/models/pull` after a router refusal).
+    /// Record a rejected pull (`POST /api/models/pull` after a router refusal; runs on a blocking
+    /// thread).
     pub fn rejected(&self, model: &str) {
         self.update_best_effort(model, "rejected", None);
     }
 
-    /// Update state and persist best-effort (used by `rejected`, SSE events, and `snapshot`).
+    /// Update state and persist best-effort on a blocking thread (used by `rejected`, sync
+    /// `handle_event`, and sync `snapshot`). Never holds `jobs` during `fsync`.
     fn update_best_effort(&self, model: &str, status: &str, progress: Option<f64>) {
-        let now_ms = u64::try_from(identity::now_ms()).unwrap_or(0);
-        let newly_completed = {
-            let mut guard = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
-            let freshly_completed = Self::apply_update(&mut guard, model, status, progress, now_ms);
-            if let Some(path) = &self.state_file {
-                if let Err(err) = persist_jobs_atomic(path, &guard) {
-                    eprintln!("download tracker persist failed: {err}");
-                }
-            }
-            freshly_completed
-        };
+        let newly_completed = self.update_memory(model, status, progress);
+        if let Some(path) = &self.state_file {
+            Self::persist_latest_blocking(path, &self.persist_lock, &self.jobs);
+        }
         if newly_completed {
             self.fire_completed(model.to_owned());
         }
     }
 
-    /// Handle one parsed JSON event from the router's `/models/sse` stream.
+    /// Async counterpart to [`Self::update_best_effort`]: updates memory under a brief lock, drops
+    /// the lock, and offloads disk I/O + `fsync` via `spawn_blocking` (#3302).
+    async fn update_best_effort_async(&self, model: &str, status: &str, progress: Option<f64>) {
+        let newly_completed = self.update_memory(model, status, progress);
+        self.persist_latest_async().await;
+        if newly_completed {
+            self.fire_completed(model.to_owned());
+        }
+    }
+
+    /// Handle one parsed JSON event from the router's `/models/sse` stream (blocking context).
     pub fn handle_event(&self, value: &Value) {
         let Some(model) = value.get("model").and_then(Value::as_str) else {
             return;
@@ -332,6 +437,22 @@ impl DownloadTracker {
         match value.get("event").and_then(Value::as_str) {
             Some("download_finished") => self.update_best_effort(model, "completed", Some(1.0)),
             Some("download_failed") => self.update_best_effort(model, "failed", None),
+            _ => {}
+        }
+    }
+
+    /// Handle one parsed JSON event from the router's `/models/sse` stream without blocking the
+    /// Tokio async worker thread (#3302).
+    pub async fn handle_event_async(&self, value: &Value) {
+        let Some(model) = value.get("model").and_then(Value::as_str) else {
+            return;
+        };
+        match value.get("event").and_then(Value::as_str) {
+            Some("download_finished") => {
+                self.update_best_effort_async(model, "completed", Some(1.0))
+                    .await
+            }
+            Some("download_failed") => self.update_best_effort_async(model, "failed", None).await,
             _ => {}
         }
     }
@@ -362,30 +483,13 @@ impl DownloadTracker {
                 if !resp.status().is_success() {
                     return;
                 }
-                let mut buffer = String::new();
+                let mut buffer = SseBuffer::new();
                 while let Ok(Some(chunk)) = resp.chunk().await {
-                    let text = String::from_utf8_lossy(&chunk);
-                    for ch in text.chars() {
-                        if ch != '\r' {
-                            buffer.push(ch);
-                        }
-                    }
-                    if buffer.len() > SSE_MAX_BUFFER {
+                    let Ok(events) = buffer.push_chunk(&chunk) else {
                         return;
-                    }
-                    while let Some(end) = buffer.find("\n\n") {
-                        let block = buffer[..end].to_owned();
-                        buffer.drain(..end + 2);
-                        let data: String = block
-                            .split('\n')
-                            .filter_map(|line| line.strip_prefix("data:").map(str::trim))
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        if !data.is_empty() {
-                            if let Ok(val) = serde_json::from_str::<Value>(&data) {
-                                me.handle_event(&val);
-                            }
-                        }
+                    };
+                    for val in events {
+                        me.handle_event_async(&val).await;
                     }
                 }
             })
@@ -393,10 +497,9 @@ impl DownloadTracker {
         });
     }
 
-    /// Merge live router `/models` rows with tracked jobs, reconciling non-terminal jobs that are
-    /// no longer actively downloading, and return newest-first view entries matching
-    /// `llamacpp-downloads.cjs` `snapshot(models)`.
-    pub fn snapshot(&self, models: &[Value]) -> Vec<DownloadView> {
+    /// Reconcile live router `/models` rows with in-memory tracked jobs without performing disk I/O.
+    /// Returns `(views_newest_first, newly_completed_models, dirty)`.
+    fn reconcile_snapshot(&self, models: &[Value]) -> (Vec<DownloadView>, Vec<String>, bool) {
         let mut active: Vec<DownloadView> = Vec::new();
         for model in models {
             let status_val = model
@@ -455,6 +558,8 @@ impl DownloadTracker {
         // Snapshot current tracked jobs in insertion order, then reconcile non-terminal jobs.
         let tracked_snapshot: Vec<TrackedJob> =
             self.jobs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut newly_completed: Vec<String> = Vec::new();
+        let mut dirty = false;
 
         for job in tracked_snapshot {
             if active.iter().any(|e| e.model == job.model) {
@@ -474,7 +579,10 @@ impl DownloadTracker {
                 let new_status = if installed { "completed" } else { "unknown" };
                 let new_progress = if installed { Some(1.0) } else { None };
                 if new_status != job.status {
-                    self.update_best_effort(&job.model, new_status, new_progress);
+                    if self.update_memory(&job.model, new_status, new_progress) {
+                        newly_completed.push(job.model.clone());
+                    }
+                    dirty = true;
                     TrackedJob {
                         status: new_status.to_owned(),
                         progress: new_progress,
@@ -495,7 +603,36 @@ impl DownloadTracker {
         }
 
         active.reverse();
-        active
+        (active, newly_completed, dirty)
+    }
+
+    /// Merge live router `/models` rows with tracked jobs, reconciling non-terminal jobs that are
+    /// no longer actively downloading, and return newest-first view entries matching
+    /// `llamacpp-downloads.cjs` `snapshot(models)` (blocking context).
+    pub fn snapshot(&self, models: &[Value]) -> Vec<DownloadView> {
+        let (rows, newly_completed, dirty) = self.reconcile_snapshot(models);
+        if dirty {
+            if let Some(path) = &self.state_file {
+                Self::persist_latest_blocking(path, &self.persist_lock, &self.jobs);
+            }
+        }
+        for model in newly_completed {
+            self.fire_completed(model);
+        }
+        rows
+    }
+
+    /// Async counterpart to [`Self::snapshot`]: reconciles in memory and offloads any disk
+    /// persistence + `fsync` to `spawn_blocking` without holding any lock across `.await` (#3302).
+    pub async fn snapshot_async(&self, models: &[Value]) -> Vec<DownloadView> {
+        let (rows, newly_completed, dirty) = self.reconcile_snapshot(models);
+        if dirty {
+            self.persist_latest_async().await;
+        }
+        for model in newly_completed {
+            self.fire_completed(model);
+        }
+        rows
     }
 
     #[cfg(test)]
@@ -527,7 +664,7 @@ pub async fn serve(app: &App) -> Response<Body> {
     else {
         return reply::error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error", true);
     };
-    let rows = app.download_tracker.snapshot(models);
+    let rows = app.download_tracker.snapshot_async(models).await;
     let arr = JValue::Arr(rows.iter().map(DownloadView::to_jvalue).collect());
     let Some(text) = wtf16::stringify(&arr) else {
         return reply::error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error", true);
@@ -728,5 +865,153 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
+    }
+
+    /// sbstndalton/noevia#3303: multi-byte UTF-8 characters split mid-sequence across read chunks
+    /// must be buffered and decoded cleanly without U+FFFD corruption.
+    #[test]
+    fn sse_buffer_preserves_multibyte_utf8_split_across_chunks() {
+        let model = "org/café-語-🚀:Q4";
+        let frame = format!(
+            "data: {}\r\n\r\n",
+            serde_json::json!({ "event": "download_finished", "model": model })
+        );
+        let raw = frame.as_bytes();
+        // Feed 1 byte at a time so every 2-, 3-, and 4-byte UTF-8 sequence is split across chunks.
+        let mut buf = SseBuffer::new();
+        let mut parsed = Vec::new();
+        for b in raw {
+            parsed.extend(buf.push_chunk(std::slice::from_ref(b)).unwrap());
+        }
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0]["event"], "download_finished");
+        assert_eq!(parsed[0]["model"], model);
+        assert!(!parsed[0]["model"].as_str().unwrap().contains('\u{FFFD}'));
+    }
+
+    /// sbstndalton/noevia#3303: live `/models/sse` stream splitting multi-byte UTF-8 across HTTP
+    /// chunks updates the exact uncorrupted model name.
+    #[tokio::test]
+    async fn sse_stream_preserves_multibyte_utf8_model_name_split_across_http_chunks() {
+        use tokio::io::AsyncWriteExt;
+
+        let model = "org/café-語-🚀:Q4";
+        let payload = format!(
+            "data: {}\n\n",
+            serde_json::json!({ "event": "download_finished", "model": model })
+        );
+        let raw = payload.into_bytes();
+        // Split right inside the 4-byte rocket emoji (after its first 2 bytes).
+        let rocket_pos = raw.windows(4).position(|w| w == "🚀".as_bytes()).unwrap();
+        let split_at = rocket_pos + 2;
+        let part1 = raw[..split_at].to_vec();
+        let part2 = raw[split_at..].to_vec();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut req_buf = [0u8; 1024];
+                let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut req_buf).await;
+                let head = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                let _ = sock.write_all(head).await;
+                let c1 = format!("{:x}\r\n", part1.len());
+                let _ = sock.write_all(c1.as_bytes()).await;
+                let _ = sock.write_all(&part1).await;
+                let _ = sock.write_all(b"\r\n").await;
+                let _ = sock.flush().await;
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                let c2 = format!("{:x}\r\n", part2.len());
+                let _ = sock.write_all(c2.as_bytes()).await;
+                let _ = sock.write_all(&part2).await;
+                let _ = sock.write_all(b"\r\n0\r\n\r\n").await;
+                let _ = sock.flush().await;
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let maint = test_maint(&format!("http://{addr}/v1"), dir.path());
+        let tracker = Arc::new(
+            DownloadTracker::new(true, Some(dir.path()), maint)
+                .with_timeout(Duration::from_secs(5)),
+        );
+        assert!(tracker.requested(model));
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let jobs = tracker.jobs_snapshot();
+            if jobs
+                .iter()
+                .any(|j| j.model == model && j.status == "completed")
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for split UTF-8 SSE update: {jobs:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    /// sbstndalton/noevia#3302: holding `persist_lock` (simulating a slow `fsync`) never blocks
+    /// readers/writers on `jobs`, and async `handle_event_async` / `snapshot_async` persist via
+    /// `spawn_blocking` without holding locks across `.await`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn async_persist_offloads_fsync_and_does_not_hold_jobs_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let maint = test_maint("http://127.0.0.1:9/v1", dir.path());
+        let tracker = Arc::new(DownloadTracker::new(
+            true,
+            Some(dir.path()),
+            Arc::clone(&maint),
+        ));
+
+        // Simulate an in-flight blocking persist by holding `persist_lock`.
+        let held = tracker.persist_lock.lock().unwrap();
+        // In-memory `jobs` access must still succeed immediately (lock is never held across fsync).
+        assert!(tracker.jobs.try_lock().is_ok());
+        drop(held);
+
+        let t2 = Arc::clone(&tracker);
+        let ok = tokio::task::spawn_blocking(move || t2.requested("org/async-3302:Q4"))
+            .await
+            .unwrap();
+        assert!(ok);
+
+        // Async SSE event path persists via `spawn_blocking`.
+        tracker
+            .handle_event_async(&serde_json::json!({
+                "event": "download_finished",
+                "model": "org/async-3302:Q4"
+            }))
+            .await;
+
+        let t3 = Arc::clone(&tracker);
+        assert!(
+            tokio::task::spawn_blocking(move || t3.requested("org/reconcile-3302:Q4"))
+                .await
+                .unwrap()
+        );
+        // Async snapshot path reconciles and persists via `spawn_blocking`.
+        let rows = tracker
+            .snapshot_async(&[serde_json::json!({
+                "id": "org/reconcile-3302:Q4",
+                "source": "cache",
+                "status": { "value": "unloaded" }
+            })])
+            .await;
+        assert_eq!(rows[0].model, "org/reconcile-3302:Q4");
+        assert_eq!(rows[0].status, "completed");
+
+        // Verify disk state matches recovered jobs.
+        let recovered = DownloadTracker::new(true, Some(dir.path()), maint);
+        let jobs = recovered.jobs_snapshot();
+        assert!(jobs
+            .iter()
+            .any(|j| j.model == "org/async-3302:Q4" && j.status == "completed"));
+        assert!(jobs
+            .iter()
+            .any(|j| j.model == "org/reconcile-3302:Q4" && j.status == "completed"));
     }
 }

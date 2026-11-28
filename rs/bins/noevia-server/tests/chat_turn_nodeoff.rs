@@ -606,3 +606,89 @@ async fn nodeoff_and_tokenless_deferred_chat_fail_closed_502_without_contacting_
         f_paired_no_tok.node.hits.lock().unwrap()
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tokenless_502_and_front_only_defer_do_not_consume_chat_allowance() {
+    // 1. Paired mode without NOEVIA_PROJECT_STORE_TOKEN and LLM_RATE_LIMIT=1:
+    // repeated 502 turns must never exhaust the 1-request allowance and turn into 429 (#3310).
+    let f_paired = spawn_front(
+        false,
+        &[("NOEVIA_FRONT_ONLY", None), ("LLM_RATE_LIMIT", Some("1"))],
+    )
+    .await;
+    for i in 0..3 {
+        let (status, _, body) = send_json(
+            f_paired.addr,
+            "POST",
+            "/api/chat",
+            Some(&f_paired.jar),
+            Some(&f_paired.csrf),
+            &format!(
+                r#"{{"chatId":"6f0c1a52-3d0e-4c57-9a55-0b1f6f2a963{i}","message":"tokenless-{i}","history":[]}}"#
+            ),
+        )
+        .await;
+        assert_eq!(
+            status, 502,
+            "attempt {i} without store token must 502 (never 429): {body}"
+        );
+        assert_eq!(body, UNAVAILABLE_BODY);
+    }
+
+    // 2. NOEVIA_FRONT_ONLY=1 with native chat prepare ON and LLM_RATE_LIMIT=1:
+    // a deferred turn that 502s must refund its allowance so a subsequent real native turn succeeds,
+    // while a second real native turn is then rate-limited with 429 (#3310).
+    let f_native = spawn_front(
+        true,
+        &[
+            ("LLM_RATE_LIMIT", Some("1")),
+            ("NOEVIA_RUST_CHAT_FENCE", Some("1")),
+            ("NOEVIA_RUST_CHAT_SAVES", Some("1")),
+            ("NOEVIA_RUST_CHAT_BRIDGES", Some("1")),
+            ("NOEVIA_RUST_USAGE_WRITES", Some("1")),
+            ("NOEVIA_RUST_MAINT_AUTHORITY", Some("1")),
+            ("NOEVIA_RUST_ADMISSION_AUTHORITY", Some("1")),
+        ],
+    )
+    .await;
+    let (status, _, body) = send_json(
+        f_native.addr,
+        "POST",
+        "/api/chat",
+        Some(&f_native.jar),
+        Some(&f_native.csrf),
+        r#"{"chatId":"6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9640","skillId":"qa-skill","message":"defer","history":[]}"#,
+    )
+    .await;
+    assert_eq!(status, 502, "deferred front-only turn must 502: {body}");
+    assert_eq!(body, UNAVAILABLE_BODY);
+
+    let (status, head, body) = send_json(
+        f_native.addr,
+        "POST",
+        "/api/chat",
+        Some(&f_native.jar),
+        Some(&f_native.csrf),
+        r#"{"chatId":"6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9641","message":"real-turn-1","history":[]}"#,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "real native turn after refunded 502 must succeed (not 429): {head}
+{body}"
+    );
+
+    let (status, _, body) = send_json(
+        f_native.addr,
+        "POST",
+        "/api/chat",
+        Some(&f_native.jar),
+        Some(&f_native.csrf),
+        r#"{"chatId":"6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9642","message":"real-turn-2","history":[]}"#,
+    )
+    .await;
+    assert_eq!(
+        status, 429,
+        "second real turn must hit LLM_RATE_LIMIT=1: {body}"
+    );
+}

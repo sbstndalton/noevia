@@ -678,7 +678,18 @@ async fn replay(kind: &str, env_kind: Option<&str>) -> usize {
         let request = c.get("request").as_str().unwrap();
         let (status, body) = post(f.addr, ADMIN, request.as_bytes()).await;
         let shown = wtf16::stringify(c).unwrap();
-        assert_eq!(JValue::Num(f64::from(status)), *c.get("status"), "{shown}");
+        // Named difference (sbstndalton/noevia#3304): invalid llama.cpp checkpoints return local
+        // 400 (instead of Node's legacy 502 wrapper) with the same JSON error and 0 router calls.
+        let local_bad_checkpoint = kind == "llamacpp"
+            && c.get("body").get("error").as_str()
+                == Some(model_pull::manager::LLAMACPP_CHECKPOINT)
+            && matches!(c.get("calls"), JValue::Arr(calls) if calls.is_empty());
+        let expected_status = if local_bad_checkpoint {
+            JValue::Num(400.0)
+        } else {
+            c.get("status").clone()
+        };
+        assert_eq!(JValue::Num(f64::from(status)), expected_status, "{shown}");
         assert_eq!(&body, c.get("body"), "{shown}");
         let log = f.log.lock().unwrap().clone();
         f.log.lock().unwrap().clear();
