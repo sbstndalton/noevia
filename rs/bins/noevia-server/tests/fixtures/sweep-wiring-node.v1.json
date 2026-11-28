@@ -1,0 +1,459 @@
+{
+  "version": 1,
+  "generator": "rs/bins/noevia-server/tests/sweep-wiring-oracle.cjs",
+  "sources": {
+    "server/routes/models.cjs": "583443d5aa82896f6a79a8d21282b67531fcf0facdab0d28f230748227c5b606",
+    "server/benchmark-sweep-guard.cjs": "4a4746257ba24941232263f69eb7a5e485edd2d20eae3cca72852f1c0e533a3b"
+  },
+  "cases": [
+    {
+      "name": "accepted_sweep_holds_until_progress_ends",
+      "kind": "watch_lifecycle",
+      "first": {
+        "status": 202,
+        "body": {
+          "started": true
+        },
+        "cacheControl": "no-store"
+      },
+      "heldAfterStart": true,
+      "secondWhileHeld": {
+        "status": 409,
+        "body": {
+          "error": "Requests are in progress, or a calibration, auto-tune or settings change is running. Wait for it to finish, then start the sweep."
+        },
+        "cacheControl": null
+      },
+      "heldAfterActivePoll": true,
+      "heldAfterDonePoll": false,
+      "events": [
+        {
+          "kind": "hold_ask",
+          "reason": "Chat is paused while noevia runs a throughput sweep. It will be available again when the sweep finishes or is cancelled.",
+          "recovery": false
+        },
+        {
+          "kind": "hold_granted"
+        },
+        {
+          "kind": "hold_ask",
+          "reason": "Chat is paused while noevia runs a throughput sweep. It will be available again when the sweep finishes or is cancelled.",
+          "recovery": false
+        },
+        {
+          "kind": "hold_released"
+        }
+      ],
+      "loaderCalls": [
+        "POST /api/v1/benchmark/sweep",
+        "GET /api/v1/benchmark/progress",
+        "GET /api/v1/benchmark/progress"
+      ]
+    },
+    {
+      "name": "loader_refused_409_releases_immediately",
+      "kind": "loader_refused",
+      "loaderStatus": 409,
+      "loaderBody": {
+        "detail": "qa: a job is running"
+      },
+      "response": {
+        "status": 409,
+        "body": {
+          "error": "qa: a job is running"
+        },
+        "cacheControl": "no-store"
+      },
+      "heldAfter": false,
+      "watched": false,
+      "events": [
+        {
+          "kind": "hold_ask",
+          "reason": "Chat is paused while noevia runs a throughput sweep. It will be available again when the sweep finishes or is cancelled.",
+          "recovery": false
+        },
+        {
+          "kind": "hold_granted"
+        },
+        {
+          "kind": "hold_released"
+        }
+      ],
+      "loaderCalls": [
+        "POST /api/v1/benchmark/sweep"
+      ]
+    },
+    {
+      "name": "loader_refused_400_releases_immediately",
+      "kind": "loader_refused",
+      "loaderStatus": 400,
+      "loaderBody": {
+        "error": "qa: bad sweep params"
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "qa: bad sweep params"
+        },
+        "cacheControl": "no-store"
+      },
+      "heldAfter": false,
+      "watched": false,
+      "events": [
+        {
+          "kind": "hold_ask",
+          "reason": "Chat is paused while noevia runs a throughput sweep. It will be available again when the sweep finishes or is cancelled.",
+          "recovery": false
+        },
+        {
+          "kind": "hold_granted"
+        },
+        {
+          "kind": "hold_released"
+        }
+      ],
+      "loaderCalls": [
+        "POST /api/v1/benchmark/sweep"
+      ]
+    },
+    {
+      "name": "loader_refused_500_releases_immediately",
+      "kind": "loader_refused",
+      "loaderStatus": 500,
+      "loaderBody": {
+        "error": "qa: loader crash"
+      },
+      "response": {
+        "status": 500,
+        "body": {
+          "error": "qa: loader crash"
+        },
+        "cacheControl": "no-store"
+      },
+      "heldAfter": false,
+      "watched": false,
+      "events": [
+        {
+          "kind": "hold_ask",
+          "reason": "Chat is paused while noevia runs a throughput sweep. It will be available again when the sweep finishes or is cancelled.",
+          "recovery": false
+        },
+        {
+          "kind": "hold_granted"
+        },
+        {
+          "kind": "hold_released"
+        }
+      ],
+      "loaderCalls": [
+        "POST /api/v1/benchmark/sweep"
+      ]
+    },
+    {
+      "name": "lost_reply_502_keeps_lease_until_progress_ends",
+      "kind": "lost_reply",
+      "response": {
+        "status": 502,
+        "body": {
+          "error": "The model management service is not responding."
+        },
+        "cacheControl": "no-store"
+      },
+      "heldAfterLostReply": true,
+      "watched": true,
+      "heldAfterActivePoll": true,
+      "heldAfterDonePoll": false,
+      "events": [
+        {
+          "kind": "hold_ask",
+          "reason": "Chat is paused while noevia runs a throughput sweep. It will be available again when the sweep finishes or is cancelled.",
+          "recovery": false
+        },
+        {
+          "kind": "hold_granted"
+        },
+        {
+          "kind": "hold_released"
+        }
+      ],
+      "loaderCalls": [
+        "POST /api/v1/benchmark/sweep",
+        "GET /api/v1/benchmark/progress",
+        "GET /api/v1/benchmark/progress"
+      ]
+    },
+    {
+      "name": "hold_refused_busy_authority_409",
+      "kind": "hold_refusal",
+      "rustVariant": "Busy",
+      "holdError": {
+        "status": 409,
+        "code": "maintenance_held",
+        "chatActive": false
+      },
+      "response": {
+        "status": 409,
+        "body": {
+          "error": "Requests are in progress, or a calibration, auto-tune or settings change is running. Wait for it to finish, then start the sweep."
+        },
+        "cacheControl": null
+      },
+      "heldAfter": false,
+      "events": [
+        {
+          "kind": "hold_ask",
+          "reason": "Chat is paused while noevia runs a throughput sweep. It will be available again when the sweep finishes or is cancelled.",
+          "recovery": false
+        }
+      ],
+      "loaderCalls": []
+    },
+    {
+      "name": "hold_refused_gate_409",
+      "kind": "hold_refusal",
+      "rustVariant": "Gate409",
+      "holdError": {
+        "status": 409,
+        "fromGate": true
+      },
+      "response": {
+        "status": 409,
+        "body": {
+          "error": "Requests are in progress, or a calibration, auto-tune or settings change is running. Wait for it to finish, then start the sweep."
+        },
+        "cacheControl": null
+      },
+      "heldAfter": false,
+      "events": [
+        {
+          "kind": "hold_ask",
+          "reason": "Chat is paused while noevia runs a throughput sweep. It will be available again when the sweep finishes or is cancelled.",
+          "recovery": false
+        }
+      ],
+      "loaderCalls": []
+    },
+    {
+      "name": "hold_refused_gate_503_maps_to_409",
+      "kind": "hold_refusal",
+      "rustVariant": "Gate503",
+      "holdError": {
+        "status": 503,
+        "fromGate": true
+      },
+      "response": {
+        "status": 409,
+        "body": {
+          "error": "Requests are in progress, or a calibration, auto-tune or settings change is running. Wait for it to finish, then start the sweep."
+        },
+        "cacheControl": null
+      },
+      "heldAfter": false,
+      "events": [
+        {
+          "kind": "hold_ask",
+          "reason": "Chat is paused while noevia runs a throughput sweep. It will be available again when the sweep finishes or is cancelled.",
+          "recovery": false
+        }
+      ],
+      "loaderCalls": []
+    },
+    {
+      "name": "hold_refused_gate_502_maps_to_409",
+      "kind": "hold_refusal",
+      "rustVariant": "Gate502",
+      "holdError": {
+        "status": 502,
+        "fromGate": true
+      },
+      "response": {
+        "status": 409,
+        "body": {
+          "error": "Requests are in progress, or a calibration, auto-tune or settings change is running. Wait for it to finish, then start the sweep."
+        },
+        "cacheControl": null
+      },
+      "heldAfter": false,
+      "events": [
+        {
+          "kind": "hold_ask",
+          "reason": "Chat is paused while noevia runs a throughput sweep. It will be available again when the sweep finishes or is cancelled.",
+          "recovery": false
+        }
+      ],
+      "loaderCalls": []
+    },
+    {
+      "name": "hold_refused_needs_gate_409",
+      "kind": "hold_refusal",
+      "rustVariant": "NeedsGate",
+      "holdError": {
+        "status": 409
+      },
+      "response": {
+        "status": 409,
+        "body": {
+          "error": "Requests are in progress, or a calibration, auto-tune or settings change is running. Wait for it to finish, then start the sweep."
+        },
+        "cacheControl": null
+      },
+      "heldAfter": false,
+      "events": [
+        {
+          "kind": "hold_ask",
+          "reason": "Chat is paused while noevia runs a throughput sweep. It will be available again when the sweep finishes or is cancelled.",
+          "recovery": false
+        }
+      ],
+      "loaderCalls": []
+    },
+    {
+      "name": "hold_refused_authority_unavailable_503",
+      "kind": "hold_refusal",
+      "rustVariant": "NodeUnavailable",
+      "holdError": {
+        "status": 503,
+        "code": "maintenanceAuthorityUnavailable"
+      },
+      "response": {
+        "status": 503,
+        "body": {
+          "error": "The maintenance lease authority is not answering, so the sweep was not started. Try again shortly.",
+          "code": "maintenanceAuthorityUnavailable",
+          "retryable": true
+        },
+        "cacheControl": null
+      },
+      "heldAfter": false,
+      "events": [
+        {
+          "kind": "hold_ask",
+          "reason": "Chat is paused while noevia runs a throughput sweep. It will be available again when the sweep finishes or is cancelled.",
+          "recovery": false
+        }
+      ],
+      "loaderCalls": []
+    },
+    {
+      "name": "empty_aliases_skips_lease",
+      "kind": "pre_lease",
+      "payload": {
+        "aliases": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "empty": true
+        },
+        "cacheControl": "no-store"
+      },
+      "events": [],
+      "loaderCalls": [
+        "POST /api/v1/benchmark/sweep"
+      ]
+    },
+    {
+      "name": "too_many_aliases_400_skips_lease",
+      "kind": "pre_lease",
+      "payload": {
+        "aliases": [
+          "qa-m0",
+          "qa-m1",
+          "qa-m2",
+          "qa-m3",
+          "qa-m4",
+          "qa-m5",
+          "qa-m6",
+          "qa-m7",
+          "qa-m8",
+          "qa-m9",
+          "qa-m10",
+          "qa-m11",
+          "qa-m12",
+          "qa-m13",
+          "qa-m14",
+          "qa-m15",
+          "qa-m16",
+          "qa-m17",
+          "qa-m18",
+          "qa-m19",
+          "qa-m20",
+          "qa-m21",
+          "qa-m22",
+          "qa-m23",
+          "qa-m24",
+          "qa-m25",
+          "qa-m26",
+          "qa-m27",
+          "qa-m28",
+          "qa-m29",
+          "qa-m30",
+          "qa-m31",
+          "qa-m32",
+          "qa-m33",
+          "qa-m34",
+          "qa-m35",
+          "qa-m36",
+          "qa-m37",
+          "qa-m38",
+          "qa-m39",
+          "qa-m40",
+          "qa-m41",
+          "qa-m42",
+          "qa-m43",
+          "qa-m44",
+          "qa-m45",
+          "qa-m46",
+          "qa-m47",
+          "qa-m48",
+          "qa-m49",
+          "qa-m50",
+          "qa-m51",
+          "qa-m52",
+          "qa-m53",
+          "qa-m54",
+          "qa-m55",
+          "qa-m56",
+          "qa-m57",
+          "qa-m58",
+          "qa-m59",
+          "qa-m60",
+          "qa-m61",
+          "qa-m62",
+          "qa-m63",
+          "qa-m64"
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "Choose at most 64 models for one sweep."
+        },
+        "cacheControl": null
+      },
+      "events": [],
+      "loaderCalls": []
+    },
+    {
+      "name": "load_refusal_409_skips_lease",
+      "kind": "pre_lease",
+      "payload": {
+        "aliases": [
+          "qa-chat",
+          "qa-big"
+        ]
+      },
+      "response": {
+        "status": 409,
+        "body": {
+          "error": "qa: does not fit",
+          "code": "over_budget",
+          "needGib": 20
+        },
+        "cacheControl": null
+      },
+      "events": [],
+      "loaderCalls": []
+    }
+  ]
+}

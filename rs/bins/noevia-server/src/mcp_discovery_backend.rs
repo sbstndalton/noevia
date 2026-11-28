@@ -620,13 +620,15 @@ impl Backend for AppBackend {
         } else {
             &self.open
         };
+        let expect_internal =
+            server.auth == "internal" && crate::mcp_internal_server::expect_bind(&app);
+        // Sample bind_pending() BEFORE the first connect so a bind completing in the same
+        // millisecond that `first` fails with ECONNREFUSED still triggers the immediate retry
+        // (wait_bound returns true immediately once Ready; post-bind failures keep pending_before=false).
+        let pending_before = expect_internal && crate::mcp_internal_server::bind_pending();
         let first = crate::mcp_egress::list_tools(egress, &server.url, headers, &mcp.rpc_id).await;
-        if first.is_err()
-            && server.auth == "internal"
-            && crate::mcp_internal_server::expect_bind(&app)
-            && crate::mcp_internal_server::bind_pending()
-        {
-            // #3240/#3284: warm discovery can fire before main.rs binds 127.0.0.1:MCP_INTERNAL_PORT.
+        if first.is_err() && pending_before {
+            // #3240/#3284: discovery fired before 127.0.0.1:MCP_INTERNAL_PORT was bound.
             // Wait briefly for the local bind signal and retry once so the very first snapshot has
             // noevia's in-app tools with no 30–90 s gap.
             if crate::mcp_internal_server::wait_bound(std::time::Duration::from_secs(5)).await {

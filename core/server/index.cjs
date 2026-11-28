@@ -749,7 +749,7 @@ const mcpWiring = createMcpWiring({
   // it needs this process's wanted versions with the call. Unset, no call changes.
   searchVersions: process.env.NOEVIA_RUST_INAPP_SEARCH === '1' ? (projectId, userId) => rag.wantedVersions(projectId, userId) : null,
 });
-const { state: mcpState, oauthServerIds, accountReady, discoverMcpTools, executeMcpToolCall, operatorServerFor, executeOperatorToolCall } = mcpWiring;
+const { state: mcpState, oauthServerIds, accountReady, discoverMcpTools, warmMcpTools, executeMcpToolCall, operatorServerFor, executeOperatorToolCall } = mcpWiring;
 
 // Port contract S9: the approval gate's state (pending write approvals, routing questions and chat-wide
 // grants) is the Rust front's approval registry (rust-approval-registry.cjs); the chat loop below asks
@@ -1600,7 +1600,7 @@ if (require.main === module) {
     // Warm the tool catalogue so the first chat does not pay for discovery.
     // Never blocks startup: a side-car that is still booting must not stop
     // noevia from serving.
-    discoverMcpTools().catch(() => undefined);
+    warmMcpTools().catch(() => undefined);
     // #2303: a calibration interrupted by a restart is the Rust front's to recover (it owns the job and
     // its state file); recovering it here too would interrupt a job the front is still running.
     // #2516: so is an auto-tune run when the front owns the runner (no Node auto-tuner is built then).
