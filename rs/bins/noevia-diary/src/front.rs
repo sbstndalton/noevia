@@ -303,17 +303,22 @@ impl Front {
         .with_workspace_ops(self.workspace_ops)
         .with_legacy_storage(self.legacy_storage);
         app.write_wait = Some(self.write_wait);
-        if self.tenant_delete {
-            if let Err(err) = app
-                .writers
-                .attach_tombstone_store(app.data_root.join(crate::tenant_delete::TOMBSTONE_DB_FILE))
-            {
-                eprintln!(
-                    "noevia-diary: tombstone store unavailable ({})",
-                    first_clause(err.message())
-                );
-                return Err("tombstone store unavailable");
-            }
+        // Always reload any unexpired persisted tombstones on startup (even when
+        // DIARY_RUST_TENANT_DELETE=0) so turning the switch OFF after a partial delete never makes
+        // half-deleted tenants reachable again (#3351). When no tombstone DB file exists,
+        // `load_persisted_tombstones` is a no-op and creates nothing on disk.
+        let tombstone_db = app.data_root.join(crate::tenant_delete::TOMBSTONE_DB_FILE);
+        let tombstone_res = if self.tenant_delete {
+            app.writers.attach_tombstone_store(tombstone_db)
+        } else {
+            app.writers.load_persisted_tombstones(&tombstone_db)
+        };
+        if let Err(err) = tombstone_res {
+            eprintln!(
+                "noevia-diary: tombstone store unavailable ({})",
+                first_clause(err.message())
+            );
+            return Err("tombstone store unavailable");
         }
         if let Some(setup) = self.exchange_setup.get() {
             let _ = app.exchange.set(setup.clone());
@@ -555,12 +560,18 @@ pub async fn public(front: Arc<Front>, req: Request<Body>) -> Response<Body> {
         crate::tenant_delete::evict_legacy_before_forward(&app, &parts.headers, asserted).await;
     }
 
-    // Enforce 24h tombstone for any tenant deleted natively by this process (only when
-    // DIARY_RUST_TENANT_DELETE=1; never intercepts service-wide /api/internal/embedding, which
-    // returns Python's 400 service-wide response when X-Cowork-User-ID is supplied): authenticate
-    // first so unauthenticated callers get 401 and never learn deletion state, serve probe-level
-    // 200 on GET /api/health, and return 410 Gone on all other routes without touching Python.
-    if front.tenant_delete && !crate::tenant_delete::is_service_wide_embedding(&parts.method, &path)
+    // Enforce 24h tombstone for any tenant deleted natively by this process (including persisted
+    // tombstones reloaded across restarts even if DIARY_RUST_TENANT_DELETE was later turned OFF,
+    // #3351):
+    // - Only intercepts known Diary routes (unknown paths / wrong methods fall through to 404/405,
+    //   matching Python and standalone parity, #3354).
+    // - Never intercepts service-wide /api/internal/embedding (returns 400 service-wide response).
+    // - Never intercepts DELETE /api/internal/tenant (handled above when ON, or forwarded/503 OFF).
+    // - Authenticates first so unauthenticated callers get 401 and never learn deletion state, serves
+    //   probe-level 200 on GET /api/health, and returns 410 Gone on all other matched routes.
+    if crate::standalone::is_known_route(&parts.method, &path)
+        && !crate::tenant_delete::is_service_wide_embedding(&parts.method, &path)
+        && !(parts.method == Method::DELETE && path == "/api/internal/tenant")
     {
         if let Some(uid) = effective_tenant(&parts.headers, &app) {
             if app.writers.is_deleted_natively(&uid) {
@@ -916,9 +927,19 @@ pub async fn public(front: Arc<Front>, req: Request<Body>) -> Response<Body> {
 /// Response body wrapper that keeps a `ForwardGuard` alive until the child's response stream
 /// reaches EOF, errors, or is dropped (so streaming SSE endpoints such as `/v1/chat/completions`
 /// remain drained by `DeleteGate::begin_delete`).
+///
+/// Explicit mid-stream disconnect teardown (#3349): `Drop` closes/drops `inner` (cancelling the
+/// upstream child stream) BEFORE dropping `guard` (waking `DeleteGate::begin_delete`).
 struct GuardedBody<B> {
-    inner: B,
+    inner: Option<B>,
     guard: Option<crate::tenant_delete::ForwardGuard>,
+}
+
+impl<B> Drop for GuardedBody<B> {
+    fn drop(&mut self) {
+        drop(self.inner.take());
+        drop(self.guard.take());
+    }
 }
 
 impl<B> http_body::Body for GuardedBody<B>
@@ -932,22 +953,30 @@ where
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
-        let res = std::pin::Pin::new(&mut self.inner).poll_frame(cx);
+        let Some(inner) = self.inner.as_mut() else {
+            return std::task::Poll::Ready(None);
+        };
+        let res = std::pin::Pin::new(inner).poll_frame(cx);
         if matches!(
             res,
             std::task::Poll::Ready(None) | std::task::Poll::Ready(Some(Err(_)))
         ) {
+            self.inner = None;
             self.guard = None;
         }
         res
     }
 
     fn is_end_stream(&self) -> bool {
-        self.inner.is_end_stream()
+        self.inner
+            .as_ref()
+            .is_none_or(http_body::Body::is_end_stream)
     }
 
     fn size_hint(&self) -> http_body::SizeHint {
-        self.inner.size_hint()
+        self.inner
+            .as_ref()
+            .map_or_else(http_body::SizeHint::default, http_body::Body::size_hint)
     }
 }
 
@@ -974,9 +1003,12 @@ async fn forward(
     let gate_tenant = front.app().and_then(|app| effective_tenant(&headers, app));
     // Diary S2 (`DIARY_RUST_TENANT_DELETE=1`): coordinate child forwards with native deletion so
     // an in-flight child request (including streamed response bodies) drains before rmtree and no
-    // new forward can start while deleting or after tombstoning. Authenticates BEFORE touching
-    // DeleteGate so unauthenticated callers receive 401 instead of 503 Busy.
+    // new forward can start while deleting or after tombstoning. Only gates known Diary routes
+    // (unknown paths / wrong methods forward untouched for 404/405 parity with OFF mode and
+    // Python, #3354), and authenticates BEFORE touching DeleteGate so unauthenticated callers on
+    // known routes receive 401 instead of 503 Busy (#3340).
     let forward_guard = if front.tenant_delete
+        && crate::standalone::is_known_route(&method, &path)
         && !crate::tenant_delete::is_service_wide_embedding(&method, &path)
     {
         if let (Some(uid), Some(app)) = (gate_tenant.as_deref(), front.app()) {
@@ -1084,7 +1116,7 @@ async fn forward(
     }
     let resp_body = match forward_guard {
         Some(guard) => Body::new(GuardedBody {
-            inner: resp.into_body(),
+            inner: Some(resp.into_body()),
             guard: Some(guard),
         }),
         None => Body::new(resp.into_body()),
@@ -1679,5 +1711,77 @@ mod tests {
         f.settle(&w, "c", n, true, true);
         assert!(f.is_recovered("c", 1));
         assert_eq!(w.native_writes("c"), (1, false));
+    }
+
+    #[tokio::test]
+    async fn guarded_body_drop_closes_upstream_stream_before_releasing_forward_guard() {
+        struct ProbeBody {
+            front: Arc<Front>,
+            uid: String,
+            events: Arc<Mutex<Vec<&'static str>>>,
+        }
+
+        impl http_body::Body for ProbeBody {
+            type Data = axum::body::Bytes;
+            type Error = std::convert::Infallible;
+
+            fn poll_frame(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>>
+            {
+                std::task::Poll::Pending
+            }
+        }
+
+        impl Drop for ProbeBody {
+            fn drop(&mut self) {
+                // While `inner` is dropping, `ForwardGuard` MUST still be held.
+                assert_eq!(
+                    self.front.delete_gate().in_flight_count(&self.uid),
+                    1,
+                    "ForwardGuard must still be held while upstream stream is closing"
+                );
+                self.events.lock().unwrap().push("inner_closed");
+            }
+        }
+
+        let front = Arc::new(Front::new("t".into(), "s".into(), 1).with_tenant_delete(true));
+        let writers = Writers::default();
+        let uid = "11111111-1111-4111-8111-111111111111";
+        let crate::tenant_delete::ForwardSlot::Allowed(guard) =
+            crate::tenant_delete::DeleteGate::enter_forward(
+                &front,
+                uid,
+                &writers,
+                Some(Duration::from_millis(50)),
+            )
+            .await
+        else {
+            unreachable!("expected Allowed");
+        };
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let body = GuardedBody {
+            inner: Some(ProbeBody {
+                front: front.clone(),
+                uid: uid.to_string(),
+                events: events.clone(),
+            }),
+            guard: Some(guard),
+        };
+        drop(body);
+        assert_eq!(events.lock().unwrap().as_slice(), &["inner_closed"]);
+        assert_eq!(front.delete_gate().in_flight_count(uid), 0);
+        // After GuardedBody drops completely, ForwardGuard is released and begin_delete succeeds.
+        let del_guard = crate::tenant_delete::DeleteGate::begin_delete(
+            &front,
+            uid,
+            Some(Duration::from_millis(50)),
+        )
+        .await;
+        assert!(
+            del_guard.is_ok(),
+            "ForwardGuard must be released immediately after inner stream closes"
+        );
     }
 }
