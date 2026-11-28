@@ -239,7 +239,7 @@ impl<H: Host> Turn<'_, H> {
             .filter(|_| !built.answer_directly)
             .map(Cap::new);
         let mut lines = Lines::new();
-        let first = first_chunk_ms;
+        let mut first = first_chunk_ms;
         let mut started = false;
         let mut current = Some(body);
         loop {
@@ -322,8 +322,16 @@ impl<H: Host> Turn<'_, H> {
             }
             started = false;
             let forced = effort::forced_answer_body(&built.request, &self.p.provider);
-            match self.send(&forced, true, None, self.first_byte_ms()).await {
-                Ok(a) if (200..300).contains(&a.status) => current = Some(a.body),
+            let forced_first_byte = self.first_byte_ms();
+            let forced_started = self.host.now_ms();
+            match self.send(&forced, true, None, forced_first_byte).await {
+                Ok(a) if (200..300).contains(&a.status) => {
+                    first = remaining_first_byte_ms(
+                        forced_first_byte,
+                        self.host.now_ms() - forced_started,
+                    );
+                    current = Some(a.body);
+                }
                 Ok(a) => {
                     return StreamEnd::Failed(provider_error(
                         &js::s(format!(

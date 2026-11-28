@@ -451,9 +451,8 @@ impl Process {
         self.signal();
         let deadline = Instant::now() + Duration::from_secs(5);
         let _ = timeout_at(deadline, self.child.wait()).await;
-        // Re-signal after the group leader is reaped to close any fork-during-SIGKILL race,
-        // and wait (bounded) until no live process remains in the owned process group (noevia#3050).
-        let _ = nix::sys::signal::killpg(self.group, nix::sys::signal::Signal::SIGKILL);
+        // If any live descendant remains after the leader is reaped (e.g. fork-during-SIGKILL
+        // race), re-signal the process group and wait (bounded) until none remain (noevia#3050).
         while group_has_live_members(self.group) && Instant::now() < deadline {
             let _ = nix::sys::signal::killpg(self.group, nix::sys::signal::Signal::SIGKILL);
             tokio::time::sleep(Duration::from_millis(10)).await;

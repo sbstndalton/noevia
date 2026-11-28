@@ -708,12 +708,16 @@ async fn drive_prepared(
         }
         None => None,
     };
+    #[allow(clippy::cast_precision_loss)]
+    let epoch_start_ms = crate::identity::now_ms() as f64;
     let host = Arc::new(FrontHost {
         app: Arc::clone(&app),
         user,
         user_dir,
         data_dir,
         tx,
+        epoch_start_ms,
+        monotonic_start: std::time::Instant::now(),
         queued,
         saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
         partial: PartialGate::default(),
@@ -1139,6 +1143,10 @@ pub(crate) struct FrontHost {
     user_dir: PathBuf,
     data_dir: PathBuf,
     tx: mpsc::UnboundedSender<Bytes>,
+    /// Turn-start Unix epoch ms plus monotonic elapsed ms so `now_ms()` stays epoch-referenced
+    /// while elapsed durations (e.g. first-byte budget carryover) cannot jump on wall-clock shifts.
+    epoch_start_ms: f64,
+    monotonic_start: std::time::Instant,
     queued: Arc<Queued>,
     saving: Mutex<Saving>,
     /// Closed by the turn's end: a partial tick that comes later writes nothing (review F1).
@@ -1552,10 +1560,11 @@ impl Host for FrontHost {
     }
 
     fn now_ms(&self) -> f64 {
-        // Milliseconds since 1970: exact in an f64 for the next quarter million years.
+        // Milliseconds since 1970, advancing monotonically from turn start so elapsed-time
+        // calculations are immune to wall-clock adjustments.
         #[allow(clippy::cast_precision_loss)]
-        let now = crate::identity::now_ms() as f64;
-        now
+        let elapsed = self.monotonic_start.elapsed().as_millis() as f64;
+        self.epoch_start_ms + elapsed
     }
 
     async fn lease(&self, model: &str) -> Result<Option<Vec<(String, String)>>, GateRefusal> {

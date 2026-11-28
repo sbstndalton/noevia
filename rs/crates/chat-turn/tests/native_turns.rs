@@ -83,6 +83,8 @@ struct Script {
     events: Mutex<Vec<String>>,
     requests: Mutex<Vec<EngineRequest>>,
     read_timeouts: Mutex<Vec<Option<u64>>>,
+    /// Per-request simulated connect+headers durations (consumed in order; falls back to `header_wait_ms`).
+    header_waits_ms: Mutex<std::collections::VecDeque<f64>>,
     header_wait_ms: f64,
     stores: Mutex<Vec<JValue>>,
     files: Mutex<BTreeMap<String, String>>,
@@ -207,6 +209,7 @@ impl Script {
             events: Mutex::new(Vec::new()),
             requests: Mutex::new(Vec::new()),
             read_timeouts: Mutex::new(Vec::new()),
+            header_waits_ms: Mutex::new(std::collections::VecDeque::new()),
             header_wait_ms: 0.0,
             stores: Mutex::new(Vec::new()),
             files: Mutex::new(seeded),
@@ -399,8 +402,14 @@ impl Host for Script {
 
     async fn request(&self, request: &EngineRequest) -> Result<Answer<Body>, String> {
         self.requests.lock().unwrap().push(request.clone());
-        if self.header_wait_ms > 0.0 {
-            *self.clock.lock().unwrap() += self.header_wait_ms;
+        let wait_ms = self
+            .header_waits_ms
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(self.header_wait_ms);
+        if wait_ms > 0.0 {
+            *self.clock.lock().unwrap() += wait_ms;
         }
         if self.down.contains(&"engine-hang") {
             // An engine that accepts the connection and never answers: only a deadline ends the wait.
@@ -2054,5 +2063,76 @@ fn first_byte_bound_carries_remaining_budget_into_first_chunk() {
         timeouts_full.first().copied().flatten(),
         Some(0),
         "no extra first-byte window may be granted after headers exhaust the budget"
+    );
+}
+
+/// noevia#3087: after a thinking-cap cut, the forced-answer request gets a fresh first-byte budget
+/// minus only its own connect+headers wait, never inheriting a depleted leftover from the first
+/// request.
+#[test]
+fn thinking_cap_forced_answer_gets_fresh_first_byte_budget() {
+    let f = fixture();
+    let JValue::Arr(cases) = f.get("cases") else {
+        panic!()
+    };
+    let case = cases
+        .iter()
+        .find(|c| c.get("name").as_str() == Some("thinking_cut"))
+        .unwrap();
+    let prepared =
+        Prepared::read(case.get("handoff").get("prepared")).unwrap_or_else(|e| panic!("{e:?}"));
+    let idle = prepared.stream_idle_ms as u64;
+    let first_byte = idle * 2;
+    assert!(idle > 0);
+
+    let helpers = Helpers {
+        clean_search_args: &|n, a| chat_turn::helpers::clean_search_args(n, a).into_owned(),
+        announces_tool_action: &chat_turn::helpers::announces_tool_action,
+        announced_note: chat_turn::helpers::ANNOUNCED_NOTE,
+        reduce_tool_result: &|text, cap| chat_turn::reduce::reduce_tool_result(text, cap).text,
+        source_links: &chat_turn::helpers::source_links,
+        fallback_text: &|s| chat_turn::helpers::fallback_text(s),
+        final_answer_note: chat_turn::helpers::FINAL_ANSWER_NOTE,
+        tool_result_cap: 8000,
+    };
+    let process = Process::default();
+
+    // First request headers consume 100% of `first_byte` -> leftover 0 ms for round 1's first chunk.
+    // Forced-answer headers consume 25% of `first_byte` -> forced-answer first chunk must get 75%,
+    // NOT the stale 0 ms leftover from the first request.
+    let forced_spent = first_byte / 4;
+    let script = Script::new(case.clone());
+    *script.header_waits_ms.lock().unwrap() =
+        std::collections::VecDeque::from([first_byte as f64, forced_spent as f64]);
+    let _ = block_on(native::run(&script, &process, &helpers, &prepared));
+
+    let requests = script.requests.lock().unwrap().clone();
+    assert_eq!(
+        requests.len(),
+        2,
+        "expected initial request plus forced-answer request"
+    );
+    assert_eq!(requests[0].first_byte_ms, Some(first_byte));
+    assert_eq!(requests[1].first_byte_ms, Some(first_byte));
+
+    let timeouts = script.read_timeouts.lock().unwrap().clone();
+    assert_eq!(
+        timeouts.first().copied().flatten(),
+        Some(0),
+        "initial request exhausted its own first-byte budget: {timeouts:?}"
+    );
+    let expected_forced_first = Some(first_byte - forced_spent);
+    assert!(
+        timeouts.contains(&expected_forced_first),
+        "forced-answer stream must receive a fresh remaining first-byte budget ({expected_forced_first:?}), got {timeouts:?}"
+    );
+    assert!(
+        script
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|e| !e.contains("The model sent no output for")),
+        "forced answer should complete without timing out"
     );
 }
