@@ -678,12 +678,35 @@ pub fn uuid4() -> Result<String, Error> {
 pub enum PyVal<'a> {
     Str(&'a str),
     Bool(bool),
+    Json(&'a serde_json::Value),
 }
 
 fn json_str(s: &str) -> String {
     // serde_json's string escaping is Python's for ensure_ascii=False: `"`, `\`, \b \f \n \r \t,
     // other controls as \u00xx (lowercase), everything else literal.
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
+}
+
+/// `json.dumps(value, ensure_ascii=False)` with Python default separators (`", "`, `": "`).
+pub fn py_json_value(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Null => "null".into(),
+        serde_json::Value::Bool(true) => "true".into(),
+        serde_json::Value::Bool(false) => "false".into(),
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::String(s) => json_str(s),
+        serde_json::Value::Array(items) => {
+            let rendered: Vec<String> = items.iter().map(py_json_value).collect();
+            format!("[{}]", rendered.join(", "))
+        }
+        serde_json::Value::Object(map) => {
+            let rendered: Vec<String> = map
+                .iter()
+                .map(|(k, v)| format!("{}: {}", json_str(k), py_json_value(v)))
+                .collect();
+            format!("{{{}}}", rendered.join(", "))
+        }
+    }
 }
 
 /// `json.dumps(dict, ensure_ascii=False)`: `{"k": v, "k2": v2}` in insertion order.
@@ -695,6 +718,7 @@ pub fn py_json(pairs: &[(&str, PyVal<'_>)]) -> String {
                 PyVal::Str(s) => json_str(s),
                 PyVal::Bool(true) => "true".into(),
                 PyVal::Bool(false) => "false".into(),
+                PyVal::Json(val) => py_json_value(val),
             };
             format!("{}: {value}", json_str(k))
         })
@@ -918,6 +942,16 @@ impl Store {
         path: &str,
         mut mutate: impl FnMut(Option<&str>) -> Result<(String, bool), String>,
     ) -> Result<(), WriteFailure> {
+        self.guarded_write_fallible(path, |cur| mutate(cur).map_err(WriteFailure::Permanent))
+    }
+
+    /// Like `guarded_write`, but lets the mutator classify failures (e.g. `WriteFailure::Infra`
+    /// for leaf capacity limits that must never be quarantined as `WriteFailure::Permanent`).
+    pub fn guarded_write_fallible(
+        &self,
+        path: &str,
+        mut mutate: impl FnMut(Option<&str>) -> Result<(String, bool), WriteFailure>,
+    ) -> Result<(), WriteFailure> {
         for _ in 0..5 {
             let current = self.get(path).map_err(WriteFailure::Infra)?;
             let (text, etag) = match &current {
@@ -927,7 +961,7 @@ impl Store {
                 ),
                 None => (None, None),
             };
-            let (new_text, changed) = mutate(text.as_deref()).map_err(WriteFailure::Permanent)?;
+            let (new_text, changed) = mutate(text.as_deref())?;
             if !changed {
                 return Ok(());
             }

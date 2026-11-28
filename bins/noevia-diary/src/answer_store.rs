@@ -12,17 +12,17 @@
 //!
 //! # INDEX.md tenants
 //!
-//! Python enqueues an `index_month` entry, reads the standing sections and updates them when a
-//! tenant's INDEX.md is enabled. The write side here (`log_exchange`, `AnswerStore`) does none of
-//! that: it takes a `Layout` from `corpus::layout`, which returns `None` for a tenant with
-//! INDEX.md enabled, so its routes decline such tenants before they get here. Hence
-//! `AnswerStore`'s `standing_sections_text` is always empty, `index_enabled` is false and
-//! `update_standing_sections` never has anything to do (`Ok(None)`).
+//! When `DIARY_RUST_INDEX_SUPPORT` is OFF (the default), `corpus::layout_for(..., false)` returns
+//! `None` for tenants with `index_enabled=true`, so write/exchange routes decline them to Python
+//! before reaching this module (preserving exact pre-S3 behaviour).
 //!
-//! The read-only answer half (`/internal/answer`, noevia-rs#695) does serve INDEX.md tenants: it
-//! takes `corpus::answer_layout` and reads the standing sections with the free function
-//! `standing_sections_text` (it writes nothing; Python still saves and maintains INDEX.md).
-//! `tests/standing_sections.rs` replays recorded Python outcomes for it.
+//! When `DIARY_RUST_INDEX_SUPPORT=1`, `corpus::layout_for(..., true)` resolves `Layout` with
+//! `index_enabled=true`: `log_exchange` enqueues both `exchange` and `index_month` (in monthly
+//! layout) before applying either, `standing_sections_text` renders `INDEX.md`, and
+//! `AnswerStore::update_standing_sections` delegates to `index_support::update_standing_sections`.
+//!
+//! The read-only answer half (`/internal/answer`, noevia-rs#695) always serves `INDEX.md` tenants
+//! via `corpus::answer_layout` and `standing_sections_text` (`tests/standing_sections.rs`).
 //!
 //! # Known differences from Python
 //!
@@ -105,7 +105,16 @@ const STANDING_TRUNCATED: &str = "\n…(standing sections truncated)";
 /// Python `if max_chars and len(out) > max_chars: out = out[:max_chars] + STANDING_TRUNCATED`
 /// (code points). 0 is no cap; a negative cap (never sent: it comes from a configured token
 /// budget) holds for every text and `out[:n]` then drops the last |n| characters.
-fn cap_standing(out: String, max_chars: i64) -> String {
+/// Python `corpus_store.get_standing_sections_text` degraded fallback (`index_text = None`):
+/// renders the empty default `INDEX.md` template and applies `max_chars`.
+pub(crate) fn empty_standing_sections_text(max_chars: i64) -> String {
+    let out = diary_index_transform::parse_index(None)
+        .and_then(|idx| idx.render())
+        .unwrap_or_default();
+    cap_standing(out, max_chars)
+}
+
+pub(crate) fn cap_standing(out: String, max_chars: i64) -> String {
     let len = out.chars().count();
     let kept = match max_chars {
         0 => return out,
@@ -254,10 +263,20 @@ pub fn log_exchange(
         ("document", PyVal::Str(&document)),
         ("month_label", PyVal::Str(&label)),
     ]);
+    // Pre-check INDEX.md capacity & path safety BEFORE any mutation/enqueue so over-capacity
+    // documents fail cleanly without writing or quarantining.
+    if !crate::index_support::can_register_month(c, &month, &label).map_err(failed)? {
+        return Err((false, "INDEX.md exceeds native capacity".to_string()));
+    }
     // Dirty BEFORE anything is written (see the module doc and `writes::append`): a process lost
     // at any later point still leaves its retrieval invalidation behind.
     c.journal.mark_dirty(&document).map_err(failed)?;
     let id = c.journal.enqueue("exchange", &payload).map_err(failed)?;
+    // Enqueue index_month BEFORE applying exchange (matching Python corpus_store.py:446-451).
+    // If this fails after `exchange` is already enqueued, report `(true, ..)` so SlotJournal
+    // still records note_native_write for the durable journal row.
+    let index_month_id = crate::index_support::enqueue_month_if_enabled(c, &month, &label)
+        .map_err(|e| (true, e.into_message()))?;
     let applied = writes::apply_entry(c, &id, || {
         c.store.guarded_write(&document, |current| {
             if let Some(text) = current.filter(|t| cw::has_marker(t, &xid)) {
@@ -274,7 +293,11 @@ pub fn log_exchange(
     });
     match applied {
         Ok(true) => {
-            crate::index_support::register_month_if_enabled(c, &month, &label).map_err(failed)?;
+            if let Some(mid) = index_month_id {
+                // Exchange is committed and index_month is durable for replay; never fail a
+                // committed exchange, skip note_native_write, or produce 502/'error'.
+                let _ = crate::index_support::apply_month_entry(c, &mid, &month, &label);
+            }
             Ok(xid)
         }
         Ok(false) => Err((true, writes::PENDING_NATIVE.to_string())),

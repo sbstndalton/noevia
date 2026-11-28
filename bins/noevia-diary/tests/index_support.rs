@@ -613,3 +613,538 @@ async fn front_main_mode_serves_index_enabled_tenant_natively_with_zero_child_hi
     front_task.abort();
     child_task.abort();
 }
+
+#[tokio::test]
+async fn over_capacity_index_declines_append_and_import_without_quarantine() {
+    let dir = TempDir::new().unwrap();
+    let src_dir = TempDir::new().unwrap();
+    let ext_file = src_dir.path().join("2026-11-28-note.md");
+    std::fs::write(&ext_file, "External note for over-capacity decline test.\n").unwrap();
+
+    // > 1 MiB INDEX.md exceeds diary_index_transform::MAX_INPUT_BYTES
+    let huge_index = format!("## Months\n\n{}\n", "a".repeat(1_100_000));
+    seed_managed_tenant(
+        dir.path(),
+        UID,
+        json!({"index_enabled": true, "entry_layout": "monthly"}),
+        &[("INDEX.md", &huge_index)],
+    );
+
+    let mut cfg_val: Value = serde_json::from_value(json!({
+        "port": 0,
+        "control_token": CONTROL_TOKEN,
+        "forward_secret": FORWARD_SECRET,
+        "auth_token": AUTH,
+        "tenant_key": "",
+        "data_root": dir.path().to_str().unwrap(),
+        "legacy_user_id": "",
+        "corpus": {
+            "monthly_prefix": "",
+            "entry_layout": "monthly",
+            "entries_prefix": "Entries",
+            "index_file": "INDEX.md",
+            "month_file_template": "{year}-{month02}.md",
+            "index_enabled": true
+        },
+        "llm": {
+            "main": {"base_url": "http://127.0.0.1:9/v1", "chat_model": "stub", "setting_key": "LLM_CHAT_MODEL", "fallback_setting_key": "LLM_CHAT_FALLBACK_MODEL"},
+            "aux": {"base_url": "http://127.0.0.1:9/v1", "chat_model": "stub", "setting_key": "LLM_AUX_MODEL", "fallback_setting_key": "LLM_AUX_FALLBACK_MODEL"},
+            "aux_prefers_main": true,
+            "configured": "stub"
+        },
+        "corpus_write_impl": "rust",
+        "native_routes": ["/api/months", "/api/day", "/api/files", "/api/file", "/api/storage-status"],
+        "native_writers": [UID],
+        "external_sources": [src_dir.path().to_str().unwrap()]
+    }))
+    .unwrap();
+    let _ = &mut cfg_val;
+    let cfg = noevia_diary::config::parse(&cfg_val.to_string()).unwrap();
+    let app = Arc::new(App::new(cfg).with_index_support(true));
+    let (base, handle) = start_server(app).await;
+    let client = reqwest::Client::new();
+
+    // POST /api/entries/append must 421-decline BEFORE any mutation/enqueue
+    let resp = client
+        .post(format!("{base}/api/entries/append"))
+        .header("authorization", format!("Bearer {AUTH}"))
+        .header("x-cowork-user-id", UID)
+        .header("x-noevia-diary-forward", FORWARD_SECRET)
+        .header("x-noevia-diary-writer", "1")
+        .header("content-type", "application/json")
+        .body(
+            serde_json::to_vec(&json!({
+                "requestId": "cccccccc-cccc-4ccc-8ccc-ccccccccccc1",
+                "title": "Overcap",
+                "text": "Should decline to Python without quarantining.",
+                "entryTime": chrono::Local::now().fixed_offset().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+            }))
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status().as_u16(),
+        421,
+        "over-capacity append must 421-decline"
+    );
+
+    // POST /api/external-sources/import must also 421-decline BEFORE any mutation/enqueue
+    let imp_resp = client
+        .post(format!("{base}/api/external-sources/import"))
+        .header("authorization", format!("Bearer {AUTH}"))
+        .header("x-cowork-user-id", UID)
+        .header("x-noevia-diary-forward", FORWARD_SECRET)
+        .header("x-noevia-diary-writer", "1")
+        .header("content-type", "application/json")
+        .body(
+            serde_json::to_vec(&json!({
+                "source_path": src_dir.path().to_str().unwrap(),
+                "rel_path": "2026-11-28-note.md"
+            }))
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        imp_resp.status().as_u16(),
+        421,
+        "over-capacity import must 421-decline"
+    );
+
+    // Zero journal rows, zero quarantines, INDEX.md untouched
+    let idx = Connection::open(tenant_root(dir.path(), UID).join("managed-index.db")).unwrap();
+    let jcount: i64 = idx
+        .query_row("SELECT COUNT(*) FROM journal", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        jcount, 0,
+        "declined over-capacity writes must not enqueue or quarantine"
+    );
+
+    handle.abort();
+}
+
+#[test]
+fn standing_sections_declines_over_capacity_bad_ops_and_unsafe_path_without_enqueue() {
+    let dir = TempDir::new().unwrap();
+    let huge_index = format!("## Months\n\n{}\n", "b".repeat(1_100_000));
+    seed_managed_tenant(
+        dir.path(),
+        UID,
+        json!({"index_enabled": true, "entry_layout": "monthly"}),
+        &[("INDEX.md", &huge_index)],
+    );
+    let root = tenant_root(dir.path(), UID);
+    let (reader, settings) = managed::ready_for_write(&root, UID, false)
+        .unwrap()
+        .unwrap();
+    let base = BaseCorpus {
+        index_enabled: json!(true),
+        ..Default::default()
+    };
+    let layout = corpus::layout_for(&base, &settings, true).unwrap();
+
+    Writers::default()
+        .with_lock(UID, |held| {
+            let journal = Journal::open(&root.join("managed-index.db"), held).unwrap();
+            let recovery_state = Mutex::new(State::default());
+            let ctx = Ctx {
+                recovery: &recovery_state,
+                reader: &reader,
+                store: Store::new(&root.join("managed-diary.db")),
+                journal,
+                layout: &layout,
+                batch_dirty: true,
+            };
+            // 1. Over-capacity INDEX.md
+            let r1 = noevia_diary::index_support::update_standing_sections(
+                &ctx,
+                &json!([{"action": "add", "text": "ok"}]),
+                &json!([]),
+                "2026-11-28",
+            );
+            assert!(r1.is_err(), "over-capacity INDEX.md must decline");
+        })
+        .unwrap();
+
+    // Now test normal INDEX.md with too many ops, >64KiB field, non-string date, and unsafe path
+    let dir2 = TempDir::new().unwrap();
+    seed_managed_tenant(
+        dir2.path(),
+        UID,
+        json!({"index_enabled": true, "entry_layout": "monthly"}),
+        &[],
+    );
+    let root2 = tenant_root(dir2.path(), UID);
+    let (reader2, settings2) = managed::ready_for_write(&root2, UID, false)
+        .unwrap()
+        .unwrap();
+    let layout2 = corpus::layout_for(&base, &settings2, true).unwrap();
+
+    Writers::default()
+        .with_lock(UID, |held| {
+            let journal = Journal::open(&root2.join("managed-index.db"), held).unwrap();
+            let recovery_state = Mutex::new(State::default());
+            let ctx = Ctx {
+                recovery: &recovery_state,
+                reader: &reader2,
+                store: Store::new(&root2.join("managed-diary.db")),
+                journal,
+                layout: &layout2,
+                batch_dirty: true,
+            };
+            // >1000 ops per list / >2000 total
+            let many: Vec<Value> = (0..1001)
+                .map(|i| json!({"action": "add", "text": format!("q{i}")}))
+                .collect();
+            assert!(noevia_diary::index_support::update_standing_sections(
+                &ctx,
+                &Value::Array(many),
+                &json!([]),
+                "2026-11-28",
+            )
+            .is_err());
+
+            // >64 KiB field
+            let big_text = "z".repeat(70_000);
+            assert!(noevia_diary::index_support::update_standing_sections(
+                &ctx,
+                &json!([{"action": "add", "text": big_text}]),
+                &json!([]),
+                "2026-11-28",
+            )
+            .is_err());
+
+            // non-string date
+            assert!(noevia_diary::index_support::update_standing_sections(
+                &ctx,
+                &json!([]),
+                &json!([{"action": "add", "text": "ev", "date": 20261128}]),
+                "2026-11-28",
+            )
+            .is_err());
+
+            // unsafe index_path
+            let mut unsafe_layout = layout2.clone();
+            unsafe_layout.index_file = "../escape.md".into();
+            let ctx_unsafe = Ctx {
+                recovery: ctx.recovery,
+                reader: ctx.reader,
+                store: Store::new(&root2.join("managed-diary.db")),
+                journal: ctx.journal,
+                layout: &unsafe_layout,
+                batch_dirty: true,
+            };
+            assert!(!noevia_diary::index_support::can_register_month(
+                &ctx_unsafe,
+                "2026-11.md",
+                "November 2026"
+            )
+            .unwrap());
+            assert!(noevia_diary::index_support::update_standing_sections(
+                &ctx_unsafe,
+                &json!([{"action": "add", "text": "ok"}]),
+                &json!([]),
+                "2026-11-28",
+            )
+            .is_err());
+        })
+        .unwrap();
+
+    for r in [&root, &root2] {
+        let idx = Connection::open(r.join("managed-index.db")).unwrap();
+        let jcount: i64 = idx
+            .query_row("SELECT COUNT(*) FROM journal", [], |r| r.get(0))
+            .unwrap();
+        let dcount: i64 = idx
+            .query_row("SELECT COUNT(*) FROM dirty_documents", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(jcount, 0, "no journal rows may be enqueued on decline");
+        assert_eq!(dcount, 0, "no dirty_documents may be marked on decline");
+    }
+}
+
+#[tokio::test]
+async fn append_request_id_retry_repairs_missing_index_month() {
+    let dir = TempDir::new().unwrap();
+    let now = chrono::Local::now();
+    let ym = format!("{:04}-{:02}", now.year(), now.month());
+    let month_file = format!("{ym}.md");
+    let req_id = "dddddddd-dddd-4ddd-8ddd-ddddddddddd1";
+
+    // Simulate a committed exchange whose index_month link is missing from INDEX.md.
+    let pre_month = format!(
+        "# Month\n\n## {}\n\n### 12:00 — Retry\n\n**Me:** already committed\n\n<!-- xid:{req_id} -->\n",
+        now.format("%Y-%m-%d")
+    );
+    seed_managed_tenant(
+        dir.path(),
+        UID,
+        json!({"index_enabled": true, "entry_layout": "monthly"}),
+        &[(month_file.as_str(), &pre_month)],
+    );
+
+    let app = Arc::new(App::new(make_config(dir.path(), true)).with_index_support(true));
+    let (base, handle) = start_server(app).await;
+    let client = reqwest::Client::new();
+
+    let resp = client
+        .post(format!("{base}/api/entries/append"))
+        .header("authorization", format!("Bearer {AUTH}"))
+        .header("x-cowork-user-id", UID)
+        .header("x-noevia-diary-forward", FORWARD_SECRET)
+        .header("x-noevia-diary-writer", "1")
+        .header("content-type", "application/json")
+        .body(
+            serde_json::to_vec(&json!({
+                "requestId": req_id,
+                "title": "Retry",
+                "text": "already committed",
+                "entryTime": now.fixed_offset().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+            }))
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+
+    let db = Connection::open(tenant_root(dir.path(), UID).join("managed-diary.db")).unwrap();
+    let index_bytes: Vec<u8> = db
+        .query_row("SELECT data FROM files WHERE path = 'INDEX.md'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let index_text = String::from_utf8(index_bytes).unwrap();
+    assert!(
+        index_text.contains(&format!("({month_file})")),
+        "retry with same requestId must repair missing INDEX.md link: {index_text}"
+    );
+    handle.abort();
+}
+
+#[test]
+fn log_exchange_enqueues_both_before_apply_and_survives_index_apply_error() {
+    let dir = TempDir::new().unwrap();
+    seed_managed_tenant(
+        dir.path(),
+        UID,
+        json!({"index_enabled": true, "entry_layout": "monthly"}),
+        &[],
+    );
+    let root = tenant_root(dir.path(), UID);
+
+    // Inject a failure ONLY when writing INDEX.md so exchange commits while index_month fails
+    // to apply; index_month must already be in the journal (applied=0) and log_exchange must
+    // still return Ok(xid).
+    {
+        let db = Connection::open(root.join("managed-diary.db")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_index_write BEFORE INSERT ON files
+             WHEN NEW.path = 'INDEX.md'
+             BEGIN
+               SELECT RAISE(ABORT, 'injected index write failure');
+             END;",
+        )
+        .unwrap();
+    }
+
+    let (reader, settings) = managed::ready_for_write(&root, UID, false)
+        .unwrap()
+        .unwrap();
+    let base = BaseCorpus {
+        index_enabled: json!(true),
+        ..Default::default()
+    };
+    let layout = corpus::layout_for(&base, &settings, true).unwrap();
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
+    let now = chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap();
+
+    Writers::default()
+        .with_lock(UID, |held| {
+            let journal = Journal::open(&root.join("managed-index.db"), held).unwrap();
+            let recovery_state = Mutex::new(State::default());
+            let ctx = Ctx {
+                recovery: &recovery_state,
+                reader: &reader,
+                store: Store::new(&root.join("managed-diary.db")),
+                journal,
+                layout: &layout,
+                batch_dirty: true,
+            };
+            let xid = noevia_diary::answer_store::log_exchange(
+                &ctx,
+                day,
+                now,
+                "Ordering",
+                "user text",
+                "assistant text",
+            )
+            .expect("post-commit index_month apply error must not fail committed exchange");
+            assert!(!xid.is_empty());
+        })
+        .unwrap();
+
+    let idx = Connection::open(root.join("managed-index.db")).unwrap();
+    let rows: Vec<(String, i64)> = idx
+        .prepare("SELECT kind, applied FROM journal ORDER BY rowid")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        vec![("exchange".to_string(), 1), ("index_month".to_string(), 0),],
+        "exchange must be applied and index_month must remain pending for replay"
+    );
+}
+
+#[tokio::test]
+async fn external_sources_import_with_index_enabled_updates_index_md() {
+    let dir = TempDir::new().unwrap();
+    let src_dir = TempDir::new().unwrap();
+    let ext_file = src_dir.path().join("2026-11-28-journal.md");
+    std::fs::write(&ext_file, "Imported synthetic journal text.\n").unwrap();
+
+    seed_managed_tenant(
+        dir.path(),
+        UID,
+        json!({"index_enabled": true, "entry_layout": "monthly"}),
+        &[],
+    );
+    let cfg = noevia_diary::config::parse(
+        &json!({
+            "port": 0,
+            "control_token": CONTROL_TOKEN,
+            "forward_secret": FORWARD_SECRET,
+            "auth_token": AUTH,
+            "tenant_key": "",
+            "data_root": dir.path().to_str().unwrap(),
+            "legacy_user_id": "",
+            "corpus": {
+                "monthly_prefix": "",
+                "entry_layout": "monthly",
+                "entries_prefix": "Entries",
+                "index_file": "INDEX.md",
+                "month_file_template": "{year}-{month02}.md",
+                "index_enabled": true
+            },
+            "llm": {
+                "main": {"base_url": "http://127.0.0.1:9/v1", "chat_model": "stub", "setting_key": "LLM_CHAT_MODEL", "fallback_setting_key": "LLM_CHAT_FALLBACK_MODEL"},
+                "aux": {"base_url": "http://127.0.0.1:9/v1", "chat_model": "stub", "setting_key": "LLM_AUX_MODEL", "fallback_setting_key": "LLM_AUX_FALLBACK_MODEL"},
+                "aux_prefers_main": true,
+                "configured": "stub"
+            },
+            "corpus_write_impl": "rust",
+            "native_routes": ["/api/months", "/api/day", "/api/files", "/api/file", "/api/storage-status"],
+            "native_writers": [UID],
+            "external_sources": [src_dir.path().to_str().unwrap()]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let app = Arc::new(App::new(cfg).with_index_support(true));
+    let (base, handle) = start_server(app).await;
+    let client = reqwest::Client::new();
+
+    let resp = client
+        .post(format!("{base}/api/external-sources/import"))
+        .header("authorization", format!("Bearer {AUTH}"))
+        .header("x-cowork-user-id", UID)
+        .header("x-noevia-diary-forward", FORWARD_SECRET)
+        .header("x-noevia-diary-writer", "1")
+        .header("content-type", "application/json")
+        .body(
+            serde_json::to_vec(&json!({
+                "source_path": src_dir.path().to_str().unwrap(),
+                "rel_path": "2026-11-28-journal.md"
+            }))
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let body: Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
+    assert_eq!(body["imported"], true);
+    assert_eq!(body["day"], "2026-11-28");
+
+    let db = Connection::open(tenant_root(dir.path(), UID).join("managed-diary.db")).unwrap();
+    let index_bytes: Vec<u8> = db
+        .query_row("SELECT data FROM files WHERE path = 'INDEX.md'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let index_text = String::from_utf8(index_bytes).unwrap();
+    assert!(
+        index_text.contains("- [November 2026](2026-11.md)"),
+        "external import with index_enabled must update INDEX.md: {index_text}"
+    );
+
+    let idx = Connection::open(tenant_root(dir.path(), UID).join("managed-index.db")).unwrap();
+    let rows: Vec<(String, i64)> = idx
+        .prepare("SELECT kind, applied FROM journal ORDER BY rowid")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        vec![("exchange".to_string(), 1), ("index_month".to_string(), 1),]
+    );
+    handle.abort();
+}
+
+#[test]
+fn mark_dirty_batch_is_single_transaction_and_rolls_back_on_error() {
+    let dir = TempDir::new().unwrap();
+    seed_managed_tenant(
+        dir.path(),
+        UID,
+        json!({"index_enabled": true, "entry_layout": "daily"}),
+        &[],
+    );
+    let root = tenant_root(dir.path(), UID);
+
+    // Inject an error mid-batch via a BEFORE INSERT trigger; because mark_dirty_batch runs in ONE
+    // SQLite transaction, earlier rows in the same batch must roll back cleanly.
+    {
+        let idx = Connection::open(root.join("managed-index.db")).unwrap();
+        idx.execute_batch(
+            "CREATE TRIGGER fail_mid_batch BEFORE INSERT ON dirty_documents
+             WHEN NEW.document = 'fail-on-me.md'
+             BEGIN
+               SELECT RAISE(ABORT, 'injected batch failure');
+             END;",
+        )
+        .unwrap();
+    }
+
+    Writers::default()
+        .with_lock(UID, |held| {
+            let journal = Journal::open(&root.join("managed-index.db"), held).unwrap();
+            let docs = vec![
+                "doc-1.md".to_string(),
+                "doc-2.md".to_string(),
+                "fail-on-me.md".to_string(),
+                "doc-4.md".to_string(),
+            ];
+            let err = journal.mark_dirty_batch(&docs);
+            assert!(err.is_err(), "injected trigger must fail mark_dirty_batch");
+        })
+        .unwrap();
+
+    let idx = Connection::open(root.join("managed-index.db")).unwrap();
+    let remaining: i64 = idx
+        .query_row("SELECT COUNT(*) FROM dirty_documents", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        remaining, 0,
+        "mark_dirty_batch must roll back all earlier inserts in the single transaction"
+    );
+}
