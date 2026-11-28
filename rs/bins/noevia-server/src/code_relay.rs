@@ -28,12 +28,16 @@
 //! roles file, `ready` and `contextTokens` from engine-admission's machine_turn (chat-machines.cjs), and the
 //! on-this-network client (model_stream::net: no redirect, no proxy, the address checked at connect time).
 //!
+//! Relayed `POST /v1/chat/completions` requests count as native machine turns through
+//! [`crate::machine_service::Service::begin_native_turn`] (noevia#3222): a running measurement on
+//! that machine is interrupted (`interrupted` / `chatTurn`) and no new measurement starts until the
+//! relayed answer completes or is cut. Each lease also carries `code-engine-relay`'s time-limit
+//! backstop ([`code_engine_relay::LEASE_TTL`], noevia#3223), and logs carry the job's real `taskId`
+//! (noevia#3225).
+//!
 //! Named differences from Node (each a refusal, a log detail or a cleanup, never a different success):
 //! - the relay's per-request re-check reads the roles of the account whose task opened the lease
-//!   (noevia#2720 item 1; Node's `autoRoles()` read its request context), on the blocking pool;
-//! - a relayed request is not counted as a turn on the machine (#1880 `beginTurn`): the front's machine
-//!   turns are Node's chat session's (machine_service.rs), so a measurement on that machine is not stopped
-//!   by a Code request.
+//!   (noevia#2720 item 1; Node's `autoRoles()` read its request context), on the blocking pool.
 use crate::App;
 use code_engine_relay::{Forward, Machines, Opened, Ready, Refusal, Target, Upstream};
 use engine_admission::machine_health::NetFetch;
@@ -96,6 +100,9 @@ pub struct FrontMachines {
     turns: MachineTurns<NetFetch>,
     /// target key -> the role it was found for.
     roles: Mutex<HashMap<String, String>>,
+    /// The front's machine service, used to count relayed Code requests as machine turns
+    /// (noevia#3222, [`crate::machine_service::Service::begin_native_turn`]).
+    service: Option<Arc<crate::machine_service::Service>>,
 }
 
 impl FrontMachines {
@@ -113,7 +120,15 @@ impl FrontMachines {
             client,
             turns: MachineTurns::new(fetch),
             roles: Mutex::new(HashMap::new()),
+            service: None,
         }
+    }
+
+    /// Attach the front's machine service so every relayed Code request is counted as a native
+    /// machine turn until its streamed answer finishes or is cut (noevia#3222).
+    pub fn with_machines(mut self, service: Arc<crate::machine_service::Service>) -> Self {
+        self.service = Some(service);
+        self
     }
 
     fn remember(&self, t: &Target, role: &str) {
@@ -260,6 +275,17 @@ impl Machines for FrontMachines {
         ))
     }
 
+    async fn begin_turn(&self, machine_id: &str) -> Result<Option<Box<dyn FnOnce() + Send>>, ()> {
+        let Some(service) = &self.service else {
+            return Ok(None);
+        };
+        let turn = service
+            .begin_native_turn(machine_id)
+            .await
+            .map_err(|_| ())?;
+        Ok(Some(Box::new(move || drop(turn))))
+    }
+
     async fn fetch(&self, request: Forward) -> Result<MachineAnswer, Unsent> {
         if !model_stream::net::url_allowed(&request.url) {
             return Err(Unsent(ConnectWhy::NotOnThisNetwork));
@@ -343,6 +369,16 @@ pub fn relay_over(
     target: TargetReader,
     url: Option<String>,
 ) -> State {
+    relay_over_with_log(machines, target, url, Arc::new(|e| log_relay(&e)))
+}
+
+/// [`relay_over`] with an explicit log sink (used by tests to inspect emitted relay log entries).
+pub fn relay_over_with_log(
+    machines: Arc<FrontMachines>,
+    target: TargetReader,
+    url: Option<String>,
+    log: code_engine_relay::LogFn,
+) -> State {
     let m = Arc::clone(&machines);
     let target: code_engine_relay::TargetFn = Arc::new(move |owner: &str| {
         let (t, role) = target(owner)?;
@@ -350,7 +386,7 @@ pub fn relay_over(
         Some(t)
     });
     let mut o = code_engine_relay::Options::new(Arc::clone(&machines), target, url);
-    o.log = Arc::new(|e| log_relay(&e));
+    o.log = log;
     State {
         relay: Arc::new(code_engine_relay::Relay::new(o)),
         machines,
@@ -378,14 +414,14 @@ pub fn front_target(app: Weak<App>, rt: tokio::runtime::Handle) -> TargetReader 
 }
 
 impl State {
-    /// Open the relay for one start of `owner`'s task (`label`: the log's `taskId`).
+    /// Open the relay for one turn of `owner`'s task (`task_id`: the job's id logged as `taskId`).
     pub async fn open(
         &self,
         owner: &str,
-        label: &str,
+        task_id: &str,
         model: Option<&str>,
     ) -> Result<Opened, Refusal> {
-        self.relay.open_for(owner, label, model, None).await
+        self.relay.open_for(owner, task_id, model, None).await
     }
 
     /// Open the relay for one executor turn of `owner`'s task, optionally enforcing that the
@@ -477,14 +513,29 @@ pub async fn start(
     get: &(impl Fn(&str) -> Option<String> + Sync),
     interfaces: impl FnOnce() -> Vec<String>,
 ) -> Option<Arc<State>> {
+    start_with(None, target, get, interfaces, Arc::new(|e| log_relay(&e))).await
+}
+
+/// [`start`] with an optional machine service for native turn accounting (noevia#3222) and a log
+/// sink.
+pub async fn start_with(
+    service: Option<Arc<crate::machine_service::Service>>,
+    target: TargetReader,
+    get: &(impl Fn(&str) -> Option<String> + Sync),
+    interfaces: impl FnOnce() -> Vec<String>,
+    log: code_engine_relay::LogFn,
+) -> Option<Arc<State>> {
     let machines = match FrontMachines::new() {
-        Ok(m) => Arc::new(m),
+        Ok(m) => Arc::new(match service {
+            Some(svc) => m.with_machines(svc),
+            None => m,
+        }),
         Err(e) => {
-            log_relay(&failed(e));
+            log(failed(e));
             return None;
         }
     };
-    Some(serve_with(machines, target, get, interfaces).await)
+    Some(serve_with_log(machines, target, get, interfaces, log).await)
 }
 
 /// [`start`] over a given machine client (tests reach a loopback machine with a plain one).
@@ -494,14 +545,37 @@ pub async fn serve_with(
     get: &(impl Fn(&str) -> Option<String> + Sync),
     interfaces: impl FnOnce() -> Vec<String>,
 ) -> Arc<State> {
+    serve_with_log(
+        machines,
+        target,
+        get,
+        interfaces,
+        Arc::new(|e| log_relay(&e)),
+    )
+    .await
+}
+
+/// [`serve_with`] with an explicit log sink (tests inspect emitted relay log entries).
+pub async fn serve_with_log(
+    machines: Arc<FrontMachines>,
+    target: TargetReader,
+    get: &(impl Fn(&str) -> Option<String> + Sync),
+    interfaces: impl FnOnce() -> Vec<String>,
+    log: code_engine_relay::LogFn,
+) -> Arc<State> {
     let env = match code_engine_relay::bind::from_env(get) {
         Ok(env) => env,
         Err(reason) => {
-            log_relay(&failed(reason));
-            return Arc::new(relay_over(machines, target, None));
+            log(failed(reason));
+            return Arc::new(relay_over_with_log(machines, target, None, log));
         }
     };
-    let state = Arc::new(relay_over(machines, target, env.url.clone()));
+    let state = Arc::new(relay_over_with_log(
+        machines,
+        target,
+        env.url.clone(),
+        Arc::clone(&log),
+    ));
     let Some(port) = env.port else {
         return state;
     };
@@ -513,11 +587,11 @@ pub async fn serve_with(
         .bind
         .address(|h| looked.unwrap_or(Err(format!("getaddrinfo ENOTFOUND {h}"))));
     if let Some(entry) = fallback {
-        log_relay(&entry);
+        log(entry);
     }
     if let Some(reason) = code_engine_relay::bind::bind_problem(&address, &interfaces()) {
         state.relay.disable();
-        log_relay(&code_engine_relay::bind::rejected(port, &address, reason));
+        log(code_engine_relay::bind::rejected(port, &address, reason));
         return state;
     }
     let bare = address.split('%').next().unwrap_or(&address).to_string();
@@ -525,7 +599,7 @@ pub async fn serve_with(
         Ok(l) => l,
         Err(e) => {
             state.relay.disable();
-            log_relay(&JValue::obj([
+            log(JValue::obj([
                 ("event", JValue::from("relay.bind_failed")),
                 ("port", JValue::Num(f64::from(port))),
                 ("error", JValue::Str(e.to_string())),
@@ -533,7 +607,7 @@ pub async fn serve_with(
             return state;
         }
     };
-    log_relay(&JValue::obj([
+    log(JValue::obj([
         ("event", JValue::from("relay.listening")),
         ("bind", JValue::Str(address.clone())),
         ("port", JValue::Num(f64::from(port))),
@@ -554,12 +628,30 @@ pub async fn boot(
     get: &(impl Fn(&str) -> Option<String> + Sync),
     interfaces: impl FnOnce() -> Vec<String>,
 ) -> bool {
+    boot_with_log(app, get, interfaces, Arc::new(|e| log_relay(&e))).await
+}
+
+/// [`boot`] with an explicit log sink (used by integration tests to verify emitted `taskId` logs).
+pub async fn boot_with_log(
+    app: &Arc<App>,
+    get: &(impl Fn(&str) -> Option<String> + Sync),
+    interfaces: impl FnOnce() -> Vec<String>,
+    log: code_engine_relay::LogFn,
+) -> bool {
     if !app.config.code_relay {
         return false;
     }
     println!("{STARTUP_LOG}");
     let target = front_target(Arc::downgrade(app), tokio::runtime::Handle::current());
-    match start(target, get, interfaces).await {
+    match start_with(
+        Some(Arc::clone(&app.machines)),
+        target,
+        get,
+        interfaces,
+        log,
+    )
+    .await
+    {
         Some(state) => app.code_relay.set(state).is_ok(),
         None => false,
     }
@@ -595,8 +687,21 @@ pub fn turn_opener(
     rt: tokio::runtime::Handle,
     user: String,
 ) -> code_harness::executor::TurnOpener {
+    turn_opener_for(relay, rt, user, None)
+}
+
+/// [`turn_opener`] pinned to `pinned_machine` (the start's machine target key `id|baseUrl|model`,
+/// noevia#3257): refuses any per-turn `machine` that differs from `pinned_machine` and passes the
+/// pinned key as `expect` to `open_for` so role drift before the turn opens is also refused.
+pub fn turn_opener_for(
+    relay: Arc<State>,
+    rt: tokio::runtime::Handle,
+    user: String,
+    pinned_machine: Option<String>,
+) -> code_harness::executor::TurnOpener {
+    let pinned_machine = pinned_machine.filter(|s| !s.is_empty());
     Arc::new(move |task_id, model, machine| {
-        let expect = machine.map(|m| {
+        let turn_expect = machine.map(|m| {
             m.as_str()
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
@@ -604,6 +709,15 @@ pub fn turn_opener(
                     relay_target(m).and_then(|(t, _)| code_engine_relay::target_key(Some(&t)))
                 })
         });
+        if let (Some(pinned), Some(got)) = (&pinned_machine, &turn_expect) {
+            if got.as_deref() != Some(pinned.as_str()) {
+                return Err(refused(&Refusal {
+                    code: "model_mismatch".into(),
+                    message: "The Code role moved to another machine or model during this task, and one task runs on one model. Start the task again.".into(),
+                }));
+            }
+        }
+        let expect = turn_expect.or_else(|| pinned_machine.clone().map(Some));
         let expect_ref = expect.as_ref().map(|o| o.as_deref());
         let opened = rt
             .block_on(relay.open_for(&user, task_id, model, expect_ref))
@@ -827,5 +941,206 @@ connection: close
             .await
             .unwrap();
         assert_eq!(dead.status().as_u16(), 401);
+    }
+
+    /// #3222, #3225, #3257: relayed completions count as native machine turns on
+    /// `machine_service::Service` (incremented while streaming, released on finish), relay log
+    /// entries carry the real `taskId`, and `turn_opener_for` refuses mismatched per-turn machines.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn relayed_completion_counts_machine_turn_logs_task_id_and_enforces_pinned_machine() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio::sync::Notify;
+
+        let release_stream = Arc::new(Notify::new());
+        let entered_chat = Arc::new(Notify::new());
+        let m_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let m_port = m_listener.local_addr().unwrap().port();
+        {
+            let release_stream = Arc::clone(&release_stream);
+            let entered_chat = Arc::clone(&entered_chat);
+            tokio::spawn(async move {
+                while let Ok((mut c, _)) = m_listener.accept().await {
+                    let release_stream = Arc::clone(&release_stream);
+                    let entered_chat = Arc::clone(&entered_chat);
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        let Ok(n) = c.read(&mut buf).await else {
+                            return;
+                        };
+                        let head = String::from_utf8_lossy(buf.get(..n).unwrap_or_default());
+                        let line = head.lines().next().unwrap_or("");
+                        if line.starts_with("POST /v1/chat/completions ") {
+                            entered_chat.notify_one();
+                            let headers = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
+                            let _ = c.write_all(headers.as_bytes()).await;
+                            let first =
+                                "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n";
+                            let _ = c
+                                .write_all(format!("{:x}\r\n{first}\r\n", first.len()).as_bytes())
+                                .await;
+                            release_stream.notified().await;
+                            let _ = c.write_all(b"0\r\n\r\n").await;
+                            return;
+                        }
+                        let body = if line.starts_with("GET /health ") {
+                            r#"{"status":"ok"}"#
+                        } else if line.starts_with("GET /v1/models ") {
+                            r#"{"object":"list","data":[{"id":"qa-code"}]}"#
+                        } else if line.starts_with("GET /props ") {
+                            r#"{"default_generation_settings":{"n_ctx":32768}}"#
+                        } else {
+                            "{}"
+                        };
+                        let out = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = c.write_all(out.as_bytes()).await;
+                    });
+                }
+            });
+        }
+
+        let relay_port = {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let target_base = format!("http://127.0.0.1:{m_port}");
+        let pinned_key = format!("qa-m|{target_base}|qa-code");
+        let target: TargetReader = Arc::new({
+            let target_base = target_base.clone();
+            move |_owner: &str| {
+                Some((
+                    Target {
+                        machine_id: "qa-m".into(),
+                        machine_name: "QA machine".into(),
+                        base_url: target_base.clone(),
+                        model: "qa-code".into(),
+                    },
+                    "code".into(),
+                ))
+            }
+        });
+        let env = HashMap::from([
+            ("CODE_ENGINE_RELAY_PORT", relay_port.to_string()),
+            ("CODE_ENGINE_RELAY_BIND", "127.0.0.1".into()),
+            ("CODE_ENGINE_RELAY_HOST", "localhost".into()),
+        ]);
+        let service = Arc::new(crate::machine_service::Service::default());
+        let machines = Arc::new(
+            FrontMachines::new()
+                .unwrap()
+                .with_machines(Arc::clone(&service)),
+        );
+        let logs: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log_sink: code_engine_relay::LogFn = {
+            let logs = Arc::clone(&logs);
+            Arc::new(move |e| {
+                logs.lock()
+                    .unwrap()
+                    .push(wtf16::stringify(&e).unwrap_or_default());
+            })
+        };
+        let state = serve_with_log(
+            machines,
+            target,
+            &|k| env.get(k).cloned(),
+            || vec!["127.0.0.1".into()],
+            log_sink,
+        )
+        .await;
+
+        let opener = turn_opener_for(
+            Arc::clone(&state),
+            tokio::runtime::Handle::current(),
+            "qa-u".into(),
+            Some(pinned_key.clone()),
+        );
+
+        // #3257: mismatched per-turn machine is refused with 409 model_mismatch before opening.
+        let mismatch = tokio::task::spawn_blocking({
+            let opener = Arc::clone(&opener);
+            move || {
+                let wrong = JValue::Str("other-m|http://10.0.0.9:8080|qa-code".into());
+                opener("task-real-001", None, Some(&wrong))
+            }
+        })
+        .await
+        .unwrap();
+        let err = mismatch.err().unwrap();
+        assert_eq!(err.status, Some(409));
+        assert_eq!(err.result.get("code").as_str(), Some("model_mismatch"));
+        assert_eq!(state.relay.active(), 0);
+
+        // Matching pinned machine opens a lease with real taskId "task-real-001".
+        let opened = tokio::task::spawn_blocking({
+            let opener = Arc::clone(&opener);
+            let pinned_key = pinned_key.clone();
+            move || {
+                let good = JValue::Str(pinned_key);
+                opener("task-real-001", None, Some(&good)).unwrap()
+            }
+        })
+        .await
+        .unwrap();
+        let base = opened.engine.base_url.clone().unwrap();
+        let token = opened.engine.api_key.clone().unwrap();
+
+        // #3222: while a relayed completion streams, native_turns("qa-m") is 1; after it finishes, 0.
+        assert_eq!(service.native_turns("qa-m"), 0);
+        let client = reqwest::Client::new();
+        let resp_task = tokio::spawn(async move {
+            let resp = client
+                .post(format!("{base}/chat/completions"))
+                .bearer_auth(&token)
+                .header("content-type", "application/json")
+                .body(r#"{"messages":[{"role":"user","content":"hi"}]}"#)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status().as_u16(), 200);
+            resp.text().await.unwrap()
+        });
+        entered_chat.notified().await;
+        assert_eq!(
+            service.native_turns("qa-m"),
+            1,
+            "relayed Code completion must count as an active machine turn"
+        );
+        release_stream.notify_one();
+        let body = resp_task.await.unwrap();
+        assert!(body.contains("hi"), "{body}");
+        // Wait briefly for stream drop to release the Slot / NativeTurn.
+        for _ in 0..50 {
+            if service.native_turns("qa-m") == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            service.native_turns("qa-m"),
+            0,
+            "machine turn must be released after relayed completion ends"
+        );
+
+        drop(opened);
+
+        // #3225: relay logs carry the real taskId ("task-real-001"), never a project id.
+        let recorded = logs.lock().unwrap().clone();
+        assert!(
+            recorded
+                .iter()
+                .any(|l| l.contains(r#""event":"relay.opened""#)
+                    && l.contains(r#""taskId":"task-real-001""#)),
+            "expected relay.opened with real taskId: {recorded:?}"
+        );
+        assert!(
+            recorded
+                .iter()
+                .any(|l| l.contains(r#""event":"relay.closed""#)
+                    && l.contains(r#""taskId":"task-real-001""#)),
+            "expected relay.closed with real taskId: {recorded:?}"
+        );
     }
 }

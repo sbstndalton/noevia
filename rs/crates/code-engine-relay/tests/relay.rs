@@ -74,6 +74,8 @@ struct Fake {
     /// Each answer's channel: its first chunk is sent, then the stream stays open until dropped.
     senders: Mutex<Vec<Sender>>,
     dropped: Mutex<Vec<Arc<AtomicBool>>>,
+    /// `begin_turn` fails (a running measurement on the machine did not leave in time).
+    refuse_turn: AtomicBool,
     turns: AtomicUsize,
     released: Arc<AtomicUsize>,
     context: Option<f64>,
@@ -88,13 +90,16 @@ impl Machines for Fake {
     async fn context_tokens(&self, _t: &Target) -> Option<f64> {
         self.context
     }
-    fn begin_turn(&self, machine_id: &str) -> Option<Box<dyn FnOnce() + Send>> {
+    async fn begin_turn(&self, machine_id: &str) -> Result<Option<Box<dyn FnOnce() + Send>>, ()> {
         assert_eq!(machine_id, "qa-m");
+        if self.refuse_turn.load(Ordering::SeqCst) {
+            return Err(());
+        }
         self.turns.fetch_add(1, Ordering::SeqCst);
         let released = Arc::clone(&self.released);
-        Some(Box::new(move || {
+        Ok(Some(Box::new(move || {
             released.fetch_add(1, Ordering::SeqCst);
-        }))
+        })))
     }
     async fn fetch(&self, request: Forward) -> Result<Up, String> {
         self.sent.lock().unwrap().push(request);
@@ -1052,4 +1057,149 @@ async fn the_target_function_runs_off_the_async_tasks() {
     assert_ne!(*seen.lock().unwrap(), Some(std::thread::current().id()));
     assert!(ticks.load(std::sync::atomic::Ordering::SeqCst) > 0);
     lease.close();
+}
+
+/// noevia#3223: a relay lease expires automatically at its TTL backstop even if the caller stays
+/// stuck and never calls `close()` or drops `Opened`: active count drops to 0, in-flight streams
+/// are cut (releasing slots and machine turns), subsequent requests get 401, `relay.expired` is
+/// logged with `taskId`, and a later `close()` / drop does not double-log `relay.closed`.
+#[tokio::test]
+async fn a_lease_expires_at_its_ttl_backstop_and_cuts_in_flight_requests() {
+    let fake = Arc::new(Fake::default());
+    let logs: Arc<Mutex<Vec<String>>> = Arc::default();
+    let l = Arc::clone(&logs);
+    let mut o = Options::new(
+        Arc::clone(&fake),
+        Arc::new(|_: &str| Some(target())),
+        Some("http://egress:8095/v1".into()),
+    );
+    o.lease_ttl = Duration::from_millis(80);
+    o.log = Arc::new(move |e| l.lock().unwrap().push(wtf16::stringify(&e).unwrap()));
+    let relay = Relay::new(o);
+
+    let lease = relay.open("ttl-1", None, None).await.unwrap();
+    assert!(lease.expires_at().is_some());
+    assert_eq!(relay.active(), 1);
+
+    // Before TTL: /v1/models and /v1/chat/completions succeed, holding a turn.
+    let (status, _) = json(
+        relay
+            .handle(req("GET", "/v1/models", Some(&lease.token), ""))
+            .await,
+    );
+    assert_eq!(status, 200);
+    let Reply::Stream(mut stream) = relay
+        .handle(req("POST", CHAT, Some(&lease.token), r#"{"messages":[]}"#))
+        .await
+    else {
+        panic!("expected stream before ttl");
+    };
+    assert_eq!(fake.turns.load(Ordering::SeqCst), 1);
+    assert_eq!(fake.released.load(Ordering::SeqCst), 0);
+    assert!(matches!(stream.next().await, Chunk::Data(_)));
+
+    // Wait for the TTL backstop to fire while the caller still holds `lease` without closing it.
+    let cut = tokio::time::timeout(Duration::from_secs(2), stream.next())
+        .await
+        .expect("ttl must cut in-flight stream");
+    assert_eq!(cut, Chunk::Cut);
+    drop(stream);
+    assert_eq!(
+        fake.released.load(Ordering::SeqCst),
+        1,
+        "machine turn released when expired stream is dropped"
+    );
+    assert!(
+        fake.dropped.lock().unwrap()[0].load(Ordering::SeqCst),
+        "upstream aborted on ttl expiry"
+    );
+    assert_eq!(relay.active(), 0, "expired lease removed from table");
+
+    // Token is now refused with 401 on both endpoints.
+    assert_eq!(
+        json(
+            relay
+                .handle(req("GET", "/v1/models", Some(&lease.token), ""))
+                .await
+        ),
+        error(401, "No running Code task holds this token.", None)
+    );
+    assert_eq!(
+        json(
+            relay
+                .handle(req("POST", CHAT, Some(&lease.token), r#"{"messages":[]}"#))
+                .await
+        ),
+        error(401, "No running Code task holds this token.", None)
+    );
+
+    // Calling close() and dropping `lease` after expiry is idempotent and does not log relay.closed.
+    lease.close();
+    drop(lease);
+    assert_eq!(
+        *logs.lock().unwrap(),
+        vec![
+            r#"{"event":"relay.opened","taskId":"ttl-1","machine":"qa-m"}"#,
+            r#"{"event":"relay.expired","taskId":"ttl-1"}"#,
+        ]
+    );
+}
+
+/// noevia#3223: a lease closed before its TTL cancels its expiry timer and logs only `relay.closed`.
+#[tokio::test]
+async fn a_closed_lease_does_not_emit_expired_after_its_ttl() {
+    let fake = Arc::new(Fake::default());
+    let logs: Arc<Mutex<Vec<String>>> = Arc::default();
+    let l = Arc::clone(&logs);
+    let mut o = Options::new(
+        Arc::clone(&fake),
+        Arc::new(|_: &str| Some(target())),
+        Some("http://egress:8095/v1".into()),
+    );
+    o.lease_ttl = Duration::from_millis(40);
+    o.log = Arc::new(move |e| l.lock().unwrap().push(wtf16::stringify(&e).unwrap()));
+    let relay = Relay::new(o);
+
+    let lease = relay.open("ttl-closed", None, None).await.unwrap();
+    lease.close();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(
+        *logs.lock().unwrap(),
+        vec![
+            r#"{"event":"relay.opened","taskId":"ttl-closed","machine":"qa-m"}"#,
+            r#"{"event":"relay.closed","taskId":"ttl-closed"}"#,
+        ]
+    );
+}
+
+/// noevia#3222: when `Machines::begin_turn` refuses (e.g. a running measurement on the machine did
+/// not leave in time), the relay answers 503 `machinesUnavailable`, logs `relay.refused`, and never
+/// forwards the request to `fetch`.
+#[tokio::test]
+async fn a_machine_turn_refusal_answers_503_and_does_not_forward() {
+    let r = rig();
+    r.fake.refuse_turn.store(true, Ordering::SeqCst);
+    let lease = r.relay.open("turn-refused", None, None).await.unwrap();
+    assert_eq!(
+        json(
+            r.relay
+                .handle(req("POST", CHAT, Some(&lease.token), r#"{"messages":[]}"#))
+                .await
+        ),
+        error(
+            503,
+            "Inference machines are unavailable.",
+            Some("machinesUnavailable")
+        )
+    );
+    assert!(r.fake.sent.lock().unwrap().is_empty());
+    lease.close();
+    assert_eq!(
+        events(&r),
+        vec![
+            r#"{"event":"relay.opened","taskId":"turn-refused","machine":"qa-m"}"#,
+            r#"{"event":"relay.refused","taskId":"turn-refused","code":"machinesUnavailable"}"#,
+            r#"{"event":"relay.closed","taskId":"turn-refused"}"#,
+        ]
+    );
 }

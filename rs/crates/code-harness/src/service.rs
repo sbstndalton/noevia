@@ -881,18 +881,23 @@ impl Service {
                 start: start.clone(),
             }),
             workspaces: Arc::new(PipeWorkspaces(tenant.workspaces.clone())),
-            harness: Arc::new(
-                PipeHarness::new(
-                    tenant.executor.clone(),
-                    resolved.engine.clone(),
-                    // The host put the Code role on a machine with a per-turn relay opener.
-                    resolved
-                        .facts
-                        .as_ref()
-                        .is_some_and(|f| f.get("machine").as_bool() == Some(true)),
-                )
-                .with_turn_opener(resolved.turn_opener.clone()),
-            ),
+            harness: Arc::new({
+                let relayed = resolved
+                    .facts
+                    .as_ref()
+                    .is_some_and(|f| f.get("machine").as_bool() == Some(true));
+                let relayed_machine = relayed
+                    .then(|| {
+                        resolved.facts.as_ref().and_then(|f| {
+                            crate::pipeline_host::machine_key(f.get("role").get("machine"))
+                                .or_else(|| crate::pipeline_host::machine_key(f.get("machineKey")))
+                        })
+                    })
+                    .flatten();
+                PipeHarness::new(tenant.executor.clone(), resolved.engine.clone(), relayed)
+                    .with_relayed_machine(relayed_machine)
+                    .with_turn_opener(resolved.turn_opener.clone())
+            }),
             approvals: Arc::new(Asker(self.registry.clone())),
             tree: tenant.workspaces.clone(),
         };

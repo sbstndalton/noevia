@@ -24,9 +24,11 @@
 //!   `null` (the Rust fold does not keep them; the pipeline never reads them).
 //! - A per-turn `machine` (a Planner pinned on an inference machine) is refused as Node's
 //!   `model_mismatch` without a relay: the front refuses a Code role on a machine before any start.
-//!   With the relay (noevia#3224, #3258) each executor turn opens its own relay lease when
-//!   `run_executor` starts and closes it when the turn ends (re-checking the pinned machine target
-//!   on open and on every relayed request), so no lease stays open while a human decides on a card.
+//!   With the relay (noevia#3224, #3257, #3258) `PipeHarness` pins the start's machine target key
+//!   and refuses any per-turn `opts.machine` that does not match it before opening a turn, and each
+//!   executor turn opens its own relay lease when `run_executor` starts and closes it when the turn
+//!   ends (re-checking the pinned machine target on open and on every relayed request), so no lease
+//!   stays open while a human decides on a card.
 
 use crate::executor::{
     ClaimRequest, Engine, Executor, Fail as XFail, Gate, Lease, RunHandle, TurnOpener,
@@ -332,14 +334,37 @@ fn strings(v: &JValue) -> Vec<String> {
     }
 }
 
+/// Extract the stable machine target key (`id|baseUrl|model`) from either a pinned key string
+/// (from `role_engine::Session::machine`) or a machine target object
+/// (`{ machine: { id }, baseUrl, model }`).
+pub fn machine_key(v: &JValue) -> Option<String> {
+    if let Some(key) = v.as_str().filter(|s| !s.is_empty()) {
+        return Some(key.to_string());
+    }
+    if v.is_object() {
+        let id = v
+            .get("machine")
+            .get("id")
+            .as_str()
+            .filter(|s| !s.is_empty())?;
+        let base = v.get("baseUrl").as_str().filter(|s| !s.is_empty())?;
+        let model = v.get("model").as_str().filter(|s| !s.is_empty())?;
+        return Some(format!("{id}|{base}|{model}"));
+    }
+    None
+}
+
 /// code-harness.cjs `claimRun` / `runExecutor` / `releaseRun` over the tenant's executor, for one
 /// start (its engine is the one the host resolved for it).
 pub struct PipeHarness {
     pub executor: Arc<Executor>,
     pub engine: Option<Engine>,
-    /// The start's engine is a relay lease on the Code role's machine (noevia#3224, #3258): a
-    /// per-turn `machine` is opened through `turn_opener` for the duration of that turn only.
+    /// The start's engine is a relay lease on the Code role's machine (noevia#3224, #3257, #3258):
+    /// every per-turn `machine` must match `relayed_machine` and is opened through `turn_opener`
+    /// for the duration of that turn only.
     relayed: bool,
+    /// Pinned machine target key (`id|baseUrl|model`) for this relayed start (noevia#3257).
+    relayed_machine: Option<String>,
     turn_opener: Option<TurnOpener>,
     handles: Mutex<HashMap<u64, RunHandle>>,
     next: AtomicU64,
@@ -351,10 +376,18 @@ impl PipeHarness {
             executor,
             engine,
             relayed,
+            relayed_machine: None,
             turn_opener: None,
             handles: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
         }
+    }
+
+    /// Pin the machine target key (`id|baseUrl|model`) that this relayed start belongs to
+    /// (noevia#3257). When `relayed` is true, every per-turn `opts.machine` must match it.
+    pub fn with_relayed_machine(mut self, machine: Option<String>) -> Self {
+        self.relayed_machine = machine.filter(|m| !m.is_empty());
+        self
     }
 
     /// Attach a per-turn engine opener (Code engine relay) so each executor turn opens and closes
@@ -362,6 +395,36 @@ impl PipeHarness {
     pub fn with_turn_opener(mut self, opener: Option<TurnOpener>) -> Self {
         self.turn_opener = opener;
         self
+    }
+
+    /// Enforce that a per-turn `opts.machine` matches this start's pinned relay machine (or is
+    /// absent when not relayed, noevia#3257).
+    fn validate_turn_machine(&self, turn_machine: &JValue) -> Result<(), Fail> {
+        if self.relayed {
+            let expected = self.relayed_machine.as_deref();
+            let got = turn_machine
+                .truthy()
+                .then(|| machine_key(turn_machine))
+                .flatten();
+            if expected.is_none() || got.as_deref() != expected {
+                let message = "The Code role moved to another machine or model during this task, and one task runs on one model. Start the task again.";
+                return Err(Fail {
+                    status: Some(409),
+                    message: message.into(),
+                    public_message: Some(message.into()),
+                    result: JValue::obj([("code", s("model_mismatch"))]),
+                });
+            }
+        } else if turn_machine.truthy() {
+            let message = "The Code role moved back to this machine during this task, and one task runs on one model. Start the task again.";
+            return Err(Fail {
+                status: Some(409),
+                message: message.into(),
+                public_message: Some(message.into()),
+                result: JValue::obj([("code", s("model_mismatch"))]),
+            });
+        }
+        Ok(())
     }
     fn run(&self, h: driver::RunHandle) -> Option<RunHandle> {
         self.handles
@@ -412,9 +475,9 @@ impl driver::Harness for PipeHarness {
         let Some(run) = self.run(handle) else {
             return Err(Fail::new("No such run"));
         };
-        if opts.get("machine").truthy() && !self.relayed {
+        if let Err(err) = self.validate_turn_machine(opts.get("machine")) {
             self.executor.release_run(&run);
-            return Err(Fail::new("The Code role moved back to this machine during this task, and one task runs on one model. Start the task again."));
+            return Err(err);
         }
         let text = |k: &str| opts.get(k).as_str().unwrap_or("").to_string();
         let req = StartRequest {
@@ -680,5 +743,36 @@ impl<D: role_engine::Deps + 'static> driver::Session for EngineSession<D> {
             Ok(a) => a.to_json(),
             Err(f) => f.to_json(),
         })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn machine_key_accepts_key_string_and_target_object_only() {
+        let pinned = "qa-m|http://127.0.0.1:8080|qa-code";
+        assert_eq!(machine_key(&s(pinned)).as_deref(), Some(pinned));
+        let obj = JValue::obj([
+            (
+                "machine",
+                JValue::obj([("id", s("qa-m")), ("name", s("QA"))]),
+            ),
+            ("baseUrl", s("http://127.0.0.1:8080")),
+            ("model", s("qa-code")),
+        ]);
+        assert_eq!(machine_key(&obj).as_deref(), Some(pinned));
+        for bad in [
+            JValue::Null,
+            JValue::Undefined,
+            JValue::Bool(true),
+            s(""),
+            JValue::Obj(Vec::new()),
+            JValue::obj([("machine", JValue::obj([("id", s("qa-m"))]))]),
+        ] {
+            assert_eq!(machine_key(&bad), None, "{bad:?}");
+        }
     }
 }
