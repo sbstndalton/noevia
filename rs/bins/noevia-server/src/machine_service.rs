@@ -648,8 +648,13 @@ async fn operation(app: &Arc<App>, body: Value) -> Result<Value, registry::Refus
 pub fn router(store: crate::project_store::Store, app: Option<Arc<App>>) -> Router {
     // noevia#3247 slice F: this front's own latch can take a machine's turn once it can reach the
     // registry row and this service (inert unless NOEVIA_RUST_ADMISSION_AUTHORITY=1).
-    if let Some(app) = app.as_ref() {
-        crate::model_maint::machine_turns::bind(app);
+    match app.as_ref() {
+        Some(app) => crate::model_maint::machine_turns::bind(app),
+        None => {
+            crate::model_maint::machine_turns::note_unbound_without_app(
+                "the machine service router was built without an app",
+            );
+        }
     }
     Router::new().route(
         "/v1/inference-machines",
@@ -1675,5 +1680,147 @@ mod cancellation_tests {
             assert!(r.turns.is_empty());
             assert_eq!(r.ended_through, 7);
         }
+    }
+
+    fn test_app_with_machine(dir: &std::path::Path) -> Arc<App> {
+        let db = server_store::rusqlite::Connection::open(dir.join("cowork.db")).unwrap();
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))
+        .unwrap();
+        let row = json!({
+            "version": 1,
+            "machines": [
+                {"id": "qa-m1", "name": "QA Pi", "address": "http://127.0.0.1"},
+                {"id": "qa-m2", "name": "QA Rock", "address": "http://127.0.0.1"}
+            ],
+            "assignments": {
+                "chatSmart": {"machine": "qa-m1", "port": 8080, "model": "qa-remote"},
+                "chatFast": {"machine": "qa-m2", "port": 8081, "model": "qa-fast"}
+            }
+        });
+        db.execute(
+            "INSERT OR REPLACE INTO settings(key, value) VALUES (?1, ?2)",
+            [registry::KEY, &row.to_string()],
+        )
+        .unwrap();
+        let data_dir = dir.display().to_string();
+        let cfg = crate::config::Config::from_lookup(|k| match k {
+            "UI_DATA_DIR" => Some(data_dir.clone()),
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "NOEVIA_PROJECT_STORE_TOKEN" => Some("synthetic-store-token-0123456789abcdef".into()),
+            "NOEVIA_START_ID" => Some("0123456789abcdef0123456789abcdef".into()),
+            _ => None,
+        })
+        .unwrap();
+        App::new(cfg)
+    }
+
+    /// sbstndalton/noevia#3296 (R5 case 1): the Node `session` op clears Node's own `turns` and
+    /// advances `epoch`, while leaving this front's own `native_turns` completely untouched.
+    #[tokio::test]
+    async fn node_session_op_leaves_front_native_turns_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = test_app_with_machine(dir.path());
+        assert!(!app.config.maint.admission_authority);
+
+        let native = app.machines.begin_native_turn("qa-m1").await.unwrap();
+        assert_eq!(app.machines.native_turns("qa-m1"), 1);
+
+        // Initial Node session + a Node-owned turn on the same machine.
+        let s1 = operation(&app, json!({"op": "session"})).await.unwrap();
+        let epoch1 = s1["epoch"].as_u64().unwrap();
+        assert!(epoch1 > 0);
+        operation(
+            &app,
+            json!({
+                "op": "turnBegin",
+                "epoch": epoch1,
+                "sequence": 1,
+                "token": "node-turn-1",
+                "machine": "qa-m1"
+            }),
+        )
+        .await
+        .unwrap();
+        {
+            let r = app.machines.inner.lock().unwrap();
+            assert_eq!(r.turns.len(), 1);
+            assert_eq!(r.native_turns.get("qa-m1").copied(), Some(1));
+        }
+
+        // Node restarts and opens a new session: Node's turns are cleared, native turns remain.
+        let s2 = operation(&app, json!({"op": "session"})).await.unwrap();
+        let epoch2 = s2["epoch"].as_u64().unwrap();
+        assert_eq!(epoch2, epoch1 + 1);
+        {
+            let r = app.machines.inner.lock().unwrap();
+            assert!(r.turns.is_empty(), "Node session must clear Node turns");
+            assert_eq!(
+                r.native_turns.get("qa-m1").copied(),
+                Some(1),
+                "Node session must leave front native_turns alone"
+            );
+            assert!(machine_busy(&r, "qa-m1"));
+        }
+        assert_eq!(app.machines.native_turns("qa-m1"), 1);
+
+        drop(native);
+        assert_eq!(app.machines.native_turns("qa-m1"), 0);
+        assert!(!machine_busy(&app.machines.inner.lock().unwrap(), "qa-m1"));
+    }
+
+    /// sbstndalton/noevia#3296 (R5 case 2): `start` must refuse with 409 `machineBusy` when only
+    /// a native turn (zero Node turns) is counted on that machine, and allow proceeding once dropped.
+    #[tokio::test]
+    async fn start_answers_machine_busy_when_only_a_native_turn_is_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = test_app_with_machine(dir.path());
+        assert!(!app.config.maint.admission_authority);
+
+        // Establish a Node session (epoch > 0) with zero Node turns.
+        let s = operation(&app, json!({"op": "session"})).await.unwrap();
+        assert!(s["epoch"].as_u64().unwrap() > 0);
+        assert!(app.machines.inner.lock().unwrap().turns.is_empty());
+
+        let native = app.machines.begin_native_turn("qa-m1").await.unwrap();
+        assert_eq!(app.machines.native_turns("qa-m1"), 1);
+        assert!(app.machines.inner.lock().unwrap().turns.is_empty());
+
+        let err = start(
+            &app,
+            &json!({"service": "chatSmart", "confirm": true, "actor": "qa-admin"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0, 409);
+        assert_eq!(err.1["code"], "machineBusy");
+        assert_eq!(
+            err.1["error"],
+            "QA Pi is answering a chat now. Try again when it is done."
+        );
+
+        // A different machine (qa-m2) is NOT busy: it passes the machineBusy check and reaches
+        // the readiness check (503 machinesUnavailable because upstream 127.0.0.1:9 is closed).
+        let other = start(
+            &app,
+            &json!({"service": "chatFast", "confirm": true, "actor": "qa-admin"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(other.0, 503);
+        assert_eq!(other.1["code"], "machinesUnavailable");
+
+        // Once the native turn ends, qa-m1 is no longer machineBusy.
+        drop(native);
+        assert_eq!(app.machines.native_turns("qa-m1"), 0);
+        let after = start(
+            &app,
+            &json!({"service": "chatSmart", "confirm": true, "actor": "qa-admin"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(after.0, 503);
+        assert_eq!(after.1["code"], "machinesUnavailable");
     }
 }

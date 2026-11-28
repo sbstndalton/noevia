@@ -1256,3 +1256,231 @@ async fn both_switches_a_refused_sweep_gives_the_hold_back_at_once() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(targets(&r.loader), ["POST /api/v1/benchmark/sweep"]);
 }
+
+/// Router without an inference gate (answers 404 to `/gate/v1/maintenance`, as in production) so
+/// maintenance holds must go through the maintenance lease authority (`NodeLeases` / native latch).
+fn router_without_gate() -> Handler {
+    Arc::new(
+        |req: &Req| match (req.method.as_str(), req.target.as_str()) {
+            ("GET", "/v1/models") => Answer::Reply(200, r#"{"data":[{"id":"qa-chat"}]}"#.into()),
+            _ => Answer::Reply(404, r#"{"error":"not found"}"#.into()),
+        },
+    )
+}
+
+/// sbstndalton/noevia#3306: With Node stopped (`NOEVIA_LEGACY_UPSTREAM` closed) and no inference
+/// gate on the router, `NOEVIA_RUST_SWEEP_GUARD=rust` alone fails with 503
+/// `maintenanceAuthorityUnavailable` (asking absent Node for the maintenance lease). Turning on
+/// `NOEVIA_RUST_MAINT_AUTHORITY=1` + `NOEVIA_FRONT_ONLY=1` + `NOEVIA_RUST_ADMISSION_LATCH=rust`
+/// latches the sweep maintenance hold in-process so sweep start, busy 409 exclusion, progress watch
+/// and release all succeed with Node completely stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sweep_guard_with_node_stopped_works_with_maint_authority_and_503s_without_it() {
+    use noevia_server::{
+        config::Config,
+        serve::{serve, Limits},
+        App,
+    };
+    use std::collections::HashMap;
+    use tokio::net::TcpListener;
+    use tokio::sync::oneshot;
+
+    async fn start_front(
+        dir: &std::path::Path,
+        extra: &[(String, String)],
+        install_latch: bool,
+    ) -> (std::net::SocketAddr, oneshot::Sender<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut env: HashMap<String, String> = HashMap::from([
+            ("NOEVIA_LEGACY_UPSTREAM".into(), "http://127.0.0.1:9".into()),
+            ("UI_DATA_DIR".into(), dir.display().to_string()),
+            ("TRUST_PROXY".into(), "true".into()),
+            ("NOEVIA_FEATURE_NATIVE_CLIENT_AUTH".into(), "1".into()),
+            ("PUBLIC_ORIGIN".into(), format!("http://{addr}")),
+        ]);
+        for (k, v) in extra {
+            env.insert(k.clone(), v.clone());
+        }
+        let cfg = Config::from_lookup(|k| env.get(k).cloned()).unwrap();
+        let app = App::new(cfg);
+        if install_latch {
+            let _ = noevia_server::model_maint::admission_latch::install(
+                &app.config.maint,
+                None,
+                false,
+            );
+        }
+        let (tx, rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let _ = serve(listener, app, Limits::default(), async {
+                let _ = rx.await;
+            })
+            .await;
+        });
+        (addr, tx)
+    }
+
+    let running = r#"{"job":{"active":true,"unit":"models","total":1}}"#;
+    let over = r#"{"job":{"active":false,"unit":"models","total":1}}"#;
+
+    let setup_dir = || {
+        let d = tempfile::tempdir().unwrap();
+        let _db = seed_database(d.path());
+        let ini = d.path().join("models.ini");
+        std::fs::write(
+            &ini,
+            "[*]\nctx-size = 4096\n\n[qa-chat]\nmodel = /models/qa-chat.gguf\n",
+        )
+        .unwrap();
+        let models = d.path().join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        (d, ini, models)
+    };
+
+    // 1. Control (reproduces #3306): SWEEP_GUARD=rust WITHOUT MAINT_AUTHORITY=1, Node stopped.
+    let (d_off, ini_off, models_off) = setup_dir();
+    let (engine_port, _) = engine(router_without_gate()).await;
+    let (loader_port, loader_seen_off) = engine(loader(vec![(
+        "POST /api/v1/benchmark/sweep",
+        Answer::Reply(202, r#"{"started":true}"#.into()),
+    )]))
+    .await;
+    let env_off = vec![
+        ("NOEVIA_PROJECT_STORE_TOKEN".into(), STORE_TOKEN.into()),
+        ("MODEL_MANAGER_KIND".into(), "llamacpp".into()),
+        (
+            "MODEL_MANAGER_BASE_URL".into(),
+            format!("http://127.0.0.1:{engine_port}/v1"),
+        ),
+        ("LLAMACPP_PRESET_PATH".into(), ini_off.display().to_string()),
+        (
+            "LLAMACPP_MODELS_PATH".into(),
+            models_off.display().to_string(),
+        ),
+        (
+            "MODEL_LOADER_URL".into(),
+            format!("http://127.0.0.1:{loader_port}/"),
+        ),
+        ("MODEL_LOADER_TOKEN".into(), LOADER_TOKEN.into()),
+        ("NOEVIA_RUST_MODEL_MANAGER".into(), "rust".into()),
+        ("NOEVIA_RUST_SWEEP_GUARD".into(), "rust".into()),
+        ("NOEVIA_RUST_LOAD_REFUSAL".into(), "rust".into()),
+        ("NOEVIA_RUST_INFERENCE_BUDGET".into(), "1".into()),
+    ];
+    let (addr_off, _stop_off) = start_front(d_off.path(), &env_off, false).await;
+    let (status, _, body) = call(addr_off, "POST", SWEEP, Some(ADMIN), SWEEP_BODY).await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(
+        j(&body)["code"],
+        "maintenanceAuthorityUnavailable",
+        "{body}"
+    );
+    assert!(
+        targets(&loader_seen_off).is_empty(),
+        "loader must not be called when maintenance lease authority is unavailable"
+    );
+
+    // 2. Fixed path (rs#730): SWEEP_GUARD=rust WITH MAINT_AUTHORITY=1 + FRONT_ONLY=1 +
+    //    ADMISSION_LATCH=rust, Node completely stopped (http://127.0.0.1:9).
+    let (d_on, ini_on, models_on) = setup_dir();
+    let (engine_port2, _) = engine(router_without_gate()).await;
+    let (loader_port2, loader_seen_on) = engine(loader(vec![
+        (
+            "POST /api/v1/benchmark/sweep",
+            Answer::Reply(202, r#"{"started":true}"#.into()),
+        ),
+        (
+            "GET /api/v1/benchmark/progress",
+            Answer::Reply(200, running.into()),
+        ),
+        (
+            "GET /api/v1/benchmark/progress",
+            Answer::Reply(200, over.into()),
+        ),
+        (
+            "POST /api/v1/benchmark/sweep",
+            Answer::Reply(202, r#"{"started":true}"#.into()),
+        ),
+        (
+            "GET /api/v1/benchmark/progress",
+            Answer::Reply(200, over.into()),
+        ),
+    ]))
+    .await;
+    let env_on = vec![
+        ("NOEVIA_PROJECT_STORE_TOKEN".into(), STORE_TOKEN.into()),
+        ("MODEL_MANAGER_KIND".into(), "llamacpp".into()),
+        (
+            "MODEL_MANAGER_BASE_URL".into(),
+            format!("http://127.0.0.1:{engine_port2}/v1"),
+        ),
+        ("LLAMACPP_PRESET_PATH".into(), ini_on.display().to_string()),
+        (
+            "LLAMACPP_MODELS_PATH".into(),
+            models_on.display().to_string(),
+        ),
+        (
+            "MODEL_LOADER_URL".into(),
+            format!("http://127.0.0.1:{loader_port2}/"),
+        ),
+        ("MODEL_LOADER_TOKEN".into(), LOADER_TOKEN.into()),
+        ("NOEVIA_RUST_MODEL_MANAGER".into(), "rust".into()),
+        ("NOEVIA_RUST_AUTO_ROLES_NATIVE".into(), "1".into()),
+        ("NOEVIA_RUST_MODEL_MANAGER_SCAN".into(), "1".into()),
+        ("NOEVIA_RUST_SWEEP_GUARD".into(), "rust".into()),
+        ("NOEVIA_RUST_LOAD_REFUSAL".into(), "rust".into()),
+        ("NOEVIA_RUST_INFERENCE_BUDGET".into(), "1".into()),
+        ("NOEVIA_FRONT_ONLY".into(), "1".into()),
+        ("NOEVIA_RUST_ADMISSION_LATCH".into(), "rust".into()),
+        ("NOEVIA_RUST_MAINT_AUTHORITY".into(), "1".into()),
+    ];
+    let (addr_on, _stop_on) = start_front(d_on.path(), &env_on, true).await;
+
+    // First sweep starts cleanly with zero Node process.
+    let (status, _, body) = call(addr_on, "POST", SWEEP, Some(ADMIN), SWEEP_BODY).await;
+    assert_eq!(
+        (status, j(&body)),
+        (202, json!({"started": true})),
+        "{body}"
+    );
+
+    // Concurrent sweep while the first is watched is refused 409 by the in-process latch.
+    let (status, _, body) = call(addr_on, "POST", SWEEP, Some(ADMIN), SWEEP_BODY).await;
+    assert_eq!(status, 409, "{body}");
+
+    // Wait for the watch to poll twice (running -> over) and release the in-process hold.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let polls = loader_seen_on
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|q| q.target == "/api/v1/benchmark/progress")
+            .count();
+        if polls >= 2 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "sweep watch did not finish"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // Give the watch task a brief moment to drop the hold after the second poll, then start another.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let (status, _, body) = call(addr_on, "POST", SWEEP, Some(ADMIN), SWEEP_BODY).await;
+        if status == 202 {
+            assert_eq!(j(&body), json!({"started": true}));
+            break;
+        }
+        assert_eq!(status, 409, "unexpected status waiting for release: {body}");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "hold was not released after sweep ended"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}

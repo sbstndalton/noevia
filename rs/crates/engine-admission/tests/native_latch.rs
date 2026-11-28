@@ -112,6 +112,7 @@ impl Holds for Counted {
                     machine: "m1".into(),
                     model: "m".into(),
                     place: None,
+                    unready: None,
                 }),
             )
         })

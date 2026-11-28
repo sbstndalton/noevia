@@ -529,6 +529,11 @@ async fn server_main() -> ExitCode {
                 let _ = rx.wait_for(|s| *s).await;
             },
         ));
+    } else {
+        noevia_server::model_maint::machine_turns::note_unbound(
+            &app,
+            "the project store listener did not start",
+        );
     }
     #[cfg(feature = "rust-storage-reads")]
     let storage_metadata = std::sync::Arc::clone(&app.storage_metadata);

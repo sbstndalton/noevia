@@ -644,8 +644,6 @@ fn a_registry_answer_that_is_not_a_target_is_unavailable() {
         ("/model", json!(7)),
         ("/port", json!("8080")),
         ("/port", json!(80.5)),
-        ("/port", json!(-1)),
-        ("/port", json!(4_294_967_296u64)),
         ("/port", json!(null)),
     ] {
         let mut t = t1();
@@ -1058,4 +1056,118 @@ async fn random_schedules_keep_one_turn_per_live_lease_on_its_own_machine() {
         );
         assert_eq!(rig.world.with_headers.load(Ordering::SeqCst), 0);
     }
+}
+
+/// sbstndalton/noevia#3298: Node's `native-machines-client` accepts any finite integer port via
+/// `Number.isInteger` and `chatMachines.ready` then refuses out-of-range / negative ports with 409
+/// `machineUnreachable` (or 409 BUSY if machine/model mismatched) — never 503 `machinesUnavailable`.
+#[tokio::test(start_paused = true)]
+async fn out_of_range_and_negative_ports_return_node_409_instead_of_503() {
+    for (port, port_text) in [
+        (json!(-1), "-1"),
+        (json!(-8080), "-8080"),
+        (json!(4_294_967_296u64), "4294967296"),
+        (json!(9_007_199_254_740_991u64), "9007199254740991"),
+    ] {
+        let mut t = t1();
+        *t.pointer_mut("/port").unwrap() = port.clone();
+        *t.pointer_mut("/baseUrl").unwrap() = json!(format!("http://qa-pi.lan:{port_text}"));
+
+        // Unit check on target_of: accepted as a valid target with an unready 409 fault.
+        let parsed = target_of(&t, "smart")
+            .expect("integer port must not fail with 503 machinesUnavailable")
+            .expect("target must be Some");
+        assert_eq!(parsed.machine, "qa-m1");
+        assert_eq!(parsed.model, "qa-remote");
+        assert!(parsed.place.is_none());
+        let fault = parsed
+            .unready
+            .expect("out-of-range port carries unready 409");
+        assert_eq!(fault.status, Some(409));
+        assert_eq!(fault.code.as_deref(), Some("machineUnreachable"));
+        let want_msg = format!(
+            "Smart model\u{2019}s machine (QA Pi) is unreachable. Check that it is on and serving qa-remote on port {port_text}, or move the Smart role back to this machine in Settings \u{2192} Inference machines."
+        );
+        assert_eq!(fault.public.as_deref(), Some(want_msg.as_str()));
+
+        // End-to-end latch check: matching ask -> 409 machineUnreachable; mismatched ask -> 409 BUSY.
+        let rig = rig();
+        rig.world.patch(&json!({ "target": t }));
+        let got = rig
+            .registry
+            .put(
+                &"c".repeat(32),
+                fence_a(),
+                &ask("qa-m1", "qa-remote"),
+                &Cancel::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (got.status, got.code.as_deref()),
+            (409, Some("machineUnreachable")),
+            "port {port_text}"
+        );
+        assert_eq!(
+            got.body.unwrap(),
+            json!({ "error": want_msg, "code": "machineUnreachable" })
+        );
+
+        let mismatch = rig
+            .registry
+            .put(
+                &"d".repeat(32),
+                fence_a(),
+                &ask("qa-m2", "qa-remote"),
+                &Cancel::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!((mismatch.status, mismatch.code.as_deref()), (409, None));
+        assert_eq!(mismatch.body.unwrap(), json!({ "error": BUSY }));
+        assert_eq!((rig.registry.size(), turns(&rig.service)), (0, json!({})));
+        assert!(rig.world.fetched.lock().unwrap().is_empty());
+    }
+}
+
+/// sbstndalton/noevia#3298: when `NOEVIA_RUST_ADMISSION_AUTHORITY=1` is active and `bind` never
+/// ran (no App passed to `machine_service::router`, or project store listener not started), the
+/// not-run path logs an explicit notice instead of staying silent.
+#[test]
+fn unbound_not_run_path_logs_only_when_switch_is_on_and_unbound() {
+    let reason = "the project store listener did not start";
+    let msg = unbound_notice(reason);
+    assert!(msg.contains(SWITCH), "{msg}");
+    assert!(msg.contains(reason), "{msg}");
+    assert!(msg.contains("Node's latch"), "{msg}");
+
+    assert!(!note_unbound_from_env(None, reason));
+    assert!(!note_unbound_from_env(Some(""), reason));
+    assert!(!note_unbound_from_env(Some("0"), reason));
+    assert!(note_unbound_from_env(Some("1"), reason));
+
+    // App-based path: off -> false; on & unbound -> true; after bind -> false.
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().display().to_string();
+    let app_for = |authority: Option<&str>| {
+        let mut env = env_with(authority, 9);
+        env.push(("UI_DATA_DIR", data_dir.clone()));
+        env.push((
+            "NOEVIA_START_ID",
+            "0123456789abcdef0123456789abcdef".to_owned(),
+        ));
+        let cfg = crate::config::Config::from_lookup(|k| {
+            env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone())
+        })
+        .unwrap();
+        crate::App::new(cfg)
+    };
+    let off = app_for(None);
+    assert!(!note_unbound(&off, reason));
+
+    let on = app_for(Some("1"));
+    assert!(note_unbound(&on, reason));
+    bind(&on);
+    assert!(on.config.maint.machine_side.get().is_some());
+    assert!(!note_unbound(&on, reason));
 }

@@ -95,9 +95,23 @@ impl<F: Fetch + Clone> MachineSide<F> {
     }
 }
 
+fn role_label(role: &str) -> &str {
+    match role {
+        "fast" => "Fast",
+        "smart" => "Smart",
+        "code" => "Code",
+        "creative" => "Creative",
+        "vision" => "Vision",
+        other => other,
+    }
+}
+
 /// The registry's `chatTarget` answer as the latch needs it. `Err`: not an answer Node's client
 /// accepts (native-machines-client.cjs `valid('chatTarget')`: the machine's id, the base URL and the
-/// model are strings and the port is an integer), or a port no address can have.
+/// model are strings and the port is a finite integer). An integer port outside `0..=u32::MAX`
+/// (including negative ports) is accepted by Node's `Number.isInteger` and then refused by
+/// `chatMachines.ready` as 409 `machineUnreachable`, so it stays a valid target with an `unready`
+/// 409 fault instead of failing with 503 `machinesUnavailable` (sbstndalton/noevia#3298).
 pub fn target_of(answer: &Value, role: &str) -> Result<Option<Target>, Fault> {
     if answer.is_null() {
         return Ok(None);
@@ -106,23 +120,38 @@ pub fn target_of(answer: &Value, role: &str) -> Result<Option<Target>, Fault> {
     let port = answer
         .get("port")
         .and_then(Value::as_f64)
-        .filter(|p| p.is_finite() && p.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(p));
+        .filter(|p| p.is_finite() && p.fract() == 0.0);
     let (Some(id), Some(base), Some(model), Some(port)) =
         (text("/machine/id"), text("/baseUrl"), text("/model"), port)
     else {
         return Err(unavailable());
     };
+    let machine_name = text("/machine/name").unwrap_or_default();
+    if !(0.0..=f64::from(u32::MAX)).contains(&port) {
+        let port_text = js_json::number_to_string(port);
+        let role_text = role_label(role);
+        let message = format!(
+            "{role_text} model\u{2019}s machine ({machine_name}) is unreachable. Check that it is on and serving {model} on port {port_text}, or move the {role_text} role back to this machine in Settings \u{2192} Inference machines."
+        );
+        return Ok(Some(Target {
+            machine: id.to_owned(),
+            model: model.to_owned(),
+            place: None,
+            unready: Some(Fault::refusal(409, &message, Some("machineUnreachable"))),
+        }));
+    }
     Ok(Some(Target {
         machine: id.to_owned(),
         model: model.to_owned(),
         place: Some(machines::Target {
             role: role.to_owned(),
             machine_id: id.to_owned(),
-            machine_name: text("/machine/name").unwrap_or_default().to_owned(),
+            machine_name: machine_name.to_owned(),
             port: port as u32,
             model: model.to_owned(),
             base_url: base.to_owned(),
         }),
+        unready: None,
     }))
 }
 
@@ -199,6 +228,36 @@ pub fn bind(app: &Arc<crate::App>) {
     if maint.machine_side.set(side).is_ok() {
         eprintln!("[models] {SWITCH}=1: a machine's turn is latched by this server wherever it latches its own inference admission");
     }
+}
+
+/// The stderr notice logged when `{SWITCH}=1` is active but [`bind`] did not run.
+pub fn unbound_notice(reason: &str) -> String {
+    format!("[models] {SWITCH}=1 ignored: {reason}, so a machine's turn keeps asking Node's latch")
+}
+
+/// Logs when `{SWITCH}=1` is enabled on `app` and [`bind`] never ran (sbstndalton/noevia#3298).
+/// Returns `true` when the notice was emitted.
+pub fn note_unbound(app: &crate::App, reason: &str) -> bool {
+    let maint = &app.config.maint;
+    if !maint.admission_authority || maint.machine_side.get().is_some() {
+        return false;
+    }
+    eprintln!("{}", unbound_notice(reason));
+    true
+}
+
+/// Logs when `{SWITCH}=1` is set in the environment and `machine_service::router` was built
+/// without an [`crate::App`], so [`bind`] never ran (sbstndalton/noevia#3298).
+pub fn note_unbound_without_app(reason: &str) -> bool {
+    note_unbound_from_env(std::env::var(SWITCH).ok().as_deref(), reason)
+}
+
+fn note_unbound_from_env(value: Option<&str>, reason: &str) -> bool {
+    if value != Some("1") {
+        return false;
+    }
+    eprintln!("{}", unbound_notice(reason));
+    true
 }
 
 #[cfg(test)]
