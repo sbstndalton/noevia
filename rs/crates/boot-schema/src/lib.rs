@@ -214,9 +214,63 @@ pub fn is_booted(data_dir: &Path) -> Result<bool, Error> {
         // -shm and fails where it cannot (a read-only folder or mount): "attempt to write a readonly
         // database", a false 503. With no -wal there is no writer (one holds its -wal open) and
         // nothing past the main file, so an immutable read is the same answer.
-        Err(_) if !data_dir.join("cowork.db-wal").exists() => booted_in(&path, true),
+        // noevia#3202: only for such an error (read-only, permission, cannot open), never for any
+        // other (a corrupt file, a busy database: those stay errors), and only when nothing but the
+        // main file holds the database ([`immutable_is_whole`]: its own journal mode, WAL or not).
+        Err(e) if read_only_error(&e) && immutable_is_whole(data_dir) => booted_in(&path, true),
         other => other,
     }
+}
+
+/// noevia#3202: whether `e` is what a read-only open gives in a folder, mount or file it cannot write
+/// (SQLite's read-only, permission or cannot-open codes): the one case an immutable read may answer.
+fn read_only_error(e: &Error) -> bool {
+    matches!(
+        e,
+        Error::Sqlite(rusqlite::Error::SqliteFailure(f, _)) if matches!(
+            f.code,
+            rusqlite::ErrorCode::ReadOnly
+                | rusqlite::ErrorCode::PermissionDenied
+                | rusqlite::ErrorCode::CannotOpen
+        )
+    )
+}
+
+/// cowork.db's journal, read from its header: bytes 18 and 19 (the file format's write and read
+/// versions) are 1 for a rollback journal (DELETE, TRUNCATE, PERSIST, MEMORY, OFF) and 2 for WAL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Journal {
+    Rollback,
+    Wal,
+}
+
+/// The journal `path`'s header names, `None` for a file that is not an SQLite database (or shorter
+/// than its header). A plain read of the file: nothing is created.
+fn journal_of(path: &Path) -> Option<Journal> {
+    use std::io::Read;
+    let mut head = [0u8; 100];
+    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
+    if head.get(..16)? != b"SQLite format 3\0" {
+        return None;
+    }
+    match (head.get(18)?, head.get(19)?) {
+        (1, 1) => Some(Journal::Rollback),
+        (2, 2) => Some(Journal::Wal),
+        _ => None,
+    }
+}
+
+/// noevia#3202: whether an immutable read of `data_dir/cowork.db` (SQLite then reads no journal and
+/// takes no lock) sees the whole database: a WAL database with no `-wal` (no writer, nothing past
+/// the main file), or a rollback-journal one with no `-journal` (no hot journal to roll back). Not
+/// for a file whose header is not SQLite's.
+fn immutable_is_whole(data_dir: &Path) -> bool {
+    let other = match journal_of(&data_dir.join("cowork.db")) {
+        Some(Journal::Wal) => "cowork.db-wal",
+        Some(Journal::Rollback) => "cowork.db-journal",
+        None => return false,
+    };
+    !data_dir.join(other).exists()
 }
 
 fn booted_in(path: &Path, immutable: bool) -> Result<bool, Error> {
@@ -448,6 +502,144 @@ fn steps(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    fn sqlite_error(code: i32) -> Error {
+        Error::Sqlite(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(code),
+            None,
+        ))
+    }
+
+    fn booted(dir: &Path) {
+        ensure(dir, &Context::default(), &mut |b| b.fill(5)).unwrap();
+    }
+
+    /// Whether this process writes through a 0555 folder (root does): the read-only cases then cannot fail.
+    fn writes_through_read_only(dir: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        let probe = dir.join("probe");
+        std::fs::create_dir(&probe).unwrap();
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let root = std::fs::write(probe.join("x"), b"").is_ok();
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        root
+    }
+
+    fn read_only(dir: &Path, on: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            dir,
+            std::fs::Permissions::from_mode(if on { 0o555 } else { 0o700 }),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn only_a_read_only_open_error_may_be_retried() {
+        for code in [
+            rusqlite::ffi::SQLITE_READONLY,
+            rusqlite::ffi::SQLITE_READONLY_CANTINIT,
+            rusqlite::ffi::SQLITE_READONLY_RECOVERY,
+            rusqlite::ffi::SQLITE_READONLY_DIRECTORY,
+            rusqlite::ffi::SQLITE_PERM,
+            rusqlite::ffi::SQLITE_CANTOPEN,
+        ] {
+            assert!(read_only_error(&sqlite_error(code)), "{code}");
+        }
+        for code in [
+            rusqlite::ffi::SQLITE_NOTADB,
+            rusqlite::ffi::SQLITE_CORRUPT,
+            rusqlite::ffi::SQLITE_BUSY,
+            rusqlite::ffi::SQLITE_LOCKED,
+            rusqlite::ffi::SQLITE_IOERR,
+            rusqlite::ffi::SQLITE_FULL,
+            rusqlite::ffi::SQLITE_ERROR,
+        ] {
+            assert!(!read_only_error(&sqlite_error(code)), "{code}");
+        }
+        assert!(!read_only_error(&Error::Io(std::io::Error::other("qa"))));
+        assert!(!read_only_error(&Error::Origin));
+        assert!(!read_only_error(&Error::Sqlite(
+            rusqlite::Error::QueryReturnedNoRows
+        )));
+    }
+
+    /// noevia#3202: an error that is not a read-only one is answered as the error (a false 503 is not
+    /// made a 200 by an immutable read): a file that is not a database, in a folder with no -wal.
+    #[test]
+    fn a_non_read_only_error_is_not_retried() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("cowork.db"), vec![7u8; 4096]).unwrap();
+        assert_eq!(journal_of(&temp.path().join("cowork.db")), None);
+        assert!(!immutable_is_whole(temp.path()));
+        let answer = is_booted(temp.path());
+        assert!(
+            matches!(&answer, Err(e) if !read_only_error(e)),
+            "{answer:?}"
+        );
+    }
+
+    #[test]
+    fn the_journal_is_read_from_the_header_wal_or_not() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("wal");
+        booted(&dir);
+        assert_eq!(journal_of(&dir.join("cowork.db")), Some(Journal::Wal));
+        assert!(immutable_is_whole(&dir));
+        std::fs::write(dir.join("cowork.db-wal"), b"").unwrap();
+        assert!(!immutable_is_whole(&dir), "a -wal: a writer may hold pages");
+        std::fs::remove_file(dir.join("cowork.db-wal")).unwrap();
+        // The same database in rollback-journal mode (DELETE): its header says so.
+        let db = Connection::open(dir.join("cowork.db")).unwrap();
+        let mode: String = db
+            .query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "delete");
+        drop(db);
+        assert_eq!(journal_of(&dir.join("cowork.db")), Some(Journal::Rollback));
+        assert!(!dir.join("cowork.db-wal").exists());
+        assert!(immutable_is_whole(&dir));
+        assert!(is_booted(&dir).unwrap(), "a booted DELETE-mode database");
+        std::fs::write(dir.join("cowork.db-journal"), b"qa hot journal").unwrap();
+        assert!(
+            !immutable_is_whole(&dir),
+            "a hot journal: an immutable read would skip its rollback"
+        );
+        assert_eq!(journal_of(&temp.path().join("absent.db")), None);
+    }
+
+    /// noevia#3202: the immutable retry in a read-only folder, for a WAL database and for a DELETE-mode
+    /// one; the error it is retried on is a read-only one. Skipped as root (root writes through 0555).
+    #[test]
+    fn a_read_only_folder_is_read_for_wal_and_rollback_databases() {
+        let temp = tempfile::tempdir().unwrap();
+        if writes_through_read_only(temp.path()) {
+            eprintln!("skip: running as root, 0555 does not stop writes");
+            return;
+        }
+        for delete in [false, true] {
+            let dir = temp.path().join(if delete { "delete" } else { "wal" });
+            booted(&dir);
+            if delete {
+                let db = Connection::open(dir.join("cowork.db")).unwrap();
+                db.pragma_update(None, "journal_mode", "DELETE").unwrap();
+            }
+            for f in ["cowork.db-wal", "cowork.db-shm"] {
+                let _ = std::fs::remove_file(dir.join(f));
+            }
+            read_only(&dir, true);
+            let plain = booted_in(&dir.join("cowork.db"), false);
+            if let Err(e) = &plain {
+                assert!(read_only_error(e), "retried on: {e}");
+            }
+            assert!(is_booted(&dir).unwrap(), "delete={delete}");
+            read_only(&dir, false);
+        }
+        // A WAL database whose -wal is there (a writer's pages may be in it): never read immutable.
+        let dir = temp.path().join("wal");
+        std::fs::write(dir.join("cowork.db-wal"), b"").unwrap();
+        assert!(!immutable_is_whole(&dir));
+    }
 
     #[test]
     fn identifiers_have_node_shapes() {
