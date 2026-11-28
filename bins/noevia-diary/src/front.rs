@@ -156,6 +156,7 @@ pub struct Front {
     tenant_delete: bool,
     /// Diary S3 (`DIARY_RUST_INDEX_SUPPORT=1`): native `INDEX.md` support and batched recovery.
     index_support: bool,
+    workspace_ops: bool,
     /// Diary S2: per-tenant forward drain / deletion gate.
     delete_gate: crate::tenant_delete::DeleteGate,
     http: Client<HttpConnector, Body>,
@@ -188,6 +189,7 @@ impl Front {
             own_installed: std::sync::atomic::AtomicBool::new(false),
             tenant_delete: false,
             index_support: false,
+            workspace_ops: false,
             delete_gate: crate::tenant_delete::DeleteGate::default(),
             http,
         }
@@ -202,6 +204,12 @@ impl Front {
     /// Diary S3 (`DIARY_RUST_INDEX_SUPPORT=1`): native `INDEX.md` support and batched recovery.
     pub fn with_index_support(mut self, on: bool) -> Self {
         self.index_support = on;
+        self
+    }
+
+    /// Diary S4 (`DIARY_RUST_WORKSPACE_OPS=1`): native workspace trash, ops, and ZIP import.
+    pub fn with_workspace_ops(mut self, on: bool) -> Self {
+        self.workspace_ops = on;
         self
     }
 
@@ -258,7 +266,9 @@ impl Front {
         if embedding.is_some() && self.embedding_epoch.is_empty() {
             return Err("no embedding epoch for the child");
         }
-        let mut app = App::new(cfg).with_index_support(self.index_support);
+        let mut app = App::new(cfg)
+            .with_index_support(self.index_support)
+            .with_workspace_ops(self.workspace_ops);
         app.write_wait = Some(self.write_wait);
         if self.tenant_delete {
             if let Err(err) = app
@@ -508,6 +518,27 @@ pub async fn public(front: Arc<Front>, req: Request<Body>) -> Response<Body> {
                     asserted,
                 )
                 .await;
+            }
+        }
+    }
+    // Diary S4 (`DIARY_RUST_WORKSPACE_OPS=1`): serve managed workspace trash, ops, and ZIP import
+    // natively for writer-owned tenants; non-managed or declined requests fall through to Python
+    // with buffered bytes preserved intact.
+    if front.workspace_ops {
+        if let Some(wr) = crate::workspace_ops::match_route(&parts.method, &path) {
+            if let Some(resp) = crate::workspace_ops::handle_front(
+                &front,
+                &app,
+                wr,
+                &query,
+                &parts.headers,
+                asserted,
+                &mut buffered,
+                &mut stream,
+            )
+            .await
+            {
+                return resp;
             }
         }
     }
@@ -1227,6 +1258,13 @@ pub async fn run(args: Args) -> u8 {
             return 2;
         }
     };
+    let workspace_ops = match crate::workspace_ops::from_env() {
+        Ok(v) => v,
+        Err(msg) => {
+            eprintln!("noevia-diary: {msg}");
+            return 2;
+        }
+    };
     let recovery_here = std::env::var("DIARY_RUST_RECOVERY")
         .map(|v| v.trim().eq_ignore_ascii_case("on"))
         .unwrap_or(false);
@@ -1234,7 +1272,8 @@ pub async fn run(args: Args) -> u8 {
         Front::new(token, secret, args.child_port)
             .with_recovery_here(recovery_here)
             .with_tenant_delete(tenant_delete)
-            .with_index_support(index_support),
+            .with_index_support(index_support)
+            .with_workspace_ops(workspace_ops),
     );
     let public_l = match tokio::net::TcpListener::bind((args.host.as_str(), args.port)).await {
         Ok(l) => l,

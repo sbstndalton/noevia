@@ -2416,6 +2416,9 @@ dependencies = [
  "diary-retrieval",
  "diary-storage-backoff",
  "diary-workspace-export",
+ "diary-workspace-import-apply",
+ "diary-workspace-rules",
+ "diary-workspace-transaction",
  "futures-util",
  "http-body",
  "http-body-util",
@@ -2432,6 +2435,7 @@ dependencies = [
  "tempfile",
  "tenant-assertion",
  "tokio",
+ "workspace-restore-verify",
 ]
 
 [[package]]

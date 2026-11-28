@@ -92,6 +92,62 @@ pub fn ready_for_write(
     ready_with(tenant_root, uid, true, under_lock)
 }
 
+/// Diary S4: `ready` for managed workspace trash/ops/import routes (`recover=False` in app.py).
+/// Allows dirty documents, non-empty outbox, and pending journal entries (mutating routes check
+/// `journal.pending_count()` under the writer lock and return 409). Declines non-managed tenants
+/// or missing schema cleanly.
+pub fn ready_for_workspace_ops(
+    tenant_root: &Path,
+    uid: &str,
+    need_index: bool,
+) -> Result<Option<(Managed, Settings)>, Error> {
+    let marker = tenant_root.join("managed-diary.active");
+    let db_path = tenant_root.join("managed-diary.db");
+    let Ok(identity) = std::fs::read(&marker) else {
+        return Ok(None);
+    };
+    if identity != uid.as_bytes() || !db_path.is_file() {
+        return Ok(None);
+    }
+    let conn = open_ro(&db_path)?;
+    for table in [
+        "files",
+        "directories",
+        "workspace_imports",
+        "workspace_index_outbox",
+        "meta",
+        "backups",
+    ] {
+        if !table_exists(&conn, table)? {
+            return Ok(None);
+        }
+    }
+    if meta(&conn, "tenant")?.as_deref() != Some(uid)
+        || meta(&conn, "active")?.as_deref() != Some("1")
+    {
+        return Ok(None);
+    }
+    let settings = match meta(&conn, "settings")? {
+        None => Settings::new(),
+        Some(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(Value::Object(map)) => map,
+            _ => return Ok(None),
+        },
+    };
+    drop(conn);
+    if need_index {
+        let index = tenant_root.join("managed-index.db");
+        if !index.is_file() {
+            return Ok(None);
+        }
+        let idx = open_ro(&index)?;
+        if !(table_exists(&idx, "journal")? && table_exists(&idx, "dirty_documents")?) {
+            return Ok(None);
+        }
+    }
+    Ok(Some((Managed { db_path }, settings)))
+}
+
 fn ready_with(
     tenant_root: &Path,
     uid: &str,

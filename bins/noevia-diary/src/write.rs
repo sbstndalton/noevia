@@ -782,7 +782,7 @@ fn next_generation(text: Option<String>) -> Result<String, Error> {
 
 /// The bookkeeping every managed save commits with its data (managed_storage.py put /
 /// create_directory): generation + 1, `due = now + 3 s`, `snapshot_time = now`.
-fn bump(tx: &Connection, now: f64) -> Result<(), Error> {
+pub(crate) fn bump(tx: &Connection, now: f64) -> Result<(), Error> {
     let generation: Option<String> = tx
         .query_row("SELECT value FROM meta WHERE key='generation'", [], |r| {
             r.get(0)
@@ -1230,6 +1230,16 @@ impl<'h> Journal<'h> {
         )?;
         Ok(())
             })
+    }
+
+    /// Count of unapplied journal rows (`journal.pending_count()` in Python).
+    pub fn pending_count(&self) -> Result<i64, Error> {
+        let n: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM journal WHERE applied = 0", [], |r| {
+                    r.get(0)
+                })?;
+        Ok(n)
     }
 
     pub fn is_applied(&self, id: &str) -> Result<bool, Error> {
