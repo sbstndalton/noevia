@@ -279,7 +279,43 @@ test('legacy parity: chat search, pin, rename, move, export, archive and delete;
   assert.match(composer, /Connectors \(MCP\)/);
   assert.match(composer, /Add files/);
   const chat = fs.readFileSync(path.join(V2, 'surfaces', 'Chat.tsx'), 'utf8');
-  for (const label of ['Copy chat', 'Export chat as Markdown', "'Unpin chat' : 'Pin chat'"]) assert.ok(chat.includes(label), label);
+  // Phase 2: Pin and Export live once, in the chat's rail menu; the chat header keeps only Copy chat.
+  assert.ok(chat.includes('Copy chat'));
+  for (const dup of ['Export chat as Markdown', "'Unpin chat' : 'Pin chat'"]) assert.ok(!chat.includes(dup), dup);
+});
+
+test('Phase 2: v2 runs on the live API (session, chat lists, transcript, stream) behind the same sign-in', () => {
+  const main = fs.readFileSync(path.join(V2, 'main.tsx'), 'utf8');
+  assert.match(main, /<SessionGate[\s\S]*<WorkspaceProvider>[\s\S]*<AppShell \/>/);
+  const session = fs.readFileSync(path.join(V2, 'data', 'session.tsx'), 'utf8');
+  for (const call of ['probeSession', 'passwordLogin', 'logout', "'cowork:unauthorized'"]) assert.ok(session.includes(call), call);
+  const ws = fs.readFileSync(path.join(V2, 'data', 'workspace.tsx'), 'utf8');
+  for (const call of ['fetchWorkspace', 'saveFreeChats', 'saveProjectChats', 'moveChatToProject', 'deleteFreeChat', 'enqueueKeyed']) assert.ok(ws.includes(call), call);
+  const chat = fs.readFileSync(path.join(V2, 'data', 'use-chat.ts'), 'utf8');
+  for (const call of ['streamChat(', 'saveChatHistory(', 'fetchChatHistoryRevision(', 'planRegenerate(', 'editBase(', 'rerunBase(', 'selectAnswer(', 'selectBranch(', 'abort.current?.abort()', "chat.interrupted.continuePrompt"]) assert.ok(chat.includes(call), call);
+  const view = fs.readFileSync(path.join(V2, 'surfaces', 'Chat.tsx'), 'utf8');
+  for (const label of ['Edit and re-run', 'Save &amp; re-run', 'Regenerate', "label=\"Answer\"", "label=\"Version\"", 'chat.jumpToLatest', "t('chat.interrupted.continue')", 'Allow for this chat']) assert.ok(view.includes(label), label);
+  for (const mock of ['RECENT_CHATS', 'PINNED_PROJECTS', 'MODELS']) {
+    assert.doesNotMatch(fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8'), new RegExp(`\\b${mock}\\b`), `Rail uses no ${mock}`);
+    assert.doesNotMatch(view, new RegExp(`\\b${mock}\\b`), `Chat uses no ${mock}`);
+  }
+  const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsDialog.tsx'), 'utf8');
+  assert.match(settings, /'Account', 'Integrations', 'Privacy', 'Engine'/);
+  assert.match(settings, /<AccountPane \/>[\s\S]*<IntegrationsPane \/>[\s\S]*<PrivacyPane \/>[\s\S]*<EnginePane \/>/);
+});
+
+test('Phase 2: the rail lists Projects once (the surface row hides while the Projects section shows)', () => {
+  const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
+  assert.match(rail, /ORDER\.filter\(\(s\) => !\(hideProjects && s === 'projects'\)\)/);
+  assert.match(rail, /hideProjects=\{projectsShown\}/);
+});
+
+test('Phase 2: npm run build ships v2 beside the legacy client without touching legacy files', () => {
+  const build = fs.readFileSync(path.join(ROOT, 'scripts', 'build.cjs'), 'utf8');
+  assert.match(build, /vite\.v2\.config\.ts[\s\S]*'--emptyOutDir', 'false'/);
+  const cfg = fs.readFileSync(path.join(ROOT, 'vite.v2.config.ts'), 'utf8');
+  assert.match(cfg, /publicDir: false/);
+  assert.match(cfg, /assetsDir: 'v2-assets'/);
 });
 
 // Round 2 (2026-11-28): Agent Workspace Mode, away summary, AG-UI cards, parity fixes.
@@ -317,7 +353,7 @@ test('Briefing Hub opens with what matters: away summary, approvals first, diff 
 test('parity: Stop generating, global shortcuts, one Search chats button in the rail', () => {
   const composer = fs.readFileSync(path.join(V2, 'components', 'Composer.tsx'), 'utf8');
   assert.match(composer, /aria-label="Stop generating" onClick=\{onStop\}/);
-  assert.match(fs.readFileSync(path.join(V2, 'surfaces', 'Chat.tsx'), 'utf8'), /streaming=\{streaming\} onStop=\{stop\}/);
+  assert.match(fs.readFileSync(path.join(V2, 'surfaces', 'Chat.tsx'), 'utf8'), /streaming=\{chat\.streaming\} onStop=\{chat\.stop\}/);
   const shell = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
   assert.match(shell, /k === 'k'[\s\S]*RAIL_SEARCH_EVENT[\s\S]*k === ','[\s\S]*setSettingsOpen\(true\)[\s\S]*k === 'o' && e\.shiftKey/);
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
