@@ -36,6 +36,8 @@ if [ "$(val NOEVIA_LAYOUT "$lock")" = monorepo ]; then
   if git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
     git -C "$repo" merge-base --is-ancestor "$want_ref" HEAD 2>/dev/null \
       || fail "the sidecars' noevia-rs pin $want_ref is not in this repo's history (fetch with full history)"
+    git -C "$repo" cat-file -e "$want_ref:Cargo.toml" 2>/dev/null \
+      || fail "the sidecars' noevia-rs pin $want_ref is not a noevia-rs commit"
   fi
   echo "services Dockerfile rs pins agree ($want_ref, monorepo layout)"
   exit 0

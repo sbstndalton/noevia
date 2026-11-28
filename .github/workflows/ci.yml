@@ -261,40 +261,14 @@ jobs:
           cat /tmp/egress.out
           [ "$code" = 2 ] && grep -q "no grants" /tmp/egress.out
 
-      # The native profile is qualified at the release pins; qualify-egress-native-image.sh refuses checkouts at
-      # anything else. MONOREPO TODO (docs/monorepo-consolidation.md): the lock no longer names an rs/core pair, so
-      # these steps are skipped until the qualification reads the egress Dockerfile pin and this commit's core/.
-      - name: Native egress qualification refs from the lock
-        if: env.RUN_JOB == 'true' && false
-        id: egress_refs
-        run: |
-          set -euo pipefail
-          echo "rs=$(sed -n 's/^NOEVIA_RS_REF=//p' release/versions.lock)" >> "$GITHUB_OUTPUT"
-          echo "core=$(sed -n 's/^NOEVIA_CORE_REF=//p' release/versions.lock)" >> "$GITHUB_OUTPUT"
-      - name: Reviewed native egress source
-        if: env.RUN_JOB == 'true' && false
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: sbstndalton/noevia-rs
-          token: ${{ secrets.NOEVIA_READ_TOKEN }}
-          ref: ${{ steps.egress_refs.outputs.rs }}
-          path: .native-egress/rs
-          persist-credentials: false
-      - name: Reviewed native egress Core client
-        if: env.RUN_JOB == 'true' && false
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: sbstndalton/noevia-core
-          token: ${{ secrets.NOEVIA_READ_TOKEN }}
-          ref: ${{ steps.egress_refs.outputs.core }}
-          path: .native-egress/core
-          persist-credentials: false
+      # The native profile is qualified at the egress Dockerfile's pinned noevia-rs commit (from this
+      # repo's history) and this commit's core/.
       - name: Required isolated native image and mounted Core control qualification
-        if: env.RUN_JOB == 'true' && false
+        if: env.RUN_JOB == 'true'
         env:
           NOEVIA_EGRESS_ISOLATED_QUALIFICATION: '1'
           NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
-        run: bash deploy/tools/qualify-egress-native-image.sh .native-egress/rs .native-egress/core
+        run: bash deploy/tools/qualify-egress-native-image.sh
 
   # The release path (#922, #952), end to end at this commit: assemble the release tarball from this
   # commit's web/, core/, services/ and rs/ (assemble-release.sh, exactly as a release does), check
@@ -441,7 +415,6 @@ jobs:
       - name: Build web image with build-web-release.sh
         if: env.RUN_JOB == 'true'
         env:
-          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
           TREE: ${{ steps.assemble.outputs.tree }}
           SHA: ${{ steps.assemble.outputs.sha }}
         run: bash deploy/tools/build-web-release.sh "$SHA" "$TREE"

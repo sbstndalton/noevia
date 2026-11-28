@@ -9,7 +9,7 @@ own history and root layout, and carries the other four as directories, each imp
 | `web/` | `sbstndalton/noevia-web` | `7abaef9919842d808bdefd55083af3acf0290004` |
 | `core/` | `sbstndalton/noevia-core` | `3730afa5fe4e8e953492554fb1be8702e5bc8e3d` |
 | `services/` | `sbstndalton/noevia-services` | `44d6c4df85d0f3f25a987d85804d25d6106aa1a8` |
-| `rs/` | `sbstndalton/noevia-rs` | `5f0214475d4867540ec9f1fb4134f0dec3378ca3` |
+| `rs/` | `sbstndalton/noevia-rs` | `bc62994780072d442d59413844fb9b52000640fd` |
 
 Changes that land in a former repository before the cutover are brought over with
 `git subtree pull --prefix=<dir> <repo> main` (no squash), so their history stays whole.

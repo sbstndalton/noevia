@@ -62,10 +62,14 @@ sed -i.bak "s/^ARG NOEVIA_RS_REF=.*/ARG NOEVIA_RS_REF=$C/" "$work/tree/services/
 check "monorepo: one sidecar on another rs fails" 1 "differs from the other sidecars" "$work/tree" "$work/m"
 tree "$A" "$SA"; printf 'NOEVIA_LAYOUT=monorepo\nNOEVIA_RS_REF=%s\n' "$A" > "$work/m2"
 check "monorepo: a lock Rust pin fails" 1 "must not pin NOEVIA_RS_REF" "$work/tree" "$work/m2"
-git init -q "$work/g" && git -C "$work/g" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m one
+git init -q "$work/g" && git -C "$work/g" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m non-rs
+no_cargo="$(git -C "$work/g" rev-parse HEAD)"
+: > "$work/g/Cargo.toml" && git -C "$work/g" add Cargo.toml && git -C "$work/g" -c user.name=t -c user.email=t@example.invalid commit -q -m rs
 in_hist="$(git -C "$work/g" rev-parse HEAD)"
 NOEVIA_REPO="$work/g"; tree "$in_hist" "$SA"
 check "monorepo: a pin in the history passes" 0 - "$work/tree" "$work/m"
+tree "$no_cargo" "$SA"
+check "monorepo: a history commit without Cargo.toml fails" 1 "not a noevia-rs commit" "$work/tree" "$work/m"
 tree "$A" "$SA"
 check "monorepo: a pin outside the history fails" 1 "not in this repo's history" "$work/tree" "$work/m"
 unset NOEVIA_REPO

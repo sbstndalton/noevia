@@ -3,24 +3,39 @@
 # All created containers/networks/key files belong to this one synthetic test.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${NOEVIA_EGRESS_ISOLATED_QUALIFICATION:-} == 1 ]] || { echo 'isolated GitHub qualification context required' >&2; exit 2; }
-[[ $# == 2 ]] || { echo 'usage: qualify-egress-native-image.sh <reviewed-rust> <reviewed-core>' >&2; exit 2; }
 root=$(cd "$(dirname "$0")/../.." && pwd)
+layout=$(sed -n 's/^NOEVIA_LAYOUT=//p' "$root/release/versions.lock" | tail -1)
 # The repos are private: the source fetch and the image build read the token by key name (lib/gh-read.sh).
 . "$root/deploy/tools/lib/gh-read.sh"
 gh_secret=$(gh_read_secret_arg)
-rs=$(cd "$1" && pwd)
-core=$(cd "$2" && pwd)
-# The release's own pins: what is qualified here is what the lock ships.
-rs_ref=$(sed -n 's/^NOEVIA_RS_REF=//p' "$root/release/versions.lock")
-core_ref=$(sed -n 's/^NOEVIA_CORE_REF=//p' "$root/release/versions.lock")
-[[ $rs_ref =~ ^[0-9a-f]{40}$ && $core_ref =~ ^[0-9a-f]{40}$ ]] || { echo 'release lock has no exact Rust and Core refs' >&2; exit 2; }
-[[ $(git -C "$rs" rev-parse HEAD) == "$rs_ref" && -z $(git -C "$rs" status --porcelain) ]] || { echo 'reviewed Rust checkout mismatch' >&2; exit 2; }
-[[ $(git -C "$core" rev-parse HEAD) == "$core_ref" && -z $(git -C "$core" status --porcelain) ]] || { echo 'reviewed Core checkout mismatch' >&2; exit 2; }
-# The issuer that drives the native image is the reviewed Core's frozen oracle (row V, noevia-core
-# 09a2710), tracked at that exact commit; the production glue beside it must be the fail-closed client.
-for f in tests/reference/code-egress-control.cjs tests/reference/code-egress.cjs server/code-egress.cjs server/code-egress-client.cjs; do
-  git -C "$core" ls-files --error-unmatch -- "$f" >/dev/null 2>&1 || { echo "reviewed Core lacks tracked $f" >&2; exit 2; }
-done
+if [[ "$layout" == monorepo ]]; then
+  [[ $# == 0 ]] || { echo 'usage: qualify-egress-native-image.sh' >&2; exit 2; }
+  core="$root/core"
+  rs_ref=$(sed -n 's/^ARG NOEVIA_RS_REF=//p' "$root/deploy/egress-proxy/Dockerfile" | tail -1)
+  rs_sha=$(sed -n 's/^ARG NOEVIA_RS_SHA256=//p' "$root/deploy/egress-proxy/Dockerfile" | tail -1)
+  [[ $rs_ref =~ ^[0-9a-f]{40}$ && $rs_sha =~ ^[0-9a-f]{64}$ ]] || { echo 'egress Dockerfile has no exact Rust ref and sha256' >&2; exit 2; }
+  git -C "$root" merge-base --is-ancestor "$rs_ref" HEAD 2>/dev/null || { echo "egress Dockerfile Rust ref $rs_ref is not in this repo's history" >&2; exit 2; }
+  git -C "$root" cat-file -e "$rs_ref:Cargo.toml" 2>/dev/null || { echo "egress Dockerfile Rust ref $rs_ref is not a noevia-rs commit" >&2; exit 2; }
+  [[ -z $(git -C "$root" status --porcelain -- core) ]] || { echo 'monorepo core/ working tree is dirty' >&2; exit 2; }
+  for f in tests/reference/code-egress-control.cjs tests/reference/code-egress.cjs server/code-egress.cjs server/code-egress-client.cjs; do
+    git -C "$root" ls-files --error-unmatch -- "core/$f" >/dev/null 2>&1 || { echo "reviewed Core lacks tracked core/$f" >&2; exit 2; }
+  done
+else
+  [[ $# == 2 ]] || { echo 'usage: qualify-egress-native-image.sh <reviewed-rust> <reviewed-core>' >&2; exit 2; }
+  rs=$(cd "$1" && pwd)
+  core=$(cd "$2" && pwd)
+  # The release's own pins: what is qualified here is what the lock ships.
+  rs_ref=$(sed -n 's/^NOEVIA_RS_REF=//p' "$root/release/versions.lock")
+  core_ref=$(sed -n 's/^NOEVIA_CORE_REF=//p' "$root/release/versions.lock")
+  [[ $rs_ref =~ ^[0-9a-f]{40}$ && $core_ref =~ ^[0-9a-f]{40}$ ]] || { echo 'release lock has no exact Rust and Core refs' >&2; exit 2; }
+  [[ $(git -C "$rs" rev-parse HEAD) == "$rs_ref" && -z $(git -C "$rs" status --porcelain) ]] || { echo 'reviewed Rust checkout mismatch' >&2; exit 2; }
+  [[ $(git -C "$core" rev-parse HEAD) == "$core_ref" && -z $(git -C "$core" status --porcelain) ]] || { echo 'reviewed Core checkout mismatch' >&2; exit 2; }
+  # The issuer that drives the native image is the reviewed Core's frozen oracle (row V, noevia-core
+  # 09a2710), tracked at that exact commit; the production glue beside it must be the fail-closed client.
+  for f in tests/reference/code-egress-control.cjs tests/reference/code-egress.cjs server/code-egress.cjs server/code-egress-client.cjs; do
+    git -C "$core" ls-files --error-unmatch -- "$f" >/dev/null 2>&1 || { echo "reviewed Core lacks tracked $f" >&2; exit 2; }
+  done
+fi
 grep -qF 'FROZEN ORACLE' "$core/tests/reference/code-egress-control.cjs" || { echo 'reviewed Core control oracle is not the frozen one' >&2; exit 2; }
 work=$(mktemp -d)
 name="noevia-egress-${work##*/}"
@@ -35,11 +50,18 @@ cleanup() {
   sudo rm -rf -- "$work"
 }
 trap cleanup EXIT
-git -C "$rs" archive --format=tar HEAD > "$work/expected.tar"
-gh_read_curl --fail --location --retry 2 --max-time 90 "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$rs_ref" -o "$work/source.tar.gz"
-# Compare path sets, executable modes, types, links and file contents without extracting
-# unverified input. The Dockerfile then independently checks this verified archive's hash.
-archive_sum=$(python3 "$root/deploy/tools/verify-egress-source-archive.py" "$work/expected.tar" "$work/source.tar.gz" "noevia-rs-$rs_ref")
+if [[ "$layout" == monorepo ]]; then
+  git -C "$root" archive --format=tar "$rs_ref" > "$work/expected.tar"
+  git -C "$root" archive --format=tar.gz --prefix="noevia-rs-$rs_ref/" "$rs_ref" > "$work/source.tar.gz"
+  python3 "$root/deploy/tools/verify-egress-source-archive.py" "$work/expected.tar" "$work/source.tar.gz" "noevia-rs-$rs_ref" >/dev/null
+  archive_sum="$rs_sha"
+else
+  git -C "$rs" archive --format=tar HEAD > "$work/expected.tar"
+  gh_read_curl --fail --location --retry 2 --max-time 90 "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$rs_ref" -o "$work/source.tar.gz"
+  # Compare path sets, executable modes, types, links and file contents without extracting
+  # unverified input. The Dockerfile then independently checks this verified archive's hash.
+  archive_sum=$(python3 "$root/deploy/tools/verify-egress-source-archive.py" "$work/expected.tar" "$work/source.tar.gz" "noevia-rs-$rs_ref")
+fi
 image="$name:native"
 docker build --secret "$gh_secret" --target native-control --build-arg "NOEVIA_RS_REF=$rs_ref" --build-arg "NOEVIA_RS_SHA256=$archive_sum" -t "$image" "$root/deploy/egress-proxy"
 # Prepare only the new owned synthetic profile; never repair an old operator volume.
