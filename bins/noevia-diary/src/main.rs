@@ -26,6 +26,13 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let legacy_storage = match noevia_diary::legacy_storage::from_env() {
+        Ok(v) => v,
+        Err(msg) => {
+            eprintln!("noevia-diary: {msg}");
+            return ExitCode::from(2);
+        }
+    };
     // R9 S2a: the container's main process (DIARY_MAIN=rust), with the Python app as its child.
     let args: Vec<String> = std::env::args_os()
         .skip(1)
@@ -40,7 +47,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    serve_from_stdin(index_support, workspace_ops)
+    serve_from_stdin(index_support, workspace_ops, legacy_storage)
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
@@ -49,7 +56,11 @@ async fn serve_main(args: noevia_diary::front::Args) -> ExitCode {
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
-async fn serve_from_stdin(index_support: bool, workspace_ops: bool) -> ExitCode {
+async fn serve_from_stdin(
+    index_support: bool,
+    workspace_ops: bool,
+    legacy_storage: bool,
+) -> ExitCode {
     let mut line = String::new();
     let mut stdin = tokio::io::BufReader::new(tokio::io::stdin());
     if stdin.read_line(&mut line).await.is_err() {
@@ -67,7 +78,8 @@ async fn serve_from_stdin(index_support: bool, workspace_ops: bool) -> ExitCode 
     let app = Arc::new(
         noevia_diary::server::App::new(cfg)
             .with_index_support(index_support)
-            .with_workspace_ops(workspace_ops),
+            .with_workspace_ops(workspace_ops)
+            .with_legacy_storage(legacy_storage),
     );
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
         Ok(l) => l,

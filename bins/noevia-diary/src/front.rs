@@ -157,6 +157,10 @@ pub struct Front {
     /// Diary S3 (`DIARY_RUST_INDEX_SUPPORT=1`): native `INDEX.md` support and batched recovery.
     index_support: bool,
     workspace_ops: bool,
+    /// Diary S5a (`DIARY_RUST_LEGACY_STORAGE=1`): native local-exchange & non-managed backends.
+    legacy_storage: bool,
+    /// Diary S5a (`DIARY_RUST_LEGACY_STORAGE=1`): exchange setup for local-exchange & legacy.
+    legacy_exchange_setup: OnceLock<Arc<crate::exchange::Setup>>,
     /// Diary S2: per-tenant forward drain / deletion gate.
     delete_gate: crate::tenant_delete::DeleteGate,
     http: Client<HttpConnector, Body>,
@@ -190,6 +194,8 @@ impl Front {
             tenant_delete: false,
             index_support: false,
             workspace_ops: false,
+            legacy_storage: false,
+            legacy_exchange_setup: OnceLock::new(),
             delete_gate: crate::tenant_delete::DeleteGate::default(),
             http,
         }
@@ -211,6 +217,15 @@ impl Front {
     pub fn with_workspace_ops(mut self, on: bool) -> Self {
         self.workspace_ops = on;
         self
+    }
+
+    pub fn with_legacy_storage(mut self, on: bool) -> Self {
+        self.legacy_storage = on;
+        self
+    }
+
+    pub fn set_legacy_exchange_setup(&self, setup: crate::exchange::Setup) {
+        let _ = self.legacy_exchange_setup.set(Arc::new(setup));
     }
 
     pub(crate) fn delete_gate(&self) -> &crate::tenant_delete::DeleteGate {
@@ -268,7 +283,8 @@ impl Front {
         }
         let mut app = App::new(cfg)
             .with_index_support(self.index_support)
-            .with_workspace_ops(self.workspace_ops);
+            .with_workspace_ops(self.workspace_ops)
+            .with_legacy_storage(self.legacy_storage);
         app.write_wait = Some(self.write_wait);
         if self.tenant_delete {
             if let Err(err) = app
@@ -284,6 +300,9 @@ impl Front {
         }
         if let Some(setup) = self.exchange_setup.get() {
             let _ = app.exchange.set(setup.clone());
+        }
+        if let Some(setup) = self.legacy_exchange_setup.get() {
+            let _ = app.legacy_exchange.set(setup.clone());
         }
         let app = Arc::new(app);
         if self.app.get().is_some() {
@@ -530,6 +549,41 @@ pub async fn public(front: Arc<Front>, req: Request<Body>) -> Response<Body> {
                 &front,
                 &app,
                 wr,
+                &query,
+                &parts.headers,
+                asserted,
+                &mut buffered,
+                &mut stream,
+            )
+            .await
+            {
+                return resp;
+            }
+        }
+    }
+    // Diary S5a (`DIARY_RUST_LEGACY_STORAGE=1`): native `POST /api/local-exchange` and
+    // non-managed (local/WebDAV/S3) routes. Managed tenants and `POST /api/storage-import` (S5b)
+    // are untouched and fall through with buffered bytes preserved.
+    if front.legacy_storage {
+        if parts.method == Method::POST && path == "/api/local-exchange" {
+            if let Some(resp) = crate::local_exchange::handle_front(
+                &front,
+                &app,
+                &parts.headers,
+                asserted,
+                &mut buffered,
+                &mut stream,
+            )
+            .await
+            {
+                return resp;
+            }
+        }
+        if let Some(lr) = crate::legacy_storage::match_route(&parts.method, &path) {
+            if let Some(resp) = crate::legacy_storage::handle_front(
+                &front,
+                &app,
+                lr,
                 &query,
                 &parts.headers,
                 asserted,
@@ -1265,6 +1319,16 @@ pub async fn run(args: Args) -> u8 {
             return 2;
         }
     };
+    let legacy_storage = match crate::legacy_storage::from_env() {
+        Ok(v) => v,
+        Err(msg) => {
+            eprintln!("noevia-diary: {msg}");
+            return 2;
+        }
+    };
+    let exchange_enabled = std::env::var(crate::exchange::SWITCH)
+        .map(|v| v.trim().eq_ignore_ascii_case("on"))
+        .unwrap_or(false);
     let recovery_here = std::env::var("DIARY_RUST_RECOVERY")
         .map(|v| v.trim().eq_ignore_ascii_case("on"))
         .unwrap_or(false);
@@ -1273,7 +1337,8 @@ pub async fn run(args: Args) -> u8 {
             .with_recovery_here(recovery_here)
             .with_tenant_delete(tenant_delete)
             .with_index_support(index_support)
-            .with_workspace_ops(workspace_ops),
+            .with_workspace_ops(workspace_ops)
+            .with_legacy_storage(legacy_storage),
     );
     let public_l = match tokio::net::TcpListener::bind((args.host.as_str(), args.port)).await {
         Ok(l) => l,
@@ -1300,15 +1365,21 @@ pub async fn run(args: Args) -> u8 {
         .map(|a| a.port())
         .unwrap_or(args.control_port);
     // The exchange settings first: installing a config hands them to the App.
-    if std::env::var(crate::exchange::SWITCH)
-        .map(|v| v.trim().eq_ignore_ascii_case("on"))
-        .unwrap_or(false)
-    {
+    if exchange_enabled {
         match own_exchange_setup() {
             Ok(setup) => front.set_exchange_setup(setup),
             Err(e) => eprintln!(
                 "noevia-diary: {}: the configuration cannot be read here ({e}); the child answers every exchange",
                 crate::exchange::SWITCH
+            ),
+        }
+    }
+    if legacy_storage {
+        match own_exchange_setup() {
+            Ok(setup) => front.set_legacy_exchange_setup(setup),
+            Err(e) => eprintln!(
+                "noevia-diary: {}: exchange setup unavailable here ({e})",
+                crate::legacy_storage::SWITCH
             ),
         }
     }

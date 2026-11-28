@@ -26,6 +26,7 @@ hyper-util = { version = "=0.1.21", default-features = false, features = ["clien
 nix = { version = "0.30", features = ["signal", "process"] }
 regex = "1"
 tenant-assertion = { path = "../../crates/tenant-assertion" }
+diary-corpus-backend = { path = "../../crates/diary-corpus-backend" }
 diary-corpus-parse = { path = "../../crates/diary-corpus-parse" }
 diary-workspace-export = { path = "../../crates/diary-workspace-export" }
 diary-corpus-write = { path = "../../crates/diary-corpus-write" }

@@ -14,6 +14,8 @@ pub mod front;
 pub mod health;
 pub mod index_support;
 pub mod lease;
+pub mod legacy_storage;
+pub mod local_exchange;
 pub mod managed;
 pub mod py;
 pub mod recovery;
