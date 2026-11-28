@@ -380,13 +380,7 @@ impl Settings {
         out
     }
     pub fn effective_env_json(&self) -> String {
-        let fields = self
-            .effective_env()
-            .into_iter()
-            .map(|(k, v)| format!("{}:{}", quote(&units(&k)), quote(&v)))
-            .collect::<Vec<_>>()
-            .join(",");
-        format!("{{{fields}}}")
+        effective_env_json(&self.effective_env())
     }
     /// The view `/v1/reranker/settings` returns, as typed fields (`view_json` is its JSON).
     pub fn view(&self, installed: Option<&[InstalledModel]>) -> View {
@@ -463,6 +457,17 @@ impl Settings {
     }
 }
 
+/// Serializes an [`EffectiveEnvironment`] losslessly as JavaScript JSON (preserving lone UTF-16
+/// surrogates via `v8_json::quote`).
+pub fn effective_env_json(env: &EffectiveEnvironment) -> String {
+    let fields = env
+        .iter()
+        .map(|(k, v)| format!("{}:{}", quote(&units(k)), quote(v)))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{{{fields}}}")
+}
+
 /// rerank-target.cjs: where the reranker may run (#697, #1665, #1755). `enabled` is the switch and
 /// a usable address together; `shared` marks an address on the shared inference engine.
 #[derive(Clone, Debug, PartialEq)]
@@ -470,18 +475,34 @@ pub struct RerankTarget {
     pub enabled: bool,
     pub backend: Option<&'static str>,
     pub base_url: Option<String>,
-    pub model: Option<String>,
+    pub model: Option<Vec<u16>>,
     pub shared: bool,
     pub reason: Option<&'static str>,
 }
 impl RerankTarget {
-    /// The object rerank-target.cjs returns, as JSON.
+    /// The object rerank-target.cjs returns, as lossless JavaScript JSON text (preserving lone
+    /// UTF-16 surrogates in `model`, matching the HTTP settings response).
+    pub fn json_text(&self) -> String {
+        let str_or_null =
+            |v: Option<&str>| v.map(|s| quote(&units(s))).unwrap_or_else(|| "null".into());
+        let units_or_null = |v: Option<&[u16]>| v.map(quote).unwrap_or_else(|| "null".into());
+        format!(
+            "{{\"enabled\":{},\"backend\":{},\"baseUrl\":{},\"model\":{},\"shared\":{},\"reason\":{}}}",
+            self.enabled,
+            str_or_null(self.backend),
+            str_or_null(self.base_url.as_deref()),
+            units_or_null(self.model.as_deref()),
+            self.shared,
+            str_or_null(self.reason),
+        )
+    }
+    /// The object rerank-target.cjs returns, as `serde_json::Value` (for valid-UTF-8 callers).
     pub fn json(&self) -> Value {
         json!({
             "enabled": self.enabled,
             "backend": self.backend,
             "baseUrl": self.base_url,
-            "model": self.model,
+            "model": self.model.as_deref().map(String::from_utf16_lossy),
             "shared": self.shared,
             "reason": self.reason,
         })
@@ -504,31 +525,50 @@ fn origin_of(value: &str) -> Option<String> {
         .to_lowercase(),
     )
 }
+fn text_units<'a>(env: &'a EffectiveEnvironment, key: &str) -> &'a [u16] {
+    env.get(key).map(|s| trim_units(s)).unwrap_or(&[])
+}
+fn text_lossy(env: &EffectiveEnvironment, key: &str) -> String {
+    String::from_utf16_lossy(text_units(env, key))
+}
+fn backend_effective(env: &EffectiveEnvironment) -> Option<&'static str> {
+    match text_lossy(env, "RERANK_BACKEND")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "" | "llamacpp" | "llama.cpp" | "llama" => Some("llamacpp"),
+        "tei" => Some("tei"),
+        _ => None,
+    }
+}
 /// rerank-target.cjs's engineOrigins: the shared engine's origins as web is configured to reach it.
-fn engine_origins(env: &Environment) -> BTreeSet<String> {
+fn engine_origins_effective(env: &EffectiveEnvironment) -> BTreeSet<String> {
     [
         "INFERENCE_BASE_URL",
         "MODEL_MANAGER_BASE_URL",
         "LEMONADE_BASE_URL",
     ]
     .iter()
-    .filter_map(|key| env.get(*key).and_then(|v| origin_of(v)))
+    .filter_map(|key| {
+        env.get(*key)
+            .and_then(|v| origin_of(&String::from_utf16_lossy(v)))
+    })
     .collect()
 }
-/// rerankTarget(env): the reranker's address and switch over an effective environment.
-pub fn rerank_target(env: &Environment) -> RerankTarget {
-    let backend = backend(env);
-    let address = text(env, "RERANK_BASE_URL");
+/// rerankTarget(env): the reranker's address and switch over an effective UTF-16 environment.
+pub fn rerank_target_effective(env: &EffectiveEnvironment) -> RerankTarget {
+    let backend = backend_effective(env);
+    let address = text_lossy(env, "RERANK_BASE_URL");
     let base_url = if address.is_empty() {
         (backend == Some("tei")).then(|| DEFAULT_TEI_URL.to_string())
     } else {
-        Some(address.to_string())
+        Some(address)
     };
-    let model = Some(text(env, "RERANK_MODEL"))
+    let model = Some(text_units(env, "RERANK_MODEL"))
         .filter(|m| !m.is_empty())
-        .map(str::to_string);
+        .map(<[u16]>::to_vec);
     let flag = matches!(
-        text(env, "NOEVIA_FEATURE_RAG_RERANK")
+        text_lossy(env, "NOEVIA_FEATURE_RAG_RERANK")
             .to_ascii_lowercase()
             .as_str(),
         "1" | "true" | "on"
@@ -552,13 +592,18 @@ pub fn rerank_target(env: &Environment) -> RerankTarget {
         .base_url
         .as_deref()
         .and_then(origin_of)
-        .is_some_and(|origin| engine_origins(env).contains(&origin));
-    if target.shared && text(env, "RERANK_SHARED_ENGINE").to_lowercase() != "allow" {
+        .is_some_and(|origin| engine_origins_effective(env).contains(&origin));
+    if target.shared && text_lossy(env, "RERANK_SHARED_ENGINE").to_lowercase() != "allow" {
         target.reason = Some(SHARED_REASON);
         return target;
     }
     target.enabled = true;
     target
+}
+/// rerankTarget(env): the reranker's address and switch over a UTF-8 environment.
+pub fn rerank_target(env: &Environment) -> RerankTarget {
+    let effective: EffectiveEnvironment = env.iter().map(|(k, v)| (k.clone(), units(v))).collect();
+    rerank_target_effective(&effective)
 }
 
 #[cfg(test)]
@@ -705,6 +750,9 @@ mod tests {
         assert!(owner
             .effective_env_json()
             .contains(r#""RERANK_MODEL":"\ud800""#));
+        let target = rerank_target_effective(&owner.effective_env());
+        assert_eq!(target.model.as_deref(), Some(&[0xd800][..]));
+        assert!(target.json_text().contains(r#""model":"\ud800""#));
         let catalogue = parse_installed(br#"[{"name":"reranker-\ud800"}]"#).ok_or("catalogue")?;
         assert!(owner
             .view_json(Some(&catalogue))

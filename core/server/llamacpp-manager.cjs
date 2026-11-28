@@ -756,6 +756,10 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     requireMaintenanceRecovery: (key, repair, message) => maintenance.requireRecovery(key, repair, message),
     maintenanceRecoveryPending: () => maintenance.recoveryPending(),
     tuningActive: () => maintenance.held() || calibrator?.stateFacts().job?.status === 'running' || frontAutotune?.tuningActive?.() === true,
+    tuningActiveFresh: async (options) => maintenance.held() || calibrator?.stateFacts().job?.status === 'running'
+      || (typeof frontAutotune?.tuningActiveFresh === 'function'
+        ? (await frontAutotune.tuningActiveFresh(options)) === true
+        : frontAutotune?.tuningActive?.() === true),
     presetFacts: model => presets?.get(model) ?? null,
     applyPreset,
     // #697: the load guard and the budget, for the proxied benchmark start and the watchdog.

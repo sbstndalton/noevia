@@ -349,7 +349,7 @@ const folderSync = process.env.MODEL_LOADER_URL ? require('./model-folder-sync.c
   reloadPresets: () => modelManager.reloadPresets ? modelManager.reloadPresets({ unload: false }) : { ok: false },
   writePresets: modelManager.writePresets ? (write, reloadIf) => modelManager.writePresets(write, reloadIf) : null,
   // #872: never write models.ini while calibration/auto-tune runs or the maintenance gate is held.
-  busy: () => !!modelManager.tuningActive?.(),
+  busy: () => typeof modelManager.tuningActiveFresh === 'function' ? modelManager.tuningActiveFresh() : !!modelManager.tuningActive?.(),
   log: (message) => console.log(message),
 }) : null;
 
@@ -640,7 +640,7 @@ const taskFactsBridge = require('./rust-task-facts.cjs').createTaskFactsBridge({
 // Rust port R7: what the front's Code start still needs from this process (the tune state, the last loaded model).
 const codeEngineBridge = codeExecutor.createCodeEngineBridge({
   secret: FRONT_SECRET, json, readJson, asUser: (userId, fn) => diaryAsUser(userId, fn), getProject, engine: codeEngine,
-  machine: () => !!codeMachineTarget(), paused: () => modelManager.tuningActive?.() === true,
+  machine: () => !!codeMachineTarget(), paused: () => typeof modelManager.tuningActiveFresh === 'function' ? modelManager.tuningActiveFresh() : modelManager.tuningActive?.() === true,
   context: (project) => codeSharedContext(currentWorkspace(), project), role: codeRoleEndpoint,
   roleWanted: () => features.enabled('codePipeline') || features.enabled('plannerReview'),
 });

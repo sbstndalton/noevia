@@ -57,7 +57,7 @@ function createCodeEngineBridge({ secret, json, readJson, asUser, getProject, en
     const { user, projectId } = body || {};
     if (typeof user !== 'string' || !user || typeof projectId !== 'string' || !projectId) { json(res, 400, { error: 'A user and a project are required.' }); return true; }
     try {
-      const answer = await asUser(user, () => {
+      const answer = await asUser(user, async () => {
         const project = getProject(projectId);
         if (!project) return null;
         const remote = machine() === true;
@@ -65,7 +65,7 @@ function createCodeEngineBridge({ secret, json, readJson, asUser, getProject, en
         return {
           engine: endpoint ? { baseUrl: endpoint.baseUrl ?? null, apiKey: endpoint.apiKey ?? null, model: endpoint.model ?? null,
             contextTokens: endpoint.contextTokens ?? null } : null,
-          machine: remote, paused: !remote && paused() === true, context: String(context(project) || ''),
+          machine: remote, paused: !remote && (await paused()) === true, context: String(context(project) || ''),
           ...(role && roleWanted() === true ? { role: roleFacts(remote ? null : role()) } : {}),
         };
       });
