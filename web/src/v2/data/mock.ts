@@ -207,3 +207,178 @@ export const USAGE_STATS = [
   { label: 'Top model', value: 'Qwen3.8 27B' },
   { label: 'Local share', value: '88%' },
 ];
+
+// ── Agents hub (2026-11-28): the always-on proactive agent's feed, tasks, outputs and access. ──
+
+/** Life/work areas the always-on agent files its updates under. `all` is the Everything pill. */
+export const CHANNELS = ['server-management', 'school', 'small-business'] as const;
+
+export type TaskState = 'running' | 'needs-input' | 'queued' | 'done';
+
+export interface TaskLink { id: string; title: string; state: TaskState }
+
+export type FeedItem =
+  | { id: string; kind: 'briefing'; channel: string; when: string; title: string; points: string[]; links: TaskLink[] }
+  | { id: string; kind: 'alert'; channel: string; when: string; title: string; body: string; source: string; links: TaskLink[] }
+  | { id: string; kind: 'update'; channel: string; when: string; title: string; body: string; links: TaskLink[] }
+  | {
+    id: string; kind: 'approval'; channel: string; when: string; title: string; agent: string;
+    action: string; detail: string; browser?: boolean;
+    /** A diff to approve (AG-UI style inline diff card) instead of a bare tool call. */
+    diff?: { file: string; lines: { kind: 'same' | 'add' | 'del'; text: string }[] };
+  };
+
+export const FEED: FeedItem[] = [
+  {
+    id: 'f1', kind: 'briefing', channel: 'server-management', when: '07:00', title: 'Morning briefing',
+    points: [
+      'Overnight soak on MS02 held 41 tok/s at a 48K prompt; no errors in 6 h.',
+      'Appdata backup on DaServer finished at 04:31, 212 GB, verified.',
+      'Two emails need a reply today; one invoice is due Friday.',
+      'Chemistry problem set 7 is due Monday 09:00.',
+    ],
+    links: [
+      { id: 't1', title: 'Soak test Qwen3.8 27B at 128K', state: 'running' },
+      { id: 't3', title: 'Reply to the hosting renewal email', state: 'needs-input' },
+    ],
+  },
+  {
+    id: 'f2', kind: 'approval', channel: 'server-management', when: '07:12', title: 'Restart the docling sidecar',
+    agent: 'Overseer', action: 'docker restart noevia-docling', detail: 'Health check failed 3× since 06:50. A restart takes about 20 s; open chats are not affected.',
+  },
+  {
+    id: 'f3', kind: 'alert', channel: 'small-business', when: '07:40', title: 'Invoice #1042 is due Friday',
+    source: 'Mail · billing@', body: 'Hosting renewal, $84.00. The card on file expires this month.',
+    links: [{ id: 't3', title: 'Reply to the hosting renewal email', state: 'needs-input' }],
+  },
+  {
+    id: 'f4', kind: 'update', channel: 'server-management', when: '08:05', title: 'Backup check passed',
+    body: 'Spot-restored 3 random files from last night’s DaServer backup; hashes match.',
+    links: [{ id: 't5', title: 'Weekly backup restore drill', state: 'done' }],
+  },
+  {
+    id: 'f5', kind: 'approval', channel: 'school', when: '08:20', title: 'Download the problem set from the course site',
+    agent: 'Researcher', action: 'open course portal in the remote browser', detail: 'Needs your sign-in once. The agent waits in the remote browser until you hand it back.', browser: true,
+  },
+  {
+    id: 'f6', kind: 'update', channel: 'school', when: '08:24', title: 'Study plan drafted',
+    body: 'Split problem set 7 into three 40-minute sessions before Monday.',
+    links: [{ id: 't4', title: 'Chemistry problem set 7 study plan', state: 'queued' }],
+  },
+  {
+    id: 'f7', kind: 'approval', channel: 'server-management', when: '08:31', title: 'Update the KV offload note',
+    agent: 'Researcher', action: 'edit HomeLab/pages/kv-offload.md', detail: 'Two lines added from last night’s soak results.',
+    diff: VAULT_DIFF,
+  },
+];
+
+/** "While you were away": what happened since the last visit (the away summary). */
+export const AWAY = {
+  since: '23:10 yesterday',
+  stats: [
+    { id: 'done', label: 'finished', value: 3 },
+    { id: 'outputs', label: 'new outputs', value: 4 },
+    { id: 'needs', label: 'need you', value: 4 },
+  ],
+  lines: [
+    'Overnight soak on MS02 finished clean; the report is in Outputs.',
+    'Backup drill passed; nothing to do.',
+    'Researcher wants to edit one vault note and needs a sign-in on the course site.',
+  ],
+};
+
+/** n8n-style flow for the HomeLab summary run: every write sits behind an approval gate. */
+export type FlowStepState = 'done' | 'running' | 'gate' | 'pending';
+export const RUN_FLOW: { id: string; label: string; detail: string; state: FlowStepState }[] = [
+  { id: 's1', label: 'Read', detail: '6 changed notes', state: 'done' },
+  { id: 's2', label: 'Search', detail: 'SearXNG · 2 queries', state: 'done' },
+  { id: 's3', label: 'Draft', detail: 'summary page', state: 'running' },
+  { id: 's4', label: 'Your approval', detail: 'before any write', state: 'gate' },
+  { id: 's5', label: 'Write', detail: 'weekly-2026-48.md', state: 'pending' },
+];
+
+/** Live tool log for the selected run (Operator Console middle pane). */
+export const TOOL_LOG = [
+  { id: 'l1', at: '08:28:02', tool: 'vault.read', arg: 'pages/kv-offload.md', ok: true },
+  { id: 'l2', at: '08:28:04', tool: 'vault.read', arg: 'pages/MS02.md', ok: true },
+  { id: 'l3', at: '08:28:31', tool: 'web.search', arg: '"llama.cpp --fit"', ok: true },
+  { id: 'l4', at: '08:29:10', tool: 'vault.diff', arg: 'pages/kv-offload.md (+2 −1)', ok: true },
+  { id: 'l5', at: '08:29:12', tool: 'approval.request', arg: 'edit kv-offload.md', ok: false },
+];
+
+/** The agents' shared workspace (Operator Console right pane): folders of files with previews. */
+export interface WorkspaceFile { path: string; kind: 'md' | 'sh' | 'json' | 'log'; size: string; preview: string }
+export const WORKSPACE: WorkspaceFile[] = [
+  { path: 'HomeLab/pages/weekly-2026-48.md', kind: 'md', size: '1.3 KB', preview: '# Week 48\n- KV offload notes updated\n- Router presets sealed for Flash-Next\n- Backup drill passed' },
+  { path: 'HomeLab/pages/kv-offload.md', kind: 'md', size: '0.6 KB', preview: VAULT[0].body },
+  { path: 'HomeLab/scripts/restore-drill.sh', kind: 'sh', size: '0.4 KB', preview: '#!/usr/bin/env bash\nset -euo pipefail\n# pick 3 random files and verify hashes' },
+  { path: 'runs/r1/plan.json', kind: 'json', size: '0.2 KB', preview: '{\n  "steps": ["read", "search", "draft", "approve", "write"]\n}' },
+  { path: 'runs/r1/tools.log', kind: 'log', size: '2.1 KB', preview: '08:28:02 vault.read pages/kv-offload.md ok\n08:28:31 web.search "llama.cpp --fit" ok' },
+  { path: 'School/chem/ps7-plan.md', kind: 'md', size: '0.3 KB', preview: 'Session 1: stoichiometry\nSession 2: equilibria\nSession 3: review' },
+];
+
+export interface AgentTask {
+  id: string; title: string; channel: string; state: TaskState; elapsed: string;
+  bucket: 'today' | 'earlier'; archived?: boolean;
+}
+
+export const TASKS: AgentTask[] = [
+  { id: 't1', title: 'Soak test Qwen3.8 27B at 128K', channel: 'server-management', state: 'running', elapsed: '2h 14m', bucket: 'today' },
+  { id: 't2', title: 'Summarise this week in HomeLab', channel: 'server-management', state: 'running', elapsed: '3m 12s', bucket: 'today' },
+  { id: 't3', title: 'Reply to the hosting renewal email', channel: 'small-business', state: 'needs-input', elapsed: '41m', bucket: 'today' },
+  { id: 't4', title: 'Chemistry problem set 7 study plan', channel: 'school', state: 'queued', elapsed: 'queued', bucket: 'today' },
+  { id: 't5', title: 'Weekly backup restore drill', channel: 'server-management', state: 'done', elapsed: '6m 02s', bucket: 'today' },
+  { id: 't6', title: 'Quarterly receipts into one sheet', channel: 'small-business', state: 'done', elapsed: '11m', bucket: 'earlier' },
+  { id: 't7', title: 'Renew the Cloudflare tunnel token', channel: 'server-management', state: 'done', elapsed: '2m', bucket: 'earlier', archived: true },
+];
+
+export type OutputKind = 'page' | 'design' | 'report' | 'script';
+
+export interface AgentOutput { id: string; kind: OutputKind; title: string; agent: string; when: string; channel: string; preview: string }
+
+export const OUTPUTS: AgentOutput[] = [
+  { id: 'o1', kind: 'report', title: 'MS02 overnight soak report', agent: 'Overseer', when: 'Today 07:00', channel: 'server-management', preview: '6 h at a 48K prompt · 41.2 tok/s mean · 0 errors · GPU0 71 °C peak' },
+  { id: 'o2', kind: 'page', title: 'weekly-2026-48.md', agent: 'Researcher', when: 'Today 06:40', channel: 'server-management', preview: '# Week 48\n- KV offload notes updated\n- Router presets sealed for Flash-Next' },
+  { id: 'o3', kind: 'script', title: 'restore-drill.sh', agent: 'Overseer', when: 'Yesterday', channel: 'server-management', preview: '#!/usr/bin/env bash\nset -euo pipefail\n# pick 3 random files and verify hashes' },
+  { id: 'o4', kind: 'design', title: 'Invoice template, v2', agent: 'Researcher', when: 'Tue', channel: 'small-business', preview: 'One-page A4 layout · logo top-left · totals right-aligned' },
+  { id: 'o5', kind: 'report', title: 'Problem set 7 study plan', agent: 'Researcher', when: 'Today 08:24', channel: 'school', preview: 'Session 1: stoichiometry · Session 2: equilibria · Session 3: review' },
+];
+
+export interface AccessItem { id: string; name: string; scope: string; on: boolean }
+export interface AccessGroup { id: string; title: string; icon: 'files' | 'mail' | 'calendar' | 'server' | 'vault' | 'browser'; note?: string; items: AccessItem[] }
+
+export const ACCESS: AccessGroup[] = [
+  {
+    id: 'files', title: 'Files & docs', icon: 'files', items: [
+      { id: 'vault', name: 'Project vaults', scope: 'Read and propose changes; writes need approval', on: true },
+      { id: 'nextcloud', name: 'Nextcloud', scope: 'Documents and Photos folders, read only', on: true },
+    ],
+  },
+  { id: 'mail', title: 'Mail', icon: 'mail', items: [{ id: 'imap', name: 'Personal inbox', scope: 'Read and draft; never sends without you', on: true }] },
+  { id: 'calendar', title: 'Calendar', icon: 'calendar', items: [{ id: 'caldav', name: 'Personal calendar', scope: 'Read events; propose new ones', on: true }] },
+  {
+    id: 'server', title: 'Server / SSH', icon: 'server', items: [
+      { id: 'ms02', name: 'MS02', scope: 'Inference host · read logs, restart Noevia services', on: true },
+      { id: 'daserver', name: 'DaServer', scope: 'Production · read only; restarts need approval', on: true },
+    ],
+  },
+  {
+    id: 'vault-creds', title: 'Encrypted credentials vault', icon: 'vault',
+    note: 'Secrets are injected into tool calls at run time and never enter the model’s context.',
+    items: [{ id: 'creds', name: '6 credentials', scope: 'SSH keys, mail app password, API tokens', on: true }],
+  },
+  {
+    id: 'browser', title: 'Remote browser container', icon: 'browser',
+    items: [{ id: 'chromium', name: 'Chromium sandbox', scope: 'Isolated profile; you can take control at any time', on: true }],
+  },
+];
+
+export const SUGGESTED_CONNECTORS = [
+  { id: 'gh', name: 'GitHub', hint: 'Issues and pull requests for your repos' },
+  { id: 'logseq', name: 'Logseq', hint: 'Your graph as notes and journals' },
+  { id: 'ha', name: 'Home Assistant', hint: 'Sensors, lights and automations' },
+  { id: 'unraid', name: 'Unraid', hint: 'Array, Docker and VM status' },
+];
+
+/** Items waiting on you across the Agents hub (feed approvals + tasks that need input); the rail badge. */
+export const NEEDS_YOU_COUNT = FEED.filter((f) => f.kind === 'approval').length + TASKS.filter((t) => t.state === 'needs-input').length;

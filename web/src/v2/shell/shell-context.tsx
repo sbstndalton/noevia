@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react';
+import type { Layout } from './layout-model';
 
 export interface ShellState {
   isMobile: boolean;
@@ -7,6 +8,9 @@ export interface ShellState {
   setInspectorOpen: (open: boolean) => void;
   openHistory: () => void;
   openSettings: () => void;
+  /** Settings → Layout (modular rail order, workspace modules, density). */
+  layout: Layout;
+  setLayout: (l: Layout) => void;
 }
 
 export const ShellContext = createContext<ShellState | null>(null);

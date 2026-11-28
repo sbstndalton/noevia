@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Cpu, MoreHorizontal, Settings } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useIsMobile, useIsTablet } from '../lib/use-mobile';
@@ -8,11 +8,12 @@ import { TooltipProvider } from '../components/ui/tooltip';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '../components/ui/sheet';
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
 import { ScrollArea } from '../components/ui/scroll-area';
-import { AccountRow, Rail, RailLists, RailNav, SURFACE_META } from './Rail';
+import { AccountRow, RAIL_SEARCH_EVENT, Rail, RailSections, SURFACE_META } from './Rail';
 import { go, useSurface, type Surface } from './routes';
 import { ShellContext, type ShellState } from './shell-context';
 import { SettingsDialog } from './SettingsDialog';
-import { useTheme } from './theme';
+import { DEFAULT_APPEARANCE, useTheme } from './theme';
+import { DEFAULT_LAYOUT, clearUiPrefs, useLayout } from './layout';
 import { ChatSurface } from '../surfaces/Chat';
 import { AgentsSurface } from '../surfaces/Agents';
 import { ProjectsSurface } from '../surfaces/Projects';
@@ -36,12 +37,52 @@ export function AppShell() {
   const isMobile = useIsMobile();
   const isTablet = useIsTablet();
   const keyboardOpen = useKeyboardOpen();
-  const [theme, setTheme] = useTheme();
+  const themeState = useTheme();
   const [railCollapsed, setRailCollapsed] = usePref('railCollapsed', false);
   const [inspectorOpen, setInspectorOpen] = usePref('inspectorOpen', true);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const layoutState = useLayout();
+  const { layout } = layoutState;
+
+  // Settings → Layout → Right inspector default: Pinned open / Collapsed override the remembered state.
+  useEffect(() => {
+    if (layout.inspector === 'pinned') setInspectorOpen(true);
+    else if (layout.inspector === 'collapsed') setInspectorOpen(false);
+  }, [layout.inspector, setInspectorOpen]);
+
+  // Global shortcuts (legacy parity): ⌘K search chats, ⌘, settings, ⌘⇧O new chat.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === 'k' && !e.shiftKey) {
+        e.preventDefault();
+        if (isMobile) setHistoryOpen(true);
+        if (railCollapsed) setRailCollapsed(false);
+        window.setTimeout(() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT)), 0);
+      } else if (k === ',') {
+        e.preventDefault();
+        setSettingsOpen(true);
+      } else if (k === 'o' && e.shiftKey) {
+        e.preventDefault();
+        go('chat');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isMobile, railCollapsed, setRailCollapsed]);
+
+  /** "Reset UI to default": stock theme, appearance, layout, rail and inspector, live and in storage. */
+  const resetUi = () => {
+    themeState.setTheme('system');
+    themeState.setAppearance(DEFAULT_APPEARANCE);
+    layoutState.setLayout(DEFAULT_LAYOUT);
+    setRailCollapsed(false);
+    setInspectorOpen(true);
+    clearUiPrefs(window.localStorage);
+  };
 
   // Tablet keeps the rail collapsed; the inspector closes by default on small screens.
   const collapsed = isTablet ? true : railCollapsed;
@@ -56,7 +97,9 @@ export function AppShell() {
     setInspectorOpen: (open) => (small ? setSmallInspector(open) : setInspectorOpen(open)),
     openHistory: () => setHistoryOpen(true),
     openSettings: () => setSettingsOpen(true),
-  }), [isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen]);
+    layout,
+    setLayout: layoutState.setLayout,
+  }), [isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout]);
 
   return (
     <TooltipProvider delayDuration={300}>
@@ -66,6 +109,7 @@ export function AppShell() {
             <Rail
               surface={surface}
               collapsed={collapsed}
+              rail={layout.rail}
               onToggle={() => setRailCollapsed(!railCollapsed)}
               onSettings={() => setSettingsOpen(true)}
             />
@@ -109,8 +153,9 @@ export function AppShell() {
               <SheetContent side="left">
                 <SheetTitle>Noevia</SheetTitle>
                 <SheetDescription>History and projects</SheetDescription>
-                <div className="px-2 pb-3"><RailNav surface={surface} collapsed={false} onNavigate={() => setHistoryOpen(false)} /></div>
-                <ScrollArea className="flex-1 px-2"><RailLists onNavigate={() => setHistoryOpen(false)} /></ScrollArea>
+                <ScrollArea className="flex-1 px-2">
+                  <RailSections surface={surface} collapsed={false} rail={layout.rail} onNavigate={() => setHistoryOpen(false)} />
+                </ScrollArea>
               </SheetContent>
             </Sheet>
             <Drawer open={moreOpen} onOpenChange={setMoreOpen}>
@@ -131,7 +176,7 @@ export function AppShell() {
           </>
         )}
 
-        <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} theme={theme} onTheme={setTheme} />
+        <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} themeState={themeState} layoutState={layoutState} onResetUi={resetUi} />
       </ShellContext.Provider>
     </TooltipProvider>
   );

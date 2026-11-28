@@ -3,17 +3,173 @@ import { usePref } from '../lib/persist';
 
 export type ThemeChoice = 'system' | 'light' | 'dark';
 
-export function useTheme(): [ThemeChoice, (t: ThemeChoice) => void] {
-  const [choice, setChoice] = usePref<ThemeChoice>('theme', 'system');
+// Curated presets: the palettes themselves live in tokens.css as [data-preset] blocks (dark + light).
+export const PRESETS = [
+  { id: 'burgundy', label: 'Noevia Burgundy' },
+  { id: 'cobalt', label: 'Midnight Cobalt' },
+  { id: 'terracotta', label: 'Warm Terracotta' },
+  { id: 'pine', label: 'Forest Pine' },
+  { id: 'slate', label: 'Nordic Slate' },
+  { id: 'violet', label: 'Obsidian Violet' },
+  { id: 'espresso', label: 'Amber Espresso' },
+  { id: 'rose', label: 'Rose Quartz' },
+  { id: 'graphite', label: 'Mono Graphite' },
+  { id: 'matcha', label: 'Matcha Paper' },
+] as const;
+export type PresetId = (typeof PRESETS)[number]['id'];
+
+export const UI_FONTS = [
+  { id: 'inter', label: 'Inter' },
+  { id: 'system', label: 'System Sans' },
+  { id: 'geometric', label: 'Geometric' },
+  { id: 'technical', label: 'Technical' },
+] as const;
+export const DISPLAY_FONTS = [
+  { id: 'fraunces', label: 'Fraunces' },
+  { id: 'editorial', label: 'Editorial Serif' },
+  { id: 'sans', label: 'Clean Sans' },
+] as const;
+export const MONO_FONTS = [
+  { id: 'jetbrains', label: 'JetBrains Mono' },
+  { id: 'system', label: 'System Mono' },
+] as const;
+export const AMBIENTS = [
+  { id: 'off', label: 'Off' },
+  { id: 'subtle', label: 'Subtle' },
+  { id: 'vivid', label: 'Vivid' },
+] as const;
+export const RADII = [
+  { id: 'sharp', label: 'Sharp' },
+  { id: 'default', label: 'Default' },
+  { id: 'soft', label: 'Soft' },
+] as const;
+
+export type CustomColors = { bg: string; surface: string; text: string; accent: string };
+export const CUSTOM_KEYS = ['bg', 'surface', 'text', 'accent'] as const;
+
+export type Appearance = {
+  preset: PresetId;
+  custom: CustomColors | null; // non-null = Theme Studio colours are active
+  fontUi: (typeof UI_FONTS)[number]['id'];
+  fontDisplay: (typeof DISPLAY_FONTS)[number]['id'];
+  fontMono: (typeof MONO_FONTS)[number]['id'];
+  ambient: (typeof AMBIENTS)[number]['id'];
+  radius: (typeof RADII)[number]['id'];
+};
+
+export const DEFAULT_APPEARANCE: Appearance = {
+  preset: 'burgundy', custom: null, fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', radius: 'default',
+};
+
+// ---- colour maths (WCAG 2.x), for the contrast badge and the custom light/dark decision ----
+const HEX6 = /^#?([0-9a-f]{6})$/i;
+
+export function parseHex(value: string): [number, number, number] | null {
+  const m = HEX6.exec(value.trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+export function toHex([r, g, b]: [number, number, number]): string {
+  return '#' + [r, g, b].map((v) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, '0')).join('');
+}
+
+/** A computed colour (`rgb(r, g, b)` or `#rrggbb`) as #rrggbb, or null when it is something else. */
+export function normalizeColor(value: string): string | null {
+  const v = value.trim();
+  if (parseHex(v)) return v.toLowerCase();
+  const m = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i.exec(v);
+  return m ? toHex([Number(m[1]), Number(m[2]), Number(m[3])]) : null;
+}
+
+export function luminance(hex: string): number {
+  const rgb = parseHex(hex) ?? [0, 0, 0];
+  const c = rgb.map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+}
+
+export function contrast(a: string, b: string): number {
+  const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+}
+
+/** sRGB mix, close enough to the oklab color-mix in tokens.css for a warning. */
+export function mix(a: string, b: string, weightA: number): string {
+  const [x, y] = [parseHex(a) ?? [0, 0, 0], parseHex(b) ?? [0, 0, 0]];
+  return toHex([0, 1, 2].map((i) => x[i] * weightA + y[i] * (1 - weightA)) as [number, number, number]);
+}
+
+export type ContrastIssue = { label: string; ratio: number; floor: number };
+
+/** Readability problems with a custom palette (floors from OPUS-DESIGN-SPEC §2). */
+export function contrastIssues(c: CustomColors): ContrastIssue[] {
+  const checks: [string, string, string, number][] = [
+    ['Text on background', c.text, c.bg, 7],
+    ['Text on surface', c.text, c.surface, 4.5],
+    ['Muted text', mix(c.text, c.bg, 0.78), c.bg, 4.5],
+    ['Subtle text', mix(c.text, c.bg, 0.64), c.bg, 4.5],
+    ['Accent on background', c.accent, c.bg, 3],
+  ];
+  return checks.map(([label, fg, bg, floor]) => ({ label, ratio: contrast(fg, bg), floor })).filter((i) => i.ratio < i.floor);
+}
+
+/** The preset's palette as it resolves now, read from tokens.css through a probe element. */
+export function readPresetColors(preset: PresetId, mode: 'light' | 'dark'): CustomColors | null {
+  const probe = document.createElement('div');
+  probe.dataset.theme = mode;
+  probe.dataset.preset = preset;
+  probe.hidden = true;
+  document.body.appendChild(probe);
+  const cs = getComputedStyle(probe);
+  const out = Object.fromEntries(CUSTOM_KEYS.map((k) => [k, normalizeColor(cs.getPropertyValue(`--${k}`))]));
+  probe.remove();
+  return CUSTOM_KEYS.every((k) => out[k]) ? (out as CustomColors) : null;
+}
+
+const resolveMode = (choice: ThemeChoice, prefersLight: boolean): 'light' | 'dark' =>
+  choice === 'system' ? (prefersLight ? 'light' : 'dark') : choice;
+
+/** Theme mode + appearance, applied as attributes and custom properties on :root (live, no reload). */
+export function useTheme(): {
+  theme: ThemeChoice; setTheme: (t: ThemeChoice) => void;
+  appearance: Appearance; setAppearance: (a: Appearance) => void; mode: 'light' | 'dark';
+} {
+  const [theme, setTheme] = usePref<ThemeChoice>('theme', 'system');
+  const [stored, setAppearance] = usePref<Appearance>('appearance', DEFAULT_APPEARANCE);
+  const appearance = { ...DEFAULT_APPEARANCE, ...stored };
+  const prefersLight = typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: light)').matches;
+  const { custom } = appearance;
+  const mode = custom ? (luminance(custom.bg) > 0.4 ? 'light' : 'dark') : resolveMode(theme, prefersLight);
+
   useEffect(() => {
+    const root = document.documentElement;
     const mql = window.matchMedia('(prefers-color-scheme: light)');
     const apply = () => {
-      const resolved = choice === 'system' ? (mql.matches ? 'light' : 'dark') : choice;
-      document.documentElement.dataset.theme = resolved;
+      const ds = root.dataset;
+      if (custom) {
+        ds.theme = luminance(custom.bg) > 0.4 ? 'light' : 'dark';
+        ds.custom = 'on';
+        ds.accentFg = contrast(toHex([17, 17, 17]), custom.accent) >= contrast(toHex([255, 255, 255]), custom.accent) ? 'dark' : 'light';
+        delete ds.preset;
+        for (const k of CUSTOM_KEYS) root.style.setProperty(`--${k}`, custom[k]);
+      } else {
+        ds.theme = resolveMode(theme, mql.matches);
+        delete ds.custom;
+        delete ds.accentFg;
+        if (appearance.preset === 'burgundy') delete ds.preset; else ds.preset = appearance.preset;
+        for (const k of CUSTOM_KEYS) root.style.removeProperty(`--${k}`);
+      }
+      ds.fontUi = appearance.fontUi;
+      ds.fontDisplay = appearance.fontDisplay;
+      ds.fontMono = appearance.fontMono;
+      ds.ambient = appearance.ambient;
+      ds.radius = appearance.radius;
     };
     apply();
     mql.addEventListener('change', apply);
     return () => mql.removeEventListener('change', apply);
-  }, [choice]);
-  return [choice, setChoice];
+  }, [theme, custom, appearance.preset, appearance.fontUi, appearance.fontDisplay, appearance.fontMono, appearance.ambient, appearance.radius]);
+
+  return { theme, setTheme, appearance, setAppearance, mode };
 }
