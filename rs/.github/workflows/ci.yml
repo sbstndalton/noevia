@@ -111,6 +111,14 @@ jobs:
       - name: cargo clippy
         if: steps.pkgs.outputs.any == 'true'
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # sbstndalton/noevia#3328: code only a feature-gated path uses (kiwix_active) must be gated too, so
+      # the featureless server library, binaries and unit tests stay warning-free. (Its integration tests
+      # need the shipped default feature set.)
+      - name: cargo clippy noevia-server --no-default-features
+        if: steps.pkgs.outputs.any == true
+        run: |
+          cargo clippy --locked -p noevia-server --no-default-features --lib --bins -- -D warnings
+          cargo clippy --locked -p noevia-server --no-default-features --lib --profile test -- -D warnings
       - name: cargo test
         if: steps.pkgs.outputs.any == 'true'
         # The retrieval train's Node recordings are committed: a missing one fails here instead of

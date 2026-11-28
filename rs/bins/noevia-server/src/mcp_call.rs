@@ -180,11 +180,60 @@ pub enum Credential<T> {
     Transient,
 }
 
-/// An access token for one call and the generation of the sign-in it came from.
-#[derive(Clone, Debug, PartialEq)]
+/// An access token for one call and the generation of the sign-in it came from. The token is zeroized
+/// when the value is dropped (sbstndalton/noevia#3327) and never printed by `Debug`.
+#[derive(Clone, PartialEq)]
 pub struct Session {
     pub access: String,
     pub generation: String,
+}
+
+impl Session {
+    /// Overwrites the token's bytes and empties it (what `Drop` does).
+    fn wipe(&mut self) {
+        self.access.zeroize();
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("access", &"[REDACTED]")
+            .field("generation", &self.generation)
+            .finish()
+    }
+}
+
+/// Zeroizes the credential values of a parsed `POST /v1/mcp/call` body (its `nextcloud` header values)
+/// once the call is done (sbstndalton/noevia#3327). [`Request::from_json`] keeps its own copies in
+/// [`Zeroizing`], so this only scrubs the parse tree the route handed over.
+///
+/// What this process cannot reach: the raw request bytes the route was given (an immutable, shared
+/// `Bytes` from hyper), and the copies the HTTP client makes of outbound header values (`http::HeaderValue`
+/// is an immutable `Bytes`, and hyper encodes it into its own write buffer). Neither type exposes its
+/// buffer for zeroizing; every copy this module owns ([`ZeroizingHeaders`], [`Session`], the static and
+/// internal tokens, [`Request::nextcloud`]) is wiped on drop.
+pub fn scrub_request_body(body: &mut JValue) {
+    if let JValue::Obj(items) = body {
+        for (k, v) in items.iter_mut() {
+            if k == "nextcloud" {
+                if let JValue::Obj(headers) = v {
+                    for (name, value) in headers.iter_mut() {
+                        name.zeroize();
+                        if let JValue::Str(s) = value {
+                            s.zeroize();
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Why a round ended without a result: the HTTP status and Retry-After when there was an answer, and
@@ -412,7 +461,7 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
         }
         "directory" => b.directory_headers(&server.id).await,
         "bearer" => match server.token_env.as_deref().and_then(|e| b.static_token(e)) {
-            Some(token) => bearer(&token),
+            Some(token) => bearer(&Zeroizing::new(token)),
             None => {
                 return Answer::plain(format!(
                     "ERROR: {name} needs {}, which is not configured on this deployment.",
@@ -434,7 +483,7 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
             let pid = req.project.as_deref().filter(|p| !p.is_empty());
             inapp = uid.map(|u| (u.to_string(), pid.map(str::to_string), target.map(str::to_string)));
             match b.internal_token(uid, pid, req.write, target) {
-                Some(token) => bearer(&token),
+                Some(token) => bearer(&Zeroizing::new(token)),
                 None => return Answer::plain(format!("ERROR calling {name}: {UNAVAILABLE}")),
             }
         }
@@ -1091,6 +1140,44 @@ pub fn resolve_nextcloud_headers(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    /// sbstndalton/noevia#3327: a session's token is wiped (what `Drop` runs) and `Debug` never shows it.
+    #[test]
+    fn a_session_token_is_wiped_and_never_printed() {
+        let mut s = super::Session {
+            access: "qa-secret-access-3327".into(),
+            generation: "g1".into(),
+        };
+        let shown = format!("{s:?}");
+        assert!(!shown.contains("qa-secret-access-3327"), "{shown}");
+        assert!(shown.contains("g1"));
+        let clone = s.clone();
+        s.wipe();
+        assert!(s.access.is_empty());
+        assert_eq!(
+            clone.access, "qa-secret-access-3327",
+            "a clone owns its own copy"
+        );
+    }
+
+    /// sbstndalton/noevia#3327: the parsed call body's Nextcloud header values are scrubbed, nothing else.
+    #[test]
+    fn the_parsed_body_loses_its_nextcloud_credentials() {
+        let mut body = js_json::parse(
+            r#"{"server":"s","name":"n","nextcloud":{"Authorization":"Basic qa-secret-3327"},"user":"u"}"#,
+        )
+        .unwrap();
+        let req = super::Request::from_json(&body).unwrap();
+        super::scrub_request_body(&mut body);
+        assert!(!js_json::stringify(&body)
+            .unwrap()
+            .contains("qa-secret-3327"));
+        assert_eq!(body.get("user").as_str(), Some("u"));
+        assert_eq!(body.get("server").as_str(), Some("s"));
+        // The request keeps its own (zeroizing) copy for the call.
+        let kept = req.nextcloud.as_ref().unwrap();
+        assert_eq!(kept.first().unwrap().1.as_str(), "Basic qa-secret-3327");
+    }
+
     use super::*;
 
     #[test]
