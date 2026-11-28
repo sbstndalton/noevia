@@ -10,7 +10,8 @@
 //!
 //! Same directory mode, temp name, file mode (on create), truncation and rename, and the same
 //! bytes as `JSON.stringify` ([`Format::Pretty`] = `(value, null, 2)`, [`Format::Compact`] =
-//! `(value)`). Differences, all stricter: the temp file is fsynced before the rename, writers of
+//! `(value)`). Differences, all stricter: the temp file is fsynced before the rename and the
+//! directory after it (best effort, [`sync_parent`]; sbstndalton/noevia#2997/#2999), writers of
 //! one file in this process are serialised (Node is single-threaded, threads here would share the
 //! temp name) with a bounded wait ([`JsonError::Busy`]; writes of other files never wait), and
 //! numbers `JSON.stringify` would print in exponent form (|x| < 1e-6 or >= 1e21) are refused
@@ -280,7 +281,49 @@ fn write_text_atomic(
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    Ok(result?)
+    result?;
+    // Still holding the writer lock: the next write of this file starts after the rename is durable.
+    sync_parent(file);
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The directories [`sync_parent`] fsynced on this thread (tests only).
+    static SYNCED: std::cell::RefCell<Vec<std::path::PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The directories fsynced on this thread since the last call (tests only).
+#[cfg(test)]
+fn take_synced() -> Vec<std::path::PathBuf> {
+    SYNCED.with(|s| std::mem::take(&mut *s.borrow_mut()))
+}
+
+/// Best effort, after a rename landed: fsyncs the directory that holds `file`, so the rename (and
+/// with it the write that returned `Ok`) survives a crash (sbstndalton/noevia#2997/#2999). Some
+/// filesystems refuse a directory fsync (EINVAL, ENOTSUP, EBADF on some network mounts); the new
+/// file is already in place, so a failure is logged and never fails the write, as the transcript
+/// writer does (crates/server-projects transcript.rs `sync_parent`).
+pub(crate) fn sync_parent(file: &Path) {
+    let parent = match file.parent() {
+        Some(p) if p.as_os_str().is_empty() => Path::new("."),
+        Some(p) => p,
+        None => return,
+    };
+    let result = std::fs::File::open(parent).and_then(|d| d.sync_all());
+    #[cfg(test)]
+    if result.is_ok() {
+        SYNCED.with(|s| s.borrow_mut().push(parent.to_path_buf()));
+    }
+    if let Err(e) = result {
+        #[allow(clippy::print_stderr)]
+        {
+            eprintln!(
+                "[server-store] could not fsync {} after a write (the write itself landed): {e}",
+                parent.display()
+            );
+        }
+    }
 }
 
 /// Writes `dir/name` atomically, only when `name` is in [`crate::OWNED_JSON_FILES`] and is a
@@ -342,8 +385,18 @@ pub struct PreparedAutoRoles {
     destination: std::path::PathBuf,
 }
 impl PreparedAutoRoles {
+    /// The atomic rename, nothing else: the caller holds its commit fence over it. Call
+    /// [`PreparedAutoRoles::sync_published`] after the fence (sbstndalton/noevia#2997).
     pub fn publish(&self) -> Result<(), JsonError> {
         Ok(std::fs::rename(&self.temporary, &self.destination)?)
+    }
+
+    /// After a [`PreparedAutoRoles::publish`] that returned `Ok`, outside the commit fence: fsyncs
+    /// the directory (best effort, [`sync_parent`]) so the rename survives a crash. Outside the
+    /// fence because the fence only orders publications; a later one that overtakes this sync is
+    /// made durable by its own.
+    pub fn sync_published(&self) {
+        sync_parent(&self.destination);
     }
 }
 impl Drop for PreparedAutoRoles {
@@ -540,6 +593,72 @@ mod tests {
             assert_eq!(mode(&dir.path().join("nested")), 0o700);
             assert_eq!(mode(&dir.path().join("nested/deeper")), 0o700);
         }
+    }
+
+    /// sbstndalton/noevia#2997/#2999: every atomic write fsyncs the directory after its rename.
+    #[test]
+    fn every_atomic_write_fsyncs_its_directory_after_the_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let on = crate::RustAuth::owned();
+        let projects = crate::RustProjects::owned();
+        let _ = take_synced();
+        write_atomic(&d.join("nested/prefs.json"), &json!(1), Format::Compact).unwrap();
+        assert_eq!(take_synced(), vec![d.join("nested")], "write_atomic");
+        write_owned(d, "account-memory.json", &json!({}), Format::Pretty, on).unwrap();
+        assert_eq!(take_synced(), vec![d.to_path_buf()], "write_owned");
+        write_owned_text(d, "account-memory.json", "{}", on).unwrap();
+        assert_eq!(take_synced(), vec![d.to_path_buf()], "write_owned_text");
+        write_owned_text_checked(d, "account-memory.json", "{}", on, || true).unwrap();
+        assert_eq!(
+            take_synced(),
+            vec![d.to_path_buf()],
+            "write_owned_text_checked"
+        );
+        for name in ["projects.json", "free-chats.json"] {
+            write_shared_projects(d, name, "{}", projects).unwrap();
+            assert_eq!(take_synced(), vec![d.to_path_buf()], "{name}");
+        }
+        write_root_shared_providers(d, "{}", projects).unwrap();
+        assert_eq!(
+            take_synced(),
+            vec![d.to_path_buf()],
+            "shared-providers.json"
+        );
+        let page = "0123abcd-0123-4567-89ab-0123456789ab.md";
+        write_owned_page(d, page, "# QA", on).unwrap();
+        assert_eq!(take_synced(), vec![d.to_path_buf()], "write_owned_page");
+        let staged = prepare_auto_roles(d, "{}").unwrap();
+        staged.publish().unwrap();
+        assert_eq!(
+            take_synced(),
+            Vec::<std::path::PathBuf>::new(),
+            "publish is only the rename"
+        );
+        staged.sync_published();
+        assert_eq!(take_synced(), vec![d.to_path_buf()], "auto-roles.json");
+        assert_eq!(
+            std::fs::read_to_string(d.join("auto-roles.json")).unwrap(),
+            "{}"
+        );
+        // Nothing renamed, nothing synced: a refused check, a failed write.
+        assert!(matches!(
+            write_owned_text_checked(d, "account-memory.json", "{}", on, || false),
+            Err(JsonError::Refused)
+        ));
+        assert!(
+            write_shared_projects(&d.join("missing"), "projects.json", "{}", projects).is_err()
+        );
+        assert_eq!(take_synced(), Vec::<std::path::PathBuf>::new());
+    }
+
+    #[test]
+    fn a_directory_that_cannot_be_synced_never_fails_the_write() {
+        // A file with no directory part syncs ".", and a parent that cannot be opened is only logged.
+        sync_parent(Path::new("/nonexistent-qa-dir/prefs.json"));
+        let _ = take_synced();
+        sync_parent(Path::new("prefs.json"));
+        assert_eq!(take_synced(), vec![std::path::PathBuf::from(".")]);
     }
 
     #[test]

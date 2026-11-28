@@ -103,27 +103,58 @@ function filesContextOf(value) {
   return images ? { text: value.text, placed, injected, images } : { text: value.text, placed, injected };
 }
 
+// #2994: a file's text length as known before its content is read: an own string `content`, or the `chars` saved
+// beside an external source's pointer (source-text.cjs, so its file is not read). Each UTF-16 unit is at least one
+// byte of the request, so the sum is a lower bound of the request's size. Anything else counts 0 (it is measured as
+// it is serialised).
+function knownLength(f) {
+  const d = Object.getOwnPropertyDescriptor(f, 'content');
+  if (!d) return 0;
+  if (typeof d.get === 'function') return Number.isSafeInteger(f.chars) && f.chars > 0 ? f.chars : 0;
+  return typeof d.value === 'string' ? d.value.length : 0;
+}
+
 /**
  * The files-context request's JSON text, or null when this process composes without asking: a query or project id
  * that is not a string, a file that is not a plain record (rag.cjs answers, or throws, as before), a content getter
  * that throws, or a request past FILES_CONTEXT_MAX_BYTES. `external`: lengthOf's accessor test (source-text.cjs keeps
  * an external source's text behind a `content` getter, which the spread reads). `hits`: compose only.
+ *
+ * #2994: the limit is enforced before and while the files are read, never only after the whole project is loaded and
+ * serialised: the files' known lengths (knownLength) are summed first, and a project already past the limit reads no
+ * content at all; then each file is read and serialised in turn and the build stops at the first one that takes the
+ * request past the limit. The text is the same as `JSON.stringify` of the whole request.
  */
 function filesContextRequest({ projectId, files, query, userId, attached = false, images = false, versions = {}, hits = null }) {
   if (typeof projectId !== 'string' || typeof query !== 'string' || !Array.isArray(files) || files.length === 0) return null;
   try {
-    const out = [];
-    const external = [];
+    let known = 0;
     for (const f of files) {
       if (!f || typeof f !== 'object' || Array.isArray(f)) return null;
-      const d = Object.getOwnPropertyDescriptor(f, 'content');
-      external.push(!!d && typeof d.get === 'function');
-      out.push({ ...f });
+      known += knownLength(f);
+      if (known > FILES_CONTEXT_MAX_BYTES) return null;
     }
     // Compose only never asks the image half (this process's own image search ran and was compared already).
-    const body = { user: userId || null, projectId, query, files: out, external, attached: attached === true, images: images === true && !hits, versions };
-    if (hits) body.hits = hits.map((h) => ({ file: h.file, body: h.body, score: h.score }));
-    const text = JSON.stringify(body);
+    const head = JSON.stringify({ user: userId || null, projectId, query });
+    const tail = { attached: attached === true, images: images === true && !hits, versions };
+    if (hits) tail.hits = hits.map((h) => ({ file: h.file, body: h.body, score: h.score }));
+    const tailText = JSON.stringify(tail);
+    // `{"user":…,"query":…` + `,"files":[` + entries + `],"external":` + `[…]` + `,` + `"attached":…}`: `bytes` is
+    // the size of what is built so far, exact once every file is in.
+    let bytes = Buffer.byteLength(head) - 1 + ',"files":['.length + '],"external":'.length + 2 + 1 + Buffer.byteLength(tailText) - 1;
+    if (bytes > FILES_CONTEXT_MAX_BYTES) return null;
+    const entries = [];
+    const external = [];
+    for (const f of files) {
+      const d = Object.getOwnPropertyDescriptor(f, 'content');
+      const accessor = !!d && typeof d.get === 'function';
+      external.push(accessor);
+      const entry = JSON.stringify({ ...f });
+      bytes += Buffer.byteLength(entry) + String(accessor).length + (entries.length ? 2 : 0);
+      if (bytes > FILES_CONTEXT_MAX_BYTES) return null;
+      entries.push(entry);
+    }
+    const text = `${head.slice(0, -1)},"files":[${entries.join(',')}],"external":${JSON.stringify(external)},${tailText.slice(1)}`;
     return Buffer.byteLength(text) <= FILES_CONTEXT_MAX_BYTES ? text : null;
   } catch { return null; }
 }

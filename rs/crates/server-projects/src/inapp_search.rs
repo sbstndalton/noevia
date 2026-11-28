@@ -614,39 +614,50 @@ mod tests {
     #[test]
     fn the_safe_clip_keeps_pairs_whole_and_clips_the_no_match_answer() {
         const MARK: &str = "\n…[truncated]";
+        // noevia#2995: with the switch the mark is inside the cap, so the text is cut at ROOM.
+        const ROOM: usize = 8000 - 13;
         let p = project(r#"[{"name":"QA.md"}]"#);
-        let cut = format!("{}{}b", "a".repeat(8000 - 13 - 1), "\u{1F600}");
+        let cut = format!(
+            "{}{}{}",
+            "a".repeat(ROOM - 13 - 1),
+            "\u{1F600}",
+            "b".repeat(100)
+        );
         let (t, e) = text(&finish_with(&p, "qa", &[], &pairs(&[("QA.md", &cut)]), true).unwrap());
         assert_eq!(
             t,
-            format!("[from QA.md] {}{MARK}", "a".repeat(8000 - 13 - 1))
+            format!("[from QA.md] {}{MARK}", "a".repeat(ROOM - 13 - 1))
         );
         assert!(!e);
-        // A pair ending exactly at the cap stays whole; an exact fit is not marked.
-        let whole = format!("{}{}", "a".repeat(8000 - 13 - 2), "\u{1F600}");
-        let (t, _) = text(&finish_with(&p, "qa", &[], &pairs(&[("QA.md", &whole)]), true).unwrap());
-        assert_eq!(t, format!("[from QA.md] {whole}"));
-        let over = format!("{whole}c");
+        // A pair ending exactly at the cut stays whole; an exact fit is not marked.
+        let whole = format!("{}{}", "a".repeat(ROOM - 13 - 2), "\u{1F600}");
+        let over = format!("{whole}{}", "c".repeat(100));
         let (t, _) = text(&finish_with(&p, "qa", &[], &pairs(&[("QA.md", &over)]), true).unwrap());
         assert_eq!(t, format!("[from QA.md] {whole}{MARK}"));
+        assert_eq!(js_json::wtf16::len(&t), 8000);
+        let fit = format!("{}{}", "a".repeat(8000 - 13 - 2), "\u{1F600}");
+        let (t, _) = text(&finish_with(&p, "qa", &[], &pairs(&[("QA.md", &fit)]), true).unwrap());
+        assert_eq!(t, format!("[from QA.md] {fit}"));
         // The no-match answer: short ones as before, long ones clipped (#2853 item 1).
         let (t, _) = text(&finish_with(&p, "qa \"x\"", &[], &[], true).unwrap());
         assert_eq!(t, "Nothing in this project matched \"qa \"x\"\".");
         let long = "q".repeat(9000);
         let full = format!("Nothing in this project matched \"{long}\".");
         let (t, _) = text(&finish_with(&p, &long, &[], &[], true).unwrap());
-        assert_eq!(t, format!("{}{MARK}", &full[..8000]));
+        assert_eq!(t, format!("{}{MARK}", &full[..ROOM]));
+        assert_eq!(js_json::wtf16::len(&t), 8000);
         // Off: today's unclipped echo.
         let (t, _) = text(&finish_with(&p, &long, &[], &[], false).unwrap());
         assert_eq!(t, full);
         // A query whose clip would halve a pair: the safe cut ends before it.
-        let astral = format!("{}{}", "q".repeat(8000 - 33 - 1), "\u{1F600}");
+        let astral = format!("{}{}q", "q".repeat(ROOM - 33 - 1), "\u{1F600}");
+        let astral = format!("{astral}{}", "q".repeat(100));
         let (t, _) = text(&finish_with(&p, &astral, &[], &[], true).unwrap());
         assert_eq!(
             t,
             format!(
                 "Nothing in this project matched \"{}{MARK}",
-                "q".repeat(8000 - 33 - 1)
+                "q".repeat(ROOM - 33 - 1)
             )
         );
         // A lone surrogate already in a hit (not made by the cut) stays core's with the switch on.

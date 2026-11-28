@@ -7,7 +7,8 @@
 //! directory is never made here: a removed account (Node: `workspace.revoked`) records nothing. The
 //! file is read without following a link, at most [`server_usage::FILE_CAP`] bytes (a larger one is
 //! left alone, as the native usage reads refuse it), and replaced by a 0600 temporary file renamed
-//! over it. Accounting never fails a request: the caller only learns whether it was written.
+//! over it, the directory fsynced after the rename (best effort, sbstndalton/noevia#2999). Accounting
+//! never fails a request: the caller only learns whether it was written.
 
 use js_json::JValue;
 use server_usage::write::{self, Outcome};
@@ -101,8 +102,35 @@ fn replace(dir: &rustix::fd::OwnedFd, text: &str) -> Result<(), ()> {
     })();
     if done.is_err() {
         let _ = unlinkat(dir, tmp.as_str(), AtFlags::empty());
+        return done;
     }
-    done
+    sync_dir(dir);
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many directory fsyncs [`sync_dir`] made on this thread (tests only).
+    static SYNCED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Best effort, after the rename landed: fsyncs the account's directory (the descriptor the rename
+/// was made in), so a usage write reported as done survives a crash (sbstndalton/noevia#2999). A
+/// filesystem that refuses a directory fsync is logged; the record is written already, so it still
+/// counts as written (as crates/server-store json.rs `sync_parent`).
+fn sync_dir(dir: &rustix::fd::OwnedFd) {
+    match rustix::fs::fsync(dir) {
+        Ok(()) => {
+            #[cfg(test)]
+            SYNCED.with(|n| n.set(n.get() + 1));
+        }
+        Err(e) => {
+            #[allow(clippy::print_stderr)]
+            {
+                eprintln!("[usage] could not fsync the account directory after a record (the record landed): {e}");
+            }
+        }
+    }
 }
 
 /// Makes one record for `user` (blocking).
@@ -153,6 +181,39 @@ mod tests {
 
     fn usage() -> JValue {
         js_json::wtf16::parse(r#"{"promptTokens":3,"completionTokens":2}"#).unwrap()
+    }
+
+    /// sbstndalton/noevia#2999: a written record fsyncs the account's directory after the rename;
+    /// a record that writes nothing syncs nothing.
+    #[test]
+    fn a_written_record_fsyncs_the_directory_after_the_rename() {
+        let d = tempfile::tempdir().unwrap();
+        let model = JValue::Str("qa-model".into());
+        let u = usage();
+        let reply = || Record::Reply {
+            model: &model,
+            usage: &u,
+        };
+        SYNCED.with(|n| n.set(0));
+        assert_eq!(record(d.path(), USER, reply()), Recorded::Nothing);
+        assert_eq!(SYNCED.with(|n| n.get()), 0, "no account, nothing synced");
+        std::fs::create_dir_all(d.path().join("users").join(USER)).unwrap();
+        assert_eq!(record(d.path(), USER, reply()), Recorded::Written);
+        assert_eq!(SYNCED.with(|n| n.get()), 1);
+        assert_eq!(
+            record(d.path(), USER, Record::Tool { name: &model }),
+            Recorded::Written
+        );
+        assert_eq!(SYNCED.with(|n| n.get()), 2);
+        let names: Vec<_> = std::fs::read_dir(d.path().join("users").join(USER))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["usage.json".to_string()],
+            "no temporary file left"
+        );
     }
 
     #[test]

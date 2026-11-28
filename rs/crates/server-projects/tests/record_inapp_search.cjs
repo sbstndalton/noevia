@@ -18,6 +18,8 @@
 // `1` (`safe` in the record; core reads it per call). A case marked `coreOnly: 'unset'` is core's only unset (the
 // cut halves a pair there; the safe cut does not). Needs a core checkout with the switch (core
 // council/p29-2-inapp-clip-core or later): the recorder refuses one where the switch changes no answer.
+// noevia#2995: recorded from core pull request 409 with its fix (the safe clip's mark inside the cap,
+// read-cut.cjs's one-unit cut taking the whole pair).
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -94,6 +96,8 @@ const cases = [
   { note: 'astral char cut by the cap (lone surrogate)', args: { query: 'qa' }, hits: [hit('QA-a.md', long(8000 - PREFIX - 1) + '\u{1F600}b')], coreOnly: 'unset' },
   { note: 'astral char cut in the second hit', args: { query: 'qa' }, hits: [hit('QA-a.md', long(4000)), hit('QA-b.md', long(8000 - 4000 - 2 - 2 * PREFIX - 1, 'b') + '\u{1F600}')], coreOnly: 'unset' },
   { note: 'astral char one past the cap', args: { query: 'qa' }, hits: [hit('QA-a.md', long(8000 - PREFIX) + '\u{1F600}')] },
+  // #2995: with the switch the mark is inside the cap (the text is cut 13 units earlier); this pair is cut there.
+  { note: 'astral char cut by the safe cut (mark inside the cap)', args: { query: 'qa' }, hits: [hit('QA-a.md', long(8000 - 13 - PREFIX - 1) + '\u{1F600}' + long(50, 'b'))] },
   // #2853 item 1: the no-match answer quotes the query; with the switch it is clipped.
   { note: 'long query nothing matched', args: { query: long(9000, 'q') }, hits: [hit('QA-gone.md', 'stale')] },
   { note: 'query exactly filling the no-match cap', args: { query: long(8000 - 35, 'q') }, hits: [] },

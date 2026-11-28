@@ -536,21 +536,29 @@ pub(crate) fn clip(text: &str) -> String {
     clip_with(text, clip_safe())
 }
 
-/// [`clip`] with the switch given. `safe`: a cut whose last unit is a high surrogate ends one unit
-/// earlier, so it never leaves the first half of a pair alone (noevia#2854), as core's `clipProject`
-/// does (`charCodeAt(cap - 1)`, also for a high half that was lone already). A lone surrogate
-/// elsewhere in the text is not touched ([`deliverable`] still leaves that to core).
+/// The mark a clipped answer ends with.
+const CLIP_MARK: &str = "\n…[truncated]";
+
+/// [`clip`] with the switch given. Unset: today's cut, [`TOOL_RESULT_CAP`] units and then the mark
+/// (13 units past the cap). `safe`: the mark is inside the cap (noevia#2995), so the text is cut at
+/// `TOOL_RESULT_CAP - 13` units, and a cut whose last unit is a high surrogate ends one unit
+/// earlier, so it never leaves the first half of a pair alone (noevia#2854), as core's
+/// `clipProject` does (`charCodeAt(room - 1)`, also for a high half that was lone already). A lone
+/// surrogate elsewhere in the text is not touched ([`deliverable`] still leaves that to core).
 pub(crate) fn clip_with(text: &str, safe: bool) -> String {
     let u = units(text);
-    if u.len() > TOOL_RESULT_CAP {
-        let end = match u.get(TOOL_RESULT_CAP - 1) {
-            Some(c) if safe && (0xD800..=0xDBFF).contains(c) => TOOL_RESULT_CAP - 1,
-            _ => TOOL_RESULT_CAP,
-        };
-        format!("{}\n…[truncated]", slice(&u, 0, end))
-    } else {
-        text.to_string()
+    if u.len() <= TOOL_RESULT_CAP {
+        return text.to_string();
     }
+    if !safe {
+        return format!("{}{CLIP_MARK}", slice(&u, 0, TOOL_RESULT_CAP));
+    }
+    let room = TOOL_RESULT_CAP.saturating_sub(wtf16::len(CLIP_MARK));
+    let end = match room.checked_sub(1).and_then(|i| u.get(i)) {
+        Some(c) if (0xD800..=0xDBFF).contains(c) => room - 1,
+        _ => room,
+    };
+    format!("{}{CLIP_MARK}", slice(&u, 0, end))
 }
 
 /// The in-app MCP server's (core mcp-internal.cjs + mcp-internal-tools.cjs) result for one of its
@@ -1110,6 +1118,8 @@ mod tests {
     #[test]
     fn the_safe_clip_never_ends_on_a_high_surrogate() {
         const MARK: &str = "\n…[truncated]";
+        // noevia#2995: with the switch the mark is inside the cap.
+        let room = TOOL_RESULT_CAP - units(MARK).len();
         let halved = format!("{}\u{1F600}b", "a".repeat(TOOL_RESULT_CAP - 1));
         let today = clip_with(&halved, false);
         assert_eq!(units(&today).len(), TOOL_RESULT_CAP + units(MARK).len());
@@ -1118,39 +1128,92 @@ mod tests {
             0xD83D,
             "today's lone high half"
         );
+        let halved = format!("{}\u{1F600}{}", "a".repeat(room - 1), "b".repeat(100));
         assert_eq!(
             clip_with(&halved, true),
-            format!("{}{MARK}", "a".repeat(TOOL_RESULT_CAP - 1))
+            format!("{}{MARK}", "a".repeat(room - 1))
         );
-        // An exact fit is not cut in either mode; a pair ending at the cap stays whole.
+        // An exact fit is not cut in either mode.
         let fit = format!("{}\u{1F600}", "a".repeat(TOOL_RESULT_CAP - 2));
         for safe in [false, true] {
             assert_eq!(clip_with(&fit, safe), fit);
-            assert_eq!(clip_with(&format!("{fit}c"), safe), format!("{fit}{MARK}"));
         }
-        // A lone low half at the cap (or a lone high half before it) is not the cut's: unchanged.
-        let low = format!(
-            "{}{}z",
-            "a".repeat(TOOL_RESULT_CAP - 1),
-            wtf16::lone_char(0xDC00).unwrap()
+        assert_eq!(clip_with(&format!("{fit}c"), false), format!("{fit}{MARK}"));
+        // A pair ending exactly at the safe cut stays whole.
+        let whole = format!("{}\u{1F600}", "a".repeat(room - 2));
+        assert_eq!(
+            clip_with(&format!("{whole}{}", "c".repeat(100)), true),
+            format!("{whole}{MARK}")
         );
-        assert_eq!(clip_with(&low, true), clip_with(&low, false));
+        // A lone low half at the cut (or a lone high half before it) is not the cut's: kept.
+        let low = format!(
+            "{}{}z{}",
+            "a".repeat(room - 1),
+            wtf16::lone_char(0xDC00).unwrap(),
+            "z".repeat(100)
+        );
+        assert_eq!(
+            clip_with(&low, true),
+            format!(
+                "{}{}{MARK}",
+                "a".repeat(room - 1),
+                wtf16::lone_char(0xDC00).unwrap()
+            )
+        );
         let early = format!(
             "{}{}",
             wtf16::lone_char(0xD800).unwrap(),
             "a".repeat(TOOL_RESULT_CAP)
         );
-        assert_eq!(clip_with(&early, true), clip_with(&early, false));
         assert!(clip_with(&early, true).starts_with(wtf16::lone_char(0xD800).unwrap()));
-        // A lone high half exactly at the cap goes too, as `charCodeAt(cap - 1)` decides in core.
-        let lone_at_cap = format!(
-            "{}{}z",
-            "a".repeat(TOOL_RESULT_CAP - 1),
-            wtf16::lone_char(0xD800).unwrap()
+        assert!(clip_with(&early, false).starts_with(wtf16::lone_char(0xD800).unwrap()));
+        // A lone high half exactly at the cut goes too, as `charCodeAt(room - 1)` decides in core.
+        let lone_at_cut = format!(
+            "{}{}{}",
+            "a".repeat(room - 1),
+            wtf16::lone_char(0xD800).unwrap(),
+            "z".repeat(100)
         );
         assert_eq!(
-            clip_with(&lone_at_cap, true),
-            format!("{}{MARK}", "a".repeat(TOOL_RESULT_CAP - 1))
+            clip_with(&lone_at_cut, true),
+            format!("{}{MARK}", "a".repeat(room - 1))
+        );
+    }
+
+    /// noevia#2995: with the switch a clipped answer, mark included, is at most the cap (today's
+    /// is 8 013 units for a cap of 8 000).
+    #[test]
+    fn the_safe_clip_keeps_the_mark_inside_the_cap() {
+        const MARK: &str = "\n…[truncated]";
+        for text in [
+            "a".repeat(TOOL_RESULT_CAP + 1),
+            "a".repeat(3 * TOOL_RESULT_CAP),
+            format!("{}\u{1F600}b", "a".repeat(TOOL_RESULT_CAP - 1)),
+            format!(
+                "{}\u{1F600}{}",
+                "a".repeat(TOOL_RESULT_CAP - 14),
+                "b".repeat(50)
+            ),
+            "\u{1F600}".repeat(TOOL_RESULT_CAP),
+        ] {
+            let out = clip_with(&text, true);
+            assert!(
+                units(&out).len() <= TOOL_RESULT_CAP,
+                "{}",
+                units(&out).len()
+            );
+            assert!(out.ends_with(MARK));
+            assert!(
+                !out.chars().any(|c| u32::from(c) >= wtf16::LONE_BASE),
+                "no lone half"
+            );
+        }
+        let one_over = clip_with(&"a".repeat(TOOL_RESULT_CAP + 1), true);
+        assert_eq!(units(&one_over).len(), TOOL_RESULT_CAP);
+        assert_eq!(
+            units(&clip_with(&"a".repeat(TOOL_RESULT_CAP + 1), false)).len(),
+            TOOL_RESULT_CAP + units(MARK).len(),
+            "unset: today's cut"
         );
     }
 }

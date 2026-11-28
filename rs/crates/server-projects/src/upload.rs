@@ -1339,7 +1339,17 @@ mod tests {
     use crate::source_storage::fake::Fake as FakeStorage;
     use crate::{outbox, Body};
 
-    const USER: &str = "11111111-2222-4333-8444-555555555555";
+    /// A user of its own per rig (sbstndalton/noevia#2997): the upload's source lock is
+    /// process-wide and keyed by user and project, so rigs sharing one user waited for each other's
+    /// locks and answered 429 under load.
+    fn rig_user() -> String {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        format!(
+            "11111111-2222-4333-8444-{:012x}",
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        )
+    }
     const LIMITS: Limits = Limits {
         read_bytes: 96 * 1024 * 1024,
         pages: 1000,
@@ -1350,13 +1360,15 @@ mod tests {
 
     struct Rig {
         root: tempfile::TempDir,
+        user: String,
         engine: FakeEngine,
         storage: FakeStorage,
     }
     impl Rig {
         fn new(project: &str) -> Self {
             let root = tempfile::tempdir().unwrap();
-            let dir = root.path().join("users").join(USER);
+            let user = rig_user();
+            let dir = root.path().join("users").join(&user);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(
                 dir.join(store::PROJECTS_FILE),
@@ -1365,17 +1377,18 @@ mod tests {
             .unwrap();
             Rig {
                 root,
+                user,
                 engine: FakeEngine::default(),
                 storage: FakeStorage::default(),
             }
         }
         fn dir(&self) -> std::path::PathBuf {
-            self.root.path().join("users").join(USER)
+            self.root.path().join("users").join(&self.user)
         }
         fn ctx(&self) -> Ctx<'_> {
             Ctx {
                 data_dir: self.root.path(),
-                user_id: USER,
+                user_id: &self.user,
                 switch: server_store::RustProjects::owned(),
                 now_ms: 1_700_000_000_000,
             }

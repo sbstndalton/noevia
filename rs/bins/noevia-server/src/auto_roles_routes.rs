@@ -92,15 +92,20 @@ impl User {
         staged: &server_store::json::PreparedAutoRoles,
     ) -> Result<bool, ()> {
         use std::sync::atomic::Ordering;
-        let _held = self.commit.lock().unwrap_or_else(|p| p.into_inner());
-        if self.generation.load(Ordering::Acquire) != generation {
-            return Ok(false);
+        {
+            let _held = self.commit.lock().unwrap_or_else(|p| p.into_inner());
+            if self.generation.load(Ordering::Acquire) != generation {
+                return Ok(false);
+            }
+            let next = generation.checked_add(1).ok_or(())?;
+            // Bytes and fsync are already complete. No await, read, or staging I/O is
+            // performed here: just the atomic namespace replacement and generation.
+            staged.publish().map_err(|_| ())?;
+            self.generation.store(next, Ordering::Release);
         }
-        let next = generation.checked_add(1).ok_or(())?;
-        // Bytes and fsync are already complete. No await, read, or staging I/O is
-        // performed here: just the atomic namespace replacement and generation.
-        staged.publish().map_err(|_| ())?;
-        self.generation.store(next, Ordering::Release);
+        // sbstndalton/noevia#2997: the directory fsync that makes the rename durable, after the
+        // fence (best effort), before the save is answered.
+        staged.sync_published();
         Ok(true)
     }
 }

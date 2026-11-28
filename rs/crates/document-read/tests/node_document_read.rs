@@ -366,6 +366,25 @@ fn the_safe_page_cut_pages_through_a_pair_whole() {
         .unwrap(),
         today
     );
+    // noevia#2995: a one-unit read on the pair reads the whole pair and pages on after it.
+    let unit = |offset: f64, safe: bool| {
+        read_pages_with(&file, &one, &one, &JValue::Num(offset), 1, safe, |_| {
+            Ok(page.clone())
+        })
+        .unwrap()
+    };
+    let today = unit(15.0, false);
+    assert_eq!(
+        (units16(&today.text), today.next_offset),
+        (vec![0xD83D], Some(16.0))
+    );
+    let pair = unit(15.0, true);
+    assert_eq!(
+        (pair.text.as_str(), pair.next_offset),
+        ("\u{1F600}", Some(17.0))
+    );
+    let after = unit(17.0, true);
+    assert_eq!((after.text.as_str(), after.next_offset), ("c", Some(18.0)));
 }
 
 #[test]
@@ -374,7 +393,25 @@ fn the_pair_safe_end_rule() {
     assert_eq!(pair_safe_end(&s, 0, 2, true), 1, "ends before the pair");
     assert_eq!(pair_safe_end(&s, 0, 2, false), 2, "off: today's cut");
     assert_eq!(pair_safe_end(&s, 0, 3, true), 3, "after the pair");
-    assert_eq!(pair_safe_end(&s, 1, 2, true), 2, "never an empty piece");
+    // noevia#2995: a one-unit piece on a high half takes the whole pair (never empty, never half).
+    assert_eq!(
+        pair_safe_end(&s, 1, 2, true),
+        3,
+        "a one-unit piece takes the whole pair"
+    );
+    assert_eq!(pair_safe_end(&s, 1, 2, false), 2, "off: today's cut");
+    let emoji: Vec<u16> = "\u{1F600}".encode_utf16().collect();
+    assert_eq!(
+        pair_safe_end(&emoji, 0, 1, true),
+        2,
+        "the issue's case: the whole pair"
+    );
+    assert_eq!(pair_safe_end(&emoji, 0, 1, false), 1);
+    assert_eq!(
+        pair_safe_end(&[0xD83D, 0x78], 0, 1, true),
+        1,
+        "a lone high half in a one-unit piece is kept"
+    );
     assert_eq!(pair_safe_end(&s, 0, 4, true), 4, "the end of the text");
     let lone: Vec<u16> = vec![0x61, 0xD83D];
     assert_eq!(

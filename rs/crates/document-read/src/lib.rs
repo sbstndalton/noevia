@@ -702,17 +702,24 @@ pub fn read_pages(
 
 /// noevia#2907: where a cut of `units` from `from` would end at `to` on the first half of a
 /// surrogate pair, the end one unit earlier, so the piece never ends on a lone high half and the
-/// next offset starts at the pair. Only when `safe`, only before the end of the text (a text that
-/// itself ends on a lone half is returned as it is), and never down to an empty piece.
-/// core's rule is `charCodeAt(to - 1)` in 0xD800..=0xDBFF, whatever follows it.
+/// next offset starts at the pair. Only when `safe` and only before the end of the text (a text
+/// that itself ends on a lone half is returned as it is). core's rule is `charCodeAt(to - 1)` in
+/// 0xD800..=0xDBFF, whatever follows it.
+///
+/// noevia#2995: a one-unit piece cannot end earlier without becoming empty (and its offset would
+/// never move on), so on the first half of a pair it takes the whole pair, ending one unit past
+/// `to`; a lone high half there (no low half after it) stays as it is. core read-cut.cjs
+/// `pairSafeEnd` is the same rule.
 pub fn pair_safe_end(units: &[u16], from: usize, to: usize, safe: bool) -> usize {
     let high = |c: &u16| (0xD800..=0xDBFF).contains(c);
-    if safe
-        && to < units.len()
-        && to > from.saturating_add(1)
-        && units.get(to - 1).is_some_and(high)
-    {
+    let low = |c: &u16| (0xDC00..=0xDFFF).contains(c);
+    if !safe || to >= units.len() || to <= from || !units.get(to - 1).is_some_and(high) {
+        return to;
+    }
+    if to > from + 1 {
         to - 1
+    } else if units.get(to).is_some_and(low) {
+        to + 1
     } else {
         to
     }
@@ -819,8 +826,10 @@ pub fn read_pages_with(
         .get(from..cut.max(from))
         .map(from_units)
         .unwrap_or_default();
-    let next_offset = if cut < to {
-        Some(cut as f64)
+    // A safe cut may end before `to` (before a pair) or, for a one-unit piece, after it (the whole
+    // pair, noevia#2995): paging goes on where it ended.
+    let next_offset = if cut != to {
+        (cut < text.len()).then_some(cut as f64)
     } else {
         (offset + (cap as f64) < len).then_some(offset + cap as f64)
     };

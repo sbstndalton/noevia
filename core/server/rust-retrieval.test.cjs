@@ -297,6 +297,39 @@ test('the files context request: plain records with their content read, the acce
   }
 });
 
+test('#2994: the files context request checks the limit before and while it reads the files', () => {
+  const MAX = retrieval.FILES_CONTEXT_MAX_BYTES;
+  const reads = [];
+  const ext = (name, chars, text = 'x') => {
+    const f = { name, textRef: 'b'.repeat(64), chars };
+    Object.defineProperty(f, 'content', { enumerable: true, configurable: true, get: () => { reads.push(name); return text; } });
+    return f;
+  };
+  // Known lengths past the limit: nothing is read at all.
+  assert.equal(retrieval.filesContextRequest({ projectId: 'p', files: [ext('qa-1.md', MAX - 10), ext('qa-2.md', 20)], query: 'q' }), null);
+  assert.equal(retrieval.filesContextRequest({ projectId: 'p', files: [small('qa-big.md', 'x'.repeat(MAX - 5)), ext('qa-3.md', 10)], query: 'q' }), null);
+  assert.deepEqual(reads, [], 'a project over the limit loads no content');
+  // A file whose saved length understates it: the build stops at it and reads none after it.
+  const liar = ext('qa-liar.md', 1, 'y'.repeat(MAX));
+  assert.equal(retrieval.filesContextRequest({ projectId: 'p', files: [ext('qa-a.md', 1), liar, ext('qa-after.md', 1)], query: 'q' }), null);
+  assert.deepEqual(reads, ['qa-a.md', 'qa-liar.md']);
+  // Multi-byte text counts in bytes: 3 MiB of characters of 3 bytes each is past 8 MiB.
+  reads.length = 0;
+  assert.equal(retrieval.filesContextRequest({ projectId: 'p', files: [small('qa-wide.md', '日'.repeat(3 * 1024 * 1024))], query: 'q' }), null);
+  // Under the limit: byte for byte JSON.stringify of the request, as before.
+  const files = [small('qa-a.md', 'zebra "é" \u{1F600}'), ext('qa-ext.md', 5, 'qa ex'), { name: 'qa-n.md', content: 7, extra: [1, { a: null }] }];
+  const text = retrieval.filesContextRequest({ projectId: 'qa-proj', files, query: 'q "x"', userId: USER, attached: true, versions: { 'qa-a.md': 'v1' }, hits: [{ file: 'qa-a.md', body: 'b', score: 0.5, kind: 'excerpt' }] });
+  assert.equal(text, JSON.stringify({
+    user: USER, projectId: 'qa-proj', query: 'q "x"',
+    files: [{ name: 'qa-a.md', content: 'zebra "é" \u{1F600}' }, { name: 'qa-ext.md', textRef: 'b'.repeat(64), chars: 5, content: 'qa ex' }, { name: 'qa-n.md', content: 7, extra: [1, { a: null }] }],
+    external: [false, true, false], attached: true, images: false, versions: { 'qa-a.md': 'v1' }, hits: [{ file: 'qa-a.md', body: 'b', score: 0.5 }],
+  }));
+  // Just under and just over the limit, measured exactly.
+  const base = Buffer.byteLength(retrieval.filesContextRequest({ projectId: 'p', files: [small('qa.md', '')], query: 'q' }));
+  assert.ok(retrieval.filesContextRequest({ projectId: 'p', files: [small('qa.md', 'x'.repeat(MAX - base))], query: 'q' }));
+  assert.equal(retrieval.filesContextRequest({ projectId: 'p', files: [small('qa.md', 'x'.repeat(MAX - base + 1))], query: 'q' }), null);
+});
+
 test('the files context shadow line names what differs, with counts and no text', () => {
   const e = { file: 'qa-a.md', body: 'x', kind: 'file' };
   assert.equal(retrieval.compareFilesContext({ text: 'T', placed: [], injected: [e] }, { text: 'T', placed: [], injected: [e] }), 'match (1 injected, 0 placed)');
