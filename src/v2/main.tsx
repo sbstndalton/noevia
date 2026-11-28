@@ -2,11 +2,18 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './tokens.css';
 import { AppShell } from './shell/AppShell';
+import { SignIn } from './shell/SignIn';
+import { SessionGate } from './data/session';
+import { WorkspaceProvider } from './data/workspace';
 
-// Noevia UI v2 (Phase 1): a separate entry (ui-v2.html) so the legacy client keeps running
-// untouched while the new shell is reviewed. Static preview data only; no API calls.
+// Noevia UI v2: a separate entry (ui-v2.html) served beside the legacy client. Phase 2 signs in
+// with the same session as the legacy UI and reads and writes the same chats (see data/).
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <AppShell />
+    <SessionGate signIn={(p) => <SignIn {...p} />}>
+      <WorkspaceProvider>
+        <AppShell />
+      </WorkspaceProvider>
+    </SessionGate>
   </StrictMode>,
 );
