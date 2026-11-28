@@ -21,7 +21,7 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
 | `rollback-diary.sh <backup-dir> [--keep-switches] [--restore\|--restore-force]` | `diary-<id>/rollback-diary.sh` | `DRY=1 bash rollback-diary.sh <backup-dir>`, then without `DRY` (a DRY run never restores) |
 | `backup-diary.sh` | (none: the GO asked for it, #2635) | `DRY=1 bash backup-diary.sh`, then `bash backup-diary.sh`; its last line names the backup |
 | `manifest-compare.sh <backup-dir>` | `diary-<id>/manifest-compare.sh` | exit 0: only expected changes, the backup still counts; exit 4: user data changed since it (take a new one with `backup-diary.sh`); exit 3: something unexplained; exit 5: both; exit 1: no conclusion |
-| `check-env-values.sh <env-file>` | (none: #3208) | `bash check-env-values.sh <.env>`; exit 0 when every web switch in it is empty or a value its `web-switches.txt` row allows, 1 (names the keys, never a value) otherwise, 64 on unusable input |
+| `check-env-values.sh <env-file>` | (none: #3208) | `bash check-env-values.sh <.env>`; exit 0 when every web and Diary switch in it is empty or a value its `web-switches.txt` / `diary-switches.txt` row allows (#3251) and no switch is on without the one it needs, 1 (names the keys, never a value) otherwise, 64 on unusable input |
 | `check-switch-rows.sh <release-tree>` | (none: the A3 reviewer's one-liner, #2808) | `bash check-switch-rows.sh <assembled tree>`; CI runs it on the tree of `release/versions.lock` ("Assembled release"). Exit 0: every row is read on its side; 1: a row is refused and named |
 | `check-env-held.sh <env-file>` | (none: #3200) | `bash check-env-held.sh <the .env a cutover or host check is about to deploy>`; exit 0 clean, 1 when it carries a held switch (named, never its value), 64 unusable input. `switch.sh` runs the same check itself |
 | `stamp.sh <file> <KIND> [--append] < body` | hand-written times in GATE/GO/LIVE files | `printf '%s\n' "…" \| bash stamp.sh agents/<name>.GATE GATE`; `bash stamp.sh --check <file>` names a first-line time more than 120 s off the file's write time |
@@ -118,6 +118,14 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
   (`DIARY_MAIN=rust`, or the hybrid process of `DIARY_RUST_ANSWER`/`INDEX`/`ROUTES`/`WRITES`: `native_switch_needs_rust_process`).
   `DIARY_RUST_STANDALONE` (S6) is read by `entrypoint.sh` (no Python child) and needs `DIARY_MAIN=rust` (`standalone_needs_main_rust`), so
   its rollback lands on the Rust main mode. A Diary log line `invalid DIARY_RUST_<KEY> value` after the recreate fails the flip.
+- **Diary switch values and dependencies (#3251, #3252, #3254).** A forward `diary-switch.sh` refuses a `.env` whose Diary switch
+  values are not the ones their `diary-switches.txt` rows allow (`env_diary_switch_value_not_strict:<keys>`); `check-env-values.sh`
+  checks the Diary rows too. `DIARY_RUST_RECOVERY=on` also needs a `DIARY_RUST_WRITES` tenant (`recovery_needs_writes`). The
+  dependencies are one table (lib.sh `diary_switch_requires`): a Diary rollback that leaves a switch on without the one it needs
+  (e.g. `DIARY_MAIN` rolled back while `DIARY_RUST_CONFIG` is set) still removes the line, then names the gap
+  (`WARN remaining_dependency_gap:<dependent>><required>`) and exits 3: roll the dependent back next. A rollback never refuses on it.
+- **An unreadable `.env` is never "not set" (#3255).** `diary-switch.sh`, `diary-rollback-switch.sh`, `rollback-diary.sh` and
+  `check-env-values.sh` stop with `env_unreadable` (exit 64, nothing printed from the file) instead of reading it as empty.
 - **A Diary image rollback leaves no stale switch line (#2636).** `rollback-diary.sh` removes every Diary switch
   (`DIARY_RUST_*` and the native leaf `*_IMPL` keys) from `.env` and from the override's diary environment in the same
   edit as `DIARY_VERSION`, and names them (`--keep-switches` keeps them). Web keys are never touched.

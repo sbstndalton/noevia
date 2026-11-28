@@ -251,19 +251,23 @@ flip DIARY_RUST_EMBEDDING on -
 check "S0: DIARY_RUST_EMBEDDING=on flips" '[ $rc = 0 ] && [ "$(cval DIARY_RUST_EMBEDDING)" = on ]'
 run env DRY=1 bash "$K/diary-switch.sh" DIARY_RUST_EXCHANGE on -
 check "S0: DIARY_RUST_EXCHANGE refuses without DIARY_RUST_RECOVERY=on" '[ $rc != 0 ] && grep -q exchange_needs_main_and_recovery <<<"$out"'
+eh=$(envh); run env DRY=1 bash "$K/diary-switch.sh" DIARY_RUST_RECOVERY on -
+check "#3254: DIARY_RUST_RECOVERY refuses without a DIARY_RUST_WRITES tenant, nothing changed" '[ $rc != 0 ] && grep -q switch_error=recovery_needs_writes <<<"$out" && [ "$(envh)" = "$eh" ] && [ ! -e "$F/diary/dry/diary-DIARY_RUST_RECOVERY" ]'
+flip DIARY_RUST_WRITES "$U1" -
+check "S0: DIARY_RUST_WRITES accepts a single UUID" '[ $rc = 0 ] && [ "$(cval DIARY_RUST_WRITES)" = "$U1" ]'
 flip DIARY_RUST_RECOVERY on -
-check "S0: DIARY_RUST_RECOVERY=on flips" '[ $rc = 0 ] && [ "$(cval DIARY_RUST_RECOVERY)" = on ]'
+check "S0/#3254: DIARY_RUST_RECOVERY=on flips with MAIN=rust, EMBEDDING=on and a WRITES tenant" '[ $rc = 0 ] && [ "$(cval DIARY_RUST_RECOVERY)" = on ]'
 flip DIARY_RUST_EXCHANGE on -
 check "S0: DIARY_RUST_EXCHANGE=on flips" '[ $rc = 0 ] && [ "$(cval DIARY_RUST_EXCHANGE)" = on ]'
 flip DIARY_CORPUS_BACKEND_IMPL rust -
 check "S0: DIARY_CORPUS_BACKEND_IMPL=rust flips as a leaf" '[ $rc = 0 ] && [ "$(cval DIARY_CORPUS_BACKEND_IMPL)" = rust ]'
-flip DIARY_RUST_WRITES "$U1" -
-check "S0: DIARY_RUST_WRITES accepts a single UUID" '[ $rc = 0 ] && [ "$(cval DIARY_RUST_WRITES)" = "$U1" ]'
 flip DIARY_RUST_WRITES '*' "$U1"
 check "S0: DIARY_RUST_WRITES accepts * expansion from a UUID" '[ $rc = 0 ] && [ "$(cval DIARY_RUST_WRITES)" = "*" ]'
-for k in DIARY_RUST_WRITES DIARY_CORPUS_BACKEND_IMPL DIARY_RUST_EXCHANGE DIARY_RUST_RECOVERY DIARY_RUST_EMBEDDING DIARY_RUST_CONFIG DIARY_MAIN; do
+run bash "$K/check-env-values.sh" "$A/config/.env"
+check "#3251: check-env-values.sh passes the full S0 Diary .env" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+for k in DIARY_RUST_EXCHANGE DIARY_RUST_RECOVERY DIARY_RUST_WRITES DIARY_CORPUS_BACKEND_IMPL DIARY_RUST_EMBEDDING DIARY_RUST_CONFIG DIARY_MAIN; do
   run bash "$K/diary-rollback-switch.sh" "$k"
-  check "S0: diary-rollback-switch.sh rolls back $k" '[ $rc = 0 ] && [ "$(cval "$k")" = - ]'
+  check "S0: diary-rollback-switch.sh rolls back $k (dependents first: no gap, exit 0)" '[ $rc = 0 ] && [ "$(cval "$k")" = - ] && ! grep -q remaining_dependency_gap <<<"$out"'
 done
 check "S0: rolling back all new switches restores .env and override byte for byte" '[ "$(envh)" = "$before" ]'
 run env DRY=1 bash "$K/diary-switch.sh" DIARY_MAIN 1 -
@@ -330,6 +334,72 @@ cp -a "$A/state/diary" "$S/bak_sp/state-diary"
 run bash "$K/rollback-diary.sh" "$S/bak_sp"
 check "PB25 SIGPIPE: rollback-diary.sh removes diary override switch line on >128KB override under pipefail+trap-PIPE" \
   '[ $rc = 0 ] && ! grep -qF "DIARY_RUST_ANSWER:" "$C/docker-compose.override.yml" && ! grep -q "^DIARY_RUST_ANSWER=" "$A/config/.env" && grep -q "rollback-diary=verified" <<<"$out"'
+
+# ---------------- #3251: Diary switch values in the live .env are checked like the web ones ----------------
+setup v3251; cp "$A/config/.env" "$S/env.keep"
+check "#3253: the DIARY_RUST_EMBEDDING row is read by both sides" 'grep -qxF "DIARY_RUST_EMBEDDING ^on\$ both" "$K/diary-switches.txt"'
+check "#3253: every diary-switches.txt row has a known side" '! awk "!/^[[:space:]]*(#|\$)/ && \$3 !~ /^(diary-rs|diary-py|entrypoint|both)\$/ { print; bad=1 } END { exit !bad }" "$K/diary-switches.txt"'
+for good in "DIARY_MAIN=rust" "DIARY_MAIN=" "DIARY_RUST_ANSWER=shadow" "DIARY_RUST_WRITES=$U1" "DIARY_RUST_WRITES=*" "DIARY_RUST_ROUTES=/api/health,/api/day" "DIARY_RUST_INDEX_SUPPORT=1\nDIARY_MAIN=rust" "DIARY_BACKUP_IMPL=rust" "export DIARY_RUST_ANSWER=on"; do
+  cp "$S/env.keep" "$A/config/.env"; printf "$good\n" >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+  check "#3251: check-env-values.sh accepts Diary [${good%%=*}=...] (allowed by its row)" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+done
+for bad in "DIARY_MAIN=1" "DIARY_MAIN=python" "DIARY_RUST_ANSWER=true" "DIARY_RUST_ANSWER= on" 'DIARY_RUST_ANSWER="on"' "DIARY_RUST_WRITES=$U1,$U1" "DIARY_RUST_WRITES=all" "DIARY_RUST_INDEX_SUPPORT=on" "DIARY_BACKUP_IMPL=python3" "DIARY_RUST_EMBEDDING=qa-bad-diary-value"; do
+  cp "$S/env.keep" "$A/config/.env"; printf '%s\n' "$bad" >>"$A/config/.env"; k=${bad%%=*}; run bash "$K/check-env-values.sh" "$A/config/.env"
+  check "#3251: check-env-values.sh refuses Diary [$k=<bad>] by key name, never printing a value" '[ $rc = 1 ] && grep -qF "env_values=REFUSED keys=[$k]" <<<"$out" && ! grep -qF -e qa-bad-diary-value -e "$SECRET" <<<"$out"'
+done
+cp "$S/env.keep" "$A/config/.env"; printf 'DIARY_MAIN=1\nNOEVIA_RUST_DRIVE_TOOLS=true\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "#3251: a bad web and a bad Diary value are named together" '[ $rc = 1 ] && grep -qF "keys=[NOEVIA_RUST_DRIVE_TOOLS DIARY_MAIN]" <<<"$out"'
+cp "$S/env.keep" "$A/config/.env"; printf 'DIARY_RUST_CONFIG=on\nDIARY_RUST_INDEX=on\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "#3251/#3252: a Diary switch on without the one it needs is refused by name" '[ $rc = 1 ] && grep -qF "dependencies=[DIARY_RUST_CONFIG>DIARY_MAIN DIARY_RUST_INDEX>DIARY_RUST_WRITES]" <<<"$out"'
+cp "$S/env.keep" "$A/config/.env"; printf 'DIARY_RUST_LEGACY_STORAGE=1\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "#3251: a native Diary switch without a Rust Diary process is refused" '[ $rc = 1 ] && grep -qF "dependencies=[DIARY_RUST_LEGACY_STORAGE>rust_process]" <<<"$out"'
+cp "$S/env.keep" "$A/config/.env"; mv "$K/diary-switches.txt" "$K/ds.off"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "#3251: check-env-values.sh without diary-switches.txt refuses (exit 64)" '[ $rc = 64 ] && grep -q diary_table_or_env_unreadable <<<"$out"'
+mv "$K/ds.off" "$K/diary-switches.txt"
+cp "$S/env.keep" "$A/config/.env"; printf 'DIARY_RUST_EXCHANGE=qa-bad-diary-value\n' >>"$A/config/.env"; eh=$(envh); run env DRY=1 bash "$K/diary-switch.sh" DIARY_RUST_ANSWER shadow -
+check "#3251: a forward Diary flip refuses a .env with a non-strict Diary switch value (key name only)" '[ $rc != 0 ] && grep -q "switch_error=env_diary_switch_value_not_strict:DIARY_RUST_EXCHANGE" <<<"$out" && ! grep -qF qa-bad-diary-value <<<"$out" && [ "$(envh)" = "$eh" ]'
+run bash "$K/diary-rollback-switch.sh" DIARY_RUST_EXCHANGE
+check "#3251: the bad Diary line still rolls back (rollbacks are never refused on a value)" '[ $rc = 0 ] && [ "$(h "$A/config/.env")" = "$(h "$S/env.keep")" ]'
+
+# ---------------- #3252: a Diary rollback that others depend on warns (exit 3) and still removes ----------------
+setup g3252; before=$(envh); flip DIARY_MAIN rust -; flip DIARY_RUST_CONFIG shadow -
+run bash "$K/diary-rollback-switch.sh" DIARY_MAIN
+check "#3252: rolling back DIARY_MAIN while DIARY_RUST_CONFIG is set removes it, names the gap and exits 3" '[ $rc = 3 ] && grep -q "^WARN remaining_dependency_gap:DIARY_RUST_CONFIG>DIARY_MAIN" <<<"$out" && grep -q "^switch=verified_with_warnings DIARY_MAIN=\[-\].*warnings=\[remaining_dependency_gap:DIARY_RUST_CONFIG>DIARY_MAIN" <<<"$out" && ! grep -q "^DIARY_MAIN=" "$A/config/.env" && [ "$(cval DIARY_MAIN)" = - ]'
+run bash "$K/diary-rollback-switch.sh" DIARY_RUST_CONFIG
+check "#3252: rolling the dependent back next ends clean (exit 0) and both files are as before" '[ $rc = 0 ] && ! grep -q remaining_dependency_gap <<<"$out" && [ "$(envh)" = "$before" ]'
+flip DIARY_MAIN rust -; flip DIARY_RUST_STANDALONE 1 -; run bash "$K/diary-rollback-switch.sh" DIARY_MAIN
+check "#3252: rolling back DIARY_MAIN under DIARY_RUST_STANDALONE warns (exit 3), never refuses" '[ $rc = 3 ] && grep -q "remaining_dependency_gap:DIARY_RUST_STANDALONE>DIARY_MAIN" <<<"$out" && [ "$(cval DIARY_MAIN)" = - ]'
+run bash "$K/diary-rollback-switch.sh" DIARY_RUST_STANDALONE; check "#3252: then DIARY_RUST_STANDALONE rolls back clean" '[ $rc = 0 ] && [ "$(envh)" = "$before" ]'
+flip DIARY_MAIN rust -; flip DIARY_RUST_EMBEDDING on -; flip DIARY_RUST_WRITES "$U1" -; flip DIARY_RUST_RECOVERY on -; flip DIARY_RUST_EXCHANGE on -
+check "#3252 setup: MAIN, EMBEDDING, WRITES, RECOVERY and EXCHANGE on" '[ $rc = 0 ] && [ "$(cval DIARY_RUST_EXCHANGE)" = on ]'
+run bash "$K/diary-rollback-switch.sh" DIARY_RUST_EMBEDDING
+check "#3252: rolling back DIARY_RUST_EMBEDDING while RECOVERY is set warns and names RECOVERY (exit 3)" '[ $rc = 3 ] && grep -q "^WARN remaining_dependency_gap:DIARY_RUST_RECOVERY>DIARY_RUST_EMBEDDING" <<<"$out" && [ "$(cval DIARY_RUST_EMBEDDING)" = - ]'
+run bash "$K/diary-rollback-switch.sh" DIARY_RUST_WRITES
+check "#3252/#3254: rolling back DIARY_RUST_WRITES under RECOVERY warns, never refuses" '[ $rc = 3 ] && grep -q "remaining_dependency_gap:DIARY_RUST_RECOVERY>DIARY_RUST_EMBEDDING,DIARY_RUST_RECOVERY>DIARY_RUST_WRITES" <<<"$out" && [ "$(cval DIARY_RUST_WRITES)" = - ]'
+run bash "$K/diary-rollback-switch.sh" DIARY_RUST_RECOVERY
+check "#3252: rolling back DIARY_RUST_RECOVERY while EXCHANGE is set names EXCHANGE (exit 3)" '[ $rc = 3 ] && grep -q "^WARN remaining_dependency_gap:DIARY_RUST_EXCHANGE>DIARY_RUST_RECOVERY " <<<"$out" && [ "$(cval DIARY_RUST_RECOVERY)" = - ]'
+run bash "$K/diary-rollback-switch.sh" DIARY_RUST_EXCHANGE; r1=$rc; run bash "$K/diary-rollback-switch.sh" DIARY_MAIN
+check "#3252: once the dependents are gone the last rollbacks end clean and the files are as before" '[ $r1 = 0 ] && [ $rc = 0 ] && [ "$(envh)" = "$before" ]'
+flip DIARY_RUST_ANSWER shadow -; flip DIARY_RUST_WORKSPACE_OPS 1 -; run bash "$K/diary-rollback-switch.sh" DIARY_RUST_ANSWER
+check "#3252: rolling back the only Rust-process switch under a native switch names it (exit 3)" '[ $rc = 3 ] && grep -q "remaining_dependency_gap:DIARY_RUST_WORKSPACE_OPS>rust_process" <<<"$out" && [ "$(cval DIARY_RUST_ANSWER)" = - ]'
+
+# ---------------- #3255: an unreadable .env is never "not set" ----------------
+setup u3255; flip DIARY_RUST_ANSWER shadow -; chmod 000 "$A/config/.env"
+if [ -r "$A/config/.env" ]; then echo "skip - #3255 tests need a non-root run (root reads a mode-000 file)"
+else
+  run bash "$K/diary-rollback-switch.sh" DIARY_RUST_ANSWER
+  check "#3255: diary-rollback-switch.sh says the .env is unreadable, not not_set (exit 64)" '[ $rc = 64 ] && grep -q "^switch_error=env_unreadable" <<<"$out" && ! grep -q not_set <<<"$out" && ! grep -qF "$SECRET" <<<"$out"'
+  run env ROLLBACK=1 bash "$K/diary-switch.sh" DIARY_RUST_ANSWER - shadow
+  check "#3255: diary-switch.sh ROLLBACK=1 on an unreadable .env refuses by name (exit 64)" '[ $rc = 64 ] && grep -q "^switch_error=env_unreadable" <<<"$out"'
+  run env DRY=1 bash "$K/diary-switch.sh" DIARY_RUST_INDEX shadow -
+  check "#3255: a forward Diary flip on an unreadable .env refuses by name (exit 64)" '[ $rc = 64 ] && grep -q "^switch_error=env_unreadable" <<<"$out"'
+  mkdir -p "$S/b"; : >"$S/b/manifest-stop.sha"; run bash "$K/rollback-diary.sh" "$S/b"
+  check "#3255: rollback-diary.sh on an unreadable .env refuses by name (exit 64)" '[ $rc = 64 ] && grep -q "^rollback_error=env_unreadable" <<<"$out"'
+  run bash "$K/check-env-values.sh" "$A/config/.env"
+  check "#3255: check-env-values.sh on an unreadable .env exits 64" '[ $rc = 64 ] && grep -qx env_values_error=env_unreadable <<<"$out"'
+  chmod 600 "$A/config/.env"; run bash "$K/diary-rollback-switch.sh" DIARY_RUST_ANSWER
+  check "#3255: readable again, the rollback runs" '[ $rc = 0 ] && [ "$(cval DIARY_RUST_ANSWER)" = - ]'
+fi
 
 echo "release-kit diary: $passes passed, $fails failed"
 [ "$fails" = 0 ]

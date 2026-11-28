@@ -2,7 +2,7 @@
 # Format: KEY ^pattern$ side (diary-rs | diary-py | entrypoint | both). Default is OFF (absent).
 DIARY_MAIN ^rust$ entrypoint
 DIARY_RUST_CONFIG ^(shadow|on)$ diary-rs
-DIARY_RUST_EMBEDDING ^on$ diary-py
+DIARY_RUST_EMBEDDING ^on$ both
 DIARY_RUST_RECOVERY ^on$ diary-rs
 DIARY_RUST_EXCHANGE ^on$ diary-rs
 DIARY_RUST_ANSWER ^(shadow|on)$ diary-py
