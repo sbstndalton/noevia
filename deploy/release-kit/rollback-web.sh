@@ -20,6 +20,13 @@
 # after that fails (the recreate, a check, a dropped session: HUP is ignored and the run is logged in FLIPS_DIR), the
 # same command run again finds the committed files unchanged and finishes the recreate and the checks.
 # Every time it prints comes from the clock.
+# #3081/#3085: with KIT_CUTOVER_PID, accepts the parent cutover.sh's held shared lock on its fd 7 without inheriting
+# lock fds (fds 7/8 must be closed) and allows exactly that one cutover.sh to run. Every runtime call is bounded by
+# kit_bound, and a post-commit failure prints rollback_state beside the resume instruction.
+# #3094: TERM/INT stops and joins any active bounded call (kit_bound_stop) before exiting; nothing is written until the
+# web service is quiescent in the daemon (lib.sh kit_quiet: KIT_QUIET_SINCE from cutover, else this run's start).
+# #3095: egress identity observations require a successful docker inspect with a 64-hex id and non-zero start time on
+# both sides of the operation (fail closed; two failed inspections never compare equal).
 set -euo pipefail; umask 077; trap '' HUP PIPE
 HERE=$(cd -- "$(dirname -- "$0")" && pwd); . "$HERE/lib.sh"; KIT_PREFIX=rollback
 B=${1:?backup dir}; DROP=0; [ "${2:-}" = --drop-unsupported ] && DROP=1; [ -z "${2:-}" ] || [ $DROP = 1 ] || { echo "rollback_error=unknown_option"; exit 64; }
@@ -31,16 +38,48 @@ KID=${CONF_RELEASE_ID:-}; V=${CONF_RELEASE_VERSION:-}; OV=${CONF_ROLLBACK_VERSIO
 RKEYS=${CONF_RELEASE_KEYS:-COWORK_VERSION}; PFILES=${CONF_PREFLIGHT_FILES-check.php,diary-models-check.sh}; TT=${CONF_TARGET_TREE:-$A/releases/$OV}
 [[ ",$RKEYS," == *,COWORK_VERSION,* ]] || { echo rollback_error=release_keys_without_cowork_version; exit 64; }
 ENV=$A/config/.env; PF=$A/tools/preflight; KD=$A/egress-control; BASE=$C/docker-compose.yml; OVR=$C/docker-compose.override.yml
+PROJ=${CONF_PROJECT:-cowork}; QT0=$(kit_epoch)
+# _rb_bound <seconds> <cmd...>: runs <cmd> under kit_bound; KIT_ROLLBACK_BOUND_CAP may only tighten (never raise/disable) a deadline.
+_rb_bound() { local d=$1 c=${KIT_ROLLBACK_BOUND_CAP:-}; shift; [[ "$c" =~ ^[1-9][0-9]*$ ]] && [ "$c" -lt "$d" ] && d=$c; kit_bound "$d" "$@"; }
 die() { echo "rollback_error=$1"; exit 1; }
-install -d -m 0700 "$F"; exec </dev/null > >(tee -p -a "$F/rollback-web-$KID-$(kit_stamp).log") 2>&1
+# #3095: an egress observation counts only when docker inspect succeeded and printed "<64-hex id> <non-zero start time>";
+# three attempts 2 s apart, else the caller fails closed (two failed inspections never compare equal).
+eg_obs() {
+  local o i
+  for i in 1 2 3; do
+    o=$(_rb_bound 15 docker inspect --format '{{.Id}} {{.State.StartedAt}}' "$EG" 2>/dev/null)       && [[ "$o" =~ ^[0-9a-f]{64}\ [0-9][0-9T:.Z+-]+$ ]] && [[ "$o" != *" 0001-01-01T00:00:00Z" ]]       && { printf '%s\n' "$o"; return 0; }
+    [ "$i" = 3 ] || sleep 2
+  done
+  echo "egress_observation_failed container=$EG attempts=3" >&2
+  return 1
+}
+install -d -m 0700 "$F"; exec </dev/null > >(tee -p -a "$F/rollback-web-$KID-$(kit_stamp).log") 2>&1; exec 5>&1
+# Set only once fd 5 exists (an exec onto a missing fd would end the handler before its cleanup).
+trap 'trap "" TERM INT; exec >&5 2>&5; set +e; kit_bound_stop; exit 143' TERM
+trap 'trap "" TERM INT; exec >&5 2>&5; set +e; kit_bound_stop; exit 130' INT
 echo "rollback-web $KID -> ${OV:0:7} dry=${DRY:-0} drop_unsupported=$DROP start $(kit_now)"
 kit_clock rollback || exit 1
-exec 8>>"$F/.switch.lock"; flock -n 8 || die locked_by_a_flip
+if [ -n "${KIT_CUTOVER_PID:-}" ]; then
+  # Automatic rollback of a failed cutover (#3081): the cutover (this script's parent) holds the shared lock on its fd 7
+  # for the whole rollback, so no flip can start between the two. Accepted only from that parent, whose script is cutover.sh.
+  # #3085: this process never holds the lock (kit_bound closed fds 7/8; refused if inherited), so nothing here that outlives
+  # KILL can keep the lock once the cutover has ended.
+  [ "$KIT_CUTOVER_PID" = "$PPID" ] && [ "$(kit_proc_script "$PPID")" = cutover.sh ] || die cutover_parent_mismatch
+  [ ! -e /proc/self/fd/7 ] && [ ! -e /proc/self/fd/8 ] || die cutover_lock_inherited
+  [ /proc/$PPID/fd/7 -ef "$F/.switch.lock" ] && grep -qE '^lock:.*FLOCK +ADVISORY +WRITE ' /proc/$PPID/fdinfo/7 || die cutover_lock_not_held
+  NCUT=1; echo "lock=held_by_the_cutover pid=$PPID (not inherited)"
+else
+  exec 8>>"$F/.switch.lock"; flock -n 8 || die locked_by_a_flip; NCUT=0
+fi
 MARK=$F/rollback-web-$KID.committed; committed=0
-after_commit() { local rc=$?; [ "$committed" = 1 ] && [ "$rc" != 0 ] && echo "rollback_error=after_commit (the files are committed, see $MARK; run the same command again: it resumes with the recreate and the checks; after a recovery by hand delete $MARK*)"; return 0; }
-trap 'after_commit; [ -z "${W:-}" ] || rm -rf "$W"' EXIT
-[ "$(kit_running cutover.sh cutover-diary.sh rollback-diary.sh backup-diary.sh)" = 0 ] || die release_step_running
-[ "$(docker image inspect --format '{{.Id}}' "cowork-web:$OV")" = "$OID" ] || die old_image
+after_commit() {
+  local rc=$1
+  [ "$committed" = 1 ] && [ "$rc" != 0 ]     && echo "rollback_error=after_commit (the files are committed, see $MARK; run the same command again: it resumes with the recreate and the checks; after a recovery by hand delete $MARK*)"     && echo "rollback_state env_COWORK_VERSION=$(env_get "$ENV" COWORK_VERSION) current=$(readlink "$A/current" || true) web_image=$(_rb_bound 10 docker inspect --format '{{.Image}}' "$WEB" 2>/dev/null || echo unknown) $(kit_now)"
+  return 0
+}
+trap 'XRC=$?; after_commit $XRC; [ -z "${W:-}" ] || rm -rf "$W"; rm -f "${KIT_BOUND_LEFT:-}"; exit $XRC' EXIT
+[ "$(kit_running cutover.sh)" = "$NCUT" ] && [ "$(kit_running cutover-diary.sh rollback-diary.sh backup-diary.sh)" = 0 ] || die release_step_running
+[ "$(_rb_bound 15 docker image inspect --format '{{.Id}}' "cowork-web:$OV")" = "$OID" ] || die old_image
 (cd "$B" && sha256sum -c --quiet SHA256SUMS) || die backup_checksums
 [ -f "$ENV.bak.before-$KID" ] || die missing_bak; cmp -s "$ENV.bak.before-$KID" "$B/.env" || die env_bak_mismatch
 for f in ${PFILES//,/ }; do [[ "$f" =~ ^[A-Za-z0-9_.-]+$ ]] && [ -f "$PF.bak.before-$KID/$f" ] || die "missing_pf_bak:$f"; done
@@ -106,35 +145,46 @@ if [ "${DRY:-0}" = 1 ]; then
   echo "DRY: nothing changed, web not recreated $(kit_now)"; exit 0
 fi
 
+# #3094: before any write, wait until the web service is quiescent in the daemon (from KIT_QUIET_SINCE under a cutover, else this run's start).
+qs=$QT0; [ "$NCUT" = 1 ] && [[ "${KIT_QUIET_SINCE:-}" =~ ^[0-9]{9,11}$ ]] && [ "$KIT_QUIET_SINCE" -le "$QT0" ] && qs=$KIT_QUIET_SINCE
+kit_quiet "$PROJ" web "$qs" 180 || die forward_not_quiescent
+
 # ---- commit (the marker first, with the bytes about to be written, so an interrupted run can be resumed) ----
+ego=$(eg_obs) || die egress_inspect_failed_before_commit
 cp -p "$ENV" "$B/.env.pre-rollback"; cp -p "$OVR" "$B/override.pre-rollback.yml"
-docker inspect --format '{{.Id}} {{.State.StartedAt}}' "$EG" >"$MARK.egress" 2>/dev/null || : >"$MARK.egress"
+printf '%s\n' "$ego" >"$MARK.egress"
 printf '%s\n' "$later" >"$MARK.later"; [ $DROP = 1 ] && printf '%s\n' "$unsup" >"$MARK.dropped" || : >"$MARK.dropped"; cp "$W/ovr" "$MARK.ovr"
 { kit_digest "$W/env"; kit_digest "$W/ovr"; } >"$MARK"
 T=$(mktemp "$A/config/.rb.XXXXXX"); cp "$W/env" "$T"; chmod --reference="$ENV" "$T"; chown --reference="$ENV" "$T"; mv -Tf "$T" "$ENV"; committed=1
 if ! cmp -s "$OVR" "$W/ovr"; then TO=$(mktemp "$C/.rb.XXXXXX"); cp "$W/ovr" "$TO"; chmod --reference="$OVR" "$TO"; chown --reference="$OVR" "$TO"; mv -Tf "$TO" "$OVR"; fi
 eg_before=$(cat "$MARK.egress")
 else
+  # #3094: before finishing any write or recreate on resume, wait until the web service is quiescent.
+  qs=$QT0; [ "$NCUT" = 1 ] && [[ "${KIT_QUIET_SINCE:-}" =~ ^[0-9]{9,11}$ ]] && [ "$KIT_QUIET_SINCE" -le "$QT0" ] && qs=$KIT_QUIET_SINCE
+  kit_quiet "$PROJ" web "$qs" 180 || die forward_not_quiescent
   committed=1; later=$(cat "$MARK.later" 2>/dev/null || true); unsup=$(cat "$MARK.dropped" 2>/dev/null || true)
   if [ $RESUME = 2 ]; then TO=$(mktemp "$C/.rb.XXXXXX"); cp "$MARK.ovr" "$TO"; chmod --reference="$OVR" "$TO"; chown --reference="$OVR" "$TO"; mv -Tf "$TO" "$OVR"; echo "override edit finished"; fi
-  # The egress container may have restarted since the interruption (a host reboot): name it, and check from now on.
-  eg_before=$(docker inspect --format '{{.Id}} {{.State.StartedAt}}' "$EG" 2>/dev/null || true)
+  # The egress container may have restarted since the interruption (a host reboot): name it, and check from now on (#3095: fail closed).
+  eg_before=$(eg_obs) || die egress_inspect_failed_on_resume
   [ "$eg_before" = "$(cat "$MARK.egress" 2>/dev/null)" ] || echo "NOTE: $EG restarted or changed since the interrupted run (before this resume; not by it)"
 fi
 for f in ${PFILES//,/ }; do cp -p "$PF.bak.before-$KID/$f" "$PF/$f"; done
 ln -sfnT "$A/releases/$OV" "$A/current.new.$$"; mv -Tf "$A/current.new.$$" "$A/current"
 echo "files committed $(kit_now); web up"
-timeout 300 bash "$PF/up.sh" --env-file "$ENV" --project-directory "$C" -f "$BASE" -f "$OVR" --profile code -- -d --no-build --pull never --no-deps --wait --wait-timeout 150 web
-[ "$(docker inspect --format '{{.Image}}' "$WEB")" = "$OID" ] || die not_old_image
-[ "$(docker inspect --format '{{.State.Health.Status}}' "$WEB")" = healthy ] || die not_healthy
-rd=$(docker exec "$WEB" node -e 'fetch("http://127.0.0.1:8021/api/ready",{signal:AbortSignal.timeout(5000)}).then(r=>r.text()).then(t=>console.log(t))') || rd=
+_rb_bound 300 bash "$PF/up.sh" --env-file "$ENV" --project-directory "$C" -f "$BASE" -f "$OVR" --profile code -- -d --no-build --pull never --no-deps --wait --wait-timeout 150 web
+[ "$(_rb_bound 15 docker inspect --format '{{.Image}}' "$WEB")" = "$OID" ] || die not_old_image
+[ "$(_rb_bound 15 docker inspect --format '{{.State.Health.Status}}' "$WEB")" = healthy ] || die not_healthy
+WS=$(_rb_bound 15 docker inspect --format '{{.State.StartedAt}}' "$WEB") && [[ "$WS" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ ]] || die web_start_time_unreadable
+rd=$(_rb_bound 15 docker exec "$WEB" node -e 'fetch("http://127.0.0.1:8021/api/ready",{signal:AbortSignal.timeout(5000)}).then(r=>r.text()).then(t=>console.log(t))') || rd=
 grep -qF "\"version\":\"$OV\"" <<<"$rd" || die ready_version
-[ "$(docker inspect --format '{{.Id}} {{.State.StartedAt}}' "$EG" 2>/dev/null || true)" = "$eg_before" ] || die egress_changed
-# The old image over the same key directory: its native issuer kept the state and reached the proxy.
-ok=0; for _ in $(seq 1 45); do L=$(docker logs "$WEB" 2>&1) || L=; grep -qF '"event":"egress.control_ready"' <<<"$L" && { ok=1; break; }; sleep 2; done; [ $ok = 1 ] || die old_image_no_control_ready
+[[ "$eg_before" =~ ^[0-9a-f]{64}\ [0-9][0-9T:.Z+-]+$ ]] && [[ "$eg_before" != *" 0001-01-01T00:00:00Z" ]] || die egress_baseline_missing
+eg_now=$(eg_obs) || die egress_inspect_failed_after_up
+[ "$eg_now" = "$eg_before" ] || die egress_changed
+# The old image over the same key directory: its native issuer kept the state and reached the proxy (#3085: 90 s wall-clock bound).
+ok=0; t0=$(kit_epoch); while [ $(( $(kit_epoch) - t0 )) -lt 90 ]; do L=$(_rb_bound 15 docker logs --since "$WS" "$WEB" 2>&1) || L=; grep -qF '"event":"egress.control_ready"' <<<"$L" && { ok=1; break; }; sleep 2; done; [ $ok = 1 ] || die old_image_no_control_ready
 [ "$(stat -c '%u:%g:%a:%h:%F' "$KD/current.key")" = "$(stat -c '%u:%g' "$KD"):440:1:regular file" ] || die key_shape_after_old_image
 [ -d "$KD/issuer" ] && [ -f "$KD/issuer/code-egress-issuer.json" ] || die issuer_state_missing
-OL=$(docker logs "$WEB" 2>&1) || OL=
+OL=$(_rb_bound 30 docker logs --since "$WS" "$WEB" 2>&1) || OL=
 [ "$(grep -F '"event":"egress.issuer_started"' <<<"$OL" | grep -c '"key":"kept"')" = 1 ] || die old_issuer_not_kept
 [ "$(grep -cE '"event":"egress\.(issuer_unavailable|key_superseded|control_rekey_refused|control_rekeyed)"' <<<"$OL" || true)" = 0 ] || die old_issuer_refusal_or_rekey
 if [ -s "$B/key-before.sha256" ]; then [ "$(sha256sum "$KD/current.key" | cut -d' ' -f1)" = "$(cat "$B/key-before.sha256")" ] || die key_changed; fi
