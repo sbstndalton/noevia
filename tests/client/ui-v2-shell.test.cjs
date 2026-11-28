@@ -102,3 +102,45 @@ test('Diary carries no model chip or agent chrome', () => {
   assert.doesNotMatch(diary, /ModelPicker|Composer|StatusDot/);
   assert.match(diary, /Save entry/);
 });
+
+test('every curated preset has a dark and a light palette that meets the contrast floors', () => {
+  const themeTs = fs.readFileSync(path.join(V2, 'shell', 'theme.ts'), 'utf8');
+  const presetList = themeTs.slice(themeTs.indexOf('export const PRESETS'), themeTs.indexOf('] as const;', themeTs.indexOf('export const PRESETS')));
+  const ids = [...presetList.matchAll(/id: '([a-z]+)'/g)].map((m) => m[1]);
+  assert.ok(ids.length >= 10, `expected at least 10 presets, got ${ids.length}`);
+  assert.equal(ids[0], 'burgundy', 'Noevia Burgundy stays the default');
+  for (const id of ids.slice(1)) {
+    for (const mode of ['dark', 'light']) {
+      const sel = `[data-theme="${mode}"][data-preset="${id}"]`;
+      const css = block(sel);
+      const bg = value(css, '--bg');
+      assert.ok(contrast(value(css, '--text'), bg) >= 7, `${sel} --text`);
+      assert.ok(contrast(value(css, '--text-muted'), bg) >= 4.5, `${sel} --text-muted`);
+      assert.ok(contrast(value(css, '--text-subtle'), bg) >= 4.5, `${sel} --text-subtle`);
+      assert.ok(contrast(value(css, '--border-strong'), bg) >= 3, `${sel} --border-strong`);
+      assert.ok(contrast(value(css, '--accent'), bg) >= 3, `${sel} --accent`);
+      assert.ok(contrast(value(css, '--accent-fg'), value(css, '--accent')) >= 4.5, `${sel} --accent-fg`);
+    }
+  }
+});
+
+test('Theme Studio derives roles from four picked colours and the controls map to tokens', () => {
+  const custom = block(':root[data-custom]');
+  for (const role of ['--elevated', '--border', '--border-strong', '--text-muted', '--text-subtle']) {
+    assert.match(custom, new RegExp(`${role}: color-mix\\(`), role);
+  }
+  for (const sel of [':root[data-ambient="off"]', ':root[data-ambient="vivid"]', ':root[data-radius="sharp"]', ':root[data-radius="soft"]',
+    ':root[data-font-ui="system"]', ':root[data-font-ui="geometric"]', ':root[data-font-ui="technical"]',
+    ':root[data-font-display="editorial"]', ':root[data-font-display="sans"]', ':root[data-font-mono="system"]']) {
+    assert.ok(tokens.includes(`${sel} {`), `missing ${sel}`);
+  }
+  assert.match(tokens, /--ambient: color-mix\(in oklab, var\(--accent\) var\(--ambient-pct\)/);
+  assert.match(tokens, /--font-ui: var\(--ui-font\)/);
+  const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsDialog.tsx'), 'utf8');
+  assert.match(settings, /type="color"/);
+  assert.match(settings, /Reset to preset/);
+  assert.match(settings, /Low contrast/);
+  const themeTs = fs.readFileSync(path.join(V2, 'shell', 'theme.ts'), 'utf8');
+  assert.match(themeTs, /usePref<Appearance>\('appearance'/, 'appearance persists in localStorage');
+  assert.match(themeTs, /root\.style\.setProperty\(`--\$\{k\}`/, 'custom colours apply on :root');
+});

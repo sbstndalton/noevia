@@ -36,7 +36,7 @@ export function AppShell() {
   const isMobile = useIsMobile();
   const isTablet = useIsTablet();
   const keyboardOpen = useKeyboardOpen();
-  const [theme, setTheme] = useTheme();
+  const themeState = useTheme();
   const [railCollapsed, setRailCollapsed] = usePref('railCollapsed', false);
   const [inspectorOpen, setInspectorOpen] = usePref('inspectorOpen', true);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -131,7 +131,7 @@ export function AppShell() {
           </>
         )}
 
-        <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} theme={theme} onTheme={setTheme} />
+        <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} themeState={themeState} />
       </ShellContext.Provider>
     </TooltipProvider>
   );

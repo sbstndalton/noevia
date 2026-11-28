@@ -1,21 +1,233 @@
-import { useState } from 'react';
-import { Monitor, Moon, Sun } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { AlertTriangle, Check, Monitor, Moon, RotateCcw, Sun } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog';
 import { Switch } from '../components/ui/switch';
-import type { ThemeChoice } from './theme';
+import {
+  AMBIENTS, CUSTOM_KEYS, DISPLAY_FONTS, MONO_FONTS, PRESETS, RADII, UI_FONTS,
+  contrastIssues, parseHex, readPresetColors,
+  type Appearance, type CustomColors, type ThemeChoice, type useTheme,
+} from './theme';
 
 const CATEGORIES = ['Appearance', 'Account', 'Integrations', 'Privacy'] as const;
+const COLOR_LABELS: Record<(typeof CUSTOM_KEYS)[number], string> = { bg: 'Background', surface: 'Surface', text: 'Text', accent: 'Accent' };
+
+function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <section className="flex flex-col gap-3">
+      <div>
+        <h3 className="text-sm font-medium text-fg">{title}</h3>
+        {hint && <p className="text-xs text-fg-subtle">{hint}</p>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function Segmented<T extends string>({ label, options, value, onChange }: {
+  label: string; options: readonly { id: T; label: string }[]; value: T; onChange: (v: T) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-xs text-fg-muted">{label}</span>
+      <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-1 rounded-lg border border-border bg-surface p-1">
+        {options.map((o) => (
+          <button
+            key={o.id}
+            type="button"
+            role="radio"
+            aria-checked={value === o.id}
+            onClick={() => onChange(o.id)}
+            className={cn(
+              'flex h-8 flex-1 items-center justify-center whitespace-nowrap rounded-md px-3 text-sm text-fg-muted transition-colors duration-fast hover:text-fg',
+              value === o.id && 'bg-elevated font-medium text-fg shadow-raised',
+            )}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ColorField({ label, value, onChange }: { label: string; value: string; onChange: (hex: string) => void }) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  return (
+    <label className="flex items-center gap-3 rounded-lg border border-border bg-surface p-2">
+      <input
+        type="color"
+        aria-label={`${label} colour`}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="size-8 shrink-0 cursor-pointer rounded-md border border-border bg-transparent p-0"
+      />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="text-xs text-fg-muted">{label}</span>
+        <input
+          aria-label={`${label} hex value`}
+          value={draft}
+          spellCheck={false}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            const v = e.target.value.trim();
+            if (parseHex(v)) onChange((v.startsWith('#') ? v : `#${v}`).toLowerCase());
+          }}
+          onBlur={() => setDraft(value)}
+          className="w-full bg-transparent font-mono text-sm text-fg outline-none"
+        />
+      </span>
+    </label>
+  );
+}
+
+function PresetCard({ id, label, mode, active, onPick }: { id: string; label: string; mode: 'light' | 'dark'; active: boolean; onPick: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onPick}
+      className={cn('group flex flex-col gap-2 rounded-lg border border-border p-2 text-left text-sm hover:bg-hover', active && 'border-brand')}
+    >
+      {/* The preview resolves the preset's own tokens: tokens.css [data-theme][data-preset] blocks match any element. */}
+      <span data-theme={mode} data-preset={id} className="flex h-16 w-full flex-col gap-1.5 overflow-hidden rounded-md border border-border bg-bg p-2">
+        <span className="flex items-center gap-1.5">
+          <span className="size-2.5 rounded-full bg-brand" />
+          <span className="h-1.5 w-10 rounded-full bg-fg" />
+        </span>
+        <span className="h-1.5 w-16 rounded-full bg-fg-muted" />
+        <span className="mt-auto flex items-center justify-between rounded-sm bg-surface px-1.5 py-1">
+          <span className="h-1 w-8 rounded-full bg-fg-subtle" />
+          <span className="h-2 w-4 rounded-sm bg-brand" />
+        </span>
+      </span>
+      <span className="flex items-center justify-between gap-2 px-0.5">
+        <span className="truncate">{label}</span>
+        {active && <Check className="size-3.5 shrink-0 text-brand" strokeWidth={2} />}
+      </span>
+    </button>
+  );
+}
+
+function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme> }) {
+  const { theme, setTheme, appearance, setAppearance, mode } = themeState;
+  const set = <K extends keyof Appearance>(key: K, v: Appearance[K]) => setAppearance({ ...appearance, [key]: v });
+  const custom = appearance.custom;
+  const current: CustomColors | null = custom ?? readPresetColors(appearance.preset, mode);
+  const issues = custom ? contrastIssues(custom) : [];
+  const editColor = (key: keyof CustomColors, hex: string) => {
+    const base = custom ?? current;
+    if (base) setAppearance({ ...appearance, custom: { ...base, [key]: hex } });
+  };
+
+  return (
+    <>
+      <Section title="Mode" hint={custom ? 'Custom colours choose light or dark from your background.' : undefined}>
+        <div className="grid grid-cols-3 gap-3">
+          {([
+            ['system', 'System', Monitor],
+            ['light', 'Light', Sun],
+            ['dark', 'Dark', Moon],
+          ] as const).map(([id, label, Icon]) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={theme === id}
+              onClick={() => {
+                if (custom) setAppearance({ ...appearance, custom: null });
+                setTheme(id as ThemeChoice);
+              }}
+              className={cn(
+                'flex flex-col items-center gap-2 rounded-lg border border-border p-4 text-sm hover:bg-hover',
+                theme === id && custom === null && 'border-brand',
+              )}
+            >
+              <Icon className="size-5 text-fg-muted" strokeWidth={1.75} />
+              {label}
+            </button>
+          ))}
+        </div>
+      </Section>
+
+      <Section title="Theme" hint="Each preset has a light and a dark version, and follows the mode above.">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+          {PRESETS.map((p) => (
+            <PresetCard
+              key={p.id}
+              id={p.id}
+              label={p.label}
+              mode={mode}
+              active={custom === null && appearance.preset === p.id}
+              onPick={() => setAppearance({ ...appearance, preset: p.id, custom: null })}
+            />
+          ))}
+        </div>
+      </Section>
+
+      <Section title="Theme Studio" hint="Pick four colours; borders, raised surfaces, secondary text and the glow are derived.">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {CUSTOM_KEYS.map((k) => (
+            <ColorField key={k} label={COLOR_LABELS[k]} value={current?.[k] ?? ''} onChange={(hex) => editColor(k, hex)} />
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {custom ? (
+            issues.length ? (
+              <span role="status" className="inline-flex items-center gap-1.5 rounded-full border border-warning px-2.5 py-0.5 text-xs text-warning">
+                <AlertTriangle className="size-3.5" strokeWidth={2} />
+                Low contrast: {issues.map((i) => `${i.label.toLowerCase()} ${i.ratio.toFixed(1)}:1 (needs ${i.floor}:1)`).join(' · ')}
+              </span>
+            ) : (
+              <span role="status" className="inline-flex items-center gap-1.5 rounded-full border border-success px-2.5 py-0.5 text-xs text-success">
+                <Check className="size-3.5" strokeWidth={2} /> Readable contrast
+              </span>
+            )
+          ) : (
+            <span className="text-xs text-fg-subtle">Showing {PRESETS.find((p) => p.id === appearance.preset)?.label}. Change a colour to start a custom theme.</span>
+          )}
+          <button
+            type="button"
+            disabled={!custom}
+            onClick={() => set('custom', null)}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-3 text-sm text-fg-muted hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-50"
+          >
+            <RotateCcw className="size-3.5" strokeWidth={1.75} /> Reset to preset
+          </button>
+        </div>
+      </Section>
+
+      <Section title="Typography">
+        <Segmented label="UI font" options={UI_FONTS} value={appearance.fontUi} onChange={(v) => set('fontUi', v)} />
+        <Segmented label="Display and Diary font" options={DISPLAY_FONTS} value={appearance.fontDisplay} onChange={(v) => set('fontDisplay', v)} />
+        <Segmented label="Code font" options={MONO_FONTS} value={appearance.fontMono} onChange={(v) => set('fontMono', v)} />
+      </Section>
+
+      <Section title="Surface">
+        <Segmented label="Ambient glow" options={AMBIENTS} value={appearance.ambient} onChange={(v) => set('ambient', v)} />
+        <Segmented label="Corner radius" options={RADII} value={appearance.radius} onChange={(v) => set('radius', v)} />
+      </Section>
+
+      <label className="flex items-center justify-between gap-4 text-sm">
+        <span>
+          Reduce motion
+          <span className="block text-xs text-fg-subtle">Follows your system setting until changed</span>
+        </span>
+        <Switch aria-label="Reduce motion" />
+      </label>
+    </>
+  );
+}
 
 // Settings is a dialog (C6), not a route: no Settings-to-detour loops.
 export function SettingsDialog({
-  open, onOpenChange, theme, onTheme,
-}: { open: boolean; onOpenChange: (o: boolean) => void; theme: ThemeChoice; onTheme: (t: ThemeChoice) => void }) {
+  open, onOpenChange, themeState,
+}: { open: boolean; onOpenChange: (o: boolean) => void; themeState: ReturnType<typeof useTheme> }) {
   const [cat, setCat] = useState<(typeof CATEGORIES)[number]>('Appearance');
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-3xl gap-0 overflow-hidden p-0">
-        <div className="flex min-h-96 flex-col md:flex-row">
+      <DialogContent className="max-h-sheet max-w-3xl gap-0 overflow-hidden p-0">
+        <div className="flex min-h-0 flex-1 flex-col md:min-h-96 md:flex-row">
           <div className="flex shrink-0 flex-row gap-0.5 overflow-x-auto bg-surface p-2 md:w-48 md:flex-col">
             {CATEGORIES.map((c) => (
               <button
@@ -28,40 +240,11 @@ export function SettingsDialog({
               </button>
             ))}
           </div>
-          <div className="flex flex-1 flex-col gap-6 p-6">
+          <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-6">
             <DialogTitle>{cat}</DialogTitle>
             <DialogDescription className="sr-only">{cat} settings</DialogDescription>
             {cat === 'Appearance' ? (
-              <>
-                <div className="grid grid-cols-3 gap-3">
-                  {([
-                    ['system', 'System', Monitor],
-                    ['light', 'Light', Sun],
-                    ['dark', 'Dark', Moon],
-                  ] as const).map(([id, label, Icon]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      aria-pressed={theme === id}
-                      onClick={() => onTheme(id)}
-                      className={cn(
-                        'flex flex-col items-center gap-2 rounded-lg border border-border p-4 text-sm hover:bg-hover',
-                        theme === id && 'border-brand',
-                      )}
-                    >
-                      <Icon className="size-5 text-fg-muted" strokeWidth={1.75} />
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <label className="flex items-center justify-between gap-4 text-sm">
-                  <span>
-                    Reduce motion
-                    <span className="block text-xs text-fg-subtle">Follows your system setting until changed</span>
-                  </span>
-                  <Switch aria-label="Reduce motion" />
-                </label>
-              </>
+              <AppearancePane themeState={themeState} />
             ) : (
               <p className="text-sm text-fg-muted">{cat} settings move here in Phase 2 (connectors, MCP, skills and provider sign-in live under Integrations).</p>
             )}
