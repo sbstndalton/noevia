@@ -859,9 +859,10 @@ pub struct NativeIo {
     node: NodeBridge,
     budget: Mutex<Option<f64>>,
     journal_dir: Option<PathBuf>,
-    retries: Mutex<std::collections::HashMap<String, (tokio::time::Instant, u32)>>,
+    retries: Mutex<std::collections::HashMap<String, (Duration, u32)>>,
     log: Arc<dyn Fn(&str) + Send + Sync>,
     clock: Arc<dyn Fn() -> f64 + Send + Sync>,
+    retry_clock: Arc<dyn Fn() -> Duration + Send + Sync>,
 }
 
 impl NativeIo {
@@ -906,6 +907,7 @@ impl NativeIo {
             get("NOEVIA_PROJECT_STORE_TOKEN").as_deref(),
         )?
         .with_budget_source(maint.inference_budget.clone());
+        let monotonic = tokio::time::Instant::now();
         Ok(Some(NativeIo {
             gate: maint.gate.clone(),
             maint: Arc::clone(&maint),
@@ -927,6 +929,7 @@ impl NativeIo {
                     .map(|d| d.as_millis() as f64)
                     .unwrap_or(0.0)
             }),
+            retry_clock: Arc::new(move || monotonic.elapsed()),
         }))
     }
 
@@ -945,6 +948,12 @@ impl NativeIo {
         self.clock = clock;
         self
     }
+
+    /// Monotonic clock driving quarantine retry backoff (elapsed time since construction by default).
+    pub fn with_retry_clock(mut self, clock: Arc<dyn Fn() -> Duration + Send + Sync>) -> NativeIo {
+        self.retry_clock = clock;
+        self
+    }
 }
 
 impl NativeIo {
@@ -960,7 +969,7 @@ impl NativeIo {
             return false;
         };
         let was_recorded = entry.recorded;
-        let now = tokio::time::Instant::now();
+        let now = (self.retry_clock)();
         if self
             .retries
             .lock()
@@ -998,7 +1007,7 @@ impl NativeIo {
             retries.insert(
                 entry.model.clone(),
                 (
-                    tokio::time::Instant::now() + delay,
+                    (self.retry_clock)().saturating_add(delay),
                     attempt.saturating_add(1),
                 ),
             );

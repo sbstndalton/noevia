@@ -2722,9 +2722,6 @@ fn skills_of(v: &JValue) -> Option<Vec<Skill>> {
         .collect()
 }
 
-/// Resolves once the client has gone (the response body dropped).
-/// Sends a request, bounding only the connect and the response headers by `first_byte_ms` (the body is
-/// never cut by it, unlike reqwest's total `timeout`).
 /// The gate's lease header (inference-gate-client.cjs `LEASE_HEADER`) and refusal-code header
 /// (`REFUSAL_HEADER`).
 const LEASE_HEADER: &str = "x-noevia-lease";
@@ -2765,6 +2762,8 @@ where
     }
 }
 
+/// Sends a request, bounding only the connect and the response headers by `first_byte_ms` (the body is
+/// never cut by it, unlike reqwest's total `timeout`).
 async fn send_bounded(
     r: reqwest::RequestBuilder,
     first_byte_ms: Option<u64>,
@@ -2792,6 +2791,7 @@ async fn chunk_within(
     }
 }
 
+/// Resolves once the client has gone (the response body dropped).
 async fn closed(tx: &mpsc::UnboundedSender<Bytes>) {
     tx.closed().await;
 }

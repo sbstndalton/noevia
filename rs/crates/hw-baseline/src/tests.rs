@@ -460,6 +460,89 @@ fn same_input_same_output() {
     }
 }
 
+/// noevia#3074: when no GPU tier reaches the useful context but the weights fit in under half of
+/// GPU memory, the GPU+RAM path uses `gpu_total - weights` for KV instead of capping KV at half
+/// the GPU memory, so baseline context is not undersized.
+#[test]
+fn gpu_ram_path_uses_full_kv_room_when_weights_fit_on_gpu() {
+    // One 24 GiB card: usable = 24576 - 1474 = 23102 MiB, gpu_total = 23102 - 768 = 22334 MiB.
+    // Half of gpu_total is 11167 MiB; with ~3 GiB weights, gpu_total - weights is ~19262 MiB.
+    let h = host(vec![gpu(0, 24 * GIB, 24 * GIB, 4, 16)]);
+    // Large-KV, small-weights model: 128 layers, 32 KV heads, head_dim 128 -> ~1.0625 MiB/token q8_0.
+    // At 32768 (useful), q8_0 KV is 34816 MiB (> 19266 MiB, so all-GPU tier does not match).
+    // At 16384, q8_0 KV is 17408 MiB: exceeds gpu_total / 2 (11169 MiB), fits gpu_total - weights
+    // (19266 MiB). Under the old half-GPU cap this dropped to 8192.
+    let m = ModelFacts {
+        arch: "llama".into(),
+        file_bytes: 3 * (1u64 << 30),
+        block_count: 128,
+        context_length: 65536,
+        embedding_length: 4096,
+        head_count: 32,
+        head_count_kv: 32,
+        ..ModelFacts::default()
+    };
+    let b = baseline(&h, &m, None);
+    assert!(b.fits, "{b:?}");
+    assert_eq!(b.offload, Offload::Full { n_gpu_layers: 129 });
+    assert!(b.kv_on_gpu, "{b:?}");
+    assert_eq!(
+        b.ctx, 16384,
+        "should use gpu_total - weights, not gpu_total / 2: {b:?}"
+    );
+    let gpu_total = b.estimate.gpu_usable_mib - COMPUTE_GPU_MIB;
+    assert!(
+        b.estimate.kv_mib > gpu_total / 2.0,
+        "KV should exceed half of GPU memory when weights fit: {:?}",
+        b.estimate
+    );
+    assert!(
+        b.estimate.gpu_mib <= b.estimate.gpu_usable_mib + 0.01,
+        "must not overshoot usable GPU memory: {:?}",
+        b.estimate
+    );
+    assert!(
+        why(&b, "kv").contains("left after weights"),
+        "unexpected kv reason: {}",
+        why(&b, "kv")
+    );
+    assert_eq!(
+        b.reason("offload").map(|r| r.value.as_str()),
+        Some("all 129 layers on GPU")
+    );
+}
+
+/// noevia#3074: when weights do not fit beside KV on GPU and must spill to RAM, the half-GPU KV
+/// cap and offload placement stay unchanged.
+#[test]
+fn gpu_ram_path_keeps_half_gpu_cap_when_weights_spill_to_ram() {
+    // 16 GiB card + 32 GiB dense model -> partial offload to RAM.
+    let h = host(vec![gpu(0, 16 * GIB, 16 * GIB, 4, 16)]);
+    let mut m = dense_9b();
+    m.file_bytes = 32 * (1u64 << 30);
+    let b = baseline(&h, &m, None);
+    assert!(b.fits, "{b:?}");
+    assert!(
+        matches!(b.offload, Offload::Partial { n_gpu_layers } if n_gpu_layers > 0 && n_gpu_layers < m.block_count),
+        "expected partial offload: {:?}",
+        b.offload
+    );
+    assert!(b.kv_on_gpu);
+    let gpu_total = b.estimate.gpu_usable_mib - COMPUTE_GPU_MIB;
+    assert!(
+        b.estimate.kv_mib <= gpu_total / 2.0 + 0.01,
+        "KV must remain capped at half GPU memory when weights spill: {:?}",
+        b.estimate
+    );
+    assert!(why(&b, "kv").contains("half the GPU memory"));
+    assert!(
+        b.reason("offload")
+            .is_some_and(|r| !r.value.contains("Partial {")),
+        "offload reason value should not be Debug format: {:?}",
+        b.reason("offload")
+    );
+}
+
 const SAMPLING_FLAGS: [&str; 8] = [
     "--temp",
     "--top-k",

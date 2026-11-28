@@ -45,7 +45,35 @@ fn free_port() -> u16 {
 }
 
 fn port_open(port: u16) -> bool {
-    TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(200)).is_ok()
+    let Ok(c) =
+        TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(200))
+    else {
+        return false;
+    };
+    // Reject Linux loopback TCP self-connect where the kernel chose `port` as our own source port.
+    c.local_addr().ok() != c.peer_addr().ok()
+}
+
+/// Whether a `fake_backend.py` belonging to this harness (`FAKE_BACKEND_TAG`) is listening on `port`.
+/// Checking the harness tag on `/health` avoids false positives from both TCP loopback self-connects
+/// and unrelated parallel test binaries reusing an unbound ephemeral port (noevia#3088).
+fn backend_running_with_tag(port: u16, tag: &str) -> bool {
+    use std::io::{Read, Write};
+    let Ok(mut c) =
+        TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(200))
+    else {
+        return false;
+    };
+    if c.local_addr().ok() == c.peer_addr().ok() {
+        return false;
+    }
+    let _ = c.set_read_timeout(Some(Duration::from_millis(500)));
+    if c.write_all(b"GET /health HTTP/1.0\r\n\r\n").is_err() {
+        return false;
+    }
+    let mut buf = String::new();
+    let _ = c.read_to_string(&mut buf);
+    buf.starts_with("HTTP/1.") && buf.contains(tag)
 }
 
 fn router_answers(port: u16) -> bool {
@@ -75,6 +103,7 @@ async fn eventually(what: &str, limit: Duration, mut f: impl FnMut() -> bool) {
 
 struct Harness {
     dir: tempfile::TempDir,
+    tag: String,
     port: u16,
     pa: u16,
     pb: u16,
@@ -148,8 +177,10 @@ proxy = "http://127.0.0.1:1"
         );
         std::fs::write(dir.path().join("r.toml"), cfg).unwrap();
         std::fs::create_dir_all(dir.path().join("docker")).unwrap();
+        let tag = format!("noevia-router-test-{}-{port}", std::process::id());
         let mut h = Harness {
             dir,
+            tag,
             port,
             pa,
             pb,
@@ -169,6 +200,7 @@ proxy = "http://127.0.0.1:1"
             .arg("--logdir")
             .arg(self.logdir())
             .env("FAKE_DOCKER_DIR", self.docker_dir())
+            .env("FAKE_BACKEND_TAG", &self.tag)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(err)
@@ -268,15 +300,27 @@ proxy = "http://127.0.0.1:1"
         }
     }
 
+    fn backend_running(&self, port: u16) -> bool {
+        backend_running_with_tag(port, &self.tag)
+    }
+
     /// The prototype's tearDown: stop the router, then no backend may be left listening.
     fn finish(mut self) {
         self.terminate();
+        let events = self.events();
+        if let Some(shutdown) = events.iter().rev().find(|e| e["kind"] == "shutdown") {
+            assert_eq!(
+                shutdown["stuck_process_groups"],
+                json!([]),
+                "backend process group survived router shutdown\n{}\n{events:#?}",
+                self.router_err(),
+            );
+        }
         for p in [self.pa, self.pb, self.pc] {
             assert!(
-                !port_open(p),
-                "backend on {p} left running after router stop\n{}\n{:#?}",
+                !self.backend_running(p),
+                "backend on {p} left running after router stop\n{}\n{events:#?}",
                 self.router_err(),
-                self.events()
             );
         }
     }
@@ -348,17 +392,20 @@ async fn route_alias_and_swap() {
     let (s, d) = h.chat("a", "one", false).await;
     assert_eq!(s, 200);
     assert!(d.contains("A: one"), "{d}");
-    assert!(port_open(h.pa));
+    assert!(h.backend_running(h.pa));
     let (s, d) = h.chat("moe-b", "two", false).await;
     assert_eq!(s, 200);
     assert!(
         d.contains("B: two") && d.contains("model=upstream-b"),
         "upstream_model rewrite: {d}"
     );
-    assert!(!port_open(h.pa), "previous backend still up after swap");
+    assert!(
+        !h.backend_running(h.pa),
+        "previous backend still up after swap"
+    );
     let (_, d) = h.chat("dense-a", "three", false).await;
     assert!(d.contains("A: three"));
-    assert!(!port_open(h.pb));
+    assert!(!h.backend_running(h.pb));
     let swaps = h.swaps().await;
     let pairs: Vec<(Value, Value)> = swaps
         .iter()
@@ -504,12 +551,12 @@ async fn unload_and_ttl() {
         serde_json::from_str::<Value>(&d).unwrap()["unloaded"],
         "dense-a"
     );
-    assert!(!port_open(h.pa));
+    assert!(!h.backend_running(h.pa));
     h.chat("short-ttl", "x", false).await;
-    assert!(port_open(h.pc));
+    assert!(h.backend_running(h.pc));
     tokio::time::sleep(Duration::from_millis(4500)).await;
     assert!(h.status().await["loaded"].is_null());
-    assert!(!port_open(h.pc));
+    assert!(!h.backend_running(h.pc));
     h.finish();
 }
 
@@ -517,9 +564,9 @@ async fn unload_and_ttl() {
 async fn router_sigterm_stops_backend() {
     let mut h = Harness::start("", "").await;
     h.chat("dense-a", "x", false).await;
-    assert!(port_open(h.pa));
+    assert!(h.backend_running(h.pa));
     h.terminate();
-    assert!(!port_open(h.pa));
+    assert!(!h.backend_running(h.pa));
     assert!(h
         .events()
         .iter()
@@ -626,9 +673,10 @@ async fn client_abort_mid_stream_does_not_wedge() {
         .await
         .expect("swap after abort wedged");
     assert_eq!(s, 200, "{d}");
-    assert!(!port_open(pe));
+    assert!(!h.backend_running(pe));
+    let tag = h.tag.clone();
     h.finish();
-    assert!(!port_open(pe));
+    assert!(!backend_running_with_tag(pe, &tag));
 }
 
 /// Requests that arrive while a swap is in progress wait for it and share it: one swap, all
@@ -711,7 +759,10 @@ async fn never_healthy_backend_times_out() {
     assert_eq!(s, 503);
     assert!(d.contains("not ready after 2s"), "{d}");
     assert!(t0.elapsed() < Duration::from_secs(12), "{:?}", t0.elapsed());
-    assert!(!port_open(pn), "the unhealthy backend was left running");
+    assert!(
+        !h.backend_running(pn),
+        "the unhealthy backend was left running"
+    );
     let swap = h.swaps().await.pop().unwrap();
     assert!(
         swap["failed_stop_s"].is_number() && swap["error"].as_str().unwrap().contains("never"),
@@ -752,7 +803,7 @@ async fn stuck_container_refuses_swap() {
     assert_eq!(s, 503, "{d}");
     assert!(d.contains("nrouter-test") && d.contains("refusing"), "{d}");
     assert!(
-        !port_open(h.pa),
+        !h.backend_running(h.pa),
         "the next backend was started while the old container remained"
     );
     let st = h.status().await;
@@ -802,7 +853,7 @@ async fn ttl_unload_after_idle_only() {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(!port_open(h.pc));
+    assert!(!h.backend_running(h.pc));
     let last = h.swaps().await.pop().unwrap();
     assert_eq!(
         (last["from"].as_str(), last["reason"].as_str()),
@@ -846,7 +897,7 @@ async fn gpu_lock_held_while_loaded() {
     let (s, d) = h.chat("dense-a", "x", false).await;
     assert_eq!(s, 503);
     assert!(d.contains("held by another job"), "{d}");
-    assert!(!port_open(h.pa));
+    assert!(!h.backend_running(h.pa));
     drop(other);
     let (s, _) = h.chat("dense-a", "x", false).await;
     assert_eq!(s, 200);
@@ -865,7 +916,7 @@ async fn stop_escalates_to_sigkill() {
     let h = Harness::start("", &extra).await;
     assert_eq!(h.chat("stubborn", "x", false).await.0, 200);
     assert_eq!(h.chat("dense-a", "x", false).await.0, 200);
-    assert!(!port_open(pk));
+    assert!(!h.backend_running(pk));
     let swap = h.swaps().await.pop().unwrap();
     assert_eq!(
         swap["stop_signals"],
@@ -921,7 +972,7 @@ async fn hung_upstream_frees_its_lease() {
     assert_eq!(h.status().await["inflight"], 0);
     let (s, _) = h.chat("dense-a", "x", false).await;
     assert_eq!(s, 200);
-    assert!(!port_open(ph));
+    assert!(!h.backend_running(ph));
     h.finish();
 }
 
@@ -950,11 +1001,12 @@ async fn sigterm_during_stop_never_starts_the_next_backend() {
     assert_eq!(h.status().await["swapping"], true);
     let watcher = {
         let pa = h.pa;
+        let tag = h.tag.clone();
         std::thread::spawn(move || {
             let t0 = Instant::now();
             let mut opened = false;
             while t0.elapsed() < Duration::from_secs(8) {
-                opened |= port_open(pa);
+                opened |= backend_running_with_tag(pa, &tag);
                 std::thread::sleep(Duration::from_millis(50));
             }
             opened
@@ -969,6 +1021,12 @@ async fn sigterm_during_stop_never_starts_the_next_backend() {
         h.router_err(),
         h.events()
     );
-    assert!(!port_open(pw));
+    assert!(
+        !h.logdir().join("backend-dense-a.log").exists(),
+        "the next backend process was spawned during shutdown\n{}\n{:?}",
+        h.router_err(),
+        h.events()
+    );
+    assert!(!h.backend_running(pw));
     h.finish();
 }

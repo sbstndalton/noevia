@@ -82,6 +82,8 @@ struct Script {
     left: Mutex<bool>,
     events: Mutex<Vec<String>>,
     requests: Mutex<Vec<EngineRequest>>,
+    read_timeouts: Mutex<Vec<Option<u64>>>,
+    header_wait_ms: f64,
     stores: Mutex<Vec<JValue>>,
     files: Mutex<BTreeMap<String, String>>,
     bridge: Mutex<Vec<JValue>>,
@@ -204,6 +206,8 @@ impl Script {
             left: Mutex::new(false),
             events: Mutex::new(Vec::new()),
             requests: Mutex::new(Vec::new()),
+            read_timeouts: Mutex::new(Vec::new()),
+            header_wait_ms: 0.0,
             stores: Mutex::new(Vec::new()),
             files: Mutex::new(seeded),
             bridge: Mutex::new(recorded_bridge),
@@ -395,6 +399,9 @@ impl Host for Script {
 
     async fn request(&self, request: &EngineRequest) -> Result<Answer<Body>, String> {
         self.requests.lock().unwrap().push(request.clone());
+        if self.header_wait_ms > 0.0 {
+            *self.clock.lock().unwrap() += self.header_wait_ms;
+        }
         if self.down.contains(&"engine-hang") {
             // An engine that accepts the connection and never answers: only a deadline ends the wait.
             assert!(
@@ -449,6 +456,7 @@ impl Host for Script {
     }
 
     async fn read(&self, body: &mut Body, idle_ms: Option<u64>) -> Read {
+        self.read_timeouts.lock().unwrap().push(idle_ms);
         if *self.left.lock().unwrap() {
             return Read::Aborted;
         }
@@ -1983,4 +1991,68 @@ fn an_engine_that_never_answers_ends_the_turn_at_the_deadline() {
             assert_eq!(r.timeout_ms, None, "{down}");
         }
     }
+}
+
+/// noevia#3087: connect+headers and the wait for the first stream chunk share one first-byte
+/// budget (`2 * stream_idle_ms`) rather than applying the full bound twice before first output.
+#[test]
+fn first_byte_bound_carries_remaining_budget_into_first_chunk() {
+    let f = fixture();
+    let JValue::Arr(cases) = f.get("cases") else {
+        panic!()
+    };
+    let case = cases
+        .iter()
+        .find(|c| c.get("name").as_str() == Some("plain"))
+        .unwrap();
+    let prepared =
+        Prepared::read(case.get("handoff").get("prepared")).unwrap_or_else(|e| panic!("{e:?}"));
+    let idle = prepared.stream_idle_ms as u64;
+    let first_byte = idle * 2;
+    assert!(idle > 0);
+
+    let helpers = Helpers {
+        clean_search_args: &|n, a| chat_turn::helpers::clean_search_args(n, a).into_owned(),
+        announces_tool_action: &chat_turn::helpers::announces_tool_action,
+        announced_note: chat_turn::helpers::ANNOUNCED_NOTE,
+        reduce_tool_result: &|text, cap| chat_turn::reduce::reduce_tool_result(text, cap).text,
+        source_links: &chat_turn::helpers::source_links,
+        fallback_text: &|s| chat_turn::helpers::fallback_text(s),
+        final_answer_note: chat_turn::helpers::FINAL_ANSWER_NOTE,
+        tool_result_cap: 8000,
+    };
+    let process = Process::default();
+
+    // 1. Headers consume 75% of the first-byte budget -> first read gets only the remaining 25%,
+    // and subsequent reads after the first chunk switch to the per-chunk idle bound.
+    let spent = first_byte * 3 / 4;
+    let mut script = Script::new(case.clone());
+    script.header_wait_ms = spent as f64;
+    let _ = block_on(native::run(&script, &process, &helpers, &prepared));
+    let timeouts = script.read_timeouts.lock().unwrap().clone();
+    assert!(
+        timeouts.len() >= 2,
+        "expected first-chunk read and subsequent idle read: {timeouts:?}"
+    );
+    assert_eq!(
+        timeouts[0],
+        Some(first_byte - spent),
+        "first chunk wait must receive only the remaining first-byte budget"
+    );
+    assert_eq!(
+        timeouts[1],
+        Some(idle),
+        "reads after first output must use the stream idle limit"
+    );
+
+    // 2. Headers consume the full first-byte budget -> first chunk read gets 0 ms (no second full wait).
+    let mut script_full = Script::new(case.clone());
+    script_full.header_wait_ms = first_byte as f64;
+    let _ = block_on(native::run(&script_full, &process, &helpers, &prepared));
+    let timeouts_full = script_full.read_timeouts.lock().unwrap().clone();
+    assert_eq!(
+        timeouts_full.first().copied().flatten(),
+        Some(0),
+        "no extra first-byte window may be granted after headers exhaust the budget"
+    );
 }

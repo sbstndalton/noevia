@@ -23,6 +23,24 @@ pub(crate) struct Answer<B> {
     /// The first 64 KiB of a failed answer, read once (Node reads clones of it).
     pub detail: Option<String>,
     pub built: Built,
+    /// Remaining first-byte budget (ms) carried from connect+headers into the first stream chunk read.
+    pub first_chunk_ms: Option<u64>,
+}
+
+/// Remaining first-byte budget (ms) after connect+headers took `elapsed_ms`, so connect+headers
+/// and the first stream chunk together share one `first_byte_ms` bound (noevia#3087).
+pub(crate) fn remaining_first_byte_ms(budget_ms: Option<u64>, elapsed_ms: f64) -> Option<u64> {
+    let budget = budget_ms?;
+    if !elapsed_ms.is_finite() || elapsed_ms <= 0.0 {
+        return Some(budget);
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let spent = if elapsed_ms >= budget as f64 {
+        budget
+    } else {
+        elapsed_ms as u64
+    };
+    Some(budget.saturating_sub(spent))
 }
 
 /// How a round's stream ended.
@@ -65,10 +83,11 @@ impl<H: Host> Turn<'_, H> {
             .await
     }
 
-    /// The first-byte limit of a round (#2982): twice the stream's idle limit, its own and larger because a
-    /// long prefill may send nothing for a while (#1585). It bounds the connect and the response headers and
-    /// the wait for a stream's first chunk, nothing after. Not in chat.cjs, whose idle clock starts only after
-    /// the first output: a recorded difference. None: no limit.
+    /// The first-byte limit of a round (#2982, #3087): twice the stream's idle limit, its own and larger
+    /// because a long prefill may send nothing for a while (#1585). It bounds the connect, response headers,
+    /// and wait for a stream's first chunk together (the remaining budget after headers carries into the
+    /// first chunk read), nothing after. Not in chat.cjs, whose idle clock starts only after the first
+    /// output: a recorded difference. None: no limit.
     // u64 from f64: a duration in milliseconds.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub(crate) fn first_byte_ms(&self) -> Option<u64> {
@@ -98,6 +117,7 @@ impl<H: Host> Turn<'_, H> {
             effort::build(body, provider, model, effort, cap, &rejected)
         };
         let stream = built.request.get("stream") == &JValue::Bool(true);
+        let mut send_started = self.host.now_ms();
         let mut answer = self
             .send(&built.request, stream, timeout_ms, first_byte_ms)
             .await?;
@@ -124,15 +144,19 @@ impl<H: Host> Turn<'_, H> {
                     body: None,
                     detail: Some(text),
                     built,
+                    first_chunk_ms: None,
                 });
             };
             if report {
                 self.host.emit(&event("warning", vec![("text", js::s(w))]));
             }
+            send_started = self.host.now_ms();
             answer = self
                 .send(&built.request, stream, timeout_ms, first_byte_ms)
                 .await?;
         }
+        let first_chunk_ms =
+            remaining_first_byte_ms(first_byte_ms, self.host.now_ms() - send_started);
         if report {
             self.host.emit(&effort::meta_event(&built, effort));
         }
@@ -144,6 +168,7 @@ impl<H: Host> Turn<'_, H> {
                 body: None,
                 detail: Some(text),
                 built,
+                first_chunk_ms: None,
             });
         }
         Ok(Answer {
@@ -152,6 +177,7 @@ impl<H: Host> Turn<'_, H> {
             body: Some(answer.body),
             detail: None,
             built,
+            first_chunk_ms,
         })
     }
 
@@ -205,6 +231,7 @@ impl<H: Host> Turn<'_, H> {
         body: H::Body,
         built: &Built,
         round: &mut Round,
+        first_chunk_ms: Option<u64>,
     ) -> StreamEnd {
         let idle = (self.p.stream_idle_ms > 0.0).then_some(self.p.stream_idle_ms);
         let mut cap = built
@@ -212,7 +239,7 @@ impl<H: Host> Turn<'_, H> {
             .filter(|_| !built.answer_directly)
             .map(Cap::new);
         let mut lines = Lines::new();
-        let first = self.first_byte_ms();
+        let first = first_chunk_ms;
         let mut started = false;
         let mut current = Some(body);
         loop {
@@ -513,4 +540,24 @@ impl<H: Host> Turn<'_, H> {
 
 fn cut_warning(cut: Cut) -> &'static str {
     cut.warning()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::remaining_first_byte_ms;
+
+    #[test]
+    fn remaining_first_byte_budget_subtracts_header_wait() {
+        assert_eq!(remaining_first_byte_ms(None, 500.0), None);
+        assert_eq!(remaining_first_byte_ms(Some(2000), 0.0), Some(2000));
+        assert_eq!(remaining_first_byte_ms(Some(2000), 750.0), Some(1250));
+        assert_eq!(remaining_first_byte_ms(Some(2000), 2000.0), Some(0));
+        assert_eq!(remaining_first_byte_ms(Some(2000), 3500.0), Some(0));
+        assert_eq!(remaining_first_byte_ms(Some(2000), -50.0), Some(2000));
+        assert_eq!(remaining_first_byte_ms(Some(2000), f64::NAN), Some(2000));
+        assert_eq!(
+            remaining_first_byte_ms(Some(2000), f64::INFINITY),
+            Some(2000)
+        );
+    }
 }

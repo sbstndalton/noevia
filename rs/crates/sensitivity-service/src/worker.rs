@@ -370,6 +370,51 @@ impl Reader {
         result
     }
 }
+
+/// Whether any non-zombie process still belongs to `pgid`.
+fn group_has_live_members(pgid: nix::unistd::Pid) -> bool {
+    if matches!(
+        nix::sys::signal::killpg(pgid, None),
+        Err(nix::errno::Errno::ESRCH)
+    ) {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return true;
+        };
+        let target = pgid.as_raw();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if !name.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+                continue;
+            };
+            let Some((_, rest)) = stat.rsplit_once(')') else {
+                continue;
+            };
+            let mut fields = rest.split_whitespace();
+            let state = fields.next();
+            let _ppid = fields.next();
+            let pgrp = fields.next().and_then(|v| v.parse::<i32>().ok());
+            if pgrp == Some(target) && !matches!(state, Some("Z" | "X")) {
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
+}
+
 struct Process {
     child: Child,
     input: ChildStdin,
@@ -404,7 +449,15 @@ impl Process {
     }
     async fn stop(mut self) {
         self.signal();
-        let _ = timeout(Duration::from_secs(4), self.child.wait()).await;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let _ = timeout_at(deadline, self.child.wait()).await;
+        // Re-signal after the group leader is reaped to close any fork-during-SIGKILL race,
+        // and wait (bounded) until no live process remains in the owned process group (noevia#3050).
+        let _ = nix::sys::signal::killpg(self.group, nix::sys::signal::Signal::SIGKILL);
+        while group_has_live_members(self.group) && Instant::now() < deadline {
+            let _ = nix::sys::signal::killpg(self.group, nix::sys::signal::Signal::SIGKILL);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
     async fn start(config: &Config) -> Result<Self, Failure> {
         let mut child = Command::new(&config.python)

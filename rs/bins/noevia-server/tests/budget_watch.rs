@@ -329,16 +329,28 @@ impl Deployment {
 
     /// The production watch over this deployment, with the test's log sink and clock.
     fn watch(&self, env: &HashMap<String, String>, maint: Arc<Maint>) -> Watch<NativeIo> {
+        self.watch_with_retry_clock(env, maint, None)
+    }
+
+    fn watch_with_retry_clock(
+        &self,
+        env: &HashMap<String, String>,
+        maint: Arc<Maint>,
+        retry_clock: Option<Arc<std::sync::Mutex<Duration>>>,
+    ) -> Watch<NativeIo> {
         let get = |k: &str| env.get(k).cloned();
         let w = Arc::clone(&self.world);
         let c = Arc::clone(&self.world);
-        let io = NativeIo::from_lookup(maint, &get, Path::new("/nonexistent-drm"))
+        let mut io = NativeIo::from_lookup(maint, &get, Path::new("/nonexistent-drm"))
             .unwrap()
             .expect("llama.cpp with a router")
             .with_log(Arc::new(move |line: &str| {
                 w.logs.lock().unwrap().push(line.to_owned())
             }))
             .with_clock(Arc::new(move || *c.clock.lock().unwrap()));
+        if let Some(rc) = retry_clock {
+            io = io.with_retry_clock(Arc::new(move || *rc.lock().unwrap()));
+        }
         Watch::new(Settings::from_lookup(&get), io)
     }
 
@@ -509,13 +521,13 @@ async fn quarantine_503_timeout_and_false_remain_fenced_until_acknowledged_then_
         std::fs::write(d.vram(), "0").unwrap();
         let env = d.env(false, false, &serde_json::Map::new());
         let maint = d.maint(&env);
-        let watch = d.watch(&env, Arc::clone(&maint));
+        let retry_clock = Arc::new(std::sync::Mutex::new(Duration::ZERO));
+        let watch =
+            d.watch_with_retry_clock(&env, Arc::clone(&maint), Some(Arc::clone(&retry_clock)));
         *d.world.step.lock().unwrap() = over();
         assert_eq!(watch.tick().await.unwrap().state(), "over");
         *d.world.quarantine_reply.lock().unwrap() = Some(fault);
         let failed = watch.tick().await.unwrap();
-        // The first retry is due 250 ms after this failure (budget_watch.rs backoff).
-        let failed_at = tokio::time::Instant::now();
         assert_eq!(failed.state(), "over");
         assert_eq!(as_node(&Some(failed))["strikes"], 2);
         assert!(
@@ -525,28 +537,22 @@ async fn quarantine_503_timeout_and_false_remain_fenced_until_acknowledged_then_
         assert_native_load_refused(&maint).await;
         assert!(d.world.quarantined.lock().unwrap().is_empty());
         let attempts = *d.world.quarantine_attempts.lock().unwrap();
+        assert_eq!(attempts, 1);
+        // Controlled backoff clock (noevia#3086): right before 250 ms expires, no retry may occur
+        // regardless of scheduler load.
+        *retry_clock.lock().unwrap() = Duration::from_millis(249);
         watch.tick().await;
-        // Only a tick that ran inside the backoff proves it (a busy host may stall past 250 ms;
-        // noevia#3143).
-        if failed_at.elapsed() < Duration::from_millis(200) {
-            assert_eq!(
-                *d.world.quarantine_attempts.lock().unwrap(),
-                attempts,
-                "backoff also applies after a timeout"
-            );
-        }
+        assert_eq!(
+            *d.world.quarantine_attempts.lock().unwrap(),
+            attempts,
+            "backoff also applies after a timeout"
+        );
         *d.world.quarantine_reply.lock().unwrap() = None;
-        // The retry runs once its backoff (250 ms, then doubling) is over: tick until it has,
-        // within a deadline far above the longest backoff reached here.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        let state = loop {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            let state = watch.tick().await.unwrap().state();
-            if state == "unloaded" || tokio::time::Instant::now() >= deadline {
-                break state;
-            }
-        };
+        // Once the 250 ms backoff expires, the very next tick retries and completes acknowledgement.
+        *retry_clock.lock().unwrap() = Duration::from_millis(250);
+        let state = watch.tick().await.unwrap().state();
         assert_eq!(state, "unloaded");
+        assert_eq!(*d.world.quarantine_attempts.lock().unwrap(), attempts + 1);
         assert_eq!(d.world.quarantined.lock().unwrap().len(), 1);
         assert_eq!(
             d.world.unloads.lock().unwrap().len(),

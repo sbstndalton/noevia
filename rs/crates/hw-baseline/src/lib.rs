@@ -970,17 +970,29 @@ pub fn baseline(
             // GPU + RAM.
             let spill_cap = useful.min(SPILL_CTX_CAP);
             let gpu_total = usable_of(&gpus) - COMPUTE_GPU_MIB * gpus.len() as f64;
-            let kv_room = gpu_total / 2.0;
+            // When the weights fit in under half of GPU memory, no layer needs to spill to RAM
+            // (`deficit <= 0`), so KV can use all of `gpu_total - weights` rather than being capped
+            // at half of GPU memory (noevia#3074).
+            let gpu_after_weights = gpu_total - weights;
+            let full_gpu_kv = gpu_total > 0.0 && gpu_after_weights > gpu_total / 2.0;
+            let kv_room = if full_gpu_kv {
+                gpu_after_weights
+            } else {
+                gpu_total / 2.0
+            };
+            let kv_cap = if full_gpu_kv { useful } else { spill_cap };
             let on_gpu = if kv_room > 0.0 {
-                pick_kv(&sizer, spill_cap, spill_cap, q8_ok, kv_room)
+                pick_kv(&sizer, kv_cap, kv_cap, q8_ok, kv_room)
             } else {
                 None
             };
             let (kv_on_gpu, t, ctx, weights_room) = match on_gpu {
                 Some((t, ctx)) => (true, t, ctx, gpu_total - sizer.kv_mib(ctx, t)),
                 None => {
-                    // KV in RAM: the context RAM can hold beside all the weights.
-                    let room = ram_usable - COMPUTE_CPU_MIB - weights;
+                    // KV in RAM: when all weights fit on GPU (`weights <= gpu_total`), RAM holds no
+                    // weights; otherwise keep the conservative full-weights subtraction.
+                    let ram_weights = if weights <= gpu_total { 0.0 } else { weights };
+                    let room = ram_usable - COMPUTE_CPU_MIB - ram_weights;
                     match pick_kv(&sizer, spill_cap, spill_cap, q8_ok, room.max(0.0)) {
                         Some((t, ctx)) if room > 0.0 => (false, t, ctx, gpu_total),
                         _ => (false, KvType::F16, spill_cap.min(MIN_CTX), gpu_total),
@@ -1053,7 +1065,17 @@ pub fn baseline(
             } else {
                 off_why
             };
-            reasons.push(reason("offload", format!("{offload:?}"), off_why));
+            let offload_value = match offload {
+                Offload::Full { n_gpu_layers } => format!("all {n_gpu_layers} layers on GPU"),
+                Offload::Experts { n_cpu_moe, .. } => {
+                    format!("{n_cpu_moe} of {n_layers} layers' experts on CPU")
+                }
+                Offload::Partial { n_gpu_layers } => {
+                    format!("{n_gpu_layers} of {n_layers} layers on GPU")
+                }
+                Offload::Cpu => "cpu".to_string(),
+            };
+            reasons.push(reason("offload", offload_value, off_why));
             reasons.push(reason(
                 "kv",
                 format!(
@@ -1061,8 +1083,16 @@ pub fn baseline(
                     t.as_str(),
                     if kv_on_gpu { "on GPU" } else { "in RAM" }
                 ),
-                if kv_on_gpu {
+                if kv_on_gpu && full_gpu_kv {
+                    format!(
+                        "{}; KV uses the GPU memory left after weights",
+                        kv_why(t, q8_ok)
+                    )
+                } else if kv_on_gpu {
                     format!("{}; KV keeps at most half the GPU memory", kv_why(t, q8_ok))
+                } else if full_gpu_kv {
+                    "in RAM: the GPU memory left after weights cannot hold the smallest context"
+                        .to_string()
                 } else {
                     "in RAM: half the GPU memory cannot hold the smallest context".to_string()
                 },

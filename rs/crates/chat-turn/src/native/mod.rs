@@ -645,7 +645,12 @@ impl<H: Host> Turn<'_, H> {
             };
             let mut current = Round::new(started);
             match self
-                .read_stream(stream_body, &answer.built, &mut current)
+                .read_stream(
+                    stream_body,
+                    &answer.built,
+                    &mut current,
+                    answer.first_chunk_ms,
+                )
                 .await
             {
                 StreamEnd::Done => {}
