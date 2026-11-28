@@ -679,6 +679,8 @@ pub enum PyVal<'a> {
     Str(&'a str),
     Bool(bool),
     Json(&'a serde_json::Value),
+    /// Pre-serialized JSON value emitted verbatim (used for locally ordered payloads).
+    Raw(&'a str),
 }
 
 fn json_str(s: &str) -> String {
@@ -687,8 +689,7 @@ fn json_str(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
 }
 
-/// `json.dumps(value, ensure_ascii=False)` with Python default separators (`", "`, `": "`),
-/// preserving object key insertion order via `serde_json/preserve_order`.
+/// `json.dumps(value, ensure_ascii=False)` with Python default separators (`", "`, `": "`).
 pub fn py_json_value(v: &serde_json::Value) -> String {
     match v {
         serde_json::Value::Null => "null".into(),
@@ -710,6 +711,26 @@ pub fn py_json_value(v: &serde_json::Value) -> String {
     }
 }
 
+/// Serialize a JSON object with Python default separators (`", "`, `": "`), emitting any keys
+/// listed in `preferred` first in that exact order, followed by remaining keys in map order.
+pub fn py_json_object_ordered(
+    map: &serde_json::Map<String, serde_json::Value>,
+    preferred: &[&str],
+) -> String {
+    let mut items = Vec::with_capacity(map.len());
+    for &k in preferred {
+        if let Some(v) = map.get(k) {
+            items.push(format!("{}: {}", json_str(k), py_json_value(v)));
+        }
+    }
+    for (k, v) in map {
+        if !preferred.contains(&k.as_str()) {
+            items.push(format!("{}: {}", json_str(k), py_json_value(v)));
+        }
+    }
+    format!("{{{}}}", items.join(", "))
+}
+
 /// `json.dumps(dict, ensure_ascii=False)`: `{"k": v, "k2": v2}` in insertion order.
 pub fn py_json(pairs: &[(&str, PyVal<'_>)]) -> String {
     let items: Vec<String> = pairs
@@ -720,6 +741,7 @@ pub fn py_json(pairs: &[(&str, PyVal<'_>)]) -> String {
                 PyVal::Bool(true) => "true".into(),
                 PyVal::Bool(false) => "false".into(),
                 PyVal::Json(val) => py_json_value(val),
+                PyVal::Raw(raw) => (*raw).to_string(),
             };
             format!("{}: {value}", json_str(k))
         })
@@ -1344,23 +1366,26 @@ mod tests {
     }
 
     #[test]
-    fn py_json_value_preserves_nested_key_order_like_python() {
-        let oq: serde_json::Value = serde_json::from_str(
-            r#"[{"text": "Q1", "action": "add"}, {"action": "edit", "text": "Old", "replacement": "New"}]"#,
+    fn py_json_object_ordered_matches_python_edit_key_order() {
+        let edit_op: serde_json::Map<String, serde_json::Value> = serde_json::from_str(
+            r#"{"replacement": "New", "text": "Old", "action": "edit", "extra": 1}"#,
         )
         .unwrap_or_default();
-        let tl: serde_json::Value = serde_json::from_str(
-            r#"[{"action": "add", "text": "Milestone", "date": "2026-11-28"}]"#,
+        let tl_op: serde_json::Map<String, serde_json::Value> = serde_json::from_str(
+            r#"{"text": "Milestone — café", "date": "2026-11-28", "action": "add"}"#,
         )
         .unwrap_or_default();
+        let order = &["action", "date", "text", "replacement"];
+        let oq_raw = format!("[{}]", py_json_object_ordered(&edit_op, order));
+        let tl_raw = format!("[{}]", py_json_object_ordered(&tl_op, order));
         let rendered = py_json(&[
-            ("open_questions", PyVal::Json(&oq)),
-            ("timeline", PyVal::Json(&tl)),
+            ("open_questions", PyVal::Raw(&oq_raw)),
+            ("timeline", PyVal::Raw(&tl_raw)),
             ("today", PyVal::Str("2026-11-28")),
         ]);
         assert_eq!(
             rendered,
-            r#"{"open_questions": [{"text": "Q1", "action": "add"}, {"action": "edit", "text": "Old", "replacement": "New"}], "timeline": [{"action": "add", "text": "Milestone", "date": "2026-11-28"}], "today": "2026-11-28"}"#
+            r#"{"open_questions": [{"action": "edit", "text": "Old", "replacement": "New", "extra": 1}], "timeline": [{"action": "add", "date": "2026-11-28", "text": "Milestone — café"}], "today": "2026-11-28"}"#
         );
     }
 

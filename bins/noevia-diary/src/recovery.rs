@@ -21,6 +21,13 @@ pub struct State {
     retry_reads_at: Option<Instant>,
 }
 
+#[cfg(test)]
+impl State {
+    pub(crate) fn set_transient_until(&mut self, until: Instant) {
+        self.transient_until = Some(until);
+    }
+}
+
 /// How long reads leave a tenant to the child after its recovery here failed.
 const READS_RETRY: Duration = Duration::from_secs(5);
 /// How long a read waits for the writer slot to recover the tenant (busy: the child serves it).
@@ -325,6 +332,15 @@ fn truthy(v: &Value) -> bool {
 /// Python decodes the complete selected batch before applying anything. Invalid JSON
 /// therefore aborts recovery without changing any row (it is not a quarantine case).
 pub fn apply_pending(c: &Ctx<'_>, limit: i64) -> Result<usize, write::Error> {
+    let mut _mutated = false;
+    apply_pending_tracked(c, limit, &mut _mutated)
+}
+
+fn apply_pending_tracked(
+    c: &Ctx<'_>,
+    limit: i64,
+    mutated: &mut bool,
+) -> Result<usize, write::Error> {
     let mut state = c.recovery.lock().unwrap_or_else(|e| e.into_inner());
     if state
         .transient_until
@@ -345,6 +361,7 @@ pub fn apply_pending(c: &Ctx<'_>, limit: i64) -> Result<usize, write::Error> {
         }
         match apply(c, e, p) {
             Ok(()) => {
+                *mutated = true;
                 c.journal.mark_applied(&e.id)?;
                 applied += 1;
             }
@@ -357,10 +374,12 @@ pub fn apply_pending(c: &Ctx<'_>, limit: i64) -> Result<usize, write::Error> {
                 let msg = message(failure);
                 if !permanent {
                     c.journal.mark_failed(&e.id, &msg)?;
+                    *mutated = true;
                     break;
                 }
                 c.journal
                     .quarantine(&e.id, &format!("quarantined: {msg}"))?;
+                *mutated = true;
                 if let Some(xid) = p.get("xid").filter(|v| truthy(v)) {
                     // Dependents beyond this pass's limit must also be retired, in rowid order.
                     for dependent in c.journal.unapplied(-1)? {
@@ -387,7 +406,8 @@ pub fn apply_pending(c: &Ctx<'_>, limit: i64) -> Result<usize, write::Error> {
 /// inside it before anything, and every mark re-checks that the reserved primary is still
 /// the file it holds.
 pub fn drain_index_outbox(c: &Ctx<'_>) -> Result<(), write::Error> {
-    crate::reindex::drain_outbox(&c.journal)
+    crate::reindex::drain_outbox(&c.journal)?;
+    Ok(())
 }
 
 /// Native replay recovery; retrieval remains Python-owned. Dirty marks are retained
@@ -401,16 +421,29 @@ pub fn drain_index_outbox(c: &Ctx<'_>) -> Result<(), write::Error> {
 /// point still leaves its invalidation behind. Replay and the outbox drain run every time.
 /// As in Python, the READMEs a scaffold seeds are left to the next sweep.
 pub fn recover(c: &Ctx<'_>) -> Result<(), write::Error> {
+    let mut _mutated = false;
+    recover_tracked(c, &mut _mutated)
+}
+
+/// Like `recover`, and sets `*mutated = true` if any of `mark_all_documents`, `apply_pending`
+/// (any row applied, marked failed, or quarantined), or `drain_index_outbox` wrote to SQLite,
+/// even if a later step returns an error.
+pub fn recover_tracked(c: &Ctx<'_>, mutated: &mut bool) -> Result<(), write::Error> {
     let swept = c
         .recovery
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .recovered;
     if !swept {
-        mark_all_documents(c)?;
+        mark_all_documents(c, mutated)?;
     }
-    apply_pending(c, 100)?;
-    drain_index_outbox(c)?;
+    apply_pending_tracked(c, 100, mutated)?;
+    let mut drained = 0usize;
+    let outbox_res = crate::reindex::drain_outbox_tracked(&c.journal, &mut drained);
+    if drained > 0 {
+        *mutated = true;
+    }
+    outbox_res?;
     c.recovery
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -418,7 +451,7 @@ pub fn recover(c: &Ctx<'_>) -> Result<(), write::Error> {
     Ok(())
 }
 
-fn mark_all_documents(c: &Ctx<'_>) -> Result<(), write::Error> {
+fn mark_all_documents(c: &Ctx<'_>, mutated: &mut bool) -> Result<(), write::Error> {
     // Read first and release the primary, as _recover_state does: each mark then takes
     // its own primary reservation, never while this connection still reads it.
     let documents = {
@@ -427,11 +460,16 @@ fn mark_all_documents(c: &Ctx<'_>) -> Result<(), write::Error> {
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         rows.collect::<Result<Vec<_>, _>>()?
     };
+    if documents.is_empty() {
+        return Ok(());
+    }
     if c.batch_dirty {
         c.journal.mark_dirty_batch(&documents)?;
+        *mutated = true;
     } else {
         for path in documents {
             c.journal.mark_dirty(&path)?;
+            *mutated = true;
         }
     }
     Ok(())

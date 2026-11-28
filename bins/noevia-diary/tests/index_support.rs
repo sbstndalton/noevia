@@ -1277,74 +1277,86 @@ fn recovery_supported_declines_unsafe_index_path_and_mid_batch_parse_cap_crossin
 
 #[test]
 fn recovery_apply_maps_ix_error_to_infra_and_quarantines_malformed_payload() {
-    // 1. Over-capacity INDEX.md: ix::Error maps to Infra (row stays pending, never quarantined).
-    let dir1 = TempDir::new().unwrap();
-    let huge_index = "x".repeat(1_200_000);
-    seed_managed_tenant(
-        dir1.path(),
-        UID,
-        json!({"index_enabled": true, "entry_layout": "monthly"}),
-        &[("INDEX.md", &huge_index)],
-    );
-    let root1 = tenant_root(dir1.path(), UID);
-    {
-        let idx = Connection::open(root1.join("managed-index.db")).unwrap();
-        idx.execute(
-            "INSERT INTO journal(id, created_at, kind, payload, applied) VALUES ('overcap-m', '2026-11-28T00:00:00Z', 'index_month', ?, 0)",
-            [r#"{"month": "2026-11.md", "label": "November 2026"}"#],
-        )
-        .unwrap();
-        idx.execute(
-            "INSERT INTO journal(id, created_at, kind, payload, applied) VALUES ('overcap-u', '2026-11-28T00:00:01Z', 'index_update', ?, 0)",
-            [r#"{"open_questions": [{"action": "add", "text": "Q"}], "timeline": [], "today": "2026-11-28"}"#],
-        )
-        .unwrap();
-    }
-    let (reader1, settings1) = managed::ready_for_write(&root1, UID, false)
-        .unwrap()
-        .unwrap();
     let base = BaseCorpus {
         index_enabled: json!(true),
         ..Default::default()
     };
-    let layout1 = corpus::layout_for(&base, &settings1, true).unwrap();
-    Writers::default()
-        .with_lock(UID, |held| {
-            let journal = Journal::open(&root1.join("managed-index.db"), held).unwrap();
-            let recovery_state = Mutex::new(State::default());
-            let ctx = Ctx {
-                recovery: &recovery_state,
-                reader: &reader1,
-                store: Store::new(&root1.join("managed-diary.db")),
-                journal,
-                layout: &layout1,
-                batch_dirty: true,
-            };
-            let applied = recovery::apply_pending(&ctx, 100).unwrap();
-            assert_eq!(applied, 0);
-        })
-        .unwrap();
+    let huge_index = "x".repeat(1_200_000);
 
-    let idx1 = Connection::open(root1.join("managed-index.db")).unwrap();
-    let (applied, attempts, last_error): (i64, i64, Option<String>) = idx1
-        .query_row(
-            "SELECT applied, attempts, last_error FROM journal WHERE id = 'overcap-m'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap();
-    assert_eq!(applied, 0, "over-capacity index_month must stay pending");
-    assert_eq!(
-        attempts, 1,
-        "over-capacity index_month must increment attempts"
-    );
-    assert!(
-        !last_error
-            .as_deref()
-            .unwrap_or("")
-            .starts_with("quarantined:"),
-        "over-capacity ix::Error must not be quarantined: {last_error:?}"
-    );
+    // 1. Over-capacity INDEX.md: test index_month and index_update in separate tenants so
+    // apply_pending does not break on the first Infra error before executing the second arm.
+    for (row_id, kind, payload) in [
+        (
+            "overcap-m",
+            "index_month",
+            r#"{"month": "2026-11.md", "label": "November 2026"}"#,
+        ),
+        (
+            "overcap-u",
+            "index_update",
+            r#"{"open_questions": [{"action": "add", "text": "Q"}], "timeline": [], "today": "2026-11-28"}"#,
+        ),
+    ] {
+        let dir1 = TempDir::new().unwrap();
+        seed_managed_tenant(
+            dir1.path(),
+            UID,
+            json!({"index_enabled": true, "entry_layout": "monthly"}),
+            &[("INDEX.md", &huge_index)],
+        );
+        let root1 = tenant_root(dir1.path(), UID);
+        {
+            let idx = Connection::open(root1.join("managed-index.db")).unwrap();
+            idx.execute(
+                "INSERT INTO journal(id, created_at, kind, payload, applied) VALUES (?, '2026-11-28T00:00:00Z', ?, ?, 0)",
+                [row_id, kind, payload],
+            )
+            .unwrap();
+        }
+        let (reader1, settings1) = managed::ready_for_write(&root1, UID, false)
+            .unwrap()
+            .unwrap();
+        let layout1 = corpus::layout_for(&base, &settings1, true).unwrap();
+        Writers::default()
+            .with_lock(UID, |held| {
+                let journal = Journal::open(&root1.join("managed-index.db"), held).unwrap();
+                let recovery_state = Mutex::new(State::default());
+                let ctx = Ctx {
+                    recovery: &recovery_state,
+                    reader: &reader1,
+                    store: Store::new(&root1.join("managed-diary.db")),
+                    journal,
+                    layout: &layout1,
+                    batch_dirty: true,
+                };
+                let applied = recovery::apply_pending(&ctx, 100).unwrap();
+                assert_eq!(applied, 0);
+            })
+            .unwrap();
+
+        let idx1 = Connection::open(root1.join("managed-index.db")).unwrap();
+        let (applied, attempts, last_error): (i64, i64, Option<String>) = idx1
+            .query_row(
+                "SELECT applied, attempts, last_error FROM journal WHERE id = ?",
+                [row_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            applied, 0,
+            "over-capacity {kind} ({row_id}) must stay pending"
+        );
+        assert_eq!(
+            attempts, 1,
+            "over-capacity {kind} ({row_id}) must increment attempts"
+        );
+        assert!(
+            last_error
+                .as_deref()
+                .is_some_and(|e| !e.is_empty() && !e.starts_with("quarantined:")),
+            "over-capacity {kind} ({row_id}) ix::Error must record non-quarantined error: {last_error:?}"
+        );
+    }
 
     // 2. Genuinely malformed journal payload fields still map to Permanent (quarantined).
     let dir2 = TempDir::new().unwrap();
@@ -1427,12 +1439,13 @@ fn index_update_journal_payload_matches_python_key_order_verbatim() {
     let layout = corpus::layout_for(&base, &settings, true).unwrap();
 
     let oq: Value = serde_json::from_str(
-        r#"[{"text": "First", "action": "add"}, {"action": "edit", "text": "Old", "replacement": "New"}]"#,
+        r#"[{"text": "First", "action": "add"}, {"replacement": "New", "text": "Old", "action": "edit"}]"#,
     )
     .unwrap();
-    let tl: Value =
-        serde_json::from_str(r#"[{"action": "add", "text": "Event", "date": "2026-11-28"}]"#)
-            .unwrap();
+    let tl: Value = serde_json::from_str(
+        r#"[{"text": "Event — café", "action": "add", "date": "2026-11-28"}]"#,
+    )
+    .unwrap();
 
     let jid = Writers::default()
         .with_lock(UID, |held| {
@@ -1458,7 +1471,7 @@ fn index_update_journal_payload_matches_python_key_order_verbatim() {
             r.get(0)
         })
         .unwrap();
-    let expected_python = r#"{"open_questions": [{"text": "First", "action": "add"}, {"action": "edit", "text": "Old", "replacement": "New"}], "timeline": [{"action": "add", "text": "Event", "date": "2026-11-28"}], "today": "2026-11-28"}"#;
+    let expected_python = r#"{"open_questions": [{"action": "add", "text": "First"}, {"action": "edit", "text": "Old", "replacement": "New"}], "timeline": [{"action": "add", "date": "2026-11-28", "text": "Event — café"}], "today": "2026-11-28"}"#;
     assert_eq!(
         payload, expected_python,
         "index_update journal payload must match Python json.dumps(payload, ensure_ascii=False) verbatim"
