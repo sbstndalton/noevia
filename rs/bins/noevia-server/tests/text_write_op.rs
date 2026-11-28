@@ -74,7 +74,7 @@ async fn the_op_writes_for_the_account_core_names_and_nobody_else() {
     ));
     let op = |token: Option<&'static str>, body: String| async move {
         let mut s = TcpStream::connect(addr).await.unwrap();
-        let mut req = format!("POST /v1/projects/text-write HTTP/1.1\r\nhost: store\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n", body.len());
+        let mut req = format!("POST /v1/projects/text-write HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n", body.len());
         if let Some(t) = token {
             req.push_str(&format!("{TOKEN_HEADER}: {t}\r\n"));
         }

@@ -103,7 +103,7 @@ async fn store(
     body: &str,
 ) -> (u16, serde_json::Value) {
     let mut s = TcpStream::connect(addr).await.unwrap();
-    s.write_all(format!("POST /v1/chatgpt/{op} HTTP/1.1\r\nhost: store\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{}: {token}\r\n\r\n{body}", body.len(), project_store::TOKEN_HEADER).as_bytes()).await.unwrap();
+    s.write_all(format!("POST /v1/chatgpt/{op} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{}: {token}\r\n\r\n{body}", body.len(), project_store::TOKEN_HEADER).as_bytes()).await.unwrap();
     let mut out = Vec::new();
     let _ = tokio::time::timeout(Duration::from_secs(40), s.read_to_end(&mut out)).await;
     let text = String::from_utf8_lossy(&out).into_owned();
@@ -1452,7 +1452,7 @@ async fn a_client_that_leaves_mid_refresh_does_not_lose_the_rotated_token() {
     );
     let user = format!(r#"{{"user":"{A}"}}"#);
     // Node's chat times out and drops the internal call while the issuer has rotated the token.
-    let request = format!("POST /v1/chatgpt/session HTTP/1.1\r\nhost: store\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{}: {STORE_TOKEN}\r\n\r\n{user}", user.len(), project_store::TOKEN_HEADER);
+    let request = format!("POST /v1/chatgpt/session HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{}: {STORE_TOKEN}\r\n\r\n{user}", user.len(), project_store::TOKEN_HEADER);
     abandon(f.store, request, up.wait_for("/oauth/token", 1)).await;
     eventually("the rotated tokens were written", || {
         token_row(&db, A)

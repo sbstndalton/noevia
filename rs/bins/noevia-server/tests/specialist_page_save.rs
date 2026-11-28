@@ -22,7 +22,7 @@ const TOKEN: &str = "synthetic-store-token-0123456789abcdef";
 async fn post(addr: SocketAddr, token: Option<&str>, body: &Value) -> (u16, Value) {
     let body = body.to_string();
     let mut req = format!(
-        "POST /v1/specialists/page-save HTTP/1.1\r\nhost: store.test\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n",
+        "POST /v1/specialists/page-save HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n",
         body.len()
     );
     if let Some(t) = token {

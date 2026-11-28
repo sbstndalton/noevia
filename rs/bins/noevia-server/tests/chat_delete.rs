@@ -47,11 +47,19 @@ async fn call(
     body: &str,
 ) -> (u16, String, String) {
     let mut s = TcpStream::connect(addr).await.unwrap();
+    // The store listener takes only its loopback Host (#3071): a caller may name its own.
+    let host = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("host"))
+        .map_or("front.test", |(_, v)| *v);
     let mut req = format!(
-        "{method} {path} HTTP/1.1\r\nhost: front.test\r\nconnection: close\r\ncontent-length: {}\r\n",
+        "{method} {path} HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\ncontent-length: {}\r\n",
         body.len()
     );
-    for (k, v) in headers {
+    for (k, v) in headers
+        .iter()
+        .filter(|(k, _)| !k.eq_ignore_ascii_case("host"))
+    {
         req.push_str(&format!("{k}: {v}\r\n"));
     }
     req.push_str("\r\n");
@@ -333,7 +341,7 @@ async fn store_on(root: &Path) -> SocketAddr {
 }
 
 async fn store_call(addr: SocketAddr, token: Option<&str>, body: &str) -> (u16, String) {
-    let mut h = vec![("content-type", "application/json")];
+    let mut h = vec![("content-type", "application/json"), ("host", "127.0.0.1")];
     if let Some(t) = token {
         h.push((TOKEN_HEADER, t));
     }

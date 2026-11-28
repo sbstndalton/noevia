@@ -469,15 +469,18 @@ struct Mem {
     fail: Vec<String>,
 }
 impl GraphStore for Mem {
-    fn exists(&self, p: &str) -> bool {
-        self.files.contains_key(p)
-    }
     fn write(&mut self, p: &str, b: &[u8]) -> Result<(), StoreError> {
         if self.fail.iter().any(|f| f == p) {
             return Err(StoreError);
         }
         self.files.insert(p.into(), b.to_vec());
         Ok(())
+    }
+    fn create_new(&mut self, p: &str, b: &[u8]) -> Result<Created, StoreError> {
+        if self.files.contains_key(p) {
+            return Ok(Created::AlreadyExists);
+        }
+        self.write(p, b).map(|()| Created::Written)
     }
 }
 
@@ -573,6 +576,7 @@ fn every_output_path_is_valid_for_hostile_input() {
     let mut seen = std::collections::HashSet::new();
     for f in &g.files {
         assert!(valid_output_path(&f.path), "{}", f.path);
+        assert!(portable_output_path(&f.path), "{}", f.path);
         assert!(
             seen.insert(f.path.to_lowercase()),
             "duplicate/case-clash {}",
@@ -584,4 +588,254 @@ fn every_output_path_is_valid_for_hostile_input() {
 #[test]
 fn errors_and_reports_carry_no_content() {
     assert_eq!(format!("{:?}", StoreError), "StoreError");
+}
+
+/// FNV-1a 64, as names.rs derives clash suffixes.
+fn fnv(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The `[[name]]` links of a page body.
+fn links(body: &str) -> Vec<String> {
+    body.split("[[")
+        .skip(1)
+        .filter_map(|r| r.split_once("]]").map(|(n, _)| n.to_owned()))
+        .collect()
+}
+
+/// #3073: when every preferred candidate of a chat's name (the plain name, each hash suffix and
+/// the final fallback) already belongs to another page, the chat still gets a page of its own:
+/// no page replaces another and every journal backlink leads to its own page.
+#[test]
+fn every_page_and_backlink_survives_when_every_candidate_is_taken() {
+    let h = fnv("qa-late");
+    let mut taken = vec!["T".to_owned()];
+    taken.push(format!("T ({:08x})", h & 0xffff_ffff));
+    taken.push(format!("T ({h:016x})"));
+    taken.extend((2..64).map(|n| format!("T ({h:016x}-{n})")));
+    taken.push(format!("page {h:016x}"));
+    let mut chats: Vec<Chat> = taken
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            chat(
+                &format!("qa-{i}"),
+                t,
+                None,
+                T0 + i as i64,
+                vec![msg("user", t)],
+                &[],
+            )
+        })
+        .collect();
+    chats.push(chat(
+        "qa-late",
+        "T",
+        None,
+        T0 + 1000,
+        vec![msg("user", "late")],
+        &[],
+    ));
+    let total = chats.len();
+    let g = render(&input(chats, vec![]));
+    let f = files(&g);
+    let pages: Vec<(&String, &String)> =
+        f.iter().filter(|(p, _)| p.starts_with("pages/")).collect();
+    assert_eq!(pages.len(), total, "a page was replaced");
+    let mut titles = std::collections::HashSet::new();
+    for (path, body) in &pages {
+        let stem = path
+            .strip_prefix("pages/")
+            .unwrap()
+            .strip_suffix(".md")
+            .unwrap();
+        assert!(stem.len() <= MAX_STEM_BYTES);
+        let title = body
+            .lines()
+            .next()
+            .unwrap()
+            .strip_prefix("title:: ")
+            .unwrap();
+        assert!(titles.insert(title.to_owned()), "two pages named {title}");
+    }
+    // Each journal line links one page, and each chat's page holds that chat's own message.
+    let journal = get(&f, "journals/2026_11_18.md");
+    let linked = links(journal);
+    assert_eq!(linked.len(), total);
+    let unique: std::collections::HashSet<&String> = linked.iter().collect();
+    assert_eq!(unique.len(), total, "two backlinks lead to one page");
+    for name in &linked {
+        assert!(titles.contains(name), "backlink to a missing page {name}");
+    }
+    let late = pages
+        .iter()
+        .find(|(_, b)| b.contains("- **user**: late\n"))
+        .unwrap();
+    assert!(late.0.starts_with("pages/page "), "{}", late.0);
+}
+
+/// A unique graph root under the system temp folder, removed on drop (no dev-dependencies).
+struct Root(std::path::PathBuf);
+impl Root {
+    fn new(tag: &str) -> Self {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!(
+            "qa-graph-{tag}-{}-{n}-{:x}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&p).unwrap();
+        Root(p)
+    }
+}
+impl Drop for Root {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A store that lets another writer make the topic page right before its own atomic create, the
+/// window in which the old `exists` then `write` pair replaced it.
+struct Racing {
+    inner: DirStore,
+    root: std::path::PathBuf,
+}
+impl GraphStore for Racing {
+    fn write(&mut self, p: &str, b: &[u8]) -> Result<(), StoreError> {
+        self.inner.write(p, b)
+    }
+    fn create_new(&mut self, p: &str, b: &[u8]) -> Result<Created, StoreError> {
+        std::fs::write(self.root.join(p), b"mine, made concurrently").unwrap();
+        self.inner.create_new(p, b)
+    }
+}
+
+/// #3072: a topic page another writer makes while the graph is written is kept.
+#[test]
+fn a_topic_page_made_concurrently_is_preserved() {
+    let root = Root::new("race");
+    let g = render(&input(
+        vec![chat("c1", "A", None, T0, vec![msg("user", "x")], &["soil"])],
+        vec![],
+    ));
+    std::fs::create_dir(root.0.join("pages")).unwrap();
+    let mut store = Racing {
+        inner: DirStore::new(&root.0).unwrap(),
+        root: root.0.clone(),
+    };
+    let r = write_graph(&mut store, &g);
+    assert_eq!(r.skipped_existing, 1, "{r:?}");
+    assert_eq!(r.written, 2, "{r:?}");
+    assert_eq!(
+        std::fs::read(root.0.join("pages/soil.md")).unwrap(),
+        b"mine, made concurrently"
+    );
+    assert!(std::fs::read_to_string(root.0.join("pages/A.md"))
+        .unwrap()
+        .starts_with("title:: A\n"));
+    // No temporary file is left behind.
+    for dir in ["pages", "journals"] {
+        for e in std::fs::read_dir(root.0.join(dir)).unwrap() {
+            let name = e.unwrap().file_name();
+            assert!(!name.to_string_lossy().ends_with(".tmp"), "{name:?}");
+        }
+    }
+}
+
+/// #3072: writers racing to create one topic page: exactly one makes it, whole, and the rest are
+/// told it already exists.
+#[test]
+fn racing_creates_make_one_whole_page() {
+    let root = Root::new("threads");
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let handles: Vec<_> = (0..8u8)
+        .map(|i| {
+            let (dir, barrier) = (root.0.clone(), std::sync::Arc::clone(&barrier));
+            std::thread::spawn(move || {
+                let mut store = DirStore::new(dir).unwrap();
+                let body = vec![b'a' + i; 64 * 1024];
+                barrier.wait();
+                (i, store.create_new("pages/soil.md", &body).unwrap())
+            })
+        })
+        .collect();
+    let results: Vec<(u8, Created)> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    let winners: Vec<u8> = results
+        .iter()
+        .filter(|(_, c)| *c == Created::Written)
+        .map(|(i, _)| *i)
+        .collect();
+    assert_eq!(winners.len(), 1, "{results:?}");
+    let body = std::fs::read(root.0.join("pages/soil.md")).unwrap();
+    assert_eq!(body, vec![b'a' + winners[0]; 64 * 1024]);
+}
+
+/// #3072: the store stays under its root and refuses non-portable names.
+#[test]
+fn the_dir_store_stays_under_its_root() {
+    let root = Root::new("confine");
+    let outside = Root::new("outside");
+    let mut store = DirStore::new(&root.0).unwrap();
+    for bad in [
+        "../x.md",
+        "pages/../x.md",
+        "pages/a/b.md",
+        "pages/.h.md",
+        "pages/a:b.md",
+        "pages/a .md",
+        "pages/a..md",
+        "pages/con.md",
+        "pages/x\u{202e}y.md",
+        "other/x.md",
+    ] {
+        assert_eq!(store.write(bad, b"x"), Err(StoreError), "{bad}");
+        assert_eq!(store.create_new(bad, b"x"), Err(StoreError), "{bad}");
+    }
+    let long = format!("pages/{}.md", "a".repeat(MAX_STEM_BYTES + 1));
+    assert_eq!(store.write(&long, b"x"), Err(StoreError));
+    assert!(store
+        .write(&format!("pages/{}.md", "a".repeat(MAX_STEM_BYTES)), b"x")
+        .is_ok());
+    assert!(store.write("pages/con_.md", b"x").is_ok());
+    assert!(store.write("pages/aux.md_ (2bb83368).md", b"x").is_ok());
+    assert_eq!(
+        store.write("pages/aux.md (2bb83368).md", b"x"),
+        Err(StoreError)
+    );
+    // A link in place of the folder is refused, never followed.
+    std::os::unix::fs::symlink(&outside.0, root.0.join("journals")).unwrap();
+    assert_eq!(store.write("journals/2026_11_18.md", b"x"), Err(StoreError));
+    assert_eq!(
+        store.create_new("journals/2026_11_18.md", b"x"),
+        Err(StoreError)
+    );
+    assert_eq!(std::fs::read_dir(&outside.0).unwrap().count(), 0);
+    // A link at a file's name: create_new leaves it (and its target), write replaces the link.
+    let target = outside.0.join("target.md");
+    std::fs::write(&target, b"outside").unwrap();
+    std::os::unix::fs::symlink(&target, root.0.join("pages/link.md")).unwrap();
+    assert_eq!(
+        store.create_new("pages/link.md", b"x"),
+        Ok(Created::AlreadyExists)
+    );
+    store.write("pages/link.md", b"inside").unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"outside");
+    assert!(!std::fs::symlink_metadata(root.0.join("pages/link.md"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(
+        std::fs::read(root.0.join("pages/link.md")).unwrap(),
+        b"inside"
+    );
+    // A root that is a link is refused.
+    let linked_root = outside.0.join("root-link");
+    std::os::unix::fs::symlink(&root.0, &linked_root).unwrap();
+    assert!(DirStore::new(&linked_root).is_err());
 }

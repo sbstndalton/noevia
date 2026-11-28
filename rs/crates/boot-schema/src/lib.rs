@@ -14,7 +14,8 @@
 //! Stricter than Node's start, which ran each statement on its own: everything after the pragmas is one
 //! write transaction, so a run that fails leaves the database as it was; the first-run setup-code file
 //! is written only after that commit (a run stopped before it leaves no file, and the next run makes a
-//! new code), and one run at a time holds `boot-schema.lock`. A `directory_mcp_servers`
+//! new code), and one run at a time holds `boot-schema.lock`. A setup-code file that does not hold the
+//! code of the stored hash is replaced (read bounded, never through a link, #3083). A `directory_mcp_servers`
 //! with `personal` but not `declared_json` (a Node start stopped between the pair) gets the missing
 //! column, where Node's start would fail on it.
 
@@ -378,6 +379,90 @@ fn write_setup_file(data_dir: &Path, setup_file: &Path, code: &str) -> Result<()
     Ok(())
 }
 
+/// The length of a setup code [`steps`] makes: base64url of 16 random bytes (core's
+/// `randomBytes(16).toString('base64url')`).
+const SETUP_CODE_LEN: usize = 22;
+/// The longest accepted file: the code and its newline.
+const SETUP_FILE_MAX: usize = SETUP_CODE_LEN + 1;
+
+/// `O_NOFOLLOW | O_NONBLOCK` for the targets whose values are known (a link is refused by the open
+/// itself, and a FIFO never blocks it); 0 elsewhere, where the handle checks below still apply.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "riscv64")
+))]
+const NOFOLLOW_NONBLOCK: i32 = 0o400000 | 0o4000;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const NOFOLLOW_NONBLOCK: i32 = 0o100000 | 0o4000;
+#[cfg(target_os = "macos")]
+const NOFOLLOW_NONBLOCK: i32 = 0x100 | 0x4;
+#[cfg(not(any(
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "riscv64",
+            target_arch = "aarch64"
+        )
+    ),
+    target_os = "macos"
+)))]
+const NOFOLLOW_NONBLOCK: i32 = 0;
+
+/// Whether `setup_file` is a regular file that does not hold the code `hash` is for (#3083). The file
+/// is opened once without following a link, its type is checked on the open handle (and the handle
+/// must be the entry the path names, so a link swapped in is never followed), and at most
+/// [`SETUP_FILE_MAX`] + 1 bytes are read: more than that is excess data, so a mismatch. A missing
+/// entry, or one that is not a regular file, is not a mismatch (it is left as it is).
+fn setup_file_mismatches(setup_file: &Path, hash: &str) -> Result<bool, Error> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let entry = match std::fs::symlink_metadata(setup_file) {
+        Ok(m) if m.file_type().is_file() => m,
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    let mut file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(NOFOLLOW_NONBLOCK)
+        .open(setup_file)
+    {
+        Ok(file) => file,
+        // Gone, or swapped for a link (ELOOP) since the look: not a regular file now.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.raw_os_error() == Some(LOOP_ERRNO) => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    let held = file.metadata()?;
+    if !held.file_type().is_file() || held.dev() != entry.dev() || held.ino() != entry.ino() {
+        return Ok(false);
+    }
+    // A fixed buffer, so the code is never copied into memory that is not wiped.
+    let mut buf = Zeroizing::new([0u8; SETUP_FILE_MAX + 1]);
+    let mut len = 0;
+    while let Some(rest) = buf.get_mut(len..).filter(|rest| !rest.is_empty()) {
+        match file.read(rest) {
+            Ok(0) => break,
+            Ok(n) => len += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if len > SETUP_FILE_MAX {
+        return Ok(true);
+    }
+    let text = buf.get(..len).unwrap_or_default();
+    let code = text.strip_suffix(b"\n").unwrap_or(text);
+    Ok(format!("{:x}", Sha256::digest(code)) != hash)
+}
+
+/// `ELOOP`: what an `O_NOFOLLOW` open of a link fails with.
+#[cfg(target_os = "linux")]
+const LOOP_ERRNO: i32 = 40;
+#[cfg(not(target_os = "linux"))]
+const LOOP_ERRNO: i32 = 62;
+
 /// The steps inside [`ensure`]'s transaction.
 fn steps(
     db: &Connection,
@@ -449,6 +534,17 @@ fn steps(
     // The first-run setup code, for a database with no account yet.
     let mut booted = Booted::default();
     let users: i64 = db.query_row("SELECT count(*) AS n FROM users", [], |r| r.get(0))?;
+    // A regular file is kept only while it holds the code the stored hash is for (with or without its
+    // newline); anything else (empty, cut short, oversized, another code) is replaced by a new code.
+    // With no stored hash the file is kept as core's start keeps it (flag 'wx'). The check reads at
+    // most one byte past the longest accepted form, so a damaged or huge file costs nothing (#3083).
+    if users == 0 {
+        if let Some(hash) = setting(db, "setup_code_hash")? {
+            if setup_file_mismatches(setup_file, &hash)? {
+                std::fs::remove_file(setup_file)?;
+            }
+        }
+    }
     if users == 0 && !setup_file.exists() {
         let mut b = Zeroizing::new([0u8; 16]);
         random(b.as_mut_slice());
@@ -512,6 +608,153 @@ mod tests {
 
     fn booted(dir: &Path) {
         ensure(dir, &Context::default(), &mut |b| b.fill(5)).unwrap();
+    }
+
+    fn stored_hash(dir: &Path) -> String {
+        Connection::open(dir.join("cowork.db"))
+            .unwrap()
+            .query_row(
+                "SELECT value FROM settings WHERE key='setup_code_hash'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// The file and the stored hash are one pair: the file holds the code (and its newline) whose hash
+    /// is stored.
+    fn assert_pair(dir: &Path, code: &str) {
+        assert_eq!(code.len(), SETUP_CODE_LEN);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("first-run-setup-code")).unwrap(),
+            format!("{code}\n")
+        );
+        assert_eq!(
+            stored_hash(dir),
+            format!("{:x}", Sha256::digest(code.as_bytes()))
+        );
+    }
+
+    /// #3083: a valid code is kept with and without its newline; a mismatched, short, empty or
+    /// oversized file is replaced by a new pair.
+    #[test]
+    fn a_setup_file_is_kept_only_while_it_holds_the_stored_code() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let mut n = 0u8;
+        let mut random = |b: &mut [u8]| {
+            for x in b.iter_mut() {
+                n = n.wrapping_add(11);
+                *x = n;
+            }
+        };
+        let file = dir.join("first-run-setup-code");
+        let first = ensure(dir, &Context::default(), &mut random).unwrap();
+        let code = first.setup_code.unwrap().to_string();
+        assert_pair(dir, &code);
+        // Both accepted forms are kept untouched.
+        assert!(ensure(dir, &Context::default(), &mut random)
+            .unwrap()
+            .setup_code
+            .is_none());
+        assert_pair(dir, &code);
+        std::fs::write(&file, &code).unwrap();
+        assert!(ensure(dir, &Context::default(), &mut random)
+            .unwrap()
+            .setup_code
+            .is_none());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), code);
+        // Anything else is replaced, and the new file and hash are a pair.
+        let mut last = code.clone();
+        for bad in [
+            String::new(),
+            "\n".to_owned(),
+            code[..10].to_owned(),
+            format!("{code}\n\n"),
+            format!("{code}x"),
+            "A".repeat(SETUP_CODE_LEN),
+        ] {
+            std::fs::remove_file(&file).unwrap();
+            std::fs::write(&file, &bad).unwrap();
+            let next = ensure(dir, &Context::default(), &mut random)
+                .unwrap()
+                .setup_code;
+            assert!(next.is_some(), "{bad:?} was kept");
+            let next = next.unwrap().to_string();
+            assert_ne!(next, last);
+            assert_pair(dir, &next);
+            last = next;
+        }
+    }
+
+    /// #3083: a huge (sparse, 16 GiB) file that starts with the valid code is processed by reading at
+    /// most one byte past the accepted length, and replaced by a consistent new pair.
+    #[test]
+    fn an_oversized_setup_file_is_read_bounded_and_replaced() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let file = dir.join("first-run-setup-code");
+        let mut fill = 1u8;
+        let code = ensure(dir, &Context::default(), &mut |b| {
+            fill = fill.wrapping_add(1);
+            b.fill(fill)
+        })
+        .unwrap()
+        .setup_code
+        .unwrap()
+        .to_string();
+        let f = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+        f.set_len(16 * 1024 * 1024 * 1024).unwrap();
+        drop(f);
+        assert!(setup_file_mismatches(&file, &stored_hash(dir)).unwrap());
+        let started = std::time::Instant::now();
+        let next = ensure(dir, &Context::default(), &mut |b| b.fill(99))
+            .unwrap()
+            .setup_code
+            .unwrap()
+            .to_string();
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_ne!(next, code);
+        assert_pair(dir, &next);
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().len(),
+            SETUP_FILE_MAX as u64
+        );
+    }
+
+    /// #3083: a link at the file's name is never followed, read or removed through: its target, a
+    /// file with another code, is left as it is.
+    #[test]
+    fn a_linked_setup_file_is_not_followed() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("ui-data");
+        std::fs::create_dir(&dir).unwrap();
+        booted(&dir);
+        let file = dir.join("first-run-setup-code");
+        let elsewhere = temp.path().join("elsewhere");
+        std::fs::write(&elsewhere, "not-the-code\n").unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+        assert!(!setup_file_mismatches(&file, &stored_hash(&dir)).unwrap());
+        booted(&dir);
+        assert!(std::fs::symlink_metadata(&file)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(&elsewhere).unwrap(),
+            "not-the-code\n"
+        );
+        // A FIFO is not opened for a blocking read either.
+        std::fs::remove_file(&file).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(&file)
+            .status()
+            .is_ok_and(|s| s.success());
+        if made {
+            assert!(!setup_file_mismatches(&file, &stored_hash(&dir)).unwrap());
+        }
+        assert!(!setup_file_mismatches(&dir.join("absent"), "x").unwrap());
     }
 
     /// Whether this process writes through a 0555 folder (root does): the read-only cases then cannot fail.

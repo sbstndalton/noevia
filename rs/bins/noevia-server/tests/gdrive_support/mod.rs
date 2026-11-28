@@ -122,7 +122,7 @@ pub async fn store(
     body: &str,
 ) -> (u16, serde_json::Value) {
     let mut s = TcpStream::connect(addr).await.unwrap();
-    s.write_all(format!("POST /v1/{op} HTTP/1.1\r\nhost: store\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{}: {token}\r\n\r\n{body}", body.len(), project_store::TOKEN_HEADER).as_bytes()).await.unwrap();
+    s.write_all(format!("POST /v1/{op} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{}: {token}\r\n\r\n{body}", body.len(), project_store::TOKEN_HEADER).as_bytes()).await.unwrap();
     let mut out = Vec::new();
     let _ = tokio::time::timeout(Duration::from_secs(60), s.read_to_end(&mut out)).await;
     let text = String::from_utf8_lossy(&out).into_owned();

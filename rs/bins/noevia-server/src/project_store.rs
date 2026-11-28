@@ -5,6 +5,12 @@
 //! front's router, so nothing proxied from outside reaches it. Every request carries the per-start
 //! secret the web supervisor hands both processes (NOEVIA_PROJECT_STORE_TOKEN, header
 //! `x-noevia-store-token`, compared in constant time); anything else is 401 and touches nothing.
+//! The listener also refuses (421, before any route runs) a request whose `Host` is not this
+//! listener's own loopback authority (`127.x.x.x`, `[::1]` or `localhost`, and when a port is
+//! named, the listener's port), so a page reached by DNS rebinding cannot use it, and it is served
+//! by the front's bounded accept loop ([`crate::serve`]): headers must arrive within
+//! [`STORE_LIMITS`]' `header_read` and a keep-alive connection idle for its `keep_alive_idle` is
+//! closed (sbstndalton/noevia#3071).
 //!
 //! `POST /v1/read  { user, file }`                 -> 200 `{ version, text }` (`text` null: no file)
 //! `POST /v1/write { user, file, version, text }`  -> 200 `{ version }`
@@ -1555,6 +1561,93 @@ async fn legacy_webdav(
     }
 }
 
+/// The store listener's connection bounds (#3071): a request's headers within 10 s, a keep-alive
+/// connection closed after 15 s with nothing in flight (longer than Node's client keeps an idle
+/// socket, 4 s, so the client always closes first), and at most 1024 connections.
+pub const STORE_LIMITS: crate::serve::Limits = crate::serve::Limits {
+    header_read: std::time::Duration::from_secs(10),
+    keep_alive_idle: std::time::Duration::from_secs(15),
+    max_connections: 1024,
+};
+
+/// Whether `host` (a `Host` header value) names this listener on loopback: a `127.0.0.0/8`
+/// address, `[::1]` or `localhost`, with no port or `port` (#3071). Anything else, a name that
+/// resolves to loopback included, is refused: that is what a DNS-rebound page sends.
+pub fn loopback_authority(host: &str, port: u16) -> bool {
+    let (name, given) = if let Some(rest) = host.strip_prefix('[') {
+        let Some((inside, after)) = rest.split_once(']') else {
+            return false;
+        };
+        let given = match after {
+            "" => None,
+            p => match p.strip_prefix(':') {
+                Some(p) => Some(p),
+                None => return false,
+            },
+        };
+        match inside.parse::<std::net::Ipv6Addr>() {
+            Ok(ip) if ip.is_loopback() => {}
+            _ => return false,
+        }
+        (None, given)
+    } else {
+        match host.split_once(':') {
+            Some((name, p)) => (Some(name), Some(p)),
+            None => (Some(host), None),
+        }
+    };
+    if let Some(name) = name {
+        let loopback = name.eq_ignore_ascii_case("localhost")
+            || name
+                .parse::<std::net::Ipv4Addr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        if !loopback {
+            return false;
+        }
+    }
+    match given {
+        None => true,
+        Some(p) => {
+            !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>() == Ok(port)
+        }
+    }
+}
+
+/// `router` behind the Host check for a listener on `port`.
+pub fn host_checked(router: Router, port: u16) -> Router {
+    router.layer(axum::middleware::from_fn(
+        move |req: axum::http::Request<Body>, next: axum::middleware::Next| async move {
+            let ok = req
+                .headers()
+                .get(axum::http::header::HOST)
+                .and_then(|h| h.to_str().ok())
+                .is_some_and(|h| loopback_authority(h, port));
+            if ok {
+                next.run(req).await
+            } else {
+                error(StatusCode::MISDIRECTED_REQUEST, "unexpected host")
+            }
+        },
+    ))
+}
+
+async fn serve_checked(
+    listener: tokio::net::TcpListener,
+    router: Router,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) {
+    let Ok(local) = listener.local_addr() else {
+        return;
+    };
+    crate::serve::serve_router(
+        listener,
+        host_checked(router, local.port()),
+        STORE_LIMITS,
+        shutdown,
+    )
+    .await;
+}
+
 pub async fn serve_with_context(
     listener: tokio::net::TcpListener,
     store: Store,
@@ -1562,9 +1655,7 @@ pub async fn serve_with_context(
     app: Option<Arc<crate::App>>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) {
-    let _ = axum::serve(listener, router_with_app(store, context, app))
-        .with_graceful_shutdown(shutdown)
-        .await;
+    serve_checked(listener, router_with_app(store, context, app), shutdown).await;
 }
 
 pub async fn serve(
@@ -1572,7 +1663,46 @@ pub async fn serve(
     store: Store,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) {
-    let _ = axum::serve(listener, router(store))
-        .with_graceful_shutdown(shutdown)
-        .await;
+    serve_checked(listener, router(store), shutdown).await;
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::loopback_authority;
+
+    #[test]
+    fn only_this_listener_on_loopback_is_accepted() {
+        for ok in [
+            "127.0.0.1:19021",
+            "127.0.0.1",
+            "127.8.9.1:19021",
+            "localhost:19021",
+            "LOCALHOST",
+            "[::1]:19021",
+            "[::1]",
+        ] {
+            assert!(loopback_authority(ok, 19021), "{ok}");
+        }
+        for bad in [
+            "",
+            "evil.example",
+            "evil.example:19021",
+            "127.0.0.1.evil.example:19021",
+            "localhost.:19021",
+            "127.0.0.1:19022",
+            "127.0.0.1:",
+            "127.0.0.1:+19021",
+            "127.0.0.1:019021x",
+            "10.0.0.1:19021",
+            "0.0.0.0:19021",
+            "[::2]:19021",
+            "[::1]19021",
+            "[::1",
+            "::1",
+            "[::ffff:10.0.0.1]:19021",
+            "127.0.0.1:19021:1",
+        ] {
+            assert!(!loopback_authority(bad, 19021), "{bad}");
+        }
+    }
 }
