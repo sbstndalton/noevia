@@ -1216,6 +1216,26 @@ impl<'h> Journal<'h> {
         self.publication(|| self.insert_dirty(document))
     }
 
+    /// Diary S3: mark multiple documents dirty in ONE SQLite transaction under ONE primary
+    /// reservation (eliminates the N-fsync cold-open stall on large managed diaries).
+    pub fn mark_dirty_batch(&self, documents: &[String]) -> Result<(), Error> {
+        if documents.is_empty() {
+            return Ok(());
+        }
+        self.publication(|| {
+            let tx = self.conn.unchecked_transaction()?;
+            {
+                let mut stmt = tx
+                    .prepare_cached("INSERT OR IGNORE INTO dirty_documents(document) VALUES (?)")?;
+                for document in documents {
+                    stmt.execute([document])?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
     fn insert_dirty(&self, document: &str) -> Result<(), Error> {
         self.conn.execute(
             "INSERT OR IGNORE INTO dirty_documents(document) VALUES (?)",

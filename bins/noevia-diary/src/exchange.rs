@@ -584,9 +584,14 @@ impl Store for ContextStore<'_> {
             max_chars,
         ))
     }
-    fn standing_sections_text(&self, _max_chars: i64) -> Result<String, StoreError> {
-        // A Layout describes no INDEX.md tenant: nothing to show.
-        Ok(String::new())
+    fn standing_sections_text(&self, max_chars: i64) -> Result<String, StoreError> {
+        Ok(answer_store::standing_sections_text(
+            self.store,
+            self.layout,
+            self.layout.index_enabled,
+            max_chars,
+        )
+        .unwrap_or_default())
     }
     fn memory_text(&self) -> String {
         self.memory.clone()
@@ -599,6 +604,7 @@ impl Store for ContextStore<'_> {
 struct SlotJournal<'a> {
     app: &'a App,
     uid: &'a str,
+    tenant: &'a Ready,
     /// The entry's local time (the saved subsection's header).
     now: chrono::NaiveTime,
 }
@@ -627,7 +633,8 @@ impl ExchangeJournal for SlotJournal<'_> {
                 else {
                     return Err((false, "the tenant is not a ready managed Diary".to_string()));
                 };
-                let Some(layout) = corpus::layout(&app.corpus, &settings) else {
+                let Some(layout) = corpus::layout_for(&app.corpus, &settings, app.index_support)
+                else {
                     return Err((false, "the tenant's layout is not served here".to_string()));
                 };
                 let journal = write::Journal::open(&root.join("managed-index.db"), held)
@@ -645,6 +652,7 @@ impl ExchangeJournal for SlotJournal<'_> {
                     store: write::Store::new(reader.db_path()),
                     journal,
                     layout: &layout,
+                    batch_dirty: app.index_support,
                 };
                 if !crate::recovery::supported(&ctx) {
                     return Err((false, "a journal row this side does not replay".to_string()));
@@ -661,20 +669,84 @@ impl ExchangeJournal for SlotJournal<'_> {
     }
 
     fn index_enabled(&self) -> bool {
-        false
+        self.tenant.layout.index_enabled
     }
 
-    fn standing_sections_text(&mut self, _max_chars: i64) -> Result<String, Failed> {
-        Ok(String::new())
+    fn standing_sections_text(&mut self, max_chars: i64) -> Result<String, Failed> {
+        answer_store::standing_sections_text(
+            &self.tenant.store,
+            &self.tenant.layout,
+            self.tenant.layout.index_enabled,
+            max_chars,
+        )
+        .map_err(|_| Failed)
     }
 
     fn update_standing_sections(
         &mut self,
-        _open_questions: &Value,
-        _timeline: &Value,
-        _today: &str,
+        open_questions: &Value,
+        timeline: &Value,
+        today: &str,
     ) -> Result<Option<String>, Failed> {
-        Ok(None)
+        if !self.tenant.layout.index_enabled {
+            return Ok(None);
+        }
+        let oq = crate::index_support::sanitize_index_ops(open_questions);
+        let tl = crate::index_support::sanitize_index_ops(timeline);
+        if oq.is_empty() && tl.is_empty() {
+            return Ok(None);
+        }
+        let app = self.app;
+        let uid = self.uid;
+        let root = app.data_root.join("users").join(uid);
+        let saved = app
+            .writers
+            .with_lock_as(uid, None, app.write_wait, |held| {
+                if crate::backup::pending(&root) {
+                    return Err(Failed);
+                }
+                let Ok(Some((reader, settings))) = managed::ready_for_write(&root, uid, true)
+                else {
+                    return Err(Failed);
+                };
+                let Some(layout) = corpus::layout_for(&app.corpus, &settings, app.index_support)
+                else {
+                    return Err(Failed);
+                };
+                let journal = write::Journal::open(&root.join("managed-index.db"), held)
+                    .map_err(|_| Failed)?;
+                let recovery = app
+                    .recovered
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .entry(uid.to_owned())
+                    .or_default()
+                    .clone();
+                let ctx = Ctx {
+                    recovery: &recovery,
+                    reader: &reader,
+                    store: write::Store::new(reader.db_path()),
+                    journal,
+                    layout: &layout,
+                    batch_dirty: app.index_support,
+                };
+                if !crate::recovery::supported(&ctx) {
+                    return Err(Failed);
+                }
+                crate::recovery::recover(&ctx).map_err(|_| Failed)?;
+                crate::index_support::update_standing_sections(
+                    &ctx,
+                    &Value::Array(oq),
+                    &Value::Array(tl),
+                    today,
+                )
+                .map_err(|_| Failed)
+            })
+            .unwrap_or(Err(Failed));
+        if matches!(saved, Ok(Some(_))) {
+            app.writers.note_native_write(uid);
+        }
+        saved
     }
 }
 
@@ -693,8 +765,9 @@ fn ready(app: &App, uid: &str) -> Option<Ready> {
     let Ok(Some((store, settings))) = managed::ready_for_write(&root, uid, false) else {
         return None;
     };
-    let layout = corpus::layout(&app.corpus, &settings)?;
+    let layout = corpus::layout_for(&app.corpus, &settings, app.index_support)?;
     let memory = answer_store::memory_text(&store).ok()?;
+    answer_store::standing_sections_text(&store, &layout, layout.index_enabled, 0).ok()?;
     let embedder = app.save_embedder.get()?;
     let index = root.join("managed-index.db");
     let retriever = Retriever::open_existing(
@@ -895,6 +968,7 @@ impl Run {
         let mut journal = SlotJournal {
             app: &self.app,
             uid: &self.uid,
+            tenant: &self.tenant,
             now: self.now.time(),
         };
         let result = handle.block_on(exchange.run(

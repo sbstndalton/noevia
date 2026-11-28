@@ -55,6 +55,7 @@ pub struct Layout {
     pub entries_prefix: String,
     pub index_file: String,
     pub month_file_template: String,
+    pub index_enabled: bool,
 }
 
 /// Python truthiness of a JSON value.
@@ -88,8 +89,17 @@ fn str_or(value: &Value, default: &str) -> Option<String> {
 /// then CorpusStore's defaulting. None for anything this side does not reproduce (an enabled
 /// INDEX.md, an invalid layout, non-string values): Python serves those tenants.
 pub fn layout(base: &BaseCorpus, tenant: &Settings) -> Option<Layout> {
+    layout_for(base, tenant, false)
+}
+
+/// Diary S3: resolve the effective layout. When `index_support` is false (default), tenants with
+/// `index_enabled == true` return `None` (421-declined to Python, pre-S3 behaviour). When
+/// `index_support` is true, `index_enabled == true` tenants are served natively with
+/// `Layout::index_enabled == true`.
+pub fn layout_for(base: &BaseCorpus, tenant: &Settings, index_support: bool) -> Option<Layout> {
     match answer_layout(base, tenant)? {
         (l, false) => Some(l),
+        (l, true) if index_support => Some(l),
         (_, true) => None,
     }
 }
@@ -134,12 +144,13 @@ pub fn answer_layout(base: &BaseCorpus, tenant: &Settings) -> Option<(Layout, bo
         entries_prefix: str_or(&pick("entries_prefix", &base.entries_prefix), "Entries")?,
         index_file: str_or(&pick("index_file", &base.index_file), "INDEX.md")?,
         month_file_template: template,
+        index_enabled: enabled,
     };
     template_supported(&l).then_some((l, enabled))
 }
 
 /// `CorpusStore.index_path()` with remote_root "" (managed tenants).
-pub(crate) fn index_path(l: &Layout) -> String {
+pub fn index_path(l: &Layout) -> String {
     join(&[&l.monthly_prefix, &l.index_file])
 }
 

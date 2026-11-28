@@ -34,6 +34,7 @@ pub struct Ctx<'a> {
     pub store: Store,
     pub journal: Journal<'a>,
     pub layout: &'a Layout,
+    pub batch_dirty: bool,
 }
 
 fn json_reply<T: Serialize>(status: u16, value: &T) -> Reply {
@@ -563,6 +564,9 @@ pub fn append(c: &Ctx<'_>, req: &AppendReq) -> Reply {
         // writer_busy after the same journal commit. The row is not marked failed and replays
         // once after settlement; other failures stay 500.
         Err(e) => return refused_or(&e, internal()),
+    }
+    if let Err(e) = crate::index_support::register_month_if_enabled(c, &month, &label) {
+        return refused_or(&e, internal());
     }
     match has(&document) {
         Ok(true) => ok(false),

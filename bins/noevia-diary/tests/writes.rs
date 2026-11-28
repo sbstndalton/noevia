@@ -1657,6 +1657,7 @@ fn in_transaction_intent_refusals(held: &noevia_diary::write::WriteGuard<'_>) {
         entries_prefix: "Entries".into(),
         index_file: "INDEX.md".into(),
         month_file_template: "{year}-{month02}.md".into(),
+        index_enabled: false,
     };
     let ctx = || writes::Ctx {
         recovery: &state,
@@ -1664,6 +1665,7 @@ fn in_transaction_intent_refusals(held: &noevia_diary::write::WriteGuard<'_>) {
         store: write::Store::new(&t.join("managed-diary.db")),
         journal: write::Journal::open(&t.join("managed-index.db"), held).unwrap(),
         layout: &layout,
+        batch_dirty: false,
     };
     let file = serde_json::json!({"path": "a.md", "content": "x", "version": null});
     let file = file.as_object().unwrap();

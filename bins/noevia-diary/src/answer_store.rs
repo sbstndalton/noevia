@@ -273,7 +273,10 @@ pub fn log_exchange(
         Ok(())
     });
     match applied {
-        Ok(true) => Ok(xid),
+        Ok(true) => {
+            crate::index_support::register_month_if_enabled(c, &month, &label).map_err(failed)?;
+            Ok(xid)
+        }
         Ok(false) => Err((true, writes::PENDING_NATIVE.to_string())),
         Err(e) => Err(failed(e)),
     }
@@ -314,9 +317,19 @@ impl ContextStore for AnswerStore<'_, '_> {
         ))
     }
 
-    /// Always empty: tenants with INDEX.md enabled are declined (module doc).
-    fn standing_sections_text(&self, _max_chars: i64) -> Result<String, StoreError> {
-        Ok(String::new())
+    fn standing_sections_text(&self, max_chars: i64) -> Result<String, StoreError> {
+        match standing_sections_text(
+            self.ctx.reader,
+            self.ctx.layout,
+            self.ctx.layout.index_enabled,
+            max_chars,
+        ) {
+            Ok(text) => Ok(text),
+            Err(Undetermined) => {
+                self.undetermined.store(true, Ordering::SeqCst);
+                Ok(String::new())
+            }
+        }
     }
 
     fn memory_text(&self) -> String {
@@ -345,20 +358,26 @@ impl ExchangeJournal for AnswerStore<'_, '_> {
     }
 
     fn index_enabled(&self) -> bool {
-        false
+        self.ctx.layout.index_enabled
     }
 
-    fn standing_sections_text(&mut self, _max_chars: i64) -> Result<String, Failed> {
-        Ok(String::new())
+    fn standing_sections_text(&mut self, max_chars: i64) -> Result<String, Failed> {
+        standing_sections_text(
+            self.ctx.reader,
+            self.ctx.layout,
+            self.ctx.layout.index_enabled,
+            max_chars,
+        )
+        .map_err(|_| Failed)
     }
 
-    /// Unreachable while `index_enabled` is false (the pipeline gates on it).
     fn update_standing_sections(
         &mut self,
-        _open_questions: &Value,
-        _timeline: &Value,
-        _today: &str,
+        open_questions: &Value,
+        timeline: &Value,
+        today: &str,
     ) -> Result<Option<String>, Failed> {
-        Ok(None)
+        crate::index_support::update_standing_sections(self.ctx, open_questions, timeline, today)
+            .map_err(|_| Failed)
     }
 }

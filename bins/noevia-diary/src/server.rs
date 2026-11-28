@@ -106,6 +106,8 @@ pub struct App {
     pub exchange: std::sync::OnceLock<Arc<crate::exchange::Setup>>,
     /// The exchange sessions this process holds (Python `SESSIONS`).
     pub sessions: Arc<crate::exchange::Sessions>,
+    /// Diary S3 (`DIARY_RUST_INDEX_SUPPORT=1`): native `INDEX.md` support and batched recovery.
+    pub index_support: bool,
 }
 
 impl App {
@@ -139,7 +141,14 @@ impl App {
             save_embedder: std::sync::OnceLock::new(),
             exchange: std::sync::OnceLock::new(),
             sessions: Arc::default(),
+            index_support: false,
         }
+    }
+
+    /// Diary S3 (`DIARY_RUST_INDEX_SUPPORT=1`): native `INDEX.md` support and batched recovery.
+    pub fn with_index_support(mut self, on: bool) -> Self {
+        self.index_support = on;
+        self
     }
 }
 
@@ -494,15 +503,17 @@ fn plan(app: &App, r: Route, headers: &HeaderMap, recovered: bool) -> Plan {
                 {
                     Plan::Decline
                 }
-                Ok(Some((store, settings))) => match corpus::layout(&app.corpus, &settings) {
-                    Some(layout) => Plan::Serve(Some(Tenant {
-                        store,
-                        layout,
-                        descriptor,
-                        settings,
-                    })),
-                    None => Plan::Decline,
-                },
+                Ok(Some((store, settings))) => {
+                    match corpus::layout_for(&app.corpus, &settings, app.index_support) {
+                        Some(layout) => Plan::Serve(Some(Tenant {
+                            store,
+                            layout,
+                            descriptor,
+                            settings,
+                        })),
+                        None => Plan::Decline,
+                    }
+                }
                 _ => Plan::Decline,
             }
         }
@@ -1034,6 +1045,7 @@ async fn serve_write(
                     store: crate::write::Store::new(tenant.store.db_path()),
                     journal,
                     layout: &tenant.layout,
+                    batch_dirty: app2.index_support,
                 };
                 if !crate::recovery::supported(&ctx) {
                     return Reply::Decline;
