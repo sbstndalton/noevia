@@ -6,7 +6,12 @@
 # #3333: rolling back either key of a registered coupled pair (lib.sh kit_rollback_pairs, e.g. NOEVIA_RUST_CODE_RELAY +
 # CODE_ENGINE_RELAY_PORT) automatically includes the partner if present in .env or web override so port-only Node relay
 # is never left active. Both single-key and multi-key forms also remove stranded <override-only> lines.
+# A requested key that is absent while its partner is present still removes the partner (the safe direction, #3364).
 # Capability check: rollback-switch.sh --supports-pair (read-only, prints pair_mode=supported and exits 0).
+# Exit codes (switch.sh's, #3364): 0 switch=verified; 3 switch=verified_with_warnings: the keys ARE removed and web is verified, but a WARN line
+# needs reading (another container changed, or `WARN remaining_dependency_gap:<dependent>><required>`: a key that needs the removed one is still
+# set: roll it back too); 1 a failed check or step (rollback=committed / rollback=incomplete say what is on disk); 64 refused, nothing changed.
+# Callers must treat 3 as "removed, read the WARN lines", never as "nothing changed" and never as a reason to retry the same rollback.
 set -euo pipefail
 if [ "${1:-}" = --supports-pair ]; then echo pair_mode=supported; exit 0; fi
 HERE=$(cd -- "$(dirname -- "$0")" && pwd); . "$HERE/lib.sh"
