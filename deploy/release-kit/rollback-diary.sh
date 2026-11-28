@@ -28,6 +28,8 @@ V=${CONF_DIARY_VERSION:-}; OLD_TAG=${CONF_DIARY_OLD_TAG:-}; OLD_ID=${CONF_DIARY_
 [[ "$V" =~ ^[0-9a-f]{7,40}$ && "$OLD_TAG" =~ ^[A-Za-z0-9_.-]{1,128}$ && "$OLD_ID" =~ ^sha256:[0-9a-f]{64}$ && "$OLD_TAG" != "$V" ]] || { echo rollback_error=conf_diary_binding; exit 64; }
 config=$A/config/.env; BASE=$C/docker-compose.yml; OVR=$C/docker-compose.override.yml
 die() { log "rollback_error=$1"; exit 1; }
+# #3255: an unreadable .env is refused by name, never read as "no switch set" (no contents printed).
+kit_env_readable "$config" || { echo "rollback_error=env_unreadable (the live .env cannot be read; nothing changed)"; exit 64; }
 install -d -m 0700 "$F"; exec </dev/null > >(tee -p -a "$F/rollback-diary-$(kit_stamp).log") 2>&1
 log "rollback-diary ${V:0:7} -> $OLD_TAG dry=${DRY:-0} keep_switches=$KEEP restore=$RESTORE start $(kit_now)"
 kit_clock rollback || exit 1

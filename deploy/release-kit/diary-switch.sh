@@ -10,6 +10,7 @@
 #   leaf *_IMPL keys   forward -|python -> rust                     rollback rust -> -|python (back to what it was)
 #   DIARY_RUST_INDEX_SUPPORT / _WORKSPACE_OPS / _LEGACY_STORAGE (S3/S4/S5)   forward - -> 1 (a Rust Diary process must already run:
 #                      DIARY_MAIN=rust, or the hybrid process of ANSWER/INDEX/ROUTES/WRITES)    rollback 1 -> -
+#   DIARY_RUST_RECOVERY forward - -> on (only with DIARY_MAIN=rust, DIARY_RUST_EMBEDDING=on and a DIARY_RUST_WRITES tenant, #3254)
 #   DIARY_RUST_STANDALONE (S6, read by entrypoint.sh: no Python child)   forward - -> 1 (only with DIARY_MAIN=rust, so a rollback lands
 #                      on the Rust main mode, never straight on Python)                          rollback 1 -> -
 # Mechanics: one .env line, plus one line `KEY: ${KEY:-}` in the override's diary environment when the key goes
@@ -22,7 +23,8 @@
 # files back (they hold the value it takes away): a failed check after its edit prints `rollback=committed
 # checks_failed=<reason>` and exits 1. Another container of the project changing during the checks is a WARN on both
 # kinds of run, never a restore (compared with the list read before the edit): the run then ends with
-# `switch=verified_with_warnings` and exit 3. A forward run needs a running web (its checks go through it); a rollback
+# `switch=verified_with_warnings` and exit 3; so does a rollback that leaves a Diary switch on without the one it needs
+# (#3252, lib.sh diary_switch_requires: `WARN remaining_dependency_gap:<dependent>><required>`). A forward run needs a running web (its checks go through it); a rollback
 # without one skips those two checks with a WARN. Prints no env value except
 # KEY's own (a tenant UUID is not a secret). Every time it prints comes from the clock.
 # No `set -E`: a failure inside a $(...) check must not run the restore in that subshell (it runs once, from the check).
@@ -36,6 +38,8 @@ DI=${CONF_DIARY:-cowork-diary-1}; WEB=${CONF_WEB:-cowork-web-1}; URL=${CONF_WEB_
 V=${CONF_DIARY_VERSION:-}; CAND_ID=${CONF_DIARY_IMAGE:-}; HEALTH=${CONF_DIARY_HEALTH_URL:-http://diary:8010/api/health}
 [[ "$V" =~ ^[0-9a-f]{7,40}$ && "$CAND_ID" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo switch_error=conf_diary_binding; exit 64; }
 ENV=$A/config/.env; UP=$A/tools/preflight/up.sh; BASE=$C/docker-compose.yml; OVR=$C/docker-compose.override.yml
+# #3255: a .env that cannot be read is said to be so (never read as "not set"); nothing is printed from it.
+kit_env_readable "$ENV" || { echo "switch_error=env_unreadable (the live .env cannot be read; nothing changed)"; exit 64; }
 ANCHOR_RE='^      LLM_EMBED_BASE_URL: '; CLINE=$(ovr_line "$KEY")
 ROUTESET=" /api/health /api/months /api/day /api/files /api/storage-status /api/workspace-export /api/external-sources "
 refuse() { echo "switch_error=value_refused"; exit 64; }
@@ -111,11 +115,16 @@ if [ "$R" != 1 ]; then
   case "$KEY:$NEW" in
     DIARY_RUST_CONFIG:*) [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] || die config_needs_main_rust ;;
     DIARY_RUST_EMBEDDING:on) [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] || die embedding_needs_main_rust ;;
-    DIARY_RUST_RECOVERY:on) [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] && [ "$(env_get "$ENV" DIARY_RUST_EMBEDDING)" = on ] || die recovery_needs_main_and_embedding ;;
+    DIARY_RUST_RECOVERY:on) [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] && [ "$(env_get "$ENV" DIARY_RUST_EMBEDDING)" = on ] || die recovery_needs_main_and_embedding
+      # #3254: recovery writes for its tenant(s): it only works with a DIARY_RUST_WRITES tenant set
+      [ "$(env_get "$ENV" DIARY_RUST_WRITES)" != - ] || die recovery_needs_writes ;;
     DIARY_RUST_EXCHANGE:on) [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] && [ "$(env_get "$ENV" DIARY_RUST_RECOVERY)" = on ] || die exchange_needs_main_and_recovery ;;
     DIARY_RUST_INDEX_SUPPORT:1 | DIARY_RUST_WORKSPACE_OPS:1 | DIARY_RUST_LEGACY_STORAGE:1) env_rust || die native_switch_needs_rust_process ;;
     DIARY_RUST_STANDALONE:1) [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] || die standalone_needs_main_rust ;;
   esac
+  # #3251: a forward flip refuses a .env whose Diary switch values are not the ones their rows allow (as switch.sh for web): key names only.
+  bad=$(kit_env_bad_values "$ENV" "$HERE/diary-switches.txt") || die diary_switch_table_unreadable
+  [ -z "$bad" ] || die "env_diary_switch_value_not_strict:${bad// /,}"
 fi
 # DIARY_RUST_INDEX=on hands writer tenants' re-index to the Rust process: it needs a DIARY_RUST_WRITES tenant
 [ "$KEY:$NEW" != DIARY_RUST_INDEX:on ] || [ "$(env_get "$ENV" DIARY_RUST_WRITES)" != - ] || die index_on_needs_writes
@@ -220,6 +229,15 @@ DL=$(docker logs --since "$(insp "$DI" '{{.State.StartedAt}}')" "$DI" 2>&1) || D
 [ "$(grep -cE 'DIARY_RUST_[A-Z]+: .* is not one of|invalid DIARY_RUST_[A-Z_]+ value' <<<"$DL" || true)" = 0 ] || fail switch_value_refused_by_diary
 [ "$(grep -c 'Traceback' <<<"$DL" || true)" = 0 ] || fail traceback_in_diary_log
 ids >"$B/identity-after.txt"; ch=$(idcmp "$B/identity-before.txt" "$B/identity-after.txt" | paste -sd, -); [ -z "$ch" ] || warn "other_container_changed:$ch"
+if [ "$R" = 1 ]; then
+  # #3252: the removal stands (a rollback never refuses); a Diary switch that needs the removed one is named, and the run ends
+  # verified_with_warnings (exit 3) so the dependent key is rolled back next.
+  rem_dep=$(diary_env_dep_gaps "$ENV" 2>/dev/null || true)
+  if [ -n "$rem_dep" ]; then
+    echo "WARN remaining_dependency_gap:${rem_dep// /,} (a Diary switch still set needs the one rolled back: roll it back too with diary-rollback-switch.sh)"
+    WARN="${WARN}remaining_dependency_gap:${rem_dep// /,} "
+  fi
+fi
 trap - ERR TERM INT
 # A leaf's value before its flip, for diary-rollback-switch.sh (back to what it was).
 if [[ "$KEY" == *_IMPL ]]; then if [ "$R" = 1 ]; then rm -f "$DF/state/$KEY.before"; else printf '%s\n' "$OLD" >"$DF/state/$KEY.before"; fi; fi

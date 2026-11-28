@@ -299,6 +299,44 @@ diary_leaves() { echo DIARY_CORPUS_WRITE_IMPL DIARY_CORPUS_PARSE_IMPL DIARY_CORP
 # Diary S3-S6 (noevia-diary index_support / workspace_ops / legacy_storage / standalone): strict ^1$, read by the Rust process (S6: by entrypoint.sh).
 diary_native_keys() { echo DIARY_RUST_INDEX_SUPPORT DIARY_RUST_WORKSPACE_OPS DIARY_RUST_LEGACY_STORAGE DIARY_RUST_STANDALONE; }
 diary_switch_keys() { echo DIARY_MAIN DIARY_RUST_CONFIG DIARY_RUST_EMBEDDING DIARY_RUST_RECOVERY DIARY_RUST_EXCHANGE DIARY_RUST_ANSWER DIARY_RUST_INDEX DIARY_RUST_ROUTES DIARY_RUST_WRITES "$(diary_native_keys)" "$(diary_leaves)"; }
+# kit_env_readable <env-file>: 0 when the file exists and can be read (#3255: an unreadable .env is never read as "not set").
+kit_env_readable() { [ -f "$1" ] && [ -r "$1" ]; }
+# Diary switch dependencies (#3252, #3254): the forward checks of diary-switch.sh as a table. One row per pair:
+# "<dependent>[=<value>] <required> <value|*>": the dependent (any value but empty and 0, or exactly <value>) needs the required key at
+# exactly <value> (* = any value but empty and 0). Add rows here, with a forward check in diary-switch.sh and a test in tests/test-diary-kit.sh.
+diary_switch_requires() {
+  printf '%s\n' \
+    "DIARY_RUST_CONFIG DIARY_MAIN rust" \
+    "DIARY_RUST_EMBEDDING DIARY_MAIN rust" \
+    "DIARY_RUST_RECOVERY DIARY_MAIN rust" \
+    "DIARY_RUST_RECOVERY DIARY_RUST_EMBEDDING on" \
+    "DIARY_RUST_RECOVERY DIARY_RUST_WRITES *" \
+    "DIARY_RUST_EXCHANGE DIARY_MAIN rust" \
+    "DIARY_RUST_EXCHANGE DIARY_RUST_RECOVERY on" \
+    "DIARY_RUST_STANDALONE DIARY_MAIN rust" \
+    "DIARY_RUST_INDEX=on DIARY_RUST_WRITES *"
+}
+# diary_env_dep_gaps <env-file>: the Diary dependencies the .env breaks, "<dependent>><required>" space separated, key names only, never a
+# value (values read as Compose does: the last assignment, quotes and blanks off). The S3-S5 native keys also need a Rust Diary process
+# (DIARY_MAIN=rust, DIARY_RUST_STANDALONE=1, or ANSWER/INDEX/ROUTES/WRITES set): "<key>>rust_process". Returns 1 when the .env cannot be read.
+diary_env_dep_gaps() {
+  local env=$1 d dw r want dv rv out="" k rp=0
+  kit_env_readable "$env" || return 1
+  while read -r d r want; do
+    [ -n "$d" ] || continue
+    dw=; case "$d" in *=*) dw=${d#*=}; d=${d%%=*} ;; esac
+    dv=$(kit_env_last "$env" "$d"); rv=$(kit_env_last "$env" "$r")
+    case "$dv" in '' | 0) continue ;; esac
+    [ -z "$dw" ] || [ "$dv" = "$dw" ] || continue
+    if [ "$want" = '*' ]; then case "$rv" in '' | 0) out="$out$d>$r " ;; esac
+    elif [ "$rv" != "$want" ]; then out="$out$d>$r "; fi
+  done < <(diary_switch_requires)
+  [ "$(kit_env_last "$env" DIARY_MAIN)" = rust ] && rp=1; [ "$(kit_env_last "$env" DIARY_RUST_STANDALONE)" = 1 ] && rp=1
+  for k in DIARY_RUST_ANSWER DIARY_RUST_INDEX DIARY_RUST_ROUTES DIARY_RUST_WRITES; do case "$(kit_env_last "$env" "$k")" in '' | 0) ;; *) rp=1 ;; esac; done
+  if [ $rp = 0 ]; then for k in DIARY_RUST_INDEX_SUPPORT DIARY_RUST_WORKSPACE_OPS DIARY_RUST_LEGACY_STORAGE; do
+    case "$(kit_env_last "$env" "$k")" in '' | 0) ;; *) out="$out$k>rust_process " ;; esac; done; fi
+  echo "${out% }"
+}
 
 # diary_idle <container>: no write or exchange in the last 3 minutes besides the web's storage-backup posts, and between
 # two of those posts (the web posts about every 2 minutes: the last one 10-80 s ago, or none in 150 s).
