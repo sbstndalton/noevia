@@ -1,0 +1,49 @@
+name: Generated feature catalog
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+# A newer push to a pull request cancels its superseded run. Push runs (main only) share one group per
+# workflow without cancelling: the running main check finishes, and a newer merge replaces a main run
+# that is still waiting.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  feature-catalog:
+    name: Canonical Rust catalog matches production Node mirror
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.23.3
+      - name: Read the pinned canonical Rust commit
+        id: catalog
+        run: |
+          set -euo pipefail
+          ref=$(node -e "const l=require('./server/feature-catalog.lock.json'); if(!/^[0-9a-f]{40}$/.test(l.canonicalRef)) process.exit(1); process.stdout.write(l.canonicalRef)")
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: sbstndalton/noevia-rs
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: ${{ steps.catalog.outputs.ref }}
+          path: canonical-rs
+      - name: Generated mirror and Rust code match canonical bytes
+        run: |
+          set -euo pipefail
+          cmp server/feature-catalog.json canonical-rs/contracts/features/catalog.json
+          python3 canonical-rs/tools/features/generate_catalog.py --check --core-output "$PWD/server/feature-catalog.json"
+      - run: npm ci --prefix server --no-fund --no-audit
+      # The canonical script of the same name drives the retired Node writer (createFeatures). Node's features
+      # are read-only behind the native runtime lease now, so Core's own check compares the canonical catalog
+      # and fixture with the production read-only mirror, native writes reproduced as settings-row changes.
+      - name: Canonical Rust fixture matches the production Node read-only mirror
+        run: node tools/features/check-catalog-mirror.cjs "$PWD" "$PWD/canonical-rs"
+      - run: node --test server/feature-catalog.test.cjs server/features.test.cjs server/routes/features.test.cjs
