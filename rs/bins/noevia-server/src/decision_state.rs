@@ -306,6 +306,15 @@ impl DecisionState {
                 None
             }
         };
+        let laya_key_for = |host: &str| {
+            let allowed = !host.is_empty()
+                && (host == "laya" || host == host_of(env.url.as_deref().unwrap_or("")));
+            if allowed {
+                non_empty(&env.laya_api_key)
+            } else {
+                None
+            }
+        };
         let model = non_empty(&env.sensitivity_model);
         let own_key = trimmed(&env.sensitivity_api_key);
         if let Some(machine) = machine_url_for(reader, "sensitivity")? {
@@ -314,22 +323,20 @@ impl DecisionState {
             };
             let host = host_of(&base);
             let own_url = trimmed(&env.sensitivity_url);
-            let laya_allowed = !host.is_empty()
-                && ((!own_url.is_empty() && host == host_of(own_url))
-                    || host == host_of(env.url.as_deref().unwrap_or("")));
-            let laya_key = if laya_allowed {
-                non_empty(&env.laya_api_key)
-            } else {
-                None
-            };
             if !own_key.is_empty() && !own_url.is_empty() && host == host_of(own_url) {
-                return Ok(backend_for(&base, model, Some(own_key), laya_key, false));
+                return Ok(backend_for(
+                    &base,
+                    model,
+                    Some(own_key),
+                    Some(own_key),
+                    false,
+                ));
             }
             return Ok(backend_for(
                 &base,
                 model,
                 shared_key(&host),
-                laya_key,
+                laya_key_for(&host),
                 false,
             ));
         }
@@ -337,15 +344,15 @@ impl DecisionState {
         if url.is_empty() {
             return self.backend(reader);
         }
-        let laya_key = non_empty(&env.laya_api_key);
         if !own_key.is_empty() {
-            return Ok(backend_for(url, model, Some(own_key), laya_key, false));
+            return Ok(backend_for(url, model, Some(own_key), Some(own_key), false));
         }
+        let host = host_of(url);
         Ok(backend_for(
             url,
             model,
-            shared_key(&host_of(url)),
-            laya_key,
+            shared_key(&host),
+            laya_key_for(&host),
             false,
         ))
     }

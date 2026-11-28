@@ -103,21 +103,35 @@ fn normalize_allowed_host(raw: &str) -> Option<String> {
         }
         return Some(trimmed.to_ascii_lowercase());
     }
-    if trimmed.contains(':') || trimmed.contains(['[', ']']) {
+    if trimmed.contains(['[', ']']) {
         return None;
+    }
+    if trimmed.contains(':') {
+        return trimmed
+            .parse::<std::net::Ipv6Addr>()
+            .ok()
+            .map(|_| format!("[{}]", trimmed.to_ascii_lowercase()));
     }
     Some(trimmed.to_ascii_lowercase())
 }
 
-/// Combine [`default_allowed_hosts`] with comma-separated extra hostnames from `LAYA_ALLOWED_HOSTS`.
-pub fn parse_allowed_hosts(raw: Option<std::ffi::OsString>) -> Result<Vec<String>, &'static str> {
-    let mut hosts = default_allowed_hosts();
+/// Parse an optional comma-separated `LAYA_ALLOWED_HOSTS` allow-list (#3096).
+/// Unset or blank leaves host allow-list enforcement off (for rolling upgrades across multi-host
+/// deployments; missing, empty, duplicate, and malformed `Host` headers are still rejected).
+/// Non-empty values are enforced strictly on every route including `/health`.
+pub fn parse_allowed_hosts(
+    raw: Option<std::ffi::OsString>,
+) -> Result<Option<Vec<String>>, &'static str> {
     let Some(raw) = raw else {
-        return Ok(hosts);
+        return Ok(None);
     };
     let text = raw
         .into_string()
         .map_err(|_| "LAYA_ALLOWED_HOSTS must be valid UTF-8")?;
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut hosts = Vec::new();
     for entry in text.split(',') {
         if entry.trim().is_empty() {
             continue;
@@ -128,7 +142,10 @@ pub fn parse_allowed_hosts(raw: Option<std::ffi::OsString>) -> Result<Vec<String
             hosts.push(host);
         }
     }
-    Ok(hosts)
+    if hosts.is_empty() {
+        return Err("LAYA_ALLOWED_HOSTS contains an invalid host entry");
+    }
+    Ok(Some(hosts))
 }
 
 #[derive(Clone)]
@@ -143,8 +160,10 @@ pub struct Config {
     pub retries: [Duration; 3],
     /// #3096: optional shared bearer key checked on non-health requests in constant time.
     pub api_key: Option<Secret>,
-    /// #3096: lowercase hostnames/IPs accepted in the HTTP `Host` header (DNS-rebinding defense).
-    pub allowed_hosts: Vec<String>,
+    /// #3096: optional lowercase hostnames/IPs accepted in the HTTP `Host` header
+    /// (DNS-rebinding defense). `None` skips allow-list matching while still requiring a single
+    /// syntactically valid `Host` header.
+    pub allowed_hosts: Option<Vec<String>>,
 }
 
 impl std::fmt::Debug for Config {
@@ -503,8 +522,8 @@ impl Pool {
     pub(crate) fn api_key(&self) -> Option<&Secret> {
         self.config.api_key.as_ref()
     }
-    pub(crate) fn allowed_hosts(&self) -> &[String] {
-        &self.config.allowed_hosts
+    pub(crate) fn allowed_hosts(&self) -> Option<&[String]> {
+        self.config.allowed_hosts.as_deref()
     }
     pub fn ready(&self) -> bool {
         !*self.stop.borrow() && self.slots.iter().any(|s| s.ready.load(Ordering::Acquire))

@@ -60,9 +60,9 @@ services:
       NOEVIA_DOCLING_IMPL: rust
       # #1867: ranged-convert body cap; empty keeps the image default (96 MiB, fits the 1 GiB /tmp).
       DOCLING_RANGED_MAX_BYTES: ${DOCLING_RANGED_MAX_BYTES:-}
-      # #3096: shared bearer key and Host allow-list (empty = key optional for rolling upgrades).
+      # #3096: shared bearer key (empty = optional for rolling upgrades) and Host allow-list.
       DOCLING_API_KEY: ${DOCLING_API_KEY:-}
-      DOCLING_ALLOWED_HOSTS: ${DOCLING_ALLOWED_HOSTS:-}
+      DOCLING_ALLOWED_HOSTS: ${DOCLING_ALLOWED_HOSTS:-docling,localhost,127.0.0.1,::1}
     tmpfs:
       - /tmp:size=1073741824,mode=1777
     networks: [ocr]

@@ -98,7 +98,7 @@ impl Config {
                 Duration::from_secs(8),
             ],
             api_key: None,
-            allowed_hosts: crate::default_allowed_hosts(),
+            allowed_hosts: None,
         }
     }
     pub fn production() -> Self {

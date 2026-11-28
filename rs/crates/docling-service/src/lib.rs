@@ -145,21 +145,35 @@ fn normalize_allowed_host(raw: &str) -> Option<String> {
         }
         return Some(trimmed.to_ascii_lowercase());
     }
-    if trimmed.contains(':') || trimmed.contains(['[', ']']) {
+    if trimmed.contains(['[', ']']) {
         return None;
+    }
+    if trimmed.contains(':') {
+        return trimmed
+            .parse::<std::net::Ipv6Addr>()
+            .ok()
+            .map(|_| format!("[{}]", trimmed.to_ascii_lowercase()));
     }
     Some(trimmed.to_ascii_lowercase())
 }
 
-/// Combine [`default_allowed_hosts`] with comma-separated extra hostnames from `DOCLING_ALLOWED_HOSTS`.
-pub fn parse_allowed_hosts(raw: Option<std::ffi::OsString>) -> Result<Vec<String>, &'static str> {
-    let mut hosts = default_allowed_hosts();
+/// Parse an optional comma-separated `DOCLING_ALLOWED_HOSTS` allow-list (#3096).
+/// Unset or blank leaves host allow-list enforcement off (for rolling upgrades across multi-host
+/// deployments; missing, empty, duplicate, and malformed `Host` headers are still rejected).
+/// Non-empty values are enforced strictly on every route including `/health`.
+pub fn parse_allowed_hosts(
+    raw: Option<std::ffi::OsString>,
+) -> Result<Option<Vec<String>>, &'static str> {
     let Some(raw) = raw else {
-        return Ok(hosts);
+        return Ok(None);
     };
     let text = raw
         .into_string()
         .map_err(|_| "DOCLING_ALLOWED_HOSTS must be valid UTF-8")?;
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut hosts = Vec::new();
     for entry in text.split(',') {
         if entry.trim().is_empty() {
             continue;
@@ -170,7 +184,10 @@ pub fn parse_allowed_hosts(raw: Option<std::ffi::OsString>) -> Result<Vec<String
             hosts.push(host);
         }
     }
-    Ok(hosts)
+    if hosts.is_empty() {
+        return Err("DOCLING_ALLOWED_HOSTS contains an invalid host entry");
+    }
+    Ok(Some(hosts))
 }
 
 /// Extract the lowercase host (without optional `:port`) from an HTTP `Host` header value.
@@ -242,8 +259,10 @@ pub struct Config {
     pub extract_settings: docling_extract::Settings,
     /// #3096: optional shared bearer key checked on non-health requests in constant time.
     pub api_key: Option<Secret>,
-    /// #3096: lowercase hostnames/IPs accepted in the HTTP `Host` header (DNS-rebinding defense).
-    pub allowed_hosts: Vec<String>,
+    /// #3096: optional lowercase hostnames/IPs accepted in the HTTP `Host` header
+    /// (DNS-rebinding defense). `None` skips allow-list matching while still requiring a single
+    /// syntactically valid `Host` header.
+    pub allowed_hosts: Option<Vec<String>>,
 }
 
 impl std::fmt::Debug for Config {
@@ -283,7 +302,7 @@ impl Config {
             policy: Policy::Rust,
             extract_settings: docling_extract::Settings::from_env(),
             api_key: None,
-            allowed_hosts: default_allowed_hosts(),
+            allowed_hosts: None,
         }
     }
 }
@@ -705,7 +724,7 @@ const CONVERSION: &str =
 
 struct Security {
     api_key: Option<Secret>,
-    allowed_hosts: Vec<String>,
+    allowed_hosts: Option<Vec<String>>,
 }
 
 struct Headers {
@@ -995,7 +1014,7 @@ async fn receive(
     }
     file.flush().await.map_err(|_| Received::Storage)
 }
-fn host_allowed(headers: &Headers, allowed_hosts: &[String]) -> bool {
+fn host_allowed(headers: &Headers, allowed_hosts: Option<&[String]>) -> bool {
     if headers.duplicate_host {
         return false;
     }
@@ -1005,7 +1024,10 @@ fn host_allowed(headers: &Headers, allowed_hosts: &[String]) -> bool {
     let Some(host) = parse_host_header(raw) else {
         return false;
     };
-    allowed_hosts.iter().any(|allowed| allowed == &host)
+    match allowed_hosts {
+        None => true,
+        Some(allowed) => allowed.iter().any(|entry| entry == &host),
+    }
 }
 
 fn bearer_authorized(headers: &Headers, expected: &Secret) -> bool {
@@ -1059,8 +1081,8 @@ async fn connection(
         Err(_) => return reply(&mut socket, 400, json!({"error":INVALID})).await,
     };
     let is_head = headers.method == "HEAD";
-    // #3096: Host allow-list check on every request before any work (DNS-rebinding defense).
-    if !host_allowed(&headers, &security.allowed_hosts) {
+    // #3096: Host header validation and opt-in allow-list check on every request before any work.
+    if !host_allowed(&headers, security.allowed_hosts.as_deref()) {
         return reply_bytes(
             &mut socket,
             403,
@@ -1462,8 +1484,50 @@ mod tests {
             assert!(!err.contains("secret"));
         }
 
-        let hosts = parse_allowed_hosts(Some("pi5.lan, 192.168.1.50 , [fd00::1]".into()))
-            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(parse_allowed_hosts(None)
+            .unwrap_or_else(|e| unreachable!("{e}"))
+            .is_none());
+        assert!(parse_allowed_hosts(Some("  \t ".into()))
+            .unwrap_or_else(|e| unreachable!("{e}"))
+            .is_none());
+        assert!(parse_allowed_hosts(Some(",".into())).is_err());
+        assert!(parse_allowed_hosts(Some("docling:8031".into())).is_err());
+
+        // When allow-list is unset (rolling-upgrade opt-in), valid external Host headers pass,
+        // while missing, empty, duplicate, and malformed Host headers are still rejected.
+        let ext = parsed("GET /health HTTP/1.1\r\nHost: 10.69.0.133:18031\r\n\r\n")
+            .unwrap_or_else(|()| unreachable!("valid headers"));
+        assert!(host_allowed(&ext, None));
+        for bad_syntax in [
+            "",
+            "docling:0",
+            "docling:99999",
+            "docling:abc",
+            "user@docling:8031",
+            "docling/foo",
+        ] {
+            let h = parsed(&format!(
+                "GET /health HTTP/1.1\r\nHost: {bad_syntax}\r\n\r\n"
+            ))
+            .unwrap_or_else(|()| unreachable!("valid headers"));
+            assert!(
+                !host_allowed(&h, None),
+                "expected syntax reject when unset: {bad_syntax}"
+            );
+        }
+        let missing = parsed("GET /health HTTP/1.0\r\n\r\n")
+            .unwrap_or_else(|()| unreachable!("valid headers"));
+        assert!(!host_allowed(&missing, None));
+        let dup = parsed("GET /health HTTP/1.1\r\nHost: docling\r\nHost: evil.example\r\n\r\n")
+            .unwrap_or_else(|()| unreachable!("valid headers"));
+        assert!(!host_allowed(&dup, None));
+
+        // When configured, enforce the parsed allow-list strictly (including bare IPv6 `::1`).
+        let hosts = parse_allowed_hosts(Some(
+            "docling,localhost,127.0.0.1,::1, pi5.lan, 192.168.1.50 , [fd00::1]".into(),
+        ))
+        .unwrap_or_else(|e| unreachable!("{e}"))
+        .unwrap_or_else(|| unreachable!("expected Some hosts"));
         for ok in [
             "docling",
             "DOCLING:8031",
@@ -1478,11 +1542,12 @@ mod tests {
         ] {
             let h = parsed(&format!("GET /health HTTP/1.1\r\nHost: {ok}\r\n\r\n"))
                 .unwrap_or_else(|()| unreachable!("valid headers"));
-            assert!(host_allowed(&h, &hosts), "expected allowed: {ok}");
+            assert!(host_allowed(&h, Some(&hosts)), "expected allowed: {ok}");
         }
         for bad in [
             "evil.example",
             "evil.example:8031",
+            "10.69.0.133:18031",
             "docling.evil.example:8031",
             "127.0.0.1.nip.io:8031",
             "docling:0",
@@ -1494,14 +1559,10 @@ mod tests {
         ] {
             let h = parsed(&format!("GET /health HTTP/1.1\r\nHost: {bad}\r\n\r\n"))
                 .unwrap_or_else(|()| unreachable!("valid headers"));
-            assert!(!host_allowed(&h, &hosts), "expected rejected: {bad}");
+            assert!(!host_allowed(&h, Some(&hosts)), "expected rejected: {bad}");
         }
-        let missing = parsed("GET /health HTTP/1.0\r\n\r\n")
-            .unwrap_or_else(|()| unreachable!("valid headers"));
-        assert!(!host_allowed(&missing, &hosts));
-        let dup = parsed("GET /health HTTP/1.1\r\nHost: docling\r\nHost: evil.example\r\n\r\n")
-            .unwrap_or_else(|()| unreachable!("valid headers"));
-        assert!(!host_allowed(&dup, &hosts));
+        assert!(!host_allowed(&missing, Some(&hosts)));
+        assert!(!host_allowed(&dup, Some(&hosts)));
 
         let dup_auth = parsed("POST /extract HTTP/1.1\r\nHost: docling\r\nAuthorization: Bearer synthetic-docling-secret-42\r\nAuthorization: Bearer other\r\n\r\n")
             .unwrap_or_else(|()| unreachable!("valid headers"));
@@ -1526,6 +1587,8 @@ mod tests {
         let mut config = Config::production(std::env::temp_dir());
         config.api_key =
             Some(Secret::new("synthetic-secret-token-99").unwrap_or_else(|e| unreachable!("{e}")));
+        config.allowed_hosts = parse_allowed_hosts(Some("docling,localhost,127.0.0.1,::1".into()))
+            .unwrap_or_else(|e| unreachable!("{e}"));
         let server = tokio::spawn(serve(listener, config));
 
         let send = |raw: String| async move {
@@ -1561,6 +1624,9 @@ mod tests {
 
         let health_ok = send("GET /health HTTP/1.1\r\nHost: 127.0.0.1:8031\r\n\r\n".into()).await;
         assert!(health_ok.starts_with("HTTP/1.0 200 OK\r\n"), "{health_ok}");
+
+        let ipv6_ok = send("GET /health HTTP/1.1\r\nHost: [::1]:8031\r\n\r\n".into()).await;
+        assert!(ipv6_ok.starts_with("HTTP/1.0 200 OK\r\n"), "{ipv6_ok}");
 
         let no_auth = send("POST /extract HTTP/1.1\r\nHost: docling:8031\r\nX-Document-Name: a.zip\r\nContent-Length: 1\r\n\r\nx".into()).await;
         assert!(
@@ -1611,6 +1677,52 @@ mod tests {
             clean_ext.ends_with(r#"{"error":"This worker cannot read .zip."}"#),
             "{clean_ext}"
         );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn http_allows_valid_external_host_when_allowlist_unset_and_rejects_bad_host() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        let port = listener
+            .local_addr()
+            .unwrap_or_else(|e| unreachable!("{e}"))
+            .port();
+        let config = Config::production(std::env::temp_dir());
+        assert!(config.allowed_hosts.is_none());
+        let server = tokio::spawn(serve(listener, config));
+
+        let send = |raw: String| async move {
+            let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            socket
+                .write_all(raw.as_bytes())
+                .await
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            let mut reply = Vec::new();
+            let _ = socket.read_to_end(&mut reply).await;
+            String::from_utf8_lossy(&reply).into_owned()
+        };
+
+        let remote_ok =
+            send("GET /health HTTP/1.1\r\nHost: 10.69.0.133:18031\r\n\r\n".into()).await;
+        assert!(remote_ok.starts_with("HTTP/1.0 200 OK\r\n"), "{remote_ok}");
+
+        for bad in [
+            "GET /health HTTP/1.0\r\n\r\n",
+            "GET /health HTTP/1.1\r\nHost: \r\n\r\n",
+            "GET /health HTTP/1.1\r\nHost: 10.69.0.133:18031\r\nHost: 127.0.0.1:8031\r\n\r\n",
+            "GET /health HTTP/1.1\r\nHost: bad/host:18031\r\n\r\n",
+        ] {
+            let reply = send(bad.into()).await;
+            assert!(
+                reply.starts_with("HTTP/1.0 403 Forbidden\r\n"),
+                "case {bad:?}: {reply}"
+            );
+        }
 
         server.abort();
     }

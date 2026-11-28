@@ -211,7 +211,7 @@ fn parse_host_header(raw: &str) -> Option<String> {
     Some(host.to_ascii_lowercase())
 }
 
-fn host_allowed(headers: &Headers, allowed_hosts: &[String]) -> bool {
+fn host_allowed(headers: &Headers, allowed_hosts: Option<&[String]>) -> bool {
     if headers.duplicate_host {
         return false;
     }
@@ -221,7 +221,10 @@ fn host_allowed(headers: &Headers, allowed_hosts: &[String]) -> bool {
     let Some(host) = parse_host_header(raw) else {
         return false;
     };
-    allowed_hosts.iter().any(|allowed| allowed == &host)
+    match allowed_hosts {
+        None => true,
+        Some(allowed) => allowed.iter().any(|entry| entry == &host),
+    }
 }
 
 fn bearer_authorized(headers: &Headers, expected: &crate::Secret) -> bool {
@@ -436,7 +439,34 @@ mod tests {
         assert!(parse_api_key(None).unwrap().is_none());
         assert!(parse_api_key(Some("  ".into())).unwrap().is_none());
 
-        let hosts = parse_allowed_hosts(Some("pi5.lan,192.168.1.20,[fd00::2]".into())).unwrap();
+        assert!(parse_allowed_hosts(None).unwrap().is_none());
+        assert!(parse_allowed_hosts(Some("  \t ".into())).unwrap().is_none());
+        assert!(parse_allowed_hosts(Some(",".into())).is_err());
+        assert!(parse_allowed_hosts(Some("laya:8040".into())).is_err());
+
+        // When unset (rolling-upgrade opt-in), valid external Host headers pass, while missing,
+        // empty, duplicate, and malformed Host headers are still rejected.
+        assert!(host_allowed(
+            &make_headers(Some("10.69.0.133:18040"), false, None, false),
+            None
+        ));
+        for bad_syntax in ["", "laya:0", "laya:70000", "laya/path", "user@laya:8040"] {
+            assert!(
+                !host_allowed(&make_headers(Some(bad_syntax), false, None, false), None),
+                "expected syntax reject when unset: {bad_syntax}"
+            );
+        }
+        assert!(!host_allowed(&make_headers(None, false, None, false), None));
+        assert!(!host_allowed(
+            &make_headers(Some("laya"), true, None, false),
+            None
+        ));
+
+        let hosts = parse_allowed_hosts(Some(
+            "laya,localhost,127.0.0.1,::1,pi5.lan,192.168.1.20,[fd00::2]".into(),
+        ))
+        .unwrap()
+        .unwrap();
         for ok in [
             "laya",
             "LAYA:8040",
@@ -448,13 +478,14 @@ mod tests {
             "[fd00::2]:8040",
         ] {
             assert!(
-                host_allowed(&make_headers(Some(ok), false, None, false), &hosts),
+                host_allowed(&make_headers(Some(ok), false, None, false), Some(&hosts)),
                 "expected allowed: {ok}"
             );
         }
         for bad in [
             "evil.example",
             "evil.example:8040",
+            "10.69.0.133:18040",
             "laya.evil.example:8040",
             "127.0.0.1.nip.io",
             "laya:0",
@@ -463,17 +494,17 @@ mod tests {
             "",
         ] {
             assert!(
-                !host_allowed(&make_headers(Some(bad), false, None, false), &hosts),
+                !host_allowed(&make_headers(Some(bad), false, None, false), Some(&hosts)),
                 "expected refused: {bad}"
             );
         }
         assert!(!host_allowed(
             &make_headers(None, false, None, false),
-            &hosts
+            Some(&hosts)
         ));
         assert!(!host_allowed(
             &make_headers(Some("laya"), true, None, false),
-            &hosts
+            Some(&hosts)
         ));
 
         assert!(bearer_authorized(

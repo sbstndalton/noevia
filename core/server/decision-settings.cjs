@@ -143,17 +143,19 @@ function createDecisionSettings({store,env=process.env,fetchImpl=decisionService
       const host=hostOf(config.baseUrl);
       const ownUrl=typeof env.COWORK_SENSITIVITY_DECISION_URL==='string' ? env.COWORK_SENSITIVITY_DECISION_URL.trim() : '';
       const own=typeof env.COWORK_SENSITIVITY_DECISION_API_KEY==='string' ? env.COWORK_SENSITIVITY_DECISION_API_KEY.trim() : '';
-      const layaAllowed=!!host && ((!!ownUrl && host===hostOf(ownUrl)) || host===hostOf(env.COWORK_DECISION_URL));
-      if(own && ownUrl && host===hostOf(ownUrl)) return backendFor(config.baseUrl,env.COWORK_SENSITIVITY_DECISION_MODEL||undefined,own,'sensitivity',false,layaAllowed?env.LAYA_API_KEY:null);
+      if(own && ownUrl && host===hostOf(ownUrl)) return backendFor(config.baseUrl,env.COWORK_SENSITIVITY_DECISION_MODEL||undefined,own,'sensitivity',false,own);
       const sameHost=!!host && host===hostOf(env.COWORK_DECISION_URL);
+      const layaAllowed=!!host && (host==='laya' || sameHost);
       return backendFor(config.baseUrl,env.COWORK_SENSITIVITY_DECISION_MODEL||undefined,sameHost?env.COWORK_DECISION_API_KEY:null,'shared',false,layaAllowed?env.LAYA_API_KEY:null);
     }
     const url=typeof env.COWORK_SENSITIVITY_DECISION_URL==='string' ? env.COWORK_SENSITIVITY_DECISION_URL.trim() : '';
     if(!url) return backend();
     const own=typeof env.COWORK_SENSITIVITY_DECISION_API_KEY==='string' ? env.COWORK_SENSITIVITY_DECISION_API_KEY.trim() : '';
-    if(own) return backendFor(url,env.COWORK_SENSITIVITY_DECISION_MODEL||undefined,own,'sensitivity',false,env.LAYA_API_KEY||null);
-    const sameHost=!!hostOf(url) && hostOf(url)===hostOf(env.COWORK_DECISION_URL);
-    return backendFor(url,env.COWORK_SENSITIVITY_DECISION_MODEL||undefined,sameHost?env.COWORK_DECISION_API_KEY:null,'shared',false,env.LAYA_API_KEY||null);
+    if(own) return backendFor(url,env.COWORK_SENSITIVITY_DECISION_MODEL||undefined,own,'sensitivity',false,own);
+    const host=hostOf(url);
+    const sameHost=!!host && host===hostOf(env.COWORK_DECISION_URL);
+    const layaAllowed=!!host && (host==='laya' || sameHost);
+    return backendFor(url,env.COWORK_SENSITIVITY_DECISION_MODEL||undefined,sameHost?env.COWORK_DECISION_API_KEY:null,'shared',false,layaAllowed?env.LAYA_API_KEY:null);
   }
   return {
     get, backend, sensitivityBackend,
