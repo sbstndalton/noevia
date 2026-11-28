@@ -22,6 +22,6 @@ cache="$(mktemp -d "${TMPDIR:-/tmp}/stage-rs-pins.XXXXXX")"
 trap 'rm -rf "$cache"' EXIT
 for ctx in "$@"; do
   [ -d "$ctx" ] || { echo "stage-rs-pins: no directory $ctx" >&2; exit 1; }
-  grep -q 'rs-pins/' "$ctx/Dockerfile" 2>/dev/null || { echo "stage-rs-pins: $ctx/Dockerfile does not build from rs-pins/" >&2; exit 1; }
+  grep -q 'rs-pins' "$ctx/Dockerfile" 2>/dev/null || { echo "stage-rs-pins: $ctx/Dockerfile does not build from rs-pins/" >&2; exit 1; }
   ctx_pins_stage "$repo" "$commit" "$cache" "$ctx"
 done

@@ -17,7 +17,7 @@
 #   sandbox-bridge.lock NOEVIA_RS_REF / NOEVIA_RS_SHA256: noevia-rs, sha256 of the tar
 #   qualification/python-oracle.json  "ref" / "sha256": noevia-services, sha256 of the tar
 #
-# A context whose Dockerfile does not mention rs-pins/ is left alone (an older commit that still downloads its pins).
+# A context whose Dockerfile does not mention rs-pins (the bind mount) is left alone (an older commit that still downloads its pins).
 
 ctx_pins_sha256() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
@@ -60,7 +60,7 @@ print(ref, "tar", want, "noevia-services", "qualification/python-oracle.json")' 
 ctx_pins_stage() {
   local repo="$1" commit="$2" cache="$3" ctx="$4" list ref kind want name what root tar got
   [ -f "$ctx/Dockerfile" ] || { echo "context pins: $ctx has no Dockerfile" >&2; return 1; }
-  grep -q 'rs-pins/' "$ctx/Dockerfile" || return 0
+  grep -q 'rs-pins' "$ctx/Dockerfile" || return 0
   list="$(ctx_pins_list "$ctx")" || { echo "context pins: could not read the pins of $ctx" >&2; return 1; }
   [ -n "$list" ] || { echo "context pins: $ctx/Dockerfile builds from rs-pins/ but declares no pin" >&2; return 1; }
   mkdir -p "$cache" "$ctx/rs-pins" || return 1
