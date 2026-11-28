@@ -1215,5 +1215,30 @@ for i in 1 2 3; do bash -c '. "$1/lib.sh"' _ "$kit"; done
 n1=$(find /tmp -maxdepth 1 -name 'kit-bound-left.*' 2>/dev/null | wc -l)
 check "PB25 kit fix: sourcing lib.sh leaves no kit-bound-left temp file (before=$n0 after=$n1)" '[ "$n1" -le "$n0" ]'
 
+# ---------------- #3231: rollback-switch.sh and switch.sh refuse an unreadable .env with env_unreadable (never KEY_not_set) ----------------
+setup u3231
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+tick 61; run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
+printf 'CANARY_3231=qa-never-echo-3231\n' >>"$A/config/.env"
+chmod 000 "$A/config/.env"
+if [ -r "$A/config/.env" ]; then
+  echo "skip - #3231 tests need a non-root run (root reads a mode-000 file)"
+else
+  run bash "$K/rollback-switch.sh" NOEVIA_RUST_RETRIEVAL
+  check "#3231: rollback-switch.sh says env_unreadable, not KEY_not_set, and prints no contents (exit 64)"     '[ $rc = 64 ] && grep -q "^switch_error=env_unreadable" <<<"$out" && ! grep -q not_set <<<"$out" && ! grep -qF -e qa-never-echo-3231 -e "$SECRET" <<<"$out"'
+  run env ROLLBACK=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL - shadow
+  check "#3231: switch.sh ROLLBACK=1 on an unreadable .env refuses with env_unreadable (exit 64)"     '[ $rc = 64 ] && grep -q "^switch_error=env_unreadable" <<<"$out" && ! grep -qF -e qa-never-echo-3231 -e "$SECRET" <<<"$out"'
+  run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL on shadow
+  check "#3231: forward switch.sh on an unreadable .env refuses with env_unreadable (exit 64)"     '[ $rc = 64 ] && grep -q "^switch_error=env_unreadable" <<<"$out" && ! grep -qF -e qa-never-echo-3231 -e "$SECRET" <<<"$out"'
+  chmod 600 "$A/config/.env"
+  mv "$A/config/.env" "$A/config/.env.away"
+  run bash "$K/rollback-switch.sh" NOEVIA_RUST_RETRIEVAL
+  check "#3231: rollback-switch.sh on a missing .env refuses with env_unreadable, not KEY_not_set (exit 64)"     '[ $rc = 64 ] && grep -q "^switch_error=env_unreadable" <<<"$out" && ! grep -q not_set <<<"$out"'
+  mv "$A/config/.env.away" "$A/config/.env"
+  run bash "$K/rollback-switch.sh" NOEVIA_RUST_RETRIEVAL
+  check "#3231: readable again, rollback-switch.sh succeeds"     '[ $rc = 0 ] && [ "$(cenv NOEVIA_RUST_RETRIEVAL)" = - ]'
+fi
+
 echo "release-kit web: $passes passed, $fails failed"
 [ "$fails" = 0 ]

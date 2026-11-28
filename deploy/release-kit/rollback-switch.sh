@@ -11,6 +11,8 @@
 # Exit codes (switch.sh's, #3364): 0 switch=verified; 3 switch=verified_with_warnings: the keys ARE removed and web is verified, but a WARN line
 # needs reading (another container changed, or `WARN remaining_dependency_gap:<dependent>><required>`: a key that needs the removed one is still
 # set: roll it back too); 1 a failed check or step (rollback=committed / rollback=incomplete say what is on disk); 64 refused, nothing changed.
+# #3230: if refused with switch_error=key_in_base_compose, remove the key line from $COMPOSE_DIR/docker-compose.yml and run rollback-web.sh
+# from the backup (see deploy/release-kit/README.md).
 # Callers must treat 3 as "removed, read the WARN lines", never as "nothing changed" and never as a reason to retry the same rollback.
 set -euo pipefail
 if [ "${1:-}" = --supports-pair ]; then echo pair_mode=supported; exit 0; fi
@@ -32,6 +34,8 @@ done
 kit_conf "${KIT_CONF:-$HERE/kit.conf}" || exit 1
 A=${CONF_APPDATA:-/mnt/docker/appdata/cowork}; C=${CONF_COMPOSE_DIR:-/boot/config/plugins/compose.manager/projects/Cowork}
 ENV=$A/config/.env; OVR=$C/docker-compose.override.yml
+# #3231: an unreadable .env must never be reported as KEY_not_set (never echo contents).
+kit_env_readable "$ENV" || { echo "switch_error=env_unreadable (the live .env cannot be read; nothing rolled back)"; exit 64; }
 
 key_present() {
   local k=$1 cur oc=0

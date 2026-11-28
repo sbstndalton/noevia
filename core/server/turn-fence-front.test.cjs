@@ -494,6 +494,153 @@ test('#3195: the window is still the window: Node\'s own send after it, and a fe
   assert.deepEqual(b.sent, []);
 });
 
+test('#3232: concurrent lease renewals for the same chat/token/approvedAt merge into one front check, and never merge across approvedAt', async () => {
+  const clock = { t: 1000 };
+  const f = fakeFront();
+  const gates = [];
+  const baseCall = f.call;
+  const owner = front.createFrontFence({
+    call: async (op, payload, wait) => {
+      if (op === 'check' && gates.length > 0) {
+        const gate = gates.shift();
+        await gate.promise;
+      }
+      return baseCall(op, payload, wait);
+    },
+    monotonic: () => clock.t,
+    fences: turnFence,
+  });
+  const defer = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+
+  const token = await owner.start('qa-user', 'qa-chat-m1');
+  const approvedAt = Date.now();
+  const tA = await owner.check('qa-user', 'qa-chat-m1', token, approvedAt);
+  const tB = await owner.check('qa-user', 'qa-chat-m1', token, approvedAt);
+  const tOther = await owner.check('qa-user', 'qa-chat-m1', token, approvedAt + 1);
+  const fA = owner.fence(tA, { held: { approvedAt } });
+  const fB = owner.fence(tB, { held: { approvedAt } });
+  const fOther = owner.fence(tOther, { held: { approvedAt: approvedAt + 1 } });
+
+  clock.t += 2500;
+  assert.equal(fA.open(), false);
+  assert.equal(fB.open(), false);
+  const checksBefore = f.calls.filter((c) => c.op === 'check').length;
+
+  // Same (user, chat, token, approvedAt): three concurrent renewals on two fences -> ONE front check.
+  const g1 = defer();
+  const g2 = defer();
+  gates.push(g1, g2);
+  const p1 = fA.renew();
+  const p2 = fA.renew();
+  const p3 = fB.renew();
+  // Different approvedAt on the same chat/token -> NOT merged (distinct front check).
+  const pOther = fOther.renew();
+  assert.equal(owner.inFlightRenewals(), 2);
+
+  g1.resolve();
+  g2.resolve();
+  assert.deepEqual(await Promise.all([p1, p2, p3, pOther]), [true, true, true, true]);
+  assert.equal(f.calls.filter((c) => c.op === 'check').length - checksBefore, 2);
+  assert.equal(fA.open(), true);
+  assert.equal(fB.open(), true);
+  assert.equal(fOther.open(), true);
+  assert.equal(owner.inFlightRenewals(), 0);
+
+  // Once the renewed window expires again, a subsequent renewal issues a fresh check (not stuck on a cached promise).
+  clock.t += 2500;
+  assert.equal(fA.open(), false);
+  const afterMerge = f.calls.filter((c) => c.op === 'check').length;
+  assert.equal(await fA.renew(), true);
+  assert.equal(f.calls.filter((c) => c.op === 'check').length - afterMerge, 1);
+});
+
+test('#3232: a close while a merged renewal is in flight closes all joined waiters', async () => {
+  const clock = { t: 1000 };
+  const f = fakeFront();
+  let releaseCheck = null;
+  let holdNext = false;
+  const baseCall = f.call;
+  const owner = front.createFrontFence({
+    call: async (op, payload, wait) => {
+      if (op === 'check' && holdNext) {
+        holdNext = false;
+        await new Promise((r) => { releaseCheck = r; });
+      }
+      return baseCall(op, payload, wait);
+    },
+    monotonic: () => clock.t,
+    fences: turnFence,
+  });
+  const token = await owner.start('qa-user', 'qa-chat-mc');
+  const ticket = await owner.check('qa-user', 'qa-chat-mc', token);
+  const f1 = owner.fence(ticket);
+  const f2 = owner.fence(ticket);
+  clock.t += 2500;
+  holdNext = true;
+  const p1 = f1.renew();
+  const p2 = f2.renew();
+  assert.equal(owner.inFlightRenewals(), 1);
+  // A close arrives before the front answers: both waiters fail closed.
+  owner.close('qa-user', 'qa-chat-mc');
+  releaseCheck();
+  assert.deepEqual(await Promise.all([p1, p2]), [false, false]);
+  assert.equal(f1.open(), false);
+  assert.equal(f2.open(), false);
+  assert.equal(owner.inFlightRenewals(), 0);
+});
+
+test('#3232: concurrent renewals across distinct chats are capped (fail closed at cap, merged waiters still succeed, slot frees after)', async () => {
+  const clock = { t: 1000 };
+  const f = fakeFront();
+  const gates = [];
+  const baseCall = f.call;
+  const owner = front.createFrontFence({
+    call: async (op, payload, wait) => {
+      if (op === 'check' && gates.length > 0) {
+        const gate = gates.shift();
+        await gate.promise;
+      }
+      return baseCall(op, payload, wait);
+    },
+    monotonic: () => clock.t,
+    fences: turnFence,
+    maxConcurrentRenewals: 2,
+  });
+  const defer = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+
+  const fences = [];
+  for (const chat of ['qa-chat-cap1', 'qa-chat-cap2', 'qa-chat-cap3']) {
+    const token = await owner.start('qa-user', chat);
+    const ticket = await owner.check('qa-user', chat, token);
+    fences.push(owner.fence(ticket));
+  }
+  clock.t += 2500;
+  const checksBefore = f.calls.filter((c) => c.op === 'check').length;
+
+  const g1 = defer();
+  const g2 = defer();
+  gates.push(g1, g2);
+  const p1 = fences[0].renew();
+  const p2 = fences[1].renew();
+  // Same key as p1 still merges even at the cap:
+  const p1dup = fences[0].renew();
+  // 3rd distinct chat exceeds maxConcurrentRenewals=2: fails closed immediately without calling the front.
+  const r3 = await fences[2].renew();
+  assert.equal(r3, false);
+  assert.equal(fences[2].open(), false);
+  assert.equal(owner.inFlightRenewals(), 2);
+
+  g1.resolve();
+  g2.resolve();
+  assert.deepEqual(await Promise.all([p1, p1dup, p2]), [true, true, true]);
+  assert.equal(f.calls.filter((c) => c.op === 'check').length - checksBefore, 2);
+  assert.equal(owner.inFlightRenewals(), 0);
+
+  // After slots free, the 3rd chat renews normally.
+  assert.equal(await fences[2].renew(), true);
+  assert.equal(fences[2].open(), true);
+});
+
 test('every write executor sends through tool-write-fence.cjs send() (a bypass fails this)', () => {
   const sites = [['toolboxes.cjs', /fence\.send\(/], ['gdrive-tools.cjs', /writeFence\.send\(/], ['mcp-wiring.cjs', /tool-write-fence\.cjs'\)\.send\(/],
     ['mcp-wiring.cjs', /writeFence\.send\(\(lease\) => nativeCalls\.call/], ['specialist-page-save.cjs', /writeFence\.send\(\(lease\) => store\.specialistPageSave/],

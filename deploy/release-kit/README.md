@@ -124,8 +124,17 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
   dependencies are one table (lib.sh `diary_switch_requires`): a Diary rollback that leaves a switch on without the one it needs
   (e.g. `DIARY_MAIN` rolled back while `DIARY_RUST_CONFIG` is set) still removes the line, then names the gap
   (`WARN remaining_dependency_gap:<dependent>><required>`) and exits 3: roll the dependent back next. A rollback never refuses on it.
-- **An unreadable `.env` is never "not set" (#3255).** `diary-switch.sh`, `diary-rollback-switch.sh`, `rollback-diary.sh` and
-  `check-env-values.sh` stop with `env_unreadable` (exit 64, nothing printed from the file) instead of reading it as empty.
+- **An unreadable `.env` is never "not set" (#3231, #3255).** `switch.sh`, `rollback-switch.sh`, `diary-switch.sh`,
+  `diary-rollback-switch.sh`, `rollback-diary.sh` and `check-env-values.sh` stop with `env_unreadable` (exit 64,
+  nothing printed from the file) instead of reading it as empty or reporting `KEY_not_set`.
+- **Manual undo when `key_in_base_compose` refuses a rollback (#3230).** Both `switch.sh` and `rollback-switch.sh`
+  refuse (`switch_error=key_in_base_compose`, exit 64, nothing changed) if the switch key appears anywhere in the base
+  `$COMPOSE_DIR/docker-compose.yml`, because the kit only edits `.env` and `docker-compose.override.yml`. Manual undo:
+  1. Delete the offending key line from `$COMPOSE_DIR/docker-compose.yml` (never editing unrelated services or keys).
+  2. Run `DRY=1 bash rollback-web.sh <backup-dir>`, read the diff, then run `bash rollback-web.sh <backup-dir>` from
+     the release backup to restore the compose and web state cleanly (or, if only removing a switch on the current
+     release after deleting the base-compose line, re-run `bash rollback-switch.sh <KEY>`).
+  Include this fallback in any release plan alongside its `rollback-switch.sh` step.
 - **A Diary image rollback leaves no stale switch line (#2636).** `rollback-diary.sh` removes every Diary switch
   (`DIARY_RUST_*` and the native leaf `*_IMPL` keys) from `.env` and from the override's diary environment in the same
   edit as `DIARY_VERSION`, and names them (`--keep-switches` keeps them). Web keys are never touched.

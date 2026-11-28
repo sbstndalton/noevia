@@ -561,3 +561,100 @@ async fn property_no_fence_is_open_after_a_revoke_of_its_chat_in_any_interleavin
         }
     }
 }
+
+#[test]
+fn redeem_log_lines_cover_redeemed_refused_and_unavailable_without_leaking_ids() {
+    let (_dir, r, d) = world();
+    let secret_chat = "c1";
+    let secret_exchange = "secret-exchange-3236";
+    allow(&r, OWNER, secret_chat);
+    let h = handle(&d, OWNER, secret_chat, secret_exchange).expect("a handle");
+    let t = d
+        .with_handles(|handles| handles.take(&h, OWNER, secret_chat, SCOPE, secret_exchange, NOW))
+        .expect("ticket");
+
+    // 1. Invalid input -> refused / invalid_input
+    let (res, reason) =
+        d.redeem_classified("", secret_chat, SCOPE, &binding(OWNER, secret_chat), &t);
+    assert!(matches!(res, Redeemed::Refused));
+    assert_eq!(reason, "invalid_input");
+    let line = noevia_server::chat_grants::redeem_log_line(
+        "native",
+        noevia_server::chat_grants::redeem_outcome(&res),
+        reason,
+    );
+    assert_eq!(
+        line,
+        "[turn-fence] grant_redeem path=native outcome=refused reason=invalid_input"
+    );
+
+    // 2. Valid redeem -> redeemed / ok
+    let (res, reason) =
+        d.redeem_classified(OWNER, secret_chat, SCOPE, &binding(OWNER, secret_chat), &t);
+    assert!(matches!(res, Redeemed::Fence(_, _)));
+    assert_eq!(reason, "ok");
+    let ok_line = noevia_server::chat_grants::redeem_log_line(
+        "native",
+        noevia_server::chat_grants::redeem_outcome(&res),
+        reason,
+    );
+    assert_eq!(
+        ok_line,
+        "[turn-fence] grant_redeem path=native outcome=redeemed reason=ok"
+    );
+
+    // 3. Replaying the spent ticket -> refused / registry_refused
+    let (res, reason) =
+        d.redeem_classified(OWNER, secret_chat, SCOPE, &binding(OWNER, secret_chat), &t);
+    assert!(matches!(res, Redeemed::Refused));
+    assert_eq!(reason, "registry_refused");
+    let replay_line = noevia_server::chat_grants::redeem_log_line(
+        "native",
+        noevia_server::chat_grants::redeem_outcome(&res),
+        reason,
+    );
+    assert_eq!(
+        replay_line,
+        "[turn-fence] grant_redeem path=native outcome=refused reason=registry_refused"
+    );
+
+    // 4. Revoked chat before redeem -> refused / revoked_or_pending
+    allow(&r, OWNER, secret_chat);
+    let h2 = handle(&d, OWNER, secret_chat, secret_exchange).expect("second handle");
+    let t2 = d
+        .with_handles(|handles| handles.take(&h2, OWNER, secret_chat, SCOPE, secret_exchange, NOW))
+        .expect("second ticket");
+    r.revoke(OWNER, secret_chat);
+    let (res, reason) =
+        d.redeem_classified(OWNER, secret_chat, SCOPE, &binding(OWNER, secret_chat), &t2);
+    assert!(matches!(res, Redeemed::Refused));
+    assert_eq!(reason, "revoked_or_pending");
+    let rev_line = noevia_server::chat_grants::redeem_log_line(
+        "native",
+        noevia_server::chat_grants::redeem_outcome(&res),
+        reason,
+    );
+    assert_eq!(
+        rev_line,
+        "[turn-fence] grant_redeem path=native outcome=refused reason=revoked_or_pending"
+    );
+
+    // 5. Store-path formatting + secret/id non-leakage check across all emitted lines
+    let store_line =
+        noevia_server::chat_grants::redeem_log_line("store", "refused", "registry_refused");
+    assert_eq!(
+        store_line,
+        "[turn-fence] grant_redeem path=store outcome=refused reason=registry_refused"
+    );
+    for l in [&line, &ok_line, &replay_line, &rev_line, &store_line] {
+        assert!(!l.contains(OWNER), "must not leak user id: {l}");
+        assert!(!l.contains(secret_chat), "must not leak chat id: {l}");
+        assert!(
+            !l.contains(secret_exchange),
+            "must not leak exchange key: {l}"
+        );
+        assert!(!l.contains(SCOPE), "must not leak scope: {l}");
+        assert!(!l.contains(&h), "must not leak handle: {l}");
+        assert!(!l.contains(&h2), "must not leak handle: {l}");
+    }
+}

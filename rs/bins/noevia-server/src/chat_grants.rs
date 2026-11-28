@@ -23,7 +23,8 @@
 //!   record lapses once no grant it shadows could still be live.
 //!
 //! Memory only, as in core: a restart clears every handle, ticket and record, and a grant's binding names the
-//! start it was given in. Nothing here logs an id, a binding, a ticket or a handle.
+//! start it was given in. Nothing here logs an id, a binding, a ticket or a handle (noevia#3236 redeem/refusal
+//! log lines carry only static path, outcome and reason labels).
 
 use crate::approval_registry::{GrantUse, Registry, DISPATCH_WINDOW, GRANT_TTL};
 use crate::turn_fence::GrantHandles;
@@ -86,6 +87,26 @@ pub enum Redeemed {
     Refused,
     /// The registry could not answer: the call does not run (not checked).
     Unavailable,
+}
+
+/// noevia#3236: concise, secret-free structured log line for one grant redeem or refusal so the real
+/// production rate can be measured (zero user content, ids, scopes, bindings, handles or tokens).
+pub fn redeem_log_line(path: &'static str, outcome: &'static str, reason: &'static str) -> String {
+    format!("[turn-fence] grant_redeem path={path} outcome={outcome} reason={reason}")
+}
+
+/// Emits one [`redeem_log_line`] to stderr.
+pub fn log_redeem(path: &'static str, outcome: &'static str, reason: &'static str) {
+    eprintln!("{}", redeem_log_line(path, outcome, reason));
+}
+
+/// Outcome label for a [`Redeemed`] result (`redeemed`, `refused`, or `unavailable`).
+pub fn redeem_outcome(redeemed: &Redeemed) -> &'static str {
+    match redeemed {
+        Redeemed::Fence(_, _) => "redeemed",
+        Redeemed::Refused => "refused",
+        Redeemed::Unavailable => "unavailable",
+    }
 }
 
 struct PendingRevoke {
@@ -291,7 +312,7 @@ impl Desk {
     }
 
     /// `redeemChatGrant` (blocking, as [`Desk::check`]): `grant` is what [`Desk::with_handles`] took out, and
-    /// `binding` the call's final one.
+    /// `binding` the call's final one. Logs one secret-free [`redeem_log_line`] (#3236).
     pub fn redeem(
         self: &Arc<Self>,
         user: &str,
@@ -300,11 +321,26 @@ impl Desk {
         binding: &Value,
         grant: &Ticketed,
     ) -> Redeemed {
+        let (out, reason) = self.redeem_classified(user, chat, scope, binding, grant);
+        log_redeem("native", redeem_outcome(&out), reason);
+        out
+    }
+
+    /// [`Desk::redeem`] returning its static reason label without logging, so callers that run an extra
+    /// post-redeem barrier (like [`redeem`]) emit exactly one log line per attempt (#3236).
+    pub fn redeem_classified(
+        self: &Arc<Self>,
+        user: &str,
+        chat: &str,
+        scope: &str,
+        binding: &Value,
+        grant: &Ticketed,
+    ) -> (Redeemed, &'static str) {
         if user.is_empty() || chat.is_empty() || scope.is_empty() || !binding.is_object() {
-            return Redeemed::Refused;
+            return (Redeemed::Refused, "invalid_input");
         }
         if !self.stands(user, chat, grant) {
-            return Redeemed::Refused;
+            return (Redeemed::Refused, "revoked_or_pending");
         }
         let window = self.registry.window().min(DISPATCH_WINDOW);
         // The window runs from when the redeem is asked, never from its answer.
@@ -313,15 +349,15 @@ impl Desk {
             .registry
             .check(user, chat, scope, Some(binding), Some(&grant.ticket));
         let Ok(invalidated) = self.registry.pending_invalidation(user, chat) else {
-            return Redeemed::Unavailable;
+            return (Redeemed::Unavailable, "invalidation_unavailable");
         };
         match answer {
             Ok(GrantUse::Redeemed(true)) => {}
-            Ok(_) => return Redeemed::Refused,
-            Err(_) => return Redeemed::Unavailable,
+            Ok(_) => return (Redeemed::Refused, "registry_refused"),
+            Err(_) => return (Redeemed::Unavailable, "registry_unavailable"),
         }
         if window.is_zero() {
-            return Redeemed::Unavailable;
+            return (Redeemed::Unavailable, "window_zero");
         }
         let fence = DispatchFence {
             desk: Arc::clone(self),
@@ -336,9 +372,9 @@ impl Desk {
         };
         if !self.stands(user, chat, grant) {
             fence.retire();
-            return Redeemed::Refused;
+            return (Redeemed::Refused, "revoked_after_redeem");
         }
-        Redeemed::Fence(fence, invalidated)
+        (Redeemed::Fence(fence, invalidated), "ok")
     }
 
     /// `revokeChatGrant`: the record exists before `tell` is asked; `true` only for a confirmed revoke that
@@ -598,14 +634,14 @@ pub async fn redeem(
         scope.to_owned(),
         binding.clone(),
     );
-    let redeemed = tokio::task::spawn_blocking(move || {
+    let (redeemed, reason) = tokio::task::spawn_blocking(move || {
         if !crate::project_file_read::account_active(&data, &u) {
-            return Redeemed::Refused;
+            return (Redeemed::Refused, "account_inactive");
         }
-        d.redeem(&u, &c, &sc, &b, &grant)
+        d.redeem_classified(&u, &c, &sc, &b, &grant)
     })
     .await
-    .unwrap_or(Redeemed::Unavailable);
+    .unwrap_or((Redeemed::Unavailable, "task_failed"));
     match redeemed {
         Redeemed::Fence(fence, invalidated) => {
             if app
@@ -614,14 +650,17 @@ pub async fn redeem(
                 .is_err()
             {
                 fence.retire();
+                log_redeem("native", "unavailable", "invalidation_failed");
                 return Redeemed::Unavailable;
             }
+            log_redeem("native", "redeemed", reason);
             Redeemed::Fence(fence, None)
         }
         other => {
             if matches!(other, Redeemed::Unavailable) {
                 app.drain_approval_invalidations();
             }
+            log_redeem("native", redeem_outcome(&other), reason);
             other
         }
     }
