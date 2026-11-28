@@ -7,6 +7,10 @@ set -euo pipefail
 K=${1:?kit directory}
 [ -d "$K" ] && [ -r "$K/lib.sh" ] && [ -r "$K/web-switches.txt" ] || { echo "wire_swk_error=kit_unreadable:$K" >&2; exit 64; }
 
+# The wired scripts call these at run time: the kit's own lib.sh must define them (with --with-legacy support).
+grep -Eq '^kit_switch_swk_port[[:space:]]*\(\)' "$K/lib.sh" && grep -Eq '^kit_switch_swk[[:space:]]*\(\)' "$K/lib.sh" \
+  && grep -q -- '--with-legacy' "$K/lib.sh" || { echo "wire_swk_error=lib_missing_kit_switch_swk:$K/lib.sh" >&2; exit 64; }
+
 python3 - "$K" <<'PY'
 import pathlib, re, sys
 

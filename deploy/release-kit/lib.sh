@@ -18,7 +18,7 @@ log() { echo "[$(date -u +%H:%M:%SZ)] $*"; }
 # without signalling anything; it is KILLed and reaped by pid besides. (A deadline reached in the same instant as the
 # command's own end is the one case left; then it signals the just-ended pid at its deadline, as any timeout would.)
 KIT_BOUND_WATCH='read -r -t "$1" _; [ $? -gt 128 ] || exit 0; echo t > "$3"; d(){ local c; for c in $(pgrep -P "$1"); do d "$c"; echo "$c"; done; }; t=$(d "$2"); kill -TERM -- -"$2" "$2" $t; read -r -t 5 _; kill -KILL -- -"$2" "$2" $t; exit 0'
-KIT_BOUND_LEFT=$(mktemp /tmp/kit-bound-left.XXXXXXXX); KIT_BOUND_W=
+KIT_BOUND_LEFT=$(mktemp -u /tmp/kit-bound-left.XXXXXXXX); KIT_BOUND_W=  # name only: created by >> if a survivor is ever recorded (noevia PB25 kit: no temp file per source)
 # kit_bound_reap <pid> <seconds>: reaps the child once it has ended; 1 (and no wait) if it still runs at the deadline.
 kit_bound_reap() { local i; for i in $(seq 1 $(($2 * 10))); do [ "$(kit_bound_alive "$1")" = 0 ] && { wait "$1" 2>/dev/null || true; return 0; }; sleep 0.1; done; return 1; }
 # kit_bound_disarm <watcher>: KILL by pid, reaped within 10 s (else reported), dropped from KIT_BOUND_W.
@@ -458,15 +458,25 @@ _kit_legacy_port_switches() {
   printf '%s\n' AUTOTUNE_RUNNER_IMPL NOEVIA_RUST_KIWIX_TOOLS NOEVIA_RUST_EMBEDDING_ADMIN NOEVIA_RUST_BROWSER NOEVIA_RUST_CURRENT_TIME NOEVIA_RUST_INAPP_WRITES NOEVIA_RUST_COWORK
 }
 
+# _kit_web_switch_keys <web-switches.txt>: the valid switch keys of the table; fails closed (1, no output) if the
+# table is not a readable regular file or yields no key (a regex built from legacy keys alone is never a pass).
+_kit_web_switch_keys() {
+  local ws=${1:-} k
+  [ -f "$ws" ] && [ -r "$ws" ] || return 1
+  k=$(awk '!/^[[:space:]]*(#|$)/ {print $1}' "$ws" | grep -E '^[A-Z0-9_]+$') || true
+  [ -n "$k" ] || return 1
+  printf '%s\n' "$k"
+}
+
 # kit_switch_swk_port <web-switches.txt>:
 # Derive the port-switch regex (web-switches.txt keys plus legacy retired port keys) used by qual.sh and
-# diag-full.sh under SW=unset. Fails closed if web-switches.txt is unreadable.
+# diag-full.sh under SW=unset. Fails closed if web-switches.txt is unreadable or has no keys.
 kit_switch_swk_port() {
-  local ws=${1:?web-switches.txt} swk
-  [ -r "$ws" ] || return 1
+  local ws=${1:?web-switches.txt} swk wk
+  wk=$(_kit_web_switch_keys "$ws") || return 1
   swk=$(
     {
-      awk '!/^[[:space:]]*(#|$)/ {print $1}' "$ws"
+      printf '%s\n' "$wk"
       _kit_legacy_port_switches
     } | grep -E '^[A-Z0-9_]+$' | LC_ALL=C sort -u | paste -sd'|' -
   )
@@ -478,16 +488,16 @@ kit_switch_swk_port() {
 # Derive the extended-regex SWK allow-list dynamically from web-switches.txt plus any live switch keys in
 # <env-file> / <extra-switches-file> (e.g. prop/switches.txt), so NOEVIA_RUST_NODE_PRESENCE_EAGER,
 # NOEVIA_RUST_ADMISSION_LATCH, NOEVIA_RUST_LOAD_REFUSAL, and future live switches are never silently missed
-# by switchset.sh, qual.sh, diag-full.sh, or port4.sh. Fails closed if web-switches.txt is unreadable and
+# by switchset.sh, qual.sh, diag-full.sh, or port4.sh. Fails closed if web-switches.txt is unreadable or has no keys and
 # filters both env-file and extra-switches-file to known switch key prefixes (never values or secrets).
 kit_switch_swk() {
   local with_legacy=0
   if [ "${1:-}" = --with-legacy ]; then with_legacy=1; shift; fi
-  local ws=${1:?web-switches.txt} envf=${2:-} extra=${3:-} swk
-  [ -r "$ws" ] || return 1
+  local ws=${1:?web-switches.txt} envf=${2:-} extra=${3:-} swk wk
+  wk=$(_kit_web_switch_keys "$ws") || return 1
   swk=$(
     {
-      awk '!/^[[:space:]]*(#|$)/ {print $1}' "$ws"
+      printf '%s\n' "$wk"
       if [ "$with_legacy" = 1 ]; then _kit_legacy_port_switches; fi
       if [ -n "$envf" ] && [ -r "$envf" ]; then
         grep -E '^(export[[:space:]]+)?(NOEVIA_(RUST|CHAT|CODE)_[A-Z0-9_]+|AUTOTUNE_RUNNER_IMPL|CODE_ENGINE_RELAY_PORT)=' "$envf" \
