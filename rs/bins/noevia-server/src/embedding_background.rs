@@ -18,12 +18,77 @@ pub const OWNER_SWITCH: &str = "NOEVIA_RUST_EMBEDDING_OWNER";
 /// a caller with a shorter deadline (the 250 ms publication probe) simply fails closed meanwhile.
 const PROOF_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
-fn node_absent(app: &Arc<App>) -> embedding_worker::http::NodeAbsent {
-    let presence = Arc::clone(&app.config.node_presence);
+/// sbstndalton/noevia#3275: the file in the data directory whose exclusive `flock` the front-side owner holds
+/// whenever it takes the local proof (Node absent, `NOEVIA_FRONT_ONLY=1` or `NOEVIA_RUST_EMBEDDING_OWNER=1`).
+const OWNER_LOCK: &str = "embedding-worker-owner.lock";
+
+/// The local proof's cross-process half (#3275): absence of Node says nothing about a second front on the same
+/// data directory (a cutover that overlaps, a stray restart), which would take the same proof and run its own
+/// workers. Only the process that holds this lock may own the work. Taken on the first local proof and kept for
+/// the life of the process (the kernel drops it when the process ends); one that cannot be had (held by another
+/// owner, or a file system without `flock`) fails the proof closed, and the next proof tries again.
+#[derive(Debug)]
+struct OwnerLock {
+    path: Option<std::path::PathBuf>,
+    held: std::sync::Mutex<Option<std::fs::File>>,
+}
+
+impl OwnerLock {
+    fn new(data_dir: Option<&std::path::Path>) -> Self {
+        Self {
+            path: data_dir.map(|d| d.join(OWNER_LOCK)),
+            held: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Whether this process holds the lock (taking it now if it is free).
+    fn hold(&self) -> bool {
+        use std::os::unix::fs::OpenOptionsExt;
+        let Some(path) = &self.path else {
+            return false;
+        };
+        let Ok(mut held) = self.held.lock() else {
+            return false;
+        };
+        if held.is_some() {
+            return true;
+        }
+        let Ok(file) = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(path)
+        else {
+            return false;
+        };
+        if file.try_lock().is_err() {
+            return false;
+        }
+        *held = Some(file);
+        true
+    }
+}
+
+/// The runtime check of every local proof: Node provably absent, re-checked with a look of its own right now
+/// (#3275: the sampler's reading may predate a Node that just came back), and this process the one owner of the
+/// data directory.
+fn node_absent_with(
+    presence: Arc<crate::node_presence::NodePresence>,
+    lock: Arc<OwnerLock>,
+) -> embedding_worker::http::NodeAbsent {
     Arc::new(move || {
         let presence = Arc::clone(&presence);
-        Box::pin(async move { presence.confirm_absent(PROOF_WAIT).await })
+        let lock = Arc::clone(&lock);
+        Box::pin(async move { presence.confirm_absent_now(PROOF_WAIT).await && lock.hold() })
     })
+}
+
+fn node_absent(app: &Arc<App>) -> embedding_worker::http::NodeAbsent {
+    node_absent_with(
+        Arc::clone(&app.config.node_presence),
+        Arc::new(OwnerLock::new(app.config.data_dir.as_deref())),
+    )
 }
 
 fn try_start(
@@ -129,5 +194,78 @@ pub fn start(
             eprintln!("noevia-server: embedding background idle (prerequisite unavailable or another owner)");
             Ok(None)
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::node_presence::NodePresence;
+    use std::time::Duration;
+
+    /// A Node clock that has proven absence (manual: nothing samples behind the test's back).
+    async fn proven_absent() -> Arc<NodePresence> {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        drop(l);
+        let p = Arc::new(NodePresence::manual(&addr, Duration::from_millis(200)));
+        p.sample_once().await;
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            p.sample_once().await;
+        }
+        assert!(p.reading());
+        p
+    }
+
+    /// #3275: two fronts on one data directory, both beside an absent Node: only one takes the local proof,
+    /// and the other gets it only once the first is gone.
+    #[tokio::test]
+    async fn two_fronts_never_both_take_the_local_proof() {
+        let dir = tempfile::tempdir().unwrap();
+        let presence = proven_absent().await;
+        let a = Arc::new(OwnerLock::new(Some(dir.path())));
+        let b = Arc::new(OwnerLock::new(Some(dir.path())));
+        let first = node_absent_with(Arc::clone(&presence), Arc::clone(&a));
+        let second = node_absent_with(Arc::clone(&presence), Arc::clone(&b));
+        assert!(first().await, "the first owner proves");
+        assert!(
+            !second().await,
+            "a second owner of the same data never proves"
+        );
+        assert!(first().await, "the holder keeps proving");
+        drop(first);
+        drop(a);
+        assert!(second().await, "the lock is free once its holder is gone");
+        let mode = std::os::unix::fs::PermissionsExt::mode(
+            &std::fs::metadata(dir.path().join(OWNER_LOCK))
+                .unwrap()
+                .permissions(),
+        );
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    /// #3275: a Node that comes back after the absence proof ends the very next work proof, even before the
+    /// sampler has seen it, and no lock is taken for a proof that failed.
+    #[tokio::test]
+    async fn a_node_back_since_the_latest_sample_fails_the_next_work_proof() {
+        let dir = tempfile::tempdir().unwrap();
+        let presence = proven_absent().await;
+        let lock = Arc::new(OwnerLock::new(Some(dir.path())));
+        let check = node_absent_with(Arc::clone(&presence), Arc::clone(&lock));
+        let addr = presence.authority().to_owned();
+        let node = tokio::net::TcpListener::bind(&addr).await.unwrap();
+        assert!(presence.reading(), "the cached reading still says absent");
+        assert!(!check().await, "the work proof looks again and sees Node");
+        assert!(lock.held.lock().unwrap().is_none());
+        drop(node);
+    }
+
+    /// No data directory: no lock, no local proof.
+    #[tokio::test]
+    async fn no_data_directory_never_proves() {
+        let presence = proven_absent().await;
+        assert!(!node_absent_with(presence, Arc::new(OwnerLock::new(None)))().await);
     }
 }

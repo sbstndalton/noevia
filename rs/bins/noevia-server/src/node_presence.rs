@@ -193,6 +193,12 @@ impl NodePresence {
         }
     }
 
+    /// The `host:port` this looks at.
+    #[doc(hidden)]
+    pub fn authority(&self) -> &str {
+        &self.shared.addr
+    }
+
     /// One look at the listener (no sampler involved).
     #[doc(hidden)]
     pub async fn sample_once(&self) {
@@ -246,6 +252,19 @@ impl NodePresence {
     /// and its retry succeeds.
     pub async fn proven_absent(&self) -> bool {
         self.ensure_sampler();
+        self.shared.absent_now()
+    }
+
+    /// [`NodePresence::confirm_absent`], then one more look of its own, taken right now (sbstndalton/noevia#3275).
+    /// The sampler's reading may be up to [`GAP`] old, so a Node that started listening since its latest look would
+    /// still read as absent; a work proof (the embedding owner's, before every batch and every publication) must
+    /// not act on that. A loopback refusal is immediate, so this costs one connect; an accepted connect clears the
+    /// clock for every reader at once.
+    pub async fn confirm_absent_now(&self, wait: Duration) -> bool {
+        if !self.confirm_absent(wait).await {
+            return false;
+        }
+        self.shared.look().await;
         self.shared.absent_now()
     }
 
@@ -517,6 +536,31 @@ mod tests {
             q.absence_unproven(),
             "a look that proved nothing leaves it unproven"
         );
+    }
+
+    /// #3275: a Node that started listening after the latest look still reads absent from the cached clock;
+    /// the work proof's own look sees it, and from then on nobody reads it as absent.
+    #[tokio::test]
+    async fn a_fresh_look_sees_a_node_that_came_back_since_the_latest_sample() {
+        let addr = dead_port().await;
+        let p = NodePresence::manual(&addr, FAST);
+        p.sample_once().await;
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            p.sample_once().await;
+        }
+        assert!(
+            p.confirm_absent_now(Duration::ZERO).await,
+            "still refused: proven"
+        );
+        let node = tokio::net::TcpListener::bind(&addr).await.unwrap();
+        assert!(p.reading(), "the cached reading has not seen Node yet");
+        assert!(
+            !p.confirm_absent_now(Duration::ZERO).await,
+            "the fresh look sees the listener"
+        );
+        assert!(!p.reading(), "and clears the clock for every reader");
+        drop(node);
     }
 
     #[tokio::test]
