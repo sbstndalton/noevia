@@ -710,7 +710,7 @@ run bash "$K/rollback-web.sh" "$B" --drop-unsupported
 check "#3316 rollback-web: dropped switch is excluded from kept_later_keys=[...] ([[ glob match)" \
   '[ $rc = 0 ] && grep -qF "dropped_switches=[NOEVIA_CODE_EXECUTOR ]" <<<"$out" && grep -qF "kept_later_keys=[NOEVIA_RUST_MCP_CALLS ]" <<<"$out" && ! grep -qE "kept_later_keys=\[[^]]*NOEVIA_CODE_EXECUTOR" <<<"$out"'
 
-# Test 4: rollback-web.sh fw_exit EXIT trap with transient docker ps failure on iteration 1 still runs kit_fwr and reconciles allow-list
+# Test 4 (#3317: the real lib.sh kit_fw_exit with its 180 s quiet deadline, not a copy): rollback-web.sh fw_exit EXIT trap with transient docker ps failure on iteration 1 still runs kit_fwr and reconciles allow-list
 QSTATE=$S/q4s; mkdir -p "$QSTATE"; echo fail-first >"$QSTATE/ps_mode"; echo "$T0" >"$FAKE/now"
 FW_LIST=$QSTATE/fw.list; printf '%s\n' '-N NOEVIA_MS02_WEB' >"$FW_LIST"
 FW_HOOK=$QSTATE/fw-hook.sh
@@ -724,32 +724,56 @@ run env PATH="$QBIN:$PATH" QSTATE="$QSTATE" FW_LIST="$FW_LIST" FW_HOOK="$FW_HOOK
   set -euo pipefail
   . "$1/lib.sh"
   PROJ=cowork; WEB=cowork-web-1; FWH="$FW_HOOK"; FWL=(cat "$FW_LIST"); FWX=1; QS="$2"
-  fw_exit() { local rc=$1; [ "$FWX" = 1 ] || return $rc; FWX=0; trap "" TERM INT; set +e
-    if [ "$rc" != 0 ]; then echo "allow_list_check rc=$rc: first until the web service is quiescent $(kit_now)"
-      kit_quiet "$PROJ" web "${QS:-$(kit_epoch)}" 60 || echo "allow_list_trust=NO reason=forward_not_quiescent manual_recovery_required=1"; fi
-    kit_fwr "$FWH" "$WEB" "${FWL[@]}" || { [ "$rc" != 0 ] || rc=1; }; rm -f "${KIT_BOUND_LEFT:-}"; return $rc; }
-  trap '\''fw_exit $?'\'' EXIT
+  trap '\''XRC=$?; kit_fw_exit $XRC || XRC=$?; rm -f "${KIT_BOUND_LEFT:-}"; exit $XRC'\'' EXIT
   exit 1
 ' _ "$K" "$((T0 - 40))"
 check "#3312 fw_exit: transient docker ps failure on iteration 1 still runs kit_fwr and reconciles allow-list" \
   '[ $rc = 1 ] && grep -q "forward_quiescent=yes" <<<"$out" && grep -q "allow_list=reconciled rules=1" <<<"$out" && ! grep -q "unbound variable" <<<"$out" && grep -qx -- "-A NOEVIA_MS02_WEB -s 10.0.0.2/32 -j ACCEPT" "$FW_LIST"'
 
-# Test 5: rollback-web.sh fw_exit EXIT trap with persistent docker ps failure hits forward_not_quiescent and STILL runs kit_fwr
+# Test 5 (#3317: the real lib.sh kit_fw_exit): rollback-web.sh fw_exit EXIT trap with persistent docker ps failure hits forward_not_quiescent and STILL runs kit_fwr
 QSTATE=$S/q5s; mkdir -p "$QSTATE"; echo always-fail >"$QSTATE/ps_mode"; echo "$T0" >"$FAKE/now"
 FW_LIST=$QSTATE/fw.list; printf '%s\n' '-N NOEVIA_MS02_WEB' >"$FW_LIST"
 run env PATH="$QBIN:$PATH" QSTATE="$QSTATE" FW_LIST="$FW_LIST" FW_HOOK="$FW_HOOK" bash -c '
   set -euo pipefail
   . "$1/lib.sh"
   PROJ=cowork; WEB=cowork-web-1; FWH="$FW_HOOK"; FWL=(cat "$FW_LIST"); FWX=1; QS="$2"
-  fw_exit() { local rc=$1; [ "$FWX" = 1 ] || return $rc; FWX=0; trap "" TERM INT; set +e
-    if [ "$rc" != 0 ]; then echo "allow_list_check rc=$rc: first until the web service is quiescent $(kit_now)"
-      kit_quiet "$PROJ" web "${QS:-$(kit_epoch)}" 60 || echo "allow_list_trust=NO reason=forward_not_quiescent manual_recovery_required=1"; fi
-    kit_fwr "$FWH" "$WEB" "${FWL[@]}" || { [ "$rc" != 0 ] || rc=1; }; rm -f "${KIT_BOUND_LEFT:-}"; return $rc; }
-  trap '\''fw_exit $?'\'' EXIT
+  trap '\''XRC=$?; kit_fw_exit $XRC || XRC=$?; rm -f "${KIT_BOUND_LEFT:-}"; exit $XRC'\'' EXIT
   exit 1
 ' _ "$K" "$((T0 - 40))"
 check "#3312 fw_exit: persistent docker ps failure reports forward_not_quiescent and still reconciles allow-list" \
   '[ $rc = 1 ] && grep -q "forward_quiescent=NO reason=ps_failed" <<<"$out" && grep -q "allow_list_trust=NO reason=forward_not_quiescent" <<<"$out" && grep -q "allow_list=reconciled rules=1" <<<"$out" && ! grep -q "unbound variable" <<<"$out" && grep -qx -- "-A NOEVIA_MS02_WEB -s 10.0.0.2/32 -j ACCEPT" "$FW_LIST"'
+check "#3317 kit_fw_exit: the persistent-failure wait runs to the real 180 s deadline (not a test-only 60 s)" \
+  'grep -qE "forward_quiescent=NO reason=ps_failed service=web waited=1[89][0-9]s" <<<"$out"'
+
+# #3317: kit_fw_exit with FWX=0 (this run did not recreate web) keeps the exit code and touches nothing; a clean exit (rc 0)
+# skips the quiet wait and still reconciles, and an allow-list it cannot reconcile turns rc 0 into 1.
+QSTATE=$S/q6s; mkdir -p "$QSTATE"; echo always-fail >"$QSTATE/ps_mode"; echo "$T0" >"$FAKE/now"
+FW_LIST=$QSTATE/fw.list; printf '%s\n' '-N NOEVIA_MS02_WEB' >"$FW_LIST"
+run env PATH="$QBIN:$PATH" QSTATE="$QSTATE" FW_LIST="$FW_LIST" FW_HOOK="$FW_HOOK" bash -c '
+  set -euo pipefail; . "$1/lib.sh"
+  PROJ=cowork; WEB=cowork-web-1; FWH="$FW_HOOK"; FWL=(cat "$FW_LIST"); FWX=0
+  trap '\''XRC=$?; kit_fw_exit $XRC || XRC=$?; rm -f "${KIT_BOUND_LEFT:-}"; exit $XRC'\'' EXIT
+  exit 3
+' _ "$K"
+check "#3317 kit_fw_exit: FWX=0 keeps the exit code and neither waits nor reconciles" \
+  '[ $rc = 3 ] && ! grep -q allow_list <<<"$out" && [ ! -f "$QSTATE/ps_calls" ] && [ "$(cat "$FW_LIST")" = "-N NOEVIA_MS02_WEB" ]'
+echo fail-first >"$QSTATE/ps_mode"
+run env PATH="$QBIN:$PATH" QSTATE="$QSTATE" FW_LIST="$FW_LIST" FW_HOOK="$QSTATE/no-such-hook.sh" bash -c '
+  set -euo pipefail; . "$1/lib.sh"
+  PROJ=cowork; WEB=cowork-web-1; FWH="$FW_HOOK"; FWL=(cat "$FW_LIST"); FWX=1
+  trap '\''XRC=$?; kit_fw_exit $XRC || XRC=$?; rm -f "${KIT_BOUND_LEFT:-}"; exit $XRC'\'' EXIT
+  exit 0
+' _ "$K"
+check "#3317 kit_fw_exit: a clean exit skips the quiet wait; an allow-list it cannot reconcile (hook missing) turns rc 0 into 1" \
+  '[ $rc = 1 ] && ! grep -q allow_list_check <<<"$out" && ! grep -q forward_quiescent <<<"$out" && grep -q "allow_list=NOT_RECONCILED hook_missing=1" <<<"$out" && [ ! -f "$QSTATE/ps_calls" ]'
+
+# #3348: kit_switch_swk takes from the extra switches file only whole, unindented switch-key lines (no comment, indent,
+# prefix-lookalike or longer-named key), and never a value.
+printf '%s\n' 'NOEVIA_CODE_EXTRA_OK=v-3348' '#NOEVIA_RUST_COMMENTED=1' '  NOEVIA_RUST_INDENTED=1' 'XNOEVIA_RUST_LOOKALIKE=1' \
+  'CODE_ENGINE_RELAY_PORT_EXTRA=1' 'noevia_rust_lower=1' 'NOEVIA_OTHER_KEY=1' 'PATH=/bin' >"$S/extra3348.txt"
+run bash -c '. "$1/lib.sh"; kit_switch_swk "$1/web-switches.txt" "" "$2"' _ "$kit" "$S/extra3348.txt"
+check "#3348 kit_switch_swk: extra file contributes only anchored switch keys" \
+  '[ $rc = 0 ] && grep -qE "(^|\|)NOEVIA_CODE_EXTRA_OK(\||$)" <<<"$out" && ! grep -qE "COMMENTED|INDENTED|LOOKALIKE|RELAY_PORT_EXTRA|noevia_rust_lower|NOEVIA_OTHER_KEY|PATH|v-3348" <<<"$out"'
 
 
 # ---- PB24: paired-key atomic flip & rollback (CODE_ENGINE_RELAY_PORT + NOEVIA_RUST_CODE_RELAY in ONE recreate) ----
