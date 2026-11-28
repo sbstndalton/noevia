@@ -10,6 +10,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/toolti
 import { NEEDS_YOU, PINNED_PROJECTS, RECENT_CHATS } from '../data/mock';
 import { go, type Surface } from './routes';
 import { NoeviaMark } from '../components/NoeviaMark';
+import { visibleRailSections, type RailEntry } from './layout-model';
 
 export const SURFACE_META: Record<Surface, { label: string; icon: LucideIcon }> = {
   chat: { label: 'Chat', icon: MessageCircle },
@@ -56,33 +57,35 @@ const TOP_ACTIONS: { id: string; label: string; icon: LucideIcon; to: Surface }[
   { id: 'brief', label: 'Daily brief', icon: Sun, to: 'diary' },
 ];
 
-export function RailNav({ surface, collapsed, onNavigate }: { surface: Surface; collapsed: boolean; onNavigate?: () => void }) {
-  const nav = (s: Surface) => { go(s); onNavigate?.(); };
+function QuickActions({ collapsed, nav }: { collapsed: boolean; nav: (s: Surface) => void }) {
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-col gap-0.5">
-        {TOP_ACTIONS.map((a) => (
-          <RailRow key={a.id} icon={a.icon} label={a.label} collapsed={collapsed} onClick={() => nav(a.to)} />
-        ))}
-      </div>
-      <div className="flex flex-col gap-0.5">
-        {ORDER.map((s) => (
-          <RailRow
-            key={s}
-            icon={SURFACE_META[s].icon}
-            label={SURFACE_META[s].label}
-            collapsed={collapsed}
-            active={surface === s}
-            onClick={() => nav(s)}
-            trailing={
-              s === 'agents' ? <span className="rounded-sm bg-selected px-1.5 text-xs text-fg">{NEEDS_YOU.length}</span>
-              : s === 'engine' ? <span aria-label="GPU busy" className="size-1.5 rounded-full bg-success" />
-              : null
-            }
-          />
-        ))}
-      </div>
-    </div>
+    <section aria-label="Quick actions" className="flex flex-col gap-0.5">
+      {TOP_ACTIONS.map((a) => (
+        <RailRow key={a.id} icon={a.icon} label={a.label} collapsed={collapsed} onClick={() => nav(a.to)} />
+      ))}
+    </section>
+  );
+}
+
+function Surfaces({ surface, collapsed, nav }: { surface: Surface; collapsed: boolean; nav: (s: Surface) => void }) {
+  return (
+    <section aria-label="Surfaces" className="flex flex-col gap-0.5">
+      {ORDER.map((s) => (
+        <RailRow
+          key={s}
+          icon={SURFACE_META[s].icon}
+          label={SURFACE_META[s].label}
+          collapsed={collapsed}
+          active={surface === s}
+          onClick={() => nav(s)}
+          trailing={
+            s === 'agents' ? <span className="rounded-sm bg-selected px-1.5 text-xs text-fg">{NEEDS_YOU.length}</span>
+            : s === 'engine' ? <span aria-label="GPU busy" className="size-1.5 rounded-full bg-success" />
+            : null
+          }
+        />
+      ))}
+    </section>
   );
 }
 
@@ -101,58 +104,85 @@ function SectionLabel({ children, trailing }: { children: ReactNode; trailing?: 
   );
 }
 
-export function RailLists({ onNavigate }: { onNavigate?: () => void }) {
+const LIST_ROW = 'group flex h-row w-full min-w-0 items-center gap-2 rounded-md px-2 text-sm transition-colors duration-instant hover:bg-hover hover:text-fg';
+
+function ProjectsList({ nav }: { nav: (s: Surface) => void }) {
+  return (
+    <section aria-label="Projects" className="flex flex-col gap-0.5">
+      <SectionLabel>Projects</SectionLabel>
+      <button type="button" onClick={() => nav('projects')} className={cn(LIST_ROW, 'text-fg-muted')}>
+        <Plus className="size-4 shrink-0" strokeWidth={1.75} />
+        <span className="flex-1 truncate text-left">New project</span>
+      </button>
+      {PINNED_PROJECTS.map((p) => {
+        const Icon = PROJECT_ICON[p.icon];
+        return (
+          <button key={p.id} type="button" onClick={() => nav('projects')} className={cn(LIST_ROW, 'text-fg')}>
+            <Icon className="size-4 shrink-0 text-brand" strokeWidth={1.75} />
+            <span className="flex-1 truncate text-left">{p.name}</span>
+          </button>
+        );
+      })}
+    </section>
+  );
+}
+
+function RecentsList({ nav }: { nav: (s: Surface) => void }) {
   const [activeOnly, setActiveOnly] = useState(false);
   const chats = activeOnly ? RECENT_CHATS.filter((c) => c.active) : RECENT_CHATS;
-  const listRow = 'group flex h-row w-full min-w-0 items-center gap-2 rounded-md px-2 text-sm transition-colors duration-instant hover:bg-hover hover:text-fg';
   return (
-    <div className="flex flex-col gap-4 pb-3">
-      <section aria-label="Projects" className="flex flex-col gap-0.5">
-        <SectionLabel>Projects</SectionLabel>
-        <button type="button" onClick={() => { go('projects'); onNavigate?.(); }} className={cn(listRow, 'text-fg-muted')}>
-          <Plus className="size-4 shrink-0" strokeWidth={1.75} />
-          <span className="flex-1 truncate text-left">New project</span>
+    <section aria-label="All chats" className="flex flex-col gap-0.5">
+      <SectionLabel
+        trailing={
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label={activeOnly ? 'Show all chats' : 'Show only chats with activity'}
+                aria-pressed={activeOnly}
+                onClick={() => setActiveOnly(!activeOnly)}
+                className={cn('flex size-6 items-center justify-center rounded-sm text-fg-subtle hover:bg-hover hover:text-fg', activeOnly && 'bg-selected text-fg')}
+              >
+                <ListFilter className="size-3.5" strokeWidth={1.75} />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right">{activeOnly ? 'Show all' : 'Only active'}</TooltipContent>
+          </Tooltip>
+        }
+      >
+        All
+      </SectionLabel>
+      {chats.map((c) => (
+        <button key={c.id} type="button" onClick={() => nav('chat')} className={cn(LIST_ROW, 'text-fg-muted')}>
+          <span className="flex-1 truncate text-left">{c.title}</span>
+          {c.active
+            ? <span role="img" aria-label="New activity" className="size-1.5 shrink-0 rounded-full bg-brand" />
+            : <span className="shrink-0 text-xs text-fg-subtle opacity-0 transition-opacity duration-fast group-hover:opacity-100">{c.when}</span>}
         </button>
-        {PINNED_PROJECTS.map((p) => {
-          const Icon = PROJECT_ICON[p.icon];
-          return (
-            <button key={p.id} type="button" onClick={() => { go('projects'); onNavigate?.(); }} className={cn(listRow, 'text-fg')}>
-              <Icon className="size-4 shrink-0 text-brand" strokeWidth={1.75} />
-              <span className="flex-1 truncate text-left">{p.name}</span>
-            </button>
-          );
-        })}
-      </section>
-      <section aria-label="All chats" className="flex flex-col gap-0.5">
-        <SectionLabel
-          trailing={
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  aria-label={activeOnly ? 'Show all chats' : 'Show only chats with activity'}
-                  aria-pressed={activeOnly}
-                  onClick={() => setActiveOnly(!activeOnly)}
-                  className={cn('flex size-6 items-center justify-center rounded-sm text-fg-subtle hover:bg-hover hover:text-fg', activeOnly && 'bg-selected text-fg')}
-                >
-                  <ListFilter className="size-3.5" strokeWidth={1.75} />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="right">{activeOnly ? 'Show all' : 'Only active'}</TooltipContent>
-            </Tooltip>
-          }
-        >
-          All
-        </SectionLabel>
-        {chats.map((c) => (
-          <button key={c.id} type="button" onClick={() => { go('chat'); onNavigate?.(); }} className={cn(listRow, 'text-fg-muted')}>
-            <span className="flex-1 truncate text-left">{c.title}</span>
-            {c.active
-              ? <span role="img" aria-label="New activity" className="size-1.5 shrink-0 rounded-full bg-brand" />
-              : <span className="shrink-0 text-xs text-fg-subtle opacity-0 transition-opacity duration-fast group-hover:opacity-100">{c.when}</span>}
-          </button>
-        ))}
-      </section>
+      ))}
+    </section>
+  );
+}
+
+/**
+ * The rail's four sections in the order and visibility chosen in Settings → Layout. Collapsed rails
+ * draw only the icon sections (quick actions, surfaces).
+ */
+export function RailSections({
+  surface, collapsed, rail, onNavigate,
+}: { surface: Surface; collapsed: boolean; rail: RailEntry[]; onNavigate?: () => void }) {
+  const nav = (s: Surface) => { go(s); onNavigate?.(); };
+  const ids = visibleRailSections(rail, collapsed);
+  return (
+    <div className="flex flex-col gap-3 pb-3">
+      {ids.map((id) => {
+        switch (id) {
+          case 'quick': return <QuickActions key={id} collapsed={collapsed} nav={nav} />;
+          case 'surfaces': return <Surfaces key={id} surface={surface} collapsed={collapsed} nav={nav} />;
+          case 'projects': return <ProjectsList key={id} nav={nav} />;
+          default: return <RecentsList key={id} nav={nav} />;
+        }
+      })}
     </div>
   );
 }
@@ -170,8 +200,8 @@ export function AccountRow({ collapsed, onSettings }: { collapsed: boolean; onSe
 }
 
 export function Rail({
-  surface, collapsed, onToggle, onSettings,
-}: { surface: Surface; collapsed: boolean; onToggle: () => void; onSettings: () => void }) {
+  surface, collapsed, rail, onToggle, onSettings,
+}: { surface: Surface; collapsed: boolean; rail: RailEntry[]; onToggle: () => void; onSettings: () => void }) {
   return (
     <nav
       aria-label="Main"
@@ -192,9 +222,8 @@ export function Rail({
           {collapsed ? <PanelLeftOpen strokeWidth={1.75} /> : <PanelLeftClose strokeWidth={1.75} />}
         </Button>
       </div>
-      <div className="px-2 pb-3"><RailNav surface={surface} collapsed={collapsed} /></div>
       <ScrollArea className="flex-1 px-2">
-        {!collapsed && <RailLists />}
+        <RailSections surface={surface} collapsed={collapsed} rail={rail} />
       </ScrollArea>
       <div className="border-t border-border p-2"><AccountRow collapsed={collapsed} onSettings={onSettings} /></div>
     </nav>

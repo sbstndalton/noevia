@@ -9,6 +9,7 @@ import { ScrollArea } from '../components/ui/scroll-area';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { go } from '../shell/routes';
+import { useShell } from '../shell/shell-context';
 import { MODELS, SUGGESTIONS } from '../data/mock';
 
 interface Message { id: number; role: 'user' | 'assistant'; text: string; model?: string; thinking?: string }
@@ -23,7 +24,7 @@ function greeting() {
   return 'Good evening, Sebastian.';
 }
 
-/** G1 Chat / Agent segment, placed directly under the empty composer (Gemini home, 2026-11-28). */
+/** G1 Chat / Agent segment: under the empty composer by default, or in the top bar (Settings → Layout). */
 function ModeSegment() {
   return (
     <div role="tablist" aria-label="Mode" className="inline-flex rounded-full bg-surface p-1 text-sm shadow-raised">
@@ -66,6 +67,9 @@ function AssistantMessage({ m }: { m: Message }) {
 
 export function ChatSurface() {
   const { model } = useLastModel();
+  const { layout, isMobile } = useShell();
+  // The top bar has no centre slot on phones, so the segment stays under the composer there.
+  const segmentInTopbar = layout.modeSwitch === 'topbar' && !isMobile;
   const modelName = MODELS.find((m) => m.id === model)?.name ?? model;
   const [messages, setMessages] = useState<Message[]>([]);
   const endRef = useRef<HTMLDivElement>(null);
@@ -90,7 +94,7 @@ export function ChatSurface() {
   const empty = messages.length === 0;
 
   return (
-    <SurfaceLayout title={empty ? 'New chat' : 'Preview chat'} bare>
+    <SurfaceLayout title={empty ? 'New chat' : 'Preview chat'} center={segmentInTopbar ? <ModeSegment /> : undefined} bare>
       {empty ? (
         <ScrollArea className="flex-1">
           <div className="relative flex flex-col items-center px-4 pt-greeting pb-8">
@@ -99,8 +103,8 @@ export function ChatSurface() {
               <NoeviaMark className="size-9 text-fg" />
               <h1 className="-mt-2 text-center text-balance font-display font-display-greeting text-display text-fg">{greeting()}</h1>
               <Composer placeholder="How can I help you today?" onSend={send} />
-              <ModeSegment />
-              <ul aria-label="Suggestions" className="flex w-full flex-col gap-0.5 px-1 pt-2">
+              {layout.modeSwitch !== 'hidden' && !segmentInTopbar && <ModeSegment />}
+              {layout.suggestions === 'show' && <ul aria-label="Suggestions" className="flex w-full flex-col gap-0.5 px-1 pt-2">
                 {SUGGESTIONS.map((g) => {
                   const Icon = SUGGESTION_ICON[g.icon];
                   return (
@@ -117,7 +121,7 @@ export function ChatSurface() {
                     </li>
                   );
                 })}
-              </ul>
+              </ul>}
             </Column>
           </div>
         </ScrollArea>

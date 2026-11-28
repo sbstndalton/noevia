@@ -144,3 +144,80 @@ test('Theme Studio derives roles from four picked colours and the controls map t
   assert.match(themeTs, /usePref<Appearance>\('appearance'/, 'appearance persists in localStorage');
   assert.match(themeTs, /root\.style\.setProperty\(`--\$\{k\}`/, 'custom colours apply on :root');
 });
+
+// Settings → Layout (2026-11-28). layout-model.ts is plain TypeScript with no imports, so Node's
+// type stripping loads it directly.
+const layoutModel = () => require(path.join(V2, 'shell', 'layout-model.ts'));
+
+test('rail sections reorder with Move Up / Move Down and drag, and hide individually', () => {
+  const { DEFAULT_LAYOUT, moveRailSection, reorderRail, setRailVisible, visibleRailSections } = layoutModel();
+  const ids = (rail) => rail.map((e) => e.id);
+  const rail = DEFAULT_LAYOUT.rail;
+  assert.deepEqual(ids(rail), ['quick', 'surfaces', 'projects', 'recents']);
+  assert.deepEqual(ids(moveRailSection(rail, 'recents', -1)), ['quick', 'surfaces', 'recents', 'projects']);
+  assert.deepEqual(ids(moveRailSection(rail, 'quick', 1)), ['surfaces', 'quick', 'projects', 'recents']);
+  assert.equal(moveRailSection(rail, 'quick', -1), rail, 'the top section cannot move up');
+  assert.equal(moveRailSection(rail, 'recents', 1), rail, 'the bottom section cannot move down');
+  assert.deepEqual(ids(reorderRail(rail, 3, 0)), ['recents', 'quick', 'surfaces', 'projects']);
+  assert.deepEqual(ids(rail), ['quick', 'surfaces', 'projects', 'recents'], 'helpers do not mutate');
+  const hidden = setRailVisible(rail, 'projects', false);
+  assert.deepEqual(visibleRailSections(hidden), ['quick', 'surfaces', 'recents']);
+  assert.deepEqual(visibleRailSections(reorderRail(hidden, 3, 0), true), ['quick', 'surfaces'], 'collapsed rail draws icon sections only');
+});
+
+test('a stored layout is normalized: bad values fall back, rail ids dedupe and missing ones return', () => {
+  const { normalizeLayout, DEFAULT_LAYOUT } = layoutModel();
+  assert.deepEqual(normalizeLayout(null), DEFAULT_LAYOUT);
+  const l = normalizeLayout({
+    rail: [{ id: 'recents', visible: false }, { id: 'recents', visible: true }, { id: 'bogus', visible: true }, { id: 'quick' }],
+    modeSwitch: 'topbar', suggestions: 'nope', quickPills: 'hide', inspector: 'pinned', density: 'compact',
+  });
+  assert.deepEqual(l.rail, [
+    { id: 'recents', visible: false }, { id: 'quick', visible: true }, { id: 'surfaces', visible: true }, { id: 'projects', visible: true },
+  ]);
+  assert.equal(l.modeSwitch, 'topbar');
+  assert.equal(l.suggestions, 'show');
+  assert.equal(l.quickPills, 'hide');
+  assert.equal(l.inspector, 'pinned');
+  assert.equal(l.density, 'compact');
+});
+
+test('Reset UI clears appearance, layout and rail/inspector prefs and nothing else', () => {
+  const { clearUiPrefs, RESET_PREF_KEYS } = layoutModel();
+  const store = new Map(['appearance', 'layout', 'theme', 'railCollapsed', 'inspectorOpen', 'lastModel', 'quickEngine']
+    .map((k) => [`noevia.v2.${k}`, '1']));
+  clearUiPrefs({ removeItem: (k) => store.delete(k) });
+  assert.deepEqual([...store.keys()].sort(), ['noevia.v2.lastModel', 'noevia.v2.quickEngine']);
+  assert.ok(RESET_PREF_KEYS.includes('appearance') && RESET_PREF_KEYS.includes('layout'));
+  assert.doesNotThrow(() => clearUiPrefs({ removeItem: () => { throw new Error('private mode'); } }));
+});
+
+test('Reset UI to default sits in Appearance and Layout behind an AlertDialog confirmation', () => {
+  const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsDialog.tsx'), 'utf8');
+  assert.match(settings, /'Appearance', 'Layout'/);
+  assert.match(settings, /cat === 'Appearance' \|\| cat === 'Layout'[\s\S]*<ResetUiButton onReset=\{onResetUi\} \/>/);
+  const reset = settings.slice(settings.indexOf('function ResetUiButton'), settings.indexOf('function LayoutPane'));
+  assert.match(reset, /<AlertDialogTrigger asChild>[\s\S]*RotateCcw[\s\S]*Reset UI to default/);
+  assert.match(reset, /<AlertDialogCancel>Cancel<\/AlertDialogCancel>/);
+  assert.match(reset, /<AlertDialogAction[^>]*onClick=\{onReset\}>Reset UI<\/AlertDialogAction>/);
+  assert.match(reset, /theme, custom colours, fonts, glow, corner radius and the modular layout/);
+  const shell = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
+  const fn = shell.slice(shell.indexOf('const resetUi'), shell.indexOf('};', shell.indexOf('const resetUi')));
+  for (const call of ["setTheme('system')", 'setAppearance(DEFAULT_APPEARANCE)', 'setLayout(DEFAULT_LAYOUT)', 'setRailCollapsed(false)', 'clearUiPrefs(window.localStorage)']) {
+    assert.ok(fn.includes(call), `resetUi calls ${call}`);
+  }
+});
+
+test('layout modules are wired: rail order, switcher placement, suggestions, pills, inspector, density', () => {
+  const read = (...p) => fs.readFileSync(path.join(V2, ...p), 'utf8');
+  assert.match(read('shell', 'layout.ts'), /usePref<Layout>\('layout'/, 'layout persists as noevia.v2.layout');
+  assert.match(read('shell', 'layout.ts'), /ds\.density = 'compact'/);
+  assert.ok(tokens.includes(':root[data-density="compact"] {'));
+  assert.match(read('shell', 'Rail.tsx'), /visibleRailSections\(rail, collapsed\)/);
+  const chat = read('surfaces', 'Chat.tsx');
+  assert.match(chat, /center=\{segmentInTopbar \? <ModeSegment \/> : undefined\}/);
+  assert.match(chat, /layout\.modeSwitch !== 'hidden' && !segmentInTopbar && <ModeSegment \/>/);
+  assert.match(chat, /layout\.suggestions === 'show' && <ul aria-label="Suggestions"/);
+  assert.match(read('shell', 'SurfaceLayout.tsx'), /layout\.quickPills === 'show' && <QuickToggles \/>/);
+  assert.match(read('shell', 'AppShell.tsx'), /layout\.inspector === 'pinned'\) setInspectorOpen\(true\)/);
+});

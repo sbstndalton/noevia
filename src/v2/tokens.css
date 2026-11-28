@@ -7,8 +7,8 @@
  * Curated presets (Settings → Appearance, 2026-11-28) live below as [data-preset] palettes; each has a
  * dark and a light variant and only changes the canvas, surface, border, text and accent roles. The
  * Theme Studio sets --bg/--surface/--text/--accent inline on :root and :root[data-custom] derives the
- * rest. Font, radius and ambient choices are [data-font-*], [data-radius] and [data-ambient] on
- * :root. No blur, glass or WebGL.
+ * rest. Font, radius, ambient and density choices are [data-font-*], [data-radius], [data-ambient]
+ * and [data-density] on :root. No blur, glass or WebGL.
  */
 @import "tailwindcss" source("./");
 @import "tw-animate-css";
@@ -349,6 +349,8 @@
 /* Corner radius choice. */
 :root[data-radius="sharp"] { --radius-sm: 2px; --radius-md: 3px; --radius-lg: 6px; --radius-xl: 8px; }
 :root[data-radius="soft"] { --radius-sm: 9px; --radius-md: 12px; --radius-lg: 20px; --radius-xl: 24px; }
+/* Settings → Layout → Interface density: tighter rows, topbar and controls. */
+:root[data-density="compact"] { --row-h: 28px; --topbar-h: 42px; --control-h: 32px; --tabbar-h: 52px; }
 
 /* Font choices. */
 :root[data-font-ui="system"] { --ui-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }

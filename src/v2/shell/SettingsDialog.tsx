@@ -1,15 +1,24 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, Check, Monitor, Moon, RotateCcw, Sun } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowUp, Check, GripVertical, Monitor, Moon, RotateCcw, Sun } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog';
 import { Switch } from '../components/ui/switch';
+import { Button, buttonVariants } from '../components/ui/button';
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
+} from '../components/ui/alert-dialog';
+import {
+  DENSITY, INSPECTOR_DEFAULT, MODE_SWITCH, RAIL_SECTIONS, SHOW_HIDE,
+  moveRailSection, reorderRail, setRailVisible, type Layout, type useLayout,
+} from './layout';
 import {
   AMBIENTS, CUSTOM_KEYS, DISPLAY_FONTS, MONO_FONTS, PRESETS, RADII, UI_FONTS,
   contrastIssues, parseHex, readPresetColors,
   type Appearance, type CustomColors, type ThemeChoice, type useTheme,
 } from './theme';
 
-const CATEGORIES = ['Appearance', 'Account', 'Integrations', 'Privacy'] as const;
+const CATEGORIES = ['Appearance', 'Layout', 'Account', 'Integrations', 'Privacy'] as const;
 const COLOR_LABELS: Record<(typeof CUSTOM_KEYS)[number], string> = { bg: 'Background', surface: 'Surface', text: 'Text', accent: 'Accent' };
 
 function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
@@ -219,10 +228,118 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
   );
 }
 
+/** Always-visible way back to stock: confirms first, then resets theme, appearance and layout. */
+function ResetUiButton({ onReset }: { onReset: () => void }) {
+  return (
+    <div className="flex flex-col gap-2 border-t border-border pt-4">
+      <AlertDialog>
+        <AlertDialogTrigger asChild>
+          <Button variant="outline" className="self-start border-danger text-danger hover:bg-hover">
+            <RotateCcw strokeWidth={1.75} /> Reset UI to default
+          </Button>
+        </AlertDialogTrigger>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Reset UI to default?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This puts the theme, custom colours, fonts, glow, corner radius and the modular layout (rail order, hidden
+              sections, workspace modules, density and inspector) back to Noevia&apos;s stock defaults on this device. Your
+              chats, projects and Diary are not touched.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction className={buttonVariants({ variant: 'destructive' })} onClick={onReset}>Reset UI</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <p className="text-xs text-fg-subtle">Restores the stock look and layout. You can&apos;t undo this.</p>
+    </div>
+  );
+}
+
+function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout> }) {
+  const { layout, setLayout } = layoutState;
+  const set = <K extends keyof Layout>(key: K, v: Layout[K]) => setLayout({ ...layout, [key]: v });
+  const [dragFrom, setDragFrom] = useState<number | null>(null);
+  const meta = (id: string) => RAIL_SECTIONS.find((r) => r.id === id);
+
+  return (
+    <>
+      <Section title="Left rail" hint="Reorder with the arrows or by dragging; switch a section off to hide it.">
+        <ol aria-label="Rail sections" className="flex flex-col gap-1.5">
+          {layout.rail.map((entry, i) => {
+            const m = meta(entry.id);
+            return (
+              <li
+                key={entry.id}
+                draggable
+                onDragStart={(e) => { setDragFrom(i); e.dataTransfer.effectAllowed = 'move'; }}
+                onDragOver={(e) => { if (dragFrom !== null) e.preventDefault(); }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (dragFrom !== null) set('rail', reorderRail(layout.rail, dragFrom, i));
+                  setDragFrom(null);
+                }}
+                onDragEnd={() => setDragFrom(null)}
+                className={cn(
+                  'flex items-center gap-2 rounded-lg border border-border bg-surface p-2 transition-colors duration-fast',
+                  dragFrom === i && 'border-brand',
+                  entry.visible === false && 'text-fg-subtle',
+                )}
+              >
+                <GripVertical aria-hidden className="size-4 shrink-0 cursor-grab text-fg-subtle" strokeWidth={1.75} />
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate text-sm">{m?.label}</span>
+                  <span className="truncate text-xs text-fg-subtle">{m?.hint}</span>
+                </span>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={`Move ${m?.label} up`}
+                  disabled={i === 0}
+                  onClick={() => set('rail', moveRailSection(layout.rail, entry.id, -1))}
+                >
+                  <ArrowUp strokeWidth={1.75} />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={`Move ${m?.label} down`}
+                  disabled={i === layout.rail.length - 1}
+                  onClick={() => set('rail', moveRailSection(layout.rail, entry.id, 1))}
+                >
+                  <ArrowDown strokeWidth={1.75} />
+                </Button>
+                <Switch
+                  aria-label={`Show ${m?.label}`}
+                  checked={entry.visible}
+                  onCheckedChange={(v) => set('rail', setRailVisible(layout.rail, entry.id, v))}
+                />
+              </li>
+            );
+          })}
+        </ol>
+      </Section>
+
+      <Section title="Workspace">
+        <Segmented label="Chat | Agent switcher" options={MODE_SWITCH} value={layout.modeSwitch} onChange={(v) => set('modeSwitch', v)} />
+        <Segmented label="Home suggestion prompts" options={SHOW_HIDE} value={layout.suggestions} onChange={(v) => set('suggestions', v)} />
+        <Segmented label="Top-right quick pills (Engine, Remote Browser)" options={SHOW_HIDE} value={layout.quickPills} onChange={(v) => set('quickPills', v)} />
+        <Segmented label="Right inspector default" options={INSPECTOR_DEFAULT} value={layout.inspector} onChange={(v) => set('inspector', v)} />
+        <Segmented label="Interface density" options={DENSITY} value={layout.density} onChange={(v) => set('density', v)} />
+      </Section>
+    </>
+  );
+}
+
 // Settings is a dialog (C6), not a route: no Settings-to-detour loops.
 export function SettingsDialog({
-  open, onOpenChange, themeState,
-}: { open: boolean; onOpenChange: (o: boolean) => void; themeState: ReturnType<typeof useTheme> }) {
+  open, onOpenChange, themeState, layoutState, onResetUi,
+}: {
+  open: boolean; onOpenChange: (o: boolean) => void; themeState: ReturnType<typeof useTheme>;
+  layoutState: ReturnType<typeof useLayout>; onResetUi: () => void;
+}) {
   const [cat, setCat] = useState<(typeof CATEGORIES)[number]>('Appearance');
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -243,8 +360,11 @@ export function SettingsDialog({
           <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-6">
             <DialogTitle>{cat}</DialogTitle>
             <DialogDescription className="sr-only">{cat} settings</DialogDescription>
-            {cat === 'Appearance' ? (
-              <AppearancePane themeState={themeState} />
+            {cat === 'Appearance' || cat === 'Layout' ? (
+              <>
+                {cat === 'Appearance' ? <AppearancePane themeState={themeState} /> : <LayoutPane layoutState={layoutState} />}
+                <ResetUiButton onReset={onResetUi} />
+              </>
             ) : (
               <p className="text-sm text-fg-muted">{cat} settings move here in Phase 2 (connectors, MCP, skills and provider sign-in live under Integrations).</p>
             )}

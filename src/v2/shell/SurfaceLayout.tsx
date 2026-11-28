@@ -28,7 +28,7 @@ interface Props {
  * Tablet: a right Sheet. Mobile: a Vaul bottom Drawer.
  */
 export function SurfaceLayout({ title, actions, center, inspectorTitle, inspector, bare, children }: Props) {
-  const { isMobile, isTablet, inspectorOpen, setInspectorOpen, openHistory } = useShell();
+  const { isMobile, isTablet, inspectorOpen, setInspectorOpen, openHistory, layout } = useShell();
   const desktopInspector = inspector && !isMobile && !isTablet && inspectorOpen;
 
   const topbar = (
@@ -42,7 +42,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
       {center && !isMobile && <div className="flex flex-1 justify-center">{center}</div>}
       <div className="flex shrink-0 items-center justify-end gap-1">
         {actions}
-        <QuickToggles />
+        {layout.quickPills === 'show' && <QuickToggles />}
         {inspector && (
           <Button
             variant="ghost"
