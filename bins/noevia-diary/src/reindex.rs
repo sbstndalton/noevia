@@ -246,10 +246,20 @@ pub(crate) fn reindex_held(
 
 /// Python `drain_index_outbox` (workspace_import.py): every outbox path is marked dirty, then its
 /// row removed, inside one primary reservation (recovery's drain is this one).
-pub(crate) fn drain_outbox(journal: &Journal<'_>) -> Result<(), crate::write::Error> {
+pub(crate) fn drain_outbox(journal: &Journal<'_>) -> Result<usize, crate::write::Error> {
+    let mut drained = 0usize;
+    drain_outbox_tracked(journal, &mut drained)?;
+    Ok(drained)
+}
+
+pub(crate) fn drain_outbox_tracked(
+    journal: &Journal<'_>,
+    drained: &mut usize,
+) -> Result<(), crate::write::Error> {
     journal.primary_reservation(|r| {
         for path in r.outbox()? {
             r.mark_dirty(&path)?;
+            *drained += 1;
             r.transferred(&path)?;
         }
         Ok(())

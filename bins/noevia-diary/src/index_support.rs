@@ -176,6 +176,22 @@ pub fn apply_month_entry(
     })
 }
 
+/// Canonical Python key order for `index_update` edit objects (matching
+/// `diary/config/prompts/logging.md` and Python `corpus_store.update_standing_sections`):
+/// `action`, `date`, `text`, `replacement`, followed by any remaining keys.
+const INDEX_EDIT_KEY_ORDER: &[&str] = &["action", "date", "text", "replacement"];
+
+fn serialize_index_ops(ops: &[Value]) -> String {
+    let items: Vec<String> = ops
+        .iter()
+        .map(|op| match op.as_object() {
+            Some(map) => write::py_json_object_ordered(map, INDEX_EDIT_KEY_ORDER),
+            None => write::py_json_value(op),
+        })
+        .collect();
+    format!("[{}]", items.join(", "))
+}
+
 /// Convert sanitized JSON ops into `diary_index_transform::EditOp`.
 ///
 /// Rejects non-object ops and non-string `text`, `replacement`, `action`, or `date` fields
@@ -274,11 +290,11 @@ pub fn update_standing_sections(
     let tl_ops = to_edit_ops(&tl).map_err(write::Error::other)?;
     let index_path = corpus::index_path(c.layout);
     c.journal.mark_dirty(&index_path)?;
-    let oq_val = Value::Array(oq);
-    let tl_val = Value::Array(tl);
+    let oq_json = serialize_index_ops(&oq);
+    let tl_json = serialize_index_ops(&tl);
     let payload = write::py_json(&[
-        ("open_questions", PyVal::Json(&oq_val)),
-        ("timeline", PyVal::Json(&tl_val)),
+        ("open_questions", PyVal::Raw(&oq_json)),
+        ("timeline", PyVal::Raw(&tl_json)),
         ("today", PyVal::Str(today)),
     ]);
     let id = c.journal.enqueue("index_update", &payload)?;

@@ -708,6 +708,7 @@ impl ExchangeJournal for SlotJournal<'_> {
         let app = self.app;
         let uid = self.uid;
         let root = app.data_root.join("users").join(uid);
+        let mut recovered_mutated = false;
         let saved = app
             .writers
             .with_lock_as(uid, None, app.write_wait, |held| {
@@ -742,7 +743,8 @@ impl ExchangeJournal for SlotJournal<'_> {
                 if !crate::recovery::supported(&ctx) {
                     return Err(Failed);
                 }
-                crate::recovery::recover(&ctx).map_err(|_| Failed)?;
+                crate::recovery::recover_tracked(&ctx, &mut recovered_mutated)
+                    .map_err(|_| Failed)?;
                 crate::index_support::update_standing_sections(
                     &ctx,
                     &Value::Array(oq),
@@ -752,7 +754,7 @@ impl ExchangeJournal for SlotJournal<'_> {
                 .map_err(|_| Failed)
             })
             .unwrap_or(Err(Failed));
-        if matches!(saved, Ok(Some(_))) {
+        if matches!(saved, Ok(Some(_))) || recovered_mutated {
             app.writers.note_native_write(uid);
         }
         saved
@@ -1306,6 +1308,182 @@ mod tests {
                 && rows[1].2.contains(r#"], "today": "2026-11-28""#),
             "expected py_json separators in index_update payload, got: {}",
             rows[1].2
+        );
+    }
+
+    #[test]
+    fn slot_journal_update_standing_sections_notes_native_write_when_recovery_mutated_before_decline(
+    ) {
+        let dir = TempDir::new().unwrap();
+        let uid = "33333333-3333-4333-8333-333333333397";
+        seed_index_tenant(dir.path(), uid, &[]);
+        let root = dir.path().join("users").join(uid);
+
+        // Pre-existing pending index_month row that recovery::recover will replay.
+        {
+            let idx = Connection::open(root.join("managed-index.db")).unwrap();
+            idx.execute(
+                "INSERT INTO journal(id, created_at, kind, payload, applied) VALUES ('pending-m2', '2026-11-28T00:00:00Z', 'index_month', ?, 0)",
+                [r#"{"month": "2026-11.md", "label": "November 2026"}"#],
+            )
+            .unwrap();
+        }
+
+        let app = make_app(dir.path(), uid);
+        let (store, settings) = managed::ready_for_write(&root, uid, false)
+            .unwrap()
+            .unwrap();
+        let layout = corpus::layout_for(&app.corpus, &settings, true).unwrap();
+        let ready = Ready {
+            store,
+            layout,
+            memory: String::new(),
+            standing_sections: String::new(),
+        };
+        let mut slot = SlotJournal {
+            app: &app,
+            uid,
+            tenant: &ready,
+            now: chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
+        };
+        assert_eq!(app.writers.native_writes(uid), (0, false));
+
+        // Non-string `date` causes update_standing_sections to decline AFTER recovery replayed.
+        let res = slot.update_standing_sections(
+            &json!([]),
+            &json!([{"action": "add", "text": "Bad date", "date": 20261128}]),
+            "2026-11-28",
+        );
+        assert!(res.is_err(), "non-string date must decline");
+        assert_eq!(
+            app.writers.native_writes(uid),
+            (1, true),
+            "note_native_write must still be recorded when recovery mutated DB before decline"
+        );
+
+        let idx = Connection::open(root.join("managed-index.db")).unwrap();
+        let applied: i64 = idx
+            .query_row(
+                "SELECT applied FROM journal WHERE id = 'pending-m2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            applied, 1,
+            "pending index_month row must have been replayed"
+        );
+
+        // Second decline with NO pending rows, already swept, and empty outbox must not
+        // spuriously bump native_writes.
+        let res2 = slot.update_standing_sections(
+            &json!([]),
+            &json!([{"action": "add", "text": "Bad date again", "date": 20261128}]),
+            "2026-11-28",
+        );
+        assert!(res2.is_err());
+        assert_eq!(app.writers.native_writes(uid), (1, true));
+    }
+
+    #[test]
+    fn slot_journal_update_standing_sections_tracks_mark_all_outbox_and_backoff_accurately() {
+        let dir = TempDir::new().unwrap();
+        let uid = "33333333-3333-4333-8333-333333333396";
+        // Seed one .md document and ZERO pending journal rows.
+        seed_index_tenant(dir.path(), uid, &[("2026-11.md", "# November 2026\n")]);
+        let root = dir.path().join("users").join(uid);
+
+        let app = make_app(dir.path(), uid);
+        let (store, settings) = managed::ready_for_write(&root, uid, false)
+            .unwrap()
+            .unwrap();
+        let layout = corpus::layout_for(&app.corpus, &settings, true).unwrap();
+        let ready = Ready {
+            store,
+            layout,
+            memory: String::new(),
+            standing_sections: String::new(),
+        };
+        let mut slot = SlotJournal {
+            app: &app,
+            uid,
+            tenant: &ready,
+            now: chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
+        };
+        assert_eq!(app.writers.native_writes(uid), (0, false));
+
+        // 1. Cold open: 0 pending journal rows, but mark_all_documents marks 2026-11.md dirty
+        // before update_standing_sections declines -> MUST note_native_write.
+        let res1 = slot.update_standing_sections(
+            &json!([]),
+            &json!([{"action": "add", "text": "Bad date", "date": 20261128}]),
+            "2026-11-28",
+        );
+        assert!(res1.is_err());
+        assert_eq!(
+            app.writers.native_writes(uid),
+            (1, true),
+            "mark_all_documents write with 0 pending rows must still call note_native_write"
+        );
+
+        // 2. Already swept, 0 pending rows, but 1 outbox path -> drain_index_outbox writes
+        // before decline -> MUST note_native_write.
+        {
+            let db = Connection::open(root.join("managed-diary.db")).unwrap();
+            db.execute(
+                "INSERT INTO workspace_index_outbox(path) VALUES ('outbox-r1.md')",
+                [],
+            )
+            .unwrap();
+        }
+        let res2 = slot.update_standing_sections(
+            &json!([]),
+            &json!([{"action": "add", "text": "Bad date", "date": 20261128}]),
+            "2026-11-28",
+        );
+        assert!(res2.is_err());
+        assert_eq!(
+            app.writers.native_writes(uid),
+            (2, true),
+            "drain_index_outbox write with 0 pending rows must still call note_native_write"
+        );
+
+        // 3. Already swept, 0 outbox rows, 1 pending row, but recovery is in transient_until
+        // backoff -> apply_pending returns Ok(0) without touching SQLite -> MUST NOT bump
+        // native_writes on decline.
+        {
+            let idx = Connection::open(root.join("managed-index.db")).unwrap();
+            idx.execute(
+                "INSERT INTO journal(id, created_at, kind, payload, applied) VALUES ('backoff-m', '2026-11-28T00:00:00Z', 'index_month', ?, 0)",
+                [r#"{"month": "2026-11.md", "label": "November 2026"}"#],
+            )
+            .unwrap();
+        }
+        {
+            let state = app
+                .recovered
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(uid)
+                .cloned()
+                .unwrap();
+            state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_transient_until(
+                    std::time::Instant::now() + std::time::Duration::from_secs(60),
+                );
+        }
+        let res3 = slot.update_standing_sections(
+            &json!([]),
+            &json!([{"action": "add", "text": "Bad date", "date": 20261128}]),
+            "2026-11-28",
+        );
+        assert!(res3.is_err());
+        assert_eq!(
+            app.writers.native_writes(uid),
+            (2, true),
+            "transient_until backoff with 0 SQLite writes must not spuriously bump native_writes"
         );
     }
 

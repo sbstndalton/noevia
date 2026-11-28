@@ -21,6 +21,13 @@ pub struct State {
     retry_reads_at: Option<Instant>,
 }
 
+#[cfg(test)]
+impl State {
+    pub(crate) fn set_transient_until(&mut self, until: Instant) {
+        self.transient_until = Some(until);
+    }
+}
+
 /// How long reads leave a tenant to the child after its recovery here failed.
 const READS_RETRY: Duration = Duration::from_secs(5);
 /// How long a read waits for the writer slot to recover the tenant (busy: the child serves it).
@@ -272,25 +279,29 @@ fn apply(c: &Ctx<'_>, e: &Entry, p: &Value) -> Result<(), WriteFailure> {
         "index_month" | "index_update" => {
             let path = crate::corpus::join(&[&c.layout.monthly_prefix, &c.layout.index_file]);
             c.journal.mark_dirty(&path).map_err(WriteFailure::Infra)?;
-            c.store.guarded_write(&path, |current| {
-                let mut idx = ix::parse_index(current).map_err(|e| e.to_string())?;
+            c.store.guarded_write_fallible(&path, |current| {
+                let mut idx = ix::parse_index(current)
+                    .map_err(|e| WriteFailure::Infra(write::Error::other(e.to_string())))?;
                 let changed = if e.kind == "index_month" {
-                    let label = field(p, "label").map_err(message)?;
-                    let month = field(p, "month").map_err(message)?;
+                    let label = field(p, "label")?;
+                    let month = field(p, "month")?;
                     ix::register_month(&mut idx, label, month)
                 } else {
+                    let oq = edits(p, "open_questions")?;
+                    let tl = edits(p, "timeline")?;
                     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
                     ix::apply_index_edits(
                         &mut idx,
-                        &edits(p, "open_questions").map_err(message)?,
-                        &edits(p, "timeline").map_err(message)?,
+                        &oq,
+                        &tl,
                         p.get("today").and_then(Value::as_str).unwrap_or(&today),
                     )
                 }
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| WriteFailure::Infra(write::Error::other(e.to_string())))?;
                 Ok((
                     if changed {
-                        idx.render().map_err(|e| e.to_string())?
+                        idx.render()
+                            .map_err(|e| WriteFailure::Infra(write::Error::other(e.to_string())))?
                     } else {
                         current.unwrap_or("").into()
                     },
@@ -321,6 +332,15 @@ fn truthy(v: &Value) -> bool {
 /// Python decodes the complete selected batch before applying anything. Invalid JSON
 /// therefore aborts recovery without changing any row (it is not a quarantine case).
 pub fn apply_pending(c: &Ctx<'_>, limit: i64) -> Result<usize, write::Error> {
+    let mut _mutated = false;
+    apply_pending_tracked(c, limit, &mut _mutated)
+}
+
+fn apply_pending_tracked(
+    c: &Ctx<'_>,
+    limit: i64,
+    mutated: &mut bool,
+) -> Result<usize, write::Error> {
     let mut state = c.recovery.lock().unwrap_or_else(|e| e.into_inner());
     if state
         .transient_until
@@ -341,6 +361,7 @@ pub fn apply_pending(c: &Ctx<'_>, limit: i64) -> Result<usize, write::Error> {
         }
         match apply(c, e, p) {
             Ok(()) => {
+                *mutated = true;
                 c.journal.mark_applied(&e.id)?;
                 applied += 1;
             }
@@ -353,10 +374,12 @@ pub fn apply_pending(c: &Ctx<'_>, limit: i64) -> Result<usize, write::Error> {
                 let msg = message(failure);
                 if !permanent {
                     c.journal.mark_failed(&e.id, &msg)?;
+                    *mutated = true;
                     break;
                 }
                 c.journal
                     .quarantine(&e.id, &format!("quarantined: {msg}"))?;
+                *mutated = true;
                 if let Some(xid) = p.get("xid").filter(|v| truthy(v)) {
                     // Dependents beyond this pass's limit must also be retired, in rowid order.
                     for dependent in c.journal.unapplied(-1)? {
@@ -383,7 +406,8 @@ pub fn apply_pending(c: &Ctx<'_>, limit: i64) -> Result<usize, write::Error> {
 /// inside it before anything, and every mark re-checks that the reserved primary is still
 /// the file it holds.
 pub fn drain_index_outbox(c: &Ctx<'_>) -> Result<(), write::Error> {
-    crate::reindex::drain_outbox(&c.journal)
+    crate::reindex::drain_outbox(&c.journal)?;
+    Ok(())
 }
 
 /// Native replay recovery; retrieval remains Python-owned. Dirty marks are retained
@@ -397,16 +421,29 @@ pub fn drain_index_outbox(c: &Ctx<'_>) -> Result<(), write::Error> {
 /// point still leaves its invalidation behind. Replay and the outbox drain run every time.
 /// As in Python, the READMEs a scaffold seeds are left to the next sweep.
 pub fn recover(c: &Ctx<'_>) -> Result<(), write::Error> {
+    let mut _mutated = false;
+    recover_tracked(c, &mut _mutated)
+}
+
+/// Like `recover`, and sets `*mutated = true` if any of `mark_all_documents`, `apply_pending`
+/// (any row applied, marked failed, or quarantined), or `drain_index_outbox` wrote to SQLite,
+/// even if a later step returns an error.
+pub fn recover_tracked(c: &Ctx<'_>, mutated: &mut bool) -> Result<(), write::Error> {
     let swept = c
         .recovery
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .recovered;
     if !swept {
-        mark_all_documents(c)?;
+        mark_all_documents(c, mutated)?;
     }
-    apply_pending(c, 100)?;
-    drain_index_outbox(c)?;
+    apply_pending_tracked(c, 100, mutated)?;
+    let mut drained = 0usize;
+    let outbox_res = crate::reindex::drain_outbox_tracked(&c.journal, &mut drained);
+    if drained > 0 {
+        *mutated = true;
+    }
+    outbox_res?;
     c.recovery
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -414,7 +451,7 @@ pub fn recover(c: &Ctx<'_>) -> Result<(), write::Error> {
     Ok(())
 }
 
-fn mark_all_documents(c: &Ctx<'_>) -> Result<(), write::Error> {
+fn mark_all_documents(c: &Ctx<'_>, mutated: &mut bool) -> Result<(), write::Error> {
     // Read first and release the primary, as _recover_state does: each mark then takes
     // its own primary reservation, never while this connection still reads it.
     let documents = {
@@ -423,11 +460,16 @@ fn mark_all_documents(c: &Ctx<'_>) -> Result<(), write::Error> {
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         rows.collect::<Result<Vec<_>, _>>()?
     };
+    if documents.is_empty() {
+        return Ok(());
+    }
     if c.batch_dirty {
         c.journal.mark_dirty_batch(&documents)?;
+        *mutated = true;
     } else {
         for path in documents {
             c.journal.mark_dirty(&path)?;
+            *mutated = true;
         }
     }
     Ok(())
@@ -462,6 +504,9 @@ pub fn supported(c: &Ctx<'_>) -> bool {
         if matches!(e.kind.as_str(), "index_month" | "index_update") {
             if index.is_none() {
                 let path = crate::corpus::join(&[&c.layout.monthly_prefix, &c.layout.index_file]);
+                if !crate::managed::safe_key(&path) {
+                    return false;
+                }
                 let Ok(current) = c.store.get(&path) else {
                     return false;
                 };
@@ -497,7 +542,15 @@ pub fn supported(c: &Ctx<'_>) -> bool {
                 };
                 // Capacity bounds belong to the leaf, not to the persisted Python format.
                 // Leave an out-of-range document with the reference path, never quarantine it.
-                if result.is_err() || idx.render().is_err() {
+                // Also re-parse the rendered output: parse_index caps (1 MiB / 20k lines) are
+                // tighter than render caps (2 MiB / 24k lines), so a multi-row replay must not
+                // cross the parse cap mid-batch.
+                if result.is_err()
+                    || idx
+                        .render()
+                        .and_then(|s| ix::parse_index(Some(&s)))
+                        .is_err()
+                {
                     return false;
                 }
             }
