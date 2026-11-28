@@ -26,35 +26,73 @@ fn rust_job(workflow: &str) -> Result<&str, String> {
 
 /// Whether a line of the job uses a YAML anchor (`&name`), alias (`*name`) or merge key (`<<:`), which could
 /// bring in a job-level `if:` or `continue-on-error:` without the key appearing at its indent (#3136). The
-/// guard reads the workflow as text, so the rust job may use none of them.
+/// guard reads the workflow as text, so the rust job may use none of them: not after tags (`!!bool *x`),
+/// not inside flow collections (`[*x]`, `{ a: *x }`), whatever the spaces or tabs around the colon.
 fn yaml_indirection(line: &str) -> bool {
     let item = line.trim_start();
     if item.starts_with('#') {
         return false;
     }
     let item = item.strip_prefix('-').map_or(item, str::trim_start);
-    if item.starts_with('&')
-        || item.starts_with('*')
-        || item.contains("<<:")
-        || item.contains("<< :")
-    {
+    if merge_key(item) || node_indirection(item) {
         return true;
     }
-    // `key: &anchor`, `key: *alias`, also after a flow mapping's `{` or `,`; shell text such as
-    // `echo "a: *b"` has no plain key before its colon.
+    // `key: <node>`; shell text such as `echo "a: *b"` has no plain key before its colon.
     item.match_indices(':').any(|(at, _)| {
         let value = item.get(at + 1..).unwrap_or("");
-        let v = value.trim_start();
-        if !value.starts_with(' ') || !(v.starts_with('&') || v.starts_with('*')) {
+        if !value.starts_with([' ', '\t']) {
             return false;
         }
         let before = item.get(..at).unwrap_or("");
-        let key = before.rsplit(['{', ',']).next().unwrap_or(before).trim();
-        !key.is_empty()
-            && key
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '"' | '\''))
+        let key = before
+            .rsplit(['{', '[', ','])
+            .next()
+            .unwrap_or(before)
+            .trim();
+        plain_key(key) && node_indirection(value)
     })
+}
+
+fn plain_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '"' | '\''))
+}
+
+/// `<<`, then only spaces or tabs, then `:`: a merge key (a heredoc's `<<EOF` or `<<<` is not one).
+fn merge_key(item: &str) -> bool {
+    item.match_indices("<<").any(|(at, _)| {
+        item.get(at + 2..)
+            .unwrap_or("")
+            .trim_start_matches([' ', '\t'])
+            .starts_with(':')
+    })
+}
+
+/// Skips leading whitespace and tags (`!tag`, `!!bool`).
+fn skip_tags(mut node: &str) -> &str {
+    loop {
+        node = node.trim_start();
+        if !node.starts_with('!') {
+            return node;
+        }
+        node = node
+            .find([' ', '\t'])
+            .map_or("", |at| node.get(at..).unwrap_or(""));
+    }
+}
+
+/// A node that is anchored or an alias, or a flow collection with one after any `[`, `{` or `,`.
+fn node_indirection(node: &str) -> bool {
+    let node = skip_tags(node);
+    if node.starts_with(['&', '*']) {
+        return true;
+    }
+    node.starts_with(['[', '{'])
+        && node
+            .match_indices(['[', '{', ','])
+            .any(|(at, _)| skip_tags(node.get(at + 1..).unwrap_or("")).starts_with(['&', '*']))
 }
 
 fn check(workflow: &str) -> Result<(), String> {
@@ -259,6 +297,39 @@ fn guard_refuses_yaml_anchors_aliases_and_merge_keys_in_the_job() {
             "aliased flow value",
             format!("{routing}    env: {{ A: 1, B: *b }}\n"),
         ),
+        // #3405 review R4.
+        (
+            "spaced merge key",
+            format!("{routing}    <<  : *skippable\n"),
+        ),
+        (
+            "tabbed merge key",
+            format!("{routing}    <<\t: *skippable\n"),
+        ),
+        (
+            "flow sequence alias",
+            format!("{routing}    needs: [*other]\n"),
+        ),
+        (
+            "later flow sequence alias",
+            format!("{routing}    needs: [changes, *other]\n"),
+        ),
+        (
+            "tab after the colon",
+            format!("{routing}    continue-on-error:\t*yes\n"),
+        ),
+        (
+            "tagged alias",
+            format!("{routing}    continue-on-error: !!bool *yes\n"),
+        ),
+        (
+            "tagged anchor",
+            format!("{routing}    strategy: !!map &m {{}}\n"),
+        ),
+        (
+            "tagged flow merge",
+            format!("{routing}    env: !!map {{ <<: *skippable }}\n"),
+        ),
     ] {
         let workflow = WORKFLOW.replacen(&routing, &replacement, 1);
         let problem = rejected(&workflow, case);
@@ -293,6 +364,9 @@ fn guard_refuses_yaml_anchors_aliases_and_merge_keys_in_the_job() {
         "ls *.rs",
         "cat <<EOF",
         "echo \"key: *glob\"",
+        "echo [*.rs] {a,*b}",
+        "grep -qx x <<<\"$features\"",
+        "echo '!important' *.log",
     ] {
         assert!(!yaml_indirection(&format!("        run: {text}")), "{text}");
     }

@@ -750,10 +750,32 @@ fn the_decision_log_rotates_only_under_the_shared_lock() {
 /// is kept once, as a whole line; no lock is left behind.
 #[test]
 fn core_and_the_front_rotating_at_once_keep_every_record() {
+    race_at_the_cap(false);
+}
+
+/// #3102 B1: the same, every writer (core's and this process's) racing to reclaim a stale lock left by a
+/// writer that died: reclaiming is serialised under `.reap`, so still exactly one rotation.
+#[test]
+fn core_and_the_front_reclaiming_a_stale_lock_keep_every_record() {
+    race_at_the_cap(true);
+}
+
+fn stale_lock(path: &std::path::Path) {
+    std::fs::write(path, "a writer that died").unwrap();
+    let old = std::time::SystemTime::now() - fx::DECISION_LOCK_STALE - Duration::from_secs(5);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+}
+
+fn race_at_the_cap(stale: bool) {
     const WORKER: &str = r"
 const { createDecisionLog } = require(process.argv[1]);
 const [dir, id, n, startAt] = process.argv.slice(2);
-const log = createDecisionLog({ dir, echo: null });
+const log = createDecisionLog({ dir, echo: null, lockWaitMs: 5000 });
 while (Date.now() < Number(startAt)) { /* start together */ }
 for (let i = 0; i < Number(n); i++) log('route', { w: 'node' + id, i: String(i) });
 ";
@@ -777,6 +799,12 @@ for (let i = 0; i < Number(n); i++) log('route', { w: 'node' + id, i: String(i) 
     let fill = "{\"kind\":\"fill\"}\n";
     let fills = (fx::DECISION_MAX_BYTES - 200) / fill.len();
     std::fs::write(&file, fill.repeat(fills)).unwrap();
+    let lock = dir
+        .path()
+        .join(format!("{}{}", fx::DECISION_FILE, fx::DECISION_LOCK_SUFFIX));
+    if stale {
+        stale_lock(&lock);
+    }
     let (procs, threads, each) = (4, 4, 150);
     let now_ms = || {
         std::time::SystemTime::now()
@@ -849,8 +877,31 @@ for (let i = 0; i < Number(n); i++) log('route', { w: 'node' + id, i: String(i) 
         }
     }
     assert_eq!(seen.len(), (procs + threads) * each);
-    assert!(!dir
-        .path()
-        .join(format!("{}{}", fx::DECISION_FILE, fx::DECISION_LOCK_SUFFIX))
-        .exists());
+    let mut reap = lock.clone().into_os_string();
+    reap.push(fx::DECISION_REAP_SUFFIX);
+    assert!(!lock.exists() && !std::path::Path::new(&reap).exists());
+}
+
+/// #3102 B1: a holder stalled past the stale age, whose lock was reclaimed, never removes its successor's
+/// lock when it finally gives its own back; the successor's lock still excludes others.
+#[test]
+fn a_stalled_holder_never_removes_its_successors_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("qa.lock");
+    let first = fx::take_decision_lock(&lock, fx::DECISION_LOCK_WAIT).unwrap();
+    let old = std::time::SystemTime::now() - fx::DECISION_LOCK_STALE - Duration::from_secs(1);
+    std::fs::File::options()
+        .write(true)
+        .open(&lock)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let second = fx::take_decision_lock(&lock, fx::DECISION_LOCK_WAIT).expect("reclaimed");
+    assert_ne!(first.token(), second.token());
+    assert!(!first.still_held() && second.still_held());
+    drop(first);
+    assert_eq!(std::fs::read_to_string(&lock).unwrap(), second.token());
+    assert!(fx::take_decision_lock(&lock, Duration::from_millis(20)).is_none());
+    drop(second);
+    assert!(!lock.exists() && !dir.path().join("qa.lock.reap").exists());
 }

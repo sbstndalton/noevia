@@ -24,9 +24,11 @@
 //!   as core's seeded configuration does; a damaged one keeps `unavailable` as core's stand-in does; a
 //!   seeded value core refused at start-up and still holds back is not known here.
 //! - D2 the decision log has two writers (core for its own turns, this process for native ones). Both
-//!   take the same lockfile (`system-one-decisions.jsonl.lock`, created exclusively; decision-log.cjs
-//!   `takeLock`) around the size check, the rotation and the append (#3102), so concurrent rotations
-//!   near the cap never move a fresh file over the backup.
+//!   take the same lockfile (`system-one-decisions.jsonl.lock`, created exclusively, with a token of its
+//!   holder's; decision-log.cjs `takeLock`) around the size check, the rotation and the append (#3102),
+//!   so concurrent rotations near the cap never move a fresh file over the backup. A stale lock is
+//!   reclaimed, and a lock given back, only under `<lock>.reap` and only while it is still the file seen
+//!   (dev, ino, token): see [`take_decision_lock`].
 //! - D4 a packet the validator refuses for its schema is logged with its reason only, not core's `detail`
 //!   (`path: rule`, whose path names keys the model wrote).
 //! - D3 the load guard is [`crate::model_maint`]'s `load_decision` (core's own guard over its bridge
@@ -50,8 +52,10 @@ use crate::App;
 /// decision-log.cjs defaults.
 pub const DECISION_FILE: &str = "system-one-decisions.jsonl";
 pub const DECISION_MAX_BYTES: usize = 1024 * 1024;
-/// decision-log.cjs `LOCK_SUFFIX`, `LOCK_WAIT_MS` and `LOCK_STALE_MS`: the lockfile both writers share.
+/// decision-log.cjs `LOCK_SUFFIX`, `REAP_SUFFIX`, `LOCK_WAIT_MS` and `LOCK_STALE_MS`: the lockfile both
+/// writers share and the one that serialises reclaiming and giving it back.
 pub const DECISION_LOCK_SUFFIX: &str = ".lock";
+pub const DECISION_REAP_SUFFIX: &str = ".reap";
 pub const DECISION_LOCK_WAIT: Duration = Duration::from_millis(250);
 pub const DECISION_LOCK_STALE: Duration = Duration::from_secs(5);
 
@@ -132,10 +136,13 @@ pub fn decision_log(dir: &Path, kind: &str, entry: &JValue) {
     let _held = file_lock();
     let file = dir.join(DECISION_FILE);
     // Core's writer too (#3102): without the lock the line is still appended, but nothing rotates.
-    let shared = take_decision_lock(&dir.join(format!("{DECISION_FILE}{DECISION_LOCK_SUFFIX}")));
+    let shared = take_decision_lock(
+        &dir.join(format!("{DECISION_FILE}{DECISION_LOCK_SUFFIX}")),
+        DECISION_LOCK_WAIT,
+    );
     let size = std::fs::symlink_metadata(&file).map_or(0, |m| m.len() as usize);
-    // `line.length`: UTF-16 units, as core counts them.
-    if shared.is_some()
+    // `line.length`: UTF-16 units, as core counts them. Still the holder just before rotating.
+    if shared.as_ref().is_some_and(DecisionLock::still_held)
         && size + line.encode_utf16().count() > DECISION_MAX_BYTES
         && std::fs::rename(&file, dir.join(format!("{DECISION_FILE}.1"))).is_err()
     {
@@ -144,40 +151,164 @@ pub fn decision_log(dir: &Path, kind: &str, entry: &JValue) {
     let _ = append_0600(&file, line.as_bytes());
 }
 
-/// The decision log's lockfile, held until dropped (decision-log.cjs `takeLock`).
-struct DecisionLock(std::path::PathBuf);
+/// The decision log's lockfile, held until dropped (decision-log.cjs `takeLock` / `releaseLock`): the
+/// file this holder created, known by its (dev, ino) and the token written into it.
+pub struct DecisionLock {
+    path: std::path::PathBuf,
+    id: String,
+    identity: (u64, u64),
+    /// `<lock>.reap` itself: given back directly, not under another `.reap`.
+    reap: bool,
+}
 
-impl Drop for DecisionLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+impl DecisionLock {
+    /// The token written into the lockfile.
+    pub fn token(&self) -> &str {
+        &self.id
+    }
+
+    /// Whether the lockfile is still this holder's own (it was not reclaimed as stale meanwhile).
+    pub fn still_held(&self) -> bool {
+        std::fs::symlink_metadata(&self.path).is_ok_and(|m| identity(&m) == self.identity)
+            && read_bounded(&self.path, 256).is_some_and(|bytes| bytes == self.id.as_bytes())
     }
 }
 
-/// Creates `lock` exclusively (never through a planted link), waiting up to [`DECISION_LOCK_WAIT`]; a lock
-/// older than [`DECISION_LOCK_STALE`] (its writer died holding it) is broken. `None` when not taken.
-fn take_decision_lock(lock: &Path) -> Option<DecisionLock> {
-    let until = std::time::Instant::now() + DECISION_LOCK_WAIT;
-    loop {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        match options.open(lock) {
-            Ok(mut f) => {
-                let _ = write!(f, "{}", std::process::id());
-                return Some(DecisionLock(lock.to_path_buf()));
+impl Drop for DecisionLock {
+    /// Given back under `.reap`, and only while it is still this holder's: a holder stalled past the stale
+    /// age whose lock was reclaimed never removes its successor's. Not taken in time: left to go stale.
+    fn drop(&mut self) {
+        let release = || {
+            if self.still_held() {
+                let _ = std::fs::remove_file(&self.path);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        };
+        if self.reap {
+            release();
+        } else {
+            let _ = with_reap(
+                &self.path,
+                std::time::Instant::now() + DECISION_LOCK_WAIT,
+                release,
+            );
+        }
+    }
+}
+
+fn identity(m: &std::fs::Metadata) -> (u64, u64) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        (m.dev(), m.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = m;
+        (0, 0)
+    }
+}
+
+fn is_stale(m: &std::fs::Metadata) -> bool {
+    m.modified()
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > DECISION_LOCK_STALE))
+}
+
+/// Creates `path` exclusively (never through a planted link) with a fresh token: `Ok(None)` when it exists.
+fn create_exclusive(path: &Path, reap: bool) -> std::io::Result<Option<DecisionLock>> {
+    static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut f = match options.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let id = format!("{}:{nanos}:{serial}:rs", std::process::id());
+    match f.write_all(id.as_bytes()).and_then(|()| f.metadata()) {
+        Ok(m) => Ok(Some(DecisionLock {
+            path: path.to_path_buf(),
+            id,
+            identity: identity(&m),
+            reap,
+        })),
+        Err(e) => {
+            let _ = std::fs::remove_file(path);
+            Err(e)
+        }
+    }
+}
+
+/// Runs `f` holding `<lock>.reap` (`None` when not taken by `until`). A stale `.reap` (its holder died
+/// between two system calls) is removed once it is still the same stale file.
+fn with_reap<T>(lock: &Path, until: std::time::Instant, f: impl FnOnce() -> T) -> Option<T> {
+    let mut reap_path = lock.as_os_str().to_owned();
+    reap_path.push(DECISION_REAP_SUFFIX);
+    let reap_path = std::path::PathBuf::from(reap_path);
+    loop {
+        match create_exclusive(&reap_path, true) {
+            Ok(Some(reap)) => {
+                let out = f();
+                drop(reap);
+                return Some(out);
+            }
+            Ok(None) => {}
             Err(_) => return None,
         }
-        let stale = std::fs::symlink_metadata(lock)
-            .and_then(|m| m.modified())
-            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > DECISION_LOCK_STALE));
-        if stale && std::fs::remove_file(lock).is_ok() {
-            continue;
+        if let Ok(seen) = std::fs::symlink_metadata(&reap_path) {
+            if is_stale(&seen) {
+                let again = std::fs::symlink_metadata(&reap_path);
+                if again.is_ok_and(|m| identity(&m) == identity(&seen) && is_stale(&m)) {
+                    let _ = std::fs::remove_file(&reap_path);
+                }
+            }
+        }
+        if std::time::Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Takes the decision log's `lock`, waiting up to `wait`; `None` when not taken. A lock older than
+/// [`DECISION_LOCK_STALE`] (its writer died holding it) is reclaimed under `<lock>.reap`: re-read there,
+/// removed only if it is still the same stale file, and taken before `.reap` is given back, so two
+/// reapers never both break a lock (one of them a live successor's).
+pub fn take_decision_lock(lock: &Path, wait: Duration) -> Option<DecisionLock> {
+    let until = std::time::Instant::now() + wait;
+    loop {
+        match create_exclusive(lock, false) {
+            Ok(Some(held)) => return Some(held),
+            Ok(None) => {}
+            Err(_) => return None,
+        }
+        if let Ok(seen) = std::fs::symlink_metadata(lock) {
+            if is_stale(&seen) {
+                let got = with_reap(lock, until, || {
+                    match std::fs::symlink_metadata(lock) {
+                        // Reclaimed and taken meanwhile: not ours to break.
+                        Ok(now) if identity(&now) != identity(&seen) || !is_stale(&now) => {
+                            return None
+                        }
+                        Ok(_) => {
+                            std::fs::remove_file(lock).ok()?;
+                        }
+                        Err(_) => {}
+                    }
+                    create_exclusive(lock, false).ok().flatten()
+                });
+                if let Some(Some(held)) = got {
+                    return Some(held);
+                }
+            }
         }
         if std::time::Instant::now() >= until {
             return None;
