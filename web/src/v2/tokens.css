@@ -1,0 +1,254 @@
+/*
+ * Noevia UI v2: the ONE locked token file (OPUS-DESIGN-SPEC §2).
+ *
+ * Every colour, radius, shadow, font size, duration and stacking value used by the v2 shell lives
+ * here. Component code uses only the Tailwind utilities generated from these tokens; scripts/
+ * lint-v2.cjs rejects colour literals, arbitrary values, z-index and !important anywhere else.
+ * Palettes may only change --bg, --surface, --elevated, --border* and --accent. There are no theme
+ * families: one geometry, one type system. No blur, glass or WebGL.
+ */
+@import "tailwindcss" source("./");
+@import "tw-animate-css";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #151515;
+  --surface: #1b1b1a;
+  --elevated: #222221;
+  --hover: #ffffff13;
+  --selected: #ffffff1f;
+  --border: #2c2c2a;
+  --border-strong: #66655f; /* spec said #5C5B56, which is 2.68:1 on --bg and fails its own 3:1 floor */
+  --text: #f0efec;
+  --text-muted: #c3c2b7;
+  --text-subtle: #8f8d86;
+  --accent: #d97a8b;
+  --accent-fg: #151515;
+  --success: #6cc08b;
+  --warning: #e0b25c;
+  --danger: #f07b6e;
+  --overlay: #00000080;
+  --ambient: color-mix(in oklab, var(--accent) 16%, transparent);
+  --shadow-raised: 0 0 0 1px var(--border), 0 2px 8px #0000001f;
+  --shadow-overlay: 0 0 0 0.5px #ffffff14, 0 4px 12px #00000066, 0 16px 40px #00000080;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #faf9f5;
+  --surface: #f3f2ec;
+  --elevated: #ffffff;
+  --hover: #0000000d;
+  --selected: #00000014;
+  --border: #e4e2d9;
+  --border-strong: #8f8c82;
+  --text: #1f1e1b;
+  --text-muted: #55534c;
+  --text-subtle: #6b6962;
+  --accent: #8a2a3b;
+  --accent-fg: #ffffff;
+  --success: #1f7a45;
+  --warning: #8a5a00;
+  --danger: #b3261e;
+  --overlay: #0000004d;
+  --ambient: color-mix(in oklab, var(--accent) 9%, transparent);
+  --shadow-raised: 0 0 0 1px var(--border), 0 1px 4px #0000000f;
+  --shadow-overlay: 0 0 0 0.5px #0000001f, 0 4px 12px #0000001a, 0 16px 40px #0000001f;
+}
+
+:root {
+  /* Radius (§2.2) */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 14px;
+  --radius-xl: 16px;
+  --radius-full: 999px;
+  --radius: var(--radius-md);
+
+  /* Layout measures (§2.4) */
+  --prose-max: 720px;
+  --composer-max: 760px;
+  --diary-max: 640px;
+  --page-max: 1040px;
+  --rail-w: 260px;
+  --rail-collapsed: 56px;
+  --inspector-w: 360px;
+  --inspector-min: 320px;
+  --inspector-max: 520px;
+  --topbar-h: 48px;
+  --tabbar-h: 56px;
+  --row-h: 32px;
+  --control-h: 36px;
+  --canvas-split: 420px;
+
+  /* Motion (§2.6) */
+  --dur-instant: 60ms;
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --dur-sheet: 300ms;
+  --ease-out: cubic-bezier(0.165, 0.84, 0.44, 1);
+  --ease-snap: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-enter: cubic-bezier(0.23, 1, 0.32, 1);
+
+  /* Stacking (§3.4): the only z values that exist */
+  --z-base: 0;
+  --z-sticky: 10;
+  --z-overlay: 50;
+}
+
+@media (pointer: coarse) {
+  :root { --control-h: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-instant: 0ms;
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+    --dur-sheet: 0ms;
+  }
+  *, *::before, *::after { animation-duration: 0ms !important; transition-duration: 0ms !important; }
+}
+
+@theme inline {
+  /* Noevia names */
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-elevated: var(--elevated);
+  --color-hover: var(--hover);
+  --color-selected: var(--selected);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-fg: var(--text);
+  --color-fg-muted: var(--text-muted);
+  --color-fg-subtle: var(--text-subtle);
+  --color-brand: var(--accent);
+  --color-brand-fg: var(--accent-fg);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-overlay: var(--overlay);
+
+  /* shadcn aliases, so generated primitives work unchanged */
+  --color-background: var(--bg);
+  --color-foreground: var(--text);
+  --color-card: var(--elevated);
+  --color-card-foreground: var(--text);
+  --color-popover: var(--elevated);
+  --color-popover-foreground: var(--text);
+  --color-primary: var(--text);
+  --color-primary-foreground: var(--bg);
+  --color-muted: var(--surface);
+  --color-muted-foreground: var(--text-muted);
+  --color-accent: var(--hover);
+  --color-accent-foreground: var(--text);
+  --color-destructive: var(--danger);
+  --color-input: var(--border);
+  --color-ring: var(--accent);
+  --color-sidebar: var(--surface);
+
+  --radius-sm: var(--radius-sm);
+  --radius-md: var(--radius-md);
+  --radius-lg: var(--radius-lg);
+  --radius-xl: var(--radius-xl);
+  --radius-full: var(--radius-full);
+
+  --font-ui: "Inter Variable", Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Fraunces Variable", Fraunces, "Iowan Old Style", Georgia, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Type scale (§2.3): size / line-height */
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 13px;
+  --text-sm--line-height: 20px;
+  --text-base: 15px;
+  --text-base--line-height: 24px;
+  --text-prose: 16px;
+  --text-prose--line-height: 28px;
+  --text-lg: 18px;
+  --text-lg--line-height: 26px;
+  --text-xl: 22px;
+  --text-xl--line-height: 28px;
+  --text-display: 32px;
+  --text-display--line-height: 40px;
+
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-heading: 580;
+
+  --shadow-raised: var(--shadow-raised);
+  --shadow-overlay: var(--shadow-overlay);
+
+  --container-chat: var(--prose-max);
+  --container-composer: var(--composer-max);
+  --container-diary: var(--diary-max);
+  --container-page: var(--page-max);
+  --spacing-rail: var(--rail-w);
+  --spacing-rail-collapsed: var(--rail-collapsed);
+  --spacing-topbar: var(--topbar-h);
+  --spacing-tabbar: var(--tabbar-h);
+  --spacing-row: var(--row-h);
+  --spacing-control: var(--control-h);
+  --spacing-canvas-split: var(--canvas-split);
+  --spacing-inspector: var(--inspector-w);
+
+  --ease-out: var(--ease-out);
+  --ease-snap: var(--ease-snap);
+  --ease-enter: var(--ease-enter);
+
+  --animate-message-in: message-in 450ms var(--ease-enter);
+  @keyframes message-in {
+    from { opacity: 0; scale: 0.92; translate: 0 6px; }
+    to { opacity: 1; scale: 1; translate: 0 0; }
+  }
+}
+
+/* Duration and stacking utilities, so components never write a literal. */
+@utility duration-instant { transition-duration: var(--dur-instant); }
+@utility duration-fast { transition-duration: var(--dur-fast); }
+@utility duration-base { transition-duration: var(--dur-base); }
+@utility duration-sheet { transition-duration: var(--dur-sheet); }
+@utility transition-width { transition-property: width; transition-timing-function: var(--ease-snap); }
+@utility z-sticky { z-index: var(--z-sticky); }
+@utility z-overlay { z-index: var(--z-overlay); }
+@utility h-dvh-shell { height: 100dvh; }
+/* Chat/Diary empty state: greeting centred at about 38% of the viewport (§4.1). */
+@utility pt-greeting { padding-top: max(24px, calc(38dvh - 120px)); }
+/* Empty-home ambient glow behind the composer (Gemini home, 2026-11-28): a plain radial gradient,
+   token-coloured, no blur filter. */
+@utility bg-ambient { background: radial-gradient(ellipse 60% 42% at 50% 46%, var(--ambient) 0%, color-mix(in oklab, var(--ambient) 38%, transparent) 42%, transparent 72%); }
+@utility max-h-sheet { max-height: 85dvh; }
+@utility rounded-inherit { border-radius: inherit; }
+@utility pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+@utility pt-safe { padding-top: env(safe-area-inset-top); }
+/* design-lint: allow font-weight — spec C1: the display greeting is weight 300 at opsz 48 */
+@utility font-display-greeting { font-variation-settings: "opsz" 48; font-weight: 300; }
+@utility font-display-body { font-variation-settings: "opsz" 14; }
+
+@layer base {
+  * { border-color: var(--border); }
+  html, body { height: 100%; }
+  /* The body never scrolls (§6 rule 7); panels own their ScrollArea. */
+  body {
+    margin: 0;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: var(--text-base);
+    line-height: 24px;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  a { color: var(--accent); }
+  ::selection { background: var(--selected); }
+  /* Radix ScrollArea wraps content in an inline `display: table`, which lets nowrap/truncated text
+     widen panes past their viewport (the rail filter icon was clipped). Panes scroll vertically
+     only, so the wrapper is a plain block; wide content (tables, heatmaps) owns its own overflow-x. */
+  [data-slot="scroll-area-viewport"] > div { display: block !important; }
+}
