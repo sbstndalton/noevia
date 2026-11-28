@@ -901,8 +901,20 @@ pub async fn decide(
 /// acknowledged (core `acknowledgeQuarantine`, budget_watch.rs `NativeIo::acknowledge`), Core
 /// having kept it (not invalidated). The durable fence (`pending_refusal`) is read first in any
 /// case, so a restart that forgets the in-memory entry still refuses.
+/// noevia#3305: logged once at start when this front decides its loads.
+pub const BOOT_LINE: &str =
+    "[models] load refusal decisions are served by this server (NOEVIA_RUST_LOAD_REFUSAL=rust)";
+/// noevia#3305: logged once at start when the switch is set but not to exactly `rust` (the value is
+/// not repeated).
+pub const IGNORED_LINE: &str =
+    "[models] NOEVIA_RUST_LOAD_REFUSAL ignored: set, but not exactly `rust`; Core decides every load";
+
 pub struct Loads {
     rust: bool,
+    /// The switch was set to something other than exactly `rust` (Core still decides).
+    ignored: bool,
+    /// noevia#3305: the first decision made here was logged.
+    first_logged: std::sync::atomic::AtomicBool,
     state: std::sync::Arc<std::sync::Mutex<LoadState>>,
     budget: Option<super::budget_watch::NodeBridge>,
 }
@@ -911,6 +923,7 @@ impl std::fmt::Debug for Loads {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Loads")
             .field("rust", &self.rust)
+            .field("ignored", &self.ignored)
             .field("budget", &self.budget)
             .finish_non_exhaustive()
     }
@@ -920,7 +933,9 @@ impl Loads {
     /// The switch and, only when it is on, the budget bridge (the same loopback and per-start
     /// secret as the watchdog's).
     pub fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Result<Loads, String> {
-        let rust = selected(get(SWITCH).as_deref());
+        let raw = get(SWITCH);
+        let rust = selected(raw.as_deref());
+        let ignored = !rust && raw.as_deref().is_some_and(|v| !v.is_empty());
         let budget = if rust {
             Some(super::budget_watch::NodeBridge::new(
                 get("NOEVIA_LEGACY_UPSTREAM")
@@ -933,6 +948,8 @@ impl Loads {
         };
         Ok(Loads {
             rust,
+            ignored,
+            first_logged: std::sync::atomic::AtomicBool::new(false),
             state: std::sync::Arc::default(),
             budget,
         })
@@ -941,6 +958,39 @@ impl Loads {
     /// Whether this front decides its own loads.
     pub fn rust(&self) -> bool {
         self.rust
+    }
+
+    /// noevia#3305: the boot line naming who decides loads, when the switch is set (no values, no
+    /// secrets); `None` when it is unset or empty (Core decides, as before, and nothing is logged).
+    pub fn boot_note(&self) -> Option<&'static str> {
+        if self.rust {
+            Some(BOOT_LINE)
+        } else if self.ignored {
+            Some(IGNORED_LINE)
+        } else {
+            None
+        }
+    }
+
+    /// noevia#3305: the line for the first decision this front makes itself, once per process (the
+    /// outcome only: no model, no id, no budget).
+    fn first_decision_line(&self, decision: &super::node_lease::LoadDecision) -> Option<String> {
+        use super::node_lease::LoadDecision;
+        if !self.rust
+            || self
+                .first_logged
+                .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return None;
+        }
+        let outcome = match decision {
+            LoadDecision::Proceed => "allowed",
+            LoadDecision::Refused(_) => "refused",
+            LoadDecision::Unavailable => "unavailable",
+        };
+        Some(format!(
+            "[models] load refusal: first decision made by this server ({outcome})"
+        ))
     }
 
     /// The watchdog's unload obligation for `model` was kept by Core: hold it here too (only when
@@ -983,14 +1033,25 @@ impl super::Maint {
                 None => None,
             }
         };
-        decide(
+        let decision = decide(
             self,
             std::sync::Arc::clone(&self.loads.state),
             model,
             budget,
             hold,
         )
-        .await
+        .await;
+        if let Some(line) = self.loads.first_decision_line(&decision) {
+            eprintln!("{line}");
+        }
+        decision
+    }
+
+    /// noevia#3305: prints who decides this front's loads, once at boot (nothing when unset).
+    pub fn announce_loads(&self) {
+        if let Some(line) = self.loads.boot_note() {
+            eprintln!("{line}");
+        }
     }
 }
 

@@ -751,6 +751,12 @@ async fn run_planned(call: Call, plan: Plan, mcp_ctx: McpContext) -> Ended {
             return done(tool_dispatch::fence_refused());
         }
     }
+    // noevia#3293: the grant's dispatch window ends here, as the call is handed to its executor; the
+    // executor's own connect and reads before its write are not counted against it (revokes still are).
+    if dispatch.as_ref().is_some_and(|d| !d.dispatch()) {
+        retire(&dispatch);
+        return done(tool_dispatch::fence_refused());
+    }
     // On its own task: the executor ends by itself whatever becomes of the turn, and a panic in it is this
     // call's failure only.
     let task = {

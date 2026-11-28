@@ -136,6 +136,52 @@ fn the_switch_is_exactly_rust() {
     }
 }
 
+/// noevia#3305: one boot line naming who decides, the ignored line for a value that is not `rust`,
+/// nothing when unset; one first-decision line, outcome only, never repeated, never with Core deciding.
+#[test]
+fn the_switch_logs_one_boot_line_and_one_first_decision_line() {
+    use super::super::node_lease::LoadDecision;
+    let loads = |v: Option<&str>| {
+        let v = v.map(str::to_owned);
+        Loads::from_lookup(&|k: &str| match k {
+            SWITCH => v.clone(),
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "NOEVIA_PROJECT_STORE_TOKEN" => Some("0123456789abcdef0123456789abcdef".into()),
+            _ => None,
+        })
+        .unwrap()
+    };
+    assert_eq!(loads(None).boot_note(), None);
+    assert_eq!(loads(Some("")).boot_note(), None);
+    assert_eq!(loads(Some("rust")).boot_note(), Some(BOOT_LINE));
+    for other in ["Rust", "1", "node"] {
+        let l = loads(Some(other));
+        assert_eq!(l.boot_note(), Some(IGNORED_LINE), "{other}");
+        assert_eq!(l.first_decision_line(&LoadDecision::Proceed), None);
+    }
+    let core = loads(None);
+    assert_eq!(core.first_decision_line(&LoadDecision::Proceed), None);
+    for (decision, outcome) in [
+        (LoadDecision::Proceed, "allowed"),
+        (
+            LoadDecision::Refused(serde_json::json!({"error": "qa"})),
+            "refused",
+        ),
+        (LoadDecision::Unavailable, "unavailable"),
+    ] {
+        let l = loads(Some("rust"));
+        assert_eq!(
+            l.first_decision_line(&decision).as_deref(),
+            Some(
+                format!("[models] load refusal: first decision made by this server ({outcome})")
+                    .as_str()
+            )
+        );
+        assert_eq!(l.first_decision_line(&decision), None);
+        assert_eq!(l.first_decision_line(&LoadDecision::Proceed), None);
+    }
+}
+
 #[test]
 fn effective_options_merge_as_object_spread() {
     let p = profile(

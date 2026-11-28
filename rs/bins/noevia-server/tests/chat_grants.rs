@@ -10,7 +10,7 @@
     clippy::panic
 )]
 use noevia_server::approval_registry::{Kind, Live, Question, Registry};
-use noevia_server::chat_grants::{Desk, Redeemed, Tell};
+use noevia_server::chat_grants::{Desk, Redeemed, Tell, MAX_PENDING};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -309,6 +309,78 @@ async fn the_dispatch_window_runs_from_the_redeem_and_ends_the_fence() {
     assert!(f.open());
     tokio::time::sleep(Duration::from_millis(160)).await;
     assert!(!f.open());
+}
+
+/// noevia#3293: the window covers the redeem up to the dispatch only. A fence dispatched inside it stays open
+/// past it (the executor's connect and reads do not count) until a revoke or its retirement; one not
+/// dispatched in time is never dispatched.
+#[tokio::test]
+async fn a_dispatched_fence_outlives_the_window_but_not_a_revoke_or_its_retirement() {
+    let (_dir, live) = store();
+    let r = Arc::new(Registry::new(Some(live)).with_window(Duration::from_millis(80)));
+    let d = Desk::new(Arc::clone(&r));
+    allow(&r, OWNER, "c1");
+    allow(&r, OWNER, "c2");
+    let Redeemed::Fence(f, None) = fence_of(&d, OWNER, "c1", "qa-d1") else {
+        panic!("not redeemed")
+    };
+    let Redeemed::Fence(late, None) = fence_of(&d, OWNER, "c2", "qa-d2") else {
+        panic!("not redeemed")
+    };
+    let Redeemed::Fence(done, None) = fence_of(&d, OWNER, "c2", "qa-d3") else {
+        panic!("not redeemed")
+    };
+    assert!(f.dispatch() && done.dispatch());
+    tokio::time::sleep(Duration::from_millis(160)).await;
+    assert!(
+        f.open(),
+        "a slow connect after the dispatch does not close it"
+    );
+    assert!(!late.dispatch() && !late.open(), "dispatched too late");
+    done.retire();
+    assert!(!done.open() && !done.dispatch());
+    assert!(r.revoke(OWNER, "c1"));
+    assert!(!f.open(), "a revoke closes it whatever the clock says");
+}
+
+/// noevia#3294: the pending-revoke table at its cap. Full, one more unconfirmed revoke denies every grant
+/// check (fail closed) until every record could have lapsed; then grants answer again.
+#[tokio::test]
+async fn a_full_pending_table_refuses_every_grant_until_its_records_could_have_lapsed() {
+    let (_dir, live) = store();
+    let r = Arc::new(Registry::new(Some(live)));
+    let ttl = Duration::from_secs(3);
+    let d = Desk::with_times(
+        Arc::clone(&r),
+        ttl,
+        Duration::from_secs(600),
+        Duration::from_secs(600),
+    );
+    allow(&r, OWNER, "c1");
+    allow(&r, OTHER, "c2");
+    let failing: Tell = Arc::new(|_, _| Box::pin(async { Err(()) }));
+    let began = std::time::Instant::now();
+    for i in 0..MAX_PENDING {
+        assert!(
+            !d.revoke(OTHER, &format!("qa-fill-{i}"), Arc::clone(&failing))
+                .await
+        );
+    }
+    assert_eq!(d.pending_len(), MAX_PENDING);
+    // At the cap, nothing overflowed: a chat without a record is still granted.
+    assert!(handle(&d, OWNER, "c1", "qa-f0").is_some());
+    // One more: no room to remember it, so nothing is granted anywhere.
+    assert!(!d.revoke(OTHER, "qa-fill-over", Arc::clone(&failing)).await);
+    assert_eq!(d.pending_len(), MAX_PENDING);
+    assert!(began.elapsed() < ttl, "filled before any record lapsed");
+    assert!(d.pending(OWNER, "c1"));
+    assert_eq!(handle(&d, OWNER, "c1", "qa-f1"), None);
+    assert_eq!(handle(&d, OTHER, "c2", "qa-f2"), None);
+    // Every record could have lapsed: grants answer again.
+    tokio::time::sleep(ttl.saturating_sub(began.elapsed()) + Duration::from_millis(200)).await;
+    assert!(!d.pending(OWNER, "c1"));
+    assert!(handle(&d, OWNER, "c1", "qa-f3").is_some());
+    assert!(handle(&d, OTHER, "c2", "qa-f4").is_some());
 }
 
 /// A `tell` that revokes at the registry (as the app's does) and then answers from a script.
