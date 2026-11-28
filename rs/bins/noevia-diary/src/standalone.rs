@@ -116,24 +116,53 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
 
 // ------------------------------------------------------------------ built-in --healthcheck
 
-/// Run `noevia-diary --healthcheck`: connect to `http://127.0.0.1:${DIARY_PORT:-8010}/api/health`
-/// with a 3s timeout, attaching `Authorization: Bearer <DIARY_AUTH_TOKEN>` when set (never
-/// printing or echoing the token). Returns exit code 0 on HTTP 200, 1 otherwise.
-pub async fn healthcheck() -> u8 {
-    let port: u16 = match std::env::var("DIARY_PORT") {
-        Ok(raw) if !raw.trim().is_empty() => match raw.trim().parse::<u16>() {
-            Ok(p) if p > 0 => p,
-            _ => {
-                eprintln!("noevia-diary: invalid DIARY_PORT for healthcheck");
-                return 1;
-            }
-        },
-        _ => DEFAULT_PORT,
-    };
-    let token = std::env::var("DIARY_AUTH_TOKEN")
-        .ok()
-        .map(|s| s.trim().to_string())
+/// The port and bearer token `--healthcheck` probes with, resolved exactly as `--standalone`
+/// resolves them (#3378 R4): `DIARY_PORT` / `DIARY_AUTH_TOKEN`, else the YAML `ui.port` /
+/// `ui.auth_token` (`DIARY_CONFIG`, `DIARY_CONFIG_PATH` or `<config_dir>/config.yaml`), else
+/// port 8010 and no token. Errors are static (never echo a value, a path or the token).
+pub fn healthcheck_target(
+    config_dir: &Path,
+    env: &BTreeMap<String, String>,
+) -> Result<(u16, Option<String>), &'static str> {
+    let effective_env = config_env(env);
+    if let Some(raw) = effective_env.get("DIARY_PORT") {
+        if !raw.trim().is_empty() && raw.trim().parse::<u16>().is_err() {
+            return Err("invalid DIARY_PORT for healthcheck");
+        }
+    }
+    let loaded = diary_operator::config::load(None, config_dir, &effective_env)
+        .map_err(|_| "cannot read the diary configuration for healthcheck")?;
+    let port = resolve_port(None, &effective_env, &loaded)
+        .map_err(|_| "invalid DIARY_PORT for healthcheck")?;
+    if port == 0 {
+        return Err("invalid port for healthcheck");
+    }
+    let token = diary_operator::config::get(&loaded.data, "ui.auth_token")
+        .and_then(|v| diary_operator::server_config::to_json(&v).ok())
+        .and_then(|v| v.as_str().map(|s| crate::py::strip(s).to_string()))
         .filter(|s| !s.is_empty());
+    Ok((port, token))
+}
+
+/// Run `noevia-diary --healthcheck`: connect to `http://127.0.0.1:<port>/api/health` with a 3s
+/// timeout (port and token as `--standalone` resolves them: env, then YAML `ui.port` /
+/// `ui.auth_token`), attaching `Authorization: Bearer <token>` when set (never printing or
+/// echoing the token). Returns exit code 0 on HTTP 200, 1 otherwise.
+pub async fn healthcheck() -> u8 {
+    let env = match utf8_env() {
+        Ok(e) => e,
+        Err(_) => {
+            eprintln!("noevia-diary: healthcheck environment not UTF-8");
+            return 1;
+        }
+    };
+    let (port, token) = match healthcheck_target(&front::config_dir(), &env) {
+        Ok(v) => v,
+        Err(msg) => {
+            eprintln!("noevia-diary: {msg}");
+            return 1;
+        }
+    };
     let url = format!("http://127.0.0.1:{port}/api/health");
     match healthcheck_url(&url, token.as_deref(), HEALTHCHECK_TIMEOUT).await {
         Ok(()) => 0,
@@ -206,12 +235,9 @@ fn resolve_port(
 
 /// Build a standalone `Front` and resolved listen port from `config_dir` and `env`.
 /// No child process is spawned and no control listener is opened.
-pub fn build_front(
-    config_dir: &Path,
-    env: &BTreeMap<String, String>,
-    cli_port: Option<u16>,
-    tenant_delete: bool,
-) -> Result<(Arc<Front>, u16), String> {
+/// The environment the standalone configuration loader reads (`DIARY_CONFIG_PATH` as an alias of
+/// `DIARY_CONFIG`), shared by `--standalone` and `--healthcheck`.
+fn config_env(env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut effective_env = env.clone();
     if !effective_env.contains_key("DIARY_CONFIG") {
         if let Some(alt) = effective_env
@@ -220,6 +246,86 @@ pub fn build_front(
             .cloned()
         {
             effective_env.insert("DIARY_CONFIG".into(), alt);
+        }
+    }
+    effective_env
+}
+
+/// `~user` (and `~` without HOME) in `DIARY_EXTERNAL_SOURCES`, resolved as Python's
+/// `Path.expanduser` does through the password database (`/etc/passwd` here): each such entry's
+/// first component is replaced by the home directory; entries that cannot be resolved stay as
+/// they are (the configuration loader then leaves `external_sources` unresolved, answered 503).
+pub fn expand_external_sources(
+    raw: &str,
+    home: Option<&str>,
+    passwd: &str,
+    uid: Option<u32>,
+) -> String {
+    let lookup = |pred: &dyn Fn(&[&str]) -> bool| -> Option<String> {
+        passwd.lines().find_map(|line| {
+            let f: Vec<&str> = line.split(':').collect();
+            (f.len() >= 7 && pred(&f))
+                .then(|| f.get(5).map(|s| (*s).to_string()))
+                .flatten()
+        })
+    };
+    raw.split(',')
+        .map(|part| {
+            let p = crate::py::strip(part);
+            if !p.starts_with('~') {
+                return part.to_string();
+            }
+            let (first, rest) = match p.find('/') {
+                Some(i) => (p.get(..i).unwrap_or(p), p.get(i..).unwrap_or("")),
+                None => (p, ""),
+            };
+            let name = first.get(1..).unwrap_or("");
+            let home_dir = if name.is_empty() {
+                if home.is_some() {
+                    // `~` with HOME: the loader's own expansion.
+                    return part.to_string();
+                }
+                uid.and_then(|u| {
+                    lookup(&|f| f.get(2).and_then(|v| v.parse::<u32>().ok()) == Some(u))
+                })
+            } else {
+                lookup(&|f| f.first() == Some(&name))
+            };
+            match home_dir {
+                Some(h) => {
+                    let h = h.trim_end_matches('/');
+                    let joined = format!("{h}{rest}");
+                    if joined.is_empty() {
+                        "/".to_string()
+                    } else {
+                        joined
+                    }
+                }
+                None => part.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn process_uid() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self").ok().map(|m| m.uid())
+}
+
+pub fn build_front(
+    config_dir: &Path,
+    env: &BTreeMap<String, String>,
+    cli_port: Option<u16>,
+    tenant_delete: bool,
+) -> Result<(Arc<Front>, u16), String> {
+    let mut effective_env = config_env(env);
+    if let Some(raw) = effective_env.get("DIARY_EXTERNAL_SOURCES").cloned() {
+        if raw.contains('~') {
+            let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+            let home = effective_env.get("HOME").cloned();
+            let expanded = expand_external_sources(&raw, home.as_deref(), &passwd, process_uid());
+            effective_env.insert("DIARY_EXTERNAL_SOURCES".into(), expanded);
         }
     }
     if !effective_env.contains_key("DB_PATH") {
@@ -250,12 +356,9 @@ pub fn build_front(
         control_token: "",
         forward_secret: "",
     };
-    let mut cfg_val =
-        diary_operator::server_config::main_mode(&loaded.data, &effective_env, &start)?;
-    if let Value::Object(ref mut map) = cfg_val {
-        map.entry("external_sources".to_string())
-            .or_insert_with(|| Value::Array(Vec::new()));
-    }
+    // An unresolvable DIARY_EXTERNAL_SOURCES leaves `external_sources` absent (None): its routes
+    // then answer 503 after their auth and tenant checks (#3378), never a silent empty list.
+    let cfg_val = diary_operator::server_config::main_mode(&loaded.data, &effective_env, &start)?;
     let cfg = config::parse(&cfg_val.to_string())?;
     let exchange_setup = crate::exchange::setup(&loaded.data, config_dir)?;
     let legacy_exchange_setup = crate::exchange::setup(&loaded.data, config_dir)?;
@@ -466,13 +569,19 @@ pub(crate) async fn ensure_tenant_ready(
     headers: &HeaderMap,
     asserted: bool,
 ) {
-    // Skip service-wide, delete, local-exchange, and storage-import routes.
+    // Unknown paths (404) and wrong methods (405) never build tenant state in Python (#3378 R2).
+    if !is_known_route(method, path) {
+        return;
+    }
+    // Skip service-wide, delete, local-exchange, storage-import, and storage-backup routes
+    // (Python's backup route never initializes an empty diary).
     if matches!(
         path,
         "/api/internal/embedding"
             | "/api/internal/tenant"
             | "/api/local-exchange"
             | "/api/storage-import"
+            | "/api/storage-backup"
     ) {
         return;
     }
@@ -519,11 +628,16 @@ pub(crate) async fn ensure_tenant_ready(
                     if blocked {
                         return;
                     }
-                    let descriptor = server::strict_descriptor(&storage_header).ok().flatten();
+                    // `_storage_credential` refuses before any state is built (400).
+                    if let Ok(Some(d)) = storage_descriptor(&storage_header) {
+                        if !server::descriptor_ok(&app2, &uid, &d) {
+                            return;
+                        }
+                    }
                     if crate::legacy_storage::is_fresh_tenant(
                         &app2,
                         &uid,
-                        descriptor.as_ref(),
+                        &storage_header,
                         legacy_owner_hdr,
                     ) {
                         let _ = crate::legacy_storage::activate_empty_managed_tenant(&app2, &uid);
@@ -674,6 +788,80 @@ pub(crate) fn disabled_tenant_delete(
     server::detail(503, "tenant deletion disabled")
 }
 
+/// The `X-Cowork-Storage` descriptor as standalone mode reads it: absent/empty -> `Ok(None)`; a
+/// strictly decoded JSON object -> `Ok(Some)`; anything else (not unpadded base64url, not JSON,
+/// or JSON that is not an object) -> `Err(())`, answered 400 "invalid storage descriptor" and
+/// never used to activate or build tenant storage (#3378 R1/R2). Size is checked by the caller.
+pub(crate) fn storage_descriptor(raw: &str) -> Result<Option<Map<String, Value>>, ()> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    match server::strict_descriptor(raw)? {
+        Some(d) => Ok(Some(d)),
+        None if raw.len() > server::MAX_STORAGE_HEADER_LEN => Ok(None),
+        None => Err(()),
+    }
+}
+
+/// Python's fresh-account rule for a descriptor (`_build_tenant_state_locked`:
+/// `not (storage and storage.get("kind") != "local")`): only no descriptor, an empty object, or
+/// `kind == "local"` may auto-activate. Anything malformed never does.
+pub(crate) fn descriptor_allows_fresh(raw: &str) -> bool {
+    match storage_descriptor(raw) {
+        Ok(None) => raw.len() <= server::MAX_STORAGE_HEADER_LEN,
+        Ok(Some(d)) => d.is_empty() || d.get("kind").and_then(Value::as_str) == Some("local"),
+        Err(()) => false,
+    }
+}
+
+/// Final standalone answer for a request no native handler reproduces (#3378 R1).
+pub(crate) fn unserved(u: server::Unserved) -> Response<Body> {
+    match u {
+        server::Unserved::Storage => server::detail(400, "invalid storage descriptor"),
+        server::Unserved::Deleted => server::detail(410, "tenant deleted"),
+        server::Unserved::ExternalSources => {
+            server::detail(503, "External Diary sources could not be resolved.")
+        }
+        server::Unserved::Settings => server::detail(
+            503,
+            "This Diary's storage settings are not supported by this service.",
+        ),
+        server::Unserved::Unavailable => server::detail(503, UNAVAILABLE),
+    }
+}
+
+/// The 503 standalone mode answers instead of a decline (there is no child to decline to).
+pub(crate) const UNAVAILABLE: &str = "Diary storage is not available for this request.";
+
+/// The legacy owner's deployment-level corpus (Python's `legacy_owner` state) is not reproduced
+/// natively: answered 503 in standalone mode (see the S6 runbook: flip ON only once the legacy
+/// owner is app-managed).
+pub(crate) fn legacy_owner_unavailable() -> Response<Body> {
+    server::detail(
+        503,
+        "The legacy Diary owner's deployment storage is not served in standalone mode.",
+    )
+}
+
+/// A handler declined after its own checks: the standalone answer is a 503, never a 421.
+pub(crate) fn declined_to_503(resp: Response<Body>) -> Response<Body> {
+    if resp.status().as_u16() == 421 && resp.headers().contains_key(server::DECLINE_HEADER) {
+        server::detail(503, UNAVAILABLE)
+    } else {
+        resp
+    }
+}
+
+/// True for a path + method pair `app.py` routes (a request Python would not answer 404/405).
+pub(crate) fn is_known_route(method: &Method, path: &str) -> bool {
+    KNOWN_ROUTES.iter().any(|&(known_path, allowed)| {
+        known_path == path
+            && allowed
+                .split(',')
+                .any(|m| m.trim().eq_ignore_ascii_case(method.as_str()))
+    })
+}
+
 /// All 24 Diary HTTP route paths and their allowed methods (exact parity with `app.py`).
 const KNOWN_ROUTES: &[(&str, &str)] = &[
     ("/api/health", "GET"),
@@ -701,8 +889,18 @@ const KNOWN_ROUTES: &[(&str, &str)] = &[
 
 /// Standalone fallback when no handler claimed the request: returns Starlette/FastAPI-exact `405`
 /// with `Allow` header if `path` is a known route for a different method, or `404` otherwise.
+/// A known route + method that no handler served answers its auth refusal (401) or 503.
 /// Never returns `421` or forwards to a child process.
 pub fn route_not_matched(method: &Method, path: &str) -> Response<Body> {
+    route_not_matched_for(None, &HeaderMap::new(), method, path)
+}
+
+pub(crate) fn route_not_matched_for(
+    app: Option<&App>,
+    headers: &HeaderMap,
+    method: &Method,
+    path: &str,
+) -> Response<Body> {
     for &(known_path, allowed) in KNOWN_ROUTES {
         if path == known_path {
             let method_allowed = allowed
@@ -715,8 +913,24 @@ pub fn route_not_matched(method: &Method, path: &str) -> Response<Body> {
                 }
                 return resp;
             }
-            // Known route+method that did not match earlier: return 500 rather than 421.
-            return server::internal_error();
+            // Known route+method that no handler served: its auth refusal first, then 503
+            // (never 421 or a bare 500).
+            if let Some(app) = app {
+                match server::check_auth(app, headers) {
+                    Err(()) => return server::internal_error(),
+                    Ok(false) => {
+                        return match server::route(method, path) {
+                            Some(r) if !r.d4b() => server::error(401, "unauthorized"),
+                            _ if path == "/v1/chat/completions" => {
+                                chat_error(401, "unauthorized", "auth_error")
+                            }
+                            _ => server::detail(401, "unauthorized"),
+                        };
+                    }
+                    Ok(true) => {}
+                }
+            }
+            return server::detail(503, UNAVAILABLE);
         }
     }
     server::detail(404, "Not Found")
@@ -761,7 +975,7 @@ pub(crate) fn sanitize_backup_descriptor(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
 
@@ -817,6 +1031,86 @@ mod tests {
         assert!(parse_args(&s(&["--standalone", "--port", "bad"])).is_err());
         assert!(parse_args(&s(&["--standalone", "--unknown"])).is_err());
         assert!(parse_args(&s(&["--main"])).is_err());
+    }
+
+    #[test]
+    fn external_sources_tilde_user_resolves_through_passwd() {
+        let passwd = "root:x:0:0:root:/root:/bin/sh\nalice:x:1000:1000::/home/alice/:/bin/sh\n";
+        assert_eq!(
+            expand_external_sources("~alice/notes, /abs ,~root", None, passwd, None),
+            "/home/alice/notes, /abs ,/root"
+        );
+        // `~` with HOME: left to the loader; without HOME: the process uid's entry.
+        assert_eq!(
+            expand_external_sources("~/n", Some("/h"), passwd, Some(0)),
+            "~/n"
+        );
+        assert_eq!(
+            expand_external_sources("~/n", None, passwd, Some(1000)),
+            "/home/alice/n"
+        );
+        // Unresolvable entries stay (the loader then reports them unresolved).
+        assert_eq!(
+            expand_external_sources("~bob/x", None, passwd, None),
+            "~bob/x"
+        );
+        assert_eq!(expand_external_sources("~/x", None, passwd, None), "~/x");
+    }
+
+    #[test]
+    fn storage_descriptor_and_fresh_rule_follow_python() {
+        let enc = |v: &str| {
+            const TBL: &[u8; 64] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+            let b = v.as_bytes();
+            let mut out = String::new();
+            for chunk in b.chunks(3) {
+                let n = (u32::from(chunk[0]) << 16)
+                    | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+                    | u32::from(*chunk.get(2).unwrap_or(&0));
+                for i in 0..=chunk.len() {
+                    out.push(TBL[((n >> (18 - 6 * i)) & 63) as usize] as char);
+                }
+            }
+            out
+        };
+        assert!(descriptor_allows_fresh(""));
+        assert!(descriptor_allows_fresh(&enc("{}")));
+        assert!(descriptor_allows_fresh(&enc(r#"{"kind":"local"}"#)));
+        for not_fresh in [
+            enc(r#"{"kind":"ftp"}"#),
+            enc(r#"{"kind":"managed"}"#),
+            enc(r#"{"kind":null}"#),
+            enc(r#"{"kind":"webdav"}"#),
+            enc("[1]"),
+            "%%%".to_string(),
+            "a".repeat(server::MAX_STORAGE_HEADER_LEN + 1),
+        ] {
+            assert!(!descriptor_allows_fresh(&not_fresh), "{not_fresh}");
+        }
+        assert!(storage_descriptor(&enc("[1]")).is_err());
+        assert!(storage_descriptor("%%%").is_err());
+        assert_eq!(storage_descriptor(""), Ok(None));
+        assert!(storage_descriptor(&enc(r#"{"kind":"ftp"}"#))
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn declines_become_503_and_known_routes_never_500() {
+        let d = declined_to_503(server::decline());
+        assert_eq!(d.status().as_u16(), 503);
+        let ok = declined_to_503(server::detail(200, "x"));
+        assert_eq!(ok.status().as_u16(), 200);
+        assert_eq!(
+            route_not_matched(&Method::GET, "/api/months")
+                .status()
+                .as_u16(),
+            503
+        );
+        assert!(is_known_route(&Method::PUT, "/api/file"));
+        assert!(!is_known_route(&Method::DELETE, "/api/file"));
+        assert!(!is_known_route(&Method::GET, "/api/nope"));
     }
 
     #[test]

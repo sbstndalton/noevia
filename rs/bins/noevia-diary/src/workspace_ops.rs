@@ -210,9 +210,10 @@ fn check_tenant(
     is_writer_fn: impl Fn(&str) -> bool,
     need_index: bool,
 ) -> TenantCheck {
-    let header_uid = server::header(headers, "x-cowork-user-id");
+    // Diary S6: `_tenant_state` falls back to DIARY_LEGACY_USER_ID (header only otherwise).
+    let header_uid = server::tenant_uid(app, headers);
     if header_uid.is_empty() {
-        return if app.legacy_user_id.is_empty() {
+        return if app.legacy_user_id.is_empty() || app.standalone {
             TenantCheck::Respond(detail_resp(400, "missing or invalid X-Cowork-User-ID"))
         } else {
             TenantCheck::Decline
@@ -228,8 +229,18 @@ fn check_tenant(
     if storage.len() > 4096 {
         return TenantCheck::Respond(detail_resp(413, "X-Cowork-Storage header too large"));
     }
-    let Ok(descriptor) = server::strict_descriptor(&storage) else {
-        return TenantCheck::Decline;
+    let descriptor = if app.standalone {
+        match crate::standalone::storage_descriptor(&storage) {
+            Ok(d) => d,
+            Err(()) => {
+                return TenantCheck::Respond(detail_resp(400, "invalid storage descriptor"));
+            }
+        }
+    } else {
+        let Ok(descriptor) = server::strict_descriptor(&storage) else {
+            return TenantCheck::Decline;
+        };
+        descriptor
     };
     if let Some(d) = descriptor.as_ref() {
         if !server::descriptor_ok(app, &header_uid, d) {
@@ -241,10 +252,18 @@ fn check_tenant(
         return TenantCheck::Respond(detail_resp(410, "tenant deleted"));
     }
     if app.writers.is_fenced(&uid) {
-        return TenantCheck::Decline;
+        return if app.standalone {
+            TenantCheck::Respond(detail_resp(410, "tenant deleted"))
+        } else {
+            TenantCheck::Decline
+        };
     }
     if require_writer && !is_writer_fn(&uid) {
-        return TenantCheck::Decline;
+        return if app.standalone {
+            TenantCheck::Respond(crate::standalone::unserved(server::Unserved::Unavailable))
+        } else {
+            TenantCheck::Decline
+        };
     }
     let root = app.data_root.join("users").join(&uid);
     let Ok(Some((managed, settings))) = managed::ready_for_workspace_ops(&root, &uid, need_index)
@@ -256,7 +275,11 @@ fn check_tenant(
         };
     };
     let Some((layout, _)) = corpus::answer_layout(&app.corpus, &settings) else {
-        return TenantCheck::Decline;
+        return if app.standalone {
+            TenantCheck::Respond(crate::standalone::unserved(server::Unserved::Settings))
+        } else {
+            TenantCheck::Decline
+        };
     };
     TenantCheck::Ready {
         uid,

@@ -447,10 +447,52 @@ enum Plan {
     Decline,
     /// Serve; `Some` when the request resolves to a ready managed tenant.
     Serve(Option<Tenant>),
+    /// Diary S6 standalone only: no native handler reproduces the request and there is no child
+    /// to decline to. Served after the route's own body/auth checks and `_tenant_state`'s
+    /// refusals (400/401/413), as the final answer (never a 421 or a bare 500).
+    Unserved(Unserved),
+}
+
+/// Why a standalone request cannot be served natively (Diary S6, #3378 R1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unserved {
+    /// `X-Cowork-Storage` that does not decode strictly to a JSON object: 400.
+    Storage,
+    /// The tenant is fenced (a deletion is running or done): 410.
+    Deleted,
+    /// `DIARY_EXTERNAL_SOURCES` could not be resolved (`~user` without a passwd entry): 503.
+    ExternalSources,
+    /// The tenant's stored corpus settings are not reproduced here: 503.
+    Settings,
+    /// The tenant's storage is not ready or not served natively: 503.
+    Unavailable,
+}
+
+/// Diary S6: the tenant id a standalone request acts as (`_tenant_state`: the header, else
+/// `DIARY_LEGACY_USER_ID`). Outside standalone mode the header only, as before.
+pub(crate) fn tenant_uid(app: &App, headers: &HeaderMap) -> String {
+    let header_uid = header(headers, "x-cowork-user-id");
+    if app.standalone && header_uid.is_empty() {
+        app.legacy_user_id.clone()
+    } else {
+        header_uid
+    }
 }
 
 fn plan(app: &App, r: Route, headers: &HeaderMap, recovered: bool) -> Plan {
-    let header_uid = header(headers, "x-cowork-user-id");
+    match plan_inner(app, r, headers, recovered) {
+        // Diary S6: there is no child to decline to.
+        Plan::Decline if app.standalone => Plan::Unserved(Unserved::Unavailable),
+        other => other,
+    }
+}
+
+fn plan_inner(app: &App, r: Route, headers: &HeaderMap, recovered: bool) -> Plan {
+    let header_uid = if r == Route::Health {
+        header(headers, "x-cowork-user-id")
+    } else {
+        tenant_uid(app, headers)
+    };
     match r {
         Route::Health => {
             if app.models.is_none() {
@@ -478,7 +520,7 @@ fn plan(app: &App, r: Route, headers: &HeaderMap, recovered: bool) -> Plan {
                 // S8 (main mode, the embedding owner here: the live target is this process's):
                 // the detail of a ready managed tenant, planned as a read of it.
                 match plan(app, Route::Months, headers, recovered) {
-                    Plan::Decline if app.standalone => Plan::Serve(None),
+                    Plan::Decline | Plan::Unserved(_) if app.standalone => Plan::Serve(None),
                     other => other,
                 }
             }
@@ -497,15 +539,20 @@ fn plan(app: &App, r: Route, headers: &HeaderMap, recovered: bool) -> Plan {
         | Route::ExternalImport => {
             if r.write() && header_uid.is_empty() {
                 // The legacy (header-less) tenant's writes stay with Python; in standalone mode
-                // missing X-Cowork-User-ID is answered directly (401 auth / 422 body / 400 UUID).
-                return if app.standalone && app.legacy_user_id.is_empty() {
+                // (where `header_uid` already falls back to DIARY_LEGACY_USER_ID) a missing
+                // X-Cowork-User-ID is answered directly (401 auth / 422 body / 400 UUID).
+                return if app.standalone {
                     Plan::Serve(None)
                 } else {
                     Plan::Decline
                 };
             }
             if r == Route::ExternalImport && app.external_sources.is_none() {
-                return Plan::Decline;
+                return if app.standalone {
+                    Plan::Unserved(Unserved::ExternalSources)
+                } else {
+                    Plan::Decline
+                };
             }
             if matches!(r, Route::Append | Route::Edit | Route::ExternalImport)
                 && app.corpus_write_impl != "rust"
@@ -513,10 +560,18 @@ fn plan(app: &App, r: Route, headers: &HeaderMap, recovered: bool) -> Plan {
                 return Plan::Decline;
             }
             if r == Route::WorkspaceExport && export_settings(app, &Settings::new()).is_none() {
-                return Plan::Decline;
+                return if app.standalone {
+                    Plan::Unserved(Unserved::Settings)
+                } else {
+                    Plan::Decline
+                };
             }
             if r == Route::ExternalSources && app.external_sources.is_none() {
-                return Plan::Decline;
+                return if app.standalone {
+                    Plan::Unserved(Unserved::ExternalSources)
+                } else {
+                    Plan::Decline
+                };
             }
             if header_uid.is_empty() {
                 return if app.legacy_user_id.is_empty() {
@@ -529,8 +584,20 @@ fn plan(app: &App, r: Route, headers: &HeaderMap, recovered: bool) -> Plan {
                 return Plan::Serve(None);
             }
             let storage = header(headers, "x-cowork-storage");
-            let Ok(descriptor) = strict_descriptor(&storage) else {
-                return Plan::Decline;
+            let descriptor = if app.standalone {
+                if storage.len() > MAX_STORAGE_HEADER_LEN {
+                    // `_tenant_state`'s 413, answered by the handler's prelude.
+                    return Plan::Serve(None);
+                }
+                match crate::standalone::storage_descriptor(&storage) {
+                    Ok(d) => d,
+                    Err(()) => return Plan::Unserved(Unserved::Storage),
+                }
+            } else {
+                let Ok(descriptor) = strict_descriptor(&storage) else {
+                    return Plan::Decline;
+                };
+                descriptor
             };
             if !recovered && !r.write() && !app.standalone {
                 // Python recovers a tenant's state on its first request (journal replay, dirty
@@ -539,6 +606,9 @@ fn plan(app: &App, r: Route, headers: &HeaderMap, recovered: bool) -> Plan {
             }
             let uid = header_uid.to_ascii_lowercase();
             let root = app.data_root.join("users").join(&uid);
+            if app.standalone && app.writers.is_fenced(&uid) {
+                return Plan::Unserved(Unserved::Deleted);
+            }
             let ready = if r.write() {
                 if app.writers.is_fenced(&uid) {
                     return Plan::Decline;
@@ -555,7 +625,11 @@ fn plan(app: &App, r: Route, headers: &HeaderMap, recovered: bool) -> Plan {
                 Ok(Some((_, ref settings)))
                     if r == Route::WorkspaceExport && export_settings(app, settings).is_none() =>
                 {
-                    Plan::Decline
+                    if app.standalone {
+                        Plan::Unserved(Unserved::Settings)
+                    } else {
+                        Plan::Decline
+                    }
                 }
                 Ok(Some((store, settings))) => {
                     match corpus::layout_for(&app.corpus, &settings, app.index_support) {
@@ -565,6 +639,7 @@ fn plan(app: &App, r: Route, headers: &HeaderMap, recovered: bool) -> Plan {
                             descriptor,
                             settings,
                         })),
+                        None if app.standalone => Plan::Unserved(Unserved::Settings),
                         None => Plan::Decline,
                     }
                 }
@@ -912,15 +987,18 @@ async fn serve(
         // This process is not the tenant's writer.
         return decline();
     }
-    let tenant = match plan(&app, r, &headers, recovered) {
+    let (tenant, unserved) = match plan(&app, r, &headers, recovered) {
         Plan::Decline => return decline(),
-        Plan::Serve(t) => t,
+        Plan::Serve(t) => (t, None),
+        Plan::Unserved(u) => (None, Some(u)),
     };
-    let header_uid = header(&headers, "x-cowork-user-id");
     // With a key set, Python forwards a request naming a tenant only after verifying it.
-    if !header_uid.is_empty() && !app.tenant_key.is_empty() && !asserted {
+    if !header(&headers, "x-cowork-user-id").is_empty() && !app.tenant_key.is_empty() && !asserted {
         return unverified();
     }
+    // Diary S6: `_tenant_state` resolves the header, else DIARY_LEGACY_USER_ID (header only
+    // outside standalone mode, as before).
+    let header_uid = tenant_uid(&app, &headers);
 
     // FastAPI validates a write's body against the handler's parameter (its 422) before the
     // handler runs `check_auth` (its 401): a body it would refuse is Python's to answer, whatever
@@ -979,7 +1057,7 @@ async fn serve(
                 // here only for a ready managed tenant while this process owns the embedding
                 // configuration (S8, `tenant` from the plan); otherwise only the refusals that
                 // leave it out are answered here.
-                match resolve_tenant(&app, &uid, asserted, &headers, tenant) {
+                match resolve_tenant(&app, &uid, asserted, &headers, tenant, None) {
                     Err(resp) if resp.status().is_client_error() => {}
                     Ok(t) => detail_of = Some(t),
                     Err(_) if app.standalone => {}
@@ -1011,10 +1089,11 @@ async fn serve(
             }
         }
         Route::ReadFile => {
-            let tenant = match resolve_tenant(&app, &header_uid, asserted, &headers, tenant) {
-                Ok(t) => t,
-                Err(resp) => return *resp,
-            };
+            let tenant =
+                match resolve_tenant(&app, &header_uid, asserted, &headers, tenant, unserved) {
+                    Ok(t) => t,
+                    Err(resp) => return *resp,
+                };
             let json = read_body.unwrap_or_default();
             let task =
                 tokio::task::spawn_blocking(move || workspace::file_read(&tenant.store, &json));
@@ -1024,10 +1103,11 @@ async fn serve(
             }
         }
         Route::Files | Route::StorageStatus | Route::WorkspaceExport => {
-            let tenant = match resolve_tenant(&app, &header_uid, asserted, &headers, tenant) {
-                Ok(t) => t,
-                Err(resp) => return *resp,
-            };
+            let tenant =
+                match resolve_tenant(&app, &header_uid, asserted, &headers, tenant, unserved) {
+                    Ok(t) => t,
+                    Err(resp) => return *resp,
+                };
             let app2 = app.clone();
             let task =
                 tokio::task::spawn_blocking(move || serve_workspace(&app2, r, &query, &tenant));
@@ -1037,16 +1117,27 @@ async fn serve(
             }
         }
         Route::Months | Route::Day | Route::ExternalSources => {
-            let tenant = match resolve_tenant(&app, &header_uid, asserted, &headers, tenant) {
-                Ok(t) => t,
-                Err(resp) => return *resp,
-            };
+            let tenant =
+                match resolve_tenant(&app, &header_uid, asserted, &headers, tenant, unserved) {
+                    Ok(t) => t,
+                    Err(resp) => return *resp,
+                };
             let app2 = app.clone();
             let task = tokio::task::spawn_blocking(move || serve_corpus(&app2, r, &query, &tenant));
             task.await.unwrap_or_else(|_| internal_error())
         }
         Route::PutFile | Route::Directory | Route::Append | Route::Edit | Route::ExternalImport => {
-            serve_write(app, r, &header_uid, asserted, &headers, tenant, write).await
+            serve_write(
+                app,
+                r,
+                &header_uid,
+                asserted,
+                &headers,
+                tenant,
+                unserved,
+                write,
+            )
+            .await
         }
     }
 }
@@ -1109,6 +1200,7 @@ fn write_body(r: Route, headers: &HeaderMap, body: &[u8]) -> Option<WriteBody> {
 /// The D5 write routes, in app.py's order: FastAPI reads the body first (422 → decline, in
 /// `handle` before auth), then auth (already checked), then for the entry routes the body
 /// checks, then `_tenant_state`, then the write under the tenant's writer lock.
+#[allow(clippy::too_many_arguments)]
 async fn serve_write(
     app: Arc<App>,
     r: Route,
@@ -1116,6 +1208,7 @@ async fn serve_write(
     asserted: bool,
     headers: &HeaderMap,
     tenant: Option<Tenant>,
+    unserved: Option<Unserved>,
     write: Option<WriteBody>,
 ) -> Response<Body> {
     let Some(WriteBody { json, edit, import }) = write else {
@@ -1150,7 +1243,7 @@ async fn serve_write(
         }
         _ => return decline(),
     };
-    let tenant = match resolve_tenant(&app, header_uid, asserted, headers, tenant) {
+    let tenant = match resolve_tenant(&app, header_uid, asserted, headers, tenant, unserved) {
         Ok(t) => t,
         Err(resp) => return *resp,
     };
@@ -1352,6 +1445,7 @@ fn resolve_tenant(
     asserted: bool,
     headers: &HeaderMap,
     tenant: Option<Tenant>,
+    unserved: Option<Unserved>,
 ) -> Result<Tenant, Box<Response<Body>>> {
     if !is_uuid(header_uid) {
         return Err(Box::new(detail(400, "missing or invalid X-Cowork-User-ID")));
@@ -1361,6 +1455,17 @@ fn resolve_tenant(
     }
     if header(headers, "x-cowork-storage").len() > MAX_STORAGE_HEADER_LEN {
         return Err(Box::new(detail(413, "X-Cowork-Storage header too large")));
+    }
+    if let Some(u) = unserved {
+        // Diary S6: `_tenant_state`'s refusals above came first; then the final answer.
+        if u != Unserved::Storage {
+            if let Ok(Some(d)) = strict_descriptor(&header(headers, "x-cowork-storage")) {
+                if !descriptor_ok(app, header_uid, &d) {
+                    return Err(Box::new(detail(400, "invalid storage descriptor")));
+                }
+            }
+        }
+        return Err(Box::new(crate::standalone::unserved(u)));
     }
     let Some(tenant) = tenant else {
         return Err(Box::new(internal_error()));
