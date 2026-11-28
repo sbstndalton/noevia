@@ -5,8 +5,9 @@
 # built image's dist/version.json before returning.
 #
 # Since the repo split cutover (#952) the build context is an ASSEMBLED release tree: the
-# unpacked deploy/tools/assemble-release.sh tarball (noevia/, web/, core/, services/,
-# release-refs), built with noevia/build/web.Dockerfile. On the server that tree is
+# unpacked deploy/tools/assemble-release.sh tarball (noevia/, web/, core/, services/, rs/,
+# rs-pins/, release-refs), built with noevia/build/web.Dockerfile. Since the monorepo
+# consolidation every part of that tree comes from this repo at <sha>. On the server that tree is
 # releases/<sha>/ itself.
 #
 # Usage: build-web-release.sh <sha> [tree-dir]
@@ -37,11 +38,17 @@ guard_script="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/../preflight/d
 # shellcheck source=../preflight/diary-image-guard.sh
 source "$guard_script"
 guard_diary_image docker build -f "$dockerfile" --build-arg "COWORK_VERSION=$sha" -t "$image" "$tree" || exit $?
-# The image fetches the private noevia-rs pin through the BuildKit secret gh_read (lib/gh-read.sh; never an ARG).
-# shellcheck source=lib/gh-read.sh
-source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/gh-read.sh"
-gh_secret="$(gh_read_secret_arg)" || exit 2
-docker build --secret "$gh_secret" -f "$dockerfile" --build-arg "COWORK_VERSION=$sha" --build-arg REQUIRE_RELEASE_VERSION=1 -t "$image" "$tree"
+# A tree from before the monorepo consolidation fetches the private noevia-rs pin through the BuildKit secret
+# gh_read (lib/gh-read.sh; never an ARG). A monorepo tree carries its Rust snapshots (rs/, rs-pins/) and its
+# Dockerfile mounts no secret, so none is read or passed.
+secret_args=()
+if grep -q 'id=gh_read' "$dockerfile"; then
+  # shellcheck source=lib/gh-read.sh
+  source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/gh-read.sh"
+  gh_secret="$(gh_read_secret_arg)" || exit 2
+  secret_args=(--secret "$gh_secret")
+fi
+docker build ${secret_args[@]+"${secret_args[@]}"} -f "$dockerfile" --build-arg "COWORK_VERSION=$sha" --build-arg REQUIRE_RELEASE_VERSION=1 -t "$image" "$tree"
 stamped="$(docker run --rm --entrypoint cat "$image" /app/dist/version.json)"
 if ! grep -q "\"version\":\"$sha\"" <<<"$stamped"; then
   echo "error: $image dist/version.json is not stamped with $sha: $stamped" >&2

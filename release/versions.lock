@@ -1,42 +1,16 @@
-# Pinned sources for a noevia release (ADR 0001, docs/adr-0001-rust-and-repo-split.md).
-# One KEY=<value> per line; '#' starts a comment. The server never clones: releases fetch each
-# pinned repo as an anonymous https tarball and verify its checksum.
+# Release layout for a noevia release (ADR 0001, docs/adr-0001-rust-and-repo-split.md; monorepo consolidation
+# 2026-11-28, docs/monorepo-consolidation.md).
+# One KEY=<value> per line; '#' starts a comment. Read by deploy/tools/assemble-release.sh AS COMMITTED AT THE
+# RELEASED noevia SHA.
 #
-# Since the repo split cutover (#952, docs/repo-split-cutover.md) the web client, the server and
-# the sidecars live in their own repos, and a release is assembled from these pins by
-# deploy/tools/assemble-release.sh, which reads this file AS COMMITTED AT THE RELEASED noevia SHA:
-#   NOEVIA_WEB_REF       sbstndalton/noevia-web       -> web/       (client)
-#   NOEVIA_CORE_REF      sbstndalton/noevia-core      -> core/      (server, contracts, code-sandbox)
-#   NOEVIA_SERVICES_REF  sbstndalton/noevia-services  -> services/  (diary, docling, laya,
-#                                                                    model-manager, ocr)
-# Each is a 40-character commit SHA, fetched from
-# https://codeload.github.com/sbstndalton/<repo>/tar.gz/<ref> with the read-only token (the repos are
-# private; deploy/tools/lib/gh-read.sh); the REQUIRED <KEY>_SHA256 pins that tarball's checksum
-# (`. deploy/tools/lib/gh-read.sh; gh_read_curl -fsSL <url> | shasum -a 256`). `self` (export from this checkout) only
-# works at commits from before the cutover, which still have apps/web and services/.
-# Every pinned ref (web, core, services, rs) must be reachable from its repo's main (CI checks).
-# To ship a change made in one of those repos, bump its _REF and _SHA256 here in a PR; CI
-# ("Assembled release") assembles from this file, builds the web image and boots it.
-# Per-service image tags (DIARY_VERSION, OCR_VERSION, ...) keep their meaning.
+# NOEVIA_LAYOUT=monorepo: the web client, the server, the sidecars and the Rust workspace are this repo's own
+# web/, core/, services/ and rs/ (imported from sbstndalton/noevia-web, noevia-core, noevia-services and noevia-rs
+# with their full history). A release is assembled from the released commit alone: no component is pinned here,
+# nothing is downloaded and no read token is needed. A *_REF or *_SHA256 component key in this file is refused.
+# Byte-pinned Rust snapshots stay pinned where they are declared (core/server/dav-parse.lock and the Diary
+# Dockerfile's ARG NOEVIA_RS_REF), to a noevia-rs commit that must be in this repo's history; assemble-release.sh
+# exports each into the tree's rs-pins/<ref>/.
 #
-# NOEVIA_RS_REF: sbstndalton/noevia-rs, built into the model-manager image as gguf-meta and
-# model-files, into the ocr image as docx-text, into the diary image as tenant-assertion and
-# workspace-restore-verify (#982; both also built by deploy/examples/diary-overlay.sh from the
-# diary Dockerfile's pin), and into the dark
-# egress-rs image (#909, #964, #981, #926). Bumping it also means updating NOEVIA_RS_REF and
-# NOEVIA_RS_SHA256 in deploy/egress-proxy/Dockerfile and in noevia-services' model-manager/,
-# ocr/, diary/, docling/ and laya/Dockerfile (CI fails if any Dockerfile default differs).
-# NOEVIA_RS_SHA256 (M1) is that ref's tarball checksum, the same value as the Dockerfiles'
-# ARG NOEVIA_RS_SHA256 (CI checks): assemble-release.sh fetches noevia-rs into the release tree's
-# rs/, and build/web.Dockerfile builds the Rust front (bins/noevia-server, NOEVIA_FRONT=rust) from
-# it. A ref from before bins/noevia-server builds a web image without the front.
-NOEVIA_RS_REF=70d51bf14d117bb541c1a1ca3f194e90dca5943e
-NOEVIA_RS_SHA256=653b84688e998e5c101f8ba8f5f751d1845332dc466056d42c92f504fcb34481
-NOEVIA_WEB_REF=7abaef9919842d808bdefd55083af3acf0290004
-NOEVIA_WEB_SHA256=da7c0523ff42f66264d9f18fc62079d92b3e489b1d44068b4b03debe8d660a2a
-NOEVIA_CORE_REF=4696025ded3280ecce0f946a77358dcf8dfd9411
-NOEVIA_CORE_SHA256=b5f5e4fb0281a8a4722772de7468466e97bb3e3b195817d234db4514995de60a
-NOEVIA_SERVICES_REF=e20bad08d1fd9093362c4cf52d721a8f12970379
-NOEVIA_SERVICES_SHA256=a3ef32c5aea3f43253dee0a3490aa236152b9e8b71898493e632e3dae9b572e8
-NOEVIA_SERVICES_RS_REF=11bc1817aa2b190455a60d0c4ea97ca0740f1e61
-NOEVIA_SERVICES_RS_SHA256=7a0ab2acdcf95c27cbd9fb570c151f3479961ec1ca8663159ce27fbc26fc5341
+# Commits from before the consolidation keep their own versions.lock with the cross-repo pins, so they still
+# assemble (rollback) exactly as before.
+NOEVIA_LAYOUT=monorepo

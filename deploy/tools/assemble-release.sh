@@ -41,6 +41,16 @@
 #     NOEVIA_{WEB,CORE,SERVICES}_SHA256, which a pinned ref requires (checked before download). The repo root becomes web/, core/
 #     or services/. The path map is the one tools/repo-split extracts with.
 #
+# MONOREPO LAYOUT (repo consolidation, 2026-11-28): a release/versions.lock that says NOEVIA_LAYOUT=monorepo
+# pins no component. web/, core/, services/ and rs/ are directories of this repo (imported with full history by
+# git subtree) and are exported from <noevia-sha> itself, so the release carries no codeload download, no read
+# token and no cross-repo pin; noevia/ is this repo at <noevia-sha> without those four directories, so the tree
+# has the same shape as before and build-web-release.sh, the server's releases/<sha>/ and every pairing guard
+# below are unchanged. Byte-pinned Rust snapshots (core/server/dav-parse.lock's NOEVIA_RS_REF) stay pinned, but
+# to a noevia-rs commit inside this repo's own history: it must be an ancestor of <noevia-sha> and is exported
+# with git archive into rs-pins/<ref>/, which build/web.Dockerfile copies instead of downloading. Locks without
+# NOEVIA_LAYOUT (every commit from before the consolidation) assemble exactly as before, for rollback.
+#
 # Build (no push): docker build -f noevia/build/web.Dockerfile --build-arg COWORK_VERSION=<sha> <tree>
 set -euo pipefail
 
@@ -255,6 +265,11 @@ else
     || die "release/versions.lock does not exist at $sha"
 fi
 lock_value() { printf '%s\n' "$lock" | sed -n "s/^$1=//p" | tail -n 1; }
+layout="$(lock_value NOEVIA_LAYOUT)"
+case "$layout" in
+  ''|monorepo) ;;
+  *) die "NOEVIA_LAYOUT in versions.lock at $sha must be 'monorepo' or absent, got: '$layout'" ;;
+esac
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/assemble-release.XXXXXX")"
 out_partial=""
@@ -265,7 +280,16 @@ tree="$work/tree"
 rs_capability_build="$tree/noevia/build/web.Dockerfile"
 mkdir -p "$tree/noevia" "$tree/web" "$tree/core" "$tree/services"
 
-git -C "$repo" archive --format=tar "$full_sha" | tar -x -C "$tree/noevia"
+if [ "$layout" = monorepo ]; then
+  for part in web core services rs; do
+    [ "$(git -C "$repo" cat-file -t "$full_sha:$part" 2>/dev/null)" = tree ] || die "monorepo layout: $part/ is missing at $sha"
+  done
+  # noevia/ is the integration part only: the four component directories are exported beside it below.
+  git -C "$repo" archive --format=tar "$full_sha" -- . ':(exclude)web' ':(exclude)core' ':(exclude)services' ':(exclude)rs' \
+    | tar -x -C "$tree/noevia"
+else
+  git -C "$repo" archive --format=tar "$full_sha" | tar -x -C "$tree/noevia"
+fi
 
 # Export <prefix>/<paths> at the noevia commit into <dest>, <prefix> stripped.
 export_self() {
@@ -317,30 +341,74 @@ resolve_component() {
   fi
 }
 
-web_sha="$(resolve_component NOEVIA_WEB noevia-web "$tree/web" apps/web \
-  src public index.html vite.config.ts tsconfig.json package.json package-lock.json scripts contracts tests/client qa \
-  tests/hermetic-network.cjs .gitignore .dockerignore)"
-core_sha="$(resolve_component NOEVIA_CORE noevia-core "$tree/core" apps/web \
-  server contracts tests/server tests/fixtures tests/hermetic-network.cjs)"
-if [ "$(lock_value NOEVIA_CORE_REF)" = self ]; then
-  # noevia-core also owns services/code-sandbox, at code-sandbox/ (tools/repo-split's map).
-  export_self "$tree/core" services code-sandbox
-fi
-services_sha="$(resolve_component NOEVIA_SERVICES noevia-services "$tree/services" services \
-  diary docling laya model-manager ocr)"
+# Export <part>/ of the noevia commit into <dest> (the directory's contents become dest's).
+export_part() {
+  git -C "$repo" archive --format=tar "$full_sha" -- "$1" | tar -x --strip-components=1 -C "$2"
+}
 
-# noevia-rs (full-Rust migration M1): the web image builds its Rust front from this tree's rs/.
-# Locks from before M1 pin no tarball checksum for noevia-rs; their trees carry an empty rs/.
-mkdir -p "$tree/rs"
-rs_ref="$(lock_value NOEVIA_RS_REF)"
-rs_sum="$(lock_value NOEVIA_RS_SHA256)"
-rs_sha=""
-if [ -n "$rs_sum" ]; then
-  [[ "$rs_ref" =~ ^[0-9a-f]{40}$ ]] || die "NOEVIA_RS_REF in versions.lock at $sha must be a 40-char lowercase sha, got: '${rs_ref}'"
-  [[ "$rs_sum" =~ ^[0-9a-f]{64}$ ]] || die "NOEVIA_RS_SHA256 in versions.lock at $sha is not 64 lowercase hex"
-  fetch_remote noevia-rs "$rs_ref" "$rs_sum" "$tree/rs"
-  [ -f "$tree/rs/Cargo.toml" ] || die "noevia-rs at $rs_ref has no Cargo.toml"
-  rs_sha="$rs_ref"
+# rs_pin <ref> <what>: a byte-pinned noevia-rs snapshot, taken from this repo's own history (monorepo layout).
+# The ref must be a 40-hex commit that is an ancestor of <noevia-sha> (an imported noevia-rs commit, whose tree
+# is the noevia-rs root); it is exported once into rs-pins/<ref>/. Not run in a subshell: it records the pin in
+# rs_pins (comma-separated, for release-refs).
+rs_pins=""
+rs_pin() {
+  local ref="$1" what="$2"
+  [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || die "monorepo layout: $what pins noevia-rs ref '$ref', not a 40-char lowercase sha"
+  [ "$(git -C "$repo" cat-file -t "$ref" 2>/dev/null)" = commit ] || die "monorepo layout: $what pins noevia-rs $ref, which is not a commit in this repo"
+  git -C "$repo" merge-base --is-ancestor "$ref" "$full_sha" \
+    || die "monorepo layout: $what pins noevia-rs $ref, which is not in the history of $sha"
+  [ "$(git -C "$repo" cat-file -t "$ref:Cargo.toml" 2>/dev/null)" = blob ] \
+    || die "monorepo layout: $what pins $ref, which is not a noevia-rs commit (no Cargo.toml at its root)"
+  if [ ! -d "$tree/rs-pins/$ref" ]; then
+    mkdir -p "$tree/rs-pins/$ref"
+    git -C "$repo" archive --format=tar "$ref" | tar -x -C "$tree/rs-pins/$ref"
+    rs_pins="${rs_pins:+$rs_pins,}$ref"
+  fi
+}
+
+mkdir -p "$tree/rs" "$tree/rs-pins"
+if [ "$layout" = monorepo ]; then
+  # Nothing is pinned across repos any more: a leftover component pin would mean the lock and the tree disagree.
+  for key in NOEVIA_WEB NOEVIA_CORE NOEVIA_SERVICES NOEVIA_RS NOEVIA_SERVICES_RS; do
+    [ -z "$(lock_value "${key}_REF")$(lock_value "${key}_SHA256")" ] \
+      || die "monorepo layout: versions.lock at $sha still pins ${key}_REF/${key}_SHA256; the components are this commit's web/, core/, services/ and rs/"
+  done
+  export_part web "$tree/web"
+  export_part core "$tree/core"
+  export_part services "$tree/services"
+  export_part rs "$tree/rs"
+  [ -f "$tree/rs/Cargo.toml" ] || die "monorepo layout: rs/ at $sha has no Cargo.toml"
+  web_sha="$full_sha"; core_sha="$full_sha"; services_sha="$full_sha"; rs_sha="$full_sha"
+  rs_ref="$full_sha"; rs_sum=""
+  # The web image's dav-parse.wasm stays byte-pinned to core/server/dav-parse.lock's noevia-rs ref.
+  dav_rs_ref="$(sed -n 's/^NOEVIA_RS_REF=//p' "$tree/core/server/dav-parse.lock" 2>/dev/null | tail -n 1)"
+  rs_pin "$dav_rs_ref" core/server/dav-parse.lock
+else
+  web_sha="$(resolve_component NOEVIA_WEB noevia-web "$tree/web" apps/web \
+    src public index.html vite.config.ts tsconfig.json package.json package-lock.json scripts contracts tests/client qa \
+    tests/hermetic-network.cjs .gitignore .dockerignore)"
+  core_sha="$(resolve_component NOEVIA_CORE noevia-core "$tree/core" apps/web \
+    server contracts tests/server tests/fixtures tests/hermetic-network.cjs)"
+  if [ "$(lock_value NOEVIA_CORE_REF)" = self ]; then
+    # noevia-core also owns services/code-sandbox, at code-sandbox/ (tools/repo-split's map).
+    export_self "$tree/core" services code-sandbox
+  fi
+  services_sha="$(resolve_component NOEVIA_SERVICES noevia-services "$tree/services" services \
+    diary docling laya model-manager ocr)"
+
+  # noevia-rs (full-Rust migration M1): the web image builds its Rust front from this tree's rs/.
+  # Locks from before M1 pin no tarball checksum for noevia-rs; their trees carry an empty rs/.
+  mkdir -p "$tree/rs"
+  rs_ref="$(lock_value NOEVIA_RS_REF)"
+  rs_sum="$(lock_value NOEVIA_RS_SHA256)"
+  rs_sha=""
+  if [ -n "$rs_sum" ]; then
+    [[ "$rs_ref" =~ ^[0-9a-f]{40}$ ]] || die "NOEVIA_RS_REF in versions.lock at $sha must be a 40-char lowercase sha, got: '${rs_ref}'"
+    [[ "$rs_sum" =~ ^[0-9a-f]{64}$ ]] || die "NOEVIA_RS_SHA256 in versions.lock at $sha is not 64 lowercase hex"
+    fetch_remote noevia-rs "$rs_ref" "$rs_sum" "$tree/rs"
+    [ -f "$tree/rs/Cargo.toml" ] || die "noevia-rs at $rs_ref has no Cargo.toml"
+    rs_sha="$rs_ref"
+  fi
 fi
 
 # Diary native packaging (D4-D5): a services Diary that forwards to the Rust Diary server (agent/rust_forward.py)
@@ -351,7 +419,21 @@ fi
 # deploy/tools/diary-dockerfile.template (an allow-list of its build stage and install, diary_dockerfile_check).
 # DIARY_RUST_ROUTES and DIARY_RUST_WRITES stay empty by default (the Dockerfile sets neither), so a paired
 # release changes no behaviour until the owner enables them.
-if [ -f "$tree/services/diary/agent/rust_forward.py" ]; then
+if [ -f "$tree/services/diary/agent/rust_forward.py" ] && [ "$layout" = monorepo ]; then
+  # The Diary image builds the noevia-rs commit its Dockerfile names; in the monorepo that commit must be in this
+  # repo's history (rs_pin) and carry the three native parts, and the Dockerfile must match the reviewed template.
+  diary_ref="$(sed -n 's/^ARG NOEVIA_RS_REF=//p' "$tree/services/diary/Dockerfile" | head -1)"
+  diary_sum="$(sed -n 's/^ARG NOEVIA_RS_SHA256=//p' "$tree/services/diary/Dockerfile" | head -1)"
+  [[ "$diary_sum" =~ ^[0-9a-f]{64}$ ]] || die "Diary native packaging: services/diary/Dockerfile has no 64-hex ARG NOEVIA_RS_SHA256"
+  rs_pin "$diary_ref" services/diary/Dockerfile
+  for diary_native in bins/noevia-diary bins/tenant-assertion crates/diary-workspace-export; do
+    [ -f "$tree/rs-pins/$diary_ref/$diary_native/Cargo.toml" ] \
+      || die "Diary native packaging: services/diary forwards to the Rust Diary server but its noevia-rs pin $diary_ref has no $diary_native"
+  done
+  diary_verdict="$(diary_dockerfile_check "$tree/noevia/deploy/tools/diary-dockerfile.template" "$diary_ref" "$diary_sum" "$tree/services/diary/Dockerfile")"
+  [ "$diary_verdict" = ok ] \
+    || die "Diary native packaging: services/diary/Dockerfile deviates from deploy/tools/diary-dockerfile.template: ${diary_verdict#bad: }"
+elif [ -f "$tree/services/diary/agent/rust_forward.py" ]; then
   for diary_native in bins/noevia-diary bins/tenant-assertion crates/diary-workspace-export; do
     [ -f "$tree/rs/$diary_native/Cargo.toml" ] \
       || die "Diary native packaging: services/diary forwards to the Rust Diary server but noevia-rs (NOEVIA_RS_REF in versions.lock at $sha) has no $diary_native"
@@ -5322,9 +5404,14 @@ printf 'NOEVIA_SHA=%s\nNOEVIA_WEB_SHA=%s\nNOEVIA_CORE_SHA=%s\nNOEVIA_SERVICES_SH
 # Runtime state must never enter an assembled release, even from an old source archive.
 find "$tree" -type d -path '*/server/ui-data' -prune -exec rm -rf {} +
 printf 'noevia\n!noevia/build/web-supervisor.sh\nservices\n**/server/ui-data\n' > "$tree/.dockerignore"
+if [ "$layout" = monorepo ]; then
+  # Only the dav-parse snapshot belongs in the web image context; the other rs-pins/ serve sidecar builds.
+  printf 'rs-pins\n!rs-pins/%s\n' "$dav_rs_ref" >> "$tree/.dockerignore"
+  printf 'NOEVIA_LAYOUT=monorepo\nNOEVIA_RS_PINS=%s\n' "$rs_pins" >> "$tree/release-refs"
+fi
 
 out="$out_dir/noevia-release-$sha.tar.gz"
 out_partial="$out.partial"
-COPYFILE_DISABLE=1 tar -czf "$out_partial" -C "$tree" .dockerignore release-refs noevia web core services rs
+COPYFILE_DISABLE=1 tar -czf "$out_partial" -C "$tree" .dockerignore release-refs noevia web core services rs rs-pins
 mv -f "$out_partial" "$out"
 echo "ok: $out (noevia $full_sha, web $web_sha, core $core_sha, services $services_sha, rs ${rs_sha:-none})"

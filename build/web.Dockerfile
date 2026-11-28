@@ -5,17 +5,17 @@
 #   docker build -f noevia/build/web.Dockerfile --build-arg COWORK_VERSION=<sha> <tree>
 # Releases use deploy/tools/build-web-release.sh, which wraps exactly this.
 # dav-parse.wasm (#967): the Rust/WebAssembly port of core's PROPFIND listing parser, used only with
-# DAV_PARSE_IMPL=wasm. core/server/dav-parse.lock pins the noevia-rs ref, its tarball sha256 and the
-# module sha256; the tarball is checked before anything is built and the module after. noevia-rs is
-# private: the fetch reads the BuildKit secret gh_read (deploy/tools/build-web-release.sh passes it;
-# by hand: --secret id=gh_read,src=$HOME/.config/noevia/github-read-token). Never an ARG/ENV/layer.
+# DAV_PARSE_IMPL=wasm. core/server/dav-parse.lock pins the noevia-rs ref and the module sha256; the
+# module is checked after it is built. Since the monorepo consolidation that ref is a commit of this repo's own
+# history: deploy/tools/assemble-release.sh checks it is an ancestor of the released commit and exports it with
+# git archive into the tree's rs-pins/<ref>/ (the tree's .dockerignore keeps only that snapshot in the context).
+# Nothing is downloaded and no read token or BuildKit secret is needed.
 FROM node:22-alpine AS dav-parse-src
 COPY core/server/dav-parse.lock /lock
-RUN --mount=type=secret,id=gh_read,required=true set -e; eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256)=[0-9a-f]+$' /lock)"; \
-    node -e 'const t=require("fs").readFileSync("/run/secrets/gh_read","utf8").trim();fetch(process.argv[1],{headers:{Authorization:"Bearer "+t}}).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.arrayBuffer()}).then(b=>require("fs").writeFileSync("/rs.tgz",Buffer.from(b))).catch(e=>{console.error(e.message);process.exit(1)})' \
-      "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF"; \
-    echo "$NOEVIA_RS_SHA256  /rs.tgz" | sha256sum -c -; \
-    mkdir /rs && tar -xzf /rs.tgz --strip-components=1 -C /rs && rm /rs.tgz
+COPY rs-pins/ /pins/
+RUN set -e; eval "$(grep -E '^NOEVIA_RS_REF=[0-9a-f]{40}$' /lock)"; \
+    test -f "/pins/$NOEVIA_RS_REF/Cargo.toml" || { echo "rs-pins/$NOEVIA_RS_REF is not in the assembled tree (deploy/tools/assemble-release.sh)" >&2; exit 1; }; \
+    mv "/pins/$NOEVIA_RS_REF" /rs && rm -rf /pins
 
 FROM rust:1.99-slim-bookworm AS dav-parse
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
@@ -26,11 +26,9 @@ RUN set -e; rustup target add wasm32-unknown-unknown; \
     tools/build-dav-parse-wasm.sh /out/dav-parse.wasm; \
     echo "$(sed -n 's/^DAV_PARSE_WASM_SHA256=//p' /lock)  /out/dav-parse.wasm" | sha256sum -c -
 
-# The Rust front (full-Rust migration M1): noevia-rs bins/noevia-server, from the tree's rs/ (the
-# noevia-rs tarball assemble-release.sh fetched at release/versions.lock's NOEVIA_RS_REF and
-# checked against NOEVIA_RS_SHA256). Used only with NOEVIA_FRONT=rust (build/web-supervisor.sh).
-# A NOEVIA_RS_REF from before bins/noevia-server, or a tree from a lock with no NOEVIA_RS_SHA256,
-# builds an image without it; NOEVIA_FRONT=rust then refuses to start.
+# The Rust front (full-Rust migration M1): bins/noevia-server, from the tree's rs/ (this repo's rs/ at the
+# released commit, exported by assemble-release.sh). Used only with NOEVIA_FRONT=rust (build/web-supervisor.sh).
+# An rs/ without bins/noevia-server builds an image without it; NOEVIA_FRONT=rust then refuses to start.
 FROM rust:1.99-slim-bookworm AS front
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 COPY rs/ /src/
@@ -85,7 +83,7 @@ RUN set -e; . ./release-refs; \
 COPY web/package.json web/package-lock.json ./
 # Prefer IPv4 for registry lookups: hosts with a broken IPv6 route otherwise time out.
 RUN NODE_OPTIONS=--dns-result-order=ipv4first npm ci --no-fund --no-audit
-# Lay web/ and core/ out as the monorepo's apps/web was, so the same test gate and build command run.
+# Lay web/ and core/ out as the old monorepo's apps/web was, so the same test gate and build command run.
 COPY web/ ./
 COPY core/server ./server
 RUN rm -rf ./server/ui-data
