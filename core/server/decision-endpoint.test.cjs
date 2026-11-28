@@ -228,3 +228,26 @@ test('#1751: one transient connect failure is retried once; a status, a second f
   await assert.rejects(refused.choice({state:'s',question:'q',options:[{id:'a',label:'A'},{id:'b',label:'B'}]}),e=>e.reason==='http-503');
   assert.equal(busy,1);
 });
+
+test('#3096: LAYA_API_KEY is sent as Bearer to the Laya contract and exposed on healthHeaders, never leaking COWORK_DECISION_API_KEY', async () => {
+  let init;
+  const provider = createDecisionEndpoint({
+    env: { COWORK_DECISION_URL: 'http://laya:8040', LAYA_API_KEY: 'synthetic-laya-key', COWORK_DECISION_API_KEY: 'kev-secret' },
+    fetchImpl: async (_url, i) => { init = i; return Response.json(valid); },
+  });
+  assert.deepEqual(provider.healthHeaders, { Authorization: 'Bearer synthetic-laya-key' });
+  await provider.decide(input);
+  assert.deepEqual(init.headers, { 'Content-Type': 'application/json', Authorization: 'Bearer synthetic-laya-key' });
+
+  // Malformed LAYA_API_KEY is never sent.
+  for (const bad of ['bad key', 'x\r\nInjected: 1', '']) {
+    let seen;
+    const p = createDecisionEndpoint({
+      env: { COWORK_DECISION_URL: 'http://laya:8040', LAYA_API_KEY: bad },
+      fetchImpl: async (_url, i) => { seen = i; return Response.json(valid); },
+    });
+    assert.deepEqual(p.healthHeaders, {});
+    await p.decide(input);
+    assert.deepEqual(seen.headers, { 'Content-Type': 'application/json' });
+  }
+});

@@ -146,16 +146,18 @@ impl Endpoint {
         let typesafe = get("COWORK_DECISION_MODEL").is_some_and(|id| {
             crate::decision_settings_routes::js_trim(&id).to_lowercase() == TYPESAFE_MODEL_ID
         });
-        // KEY_RE `^[\x21-\x7e]{1,256}$` on the trimmed key, and only for a TypeSafe server.
-        let key = if typesafe {
-            get("COWORK_DECISION_API_KEY")
-                .map(|k| crate::decision_settings_routes::js_trim(&k).to_owned())
-                .filter(|k| {
-                    (1..=256).contains(&k.len()) && k.bytes().all(|b| (0x21..=0x7e).contains(&b))
-                })
+        // KEY_RE `^[\x21-\x7e]{1,256}$` on the trimmed key: COWORK_DECISION_API_KEY for TypeSafe,
+        // LAYA_API_KEY for Laya (#3096).
+        let key_env = if typesafe {
+            "COWORK_DECISION_API_KEY"
         } else {
-            None
+            "LAYA_API_KEY"
         };
+        let key = get(key_env)
+            .map(|k| crate::decision_settings_routes::js_trim(&k).to_owned())
+            .filter(|k| {
+                (1..=256).contains(&k.len()) && k.bytes().all(|b| (0x21..=0x7e).contains(&b))
+            });
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())

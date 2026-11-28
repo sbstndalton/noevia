@@ -190,6 +190,22 @@ impl HttpEngine {
 
     /// [`Self::send`] for a request that may legitimately wait for minutes: while it waits, the
     /// service is asked for `/health`, and a service that stops answering ends the wait.
+    /// #3096: return `Bearer <DOCLING_API_KEY>` when targeting the deployment's own Docling host.
+    fn docling_auth(url: &str, machine: bool) -> Option<String> {
+        if machine {
+            let own = std::env::var("DOCLING_BASE_URL").ok()?;
+            let target_host = crate::decision_state::host_of(url);
+            if target_host.is_empty() || target_host != crate::decision_state::host_of(&own) {
+                return None;
+            }
+        }
+        let raw = std::env::var("DOCLING_API_KEY").ok()?;
+        let trimmed = raw.trim();
+        let valid = (1..=256).contains(&trimmed.len())
+            && trimmed.bytes().all(|b| (0x21..=0x7e).contains(&b));
+        valid.then(|| format!("Bearer {trimmed}"))
+    }
+
     fn send_watched(
         &self,
         url: &str,
@@ -197,6 +213,7 @@ impl HttpEngine {
         req: reqwest::RequestBuilder,
         cap: usize,
         body: Option<&[u8]>,
+        health_auth: Option<String>,
     ) -> Result<(u16, Option<Vec<u8>>), EngineError> {
         if machine && !on_this_network(url) {
             return Err(EngineError::new("fetch failed"));
@@ -217,7 +234,11 @@ impl HttpEngine {
                     done = &mut work => return done,
                     _ = ticks.tick() => {
                         // The ask races the request: a reply that arrives meanwhile is kept, not thrown away.
-                        let ask = client.get(&health).timeout(LIVENESS_ASK.min(every)).send();
+                        let mut probe = client.get(&health).timeout(LIVENESS_ASK.min(every));
+                        if let Some(ref auth) = health_auth {
+                            probe = probe.header(reqwest::header::AUTHORIZATION, auth);
+                        }
+                        let ask = probe.send();
                         let alive = tokio::select! {
                             done = &mut work => return done,
                             asked = ask => asked.is_ok_and(|r| r.status().is_success()),
@@ -238,10 +259,15 @@ impl HttpEngine {
 
     fn health(&self, kind: &str) -> Option<JValue> {
         let (url, machine) = self.resolve(kind)?;
-        let req = self
+        let mut req = self
             .client
             .get(format!("{}/health", url.trim_end_matches('/')))
             .timeout(Duration::from_secs(10));
+        if kind == "documents" {
+            if let Some(auth) = Self::docling_auth(&url, machine) {
+                req = req.header(reqwest::header::AUTHORIZATION, auth);
+            }
+        }
         match self.send(&url, machine, req, HEALTH_CAP, None) {
             Ok((_, Some(body))) => wtf16::parse(&String::from_utf8_lossy(&body)).ok(),
             _ => None,
@@ -499,12 +525,16 @@ impl Engine for HttpEngine {
             Some((a, b)) => (120_000 + u64::from(b - a + 1) * 60_000).min(3_900_000),
             None => 3_900_000,
         };
+        let auth = Self::docling_auth(&url, machine);
         let mut req = self
             .client
             .post(format!("{}/extract", url.trim_end_matches('/')))
             .header("Content-Type", "application/octet-stream")
             .header("X-Document-Name", header_safe_name(&document_name(name)))
             .timeout(Duration::from_millis(timeout));
+        if let Some(ref header) = auth {
+            req = req.header(reqwest::header::AUTHORIZATION, header);
+        }
         if figures {
             req = req.header("X-Document-Figures", "1");
         }
@@ -513,7 +543,7 @@ impl Engine for HttpEngine {
         }
         let invalid = || EngineError::new("Invalid extraction response; refresh to retry.");
         let (status, body) =
-            self.send_watched(&url, machine, req, DOCLING_REPLY_CAP, Some(bytes))?;
+            self.send_watched(&url, machine, req, DOCLING_REPLY_CAP, Some(bytes), auth)?;
         match status {
             200..=299 => {}
             503 => {
@@ -645,7 +675,7 @@ impl Engine for HttpEngine {
             .header("Content-Type", "application/pdf")
             .timeout(Duration::from_secs(180));
         Some(
-            match self.send_watched(&url, machine, req, cap, Some(bytes)) {
+            match self.send_watched(&url, machine, req, cap, Some(bytes), None) {
                 Err(e) => Err(e),
                 Ok((status, _)) if !(200..300).contains(&status) => Err(EngineError {
                     message: format!("storage returned {status}"),
@@ -688,7 +718,8 @@ impl Engine for HttpEngine {
         if dpi == Some(400) {
             req = req.header("X-OCR-DPI", "400");
         }
-        let (status, body) = self.send_watched(&url, machine, req, OCR_REPLY_CAP, Some(bytes))?;
+        let (status, body) =
+            self.send_watched(&url, machine, req, OCR_REPLY_CAP, Some(bytes), None)?;
         if !(200..300).contains(&status) {
             return Err(EngineError {
                 message: if status == 503 {
@@ -875,7 +906,7 @@ mod tests {
             .unwrap()
             .with_background_control(control.clone());
         let pending = tokio::task::spawn_blocking(move || {
-            engine.send_watched(&url, false, engine.client.post(&url), 1024, None)
+            engine.send_watched(&url, false, engine.client.post(&url), 1024, None, None)
         });
         tokio::time::timeout(Duration::from_secs(2), received)
             .await

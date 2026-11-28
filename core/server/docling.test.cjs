@@ -226,3 +226,32 @@ test('a refusal noevia caused is named as that, and never cached as permanent', 
     (error) => !error.permanent && /noevia sent this document/.test(error.message),
   );
 });
+
+test('#3096: DOCLING_API_KEY is sent as Bearer to the deployment Docling host only, never to another host or when malformed', async () => {
+  const prevUrl = process.env.DOCLING_BASE_URL, prevKey = process.env.DOCLING_API_KEY;
+  try {
+    process.env.DOCLING_BASE_URL = 'http://docling:8031';
+    process.env.DOCLING_API_KEY = 'synthetic-docling-key';
+    const seen = [];
+    const fetchImpl = async (url, init) => {
+      seen.push({ url, headers: init.headers || {} });
+      return { ok: true, text: async () => JSON.stringify({ pages: [{ number: 1, text: 'x' }], total: 1, ranges: true }), json: async () => ({ pages: [{ number: 1, text: 'x' }], total: 1 }) };
+    };
+    await docling.extractDocument('x.pdf', Buffer.from('x'), { fetchImpl });
+    assert.equal(seen.at(-1).headers.Authorization, 'Bearer synthetic-docling-key');
+    await docling.rangesSupported({ fetchImpl, fresh: true });
+    assert.equal(seen.at(-1).headers.Authorization, 'Bearer synthetic-docling-key');
+
+    // Different host (e.g. another machine) must NOT receive the deployment's local DOCLING_API_KEY.
+    await docling.extractDocument('x.pdf', Buffer.from('x'), { url: 'http://192.168.1.50:8031', fetchImpl });
+    assert.equal(seen.at(-1).headers.Authorization, undefined);
+
+    // Malformed key (whitespace/CRLF) is never sent.
+    process.env.DOCLING_API_KEY = 'bad key\r\nInjected: 1';
+    await docling.extractDocument('x.pdf', Buffer.from('x'), { fetchImpl });
+    assert.equal(seen.at(-1).headers.Authorization, undefined);
+  } finally {
+    if (prevUrl === undefined) delete process.env.DOCLING_BASE_URL; else process.env.DOCLING_BASE_URL = prevUrl;
+    if (prevKey === undefined) delete process.env.DOCLING_API_KEY; else process.env.DOCLING_API_KEY = prevKey;
+  }
+});

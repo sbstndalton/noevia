@@ -764,13 +764,31 @@ pub(crate) async fn public_view(
                 .url
                 .filter(|s| !s.trim().is_empty()),
         );
-        effective.insert(
-            "documents".into(),
-            workers
-                .resolve(WorkerKind::Documents)
-                .url
-                .filter(|s| !s.trim().is_empty()),
-        );
+        let doc_resolved = workers.resolve(WorkerKind::Documents);
+        let doc_url = doc_resolved.url.filter(|s| !s.trim().is_empty());
+        if let Some(ref url) = doc_url {
+            let own_doc_host = env("DOCLING_BASE_URL")
+                .as_deref()
+                .map(crate::decision_state::host_of)
+                .unwrap_or_default();
+            let same_host = !doc_resolved.machine
+                || (!own_doc_host.is_empty()
+                    && crate::decision_state::host_of(url) == own_doc_host);
+            if same_host {
+                if let Some(key) = env("DOCLING_API_KEY").and_then(|k| {
+                    let trimmed = k.trim();
+                    ((1..=256).contains(&trimmed.len())
+                        && trimmed.bytes().all(|b| (0x21..=0x7e).contains(&b)))
+                    .then(|| trimmed.to_owned())
+                }) {
+                    auth_headers.insert(
+                        "documents".into(),
+                        vec![("Authorization".into(), format!("Bearer {key}"))],
+                    );
+                }
+            }
+        }
+        effective.insert("documents".into(), doc_url);
 
         // embedding
         let emb_url = app_clone.config.data_dir.as_deref().and_then(|dir| {
