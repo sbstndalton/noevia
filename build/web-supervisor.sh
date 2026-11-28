@@ -28,7 +28,8 @@ set -uo pipefail
 # Alone it runs `noevia-server --ensure-schema` then `--ensure-secrets-key` (either failing stops it,
 # non-zero), then the front with NOEVIA_FRONT_ONLY=1, which only this block ever sets (an inherited value
 # is scrubbed below, so a front beside Node never answers /api/ready without asking Node). More than 5
-# restarts within 60 s ends it non-zero, so Docker's restart policy and health see a crash loop.
+# restarts within 60 s, or more than 10 within 15 min (a slow loop the 30 s backoff keeps under the first cap,
+# noevia#3199), ends it non-zero, so Docker's restart policy and health see a crash loop (crash_cap below).
 strict_switch() { # name -> prints 0 or 1; returns 1 on any other value
   local v
   if [ -z "${!1+set}" ]; then echo 0; return 0; fi
@@ -200,6 +201,29 @@ if [ "$rust_supervisor" = 1 ]; then
     }
   fi
   child_pid="" stopping=0 backoff=1 restarts=()
+  # crash-cap:begin (deploy/tools/test-web-supervisor-native.sh replays this block on synthetic clocks)
+  # Two caps over the restarts of the last 15 min. Fast: at most 5 restarts in any 60 s (an instant crash loop
+  # ends at its 6th start, ~31 s into the backoff). Slow (noevia#3199): at most 10 restarts in any 15 min; a loop
+  # that backs off 30 s, or crashes again within a few minutes of each start, stays under the fast cap forever
+  # but not under this one. A run of 15 min or more is a sustained healthy run: it clears the history, so the
+  # front's next crash is treated as a first one (a run of 60 s or more already resets the backoff to 1 s).
+  # crash_cap <now> <started>: returns 0 and records the restart, 1 at the fast cap, 2 at the slow cap.
+  crash_cap() {
+    local now=$1 started=$2 t fast=0 kept=()
+    [ $((now - started)) -ge 60 ] && backoff=1
+    [ $((now - started)) -ge 900 ] && restarts=()
+    for t in ${restarts[@]+"${restarts[@]}"}; do
+      [ $((now - t)) -lt 900 ] || continue
+      kept+=("$t")
+      [ $((now - t)) -lt 60 ] && fast=$((fast + 1))
+    done
+    restarts=(${kept[@]+"${kept[@]}"})
+    [ "$fast" -ge 5 ] && return 1
+    [ "${#restarts[@]}" -ge 10 ] && return 2
+    restarts+=("$now")
+    return 0
+  }
+  # crash-cap:end
   # A signal can land between a check of $stopping and `child_pid=$!` (the trap then sees no child):
   # every start is followed by stop_if_stopping, which stops what was just started.
   native_stop() {
@@ -233,17 +257,16 @@ if [ "$rust_supervisor" = 1 ]; then
     # A trapped signal interrupts the wait; native_stop has already joined the child.
     [ "$stopping" = 1 ] && break
     wait "$child_pid" 2>/dev/null; child_pid=""
-    # A run of a minute or more counts as healthy: the next crash starts the backoff from 1 s again.
-    [ $((SECONDS - started)) -ge 60 ] && backoff=1
-    # The crash cap: at most 5 restarts in any 60 s; the 6th crash in that window ends the container.
-    now=$SECONDS kept=()
-    for t in ${restarts[@]+"${restarts[@]}"}; do [ $((now - t)) -lt 60 ] && kept+=("$t"); done
-    restarts=(${kept[@]+"${kept[@]}"})
-    if [ "${#restarts[@]}" -ge 5 ]; then
+    # The crash caps (crash_cap): the 6th crash within 60 s, or the 11th within 15 min, ends the container.
+    crash_cap "$SECONDS" "$started"; cap=$?
+    if [ "$cap" = 1 ]; then
       echo "web-supervisor: $child_desc exited ($code); 5 restarts within 60 s, giving up (crash loop)" >&2
       exit 1
     fi
-    restarts+=("$now")
+    if [ "$cap" = 2 ]; then
+      echo "web-supervisor: $child_desc exited ($code); 10 restarts within 15 min, giving up (slow crash loop)" >&2
+      exit 1
+    fi
     echo "web-supervisor: $child_desc exited ($code); restarting in ${backoff}s" >&2
     sleep "$backoff" & child_pid=$!
     stop_if_stopping && break

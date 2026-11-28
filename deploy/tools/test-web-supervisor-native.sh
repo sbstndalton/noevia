@@ -151,6 +151,53 @@ check "crash cap: exits 1 after 5 restarts (6 starts, ~31 s)" '[ $rc -eq 1 ] && 
 check "crash cap: says why" 'grep -q "noevia-server exited (4); 5 restarts within 60 s, giving up (crash loop)" "$work/err"'
 sleep 1.2
 check "crash cap: nothing restarts after it" '[ "$(cat "$work/starts")" = 6 ]'
+# noevia#3199: the crash caps replayed on synthetic clocks (deterministic, no sleeping): the script's own crash_cap
+# block (between its crash-cap markers), driven the way the native loop drives it. sim <run seconds> <max crashes>:
+# a front that runs that long before each crash, the backoff doubling to 30 s; prints "<cap> <starts> <seconds>"
+# (cap 0: still restarting after max crashes).
+cap_src="$(sed -n '/# crash-cap:begin/,/# crash-cap:end/p' "$sup")"
+check "crash cap: the block is found in the script" 'grep -q "^  crash_cap() {" <<<"$cap_src" && grep -q "crash-cap:end" <<<"$cap_src"'
+eval "$cap_src"
+sim() { local run=$1 max=$2 now=1000 started n=0 cap=0
+  restarts=() backoff=1
+  while [ "$n" -lt "$max" ]; do
+    started=$now; n=$((n + 1)); now=$((now + run))
+    crash_cap "$now" "$started"; cap=$?
+    [ "$cap" = 0 ] || break
+    now=$((now + backoff)); backoff=$((backoff * 2)); [ "$backoff" -gt 30 ] && backoff=30
+  done
+  echo "$cap $n $((now - 1000))"
+}
+read -r c n t <<<"$(sim 0 100)"
+check "crash cap (sim): an instant crash loop ends at the fast cap, 6th start, ~31 s" '[ "$c" = 1 ] && [ "$n" = 6 ] && [ "$t" -ge 29 ] && [ "$t" -le 40 ]'
+read -r c n t <<<"$(sim 25 100)"
+check "crash cap (sim): a slow loop (25 s runs, 30 s backoff) never hits the fast cap but ends at the slow cap, 11th start, < 15 min" '[ "$c" = 2 ] && [ "$n" = 11 ] && [ "$t" -lt 900 ]'
+read -r c n t <<<"$(sim 59 100)"
+check "crash cap (sim): a loop of 59 s runs also ends at the slow cap (11th start)" '[ "$c" = 2 ] && [ "$n" = 11 ]'
+read -r c n t <<<"$(sim 70 100)"
+check "crash cap (sim): a front crashing every ~71 s (backoff reset to 1 s each time) ends at the slow cap" '[ "$c" = 2 ] && [ "$n" = 11 ] && [ "$t" -lt 900 ]'
+read -r c n t <<<"$(sim 120 100)"
+check "crash cap (sim): a crash every ~2 min (8 in 15 min) is restarted every time" '[ "$c" = 0 ] && [ "$n" = 100 ]'
+read -r c n t <<<"$(sim 900 50)"
+check "crash cap (sim): a crash after each 15 min run is always restarted" '[ "$c" = 0 ] && [ "$n" = 50 ]'
+# A sustained healthy run clears the history: 9 slow crashes, a 15 min run, then 10 more slow crashes are allowed.
+restarts=() backoff=1; now=1000; caps=""
+for i in $(seq 1 9); do started=$now; now=$((now + 25)); crash_cap "$now" "$started"; caps="$caps$?"; now=$((now + 30)); done
+k9=${#restarts[@]}
+started=$now; now=$((now + 900)); crash_cap "$now" "$started"; healthy=$?; kh=${#restarts[@]}; bh=$backoff
+for i in $(seq 1 9); do started=$now; now=$((now + 25)); crash_cap "$now" "$started"; caps="$caps$?"; now=$((now + 30)); done
+started=$now; now=$((now + 25)); crash_cap "$now" "$started"; last=$?
+check "crash cap (sim): 9 slow crashes are restarted and recorded" '[ "$k9" = 9 ] && [ "${caps:0:9}" = 000000000 ]'
+check "crash cap (sim): a 15 min run clears the history and the backoff (the next crash is a first one)" '[ "$healthy" = 0 ] && [ "$kh" = 1 ] && [ "$bh" = 1 ]'
+check "crash cap (sim): after the healthy run 9 more slow crashes are restarted, the 11th since it trips the slow cap" '[ "${caps:9}" = 000000000 ] && [ "$last" = 2 ]'
+# A run of a minute resets the backoff only; the history (and so the slow cap) stays.
+restarts=(100 200 300) backoff=30; crash_cap 400 330; r=$?
+check "crash cap (sim): a 70 s run resets the backoff to 1 s and keeps the history" '[ "$r" = 0 ] && [ "$backoff" = 1 ] && [ "${#restarts[@]}" = 4 ]'
+# Restarts older than 15 min fall out of the history.
+restarts=(0 10 20 30 40 50 60 70 80) backoff=30; crash_cap 1000 990; r=$?
+check "crash cap (sim): restarts older than 15 min are forgotten" '[ "$r" = 0 ] && [ "${restarts[*]}" = 1000 ]'
+unset -f crash_cap sim
+
 # The SIGTERM race (#3191 residual b): a TERM while a start is under way (here: inside the start id's od,
 # before `child_pid=$!`) still stops the front at once, not at Docker's SIGKILL 10 s later.
 real_od="$(readlink "$work/nonode/od")"
