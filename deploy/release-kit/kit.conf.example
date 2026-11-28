@@ -1,6 +1,8 @@
 # kit.conf for one release (copy beside the scripts as kit.conf; README.md describes every key).
 # Values are paths, ids and SHAs only: never a secret.
 GATE=/mnt/docker/appdata/cowork/release-prep/0123456/gate.sh
+# Approved minimum host MemAvailable in KiB shared by release readiness and cutover checks (#3078; default 10 GiB).
+MIN_AVAILABLE_MEM_KIB=10485760
 FLIPS_DIR=/mnt/docker/appdata/cowork/release-prep/flips
 # The live release (switch.sh binds forward flips to it).
 WEB_VERSION=0123456789abcdef0123456789abcdef01234567

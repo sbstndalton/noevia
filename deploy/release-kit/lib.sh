@@ -18,28 +18,31 @@ log() { echo "[$(date -u +%H:%M:%SZ)] $*"; }
 # without signalling anything; it is KILLed and reaped by pid besides. (A deadline reached in the same instant as the
 # command's own end is the one case left; then it signals the just-ended pid at its deadline, as any timeout would.)
 KIT_BOUND_WATCH='read -r -t "$1" _; [ $? -gt 128 ] || exit 0; echo t > "$3"; d(){ local c; for c in $(pgrep -P "$1"); do d "$c"; echo "$c"; done; }; t=$(d "$2"); kill -TERM -- -"$2" "$2" $t; read -r -t 5 _; kill -KILL -- -"$2" "$2" $t; exit 0'
-KIT_BOUND_LEFT=$(mktemp -u /tmp/kit-bound-left.XXXXXXXX); KIT_BOUND_W=  # name only: created by >> if a survivor is ever recorded (noevia PB25 kit: no temp file per source)
+KIT_BOUND_LEFT=$(mktemp -u /tmp/kit-bound-left.XXXXXXXX); KIT_BOUND_W=; KIT_BOUND_F=  # name only: created by >> if a survivor is ever recorded (noevia PB25 kit: no temp file per source)
+# _kit_real_sleep <seconds>: wall-clock sleep for process reaping/stopping (never hijacked by a fake clock sleep on PATH).
+_kit_real_sleep() { if [ -x /bin/sleep ]; then /bin/sleep "$1"; elif [ -x /usr/bin/sleep ]; then /usr/bin/sleep "$1"; else sleep "$1"; fi; }
 # kit_bound_reap <pid> <seconds>: reaps the child once it has ended; 1 (and no wait) if it still runs at the deadline.
-kit_bound_reap() { local i; for i in $(seq 1 $(($2 * 10))); do [ "$(kit_bound_alive "$1")" = 0 ] && { wait "$1" 2>/dev/null || true; return 0; }; sleep 0.1; done; return 1; }
+kit_bound_reap() { local i; for i in $(seq 1 $(($2 * 10))); do [ "$(kit_bound_alive "$1")" = 0 ] && { wait "$1" 2>/dev/null || true; return 0; }; _kit_real_sleep 0.1; done; return 1; }
 # kit_bound_disarm <watcher>: KILL by pid, reaped within 10 s (else reported), dropped from KIT_BOUND_W.
 kit_bound_disarm() { { kill -KILL "$1"; kit_bound_reap "$1" 10; } 2>/dev/null || echo "bound_watch_unreaped pid=$1" >&2; KIT_BOUND_W=${KIT_BOUND_W// $1/}; }
 kit_bound() {
   local s p w f z q r d= rc=0 n; s=$1; shift; f=$(mktemp); z=$(mktemp -u /tmp/kit-bound-fence.XXXXXXXX)
   mkfifo -m 600 "$z" && exec {q}<>"$z" {r}<"$z" && rm -f "$z" || { rm -f "$z" "$f"; echo "bound_error=fence call=$1" >&2; return 125; }
+  KIT_BOUND_F="$KIT_BOUND_F $f"
   # In a subshell (command substitution) nothing else would stop the command on a TERM/INT to the group (noevia#3094).
   [ "$BASHPID" = "$$" ] || { trap 'set +e; kit_bound_stop; exit 143' TERM; trap 'set +e; kit_bound_stop; exit 130' INT; }
   setsid -w "$@" 5>&- 7>&- 8>&- {q}>&- {r}<&- & p=$!
   bash -c "$KIT_BOUND_WATCH" kit_bound_watch "$s" "$p" "$f" <&$r >/dev/null 2>&1 5>&- 7>&- 8>&- {q}>&- {r}<&- & w=$!
   KIT_BOUND_W="$KIT_BOUND_W $w"; exec {r}<&-
   wait -n -p d "$p" "$w" || rc=$?
-  if [ "$d" = "$p" ] && [ ! -s "$f" ]; then exec {q}>&-; q=; kit_bound_disarm "$w"; [ -s "$f" ] || { rm -f "$f"; return "$rc"; }; fi
+  if [ "$d" = "$p" ] && [ ! -s "$f" ]; then exec {q}>&-; q=; kit_bound_disarm "$w"; [ -s "$f" ] || { rm -f "$f"; KIT_BOUND_F=${KIT_BOUND_F// $f/}; return "$rc"; }; fi
   # The deadline passed: the watcher finishes its KILL (it ends 5 s after its TERM), then the call has 10 s to end.
   [ "$d" = "$w" ] || kit_bound_reap "$w" 10 || true
   [ -z "$q" ] || exec {q}>&-; KIT_BOUND_W=${KIT_BOUND_W// $w/}
   kill -KILL -- -"$p" 2>/dev/null || true
-  [ "$d" = "$p" ] || kit_bound_reap "$p" 10 || echo "bound_unreaped pid=$p state=$(awk '{print $3}' /proc/$p/stat 2>/dev/null)" >&2
-  rm -f "$f"; echo "bound_timeout=${s}s call=$1 ${2:-}" >&2
-  n=$(kit_bound_alive $(pgrep -g "$p")); [ "$n" = 0 ] || { echo "$p" >> "$KIT_BOUND_LEFT"; echo "bound_survivors=$n pgid=$p (outlived KILL; reported, never waited for)" >&2; }
+  [ "$d" = "$p" ] || kit_bound_reap "$p" 10 || echo "bound_unreaped pid=$p state=$(awk '{sub(/^.*\) /,""); print $1}' /proc/$p/stat 2>/dev/null)" >&2
+  rm -f "$f"; KIT_BOUND_F=${KIT_BOUND_F// $f/}; echo "bound_timeout=${s}s call=$1 ${2:-}" >&2
+  n=$(kit_bound_alive $(pgrep -g "$p" 2>/dev/null || true)); [ "$n" = 0 ] || { echo "$p" >> "$KIT_BOUND_LEFT"; echo "bound_survivors=$n pgid=$p (outlived KILL; reported, never waited for)" >&2; }
   return 124
 }
 # kit_bound_stop (noevia#3094): a signal handler's first step, before anything that changes state. Every live background
@@ -50,32 +53,33 @@ kit_bound() {
 # first and not counted as jobs. Prints interrupt_cleanup jobs=<n> below=<b> left=<m> starting=<s> watchers=<w> and returns
 # 1 if any outlived KILL. Nothing to stop: silent, 0.
 kit_bound_uniq() { printf '%s\n' "$@" | sort -un | tr '\n' ' '; }
-kit_bound_desc() { local c; for c in $(pgrep -P "$1"); do kit_bound_desc "$c"; echo "$c"; done; }
-kit_bound_alive() { local p n=0 st; for p in "$@"; do st=$(awk '{print $3}' /proc/$p/stat 2>/dev/null) || continue; [ -n "$st" ] && [ "$st" != Z ] && n=$((n+1)); done; echo $n; }
+kit_bound_desc() { local c; for c in $(pgrep -P "$1" 2>/dev/null || true); do kit_bound_desc "$c"; echo "$c"; done; }
+kit_bound_alive() { local p n=0 st; for p in "$@"; do st=$(awk '{sub(/^.*\) /,""); print $1}' /proc/$p/stat 2>/dev/null) || continue; [ -n "$st" ] && [ "$st" != Z ] && n=$((n+1)); done; echo $n; }
 kit_bound_stop() {
   local j g= s= t= a p i n wn=0 kw=
   j=$(jobs -p 2>/dev/null) || j=
   for p in $j; do [ "$(kit_bound_alive "$p")" = 0 ] && continue
     case " $KIT_BOUND_W " in *" $p "*) kill -KILL "$p" 2>/dev/null; wn=$((wn+1)); kw="$kw $p"; continue;; esac
-    if [ "$(awk '{print $5}' /proc/$p/stat 2>/dev/null)" = "$p" ]; then g="$g $p"; else s="$s $p"; fi; done
-  if [ -s "$KIT_BOUND_LEFT" ]; then for p in $(sort -u "$KIT_BOUND_LEFT"); do [ -z "$(pgrep -g "$p")" ] || g="$g $p"; done; fi
+    if [ "$(awk '{sub(/^.*\) /,""); print $3}' /proc/$p/stat 2>/dev/null)" = "$p" ]; then g="$g $p"; else s="$s $p"; fi; done
+  if [ -s "$KIT_BOUND_LEFT" ]; then for p in $(sort -u "$KIT_BOUND_LEFT"); do [ -z "$(pgrep -g "$p" 2>/dev/null || true)" ] || g="$g $p"; done; fi
   for p in $kw; do kit_bound_reap "$p" 2 2>/dev/null || true; done; KIT_BOUND_W=
+  if [ -n "${KIT_BOUND_F:-}" ]; then rm -f $KIT_BOUND_F 2>/dev/null || true; KIT_BOUND_F=; fi
   [ -n "$g$s" ] || return 0
   g=$(kit_bound_uniq $g); s=$(kit_bound_uniq $s)
   for p in $s; do t="$t $(kit_bound_desc "$p" | tr '\n' ' ')"; kill -KILL "$p" 2>/dev/null; kill -KILL -- -"$p" 2>/dev/null; done
-  for p in $g; do t="$t $(kit_bound_desc "$p" | tr '\n' ' ') $(pgrep -g "$p" | tr '\n' ' ')"; done
+  for p in $g; do t="$t $(kit_bound_desc "$p" | tr '\n' ' ') $(pgrep -g "$p" 2>/dev/null | tr '\n' ' ')"; done
   t=$(kit_bound_uniq $t); a=$(kit_bound_uniq $g $s $t)
   for p in $g; do kill -TERM -- -"$p" 2>/dev/null; done; kill -TERM $g $t 2>/dev/null
-  for i in $(seq 1 50); do [ "$(kit_bound_alive $a)" = 0 ] && break; sleep 0.1; done
+  for i in $(seq 1 50); do [ "$(kit_bound_alive $a)" = 0 ] && break; _kit_real_sleep 0.1; done
   for p in $g $s; do kill -KILL -- -"$p" 2>/dev/null; done; kill -KILL $g $s $t 2>/dev/null
-  for i in $(seq 1 50); do [ "$(kit_bound_alive $a)" = 0 ] && break; sleep 0.1; done
+  for i in $(seq 1 50); do [ "$(kit_bound_alive $a)" = 0 ] && break; _kit_real_sleep 0.1; done
   for p in $g $s; do [ "$(kit_bound_alive "$p")" = 0 ] && { wait "$p" 2>/dev/null || true; }; done
   n=$(kit_bound_alive $a)
   echo "interrupt_cleanup jobs=$(wc -w <<<"$g $s") below=$(( $(wc -w <<<"$a") - $(wc -w <<<"$g $s") )) left=$n starting=$(wc -w <<<"$s") watchers=$wn $(date -u +%TZ)"; [ "$n" = 0 ]
 }
 
 # Every key a kit.conf may hold (one kit.conf serves every script of a release kit; README.md describes each).
-KIT_CONF_KEYS="APPDATA FW_HOOK FW_LIST_FILE COMPOSE_DIR PROJECT FLIPS_DIR GATE WEB EGRESS WEB_URL WEB_ANCHOR_KEY WEB_VERSION WEB_IMAGE RELEASE_ID RELEASE_VERSION ROLLBACK_VERSION ROLLBACK_IMAGE RELEASE_KEYS PREFLIGHT_FILES TARGET_TREE DIARY DIARY_VERSION DIARY_IMAGE DIARY_OLD_TAG DIARY_OLD_IMAGE DIARY_STATE DIARY_FLIPS_DIR BACKUP_ROOT DIARY_BACKUP_PREFIX DIARY_HEALTH_URL"
+KIT_CONF_KEYS="APPDATA FW_HOOK FW_LIST_FILE COMPOSE_DIR PROJECT FLIPS_DIR GATE MIN_AVAILABLE_MEM_KIB WEB EGRESS WEB_URL WEB_ANCHOR_KEY WEB_VERSION WEB_IMAGE RELEASE_ID RELEASE_VERSION ROLLBACK_VERSION ROLLBACK_IMAGE RELEASE_KEYS PREFLIGHT_FILES TARGET_TREE DIARY DIARY_VERSION DIARY_IMAGE DIARY_OLD_TAG DIARY_OLD_IMAGE DIARY_STATE DIARY_FLIPS_DIR BACKUP_ROOT DIARY_BACKUP_PREFIX DIARY_HEALTH_URL"
 # kit_conf <file>: reads KEY=VALUE lines of a kit.conf (never sourced: no shell runs from it) into
 # CONF_<KEY> variables. Blank lines and # comments are skipped; an unknown key, a repeated key or a value with a
 # character outside [A-Za-z0-9_./:@+,-] is refused, so a path or id can never carry a command.
@@ -115,6 +119,22 @@ kit_running() {
     for (i = 2; i <= NF; i++) { if ($i == "-c") next; if ($i == "-o" || $i == "+o" || $i == "-O" || $i == "+O" || $i == "--rcfile" || $i == "--init-file") { i++; continue } if ($i !~ /^[-+]/) break }
     if (i > NF) next; b = $i; sub(/^.*\//, "", b); if (index(names, " " b " ")) n++
   } END { print n + 0 }'
+}
+# kit_proc_script <pid> (#3081): basename of the shell script <pid> is running, matching kit_running's option rules
+# (argv[0] must be a shell, -c is refused, shell option arguments are skipped). Returns 1 with no output otherwise.
+kit_proc_script() {
+  local pid=${1:-}
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [ -r "/proc/$pid/cmdline" ] || return 1
+  tr '\0' '\n' <"/proc/$pid/cmdline" | awk '
+    NR == 1 { if ($0 !~ /(^|\/)(ba|da)?sh$/) exit 1; next }
+    skip { skip = 0; next }
+    $0 == "-c" { exit 1 }
+    $0 == "-o" || $0 == "+o" || $0 == "-O" || $0 == "+O" || $0 == "--rcfile" || $0 == "--init-file" { skip = 1; next }
+    $0 == "--" { endopts = 1; next }
+    !endopts && $0 ~ /^[-+]/ { next }
+    { sub(/^.*\//, ""); print; found = 1; exit 0 }
+    END { if (!found) exit 1 }
+  '
 }
 
 # .env helpers. env_get <file> <key>: the value of the first KEY= line, or '-' when there is none.
@@ -649,3 +669,69 @@ kit_switch_swk() {
   printf '%s\n' "$swk"
 }
 
+# Single source of truth for the release readiness and cutover available-memory floor (#3078).
+# 10 GiB = 10485760 KiB; override per release only via MIN_AVAILABLE_MEM_KIB in kit.conf.
+KIT_MIN_MEM_AVAILABLE_KIB=10485760
+
+# kit_mem_floor_kib [kit.conf]: prints the approved available-memory floor in KiB; fails closed on invalid config.
+kit_mem_floor_kib() {
+  local conf=${1:-} v
+  if [ -n "$conf" ]; then
+    v=$(kit_conf "$conf" >/dev/null && printf '%s' "${CONF_MIN_AVAILABLE_MEM_KIB:-$KIT_MIN_MEM_AVAILABLE_KIB}") || return 1
+  else
+    v=${CONF_MIN_AVAILABLE_MEM_KIB:-$KIT_MIN_MEM_AVAILABLE_KIB}
+  fi
+  [[ "$v" =~ ^[1-9][0-9]*$ ]] || { echo "mem_floor_error=invalid_floor" >&2; return 1; }
+  printf '%s\n' "$v"
+}
+
+# kit_mem_available_kib [meminfo-path]: prints MemAvailable in KiB from /proc/meminfo (or path); fails closed if unreadable.
+kit_mem_available_kib() {
+  local mi=${1:-/proc/meminfo} v
+  [ -f "$mi" ] && [ -r "$mi" ] || return 1
+  v=$(awk '$1 == "MemAvailable:" && $2 ~ /^[0-9]+$/ && (NF == 2 || $3 == "kB") { print $2; found = 1; exit } END { if (!found) exit 1 }' "$mi" 2>/dev/null) || return 1
+  [[ "$v" =~ ^[0-9]+$ ]] || return 1
+  printf '%s\n' "$v"
+}
+
+# kit_check_mem_floor [stage] [kit.conf] [meminfo-path]: checks MemAvailable >= approved floor (#3078).
+# Exit 0 at/above floor, 2 below floor, 3 unreadable meminfo or invalid floor. Never prints secrets.
+kit_check_mem_floor() {
+  local stage=${1:-readiness} conf=${2:-} mi=${3:-/proc/meminfo} floor avail
+  floor=$(kit_mem_floor_kib "$conf" 2>/dev/null) || { echo "mem_floor=REFUSED stage=$stage reason=floor_unreadable"; return 3; }
+  avail=$(kit_mem_available_kib "$mi" 2>/dev/null) || { echo "mem_floor=REFUSED stage=$stage reason=meminfo_unreadable floor_kib=$floor"; return 3; }
+  if [ "$avail" -ge "$floor" ]; then
+    echo "mem_floor=ok stage=$stage avail_kib=$avail floor_kib=$floor"
+    return 0
+  fi
+  echo "mem_floor=FAIL stage=$stage avail_kib=$avail floor_kib=$floor"
+  return 2
+}
+
+# kit_cutover_diagnostics <backup-dir> <web-container> <project> <key-dir> [timeout-s] (#3085):
+# Bounded, best-effort post-commit diagnostics for a cutover's rollback() handler. Every runtime call runs under kit_bound
+# so a stalled container runtime cannot hang recovery before rollback-web.sh starts. Repeats any bound_timeout /
+# bound_survivors / bound_unreaped lines from up-web.out and models-check.out as call_report lines. Never prints key contents.
+kit_cutover_diagnostics() {
+  local bdir=$1 web=$2 proj=$3 kd=$4 t=${5:-30} c=${KIT_ROLLBACK_BOUND_CAP:-} l out_insp rc
+  [[ "$t" =~ ^[1-9][0-9]*$ ]] || t=30
+  [[ "$c" =~ ^[1-9][0-9]*$ ]] && [ "$c" -lt "$t" ] && t=$c
+  rc=0
+  if l=$(kit_bound "$t" docker ps -aq); then
+    if [ -z "$l" ]; then : >"$bdir/identity-failed.txt"
+    else
+      if out_insp=$(kit_bound "$t" docker inspect --format '{{.Name}} {{.Id}} {{.Image}} {{.State.StartedAt}} {{.State.Status}} {{.RestartCount}} {{index .Config.Labels "com.docker.compose.project"}}' $l 2>&1); then
+        awk -v p="$proj" '$7 == p || index($1, "/" p "-") == 1' <<<"$out_insp" | cut -d' ' -f1-6 | sort >"$bdir/identity-failed.txt"
+      else
+        rc=$?; printf '%s\n' "$out_insp" >"$bdir/identity-failed.txt"
+      fi
+    fi
+  else rc=$?; fi
+  [ "$rc" = 0 ] || echo "diag_identity_failed rc=$rc"
+  rc=0; kit_bound "$t" docker logs --tail 400 "$web" >"$bdir/web-failed.log" 2>&1 || rc=$?
+  [ "$rc" = 0 ] || echo "diag_web_logs_failed rc=$rc"
+  rc=0; kit_bound "$t" bash -c 'cd "$1" && find . -printf "%P\t%y\t%U:%G\t%m\t%n\t%s\n" | LC_ALL=C sort' kdstat "$kd" >"$bdir/keydir-failed.stat" 2>&1 || rc=$?
+  [ "$rc" = 0 ] || echo "diag_keydir_failed rc=$rc"
+  grep -hE '^bound_(timeout|survivors|unreaped)' "$bdir/up-web.out" "$bdir/models-check.out" 2>/dev/null | sed 's/^/call_report /' | cut -c1-200 || true
+  return 0
+}

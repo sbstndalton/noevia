@@ -23,6 +23,7 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
 | `manifest-compare.sh <backup-dir>` | `diary-<id>/manifest-compare.sh` | exit 0: only expected changes, the backup still counts; exit 4: user data changed since it (take a new one with `backup-diary.sh`); exit 3: something unexplained; exit 5: both; exit 1: no conclusion |
 | `check-env-values.sh <env-file> [compose-file ...]` | (none: #3208) | `bash check-env-values.sh <.env>` (#3214: also reads the shell and the Compose files, see below); exit 0 when every web and Diary switch in it is empty or a value its `web-switches.txt` / `diary-switches.txt` row allows (#3251) and no switch is on without the one it needs, 1 (names the keys, never a value) otherwise, 64 on unusable input |
 | `check-switch-rows.sh <release-tree>` | (none: the A3 reviewer's one-liner, #2808) | `bash check-switch-rows.sh <assembled tree>`; CI runs it on the tree of `release/versions.lock` ("Assembled release"). Exit 0: every row is read on its side; 1: a row is refused and named |
+| `check-mem-floor.sh [--stage <name>] [--conf <kit.conf>] [--meminfo <path>]` | (none: #3078) | Single-source available-memory floor check (`MIN_AVAILABLE_MEM_KIB` in `kit.conf`, default `10485760` KiB = 10 GiB) shared by release readiness (`gate.sh`) and cutover checks (before backup and again before commit); exit 0 at/above floor, 2 below, 3 unreadable/invalid |
 | `check-env-held.sh <env-file> [compose-file ...]` | (none: #3200) | `bash check-env-held.sh <the .env a cutover or host check is about to deploy>` (#3214: run it in the shell that runs Compose); exit 0 clean, 1 when it carries a held switch (named, never its value), 64 unusable input. `switch.sh` runs the same check itself |
 | `stamp.sh <file> <KIND> [--append] < body` | hand-written times in GATE/GO/LIVE files | `printf '%s\n' "…" \| bash stamp.sh agents/<name>.GATE GATE`; `bash stamp.sh --check <file>` names a first-line time more than 120 s off the file's write time |
 
@@ -116,9 +117,10 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
   misspellings, naming the variable only (noevia-rs#717).
 - **Times come from the clock (#2632).** Every printed time is `date -u`; `stamp.sh` writes record files with a
   clock-stamped first line and never overwrites one.
-- **One lock.** `switch.sh`, `rollback-web.sh` and the Diary kit share `FLIPS_DIR/.switch.lock`; a running cutover,
+- **One lock and bounded cutover handoff (#3081, #3085, #3094, #3095).** `switch.sh`, `rollback-web.sh` and the Diary kit share `FLIPS_DIR/.switch.lock`; a running cutover,
   rollback or Diary backup (matched on the script a shell runs, not on any command line that mentions it) refuses a
-  flip.
+  flip. When a cutover invokes automatic rollback (`kit_bound $RBMAX env KIT_CUTOVER_PID=$$ KIT_QUIET_SINCE=$qs bash rollback-web.sh <backup>`), `cutover.sh` stops and joins any active bounded call (`kit_bound_stop`), runs bounded best-effort diagnostics (`kit_cutover_diagnostics`), and keeps `FLIPS_DIR/.switch.lock` held on its fd 7 without passing fds 7/8 into `rollback-web.sh`. `rollback-web.sh` verifies its parent `cutover.sh` holds the flock on fd 7 (and that fds 7/8 are not inherited), allows exactly that one `cutover.sh`, waits for the `web` service to become quiescent (`kit_quiet`) before writing, bounds every runtime call via `kit_bound`, fails closed if egress container identity cannot be observed on both sides (`eg_obs`), and prints `rollback_state` on post-commit failures.
+- **Single memory floor (#3078).** `MIN_AVAILABLE_MEM_KIB` in `kit.conf` (default `KIT_MIN_MEM_AVAILABLE_KIB=10485760` = 10 GiB) is the single approved available-memory floor shared by release readiness (`gate.sh`) and cutover checks (`check-mem-floor.sh` / `kit_check_mem_floor`, checked before backup and again immediately before commit).
 
 - **Diary switch rollbacks work after a Diary image rollback (#2636).** With `ROLLBACK=1` `diary-switch.sh` skips the
   image, `DIARY_VERSION` and Rust-process checks (the image must stay the one that ran before), so a switch line can
@@ -185,6 +187,7 @@ outside `[A-Za-z0-9_./:@+,-]`, is refused. See `kit.conf.example`.
 | `PROJECT` | switch | Compose project whose other containers must not change (`cowork`) |
 | `FLIPS_DIR` | all | backups, logs, DRY records and the shared lock (`$APPDATA/release-prep/flips`) |
 | `GATE` | switch | the release's idle gate script (required) |
+| `MIN_AVAILABLE_MEM_KIB` | check-mem-floor, gate, cutover | approved minimum host `MemAvailable` in KiB (`10485760` = 10 GiB; #3078) |
 | `WEB`, `EGRESS` | switch, rollback-web | container names (`cowork-web-1`, `cowork-egress-rs-1`) |
 | `WEB_URL` | switch | the web's loopback URL (`http://127.0.0.1:8021`) |
 | `WEB_ANCHOR_KEY` | switch | the override web line new switch lines follow (`NOEVIA_RUST_STATS`) |

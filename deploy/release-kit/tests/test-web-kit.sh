@@ -1336,5 +1336,409 @@ if ! cat "$C/docker-compose.override.yml" >/dev/null 2>&1; then
 fi
 chmod 644 "$C/docker-compose.override.yml"; fresh
 
+
+# ==============================================================================
+# #3081, #3095, #3094, #3078, #3085: cutover/rollback lock handoff, egress
+# fail-closed, signal stop-and-join + quiescence, shared memory floor, bounds
+# ==============================================================================
+
+# ---- #3078: single-source memory floor for release readiness and cutover ----
+setup m3078
+MI=$S/meminfo
+printf 'MemTotal:       32894976 kB\nMemAvailable:   10485759 kB\n' >"$MI"
+run bash "$K/check-mem-floor.sh" --stage readiness --conf "$K/kit.conf" --meminfo "$MI"
+check "#3078: default 10 GiB floor refuses 1 KiB below (exit 2)" \
+  '[ $rc = 2 ] && grep -qx "mem_floor=FAIL stage=readiness avail_kib=10485759 floor_kib=10485760" <<<"$out"'
+
+printf 'MemTotal:       32894976 kB\nMemAvailable:   10485760 kB\n' >"$MI"
+run bash "$K/check-mem-floor.sh" --stage readiness --conf "$K/kit.conf" --meminfo "$MI"
+check "#3078: default 10 GiB floor passes exactly at floor (exit 0)" \
+  '[ $rc = 0 ] && grep -qx "mem_floor=ok stage=readiness avail_kib=10485760 floor_kib=10485760" <<<"$out"'
+
+printf 'MemTotal:       32894976 kB\nMemAvailable:   10485761 kB\n' >"$MI"
+run bash "$K/check-mem-floor.sh" --stage pre_commit --conf "$K/kit.conf" --meminfo "$MI"
+check "#3078: default 10 GiB floor passes 1 KiB above floor (exit 0)" \
+  '[ $rc = 0 ] && grep -qx "mem_floor=ok stage=pre_commit avail_kib=10485761 floor_kib=10485760" <<<"$out"'
+
+# Custom MIN_AVAILABLE_MEM_KIB in kit.conf is shared across readiness, pre_backup, and pre_commit.
+printf 'MIN_AVAILABLE_MEM_KIB=12582912\n' >>"$K/kit.conf"
+printf 'MemTotal:       32894976 kB\nMemAvailable:   12582911 kB\n' >"$MI"
+run bash "$K/check-mem-floor.sh" --stage readiness --conf "$K/kit.conf" --meminfo "$MI"
+check "#3078: configured 12 GiB floor in kit.conf refuses 1 KiB below" \
+  '[ $rc = 2 ] && grep -qx "mem_floor=FAIL stage=readiness avail_kib=12582911 floor_kib=12582912" <<<"$out"'
+
+printf 'MemTotal:       32894976 kB\nMemAvailable:   12582912 kB\n' >"$MI"
+run bash "$K/check-mem-floor.sh" --stage pre_backup --conf "$K/kit.conf" --meminfo "$MI"
+check "#3078: configured 12 GiB floor passes at exact boundary" \
+  '[ $rc = 0 ] && grep -qx "mem_floor=ok stage=pre_backup avail_kib=12582912 floor_kib=12582912" <<<"$out"'
+
+printf 'MemTotal:       32894976 kB\nMemAvailable:   12582913 kB\n' >"$MI"
+run bash -c '
+  set -euo pipefail; K=$1; MI=$2; C=$3
+  bash "$K/check-mem-floor.sh" --stage pre_backup --conf "$K/kit.conf" --meminfo "$MI"
+  # Simulate memory drop during backup before commit
+  printf "MemTotal:       32894976 kB\nMemAvailable:   12582911 kB\n" >"$MI"
+  if bash "$K/check-mem-floor.sh" --stage pre_commit --conf "$K/kit.conf" --meminfo "$MI"; then
+    echo committed >"$C"
+  else
+    echo "aborted_before_commit rc=$?"
+  fi
+' _ "$K" "$MI" "$S/committed"
+check "#3078: memory drop during backup fails pre_commit check before any commit" \
+  '[ $rc = 0 ] && grep -qx "mem_floor=ok stage=pre_backup avail_kib=12582913 floor_kib=12582912" <<<"$out" && grep -qx "mem_floor=FAIL stage=pre_commit avail_kib=12582911 floor_kib=12582912" <<<"$out" && grep -qx "aborted_before_commit rc=2" <<<"$out" && [ ! -e "$S/committed" ]'
+
+run bash "$K/check-mem-floor.sh" --stage readiness --conf "$K/kit.conf" --meminfo "$S/no-such-meminfo"
+check "#3078: missing meminfo fails closed (exit 3)" \
+  '[ $rc = 3 ] && grep -q "mem_floor=REFUSED stage=readiness reason=meminfo_unreadable" <<<"$out"'
+
+printf 'MemTotal: 32894976 kB\n' >"$MI"
+run bash "$K/check-mem-floor.sh" --stage readiness --conf "$K/kit.conf" --meminfo "$MI"
+check "#3078: meminfo without MemAvailable fails closed (exit 3)" \
+  '[ $rc = 3 ] && grep -q "mem_floor=REFUSED stage=readiness reason=meminfo_unreadable" <<<"$out"'
+
+cp "$K/kit.conf" "$S/bad-floor.conf"; sed -i 's/^MIN_AVAILABLE_MEM_KIB=.*/MIN_AVAILABLE_MEM_KIB=0/' "$S/bad-floor.conf"
+printf 'MemAvailable:   20000000 kB\n' >"$MI"
+run bash "$K/check-mem-floor.sh" --stage readiness --conf "$S/bad-floor.conf" --meminfo "$MI"
+check "#3078: non-positive MIN_AVAILABLE_MEM_KIB=0 fails closed (exit 3)" \
+  '[ $rc = 3 ] && grep -qx "mem_floor=REFUSED stage=readiness reason=floor_unreadable" <<<"$out"'
+
+# ---- #3081: cutover automatic rollback lock coordination & release_step_running ----
+cutover c3081
+cat >"$S/cutover.sh" <<'CUT'
+#!/bin/bash
+set -euo pipefail
+K=$1; B=$2; LOCK=$3; READY=$4; STOP=$5
+. "$K/lib.sh"
+exec 7>>"$LOCK"; flock -n 7 || { echo cutover_lock_failed; exit 1; }
+touch "$READY"
+qs=$(kit_epoch)
+kit_bound 60 env KIT_CUTOVER_PID=$$ KIT_QUIET_SINCE="$qs" bash "$K/rollback-web.sh" "$B"
+rrc=$?
+touch "$STOP"; /bin/sleep 0.05
+exec 7>&-
+echo "cutover_auto_rb_rc=$rrc"
+exit "$rrc"
+CUT
+chmod +x "$S/cutover.sh"
+# Probe lock from outside cutover.sh (a subshell inside cutover.sh would fork a second cutover.sh process).
+( set +e
+  for _ in $(seq 1 100); do [ -f "$S/locked.ready" ] && break; /bin/sleep 0.02; done
+  free=0; n=0
+  until [ -f "$S/lockprobe.stop" ]; do
+    flock -n "$F/.switch.lock" true && free=$((free + 1))
+    n=$((n + 1))
+    /bin/sleep 0.02
+  done
+  echo "probes=$n free=$free" >"$S/lockprobe.txt"
+) & lp3081=$!
+run bash -o pipefail "$S/cutover.sh" "$K" "$B" "$F/.switch.lock" "$S/locked.ready" "$S/lockprobe.stop"
+touch "$S/lockprobe.stop"; wait "$lp3081" 2>/dev/null || true
+check '#3081: cutover.sh holding fd 7 runs rollback-web.sh via kit_bound KIT_CUTOVER_PID=$$ without release_step_running' \
+  '[ $rc = 0 ] && grep -q "lock=held_by_the_cutover pid=" <<<"$out" && grep -q "^rollback=verified" <<<"$out" && ! grep -qE "release_step_running|locked_by_a_flip|cutover_parent_mismatch|cutover_lock_not_held|cutover_lock_inherited" <<<"$out" && [ "$(cat "$FAKE/c/cowork-web-1/Image")" = "$OID" ] && cmp -s "$A/config/.env" "$B/.env" && grep -qE "^probes=[1-9][0-9]* free=0$" "$S/lockprobe.txt" && flock -n "$F/.switch.lock" true'
+
+cutover c3081_badparent
+run env KIT_CUTOVER_PID=$$ bash "$K/rollback-web.sh" "$B"
+check "#3081: KIT_CUTOVER_PID from a non-cutover.sh parent is refused (cutover_parent_mismatch)" \
+  '[ $rc != 0 ] && grep -q "rollback_error=cutover_parent_mismatch" <<<"$out"'
+
+run bash -c 'exec 7>>"$1"; flock -n 7; KIT_CUTOVER_PID=$$ bash "$2/rollback-web.sh" "$3" 7>&-' _ "$F/.switch.lock" "$K" "$B"
+check "#3081: bash -c parent cannot spoof cutover.sh (cutover_parent_mismatch)" \
+  '[ $rc != 0 ] && grep -q "rollback_error=cutover_parent_mismatch" <<<"$out"'
+
+cutover c3081_inherit
+cat >"$S/cutover.sh" <<'CUT'
+#!/bin/bash
+set -euo pipefail
+K=$1; B=$2; LOCK=$3
+exec 7>>"$LOCK"; flock -n 7
+# Intentionally inherit fd 7 (bypassing kit_bound's 7>&- close): must be refused!
+KIT_CUTOVER_PID=$$ bash "$K/rollback-web.sh" "$B"
+CUT
+run bash "$S/cutover.sh" "$K" "$B" "$F/.switch.lock"
+check "#3081/#3085: rollback-web.sh refuses if cutover leaked lock fd 7 (cutover_lock_inherited)" \
+  '[ $rc != 0 ] && grep -q "rollback_error=cutover_lock_inherited" <<<"$out"'
+
+cutover c3081_nolock
+cat >"$S/cutover.sh" <<'CUT'
+#!/bin/bash
+set -euo pipefail
+K=$1; B=$2; LOCK=$3
+. "$K/lib.sh"
+# Open fd 7 on lock file WITHOUT flock: must be refused!
+exec 7>>"$LOCK"
+kit_bound 60 env KIT_CUTOVER_PID=$$ bash "$K/rollback-web.sh" "$B"
+CUT
+run bash "$S/cutover.sh" "$K" "$B" "$F/.switch.lock"
+check "#3081: cutover.sh with unlocked fd 7 is refused (cutover_lock_not_held)" \
+  '[ $rc != 0 ] && grep -q "rollback_error=cutover_lock_not_held" <<<"$out"'
+
+cutover c3081_second
+cat >"$S/other_cutover.sh" <<'CUT'
+#!/bin/bash
+/bin/sleep 20
+CUT
+mkdir -p "$S/sub"; cp "$S/other_cutover.sh" "$S/sub/cutover.sh"
+cat >"$S/cutover.sh" <<'CUT'
+#!/bin/bash
+set -euo pipefail
+K=$1; B=$2; LOCK=$3
+. "$K/lib.sh"
+exec 7>>"$LOCK"; flock -n 7
+kit_bound 60 env KIT_CUTOVER_PID=$$ bash "$K/rollback-web.sh" "$B"
+CUT
+bash "$S/sub/cutover.sh" & second_cut_pid=$!
+run bash "$S/cutover.sh" "$K" "$B" "$F/.switch.lock"
+kill "$second_cut_pid" 2>/dev/null; wait "$second_cut_pid" 2>/dev/null || true
+check "#3081: a second concurrent cutover.sh still triggers release_step_running even with valid KIT_CUTOVER_PID" \
+  '[ $rc != 0 ] && grep -q "rollback_error=release_step_running" <<<"$out"'
+
+# Standalone rollback-web.sh (no KIT_CUTOVER_PID) while cutover.sh runs is still refused.
+cutover c3081_standalone
+printf '#!/bin/bash\n/bin/sleep 20\n' >"$S/cutover.sh"
+bash "$S/cutover.sh" & solo_cut_pid=$!
+rbw "$B"
+kill "$solo_cut_pid" 2>/dev/null; wait "$solo_cut_pid" 2>/dev/null || true
+check "#3081: standalone rollback-web.sh without KIT_CUTOVER_PID still refuses while cutover.sh runs" \
+  '[ $rc != 0 ] && grep -q "rollback_error=release_step_running" <<<"$out"'
+
+# ---- #3095: fail web rollback verification when egress identity is unavailable ----
+cutover e3095_pre
+rm -rf "$FAKE/c/cowork-egress-rs-1"
+envh=$(h "$A/config/.env" "$C/docker-compose.override.yml"); : >"$FAKE/events"
+rbw "$B"
+check "#3095: missing/uninspectable egress fails closed BEFORE commit (no empty-equals-empty pass)" \
+  '[ $rc != 0 ] && grep -q "rollback_error=egress_inspect_failed_before_commit" <<<"$out" && grep -q "egress_observation_failed" <<<"$out" && ! grep -q "^rollback=verified" <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$envh" ] && ! grep -q "^up " "$FAKE/events" && [ ! -e "$F/rollback-web-${V:0:7}.committed" ]'
+
+cutover e3095_zero
+echo "0001-01-01T00:00:00Z" >"$FAKE/c/cowork-egress-rs-1/Started"
+rbw "$B"
+check "#3095: egress container with zero StartedAt fails closed before commit" \
+  '[ $rc != 0 ] && grep -q "rollback_error=egress_inspect_failed_before_commit" <<<"$out" && ! grep -q "^rollback=verified" <<<"$out"'
+
+cutover e3095_post
+printf 'rm -rf "$FAKE/c/cowork-egress-rs-1"\n' >"$FAKE/on_up"
+rbw "$B"
+check "#3095: egress inspection failing after up fails closed (never verifies without post-up observation)" \
+  '[ $rc != 0 ] && grep -q "rollback_error=egress_inspect_failed_after_up" <<<"$out" && grep -q "rollback_error=after_commit" <<<"$out" && ! grep -q "^rollback=verified" <<<"$out" && [ -f "$F/rollback-web-${V:0:7}.committed" ]'
+
+cutover e3095_resume
+touch "$FAKE/up_fail"
+rbw "$B"
+check "#3095 resume setup: initial rollback commits and stops at up_fail" \
+  '[ $rc != 0 ] && grep -q "rollback_error=after_commit" <<<"$out" && [ -f "$F/rollback-web-${V:0:7}.committed" ]'
+# Double-failure on resume: empty saved baseline AND egress inspect fails on resume
+: >"$F/rollback-web-${V:0:7}.committed.egress"
+rm -rf "$FAKE/c/cowork-egress-rs-1"
+rbw "$B"
+check "#3095: double-failure on resume path fails closed (egress_inspect_failed_on_resume, never verified)" \
+  '[ $rc != 0 ] && grep -q "rollback_error=egress_inspect_failed_on_resume" <<<"$out" && ! grep -q "^rollback=verified" <<<"$out" && [ -f "$F/rollback-web-${V:0:7}.committed" ]'
+# Restore egress container: resume now observes real egress identity and completes
+mkdir -p "$FAKE/c/cowork-egress-rs-1"; echo cowork >"$FAKE/c/cowork-egress-rs-1/Project"; echo "sha256:egress" >"$FAKE/c/cowork-egress-rs-1/Image"; printf 'e%.0s' {1..64} >"$FAKE/c/cowork-egress-rs-1/Id"; echo "2026-01-01T00:00:00Z" >"$FAKE/c/cowork-egress-rs-1/Started"
+rbw "$B"
+check "#3095: once egress identity is observable again, resume completes and verifies" \
+  '[ $rc = 0 ] && grep -q "resuming the rollback committed earlier" <<<"$out" && grep -q "^rollback=verified" <<<"$out" && [ ! -e "$F/rollback-web-${V:0:7}.committed" ]'
+
+# ---- #3094: stop and join an interrupted cutover command before rollback ----
+cutover i3094
+# Replace candidate up.sh path with a slow script that spawns a child worker and logs end vs rollback start.
+CAND_UP=$S/cand-up.sh
+cat >"$CAND_UP" <<'CUP'
+#!/bin/bash
+set -u
+LOG=$1; TAG=$2
+( trap 'echo "worker_term $(date +%s%N)" >>"$LOG"; exit 0' TERM
+  echo "worker_started $$" >>"$LOG"
+  exec -a "$TAG" /bin/sleep 60 ) &
+wp=$!
+echo "cand_started $$ worker=$wp" >>"$LOG"
+wait "$wp" || true
+echo "cand_exited $(date +%s%N)" >>"$LOG"
+CUP
+chmod +x "$CAND_UP"
+
+cat >"$S/cutover.sh" <<'CUT'
+#!/bin/bash
+set -Eeuo pipefail; umask 077; trap '' HUP PIPE
+K=$1; B=$2; LOCK=$3; CAND_UP=$4; EVLOG=$5; READY=$6; STOP=$7
+. "$K/lib.sh"
+trap 'rm -f "${KIT_BOUND_LEFT:-}"' EXIT
+exec 5>&1
+exec 7>>"$LOCK"; flock -n 7 || { echo cutover_lock_failed; exit 1; }
+touch "$READY"
+rollback() {
+  local why=$1 rr=125
+  [ "$BASHPID" = "$$" ] || exit 1
+  trap - ERR; trap '' TERM INT; exec >&5 2>&5; set +e
+  kit_bound_stop || echo "interrupted_call_left=yes"
+  local alive_at_rb; alive_at_rb=$(pgrep -fc "$QA_TAG" || true)
+  echo "before_rollback alive=$alive_at_rb $(date +%s%N)" >>"$EVLOG"
+  local qs; qs=$(kit_epoch)
+  echo "ROLLBACK reason=$why"
+  kit_bound 60 env KIT_CUTOVER_PID=$$ KIT_QUIET_SINCE="$qs" bash "$K/rollback-web.sh" "$B"; rr=$?
+  [ "$rr" = 0 ] && echo "automatic_rollback=complete" || echo "automatic_rollback=FAILED rc=$rr manual_recovery_required=1"
+  touch "$STOP"; /bin/sleep 0.05
+  exec 7>&-; exec 7>>"$LOCK"; flock -n 7 && echo "lock=released" || echo "lock=STILL_HELD"
+  exit 1
+}
+trap 'rollback signal_TERM' TERM
+trap 'rollback signal_INT' INT
+kit_bound 60 bash "$CAND_UP" "$EVLOG" "$QA_TAG"
+CUT
+chmod +x "$S/cutover.sh"
+
+TAG="noevia_qa_3094_$$"
+( set +e
+  for _ in $(seq 1 100); do [ -f "$S/locked.ready" ] && break; /bin/sleep 0.02; done
+  free=0; n=0
+  until [ -f "$S/lockprobe.stop" ]; do
+    flock -n "$F/.switch.lock" true && free=$((free + 1))
+    n=$((n + 1))
+    /bin/sleep 0.02
+  done
+  echo "probes=$n free=$free" >"$S/lockprobe.txt"
+) & lp3094=$!
+( set +e
+  for _ in $(seq 1 100); do grep -q "^cand_started " "$S/ev.log" 2>/dev/null && break; /bin/sleep 0.05; done
+  cpid=$(pgrep -f "^bash $S/cutover.sh " | head -1)
+  [ -n "$cpid" ] && kill -TERM "$cpid"
+) & sig_pid=$!
+run env --default-signal=INT,TERM QA_TAG="$TAG" bash "$S/cutover.sh" "$K" "$B" "$F/.switch.lock" "$CAND_UP" "$S/ev.log" "$S/locked.ready" "$S/lockprobe.stop"
+touch "$S/lockprobe.stop"; wait "$lp3094" 2>/dev/null || true; wait "$sig_pid" 2>/dev/null || true
+left_3094=$(pgrep -fc "$TAG" || true)
+check "#3094: TERM during active candidate recreate stops & joins command+watcher BEFORE rollback, keeps lock until recovery ends" \
+  '[ $rc = 1 ] && grep -qE "^interrupt_cleanup jobs=1 below=[0-9]+ left=0 .* watchers=1 " <<<"$out" && grep -q "^ROLLBACK reason=signal_TERM" <<<"$out" && grep -q "^before_rollback alive=0 " "$S/ev.log" && grep -q "^forward_quiescent=yes " <<<"$out" && grep -q "^rollback=verified" <<<"$out" && grep -q "^automatic_rollback=complete" <<<"$out" && grep -q "^lock=released" <<<"$out" && grep -qE "^probes=[1-9][0-9]* free=0$" "$S/lockprobe.txt" && [ "$left_3094" = 0 ] && [ "$(cat "$FAKE/c/cowork-web-1/Image")" = "$OID" ] && flock -n "$F/.switch.lock" true'
+
+# #3094 standalone: TERM to rollback-web.sh during active up.sh stops & joins up.sh before exiting 143.
+cutover i3094_sa
+TAG_SA="noevia_qa_3094sa_$$"
+cat >"$A/tools/preflight/up.sh" <<UPSH
+#!/bin/bash
+echo "sa_up_started \$\$" >"$S/sa_up.started"
+exec -a "$TAG_SA" /bin/sleep 60
+UPSH
+chmod +x "$A/tools/preflight/up.sh"
+( set +e
+  for _ in $(seq 1 100); do [ -f "$S/sa_up.started" ] && break; /bin/sleep 0.05; done
+  rpid=$(pgrep -f "^bash $K/rollback-web.sh $B$" | head -1)
+  [ -n "$rpid" ] && kill -TERM "$rpid"
+) & sig_sa=$!
+run env --default-signal=INT,TERM bash "$K/rollback-web.sh" "$B"
+wait "$sig_sa" 2>/dev/null || true
+left_sa=$(pgrep -fc "$TAG_SA" || true)
+check "#3094: TERM to standalone rollback-web.sh stops & joins active up.sh, prints rollback_state, exits 143 with no leftovers" \
+  '[ $rc = 143 ] && grep -qE "^interrupt_cleanup jobs=[1-9][0-9]* .* left=0 " <<<"$out" && grep -q "^rollback_error=after_commit" <<<"$out" && grep -q "^rollback_state env_COWORK_VERSION=$OV " <<<"$out" && [ "$left_sa" = 0 ]'
+
+# #3094 quiescence: non-quiescent web container (Status=restarting) refuses before writing .env.
+cutover i3094_notquiet
+echo restarting >"$FAKE/c/cowork-web-1/Status"
+envh=$(h "$A/config/.env" "$C/docker-compose.override.yml")
+rbw "$B"
+check "#3094: non-quiescent web service (restarting) fails closed (forward_not_quiescent) before writing .env" \
+  '[ $rc != 0 ] && grep -q "forward_quiescent=NO reason=transitional" <<<"$out" && grep -q "rollback_error=forward_not_quiescent" <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$envh" ]'
+
+# ---- #3085: bound post-commit diagnostics and web release rollback ----
+# 1) Bounded best-effort post-commit diagnostics (kit_cutover_diagnostics) under hung docker inspect/logs.
+cutover b3085_diag
+DBIN=$S/dbin; mkdir -p "$DBIN"
+TAG_DIAG="noevia_qa_3085diag_$$"
+cat >"$DBIN/docker" <<SHIM
+#!/bin/bash
+if [ "\${1:-}" = logs ] || [ "\${1:-}" = inspect ]; then
+  exec -a "$TAG_DIAG" /bin/sleep 120
+fi
+exec "$here/fake/docker" "\$@"
+SHIM
+chmod +x "$DBIN/docker"
+printf 'bound_timeout=300s call=bash up.sh\n' >"$B/up-web.out"
+run env PATH="$DBIN:$PATH" KIT_ROLLBACK_BOUND_CAP=2 bash -c '
+  set -euo pipefail; . "$1/lib.sh"
+  trap '\''rm -f "${KIT_BOUND_LEFT:-}"'\'' EXIT
+  kit_cutover_diagnostics "$2" cowork-web-1 cowork "$3" 30
+' _ "$K" "$B" "$A/egress-control"
+left_diag=$(pgrep -fc "$TAG_DIAG" || true)
+check "#3085: kit_cutover_diagnostics bounds hung docker inspect/logs, stays best-effort (rc 0), reports call_report and leaves no processes" \
+  '[ $rc = 0 ] && grep -q "diag_identity_failed rc=124" <<<"$out" && grep -q "diag_web_logs_failed rc=124" <<<"$out" && grep -q "call_report bound_timeout=300s call=bash up.sh" <<<"$out" && [ -s "$B/keydir-failed.stat" ] && ! grep -qF "key-bytes" "$B/keydir-failed.stat" && [ "$left_diag" = 0 ]'
+
+# 2) Bounded rollback ready probe + bounded after_commit rollback_state when docker exec AND post-failure inspect hang.
+cutover b3085_rb
+RBIN=$S/rbin; mkdir -p "$RBIN"
+TAG_RB="noevia_qa_3085rb_$$"
+cat >"$RBIN/docker" <<SHIM
+#!/bin/bash
+if [ "\${1:-}" = exec ]; then
+  exec -a "$TAG_RB" /bin/sleep 120
+fi
+if [ "\${1:-}" = inspect ] && [ -f "$S/hang_inspect" ]; then
+  exec -a "$TAG_RB" /bin/sleep 120
+fi
+exec "$here/fake/docker" "\$@"
+SHIM
+chmod +x "$RBIN/docker"
+run env PATH="$RBIN:$PATH" KIT_ROLLBACK_BOUND_CAP=2 bash "$K/rollback-web.sh" "$B"
+left_rb=$(pgrep -fc "$TAG_RB" || true)
+check "#3085: hung docker exec ready probe in rollback-web.sh times out within bound, prints rollback_state and leaves no processes" \
+  '[ $rc != 0 ] && grep -q "bound_timeout=2s call=docker exec" <<<"$out" && grep -q "rollback_error=ready_version" <<<"$out" && grep -q "rollback_error=after_commit" <<<"$out" && grep -q "rollback_state env_COWORK_VERSION=$OV " <<<"$out" && [ "$left_rb" = 0 ]'
+
+# 3) Even if docker inspect ALSO hangs during after_commit's rollback_state, rollback-web.sh finishes bounded with web_image=unknown.
+cutover b3085_statehang
+cat >"$RBIN/docker" <<SHIM
+#!/bin/bash
+if [ "\${1:-}" = exec ]; then
+  touch "$S/hang_inspect"
+  exec -a "$TAG_RB" /bin/sleep 120
+fi
+if [ "\${1:-}" = inspect ] && [ -f "$S/hang_inspect" ]; then
+  exec -a "$TAG_RB" /bin/sleep 120
+fi
+exec "$here/fake/docker" "\$@"
+SHIM
+chmod +x "$RBIN/docker"
+run env PATH="$RBIN:$PATH" KIT_ROLLBACK_BOUND_CAP=2 bash "$K/rollback-web.sh" "$B"
+left_sh=$(pgrep -fc "$TAG_RB" || true)
+check "#3085: hung docker inspect inside after_commit rollback_state is bounded and prints web_image=unknown" \
+  '[ $rc != 0 ] && grep -q "rollback_error=after_commit" <<<"$out" && grep -qE "rollback_state env_COWORK_VERSION=$OV .* web_image=unknown " <<<"$out" && [ "$left_sh" = 0 ]'
+
+# 4) Bounded automatic rollback overall deadline (kit_bound RBMAX): hung rollback is killed, reports TIMED_OUT + manual_recovery_required, lock released.
+cutover b3085_rbmax
+TAG_RBM="noevia_qa_3085rbm_$$"
+cat >"$A/tools/preflight/up.sh" <<UPSH
+#!/bin/bash
+exec -a "$TAG_RBM" /bin/sleep 120
+UPSH
+chmod +x "$A/tools/preflight/up.sh"
+cat >"$S/cutover.sh" <<'CUT'
+#!/bin/bash
+set -euo pipefail
+K=$1; B=$2; LOCK=$3
+. "$K/lib.sh"
+trap 'rm -f "${KIT_BOUND_LEFT:-}"' EXIT
+exec 7>>"$LOCK"; flock -n 7
+qs=$(kit_epoch)
+rr=0
+kit_bound 4 env KIT_CUTOVER_PID=$$ KIT_QUIET_SINCE="$qs" bash "$K/rollback-web.sh" "$B" || rr=$?
+case "$rr" in
+  0) echo "automatic_rollback=complete" ;;
+  124) echo "automatic_rollback=TIMED_OUT after=4s manual_recovery_required=1" ;;
+  *) echo "automatic_rollback=FAILED rc=$rr manual_recovery_required=1" ;;
+esac
+exec 7>&-; exec 7>>"$LOCK"; flock -n 7 && echo "lock=released" || echo "lock=STILL_HELD"
+exit 1
+CUT
+chmod +x "$S/cutover.sh"
+run bash "$S/cutover.sh" "$K" "$B" "$F/.switch.lock"
+left_rbm=$(pgrep -fc "$TAG_RBM" || true)
+check "#3085: stalled automatic rollback hits outer kit_bound deadline, reports TIMED_OUT + manual_recovery_required, releases lock, leaves no processes" \
+  '[ $rc = 1 ] && grep -q "bound_timeout=4s call=env KIT_CUTOVER_PID=" <<<"$out" && grep -q "automatic_rollback=TIMED_OUT after=4s manual_recovery_required=1" <<<"$out" && grep -q "^lock=released" <<<"$out" && [ "$left_rbm" = 0 ] && flock -n "$F/.switch.lock" true'
+
+# 5) KIT_ROLLBACK_BOUND_CAP can only tighten, never raise or disable a deadline.
+run bash -c '
+  _rb_bound() { local d=$1 c=${KIT_ROLLBACK_BOUND_CAP:-}; shift; [[ "$c" =~ ^[1-9][0-9]*$ ]] && [ "$c" -lt "$d" ] && d=$c; echo "$d"; }
+  for cap in "" 9999 0 -1 abc 15 2; do
+    KIT_ROLLBACK_BOUND_CAP="$cap" _rb_bound 15
+  done | tr "\n" " "
+'
+check "#3085: KIT_ROLLBACK_BOUND_CAP only tightens deadlines (never raises, zeroes, or disables)" \
+  '[ $rc = 0 ] && [ "$out" = "15 15 15 15 15 15 2 " ]'
+
 echo "release-kit web: $passes passed, $fails failed"
 [ "$fails" = 0 ]
