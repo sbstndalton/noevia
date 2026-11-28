@@ -168,7 +168,7 @@ async fn front(dir: &std::path::Path, flag: &str) -> Front {
 /// One internal store call (`/v1/<op>`).
 async fn store(addr: std::net::SocketAddr, op: &str, body: &str) -> (u16, serde_json::Value) {
     let mut s = TcpStream::connect(addr).await.unwrap();
-    s.write_all(format!("POST /v1/{op} HTTP/1.1\r\nhost: store\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{}: {STORE_TOKEN}\r\n\r\n{body}", body.len(), project_store::TOKEN_HEADER).as_bytes()).await.unwrap();
+    s.write_all(format!("POST /v1/{op} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{}: {STORE_TOKEN}\r\n\r\n{body}", body.len(), project_store::TOKEN_HEADER).as_bytes()).await.unwrap();
     let mut out = Vec::new();
     let _ = tokio::time::timeout(Duration::from_secs(40), s.read_to_end(&mut out)).await;
     let text = String::from_utf8_lossy(&out).into_owned();
@@ -1749,7 +1749,7 @@ async fn m1_the_reseal_refuses_what_it_should_and_never_overwrites_a_damaged_fil
     let f = front(d.path(), "0").await;
     // The secret, the shape, the scope.
     let mut s = TcpStream::connect(f.store).await.unwrap();
-    s.write_all(b"POST /v1/providers/reseal HTTP/1.1\r\nhost: store\r\nconnection: close\r\ncontent-length: 15\r\nx-noevia-store-token: wrong-token-0123456789abcdef0123\r\n\r\n{\"scope\":\"all\"}")
+    s.write_all(b"POST /v1/providers/reseal HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\ncontent-length: 15\r\nx-noevia-store-token: wrong-token-0123456789abcdef0123\r\n\r\n{\"scope\":\"all\"}")
         .await
         .unwrap();
     let mut out = String::new();

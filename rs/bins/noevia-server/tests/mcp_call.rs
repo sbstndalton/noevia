@@ -177,7 +177,7 @@ async fn a_caller_that_goes_away_still_gets_its_session_closed() {
     serve_tools(&up, r#"{"content":[]}"#, Duration::from_secs(30));
     let f = front_env(d.path(), true, &env(&up, true)).await;
     let mut s = tokio::net::TcpStream::connect(f.store).await.unwrap();
-    s.write_all(format!("POST /v1/mcp/call HTTP/1.1\r\nhost: store\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{}: {STORE_TOKEN}\r\n\r\n{CALL}", CALL.len(), noevia_server::project_store::TOKEN_HEADER).as_bytes()).await.unwrap();
+    s.write_all(format!("POST /v1/mcp/call HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{}: {STORE_TOKEN}\r\n\r\n{CALL}", CALL.len(), noevia_server::project_store::TOKEN_HEADER).as_bytes()).await.unwrap();
     up.wait_for("/mcp", 3).await;
     let gone = std::time::Instant::now();
     drop(s);

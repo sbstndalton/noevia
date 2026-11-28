@@ -49,7 +49,7 @@ async fn start() -> (tempfile::TempDir, SocketAddr) {
 async fn call(addr: SocketAddr, path: &str, token: Option<&str>, body: &str) -> (u16, Value) {
     let mut s = TcpStream::connect(addr).await.unwrap();
     let mut req = format!(
-        "POST {path} HTTP/1.1\r\nhost: store\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n",
+        "POST {path} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n",
         body.len()
     );
     if let Some(t) = token {

@@ -25,6 +25,17 @@ test('private epoch acknowledgement is authenticated and invalidates the actual 
     assert.equal((await ask(headers)).status, 404);
     assert.equal(fence.open(), true);
   }
+  // #3071: the secret with a Host that is not this listener's loopback authority (DNS rebinding) is refused.
+  for (const host of ['rebound.example', `rebound.example:${server.address().port}`, `127.0.0.1:${server.address().port + 1}`]) {
+    const status = await new Promise((resolve, reject) => {
+      const r = http.request({ host: '127.0.0.1', port: server.address().port, path: PREFIX, method: 'POST',
+        headers: { host, 'content-type': 'application/json', 'x-noevia-store-token': 'synthetic-secret' } }, (res) => { res.resume(); resolve(res.statusCode); });
+      r.on('error', reject);
+      r.end(JSON.stringify({ user: 'owner', chat: 'chat', protocol: REGISTRY_PROTOCOL }));
+    });
+    assert.equal(status, 404, host);
+    assert.equal(fence.open(), true);
+  }
   const response = await ask({ 'x-noevia-store-token':'synthetic-secret' });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { acknowledged:true, protocol:REGISTRY_PROTOCOL });

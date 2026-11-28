@@ -53,7 +53,7 @@ async fn start() -> (tempfile::TempDir, SocketAddr) {
 async fn call(addr: SocketAddr, path: &str, token: Option<&str>, body: &str) -> (u16, Value) {
     let mut s = TcpStream::connect(addr).await.unwrap();
     let mut req = format!(
-        "POST {path} HTTP/1.1\r\nhost: store\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n",
+        "POST {path} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n",
         body.len()
     );
     if let Some(t) = token {
@@ -282,7 +282,7 @@ async fn lone_surrogates_round_trip_and_hash_as_node_does() {
     assert_eq!(saved["revision"], json!(want));
     let mut s = TcpStream::connect(addr).await.unwrap();
     let read = format!(r#"{{"user":"{USER}","chat":"c1"}}"#);
-    s.write_all(format!("POST /v1/history/read HTTP/1.1\r\nhost: s\r\nconnection: close\r\ncontent-length: {}\r\n{TOKEN_HEADER}: {TOKEN}\r\n\r\n{read}", read.len()).as_bytes()).await.unwrap();
+    s.write_all(format!("POST /v1/history/read HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\ncontent-length: {}\r\n{TOKEN_HEADER}: {TOKEN}\r\n\r\n{read}", read.len()).as_bytes()).await.unwrap();
     let mut out = Vec::new();
     s.read_to_end(&mut out).await.unwrap();
     assert!(String::from_utf8_lossy(&out).contains(r#""history":["qa \ud83d"]"#));

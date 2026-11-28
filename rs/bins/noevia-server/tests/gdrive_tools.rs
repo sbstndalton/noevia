@@ -550,7 +550,7 @@ async fn a_refresh_google_refuses_after_a_401_is_the_brokers_own_words() {
 /// One store call, the answer as raw text (a lone surrogate escape survives).
 async fn store_raw(f: &Front, op: &str, body: &str) -> (u16, String) {
     let mut s = tokio::net::TcpStream::connect(f.store).await.unwrap();
-    s.write_all(format!("POST /v1/{op} HTTP/1.1\r\nhost: store\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{}: {STORE_TOKEN}\r\n\r\n{body}", body.len(), noevia_server::project_store::TOKEN_HEADER).as_bytes()).await.unwrap();
+    s.write_all(format!("POST /v1/{op} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{}: {STORE_TOKEN}\r\n\r\n{body}", body.len(), noevia_server::project_store::TOKEN_HEADER).as_bytes()).await.unwrap();
     let mut out = Vec::new();
     let _ = tokio::time::timeout(Duration::from_secs(30), s.read_to_end(&mut out)).await;
     let text = String::from_utf8_lossy(&out).into_owned();

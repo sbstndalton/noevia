@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 pub const MAX_STEM_BYTES: usize = 120;
 const SUFFIX_RESERVE: usize = 20;
 
-fn is_hidden_format(c: char) -> bool {
+pub(crate) fn is_hidden_format(c: char) -> bool {
     matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
 }
 
@@ -66,7 +66,7 @@ pub(crate) fn clean(raw: &str) -> String {
     out
 }
 
-fn reserved(name: &str) -> bool {
+pub(crate) fn reserved(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").to_ascii_lowercase();
     let stem = stem.trim_end();
     if matches!(stem, "con" | "prn" | "aux" | "nul") {
@@ -160,7 +160,9 @@ impl Names {
     }
 
     /// Reserve a unique `(name, stem)` for `raw`; a clash gets ` (<hash of key>)`, which is
-    /// stable because `key` (the chat id, project name or topic) is.
+    /// stable because `key` (the chat id, project name or topic) is. Every candidate, the last
+    /// fallback included, is checked against the stems already taken, and every stem fits
+    /// [`MAX_STEM_BYTES`] whatever its suffix (#3073).
     pub(crate) fn alloc(&mut self, raw: &str, fallback: &str, key: &str) -> (String, String) {
         let cleaned = clean(raw);
         let (name, stem) = bounded(&cleaned, fallback, MAX_STEM_BYTES);
@@ -171,17 +173,78 @@ impl Names {
         let (short, long) = (format!("{:08x}", h & 0xffff_ffff), format!("{h:016x}"));
         let mut tries = vec![short, long];
         tries.extend((2..64).map(|n| format!("{h:016x}-{n}")));
-        let (base, _) = bounded(&cleaned, fallback, MAX_STEM_BYTES - SUFFIX_RESERVE);
         for t in tries {
+            // ` (` + suffix + `)`, all ASCII: the base is cut to leave exactly that room.
+            let room = MAX_STEM_BYTES - (t.len() + 3);
+            let (base, _) = bounded(
+                &cleaned,
+                fallback,
+                room.min(MAX_STEM_BYTES - SUFFIX_RESERVE),
+            );
             let name = format!("{base} ({t})");
             let stem: String = name.chars().map(encode_char).collect();
-            if !self.is_taken(&stem) {
+            if stem.len() <= MAX_STEM_BYTES && !self.is_taken(&stem) {
                 return self.done(name, stem);
             }
         }
-        // 64 distinct suffixes of one key all taken: practically unreachable; fall back to a
-        // name that is the key's full hash alone, which cannot clash with a cleaned name.
-        let name = format!("page {h:016x}");
-        self.done(name.clone(), name)
+        // 64 distinct suffixes of one key all taken: fall back to the key's full hash alone, then
+        // numbered forms of it. There are fewer taken stems than candidates tried, so one is free.
+        let mut n = 0usize;
+        loop {
+            let name = if n == 0 {
+                format!("page {h:016x}")
+            } else {
+                format!("page {h:016x}-{n}")
+            };
+            if !self.is_taken(&name) {
+                return self.done(name.clone(), name);
+            }
+            n += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #3073: one key allocated over and over runs through every suffix and the fallback; every
+    /// allocation stays unique, and every stem fits the byte limit even for a name at the limit.
+    #[test]
+    fn allocation_stays_unique_and_bounded_through_the_fallback() {
+        for raw in [
+            "Topic".to_owned(),
+            "a".repeat(400),
+            "é".repeat(200),
+            "%".repeat(90),
+        ] {
+            let mut names = Names::default();
+            let mut stems = HashSet::new();
+            for _ in 0..80 {
+                let (name, stem) = names.alloc(&raw, "fallback", "one key");
+                assert!(stem.len() <= MAX_STEM_BYTES, "{} bytes: {stem}", stem.len());
+                assert!(
+                    stems.insert(stem.to_lowercase()),
+                    "stem given twice: {stem}"
+                );
+                assert_eq!(names.stem_of(&name), Some(stem.as_str()));
+            }
+        }
+    }
+
+    /// #3073: the fallback is checked too: a page already holding it pushes the next one on.
+    #[test]
+    fn a_taken_fallback_is_not_reused() {
+        let mut names = Names::default();
+        let h = fnv("k");
+        names.reserve(&format!("page {h:016x}"));
+        names.reserve(&format!("page {h:016x}-1"));
+        let mut stems = HashSet::new();
+        for _ in 0..70 {
+            let (_, stem) = names.alloc("x", "f", "k");
+            assert!(stems.insert(stem.clone()), "{stem}");
+        }
+        assert!(stems.contains(&format!("page {h:016x}-2")));
+        assert!(!stems.contains(&format!("page {h:016x}")));
     }
 }

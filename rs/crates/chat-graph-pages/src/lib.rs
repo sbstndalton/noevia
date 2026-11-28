@@ -14,7 +14,9 @@
 //! - `pages/<chat>.md`: page properties (`title::`, `project::`, `created::`, `model::`,
 //!   `tags::`), then one top-level block per message (see [`text`]).
 //! - `pages/<project>.md`: properties and a `- [[chat]]` line per chat.
-//! - `pages/<topic>.md`: a properties-only stub, flagged `only_if_absent` (backlinks do the rest).
+//! - `pages/<topic>.md`: a properties-only stub, flagged `only_if_absent` (backlinks do the rest);
+//!   [`write_graph`] makes it with the store's atomic [`GraphStore::create_new`], so an existing
+//!   page is never replaced.
 //! - `journals/YYYY_MM_DD.md`: `- [[chat]]` for each chat created that UTC day.
 //!
 //! # Bounds
@@ -391,10 +393,55 @@ fn page_no_title(blocks: impl Iterator<Item = String>) -> (String, bool) {
     (out, false)
 }
 
-/// Where graph files go. Paths are always valid per [`valid_output_path`].
+/// [`valid_output_path`] and the documented portable file-name rules ([`names`]) for its stem:
+/// at most [`MAX_STEM_BYTES`] bytes, none of `\ : * ? " < > |`, no control or bidi/format
+/// character, no leading dot or space, no trailing dot or space, and a Windows device name only
+/// with its trailing `_` (before any clash suffix). What a store accepts (#3072); every rendered
+/// path meets it.
+pub fn portable_output_path(path: &str) -> bool {
+    if !valid_output_path(path) {
+        return false;
+    }
+    let Some(stem) = path
+        .split_once('/')
+        .and_then(|(_, file)| file.strip_suffix(".md"))
+    else {
+        return false;
+    };
+    stem.len() <= MAX_STEM_BYTES
+        && !stem.starts_with(['.', ' '])
+        && !stem.ends_with(['.', ' '])
+        && !stem.contains(['\\', ':', '*', '?', '"', '<', '>', '|'])
+        && !stem
+            .chars()
+            .any(|c| c.is_control() || names::is_hidden_format(c))
+        && (!names::reserved(stem) || unsuffixed(stem).ends_with('_'))
+}
+
+/// `stem` without a trailing clash suffix ` (…)` ([`names`]), which follows a device name's `_`.
+fn unsuffixed(stem: &str) -> &str {
+    match stem.strip_suffix(')').and_then(|s| s.rsplit_once(" (")) {
+        Some((base, _)) => base,
+        None => stem,
+    }
+}
+
+/// What [`GraphStore::create_new`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Created {
+    /// The file was made with these bytes.
+    Written,
+    /// A file was already at the path; it was left as it is.
+    AlreadyExists,
+}
+
+/// Where graph files go. Paths are always [`portable_output_path`]s.
 pub trait GraphStore {
-    fn exists(&self, rel_path: &str) -> bool;
+    /// Write the file, replacing what is there.
     fn write(&mut self, rel_path: &str, bytes: &[u8]) -> Result<(), StoreError>;
+    /// Make the file only if nothing is at the path, as one atomic step: a file another writer made
+    /// at any moment before is never replaced (#3072).
+    fn create_new(&mut self, rel_path: &str, bytes: &[u8]) -> Result<Created, StoreError>;
 }
 
 /// A store could not write a file. Deliberately carries nothing (no path, no content).
@@ -410,14 +457,19 @@ pub struct WriteReport {
 }
 
 /// Write every file through `store`. A rejected or failed file is counted and skipped; the rest
-/// still go.
+/// still go. A topic stub (`only_if_absent`) is made with [`GraphStore::create_new`], so a page
+/// that exists, or appears while the graph is written, is kept.
 pub fn write_graph(store: &mut dyn GraphStore, graph: &GraphOutput) -> WriteReport {
     let mut r = WriteReport::default();
     for f in &graph.files {
-        if !valid_output_path(&f.path) {
+        if !portable_output_path(&f.path) {
             r.rejected += 1;
-        } else if f.only_if_absent && store.exists(&f.path) {
-            r.skipped_existing += 1;
+        } else if f.only_if_absent {
+            match store.create_new(&f.path, &f.bytes) {
+                Ok(Created::Written) => r.written += 1,
+                Ok(Created::AlreadyExists) => r.skipped_existing += 1,
+                Err(StoreError) => r.failed += 1,
+            }
         } else if store.write(&f.path, &f.bytes).is_ok() {
             r.written += 1;
         } else {
@@ -425,6 +477,111 @@ pub fn write_graph(store: &mut dyn GraphStore, graph: &GraphOutput) -> WriteRepo
         }
     }
     r
+}
+
+/// A [`GraphStore`] on one account's graph root directory. Every write stays under the root: the
+/// path must be [`portable_output_path`] (one `pages/` or `journals/` level, one file), the folder
+/// must be a real directory (a link there is refused, never followed), and files are made under a
+/// new temporary name in that folder (`create_new`, so never through a link) and then put in place:
+/// `write` renames over the name (a link there is replaced, not written through), `create_new`
+/// links it to the name, which fails when anything is there already. A reader never sees half a
+/// file.
+#[derive(Debug)]
+pub struct DirStore {
+    root: std::path::PathBuf,
+    counter: u64,
+}
+
+impl DirStore {
+    /// The store on `root`, which must be an existing directory and not a link.
+    pub fn new(root: impl Into<std::path::PathBuf>) -> Result<Self, StoreError> {
+        let root = root.into();
+        match std::fs::symlink_metadata(&root) {
+            Ok(m) if m.file_type().is_dir() => Ok(Self { root, counter: 0 }),
+            _ => Err(StoreError),
+        }
+    }
+
+    /// The folder for `rel_path` (made when missing) and the file's name in it.
+    fn place(&self, rel_path: &str) -> Result<(std::path::PathBuf, String), StoreError> {
+        if !portable_output_path(rel_path) {
+            return Err(StoreError);
+        }
+        let (dir, file) = rel_path.split_once('/').ok_or(StoreError)?;
+        let folder = self.root.join(dir);
+        match std::fs::create_dir(&folder) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return Err(StoreError),
+        }
+        match std::fs::symlink_metadata(&folder) {
+            Ok(m) if m.file_type().is_dir() => Ok((folder, file.to_owned())),
+            _ => Err(StoreError),
+        }
+    }
+
+    /// The bytes, synced, under a new temporary name in `folder`.
+    fn stage(
+        &mut self,
+        folder: &std::path::Path,
+        bytes: &[u8],
+    ) -> Result<std::path::PathBuf, StoreError> {
+        use std::io::Write;
+        for _ in 0..16 {
+            self.counter = self.counter.wrapping_add(1);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.subsec_nanos());
+            let tmp = folder.join(format!(
+                ".graph-{}-{:x}-{nanos:x}.tmp",
+                std::process::id(),
+                self.counter
+            ));
+            let mut file = match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+            {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => return Err(StoreError),
+            };
+            if file
+                .write_all(bytes)
+                .and_then(|()| file.sync_all())
+                .is_err()
+            {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(StoreError);
+            }
+            return Ok(tmp);
+        }
+        Err(StoreError)
+    }
+}
+
+impl GraphStore for DirStore {
+    fn write(&mut self, rel_path: &str, bytes: &[u8]) -> Result<(), StoreError> {
+        let (folder, file) = self.place(rel_path)?;
+        let tmp = self.stage(&folder, bytes)?;
+        let moved = std::fs::rename(&tmp, folder.join(file));
+        if moved.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        moved.map_err(|_| StoreError)
+    }
+
+    fn create_new(&mut self, rel_path: &str, bytes: &[u8]) -> Result<Created, StoreError> {
+        let (folder, file) = self.place(rel_path)?;
+        let tmp = self.stage(&folder, bytes)?;
+        let linked = std::fs::hard_link(&tmp, folder.join(file));
+        let _ = std::fs::remove_file(&tmp);
+        match linked {
+            Ok(()) => Ok(Created::Written),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(Created::AlreadyExists),
+            Err(_) => Err(StoreError),
+        }
+    }
 }
 
 #[cfg(test)]

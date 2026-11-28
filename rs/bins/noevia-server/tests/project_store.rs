@@ -35,7 +35,7 @@ async fn start() -> (tempfile::TempDir, SocketAddr) {
 async fn call(addr: SocketAddr, path: &str, token: Option<&str>, body: &str) -> (u16, Value) {
     let mut s = TcpStream::connect(addr).await.unwrap();
     let mut req = format!(
-        "POST {path} HTTP/1.1\r\nhost: store\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n",
+        "POST {path} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n",
         body.len()
     );
     if let Some(t) = token {
@@ -199,4 +199,127 @@ async fn concurrent_clients_and_native_writes_lose_no_update() {
         .map(|c| c["id"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(ids.len(), 6 * 8 + 20, "{ids:?}");
+}
+
+/// One raw request with `host` and the secret, on a fresh connection; the status.
+async fn status_with_host(addr: SocketAddr, host: &str) -> u16 {
+    let body = json!({"user": USER, "file": "projects.json"}).to_string();
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let req = format!(
+        "POST /v1/read HTTP/1.1\r\nhost: {host}\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{TOKEN_HEADER}: {TOKEN}\r\n\r\n{body}",
+        body.len()
+    );
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).await.unwrap();
+    String::from_utf8_lossy(&out)[9..12].parse().unwrap()
+}
+
+/// sbstndalton/noevia#3071: an authenticated request naming another Host (what a DNS-rebound page
+/// sends) is refused before any route runs, while the listener's own loopback authority works.
+#[tokio::test]
+async fn an_unexpected_host_is_refused_even_with_the_secret() {
+    let (root, addr) = start().await;
+    let port = addr.port();
+    for host in [
+        format!("127.0.0.1:{port}"),
+        "127.0.0.1".to_owned(),
+        format!("localhost:{port}"),
+    ] {
+        assert_eq!(status_with_host(addr, &host).await, 200, "{host}");
+    }
+    for host in [
+        format!("rebound.example:{port}"),
+        "rebound.example".to_owned(),
+        format!("127.0.0.1:{}", port.wrapping_add(1)),
+        format!("127.0.0.1.rebound.example:{port}"),
+    ] {
+        assert_eq!(status_with_host(addr, &host).await, 421, "{host}");
+    }
+    // A write with a bad Host touches nothing.
+    let body =
+        json!({"user": USER, "file": "projects.json", "version": "", "text": "{\"projects\":[]}"})
+            .to_string();
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let req = format!(
+        "POST /v1/write HTTP/1.1\r\nhost: rebound.example:{port}\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{TOKEN_HEADER}: {TOKEN}\r\n\r\n{body}",
+        body.len()
+    );
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).await.unwrap();
+    assert!(String::from_utf8_lossy(&out).starts_with("HTTP/1.1 421"));
+    assert!(!root
+        .path()
+        .join("users")
+        .join(USER)
+        .join("projects.json")
+        .exists());
+    // No Host at all (HTTP/1.0) is refused too.
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(
+        format!(
+            "POST /v1/read HTTP/1.0\r\n{TOKEN_HEADER}: {TOKEN}\r\ncontent-length: 2\r\n\r\n{{}}"
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).await.unwrap();
+    let text = String::from_utf8_lossy(&out);
+    assert!(
+        text.starts_with("HTTP/1.") && text[9..12] == *"421",
+        "{text}"
+    );
+}
+
+/// sbstndalton/noevia#3071: a connection that never sends its headers, and a keep-alive connection
+/// left idle after a request, are both closed by the store listener; traffic in between works.
+#[tokio::test]
+async fn idle_store_connections_are_closed() {
+    let (_root, addr) = start().await;
+    let limits = noevia_server::project_store::STORE_LIMITS;
+    let silent = async {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        let started = std::time::Instant::now();
+        let mut buf = [0u8; 256];
+        let n = tokio::time::timeout(limits.header_read * 2, s.read(&mut buf))
+            .await
+            .expect("a silent connection is closed")
+            .unwrap_or(0);
+        let _ = n;
+        started.elapsed()
+    };
+    let kept = async {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        let body = json!({"user": USER, "file": "projects.json"}).to_string();
+        let req = format!(
+            "POST /v1/read HTTP/1.1\r\nhost: 127.0.0.1:{}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{TOKEN_HEADER}: {TOKEN}\r\n\r\n{body}",
+            addr.port(),
+            body.len()
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = vec![0u8; 64 * 1024];
+        let n = s.read(&mut buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 200"));
+        let started = std::time::Instant::now();
+        // Nothing more is sent: the server ends the keep-alive connection (EOF or reset).
+        let closed = tokio::time::timeout(limits.keep_alive_idle * 2, async {
+            loop {
+                match s.read(&mut buf).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+            }
+        })
+        .await;
+        assert!(closed.is_ok(), "an idle keep-alive connection is closed");
+        started.elapsed()
+    };
+    let (silent, kept) = tokio::join!(silent, kept);
+    assert!(silent >= limits.header_read / 2, "{silent:?}");
+    assert!(kept >= limits.keep_alive_idle / 2, "{kept:?}");
+    // The listener still serves new connections afterwards.
+    assert_eq!(read(addr, "projects.json").await.0, 200);
 }

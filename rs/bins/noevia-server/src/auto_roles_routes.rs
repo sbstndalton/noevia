@@ -191,12 +191,26 @@ pub fn missing(roles: &JValue, published: &Published) -> Vec<JValue> {
         .collect()
 }
 
-/// The roles file as core's `readJson(file, null)` reads it.
+/// The most bytes of the roles file that are read: the PUT route's own maximum body (#3077). The
+/// route never stores more, so a larger file was grown outside it and is treated as unreadable.
+pub(crate) const MAX_ROLES_BYTES: usize = 1024 * 1024;
+
+/// The roles file as core's `readJson(file, null)` reads it. At most [`MAX_ROLES_BYTES`] are read;
+/// a larger file reads as `null`, as a missing or unparsable file does (#3077).
 pub(crate) fn read_roles(dir: &Path) -> JValue {
-    std::fs::read(dir.join(FILE))
-        .ok()
+    read_capped(&dir.join(FILE), MAX_ROLES_BYTES)
         .and_then(|bytes| wtf16::parse(&String::from_utf8_lossy(&bytes)).ok())
         .unwrap_or(JValue::Null)
+}
+
+/// The file's bytes when it holds at most `cap` of them; `None` when it cannot be read or is larger.
+/// One byte past the cap is read so an oversized file is detected without reading it whole.
+fn read_capped(path: &Path, cap: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(cap as u64 + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= cap).then_some(bytes)
 }
 
 /// The answer's JSON.
@@ -470,7 +484,7 @@ async fn put(
 ) -> Response<Body> {
     let bytes = match tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        axum::body::to_bytes(body, 1024 * 1024),
+        axum::body::to_bytes(body, MAX_ROLES_BYTES),
     )
     .await
     {
@@ -1216,6 +1230,37 @@ mod writer_tests {
             1,
             "staged files removed after a rejected CAS"
         );
+    }
+    /// #3077: an oversized roles file is never read whole and reads as `null`; a file at the cap
+    /// still reads.
+    #[test]
+    fn an_oversized_roles_file_reads_as_null() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        let padded = |extra: usize| {
+            let head = r#"{"fast":"a","smart":"b"}"#;
+            let mut text = String::from(head);
+            text.push_str(&" ".repeat(MAX_ROLES_BYTES - head.len() + extra));
+            text
+        };
+        std::fs::write(&file, padded(0)).unwrap();
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().len() as usize,
+            MAX_ROLES_BYTES
+        );
+        assert_eq!(
+            wtf16::stringify(&read_roles(dir.path())).unwrap(),
+            r#"{"fast":"a","smart":"b"}"#
+        );
+        std::fs::write(&file, padded(1)).unwrap();
+        assert_eq!(read_roles(dir.path()), JValue::Null);
+        // A far larger (sparse) file is refused after reading at most cap + 1 bytes.
+        let f = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+        f.set_len(64 * 1024 * 1024 * 1024).unwrap();
+        drop(f);
+        assert_eq!(read_capped(&file, MAX_ROLES_BYTES), None);
+        assert_eq!(read_roles(dir.path()), JValue::Null);
+        assert_eq!(read_capped(&dir.path().join("absent"), 8), None);
     }
     /// Every row of the Node oracle (tests/model-state-oracle.cjs): the roles cleared for the
     /// requesting account and the roles left on disk, for the account itself and for another
