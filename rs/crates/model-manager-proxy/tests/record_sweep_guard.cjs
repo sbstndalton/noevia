@@ -16,8 +16,9 @@
 // oldest pending call from the scenario's lists, or else fire the oldest live timer; settle; repeat. "Settle" lets every
 // microtask run (a few setImmediate turns), so one continuation runs per step and the order is deterministic.
 // The inputs are synthetic (hand-made cases from the Node tests plus a seeded PRNG), passed through JSON first so Node
-// reads exactly what is recorded. The options Node no longer acts on (perModelMs, slackMs, unreachableMs,
-// adoptAttempts, now) are varied and recorded, and the Rust side ignores them. The source file's sha256 is recorded.
+// reads exactly what is recorded. The options Node no longer acts on (unreachableMs, adoptAttempts, now) are varied
+// and recorded, and the Rust side ignores them; perModelMs and slackMs bound a silent model manager (noevia#3246).
+// The source file's sha256 is recorded.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -261,6 +262,11 @@ const HAND = [
     progress: [{ value: { ok: true, body: { job: { active: true, unit: 'models', total: { toString: 'x' } } } } }], holds: [], maxSteps: 4 },
   { name: 'adopt: cancelled for good', options: BASE, start: 'adopt', events: [{ at: 0, do: 'cancel' }, { at: 2, do: 'adopt' }],
     progress: [{ value: null }, { value: null }], holds: [], maxSteps: 6 },
+  // noevia#3246: a model manager that stops confirming the sweep cannot hold the gate forever.
+  { name: 'watch: silent past the bound', options: { ...BASE, perModelMs: 2000, slackMs: 1000 }, start: 'watch', events: [],
+    progress: [{ throws: true }, { value: running(1) }, { value: null }, { value: { ok: true, body: { job: null } } }, { throws: true }, { throws: true }], holds: [], maxSteps: 20 },
+  { name: 'adopt: the adopted watch is bounded by the sweep\'s models', options: { ...BASE, perModelMs: 1000, slackMs: 0 }, start: 'adopt', events: [],
+    progress: [{ value: running(2) }, { value: null }, { value: null }, { value: null }], holds: [{ grant: true }], maxSteps: 20 },
 ];
 
 async function record() {

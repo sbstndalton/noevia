@@ -10,8 +10,11 @@
 //!    is compiled in); core's "Retrieval is not available ..." answer is a deployment whose
 //!    better-sqlite3/sqlite-vec failed to load, which a front never is. Named difference.
 //! 4. The search's hits, kept where `hit.file` is the name of one of the project's files as stored
-//!    now (a stale index row outlives its file); none: `Nothing in this project matched "<query>".`;
-//!    else `[from <file>] <body>` joined by a blank line, clipped to 8 000 UTF-16 units.
+//!    now (a stale index row outlives its file), after the word-for-word excerpts of the project's own
+//!    texts ([`literal_matches`], noevia#3243: a small file is stored whole for direct injection and
+//!    never embedded, so the vector search alone cannot find its text); a hit that only repeats an
+//!    excerpt's file and contains the query is left out. None: `Nothing in this project matched
+//!    "<query>".`; else `[from <file>] <body>` joined by a blank line, clipped to 8 000 UTF-16 units.
 //!
 //! With `NOEVIA_INAPP_CLIP_SAFE=1` (noevia#2853/#2854, off by default; core reads the same
 //! switch) the cut never halves a surrogate pair and the no-match answer, which quotes the query,
@@ -23,8 +26,17 @@
 //! or that the front could not hand on as core's server would ([`crate::file_read`]'s rules: a lone
 //! surrogate, the reply cap, a reserved character in the arguments). The caller then leaves the
 //! call to core's server, so the answer stays core's.
-use crate::file_read::{clip_safe, clip_with, deliverable, reserved_in, text_result, NO_PROJECT};
+use crate::file_read::{
+    clip_safe, clip_with, content, deliverable, own_content, reserved_in, slice, text_result,
+    units, NO_PROJECT,
+};
 use js_json::{number_to_string, JValue};
+use std::path::Path;
+
+/// mcp-internal-tools.cjs `LITERAL_FILES`: at most this many files give a word-for-word excerpt.
+pub const LITERAL_FILES: usize = 5;
+/// mcp-internal-tools.cjs `LITERAL_CONTEXT`: UTF-16 units kept on each side of a match.
+pub const LITERAL_CONTEXT: usize = 300;
 
 /// The tool this module answers.
 pub const NAME: &str = "project_search";
@@ -147,23 +159,122 @@ pub fn begin(project: Option<&JValue>, arguments: &JValue) -> Step {
     Step::Search { query }
 }
 
-/// The tool's result for the search's hits (`(file, body)`, in the search's order), or `None` for
-/// core's server.
-pub fn finish(project: &JValue, query: &str, hits: &[(String, String)]) -> Option<JValue> {
-    finish_with(project, query, hits, clip_safe())
+/// mcp-internal-tools.cjs `foldAscii`: A-Z to a-z and nothing else, so a position in the folded
+/// units is the same position in the text.
+fn fold_ascii(u: &[u16]) -> Vec<u16> {
+    u.iter()
+        .map(|&c| {
+            if (0x41..=0x5A).contains(&c) {
+                c + 0x20
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
-/// [`finish`] with the clip switch given (`safe`: `NOEVIA_INAPP_CLIP_SAFE=1`).
+/// Where `needle` first occurs in `hay` (UTF-16 units; `needle` is never empty).
+fn find_units(hay: &[u16], needle: &[u16]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > hay.len() {
+        return None;
+    }
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// mcp-internal-tools.cjs `literalMatches(project, query)` (noevia#3243): the first word-for-word
+/// match of `query` (ASCII case folded) in each of the project's texts, at most [`LITERAL_FILES`]
+/// files in the project's order, as `(file, excerpt)` with up to [`LITERAL_CONTEXT`] units on each
+/// side (`…` where the text goes on) and never a halved surrogate pair at an edge. A text is a file's
+/// own string `content`, or its text file (`textRef`, read as core's content accessor reads it);
+/// `None` where that text is core's to read (see [`content`]). `dir` is the account's directory.
+pub fn literal_matches(dir: &Path, project: &JValue, query: &str) -> Option<Vec<(String, String)>> {
+    let needle = fold_ascii(&units(query));
+    let project_id = project.get("id").as_str().unwrap_or("");
+    let mut out = Vec::new();
+    let JValue::Arr(files) = project.get("files") else {
+        return Some(out);
+    };
+    for f in files {
+        if out.len() >= LITERAL_FILES {
+            break;
+        }
+        if !matches!(f, JValue::Obj(_)) {
+            continue;
+        }
+        let JValue::Str(name) = f.get("name") else {
+            continue;
+        };
+        let text = match own_content(f) {
+            Some(JValue::Str(s)) => s.clone(),
+            Some(_) => continue,
+            None if f.get("textRef").truthy() => content(dir, project_id, f)?,
+            None => continue,
+        };
+        if text.is_empty() {
+            continue;
+        }
+        let u = units(&text);
+        let Some(at) = find_units(&fold_ascii(&u), &needle) else {
+            continue;
+        };
+        let high = |i: usize| u.get(i).is_some_and(|c| (0xD800..=0xDBFF).contains(c));
+        let low = |i: usize| u.get(i).is_some_and(|c| (0xDC00..=0xDFFF).contains(c));
+        let mut start = at.saturating_sub(LITERAL_CONTEXT);
+        let mut end = u.len().min(at + needle.len() + LITERAL_CONTEXT);
+        if start > 0 && low(start) && high(start - 1) {
+            start -= 1;
+        }
+        if end < u.len() && high(end - 1) && low(end) {
+            end += 1;
+        }
+        let mut body = String::new();
+        if start > 0 {
+            body.push('…');
+        }
+        body.push_str(&slice(&u, start, end));
+        if end < u.len() {
+            body.push('…');
+        }
+        out.push((name.clone(), body));
+    }
+    Some(out)
+}
+
+/// The tool's result for the search's hits (`(file, body)`, in the search's order), with the
+/// project's word-for-word excerpts ([`literal_matches`], read from the account directory `dir`),
+/// or `None` for core's server.
+pub fn finish(
+    dir: &Path,
+    project: &JValue,
+    query: &str,
+    hits: &[(String, String)],
+) -> Option<JValue> {
+    // The file list is checked before any text is read: one core throws on is core's.
+    present(project)?;
+    let words = literal_matches(dir, project, query)?;
+    finish_with(project, query, &words, hits, clip_safe())
+}
+
+/// [`finish`] with the excerpts and the clip switch given (`safe`: `NOEVIA_INAPP_CLIP_SAFE=1`).
 pub fn finish_with(
     project: &JValue,
     query: &str,
+    words: &[(String, String)],
     hits: &[(String, String)],
     safe: bool,
 ) -> Option<JValue> {
     let names = present(project)?;
-    let usable: Vec<String> = hits
+    let needle = fold_ascii(&units(query));
+    let repeats = |file: &str, body: &str| {
+        words.iter().any(|(f, _)| f == file)
+            && find_units(&fold_ascii(&units(body)), &needle).is_some()
+    };
+    let usable: Vec<String> = words
         .iter()
-        .filter(|(file, _)| names.contains(&file.as_str()))
+        .chain(
+            hits.iter()
+                .filter(|(file, body)| names.contains(&file.as_str()) && !repeats(file, body)),
+        )
         .map(|(file, body)| format!("[from {file}] {body}"))
         .collect();
     let text = if usable.is_empty() {
@@ -183,6 +294,91 @@ pub fn finish_with(
 #[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 mod tests {
     use super::*;
+
+    /// noevia#3243: text present in a small (never embedded) file is found word for word, with the
+    /// search's own hits after it; a hit that repeats an excerpt's file and holds the query is dropped.
+    #[test]
+    fn present_text_is_found_word_for_word() {
+        let dir = Path::new("/qa-nonexistent");
+        let long = format!("{}The Budget line{}", "a".repeat(400), "b".repeat(400));
+        let p = project(&format!(
+            r#"[{{"name":"QA-small.md","content":"Our quarterly BUDGET is 12k."}},{{"name":"QA-long.md","content":"{long}"}},{{"name":"QA-other.md","content":"nothing here"}},{{"name":"QA-num.md","content":7}}]"#
+        ));
+        let words = literal_matches(dir, &p, "budget").unwrap();
+        assert_eq!(
+            words,
+            pairs(&[
+                ("QA-small.md", "Our quarterly BUDGET is 12k."),
+                (
+                    "QA-long.md",
+                    &format!("…{}The Budget line{}…", "a".repeat(296), "b".repeat(295))
+                ),
+            ])
+        );
+        let hits = pairs(&[
+            ("QA-small.md", "Our quarterly BUDGET is 12k."),
+            ("QA-other.md", "nothing here"),
+            ("QA-long.md", "aaaa without the word"),
+        ]);
+        let (t, e) = text(&finish(dir, &p, "budget", &hits).unwrap());
+        assert!(!e);
+        assert_eq!(
+            t,
+            format!(
+                "[from QA-small.md] {}\n\n[from QA-long.md] {}\n\n[from QA-other.md] nothing here\n\n[from QA-long.md] aaaa without the word",
+                words[0].1, words[1].1
+            )
+        );
+        // Not there at all: still the no-match answer.
+        let (t, _) = text(&finish(dir, &p, "absent phrase", &[]).unwrap());
+        assert_eq!(t, "Nothing in this project matched \"absent phrase\".");
+        // Non-ASCII letters are not folded.
+        assert!(literal_matches(
+            dir,
+            &project(r#"[{"name":"QA.md","content":"Élan"}]"#),
+            "élan"
+        )
+        .unwrap()
+        .is_empty());
+    }
+
+    #[test]
+    fn literal_excerpts_keep_surrogate_pairs_whole_and_stop_at_five_files() {
+        let dir = Path::new("/qa-nonexistent");
+        // A pair straddling both edges of the window: both edges move outward by one.
+        let text = format!(
+            "{}\u{1F600}{}needle{}\u{1F600}{}",
+            "a".repeat(5),
+            "b".repeat(299),
+            "c".repeat(299),
+            "d".repeat(5)
+        );
+        let p = JValue::obj([
+            ("id", JValue::Str("qa-proj".into())),
+            (
+                "files",
+                JValue::Arr(vec![JValue::obj([
+                    ("name", JValue::Str("QA.md".into())),
+                    ("content", JValue::Str(text)),
+                ])]),
+            ),
+        ]);
+        let words = literal_matches(dir, &p, "NEEDLE").unwrap();
+        assert_eq!(
+            words[0].1,
+            format!(
+                "…\u{1F600}{}needle{}\u{1F600}…",
+                "b".repeat(299),
+                "c".repeat(299)
+            )
+        );
+        let many: Vec<String> = (0..7)
+            .map(|i| format!(r#"{{"name":"QA-{i}.md","content":"qa {i}"}}"#))
+            .collect();
+        let words = literal_matches(dir, &project(&format!("[{}]", many.join(","))), "QA").unwrap();
+        assert_eq!(words.len(), LITERAL_FILES);
+        assert_eq!(words[4], ("QA-4.md".to_string(), "qa 4".to_string()));
+    }
 
     fn args(json: &str) -> JValue {
         js_json::parse(json).unwrap()
@@ -329,18 +525,37 @@ mod tests {
             ("QA-d.md", "no name key"),
             ("QA-b.md", "again"),
         ]);
-        let (t, e) = text(&finish(&p, "qa", &hits).unwrap());
+        let (t, e) = text(&finish(Path::new("/qa-nonexistent"), &p, "qa", &hits).unwrap());
         assert_eq!(
             t,
             "[from QA-b.md] second file\n\n[from QA-a.md] first file\n\n[from QA-b.md] again"
         );
         assert!(!e);
-        let (t, e) = text(&finish(&p, "qa \"x\"", &pairs(&[("QA-gone.md", "x")])).unwrap());
+        let (t, e) = text(
+            &finish(
+                Path::new("/qa-nonexistent"),
+                &p,
+                "qa \"x\"",
+                &pairs(&[("QA-gone.md", "x")]),
+            )
+            .unwrap(),
+        );
         assert_eq!(t, "Nothing in this project matched \"qa \"x\"\".");
         assert!(!e);
-        let (t, _) = text(&finish(&project("null"), "qa", &pairs(&[("QA-a.md", "x")])).unwrap());
+        let (t, _) = text(
+            &finish(
+                Path::new("/qa-nonexistent"),
+                &project("null"),
+                "qa",
+                &pairs(&[("QA-a.md", "x")]),
+            )
+            .unwrap(),
+        );
         assert_eq!(t, "Nothing in this project matched \"qa\".");
-        assert_eq!(finish(&project("[null]"), "qa", &[]), None);
+        assert_eq!(
+            finish(Path::new("/qa-nonexistent"), &project("[null]"), "qa", &[]),
+            None
+        );
     }
 
     #[test]
@@ -348,11 +563,27 @@ mod tests {
         let p = project(r#"[{"name":"QA.md"}]"#);
         // "[from QA.md] " is 13 units; 7 987 more fill the cap exactly.
         let exact = "a".repeat(8000 - 13);
-        let (t, _) = text(&finish(&p, "qa", &pairs(&[("QA.md", &exact)])).unwrap());
+        let (t, _) = text(
+            &finish(
+                Path::new("/qa-nonexistent"),
+                &p,
+                "qa",
+                &pairs(&[("QA.md", &exact)]),
+            )
+            .unwrap(),
+        );
         assert_eq!(t.encode_utf16().count(), 8000);
         assert!(!t.ends_with("[truncated]"));
         let over = "a".repeat(8000);
-        let (t, _) = text(&finish(&p, "qa", &pairs(&[("QA.md", &over)])).unwrap());
+        let (t, _) = text(
+            &finish(
+                Path::new("/qa-nonexistent"),
+                &p,
+                "qa",
+                &pairs(&[("QA.md", &over)]),
+            )
+            .unwrap(),
+        );
         assert!(t.ends_with("\n…[truncated]"));
         assert_eq!(
             t.encode_utf16().count(),
@@ -360,13 +591,21 @@ mod tests {
         );
         // An astral character counted as two units, cut whole when it ends before the cap.
         let astral = format!("{}{}", "a".repeat(8000 - 13 - 2), "\u{1F600}");
-        let (t, _) = text(&finish(&p, "qa", &pairs(&[("QA.md", &astral)])).unwrap());
+        let (t, _) = text(
+            &finish(
+                Path::new("/qa-nonexistent"),
+                &p,
+                "qa",
+                &pairs(&[("QA.md", &astral)]),
+            )
+            .unwrap(),
+        );
         assert!(t.ends_with('\u{1F600}'));
         // The cap through the middle of one: JS leaves a lone surrogate, which core's server sends
         // and the front's client refuses: core's.
         let cut = format!("{}{}b", "a".repeat(8000 - 13 - 1), "\u{1F600}");
         assert_eq!(
-            finish_with(&p, "qa", &pairs(&[("QA.md", &cut)]), false),
+            finish_with(&p, "qa", &[], &pairs(&[("QA.md", &cut)]), false),
             None
         );
     }
@@ -377,7 +616,7 @@ mod tests {
         const MARK: &str = "\n…[truncated]";
         let p = project(r#"[{"name":"QA.md"}]"#);
         let cut = format!("{}{}b", "a".repeat(8000 - 13 - 1), "\u{1F600}");
-        let (t, e) = text(&finish_with(&p, "qa", &pairs(&[("QA.md", &cut)]), true).unwrap());
+        let (t, e) = text(&finish_with(&p, "qa", &[], &pairs(&[("QA.md", &cut)]), true).unwrap());
         assert_eq!(
             t,
             format!("[from QA.md] {}{MARK}", "a".repeat(8000 - 13 - 1))
@@ -385,24 +624,24 @@ mod tests {
         assert!(!e);
         // A pair ending exactly at the cap stays whole; an exact fit is not marked.
         let whole = format!("{}{}", "a".repeat(8000 - 13 - 2), "\u{1F600}");
-        let (t, _) = text(&finish_with(&p, "qa", &pairs(&[("QA.md", &whole)]), true).unwrap());
+        let (t, _) = text(&finish_with(&p, "qa", &[], &pairs(&[("QA.md", &whole)]), true).unwrap());
         assert_eq!(t, format!("[from QA.md] {whole}"));
         let over = format!("{whole}c");
-        let (t, _) = text(&finish_with(&p, "qa", &pairs(&[("QA.md", &over)]), true).unwrap());
+        let (t, _) = text(&finish_with(&p, "qa", &[], &pairs(&[("QA.md", &over)]), true).unwrap());
         assert_eq!(t, format!("[from QA.md] {whole}{MARK}"));
         // The no-match answer: short ones as before, long ones clipped (#2853 item 1).
-        let (t, _) = text(&finish_with(&p, "qa \"x\"", &[], true).unwrap());
+        let (t, _) = text(&finish_with(&p, "qa \"x\"", &[], &[], true).unwrap());
         assert_eq!(t, "Nothing in this project matched \"qa \"x\"\".");
         let long = "q".repeat(9000);
         let full = format!("Nothing in this project matched \"{long}\".");
-        let (t, _) = text(&finish_with(&p, &long, &[], true).unwrap());
+        let (t, _) = text(&finish_with(&p, &long, &[], &[], true).unwrap());
         assert_eq!(t, format!("{}{MARK}", &full[..8000]));
         // Off: today's unclipped echo.
-        let (t, _) = text(&finish_with(&p, &long, &[], false).unwrap());
+        let (t, _) = text(&finish_with(&p, &long, &[], &[], false).unwrap());
         assert_eq!(t, full);
         // A query whose clip would halve a pair: the safe cut ends before it.
         let astral = format!("{}{}", "q".repeat(8000 - 33 - 1), "\u{1F600}");
-        let (t, _) = text(&finish_with(&p, &astral, &[], true).unwrap());
+        let (t, _) = text(&finish_with(&p, &astral, &[], &[], true).unwrap());
         assert_eq!(
             t,
             format!(
@@ -413,7 +652,7 @@ mod tests {
         // A lone surrogate already in a hit (not made by the cut) stays core's with the switch on.
         let lone = format!("x{}", js_json::wtf16::lone_char(0xD83D).unwrap());
         assert_eq!(
-            finish_with(&p, "qa", &pairs(&[("QA.md", &lone)]), true),
+            finish_with(&p, "qa", &[], &pairs(&[("QA.md", &lone)]), true),
             None
         );
     }

@@ -10,8 +10,12 @@
 //! - else one bounded probe of the active target, cached for `RETRIEVAL_PROBE_TTL_MS` (45 s) and shared by
 //!   concurrent askers: a dedicated address gets one synthetic embedding request (a fixed string, never
 //!   project or chat text), the shared engine a `/v1/models` listing that must name the model; an unknown
-//!   profile is `degraded`; an answer is `available`, anything else `degraded`. While model maintenance
-//!   holds the engine nothing is probed and the last finding stands (`available` before the first).
+//!   profile is `degraded`; an answer is `available`, anything else `degraded`. A finding is kept for
+//!   the target it was made against, never shown for another one. While model maintenance holds the
+//!   shared engine nothing is probed: the last finding for this same target stands, and with none
+//!   the answer is `degraded`, since availability is never reported without a probe (noevia#3256;
+//!   Node's `retrievalStatus` answers `available` there). A held answer is not cached, so the first
+//!   ask after maintenance probes.
 //!
 //! Node-on behaviour is untouched: this is used only when `front_only` is set.
 
@@ -30,10 +34,45 @@ const PROBE_TEXT: &str = "noevia health probe";
 pub struct State {
     /// The embedding service as last seen in the worker's status file (`embedding-service.cjs` `last`).
     observed: Mutex<Option<Observation>>,
-    /// The last probe's finding and when it was made.
-    cache: Mutex<Option<(&'static str, Instant)>>,
+    /// The last probe's finding, when it was made and for which target.
+    cache: Mutex<Option<Finding>>,
     /// One live probe at a time; the others wait for its finding.
     probing: tokio::sync::Mutex<()>,
+}
+
+/// One probe's finding (noevia#3256: keyed by the target it was made against).
+#[derive(Clone, Debug)]
+struct Finding {
+    word: &'static str,
+    at: Instant,
+    target: String,
+}
+
+/// What identifies a probe's target: its address, model and profile.
+fn target_key(t: &Target) -> String {
+    format!(
+        "{}\n{}\n{}",
+        t.base_url.as_deref().unwrap_or(""),
+        t.model,
+        t.profile
+    )
+}
+
+/// The cached finding for `key` while it is younger than `ttl`.
+fn fresh(cache: &Option<Finding>, key: &str, ttl: Duration) -> Option<&'static str> {
+    cache
+        .as_ref()
+        .filter(|f| f.target == key && f.at.elapsed() < ttl)
+        .map(|f| f.word)
+}
+
+/// While maintenance holds the shared engine (noevia#3256): the last real finding for this same
+/// target, however old, or `degraded` when this target was never probed.
+fn held_word(cache: &Option<Finding>, key: &str) -> &'static str {
+    cache
+        .as_ref()
+        .filter(|f| f.target == key)
+        .map_or("degraded", |f| f.word)
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -110,14 +149,12 @@ pub async fn status(app: &Arc<App>) -> (bool, &'static str) {
         200,
         300_000,
     ));
-    let fresh = |c: &Option<(&'static str, Instant)>| {
-        c.filter(|(_, at)| at.elapsed() < ttl).map(|(word, _)| word)
-    };
-    if let Some(word) = fresh(&lock(&st.cache)) {
+    let key = target_key(&target);
+    if let Some(word) = fresh(&lock(&st.cache), &key, ttl) {
         return (true, word);
     }
     let _one = st.probing.lock().await;
-    if let Some(word) = fresh(&lock(&st.cache)) {
+    if let Some(word) = fresh(&lock(&st.cache), &key, ttl) {
         return (true, word);
     }
     let timeout = Duration::from_millis(clamp_int(
@@ -128,15 +165,20 @@ pub async fn status(app: &Arc<App>) -> (bool, &'static str) {
     ));
     let held =
         target.base_url.as_deref().is_none_or(str::is_empty) && app.config.maint.maintenance_held();
-    let word = if held {
-        // Nothing was probed: keep the last finding, or assume available until one runs.
-        lock(&st.cache).map_or("available", |(word, _)| word)
-    } else if probe(&target, timeout, &env).await {
+    if held {
+        // Nothing was probed: never `available` on no evidence, and nothing is cached.
+        return (true, held_word(&lock(&st.cache), &key));
+    }
+    let word = if probe(&target, timeout, &env).await {
         "available"
     } else {
         "degraded"
     };
-    *lock(&st.cache) = Some((word, Instant::now()));
+    *lock(&st.cache) = Some(Finding {
+        word,
+        at: Instant::now(),
+        target: key,
+    });
     (true, word)
 }
 
@@ -169,8 +211,73 @@ async fn probe(target: &Target, timeout: Duration, env: &impl Fn(&str) -> Option
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
-    use super::clamp_int;
+    use super::{clamp_int, fresh, held_word, target_key, Finding};
+    use embedding_worker::Target;
+    use std::time::{Duration, Instant};
+
+    fn target(base_url: Option<&str>, model: &str) -> Target {
+        Target {
+            profile: "nomic-v1.5".into(),
+            model: model.into(),
+            base_url: base_url.map(str::to_string),
+        }
+    }
+
+    /// noevia#3256: a held engine is never reported available without a probe, and a finding is
+    /// never shown for another target.
+    #[test]
+    fn the_held_branch_never_claims_available_without_a_probe() {
+        let shared = target_key(&target(None, "qa-embed"));
+        let other = target_key(&target(None, "qa-other"));
+        let dedicated = target_key(&target(Some("http://qa-embed.invalid"), "qa-embed"));
+        assert_ne!(shared, other);
+        assert_ne!(shared, dedicated);
+        // Never probed: degraded, not available.
+        assert_eq!(held_word(&None, &shared), "degraded");
+        let found = |word: &'static str, key: &str, age: u64| Finding {
+            word,
+            at: Instant::now()
+                .checked_sub(Duration::from_secs(age))
+                .unwrap(),
+            target: key.to_string(),
+        };
+        // The last real finding for this target stands, however old.
+        assert_eq!(
+            held_word(&Some(found("available", &shared, 120)), &shared),
+            "available"
+        );
+        assert_eq!(
+            held_word(&Some(found("degraded", &shared, 1)), &shared),
+            "degraded"
+        );
+        // Another target's finding is not this one's.
+        assert_eq!(
+            held_word(&Some(found("available", &other, 1)), &shared),
+            "degraded"
+        );
+    }
+
+    #[test]
+    fn the_cache_is_keyed_by_target_and_expires() {
+        let key = target_key(&target(None, "qa-embed"));
+        let other = target_key(&target(None, "qa-other"));
+        let ttl = Duration::from_secs(45);
+        let found = |key: &str, age: u64| {
+            Some(Finding {
+                word: "available",
+                at: Instant::now()
+                    .checked_sub(Duration::from_secs(age))
+                    .unwrap(),
+                target: key.to_string(),
+            })
+        };
+        assert_eq!(fresh(&found(&key, 1), &key, ttl), Some("available"));
+        assert_eq!(fresh(&found(&key, 1), &other, ttl), None);
+        assert_eq!(fresh(&found(&key, 60), &key, ttl), None);
+        assert_eq!(fresh(&None, &key, ttl), None);
+    }
 
     #[test]
     fn clamp_int_is_parse_int_then_clamp() {

@@ -47,7 +47,7 @@ fn quoted(s: &str) -> String {
 }
 
 /// The UTF-16 units of a [`wtf16`] string.
-fn units(s: &str) -> Vec<u16> {
+pub(crate) fn units(s: &str) -> Vec<u16> {
     let mut out = Vec::with_capacity(s.len());
     let mut buf = [0u16; 2];
     for c in s.chars() {
@@ -70,7 +70,7 @@ fn from_units(units: &[u16]) -> String {
 }
 
 /// `s.slice(from, to)` in UTF-16 units (both already within the length).
-fn slice(u: &[u16], from: usize, to: usize) -> String {
+pub(crate) fn slice(u: &[u16], from: usize, to: usize) -> String {
     u.get(from..to.max(from))
         .map(from_units)
         .unwrap_or_default()
@@ -162,7 +162,7 @@ fn resolve(names: &[&str], raw: &JValue) -> Option<Found> {
 /// character); or text holding a raw character of U+10F800..=U+10FFFF, which the [`wtf16`] strings
 /// here would take for a lone surrogate. Not followed: core's in-process cache of a text file removed
 /// since it was read (content-addressed files are removed only once no source names them).
-fn content(dir: &Path, project_id: &str, file: &JValue) -> Option<String> {
+pub(crate) fn content(dir: &Path, project_id: &str, file: &JValue) -> Option<String> {
     if let Some(own) = own_content(file) {
         return own.as_str().map(str::to_string);
     }
@@ -200,7 +200,7 @@ fn content(dir: &Path, project_id: &str, file: &JValue) -> Option<String> {
 }
 
 /// The file's own `content` value, if it has one.
-fn own_content(file: &JValue) -> Option<&JValue> {
+pub(crate) fn own_content(file: &JValue) -> Option<&JValue> {
     match file {
         JValue::Obj(items) => items.iter().find(|(k, _)| k == "content").map(|(_, v)| v),
         _ => None,
@@ -452,18 +452,48 @@ fn read(dir: &Path, project: Option<&JValue>, args: &JValue, safe: bool) -> Opti
     let warning = document_read::notice(f).ok()?;
     let text = content(dir, project_id, f)?;
     let u = units(&text);
+    // noevia#3242: `args.offset ?? 0` continues a long text; an offset that is not a safe integer
+    // within the text is refused (`fail`), and a cut text names the offset to continue with.
+    let Some(offset) = plain_offset(args.get("offset"), u.len()) else {
+        return Some(done(
+            format!(
+                "ERROR: Invalid offset for \"{name}\": use a whole number of characters from 0 to {}.",
+                u.len()
+            ),
+            true,
+        ));
+    };
     let mut out = String::new();
     if !warning.is_empty() {
         out.push_str(&warning);
         out.push('\n');
     }
-    out.push_str(&format!("File \"{name}\" ({} chars):\n\n", u.len()));
-    let cut = document_read::pair_safe_end(&u, 0, u.len().min(TOOL_RESULT_CAP), safe);
-    out.push_str(&slice(&u, 0, cut));
-    if u.len() > TOOL_RESULT_CAP {
-        out.push_str("\n…[truncated]");
+    let from = if offset > 0 {
+        format!(", from offset {offset}")
+    } else {
+        String::new()
+    };
+    out.push_str(&format!("File \"{name}\" ({} chars{from}):\n\n", u.len()));
+    let end = u.len().min(offset.saturating_add(TOOL_RESULT_CAP));
+    let cut = document_read::pair_safe_end(&u, offset, end, safe);
+    out.push_str(&slice(&u, offset, cut));
+    if cut < u.len() {
+        out.push_str(&format!("\n…[truncated]\nContinue with offset {cut}"));
     }
     Some(done(out, false))
+}
+
+/// toolboxes.cjs `read_project_file`'s plain-text offset (noevia#3242): `args.offset ?? 0` when it
+/// is a safe integer from 0 to the text's length `len` (`-0` is 0), else `None` (the refusal).
+fn plain_offset(v: &JValue, len: usize) -> Option<usize> {
+    const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
+    match v {
+        JValue::Undefined | JValue::Null => Some(0),
+        JValue::Num(n) if n.fract() == 0.0 && *n >= 0.0 && *n <= MAX_SAFE && *n <= len as f64 => {
+            Some(*n as usize)
+        }
+        _ => None,
+    }
 }
 
 /// core mcp-internal.cjs `textResult(text, isError)`: the in-app server's tool result.
@@ -671,6 +701,135 @@ fn list_files(dir: &Path, project: &JValue) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// noevia#3242: a text longer than the cap is read in parts with `offset`; each cut part names
+    /// the next offset, the last part names none, and an offset outside the text is refused.
+    #[test]
+    fn a_long_plain_text_is_read_past_the_cap_with_offset() {
+        let dir = std::env::temp_dir().join(format!("qa-file-read-3242-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let body: String = (0..26_451)
+            .map(|i| char::from(b'a' + (i % 26) as u8))
+            .collect();
+        let project = JValue::obj([
+            ("id", JValue::Str("qa-p".into())),
+            (
+                "files",
+                JValue::Arr(vec![JValue::obj([
+                    ("name", JValue::Str("QA-long.txt".into())),
+                    ("content", JValue::Str(body.clone())),
+                ])]),
+            ),
+        ]);
+        let read = |offset: Option<JValue>| {
+            let mut args = vec![("name", JValue::Str("QA-long.txt".into()))];
+            if let Some(o) = offset {
+                args.push(("offset", o));
+            }
+            match read_project_file_with(&dir, Some(&project), &JValue::obj(args), false) {
+                Outcome::Done(r) => (r.text, r.failed),
+                other => panic!("not answered here: {other:?}"),
+            }
+        };
+        let (first, failed) = read(None);
+        assert!(!failed);
+        assert_eq!(
+            first,
+            format!(
+                "File \"QA-long.txt\" (26451 chars):\n\n{}\n…[truncated]\nContinue with offset 8000",
+                &body[..8000]
+            )
+        );
+        assert_eq!(read(Some(JValue::Num(0.0))).0, first);
+        assert_eq!(read(Some(JValue::Num(-0.0))).0, first);
+        assert_eq!(read(Some(JValue::Null)).0, first);
+        let (second, _) = read(Some(JValue::Num(12_000.0)));
+        assert_eq!(
+            second,
+            format!(
+                "File \"QA-long.txt\" (26451 chars, from offset 12000):\n\n{}\n…[truncated]\nContinue with offset 20000",
+                &body[12_000..20_000]
+            )
+        );
+        let (last, _) = read(Some(JValue::Num(20_000.0)));
+        assert_eq!(
+            last,
+            format!(
+                "File \"QA-long.txt\" (26451 chars, from offset 20000):\n\n{}",
+                &body[20_000..]
+            )
+        );
+        let (end, failed) = read(Some(JValue::Num(26_451.0)));
+        assert_eq!(
+            end,
+            "File \"QA-long.txt\" (26451 chars, from offset 26451):\n\n"
+        );
+        assert!(!failed);
+        for bad in [
+            JValue::Num(99_999.0),
+            JValue::Num(26_452.0),
+            JValue::Num(-1.0),
+            JValue::Num(1.5),
+            JValue::Num(f64::NAN),
+            JValue::Num(f64::INFINITY),
+            JValue::Str("3".into()),
+            JValue::Bool(true),
+        ] {
+            let (text, failed) = read(Some(bad.clone()));
+            assert!(failed, "{bad:?}");
+            assert_eq!(
+                text,
+                "ERROR: Invalid offset for \"QA-long.txt\": use a whole number of characters from 0 to 26451."
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// noevia#3242 with the pair-safe cut: a part never ends on a halved pair and the offset it names
+    /// starts the next part on the pair.
+    #[test]
+    fn the_safe_offset_read_continues_at_the_pair() {
+        let dir = std::env::temp_dir().join(format!("qa-file-read-3242b-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let body = format!(
+            "{}\u{1F600}{}",
+            "x".repeat(TOOL_RESULT_CAP + 99),
+            "y".repeat(10)
+        );
+        let project = JValue::obj([
+            ("id", JValue::Str("qa-p".into())),
+            (
+                "files",
+                JValue::Arr(vec![JValue::obj([
+                    ("name", JValue::Str("QA-pair.md".into())),
+                    ("content", JValue::Str(body)),
+                ])]),
+            ),
+        ]);
+        let args = JValue::obj([
+            ("name", JValue::Str("QA-pair.md".into())),
+            ("offset", JValue::Num(100.0)),
+        ]);
+        let Outcome::Done(r) = read_project_file_with(&dir, Some(&project), &args, true) else {
+            panic!("not answered here")
+        };
+        assert!(r.text.ends_with(&format!(
+            "{}\n…[truncated]\nContinue with offset {}",
+            "x".repeat(10),
+            TOOL_RESULT_CAP + 99
+        )));
+        let args = JValue::obj([
+            ("name", JValue::Str("QA-pair.md".into())),
+            ("offset", JValue::Num((TOOL_RESULT_CAP + 99) as f64)),
+        ]);
+        let Outcome::Done(r) = read_project_file_with(&dir, Some(&project), &args, true) else {
+            panic!("not answered here")
+        };
+        assert!(r
+            .text
+            .ends_with(&format!("\n\n\u{1F600}{}", "y".repeat(10))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn inapp_reads_decline_plane_16_arguments_and_lone_surrogate_results() {
         assert!(reserved_in(&JValue::Str("QA-\u{10FFFD}.md".into())));
@@ -799,7 +958,11 @@ mod tests {
                 &args("QA-cut.md"),
                 true
             )),
-            format!("{head}{}\n…[truncated]", "x".repeat(TOOL_RESULT_CAP - 1))
+            format!(
+                "{head}{}\n…[truncated]\nContinue with offset {}",
+                "x".repeat(TOOL_RESULT_CAP - 1),
+                TOOL_RESULT_CAP - 1
+            )
         );
         for safe in [false, true] {
             assert_eq!(

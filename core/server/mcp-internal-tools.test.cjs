@@ -60,8 +60,10 @@ test('search filters stale index rows against the current file list', async () =
 
 test('search without an index says so rather than returning nothing', async () => {
   const { tools } = harness({ ragAvailable: () => false, search: async () => { throw new Error('should not be called'); } });
-  const out = await tools.project_search.handler({ query: 'alpha' }, CTX);
+  const out = await tools.project_search.handler({ query: 'no such phrase' }, CTX);
   assert.match(out, /not available on this deployment/);
+  // #3243: text that is in a project file is still found word for word.
+  assert.match(await tools.project_search.handler({ query: 'ALPHA' }, CTX), /^\[from notes\.md\] .*alpha/);
 });
 
 test('replace requires the expected number of matches and never writes on a mismatch', { skip: skipWasm }, async () => {
