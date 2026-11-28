@@ -68,10 +68,20 @@ impl<'de> serde::Deserialize<'de> for OrderedEntries {
             where
                 A: serde::de::MapAccess<'de>,
             {
-                let mut entries = Vec::new();
+                let mut entries: Vec<(String, Value)> = Vec::new();
+                let mut seen: std::collections::HashMap<String, usize> =
+                    std::collections::HashMap::new();
                 while let Some((k, v)) = map.next_entry::<String, Value>()? {
-                    entries.push((k, v));
+                    // Python `json.loads` dict semantics: a duplicate key keeps its first position
+                    // and takes the last value.
+                    if let Some(slot) = seen.get(&k).and_then(|&i| entries.get_mut(i)) {
+                        slot.1 = v;
+                    } else {
+                        seen.insert(k.clone(), entries.len());
+                        entries.push((k, v));
+                    }
                 }
+
                 Ok(OrderedEntries(entries))
             }
         }
@@ -106,11 +116,12 @@ fn extract_ordered_files(bytes: &[u8]) -> Option<Vec<(String, Value)>> {
                     let mut found = None;
                     while let Some(k) = map.next_key::<String>()? {
                         if k == "files" {
-                            if let MaybeObj::Obj(OrderedEntries(entries)) =
-                                map.next_value::<MaybeObj>()?
-                            {
-                                found = Some(entries);
-                            }
+                            // JSON last-wins: a later non-object (or null) `"files"` replaces an
+                            // earlier object, exactly as Python's `json.loads` dict does.
+                            found = match map.next_value::<MaybeObj>()? {
+                                MaybeObj::Obj(OrderedEntries(entries)) => Some(entries),
+                                MaybeObj::Other(_) => None,
+                            };
                         } else {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
                         }
@@ -121,7 +132,9 @@ fn extract_ordered_files(bytes: &[u8]) -> Option<Vec<(String, Value)>> {
             deserializer.deserialize_map(V)
         }
     }
-    serde_json::from_slice::<TopFiles>(bytes).ok().and_then(|t| t.0)
+    serde_json::from_slice::<TopFiles>(bytes)
+        .ok()
+        .and_then(|t| t.0)
 }
 
 /// In-memory corpus backend matching Python `workspace_files.MemoryBackend`.
@@ -174,7 +187,8 @@ impl MemoryBackend {
         let Some(Value::Object(map)) = raw else {
             return Err((413, "Choose a diary folder with at most 500 Markdown files"));
         };
-        let entries: Vec<(String, Value)> = map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let entries: Vec<(String, Value)> =
+            map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         Self::from_ordered(&entries)
     }
 
@@ -309,7 +323,8 @@ pub fn reference_text_ordered(files: &[(String, String)], query: &str) -> String
 
 /// Port of `workspace_files.reference_text(files, query="")`.
 pub fn reference_text(files: &BTreeMap<String, String>, query: &str) -> String {
-    let ordered: Vec<(String, String)> = files.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let ordered: Vec<(String, String)> =
+        files.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     reference_text_ordered(&ordered, query)
 }
 
@@ -1492,7 +1507,9 @@ mod tests {
 
     #[tokio::test]
     async fn context_error_returns_503_context_unavailable() {
-        let resp = local_error_response(&ExchangeError::Context(diary_core::assembler::ContextError::Store));
+        let resp = local_error_response(&ExchangeError::Context(
+            diary_core::assembler::ContextError::Store,
+        ));
         assert_eq!(resp.status().as_u16(), 503);
         let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
             .await
@@ -1548,11 +1565,37 @@ mod tests {
         let mem = memory_text(&backend);
         let z_pos = mem.find("AI Memory/z-first.md").expect("z-first");
         let a_pos = mem.find("AI Memory/a-second.md").expect("a-second");
-        assert!(z_pos < a_pos, "expected z-first before a-second in memory_text: {mem}");
+        assert!(
+            z_pos < a_pos,
+            "expected z-first before a-second in memory_text: {mem}"
+        );
 
         let ref_txt = reference_text_ordered(&backend.ordered_items(), "unmatchedxyz");
         let zr_pos = ref_txt.find("z-ref.md").expect("z-ref");
         let ar_pos = ref_txt.find("a-ref.md").expect("a-ref");
-        assert!(zr_pos < ar_pos, "expected z-ref before a-ref on tie: {ref_txt}");
+        assert!(
+            zr_pos < ar_pos,
+            "expected z-ref before a-ref on tie: {ref_txt}"
+        );
+    }
+
+    #[test]
+    fn duplicate_files_keys_follow_python_last_wins() {
+        // A later non-object / null "files" replaces an earlier object.
+        assert!(extract_ordered_files(br#"{"files":{"a.md":"x"},"files":null}"#).is_none());
+        assert!(extract_ordered_files(br#"{"files":{"a.md":"x"},"files":"nope"}"#).is_none());
+        // A later object wins over an earlier non-object.
+        let later = extract_ordered_files(br#"{"files":7,"files":{"b.md":"y"}}"#).expect("later");
+        assert_eq!(later, vec![("b.md".to_owned(), json!("y"))]);
+        // A duplicate path keeps its first position and takes the last value.
+        let dup =
+            extract_ordered_files(br#"{"files":{"z.md":"1","a.md":"2","z.md":"3"}}"#).expect("dup");
+        assert_eq!(
+            dup,
+            vec![
+                ("z.md".to_owned(), json!("3")),
+                ("a.md".to_owned(), json!("2")),
+            ]
+        );
     }
 }

@@ -416,6 +416,27 @@ fn remove_tenant_root(root: &Path) -> std::io::Result<()> {
 
 // ------------------------------------------------------------------ route handler
 
+/// Close and drop the tenant's cached S5a legacy-storage states off the async runtime.
+async fn evict_legacy_states(app: &Arc<App>, uid: &str) {
+    let app_ev = app.clone();
+    let uid_ev = uid.to_owned();
+    let _ = tokio::task::spawn_blocking(move || app_ev.legacy_tenants.evict_tenant(&uid_ev)).await;
+}
+
+/// `DELETE /api/internal/tenant` forwarded to Python (`DIARY_RUST_TENANT_DELETE=0` with
+/// `DIARY_RUST_LEGACY_STORAGE=1`): close the tenant's cached legacy states first so none can commit
+/// into the deleted corpus. Only for an authenticated, well-formed request (Python answers the rest).
+pub async fn evict_legacy_before_forward(app: &Arc<App>, headers: &HeaderMap, asserted: bool) {
+    if !matches!(server::check_auth(app, headers), Ok(true)) {
+        return;
+    }
+    let raw_uid = server::header(headers, "x-cowork-user-id");
+    if !server::is_uuid(&raw_uid) || (!app.tenant_key.is_empty() && !asserted) {
+        return;
+    }
+    evict_legacy_states(app, &raw_uid.to_ascii_lowercase()).await;
+}
+
 /// Handle `DELETE /api/internal/tenant` natively (main mode with `DIARY_RUST_TENANT_DELETE=1`).
 ///
 /// Returns `None` when the tenant is NOT a native writer (`DIARY_RUST_WRITES` does not cover `uid`
@@ -441,10 +462,7 @@ pub async fn handle(
     }
     let uid = raw_uid.to_ascii_lowercase();
     if !front.is_writer(&uid) && !app.writers.is_deleted_natively(&uid) {
-        let app_ev = app.clone();
-        let uid_ev = uid.clone();
-        let _ = tokio::task::spawn_blocking(move || app_ev.legacy_tenants.evict_tenant(&uid_ev))
-            .await;
+        evict_legacy_states(app, &uid).await;
         return None;
     }
     let gate_guard = match DeleteGate::begin_delete(front, &uid, app.write_wait).await {
@@ -491,7 +509,9 @@ pub async fn handle(
             tokio::task::spawn_blocking(move || app_mark.writers.mark_deleted_natively(&uid_mark))
                 .await;
         app2.sessions.forget_tenant(&uid);
-        app2.legacy_tenants.evict_tenant(&uid);
+        // `evict_tenant` waits on each state's `write_lock` (an in-flight write may hold it for a
+        // storage round trip): never block the async runtime on it.
+        evict_legacy_states(&app2, &uid).await;
         front2.forget(&uid);
         crate::recovery::forget(&app2, &uid);
         app2.writers.forget_native_writes(&uid);

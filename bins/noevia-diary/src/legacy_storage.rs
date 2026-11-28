@@ -11,10 +11,10 @@
 //! `POST /api/storage-import` explicitly stays declined to Python in S5a (S5b will reuse these
 //! exact backends). Managed tenants are never intercepted here.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -41,9 +41,9 @@ use diary_corpus_backend::webdav::{WebDavBackend, WebDavConfig};
 use diary_corpus_backend::{
     CorpusBackend, Entry as BackendEntry, Error as BackendError, Put, PutOutcome,
 };
+use diary_corpus_write as cw;
 use diary_retrieval::index::{Options as RetrievalOptions, Retriever};
 use diary_retrieval::Publication;
-use diary_corpus_write as cw;
 use diary_storage_backoff::GateKind;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -426,7 +426,10 @@ fn is_transient_backend_error(err: &BackendError) -> bool {
     match err {
         BackendError::StorageUnavailable(_) | BackendError::Os { .. } => true,
         BackendError::Http { status } => {
-            *status == 401 || *status == 403 || *status == 429 || *status >= 500
+            // `corpus_store.py::is_transient_failure`: only 429 and 5xx. A per-path 401/403 is not an
+            // outage (a gate-blocked login surfaces as BACKOFF_LOGIN_PREFIX below) and must not stall
+            // the queue forever.
+            *status == 429 || *status >= 500
         }
         BackendError::Runtime(msg) => {
             msg == TRANSPORT_ERR_MARKER
@@ -466,7 +469,8 @@ thread_local! {
 
 impl MigrationGate for FileMigrationGate {
     fn locked<R>(&self, f: &mut dyn FnMut() -> Result<R, BackendError>) -> Result<R, BackendError> {
-        let already = MIGRATION_DEPTH.with(|d| d.borrow().get(&self.tenant_root).copied().unwrap_or(0));
+        let already =
+            MIGRATION_DEPTH.with(|d| d.borrow().get(&self.tenant_root).copied().unwrap_or(0));
         if already > 0 {
             MIGRATION_DEPTH.with(|d| {
                 *d.borrow_mut().entry(self.tenant_root.clone()).or_insert(0) += 1;
@@ -637,6 +641,13 @@ impl LegacyBackend {
         if let Some(g) = self.gate() {
             let _ = g.reset_login();
         }
+    }
+
+    pub fn write_transaction<R>(
+        &self,
+        body: &mut dyn FnMut() -> Result<R, BackendError>,
+    ) -> Result<R, BackendError> {
+        self.guard.write_transaction(body)
     }
 
     pub fn migration_locked<R>(
@@ -931,11 +942,9 @@ impl LegacyJournal {
     fn is_applied(&self, id: &str) -> Result<bool, String> {
         let conn = self.conn()?;
         let applied: Option<i64> = conn
-            .query_row(
-                "SELECT applied FROM journal WHERE id = ?",
-                [id],
-                |r| r.get(0),
-            )
+            .query_row("SELECT applied FROM journal WHERE id = ?", [id], |r| {
+                r.get(0)
+            })
             .optional()
             .map_err(|e| e.to_string())?;
         Ok(applied.unwrap_or(0) != 0)
@@ -979,11 +988,9 @@ impl LegacyJournal {
 
     fn pending_count(&self) -> Result<i64, String> {
         let conn = self.conn()?;
-        conn.query_row(
-            "SELECT COUNT(*) FROM journal WHERE applied = 0",
-            [],
-            |r| r.get(0),
-        )
+        conn.query_row("SELECT COUNT(*) FROM journal WHERE applied = 0", [], |r| {
+            r.get(0)
+        })
         .map_err(|e| e.to_string())
     }
 
@@ -1021,7 +1028,11 @@ impl LegacyJournal {
         Ok(out)
     }
 
-    fn unapplied_after_with_xid(&self, after_rowid: i64, xid: &str) -> Result<Vec<JournalRow>, String> {
+    fn unapplied_after_with_xid(
+        &self,
+        after_rowid: i64,
+        xid: &str,
+    ) -> Result<Vec<JournalRow>, String> {
         let conn = self.conn()?;
         let mut stmt = conn
             .prepare(
@@ -1058,10 +1069,22 @@ impl LegacyJournal {
         Ok(out)
     }
 
+    /// Any still-unapplied `exchange_edit` for `xid`, however deep in the queue (no `LIMIT`).
     fn has_unapplied_edit(&self, xid: &str) -> Result<bool, String> {
-        for row in self.pending_entries()? {
-            if row.kind == "exchange_edit"
-                && row.payload.get("xid").and_then(Value::as_str) == Some(xid)
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT payload FROM journal WHERE applied = 0 AND kind = 'exchange_edit' ORDER BY rowid ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for raw in rows {
+            let raw = raw.map_err(|e| e.to_string())?;
+            if serde_json::from_str::<Value>(&raw)
+                .ok()
+                .is_some_and(|p| p.get("xid").and_then(Value::as_str) == Some(xid))
             {
                 return Ok(true);
             }
@@ -1083,6 +1106,45 @@ pub struct LegacyTenantState {
     pub recover_lock: Mutex<()>,
     pub recovered: AtomicBool,
     pub transient_until: Mutex<Option<Instant>>,
+    /// Set (under `write_lock`) by `close_tenant_state`; a closed state never commits again.
+    pub closed: AtomicBool,
+}
+
+/// Python `StoreClosed` message (`corpus_store.py::serialized`).
+const STORE_CLOSED: &str = "store is closed";
+
+/// Why a serialized legacy write did not run.
+#[derive(Debug)]
+enum TxnError {
+    /// `StoreClosed`: the tenant state was evicted or deleted (a `CorpusError` in Python).
+    Closed,
+    /// `LegacyWriteGuard::write_transaction` refused (managed storage is active) or its lock failed.
+    Guard(BackendError),
+}
+
+impl LegacyTenantState {
+    /// Python `@serialized`: take `write_lock`, refuse a closed store, then run `body` inside
+    /// `LegacyWriteGuard::write_transaction`, so nothing is enqueued once managed storage is active.
+    fn serialized<R>(&self, body: impl FnOnce() -> R) -> Result<R, TxnError> {
+        let _write = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.serialized_locked(body)
+    }
+
+    /// As `serialized`, for a caller that already holds `write_lock`.
+    fn serialized_locked<R>(&self, body: impl FnOnce() -> R) -> Result<R, TxnError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(TxnError::Closed);
+        }
+        let mut body = Some(body);
+        self.backend
+            .write_transaction(&mut || match body.take() {
+                Some(f) => Ok(f()),
+                None => Err(BackendError::Runtime(
+                    "write transaction body already ran".into(),
+                )),
+            })
+            .map_err(TxnError::Guard)
+    }
 }
 
 struct CacheEntry {
@@ -1099,6 +1161,7 @@ struct CacheInner {
 
 fn close_tenant_state(st: &LegacyTenantState) {
     let _lock = st.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+    st.closed.store(true, Ordering::SeqCst);
     st.backend.close();
 }
 
@@ -1118,13 +1181,30 @@ impl LegacyTenantCache {
             .clone()
     }
 
+    /// Drop build locks no caller holds whose state is no longer cached (expired, evicted, failed
+    /// builds), so the map stays bounded by the cache plus in-flight builds.
+    fn prune_build_locks(&self, inner: &CacheInner) {
+        let mut locks = self.build_locks.lock().unwrap_or_else(|e| e.into_inner());
+        locks.retain(|k, l| inner.entries.contains_key(k) || Arc::strong_count(l) > 1);
+    }
+
+    #[cfg(test)]
+    fn build_lock_count(&self) -> usize {
+        self.build_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+
     pub fn get(&self, key: &str) -> Option<Arc<LegacyTenantState>> {
         let expired = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let now = Instant::now();
             let entry = guard.entries.get(key)?;
             if now.duration_since(entry.last_used) > TENANT_CACHE_TTL {
-                guard.entries.remove(key).map(|e| e.state)
+                let st = guard.entries.remove(key).map(|e| e.state);
+                self.prune_build_locks(&guard);
+                st
             } else {
                 guard.tick += 1;
                 let tick = guard.tick;
@@ -1186,6 +1266,7 @@ impl LegacyTenantCache {
                 None => break,
             }
         }
+        self.prune_build_locks(&guard);
         evicted
     }
 
@@ -1200,9 +1281,12 @@ impl LegacyTenantCache {
                 .filter(|k| k.starts_with(&prefix))
                 .cloned()
                 .collect();
-            keys.into_iter()
+            let doomed = keys
+                .into_iter()
                 .filter_map(|k| guard.entries.remove(&k).map(|e| e.state))
-                .collect()
+                .collect();
+            self.prune_build_locks(&guard);
+            doomed
         };
         for st in doomed {
             close_tenant_state(&st);
@@ -1532,10 +1616,8 @@ fn resolve_tenant(
                 .read_dir()
                 .ok()
                 .is_some_and(|mut it| it.next().is_some());
-            let fresh = volume.is_none()
-                && !tenant_db.exists()
-                && !is_remote_desc
-                && !has_local_files;
+            let fresh =
+                volume.is_none() && !tenant_db.exists() && !is_remote_desc && !has_local_files;
             if fresh {
                 return ResolveResult::Decline;
             }
@@ -1561,7 +1643,11 @@ fn resolve_tenant(
                         ));
                     }
                 };
-                (RawLegacyBackend::Local(Arc::new(lb)), prefix.to_owned(), false)
+                (
+                    RawLegacyBackend::Local(Arc::new(lb)),
+                    prefix.to_owned(),
+                    false,
+                )
             } else if matches!(kind, Some("nextcloud" | "webdav")) {
                 let desc = match descriptor.as_ref() {
                     Some(d) => d,
@@ -1653,6 +1739,7 @@ fn resolve_tenant(
                 recover_lock: Mutex::new(()),
                 recovered: AtomicBool::new(false),
                 transient_until: Mutex::new(None),
+                closed: AtomicBool::new(false),
             });
             let evicted = app.legacy_tenants.insert(state_key, state.clone());
             drop(_build_guard);
@@ -2186,8 +2273,8 @@ fn handle_workspace_export(app: &App, state: &LegacyTenantState) -> Response<Bod
         if state.backend.managed_active()? {
             return Err(BackendError::Value(MOVED_TRANSACTION.into()));
         }
-        let journal = LegacyJournal::open(state.index_db_path.clone())
-            .map_err(BackendError::Runtime)?;
+        let journal =
+            LegacyJournal::open(state.index_db_path.clone()).map_err(BackendError::Runtime)?;
         if journal.pending_count().unwrap_or(1) != 0 {
             return Err(BackendError::Value(
                 "Finish pending Diary writes before exporting.".into(),
@@ -2331,7 +2418,11 @@ fn seed_scaffold(state: &LegacyTenantState) -> Result<(), BackendError> {
     Ok(())
 }
 
-fn apply_journal_row(state: &LegacyTenantState, row: &JournalRow) -> Result<(), BackendError> {
+fn apply_journal_row(
+    state: &LegacyTenantState,
+    journal: &LegacyJournal,
+    row: &JournalRow,
+) -> Result<(), BackendError> {
     match row.kind.as_str() {
         "exchange" => {
             let doc = row
@@ -2401,6 +2492,9 @@ fn apply_journal_row(state: &LegacyTenantState, row: &JournalRow) -> Result<(), 
                     "no corpus document contains exchange {xid}"
                 )));
             };
+            // `corpus_store.py::_apply_exchange_edit` marks the target dirty before writing, so an edit
+            // queued by another runtime (or replayed after a crash) still gets reindexed.
+            journal.mark_dirty(&doc).map_err(BackendError::Runtime)?;
             guarded_write(state, &doc, |current| {
                 let Some(text) = current else {
                     return Err(BackendError::Value(format!(
@@ -2478,7 +2572,9 @@ fn apply_journal_row(state: &LegacyTenantState, row: &JournalRow) -> Result<(), 
                 }
             })
         }
-        other => Err(BackendError::Value(format!("unknown journal kind: {other}"))),
+        other => Err(BackendError::Value(format!(
+            "unknown journal kind: {other}"
+        ))),
     }
 }
 
@@ -2498,16 +2594,30 @@ fn is_permanent_apply_error(row: &JournalRow, err: &BackendError) -> bool {
     )
 }
 
-fn apply_pending_locked(state: &LegacyTenantState, own: Option<&HashSet<String>>) {
-    let Ok(journal) = LegacyJournal::open(state.index_db_path.clone()) else {
-        return;
-    };
+/// `corpus_store.py::apply_pending` (`@serialized`): the caller holds `write_lock`; the pass runs
+/// inside the (re-entrant) `LegacyWriteGuard` transaction and is skipped on a closed store or once
+/// managed storage is active.
+#[cfg(test)]
+fn apply_pending_locked(state: &LegacyTenantState) {
+    let _ = state.serialized_locked(|| apply_pending_txn(state));
+}
+
+fn apply_pending_txn(state: &LegacyTenantState) {
+    // Python `if not force and self._clock() < self._transient_until: return 0`: during the
+    // transient-failure cooldown NOTHING is applied, so a newer row can never overtake an older
+    // pending one (strict FIFO by rowid).
     let in_cooldown = {
         let guard = state
             .transient_until
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         guard.is_some_and(|until| Instant::now() < until)
+    };
+    if in_cooldown {
+        return;
+    }
+    let Ok(journal) = LegacyJournal::open(state.index_db_path.clone()) else {
+        return;
     };
     let Ok(rows) = journal.pending_entries() else {
         return;
@@ -2517,10 +2627,7 @@ fn apply_pending_locked(state: &LegacyTenantState, own: Option<&HashSet<String>>
         if quarantined_this_pass.contains(&row.id) {
             continue;
         }
-        if in_cooldown && own.is_none_or(|s| !s.contains(&row.id)) {
-            continue;
-        }
-        match apply_journal_row(state, &row) {
+        match apply_journal_row(state, &journal, &row) {
             Ok(()) => {
                 let _ = journal.mark_applied(&row.id);
                 *state
@@ -2621,17 +2728,18 @@ fn recover_state(app: &App, state: &LegacyTenantState) {
     if state.recovered.load(Ordering::SeqCst) {
         return;
     }
-    {
-        let _write = state.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        apply_pending_locked(state, None);
-    }
+    let _ = state.serialized(|| apply_pending_txn(state));
     reindex_dirty_legacy(app, state);
     state.recovered.store(true, Ordering::SeqCst);
 }
 
 // ------------------------------------------------------------------------------- Write routes
 
-fn handle_put_file(app: &App, state: &LegacyTenantState, body: &Map<String, Value>) -> Response<Body> {
+fn handle_put_file(
+    app: &App,
+    state: &LegacyTenantState,
+    body: &Map<String, Value>,
+) -> Response<Body> {
     let path = match body.get("path") {
         Some(Value::String(s)) => s.as_str(),
         _ => return server::detail(400, "Invalid path"),
@@ -2645,6 +2753,9 @@ fn handle_put_file(app: &App, state: &LegacyTenantState, body: &Map<String, Valu
     };
     let full = state.layout.join(&[path]);
     let _write = state.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+    if state.closed.load(Ordering::SeqCst) {
+        return server::detail(503, STORE_CLOSED);
+    }
     let current_pair = match state.backend.get_text(&full) {
         Ok(p) => p,
         Err(err) => {
@@ -2746,6 +2857,9 @@ fn handle_directory(state: &LegacyTenantState, body: &Map<String, Value>) -> Res
     }
     let full = state.layout.join(&[path]);
     let _write = state.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+    if state.closed.load(Ordering::SeqCst) {
+        return server::detail(503, STORE_CLOSED);
+    }
     match state.backend.create_directory(&full) {
         Ok(()) => server::json_response(200, &json!({ "path": path, "isDir": true })),
         Err(BackendError::Os { errno: 17, .. }) => {
@@ -2763,6 +2877,29 @@ fn handle_directory(state: &LegacyTenantState, body: &Map<String, Value>) -> Res
     }
 }
 
+/// Why `log_exchange_legacy` recorded nothing.
+#[derive(Debug)]
+enum LogError {
+    /// A Python `CorpusError` (journal trouble, `StoreClosed`): the route answers 503 with it.
+    Corpus(String),
+    /// The `LegacyWriteGuard` refused (managed storage active): a Python `RuntimeError`.
+    Guard(BackendError),
+}
+
+impl LogError {
+    fn message(&self) -> String {
+        match self {
+            Self::Corpus(msg) => msg.clone(),
+            Self::Guard(err) => err
+                .message()
+                .map(str::to_owned)
+                .unwrap_or_else(|| err.py_type().to_owned()),
+        }
+    }
+}
+
+/// `CorpusStore.log_exchange` (`@serialized`): enqueue + apply under `write_lock` AND the
+/// `LegacyWriteGuard` transaction, so a tenant that moved to managed storage gets no row queued.
 fn log_exchange_legacy(
     state: &LegacyTenantState,
     day: NaiveDate,
@@ -2771,8 +2908,34 @@ fn log_exchange_legacy(
     me_text: &str,
     claude_text: &str,
     explicit_xid: Option<&str>,
+) -> Result<(String, String), LogError> {
+    match state.serialized(|| {
+        log_exchange_txn(
+            state,
+            day,
+            now,
+            sub_header,
+            me_text,
+            claude_text,
+            explicit_xid,
+        )
+    }) {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(msg)) => Err(LogError::Corpus(msg)),
+        Err(TxnError::Closed) => Err(LogError::Corpus(STORE_CLOSED.into())),
+        Err(TxnError::Guard(err)) => Err(LogError::Guard(err)),
+    }
+}
+
+fn log_exchange_txn(
+    state: &LegacyTenantState,
+    day: NaiveDate,
+    now: NaiveTime,
+    sub_header: &str,
+    me_text: &str,
+    claude_text: &str,
+    explicit_xid: Option<&str>,
 ) -> Result<(String, String), String> {
-    let _write = state.write_lock.lock().unwrap_or_else(|e| e.into_inner());
     let journal = LegacyJournal::open(state.index_db_path.clone())?;
     let xid = match explicit_xid {
         Some(x) => x.to_owned(),
@@ -2815,17 +2978,14 @@ fn log_exchange_legacy(
         ("month_label", PyVal::Str(&label)),
     ]);
     journal.mark_dirty(&document)?;
-    let jid = journal.enqueue("exchange", &payload)?;
-    let mut own = HashSet::new();
-    own.insert(jid);
+    journal.enqueue("exchange", &payload)?;
     if state.layout.layout.index_enabled && !state.layout.layout.daily {
         let idx_path = state.layout.index_path();
         journal.mark_dirty(&idx_path)?;
         let mp = write::py_json(&[("month", PyVal::Str(&month)), ("label", PyVal::Str(&label))]);
-        let mid = journal.enqueue("index_month", &mp)?;
-        own.insert(mid);
+        journal.enqueue("index_month", &mp)?;
     }
-    apply_pending_locked(state, Some(&own));
+    apply_pending_txn(state);
     Ok((xid, document))
 }
 
@@ -2840,7 +3000,9 @@ fn handle_append(app: &App, state: &LegacyTenantState, req: &AppendReq) -> Respo
         Some(&req.request_id),
     ) {
         Ok(v) => v,
-        Err(msg) => return server::error(503, &msg),
+        Err(LogError::Corpus(msg)) => return server::error(503, &msg),
+        // Python lets the guard's RuntimeError escape the route: an internal error, never `202 queued`.
+        Err(LogError::Guard(_)) => return server::internal_error(),
     };
     let confirmed = state
         .backend
@@ -2980,7 +3142,9 @@ fn find_document_with_xid(
     xid: &str,
     month_hint: Option<&str>,
 ) -> Option<(String, String)> {
-    find_document_with_xid_checked(state, xid, month_hint).ok().flatten()
+    find_document_with_xid_checked(state, xid, month_hint)
+        .ok()
+        .flatten()
 }
 
 fn handle_edit(app: &App, state: &LegacyTenantState, req: &EditReq) -> Response<Body> {
@@ -2988,23 +3152,54 @@ fn handle_edit(app: &App, state: &LegacyTenantState, req: &EditReq) -> Response<
         return server::reply(reply);
     }
     let xid = py::strip(&req.xid);
-    let _write = state.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+    // `CorpusStore.edit_exchange` is `@serialized`: the lookup, enqueue and apply all run under
+    // `write_lock` and the `LegacyWriteGuard` transaction, so nothing is queued once the tenant moved.
+    let (doc, day_iso, new_hash) = match state.serialized(|| edit_txn(state, xid, req)) {
+        Ok(Ok(done)) => done,
+        Ok(Err(resp)) => return *resp,
+        // `StoreClosed` is a `CorpusError` without "queued": Python answers 404 with its message.
+        Err(TxnError::Closed) => return server::error(404, STORE_CLOSED),
+        // The guard's RuntimeError reaches the route's generic handler.
+        Err(TxnError::Guard(_)) => return server::error(502, "edit failed"),
+    };
+    reindex_dirty_legacy(app, state);
+    server::json_response(
+        200,
+        &json!({
+            "ok": true,
+            "document": doc,
+            "day": day_iso,
+            "hash": new_hash,
+        }),
+    )
+}
+
+/// The serialized body of `handle_edit`: `Ok((document, day, new hash))` once applied.
+fn edit_txn(
+    state: &LegacyTenantState,
+    xid: &str,
+    req: &EditReq,
+) -> Result<(String, String, String), Box<Response<Body>>> {
     let Some((doc, original)) = find_document_with_xid(state, xid, req.month.as_deref()) else {
-        return server::error(404, &format!("no corpus document contains exchange {xid}"));
+        return Err(Box::new(server::error(
+            404,
+            &format!("no corpus document contains exchange {xid}"),
+        )));
     };
     let Some(edited) = cw::replace_exchange_text(&original, xid, &req.me, &req.assistant) else {
-        return server::error(404, MALFORMED);
+        return Err(Box::new(server::error(404, MALFORMED)));
     };
+
     let current_hash = cw::exchange_hash(Some(&original), xid).unwrap_or_default();
     let current_text = cw::exchange_text(Some(&original), xid).unwrap_or_default();
     let new_hash = cw::exchange_hash(Some(&edited), xid).unwrap_or_default();
     let Ok(journal) = LegacyJournal::open(state.index_db_path.clone()) else {
-        return server::error(502, "edit failed");
+        return Err(Box::new(server::error(502, "edit failed")));
     };
     if let Some(ref base_hash) = req.base_hash {
         let wanted = py::strip(base_hash).to_lowercase();
         if current_hash != wanted || journal.has_unapplied_edit(xid).unwrap_or(false) {
-            return server::json_response(
+            return Err(Box::new(server::json_response(
                 409,
                 &json!({
                     "error": "The entry changed since it was opened; reload and retry",
@@ -3012,7 +3207,7 @@ fn handle_edit(app: &App, state: &LegacyTenantState, req: &EditReq) -> Response<
                     "current_hash": current_hash,
                     "current_text": current_text,
                 }),
-            );
+            )));
         }
     }
     let day_iso = diary_corpus_parse::parse_diary(&original)
@@ -3040,25 +3235,13 @@ fn handle_edit(app: &App, state: &LegacyTenantState, req: &EditReq) -> Response<
     };
     let _ = journal.mark_dirty(&doc);
     let Ok(jid) = journal.enqueue("exchange_edit", &payload) else {
-        return server::error(502, "edit failed");
+        return Err(Box::new(server::error(502, "edit failed")));
     };
-    let mut own = HashSet::new();
-    own.insert(jid.clone());
-    apply_pending_locked(state, Some(&own));
+    apply_pending_txn(state);
     if !journal.is_applied(&jid).unwrap_or(false) {
-        return server::error(503, EDIT_QUEUED);
+        return Err(Box::new(server::error(503, EDIT_QUEUED)));
     }
-    drop(_write);
-    reindex_dirty_legacy(app, state);
-    server::json_response(
-        200,
-        &json!({
-            "ok": true,
-            "document": doc,
-            "day": day_iso,
-            "hash": new_hash,
-        }),
-    )
+    Ok((doc, day_iso, new_hash))
 }
 
 fn handle_external_import(app: &App, state: &LegacyTenantState, req: &ImportReq) -> Response<Body> {
@@ -3184,7 +3367,7 @@ impl ExchangeJournal for LegacyExchangeJournal<'_> {
             None,
         )
         .map(|(xid, _)| xid)
-        .map_err(|e| (false, e))
+        .map_err(|e| (false, e.message()))
     }
 
     fn index_enabled(&self) -> bool {
@@ -3213,29 +3396,36 @@ impl ExchangeJournal for LegacyExchangeJournal<'_> {
         if oq.is_empty() && tl.is_empty() {
             return Ok(None);
         }
-        let _write = self
-            .state
-            .write_lock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let journal = LegacyJournal::open(self.state.index_db_path.clone()).map_err(|_| Failed)?;
-        let idx_path = self.state.layout.index_path();
-        let _ = journal.mark_dirty(&idx_path);
-        let oq_json = serde_json::to_string(&oq).map_err(|_| Failed)?;
-        let tl_json = serde_json::to_string(&tl).map_err(|_| Failed)?;
-        let payload = write::py_json(&[
-            ("open_questions", PyVal::Raw(&oq_json)),
-            ("timeline", PyVal::Raw(&tl_json)),
-            ("today", PyVal::Str(today)),
-        ]);
-        let jid = journal
-            .enqueue("index_update", &payload)
-            .map_err(|_| Failed)?;
-        let mut own = HashSet::new();
-        own.insert(jid.clone());
-        apply_pending_locked(self.state, Some(&own));
-        Ok(Some(jid))
+        let state = self.state;
+        // `CorpusStore.update_standing_sections` is `@serialized`: refuse before enqueueing when the
+        // store is closed or the tenant moved to managed storage.
+        state
+            .serialized(|| standing_sections_txn(state, &oq, &tl, today))
+            .map_err(|_| Failed)?
     }
+}
+
+fn standing_sections_txn(
+    state: &LegacyTenantState,
+    oq: &[Value],
+    tl: &[Value],
+    today: &str,
+) -> Result<Option<String>, Failed> {
+    let journal = LegacyJournal::open(state.index_db_path.clone()).map_err(|_| Failed)?;
+    let idx_path = state.layout.index_path();
+    let _ = journal.mark_dirty(&idx_path);
+    let oq_json = serde_json::to_string(oq).map_err(|_| Failed)?;
+    let tl_json = serde_json::to_string(tl).map_err(|_| Failed)?;
+    let payload = write::py_json(&[
+        ("open_questions", PyVal::Raw(&oq_json)),
+        ("timeline", PyVal::Raw(&tl_json)),
+        ("today", PyVal::Str(today)),
+    ]);
+    let jid = journal
+        .enqueue("index_update", &payload)
+        .map_err(|_| Failed)?;
+    apply_pending_txn(state);
+    Ok(Some(jid))
 }
 
 struct LegacyAux<'a> {
@@ -3323,7 +3513,9 @@ async fn run_legacy_exchange(
         };
         let assembler = Assembler {
             store: &store,
-            search: search.as_ref().map(|s| s as &dyn diary_core::assembler::Search),
+            search: search
+                .as_ref()
+                .map(|s| s as &dyn diary_core::assembler::Search),
             cfg: &setup.settings.cfg,
             system_prompt: setup.system_prompt.text().unwrap_or_default(),
             local_reference: String::new(),
@@ -3910,6 +4102,7 @@ mod tests {
     use axum::extract::State;
     use axum::http::StatusCode;
     use axum::Router;
+    use chrono::TimeZone;
     use std::sync::atomic::AtomicUsize;
     use tempfile::TempDir;
 
@@ -4884,7 +5077,12 @@ mod tests {
         );
     }
 
-    fn test_app_cfg(data_root: &Path, tenant_key: &str, legacy_user_id: &str, llm_url: &str) -> Arc<App> {
+    fn test_app_cfg(
+        data_root: &Path,
+        tenant_key: &str,
+        legacy_user_id: &str,
+        llm_url: &str,
+    ) -> Arc<App> {
         let cfg = config::parse(
             &json!({
                 "port": 0,
@@ -4922,7 +5120,8 @@ mod tests {
         let tenant_db = tenant_root.join("index.db");
         LegacyJournal::open(tenant_db.clone()).unwrap();
         let lb = LocalBackend::open(corpus_dir.to_str().unwrap(), None, None).unwrap();
-        let backend = LegacyBackend::guarded(RawLegacyBackend::Local(Arc::new(lb)), tenant_root.clone());
+        let backend =
+            LegacyBackend::guarded(RawLegacyBackend::Local(Arc::new(lb)), tenant_root.clone());
         let layout = LegacyLayout {
             remote_root: String::new(),
             layout: Layout {
@@ -4945,6 +5144,7 @@ mod tests {
             recover_lock: Mutex::new(()),
             recovered: AtomicBool::new(false),
             transient_until: Mutex::new(None),
+            closed: AtomicBool::new(false),
         })
     }
 
@@ -4957,7 +5157,8 @@ mod tests {
         let day = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
         let now = NaiveTime::from_hms_opt(9, 30, 0).unwrap();
 
-        let (xid, doc) = log_exchange_legacy(&state, day, now, "Morning", "old me", "old claude", None).unwrap();
+        let (xid, doc) =
+            log_exchange_legacy(&state, day, now, "Morning", "old me", "old claude", None).unwrap();
 
         // 1. Python -> Rust: enqueue a Python-shaped exchange_edit ({xid, new_me, new_claude, month}, NO document)
         let journal = LegacyJournal::open(state.index_db_path.clone()).unwrap();
@@ -4969,11 +5170,18 @@ mod tests {
         })
         .to_string();
         let jid_py = journal.enqueue("exchange_edit", &py_payload).unwrap();
+        journal.clear_dirty(&doc).unwrap();
+        assert!(!journal.is_dirty(&doc).unwrap());
         {
             let _w = state.write_lock.lock().unwrap();
-            apply_pending_locked(&state, None);
+            apply_pending_locked(&state);
         }
         assert!(journal.is_applied(&jid_py).unwrap());
+        // `_apply_exchange_edit` marks the target dirty on replay (`corpus_store.py:608`).
+        assert!(
+            journal.is_dirty(&doc).unwrap(),
+            "replayed edit must mark its document dirty"
+        );
         let (text, _) = state.backend.get_text(&doc).unwrap().unwrap();
         assert!(text.contains("python edited me"), "got: {text}");
         assert!(text.contains("python edited claude"), "got: {text}");
@@ -5001,9 +5209,15 @@ mod tests {
         assert_eq!(parsed["new_me"], "rust edited me");
         assert_eq!(parsed["new_claude"], "rust edited claude");
         assert_eq!(parsed["month"], "2026-11");
-        assert!(parsed.get("document").is_none(), "must not write legacy document field");
+        assert!(
+            parsed.get("document").is_none(),
+            "must not write legacy document field"
+        );
         assert!(parsed.get("me").is_none(), "must not write legacy me field");
-        assert!(parsed.get("claude").is_none(), "must not write legacy claude field");
+        assert!(
+            parsed.get("claude").is_none(),
+            "must not write legacy claude field"
+        );
     }
 
     #[test]
@@ -5013,7 +5227,8 @@ mod tests {
         let state = test_legacy_state(&tmp, uid, false);
         let day = NaiveDate::from_ymd_opt(2026, 11, 21).unwrap();
         let now = NaiveTime::from_hms_opt(10, 0, 0).unwrap();
-        let (xid, doc) = log_exchange_legacy(&state, day, now, "Topic", "initial", "reply", None).unwrap();
+        let (xid, doc) =
+            log_exchange_legacy(&state, day, now, "Topic", "initial", "reply", None).unwrap();
 
         // Insert row 1 with a LATER created_at, and row 2 with an EARLIER created_at (clock step-back).
         let conn = Connection::open(&state.index_db_path).unwrap();
@@ -5037,17 +5252,32 @@ mod tests {
         .unwrap();
         {
             let _w = state.write_lock.lock().unwrap();
-            apply_pending_locked(&state, None);
+            apply_pending_locked(&state);
         }
         let (text, _) = state.backend.get_text(&doc).unwrap().unwrap();
-        assert!(text.contains("second edit wins"), "rowid ASC must let second edit win: {text}");
+        assert!(
+            text.contains("second edit wins"),
+            "rowid ASC must let second edit win: {text}"
+        );
         assert!(!text.contains("first edit"));
     }
 
     #[test]
-    fn r1_quarantine_marks_applied_1_and_quarantines_dependent_xid_and_401_403_transient() {
-        assert!(is_transient_backend_error(&BackendError::Http { status: 401 }));
-        assert!(is_transient_backend_error(&BackendError::Http { status: 403 }));
+    fn r1_quarantine_marks_applied_1_and_quarantines_dependent_xid_and_only_429_5xx_transient() {
+        // `corpus_store.py::is_transient_failure`: 429 and 5xx only; a per-path 401/403 is not an
+        // outage (it would otherwise stall the FIFO queue forever behind a 30 s cooldown).
+        assert!(!is_transient_backend_error(&BackendError::Http {
+            status: 401
+        }));
+        assert!(!is_transient_backend_error(&BackendError::Http {
+            status: 403
+        }));
+        assert!(is_transient_backend_error(&BackendError::Http {
+            status: 429
+        }));
+        assert!(is_transient_backend_error(&BackendError::Http {
+            status: 503
+        }));
         assert!(is_transient_backend_error(&BackendError::Runtime(format!(
             "{BACKOFF_LOGIN_PREFIX}60"
         ))));
@@ -5102,7 +5332,7 @@ mod tests {
 
         {
             let _w = state.write_lock.lock().unwrap();
-            apply_pending_locked(&state, None);
+            apply_pending_locked(&state);
         }
 
         assert_eq!(journal.pending_count().unwrap(), 0);
@@ -5193,6 +5423,186 @@ mod tests {
         let exp_app = Arc::new(exp_app);
         let exp_resp = handle_workspace_export(&exp_app, &state);
         assert_eq!(exp_resp.status().as_u16(), 409);
+
+        // Journaled writes refuse BEFORE enqueueing anything into index.db (Python `@serialized`
+        // runs the whole body inside `LegacyWriteGuard.write_transaction`).
+        let rows = |db: &Path| -> i64 {
+            Connection::open(db)
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM journal", [], |r| r.get(0))
+                .unwrap()
+        };
+        let day = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
+        let now = NaiveTime::from_hms_opt(8, 0, 0).unwrap();
+        let refused = log_exchange_legacy(&state, day, now, "T", "me", "claude", None);
+        assert!(
+            matches!(&refused, Err(LogError::Guard(err)) if err.to_string().contains("no new write was queued")),
+            "log_exchange must be refused by the guard, got {refused:?}"
+        );
+        assert_eq!(rows(&state.index_db_path), 0, "log_exchange enqueued a row");
+
+        let app = test_app_cfg(tmp.path(), "", "", "http://127.0.0.1:9/v1");
+        let append = AppendReq {
+            text: "a note".into(),
+            title: "Note".into(),
+            request_id: "55555555-5555-4555-8555-555555555555".into(),
+            now: FixedOffset::east_opt(0)
+                .unwrap()
+                .from_utc_datetime(&day.and_time(now)),
+            day,
+        };
+        let resp = handle_append(&app, &state, &append);
+        assert_eq!(resp.status().as_u16(), 500, "never a false 202 queued");
+        assert_eq!(rows(&state.index_db_path), 0, "append enqueued a row");
+
+        let edit = EditReq {
+            xid: "66666666-6666-4666-8666-666666666666".into(),
+            me: "edited".into(),
+            assistant: "edited".into(),
+            month: Some("2026-11".into()),
+            base_hash: None,
+        };
+        let resp = handle_edit(&app, &state, &edit);
+        assert_eq!(resp.status().as_u16(), 502);
+        assert_eq!(rows(&state.index_db_path), 0, "edit enqueued a row");
+
+        let mut ej = LegacyExchangeJournal { state: &state, now };
+        assert!(ej.log_exchange("2026-11-23", "T", "me", "claude").is_err());
+        assert_eq!(
+            rows(&state.index_db_path),
+            0,
+            "chat exchange enqueued a row"
+        );
+    }
+
+    #[test]
+    fn r3_cooldown_returns_immediately_and_keeps_fifo() {
+        let tmp = TempDir::new().unwrap();
+        let uid = "77777777-7777-4777-8777-777777777777";
+        let state = test_legacy_state(&tmp, uid, false);
+        let app = test_app_cfg(tmp.path(), "", "", "http://127.0.0.1:9/v1");
+        let day = NaiveDate::from_ymd_opt(2026, 11, 24).unwrap();
+        let now = NaiveTime::from_hms_opt(9, 0, 0).unwrap();
+        let (xid, doc) =
+            log_exchange_legacy(&state, day, now, "Topic", "orig me", "orig claude", None).unwrap();
+        let journal = LegacyJournal::open(state.index_db_path.clone()).unwrap();
+
+        // An OLDER edit is still pending while a transient-failure cooldown is active.
+        let older = journal
+            .enqueue(
+                "exchange_edit",
+                &json!({"xid": xid, "new_me": "older edit", "new_claude": "c-old", "month": "2026-11"})
+                    .to_string(),
+            )
+            .unwrap();
+        *state.transient_until.lock().unwrap() = Some(Instant::now() + Duration::from_secs(30));
+
+        // A NEWER edit must not jump ahead of it: queued (503), nothing applied.
+        let req = EditReq {
+            xid: xid.clone(),
+            me: "newer edit".into(),
+            assistant: "c-new".into(),
+            month: Some("2026-11".into()),
+            base_hash: None,
+        };
+        assert_eq!(handle_edit(&app, &state, &req).status().as_u16(), 503);
+        // A NEWER append must not jump ahead either.
+        let (xid2, _) =
+            log_exchange_legacy(&state, day, now, "Later", "later me", "", None).unwrap();
+        assert!(!journal.is_applied(&older).unwrap());
+        assert_eq!(journal.pending_count().unwrap(), 3);
+        let (text, _) = state.backend.get_text(&doc).unwrap().unwrap();
+        assert!(
+            text.contains("orig me")
+                && !text.contains("older edit")
+                && !text.contains("newer edit")
+        );
+        assert!(
+            !cw::has_marker(&text, &xid2),
+            "newer append overtook an older pending row"
+        );
+
+        // After the cooldown everything applies strictly in rowid order: the newer edit wins.
+        *state.transient_until.lock().unwrap() = None;
+        {
+            let _w = state.write_lock.lock().unwrap();
+            apply_pending_locked(&state);
+        }
+        assert_eq!(journal.pending_count().unwrap(), 0);
+        let (text, _) = state.backend.get_text(&doc).unwrap().unwrap();
+        assert!(
+            text.contains("newer edit") && !text.contains("older edit"),
+            "got: {text}"
+        );
+        assert!(cw::has_marker(&text, &xid2));
+    }
+
+    #[test]
+    fn r3_closed_state_refuses_commits_and_build_locks_are_pruned() {
+        let tmp = TempDir::new().unwrap();
+        let uid = "88888888-8888-4888-8888-888888888888";
+        let state = test_legacy_state(&tmp, uid, false);
+        let cache = LegacyTenantCache::default();
+        let key = format!("{uid}:0123456789abcdef");
+        {
+            let lock = cache.build_lock(&key);
+            let _g = lock.lock().unwrap();
+            cache.insert(key.clone(), state.clone());
+        }
+        // A failed build (never inserted) leaves a lock that the next insert prunes.
+        drop(cache.build_lock("99999999-9999-4999-8999-999999999999:feedface"));
+        assert_eq!(cache.build_lock_count(), 2);
+        cache.insert(key.clone(), state.clone());
+        assert_eq!(cache.build_lock_count(), 1);
+
+        cache.evict_tenant(uid);
+        assert!(cache.get(&key).is_none());
+        assert_eq!(
+            cache.build_lock_count(),
+            0,
+            "eviction must prune build locks"
+        );
+        assert!(state.closed.load(Ordering::SeqCst));
+
+        // A request still holding the evicted state cannot commit.
+        let day = NaiveDate::from_ymd_opt(2026, 11, 25).unwrap();
+        let now = NaiveTime::from_hms_opt(9, 0, 0).unwrap();
+        let refused = log_exchange_legacy(&state, day, now, "T", "me", "c", None);
+        assert!(
+            matches!(&refused, Err(LogError::Corpus(msg)) if msg == STORE_CLOSED),
+            "closed store must refuse, got {refused:?}"
+        );
+        let journal = LegacyJournal::open(state.index_db_path.clone()).unwrap();
+        assert_eq!(journal.pending_count().unwrap(), 0);
+        let app = test_app_cfg(tmp.path(), "", "", "http://127.0.0.1:9/v1");
+        let body = json!({"path": "x.md", "content": "x", "version": null});
+        let resp = handle_put_file(&app, &state, body.as_object().unwrap());
+        assert_eq!(resp.status().as_u16(), 503);
+        assert!(!state.tenant_root.join("corpus").join("x.md").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn r2_delete_forwarded_with_native_delete_off_still_evicts_legacy_cache() {
+        let tmp = TempDir::new().unwrap();
+        let uid = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        let state = test_legacy_state(&tmp, uid, false);
+        let app = test_app_cfg(tmp.path(), "", "", "http://127.0.0.1:9/v1");
+        let key = format!("{uid}:0123456789abcdef");
+        app.legacy_tenants.insert(key.clone(), state.clone());
+
+        // Unauthenticated: Python answers; the cache is left alone.
+        let mut bad = HeaderMap::new();
+        bad.insert("authorization", HeaderValue::from_static("Bearer wrong"));
+        bad.insert("x-cowork-user-id", HeaderValue::from_static(uid));
+        crate::tenant_delete::evict_legacy_before_forward(&app, &bad, false).await;
+        assert!(app.legacy_tenants.get(&key).is_some());
+
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", HeaderValue::from_static("Bearer tok"));
+        headers.insert("x-cowork-user-id", HeaderValue::from_static(uid));
+        crate::tenant_delete::evict_legacy_before_forward(&app, &headers, false).await;
+        assert!(app.legacy_tenants.get(&key).is_none());
+        assert!(state.closed.load(Ordering::SeqCst));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5210,7 +5620,10 @@ mod tests {
         headers.insert("authorization", HeaderValue::from_static("Bearer tok"));
         headers.insert("x-cowork-user-id", HeaderValue::from_static(uid));
         let resp = crate::tenant_delete::handle(&front, &app, &headers, false).await;
-        assert!(resp.is_none(), "non-writer legacy tenant should decline DELETE to Python");
+        assert!(
+            resp.is_none(),
+            "non-writer legacy tenant should decline DELETE to Python"
+        );
         assert!(
             app.legacy_tenants.get(&key).is_none(),
             "legacy_tenants cache must be evicted even when DELETE declines to Python"
@@ -5223,8 +5636,12 @@ mod tests {
         let uid = "55555555-5555-4555-8555-555555555555";
         let corpus_dir = tmp.path().join("users").join(uid).join("corpus");
         std::fs::create_dir_all(&corpus_dir).unwrap();
-        std::fs::write(corpus_dir.join("2026-11.md"), "# Existing
-").unwrap();
+        std::fs::write(
+            corpus_dir.join("2026-11.md"),
+            "# Existing
+",
+        )
+        .unwrap();
         let app = test_app_cfg(tmp.path(), "", "", "http://127.0.0.1:9/v1");
 
         // 1. Undecodable X-Cowork-Storage must decline (421), NOT fall back to local corpus.
@@ -5239,7 +5656,10 @@ mod tests {
             .unwrap();
         let resp = crate::server::handle(app.clone(), req).await;
         assert_eq!(resp.status().as_u16(), 421);
-        assert_eq!(resp.headers().get(crate::server::DECLINE_HEADER).unwrap(), "1");
+        assert_eq!(
+            resp.headers().get(crate::server::DECLINE_HEADER).unwrap(),
+            "1"
+        );
 
         // 2. Legacy-owner header must decline (421) WITHOUT creating index.db.
         let uid2 = "66666666-6666-4666-8666-666666666666";
@@ -5254,9 +5674,16 @@ mod tests {
             .unwrap();
         let resp2 = crate::server::handle(app, req2).await;
         assert_eq!(resp2.status().as_u16(), 421);
-        assert_eq!(resp2.headers().get(crate::server::DECLINE_HEADER).unwrap(), "1");
+        assert_eq!(
+            resp2.headers().get(crate::server::DECLINE_HEADER).unwrap(),
+            "1"
+        );
         assert!(
-            !tmp.path().join("users").join(uid2).join("index.db").exists(),
+            !tmp.path()
+                .join("users")
+                .join(uid2)
+                .join("index.db")
+                .exists(),
             "legacy-owner decline must not create index.db prematurely"
         );
     }
@@ -5283,17 +5710,32 @@ mod tests {
 
         // Exact Python _scaffold files and copy:
         assert_eq!(
-            state.backend.get_text("Entries/README.md").unwrap().unwrap().0,
+            state
+                .backend
+                .get_text("Entries/README.md")
+                .unwrap()
+                .unwrap()
+                .0,
             "Diary entries are saved in the configured daily or monthly layout.
 "
         );
         assert_eq!(
-            state.backend.get_text("AI Memory/README.md").unwrap().unwrap().0,
+            state
+                .backend
+                .get_text("AI Memory/README.md")
+                .unwrap()
+                .unwrap()
+                .0,
             "Keep durable diary memory and context as Markdown files here.
 "
         );
         assert_eq!(
-            state.backend.get_text("Raw Sources/README.md").unwrap().unwrap().0,
+            state
+                .backend
+                .get_text("Raw Sources/README.md")
+                .unwrap()
+                .unwrap()
+                .0,
             "Keep original reference material for your diary here.
 "
         );
@@ -5310,7 +5752,11 @@ mod tests {
         // Pre-enqueue explicit_xid dedupe: calling again with same explicit_xid adds 0 journal rows.
         let conn = Connection::open(&state.index_db_path).unwrap();
         let before: i64 = conn
-            .query_row("SELECT COUNT(*) FROM journal WHERE kind = 'exchange'", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM journal WHERE kind = 'exchange'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         let (xid2, _) = log_exchange_legacy(
             &state,
@@ -5324,9 +5770,16 @@ mod tests {
         .unwrap();
         assert_eq!(xid2, "req-explicit-1");
         let after: i64 = conn
-            .query_row("SELECT COUNT(*) FROM journal WHERE kind = 'exchange'", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM journal WHERE kind = 'exchange'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
-        assert_eq!(before, after, "explicit_xid dedupe must skip duplicate journal enqueue");
+        assert_eq!(
+            before, after,
+            "explicit_xid dedupe must skip duplicate journal enqueue"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5355,10 +5808,7 @@ mod tests {
             .route(
                 "/v1/models",
                 axum::routing::get(|| async {
-                    server::json_response(
-                        200,
-                        &json!({"object": "list", "data": [{"id": "stub"}]}),
-                    )
+                    server::json_response(200, &json!({"object": "list", "data": [{"id": "stub"}]}))
                 }),
             )
             .route(
@@ -5385,7 +5835,10 @@ mod tests {
 
         let app = test_app_cfg(tmp.path(), "", "", &format!("http://{addr}/v1"));
         let mut templates = Map::new();
-        templates.insert("skip_classifier".into(), json!("LOG or SKIP: {user_message}"));
+        templates.insert(
+            "skip_classifier".into(),
+            json!("LOG or SKIP: {user_message}"),
+        );
         templates.insert("summarizer".into(), json!("Summarize: {assistant_message}"));
         templates.insert("index_maintenance".into(), json!("SKIP"));
         templates.insert("index_edit".into(), json!("{}"));
@@ -5426,7 +5879,12 @@ mod tests {
     async fn r4_unasserted_legacy_user_rejected_before_buffering_and_non_string_secret_400() {
         let tmp = TempDir::new().unwrap();
         let legacy_uid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-        let app = test_app_cfg(tmp.path(), "super-secret-tenant-key", legacy_uid, "http://127.0.0.1:9/v1");
+        let app = test_app_cfg(
+            tmp.path(),
+            "super-secret-tenant-key",
+            legacy_uid,
+            "http://127.0.0.1:9/v1",
+        );
         let front = Arc::new(crate::front::Front::new("ctl".into(), "sec".into(), 9));
 
         // 1. Unasserted DIARY_LEGACY_USER_ID + DIARY_TENANT_KEY must return 401 BEFORE reading stream.
@@ -5453,7 +5911,10 @@ mod tests {
         // 2. Non-string secret in storage descriptor -> 400 matching server::descriptor_ok.
         let mut desc = Map::new();
         desc.insert("kind".into(), json!("webdav"));
-        desc.insert("secretRef".into(), json!("0123456789abcdef0123456789abcdef"));
+        desc.insert(
+            "secretRef".into(),
+            json!("0123456789abcdef0123456789abcdef"),
+        );
         desc.insert("secret".into(), json!(12345));
         let err = storage_credential(&app, Some(&desc), legacy_uid).unwrap_err();
         assert_eq!(err.status().as_u16(), 400);
