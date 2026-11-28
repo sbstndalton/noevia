@@ -170,6 +170,12 @@ ARGS.push(
   { name: 'QA-doc.pdf', startPage: '1' }, { name: 'QA-doc-ok.pdf', startPage: 1 }, { name: 'QA-doc-bad.pdf', startPage: 1 }, { name: 'QA-doc-null.pdf', startPage: 1 },
   { name: 'QA-doc-gone.pdf', startPage: 1 }, { name: 'QA-doc-badver.pdf', startPage: 1 }, { name: 'QA-doc-nover.pdf', startPage: 1 }, { name: 'QA-doc-weird.pdf', startPage: 1 },
   { name: 'QA-notes.md', startPage: 1 }, { name: 'QA-queued.pdf', startPage: 1 }, { name: 'QA-stored.bin', startPage: 1 },
+  // noevia#3242: a plain text read past the cap with offset; offsets outside the text are refused.
+  { name: 'QA-long.txt', offset: 0 }, { name: 'QA-long.txt', offset: 8000 }, { name: 'QA-long.txt', offset: 8001 }, { name: 'QA-long.txt', offset: 3000 },
+  { name: 'QA-long.txt', offset: long.length }, { name: 'QA-long.txt', offset: long.length + 1 }, { name: 'QA-long.txt', offset: 99999 },
+  { name: 'QA-long.txt', offset: -1 }, { name: 'QA-long.txt', offset: -0 }, { name: 'QA-long.txt', offset: 1.5 }, { name: 'QA-long.txt', offset: '3' },
+  { name: 'QA-long.txt', offset: null }, { name: 'QA-long.txt', offset: true }, { name: 'QA-long.txt', offset: 1e21 }, { name: 'QA-notes.md', offset: 3 },
+  { name: 'QA-notes.md', offset: 28 }, { name: 'QA-exact.txt', offset: 1 }, { name: 'QA-empty.txt', offset: 0 }, { name: 'QA-empty.txt', offset: 1 },
 );
 
 let coreOnly = false;
@@ -215,7 +221,8 @@ const { executeToolCall } = req('toolboxes.cjs').createToolboxes({ documentSourc
       { name: 'QA-nocontent.md' }, { name: 'QA-doc-bad.pdf', startPage: 1 }, { name: 'QA-long.txt' }, { name: 'QA-numcontent.md' }]) inappCalls.push([pid, 'project_read_file', a]);
   }
   inappCalls.push([P, 'project_read_file', { name: 'QA-chars.md' }], [P, 'project_read_file', { name: 'QA-both.md' }], [P, 'project_read_file', { name: 'QA-synced.md' }],
-    ['qa-many-r13', 'project_list_files', {}], ['qa-many-r13', 'project_read_file', { name: 'QA-file-7-é.md' }]);
+    ['qa-many-r13', 'project_list_files', {}], ['qa-many-r13', 'project_read_file', { name: 'QA-file-7-é.md' }],
+    [P, 'project_read_file', { name: 'QA-long.txt', offset: 3000 }], [P, 'project_read_file', { name: 'QA-long.txt', offset: -1 }]);
   inappCalls.push([P, 'project_read_file', [1]], [P, 'project_read_file', 'qa'], [P, 'project_read_file', null], [P, 'project_list_files', { extra: 1 }]);
   for (const [pid, name, a] of inappCalls) {
     const args = JSON.parse(JSON.stringify(a));

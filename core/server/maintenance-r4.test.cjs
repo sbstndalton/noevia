@@ -30,7 +30,7 @@ test('sweep loss plus progress outage and local deadline never proves external t
  const gate=createMaintenanceGate();let tick,now=0,terminal=false;
  const controller=new AbortController();const release=gate.holdLocal();release.signal=controller.signal;
  const guard=createSweepGuard({hold:()=>release,progress:async()=>terminal?{ok:true,body:{job:{active:false}}}:{ok:false},now:()=>now,
- setTimer:f=>{tick=f;return 1;},clearTimer:()=>{},perModelMs:1,slackMs:1,unreachableMs:1});
+ setTimer:f=>{tick=f;return 1;},clearTimer:()=>{},perModelMs:60000,slackMs:0,unreachableMs:1});
  guard.watch(release,1);controller.abort();now=1000;await tick();
  assert.throws(()=>gate.enter(),e=>e.status===503);assert.equal(guard.active(),true);
  terminal=true;await tick();gate.enter()();

@@ -86,7 +86,15 @@ fn every_recorded_call_is_cores_answer_or_left_to_core() {
             Step::Search { query } => {
                 assert_eq!(s(c.get("searched")), query, "{note}: the query searched");
                 searched += 1;
-                finish_with(project.as_ref().expect("a project"), &query, &hits, safe)
+                // Recorded before noevia#3243's word-for-word pass (tests/node_inapp_literal.rs
+                // replays that): the search's own hits only.
+                finish_with(
+                    project.as_ref().expect("a project"),
+                    &query,
+                    &[],
+                    &hits,
+                    safe,
+                )
             }
         };
         match got {

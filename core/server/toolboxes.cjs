@@ -428,7 +428,13 @@ function createToolboxes({
         } catch (err) { return fail('ERROR: ' + err.message); }
       }
       const warning = documentSources.notice(f);
-      return `${warning ? warning + "\n" : ""}File "${f.name}" (${f.content.length} chars):\n\n${f.content.slice(0, TOOL_RESULT_CAP)}${f.content.length > TOOL_RESULT_CAP ? '\n…[truncated]' : ''}`;
+      // #3242: `offset` (UTF-16 units, as the length is counted) continues a long text, and a cut text names the
+      // offset to continue with, as a document's pages do. An offset outside the text is refused.
+      const text = f.content;
+      const offset = args.offset ?? 0;
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset > text.length) return fail(`ERROR: Invalid offset for "${f.name}": use a whole number of characters from 0 to ${text.length}.`);
+      const end = Math.min(text.length, offset + TOOL_RESULT_CAP);
+      return `${warning ? warning + "\n" : ""}File "${f.name}" (${text.length} chars${offset ? `, from offset ${offset}` : ''}):\n\n${text.slice(offset, end)}${end < text.length ? '\n…[truncated]\nContinue with offset ' + end : ''}`;
     }
     // Not a built-in and no route: if the name came from a discovered MCP box, the injected
     // executor runs it there — and refuses it if more than one server offers the name.

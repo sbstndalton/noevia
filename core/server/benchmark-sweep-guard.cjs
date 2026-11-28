@@ -8,15 +8,19 @@
 // requests are in flight.
 //
 // The hold is bounded: a sweep runs at most `perModelMs` per model (the sidecar's own
-// 30-minute llama-bench timeout) plus `slackMs` for freeing the engine, and a model
-// manager outage never proves the external work terminated; only a terminal acknowledgement
-// releases exclusion. The gate lives in memory, so on start the proxy calls adopt() to take it
+// 30-minute llama-bench timeout) plus `slackMs` for freeing the engine. A short model
+// manager outage never proves the external work terminated, and a manager that keeps
+// reporting the sweep running keeps the hold; only a terminal acknowledgement releases it,
+// or (#3246) a manager that has not confirmed the sweep running for longer than that bound
+// (hung, gone, or reporting no job): the sweep cannot still be running by then. The gate lives in memory, so on start the proxy calls adopt() to take it
 // back for a sweep that outlived a web restart.
 
 const SWEEP_PAUSE_REASON = 'Chat is paused while noevia runs a throughput sweep. It will be available again when the sweep finishes or is cancelled.';
 const SWEEP_BUSY_ERROR = 'Requests are in progress, or a calibration, auto-tune or settings change is running. Wait for it to finish, then start the sweep.';
 // Row J review: the maintenance lease authority (the Rust front) not answering is an outage, not a busy engine.
 const SWEEP_UNAVAILABLE_ERROR = 'The maintenance lease authority is not answering, so the sweep was not started. Try again shortly.';
+// #3246: why a watch ended without a terminal answer (logged as "chat resumed (...)").
+const SILENT_PAST_BOUND = 'the model manager has not confirmed the sweep running for longer than a sweep can take';
 const authorityUnavailable = (e) => e?.status === 503 && e?.code === 'maintenanceAuthorityUnavailable';
 
 function createSweepGuard({ hold, progress, barrier = null, log = () => {}, pollMs = 5000, perModelMs = 30 * 60 * 1000, slackMs = 5 * 60 * 1000,
@@ -42,10 +46,12 @@ function createSweepGuard({ hold, progress, barrier = null, log = () => {}, poll
     return held;
   }
 
-  // Keeps the gate until the model manager says the sweep is over. `models` bounds the hold.
+  // Keeps the gate until the model manager says the sweep is over. `models` bounds how long the
+  // manager may go without confirming the sweep running (#3246): each poll without that
+  // confirmation counts `pollMs`, and one that confirms it starts the count again.
   function watch(release, models) {
-    const deadline = now() + Math.max(1, models) * perModelMs + slackMs;
-    let lastSeen = now(), timer = null, done = false;
+    const boundMs = Math.max(1, Number(models) || 1) * perModelMs + slackMs;
+    let silentMs = 0, timer = null, done = false;
     const finish = (why) => {
       if (done) return;
       done = true;
@@ -61,11 +67,14 @@ function createSweepGuard({ hold, progress, barrier = null, log = () => {}, poll
       try { const r = await progress(); job = r?.ok && r.body && typeof r.body === 'object' ? r.body.job || null : null; } catch { job = null; }
       if (done) return;
       if (job) {
-        lastSeen = now();
         if (job.active !== true) return finish('');
+        silentMs = 0;
+      } else {
+        silentMs += pollMs;
       }
-      // Progress outage and local timers are not acknowledgement that the external container stopped.
-      // Retain exclusion until an authoritative terminal status arrives, however long it takes.
+      // A progress outage is not acknowledgement that the external container stopped: exclusion is
+      // retained until a terminal status arrives, or until the manager has been silent past the bound.
+      if (silentMs >= boundMs) return finish(SILENT_PAST_BOUND);
       timer = setTimer(tick, pollMs);
       if (timer?.unref) timer.unref();
     };
@@ -153,4 +162,4 @@ function createSweepGuard({ hold, progress, barrier = null, log = () => {}, poll
   return { acquire, watch, adopt, cancelAdopt, active: () => !!watching };
 }
 
-module.exports = { createSweepGuard, SWEEP_PAUSE_REASON, SWEEP_BUSY_ERROR, SWEEP_UNAVAILABLE_ERROR };
+module.exports = { createSweepGuard, SWEEP_PAUSE_REASON, SWEEP_BUSY_ERROR, SWEEP_UNAVAILABLE_ERROR, SILENT_PAST_BOUND };

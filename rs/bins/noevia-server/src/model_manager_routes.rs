@@ -536,10 +536,10 @@ impl Host for FrontHost {
             self.rt.block_on(guard.release(ticket));
         }
     }
-    fn sweep_watch(&mut self, _models: usize) {
+    fn sweep_watch(&mut self, models: usize) {
         if let Some(ticket) = self.sweep.take() {
             let _entered = self.rt.enter();
-            crate::sweep_host::front(&self.app).watch(ticket);
+            crate::sweep_host::front(&self.app).watch(ticket, models);
         }
     }
     fn scan_cache_get(&mut self) -> JValue {

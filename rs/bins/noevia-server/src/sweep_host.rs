@@ -168,11 +168,12 @@ impl<I: SweepIo> SweepHost<I> {
         self.inner.io.release(ticket.held).await;
     }
 
-    /// `watch(release, models)`: the hold is kept until the model manager reports the sweep over.
-    pub fn watch(&self, ticket: Ticket<I::Held>) -> WatchId {
+    /// `watch(release, models)`: the hold is kept until the model manager reports the sweep over,
+    /// or has not confirmed it running for longer than `models` can take (noevia#3246).
+    pub fn watch(&self, ticket: Ticket<I::Held>, models: usize) -> WatchId {
         let mut st = self.inner.lock();
         let lost = self.inner.io.lost(&ticket.held);
-        let (id, effects) = st.guard.watch(lost);
+        let (id, effects) = st.guard.watch(lost, models as f64);
         self.inner.watch_lost(&mut st, id, &ticket.held);
         st.holds.insert(id, ticket.held);
         self.inner.apply(&mut st, effects);
@@ -706,7 +707,7 @@ mod tests {
         ]);
         let h = host(&fake, true);
         let t = h.acquire().await.expect("held");
-        let id = h.watch(t);
+        let id = h.watch(t, 1);
         assert!(h.active());
         for _ in 0..3 {
             advance(5000).await;
@@ -737,7 +738,7 @@ mod tests {
         fake.holds([Ok(())]);
         let h = host(&fake, true);
         let t = h.acquire().await.expect("held");
-        h.watch(t);
+        h.watch(t, 1);
         advance(4999).await;
         assert_eq!(fake.seen(), vec![Seen::Hold(false)]);
         advance(1).await;
@@ -750,7 +751,7 @@ mod tests {
         fake.holds([Ok(())]);
         let h = host(&fake, true);
         let t = h.acquire().await.expect("held");
-        let id = h.watch(t);
+        let id = h.watch(t, 1);
         h.stop(id);
         settle().await;
         assert!(!h.active());
@@ -801,7 +802,7 @@ mod tests {
         fake.holds([Ok(())]);
         let h = host(&fake, true);
         let t = h.acquire().await.expect("held");
-        h.watch(t);
+        h.watch(t, 1);
         settle().await;
         fake.lose.notify_waiters();
         settle().await;
@@ -821,7 +822,7 @@ mod tests {
         fake.lost_now.store(true, Ordering::SeqCst);
         let h = host(&fake, true);
         let t = h.acquire().await.expect("held");
-        h.watch(t);
+        h.watch(t, 1);
         settle().await;
         fake.lose.notify_waiters();
         settle().await;
@@ -837,7 +838,7 @@ mod tests {
         fake.holds([Ok(())]);
         let h = host(&fake, true);
         let t = h.acquire().await.expect("held");
-        let id = h.watch(t);
+        let id = h.watch(t, 1);
         h.stop(id);
         settle().await;
         fake.lose.notify_waiters();
@@ -1102,7 +1103,7 @@ mod tests {
         fake.holds([Ok(()), Ok(())]);
         let h = host(&fake, true);
         let t = h.acquire().await.expect("held");
-        h.watch(t);
+        h.watch(t, 1);
         assert!(!h.adopt().await);
         let seen = fake.seen();
         assert_eq!(

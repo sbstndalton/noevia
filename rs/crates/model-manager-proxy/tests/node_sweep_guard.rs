@@ -55,6 +55,15 @@ impl Driver {
                 adopt_retry_ms: num(options, "adoptRetryMs"),
                 adopt_max_delay_ms: num(options, "adoptMaxDelayMs"),
                 barrier: options.get("barrier").truthy(),
+                // Absent from the hand-written scenarios here: the default bound.
+                per_model_ms: options
+                    .get("perModelMs")
+                    .as_num()
+                    .map_or(model_manager_proxy::sweep_guard::PER_MODEL_MS, |n| n as u64),
+                slack_ms: options
+                    .get("slackMs")
+                    .as_num()
+                    .map_or(model_manager_proxy::sweep_guard::SLACK_MS, |n| n as u64),
             }),
             trace: Vec::new(),
             pending: VecDeque::new(),
@@ -102,7 +111,7 @@ impl Driver {
 
     fn watch(&mut self, lost: bool) {
         self.controllers.push(None);
-        let (id, out) = self.guard.watch(lost);
+        let (id, out) = self.guard.watch(lost, 1.0);
         *self.controllers.last_mut().unwrap() = Some(id);
         self.harness_watches.push(id);
         self.effects(out);

@@ -15,19 +15,21 @@
 //! answered in the order they were asked, as Node's `await`s are.
 //!
 //! Read and kept from Node, on purpose:
-//! - Only a terminal acknowledgement releases the hold: a progress outage, a thrown call, a job
-//!   that is `null` while watching, a local deadline: none of them ends the watch (`adopt` reads
-//!   `job: null` as nothing running: sbstndalton/noevia#2803).
+//! - A terminal acknowledgement releases the hold: a short progress outage, a thrown call or a job
+//!   that is `null` while watching does not end the watch (`adopt` reads `job: null` as nothing
+//!   running: sbstndalton/noevia#2803). noevia#3246: a model manager that has not confirmed the
+//!   sweep running for longer than the sweep's bound (`max(1, models) * per_model_ms + slack_ms`,
+//!   each poll without the confirmation counting `poll_ms`) ends it too, so a hung manager cannot
+//!   hold the gate forever; one that keeps answering "running" keeps the hold.
 //! - `cancel_adopt` (shutdown) does not lift a restart barrier that `adopt` raised, and the
 //!   cancelled flag is never cleared: a later `adopt` settles `false` at once, barrier raised.
 //! - A thrown `Number(job.total)` (a `total` object with an own `toString`) rejects `adopt` with
 //!   the barrier still up (noevia#2804 items 5 and 6).
 //!
-//! Node options read by nothing that decides: `perModelMs`, `slackMs`, `unreachableMs`,
-//! `adoptAttempts` and `now` feed a deadline, a bound and a last-seen time that no branch reads
-//! (the "retain until terminal" fixes left them behind), and `finish(why)` is only ever called
-//! with `''`, so its "chat resumed" line is never logged. They have no counterpart here; the
-//! recorded scenarios vary them to show they change nothing (noevia#2804 items 1-4).
+//! Node options read by nothing that decides: `unreachableMs`, `adoptAttempts` and `now` feed a
+//! bound and a time that no branch reads (the "retain until terminal" fixes left them behind).
+//! They have no counterpart here; the recorded scenarios vary them to show they change nothing
+//! (noevia#2804 items 1-4). `perModelMs` and `slackMs` bound a silent manager (noevia#3246).
 //!
 //! Named difference: Node lets two `adopt()` calls run side by side (each with its own barrier);
 //! core calls it once at start. Here a second [`Guard::adopt`] while one runs settles `false`
@@ -46,6 +48,10 @@ pub const POLL_MS: u64 = 5000;
 pub const ADOPT_RETRY_MS: u64 = 2000;
 /// `adoptMaxDelayMs`: the doubling wait's cap.
 pub const ADOPT_MAX_DELAY_MS: u64 = 60 * 1000;
+/// `perModelMs`: the longest one model's benchmark can run (the sidecar's own llama-bench timeout).
+pub const PER_MODEL_MS: u64 = 30 * 60 * 1000;
+/// `slackMs`: time for freeing the engine after the sweep.
+pub const SLACK_MS: u64 = 5 * 60 * 1000;
 
 /// The lines Node logs.
 pub const LOG_LEASE_LOST: &str = "[models] throughput sweep: the maintenance lease was lost; chat stays paused until the sweep is over and the model server is checked.";
@@ -54,6 +60,8 @@ pub const LOG_FINISHED_WHILE_PAUSED: &str =
     "[models] throughput sweep: finished while chat was paused for it.";
 pub const LOG_ADOPTED: &str =
     "[models] throughput sweep still running after a restart: chat paused until it finishes.";
+/// noevia#3246: `finish(SILENT_PAST_BOUND)`'s line.
+pub const LOG_SILENT_PAST_BOUND: &str = "[models] throughput sweep: chat resumed (the model manager has not confirmed the sweep running for longer than a sweep can take).";
 
 /// `createSweepGuard`'s timing options and whether a `barrier` was given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +71,10 @@ pub struct Options {
     pub adopt_max_delay_ms: u64,
     /// `typeof barrier === 'function'`: `adopt` closes chat while the restart's state is unknown.
     pub barrier: bool,
+    /// `perModelMs` (noevia#3246).
+    pub per_model_ms: u64,
+    /// `slackMs` (noevia#3246).
+    pub slack_ms: u64,
 }
 
 impl Default for Options {
@@ -72,6 +84,8 @@ impl Default for Options {
             adopt_retry_ms: ADOPT_RETRY_MS,
             adopt_max_delay_ms: ADOPT_MAX_DELAY_MS,
             barrier: true,
+            per_model_ms: PER_MODEL_MS,
+            slack_ms: SLACK_MS,
         }
     }
 }
@@ -250,6 +264,10 @@ struct Watch {
     done: bool,
     /// The lease-lost line was logged (Node's listener is `{ once: true }` and outlives `finish`).
     lost_logged: bool,
+    /// `boundMs`: how long the manager may go without confirming the sweep running (noevia#3246).
+    bound_ms: f64,
+    /// `silentMs`: polls since the last confirmation, counted in `poll_ms`.
+    silent_ms: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,6 +289,8 @@ struct Adopt {
     phase: Phase,
     /// `unbar` is set (a barrier is up).
     unbar: bool,
+    /// `Math.max(1, Number(job.total) || 1)` of the running sweep, once known.
+    models: f64,
 }
 
 /// The guard (`createSweepGuard`'s closure state).
@@ -312,25 +332,35 @@ impl Guard {
     }
 
     /// `watch(release, models)`: keep the hold the host took until the model manager says the
-    /// sweep is over. `lost` when the hold's lease signal is already aborted. (`models` bounds
-    /// nothing in Node any more, so it is not taken.)
-    pub fn watch(&mut self, lost: bool) -> (WatchId, Vec<Effect>) {
+    /// sweep is over, or has not confirmed it running for longer than `models` can take
+    /// (noevia#3246). `lost` when the hold's lease signal is already aborted.
+    pub fn watch(&mut self, lost: bool, models: f64) -> (WatchId, Vec<Effect>) {
         let mut out = Vec::new();
-        let id = self.start_watch(lost, &mut out);
+        let id = self.start_watch(lost, models, &mut out);
         (id, out)
     }
 
-    fn start_watch(&mut self, lost: bool, out: &mut Vec<Effect>) -> WatchId {
+    fn start_watch(&mut self, lost: bool, models: f64, out: &mut Vec<Effect>) -> WatchId {
         let id = WatchId(self.next_id);
         self.next_id += 1;
         if lost {
             out.push(Effect::Log(LOG_LEASE_LOST));
         }
+        // `Math.max(1, Number(models) || 1) * perModelMs + slackMs`.
+        let models = if models.is_nan() || models == 0.0 {
+            1.0
+        } else {
+            models
+        }
+        .max(1.0);
+        let bound_ms = models * self.options.per_model_ms as f64 + self.options.slack_ms as f64;
         self.watches.push(Watch {
             id,
             timer: true,
             done: false,
             lost_logged: lost,
+            bound_ms,
+            silent_ms: 0.0,
         });
         self.watching = Some(id);
         out.push(Effect::SetTimer(Timer::Watch(id), self.options.poll_ms));
@@ -388,6 +418,7 @@ impl Guard {
         self.adopt = Some(Adopt {
             phase: Phase::Probe { delay: 0 },
             unbar,
+            models: 1.0,
         });
         self.probe(self.options.adopt_retry_ms, &mut out);
         out
@@ -499,10 +530,21 @@ impl Guard {
             return;
         }
         let job = definitive(answer).unwrap_or(JValue::Null);
-        if job.truthy() && inactive(&job) {
-            return self.finish(id, out);
+        if job.truthy() {
+            if inactive(&job) {
+                return self.finish(id, out);
+            }
+            w.silent_ms = 0.0;
+        } else {
+            w.silent_ms += poll as f64;
         }
-        // A progress outage or a local timer is no acknowledgement that the container stopped.
+        // A progress outage is no acknowledgement that the container stopped, until the manager
+        // has been silent for longer than the sweep can run (noevia#3246).
+        if w.silent_ms >= w.bound_ms {
+            self.finish(id, out);
+            out.push(Effect::Log(LOG_SILENT_PAST_BOUND));
+            return;
+        }
         w.timer = true;
         out.push(Effect::SetTimer(Timer::Watch(id), poll));
     }
@@ -532,9 +574,17 @@ impl Guard {
             self.lift(out);
             return self.settle(Settled::Resolved(false), out);
         }
-        // `Math.max(1, Number(job.total) || 1)`: only its throw matters now.
-        if to_number(job.get("total")).is_err() {
+        // `Math.max(1, Number(job.total) || 1)`: it throws, or bounds the adopted watch.
+        let Ok(total) = to_number(job.get("total")) else {
             return self.settle(Settled::Rejected, out);
+        };
+        if let Some(a) = self.adopt.as_mut() {
+            a.models = if total.is_nan() || total == 0.0 {
+                1.0
+            } else {
+                total
+            }
+            .max(1.0);
         }
         self.try_hold(self.options.adopt_retry_ms, out);
     }
@@ -560,7 +610,8 @@ impl Guard {
                 out.push(Effect::Log(LOG_ADOPTED));
                 let id = WatchId(self.next_id);
                 out.push(Effect::Adopted(id));
-                let started = self.start_watch(lost, &mut out);
+                let models = self.adopt.as_ref().map_or(1.0, |a| a.models);
+                let started = self.start_watch(lost, models, &mut out);
                 debug_assert_eq!(started, id);
                 self.settle(Settled::Resolved(true), &mut out);
             }
@@ -699,7 +750,7 @@ mod tests {
             poll_ms: 1000,
             ..Options::default()
         });
-        let (id, out) = g.watch(false);
+        let (id, out) = g.watch(false, 1.0);
         assert_eq!(out, vec![Effect::SetTimer(Timer::Watch(id), 1000)]);
         for answer in [
             Answer::Threw,
@@ -729,10 +780,76 @@ mod tests {
         assert_eq!(g.lease_lost(id), vec![]);
     }
 
+    /// noevia#3246: a manager that never confirms the sweep running ends the watch once the
+    /// silence passes the bound; a confirmation starts the count again.
+    #[test]
+    fn a_silent_manager_cannot_hold_the_gate_forever() {
+        let mut g = Guard::new(Options {
+            poll_ms: 1000,
+            per_model_ms: 2000,
+            slack_ms: 1000,
+            ..Options::default()
+        });
+        // Bound: max(1, 1) * 2000 + 1000 = 3000 ms of silence.
+        let (id, _) = g.watch(false, 1.0);
+        let poll = |g: &mut Guard, answer: Answer| {
+            assert_eq!(
+                g.timer_fired(Timer::Watch(id)),
+                vec![Effect::Progress(Call::Watch(id))]
+            );
+            g.progress_answered(Call::Watch(id), &answer)
+        };
+        let again = vec![Effect::SetTimer(Timer::Watch(id), 1000)];
+        assert_eq!(poll(&mut g, Answer::Threw), again);
+        assert_eq!(poll(&mut g, ok_job(JValue::Null)), again);
+        // Confirmed running: the count starts again.
+        assert_eq!(poll(&mut g, ok_job(running(1.0))), again);
+        assert_eq!(poll(&mut g, Answer::Value(JValue::Null)), again);
+        assert_eq!(poll(&mut g, Answer::Threw), again);
+        assert!(g.active());
+        assert_eq!(
+            poll(&mut g, Answer::Threw),
+            vec![Effect::Release(id), Effect::Log(LOG_SILENT_PAST_BOUND)]
+        );
+        assert!(!g.active());
+        // A manager that keeps answering "running" keeps the hold past any bound.
+        let (id, _) = g.watch(false, 1.0);
+        for _ in 0..50 {
+            g.timer_fired(Timer::Watch(id));
+            assert_eq!(
+                g.progress_answered(Call::Watch(id), &ok_job(running(1.0))),
+                vec![Effect::SetTimer(Timer::Watch(id), 1000)]
+            );
+        }
+        assert!(g.active());
+        // More models, a longer bound; a count that is no number is one model.
+        let (id, _) = g.watch(false, 3.0);
+        for _ in 0..6 {
+            g.timer_fired(Timer::Watch(id));
+            g.progress_answered(Call::Watch(id), &Answer::Threw);
+        }
+        assert_eq!(g.watching(), Some(id), "6 s of 7 s");
+        g.timer_fired(Timer::Watch(id));
+        assert_eq!(
+            g.progress_answered(Call::Watch(id), &Answer::Threw),
+            vec![Effect::Release(id), Effect::Log(LOG_SILENT_PAST_BOUND)]
+        );
+        let (id, _) = g.watch(false, f64::NAN);
+        for _ in 0..2 {
+            g.timer_fired(Timer::Watch(id));
+            g.progress_answered(Call::Watch(id), &Answer::Threw);
+        }
+        g.timer_fired(Timer::Watch(id));
+        assert_eq!(
+            g.progress_answered(Call::Watch(id), &Answer::Threw),
+            vec![Effect::Release(id), Effect::Log(LOG_SILENT_PAST_BOUND)]
+        );
+    }
+
     #[test]
     fn stop_clears_the_pending_poll_and_releases_once() {
         let mut g = Guard::new(Options::default());
-        let (id, _) = g.watch(true);
+        let (id, _) = g.watch(true, 1.0);
         assert_eq!(
             g.stop(id),
             vec![Effect::ClearTimer(Timer::Watch(id)), Effect::Release(id)]
@@ -923,7 +1040,7 @@ mod tests {
         let mut g = Guard::new(Options::default());
         g.adopt();
         g.progress_answered(Call::AdoptProbe, &ok_job(running(1.0)));
-        let (id, _) = g.watch(false);
+        let (id, _) = g.watch(false, 1.0);
         assert_eq!(
             g.hold_answered(HoldAnswer::Granted { lost: false }),
             vec![

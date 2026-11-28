@@ -138,7 +138,7 @@ test('the executor runs built-ins itself and hands MCP tools on with the project
   assert.match(await t.executeToolCall({ id: 'p', files: [] }, 'read_project_file', '{"name":"x.md"}'), /^ERROR: no project file named "x.md"/);
   const big = '#'.repeat(TOOL_RESULT_CAP + 500);
   const out = await t.executeToolCall({ id: 'p', files: [{ name: 'big.md', content: big }] }, 'read_project_file', '{"name":"big.md"}');
-  assert.ok(out.endsWith('…[truncated]'));
+  assert.ok(out.endsWith(`…[truncated]\nContinue with offset ${TOOL_RESULT_CAP}`), '#3242: a cut text names where to continue');
   assert.equal((out.match(/#/g) || []).length, TOOL_RESULT_CAP, 'the body stops at the cap');
   assert.equal(await t.executeToolCall({ id: 'p' }, 'nc_notes_search_notes', '{"q":"x"}', new Set(['get_current_time'])), 'ERROR: tool "nc_notes_search_notes" is not enabled for this project');
   const ran = await t.scope.run({ authn: { user: { id: 'u' } } }, () => t.executeToolCall({ id: 'proj-1' }, 'nc_notes_search_notes', '{"q":"x"}', new Set(['nc_notes_search_notes'])));

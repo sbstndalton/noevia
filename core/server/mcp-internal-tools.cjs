@@ -113,6 +113,34 @@ function storageTools() {
   }]));
 }
 
+// #3243: project_search's word-for-word pass. ASCII letters fold to lower case and nothing else changes, so a
+// position in the folded text is the same position in the text (noevia-rs inapp_search.rs folds the same way).
+const LITERAL_FILES = 5;
+const LITERAL_CONTEXT = 300;
+const foldAscii = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+const highHalf = (u) => u >= 0xd800 && u <= 0xdbff;
+const lowHalf = (u) => u >= 0xdc00 && u <= 0xdfff;
+/** The first match of `query` in each of the project's texts (at most LITERAL_FILES files, in the project's
+ *  order) with up to LITERAL_CONTEXT characters around it; an excerpt never halves a surrogate pair. */
+function literalMatches(project, query) {
+  const needle = foldAscii(query);
+  const out = [];
+  for (const f of project.files || []) {
+    if (out.length >= LITERAL_FILES) break;
+    if (!f || typeof f !== 'object' || typeof f.name !== 'string') continue;
+    const text = f.content;
+    if (typeof text !== 'string' || !text) continue;
+    const at = foldAscii(text).indexOf(needle);
+    if (at < 0) continue;
+    let start = Math.max(0, at - LITERAL_CONTEXT);
+    let end = Math.min(text.length, at + needle.length + LITERAL_CONTEXT);
+    if (start > 0 && lowHalf(text.charCodeAt(start)) && highHalf(text.charCodeAt(start - 1))) start -= 1;
+    if (end < text.length && highHalf(text.charCodeAt(end - 1)) && lowHalf(text.charCodeAt(end))) end += 1;
+    out.push({ file: f.name, body: `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}` });
+  }
+  return out;
+}
+
 function createInternalTools(ports) {
   const cap = ports.cap || 8000;
   const clip = (text) => {
@@ -219,12 +247,23 @@ function createInternalTools(ports) {
         if (!query) throw new Error('a query is required');
         // An empty result from a deployment with no index reads to the model as
         // "there is nothing there", which is a different and wrong answer.
-        if (!ports.ragAvailable()) return 'Retrieval is not available on this deployment, so the project could not be searched. Read a file by name instead.';
+        if (!ports.ragAvailable()) {
+          const words = literalMatches(project, query);
+          if (words.length) return clip(words.map((h) => `[from ${h.file}] ${h.body}`).join('\n\n'));
+          return 'Retrieval is not available on this deployment, so the project could not be searched. Read a file by name instead.';
+        }
         const hits = await ports.search(project.id, query, ctx.userId);
         // A stale index row can outlive the file it came from; the project's
         // current file list is the authority on what is attached.
         const present = new Set((project.files || []).map((f) => f.name));
-        const usable = hits.filter((h) => present.has(h.file));
+        // #3243: a small file is stored whole for direct injection and never embedded, so the vector search
+        // cannot find its text, and an exact phrase can score under the search's floor. The project's own
+        // texts are also searched word for word (ASCII case folded); those excerpts come first, and a
+        // search hit that only repeats one of them is left out.
+        const words = literalMatches(project, query);
+        const needle = foldAscii(query);
+        const covered = new Set(words.map((h) => h.file));
+        const usable = [...words, ...hits.filter((h) => present.has(h.file) && !(covered.has(h.file) && foldAscii(String(h.body)).includes(needle)))];
         if (!usable.length) return `Nothing in this project matched "${query}".`;
         return clip(usable.map((h) => `[from ${h.file}] ${h.body}`).join('\n\n'));
       },

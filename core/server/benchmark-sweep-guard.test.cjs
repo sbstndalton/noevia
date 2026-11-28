@@ -100,3 +100,40 @@ test('#895 the real timers are unref\'d, so a pending adopt() retry does not kee
   guard.cancelAdopt();
   assert.equal(await pending, false);
 });
+
+test('#3246 a model manager silent for longer than a sweep can take releases the gate', async () => {
+  const { SILENT_PAST_BOUND } = require('./benchmark-sweep-guard.cjs');
+  const replies = [null, { ok: true, body: { job: null } }, { ok: true, body: { job: { active: true } } }, { ok: false, status: 503 }, null];
+  let i = 0;
+  const h = harness({ progress: async () => { if (i >= replies.length) throw Error('ETIMEDOUT'); return replies[i++]; }, perModelMs: 2000, slackMs: 1000 });
+  // Bound: max(1, 1) * 2000 + 1000 = 3000 ms without the manager confirming the sweep running.
+  h.guard.watch(h.guard.acquire(), 1);
+  await h.tick(); await h.tick();
+  assert.equal(h.gate.held(), true, 'two silent polls');
+  await h.tick();
+  assert.equal(h.gate.held(), true, 'confirmed running: the count starts again');
+  await h.tick(); await h.tick();
+  assert.equal(h.gate.held(), true, 'two silent polls again');
+  await h.tick();
+  assert.equal(h.gate.held(), false, 'a third: past the bound');
+  assert.equal(h.guard.active(), false);
+  assert.equal(h.timers.length, 0, 'no poll is left');
+  assert.deepEqual(h.logs, [`[models] throughput sweep: chat resumed (${SILENT_PAST_BOUND}).`]);
+});
+
+test('#3246 the bound grows with the sweep\'s models, and a manager confirming the sweep keeps the gate', async () => {
+  const h = harness({ progress: async () => { throw Error('ECONNREFUSED'); }, perModelMs: 1000, slackMs: 0 });
+  h.guard.watch(h.guard.acquire(), 3);
+  for (let i = 0; i < 2; i++) await h.tick();
+  assert.equal(h.gate.held(), true);
+  await h.tick();
+  assert.equal(h.gate.held(), false, '3 models: 3000 ms');
+  const busy = harness({ progress: async () => ({ ok: true, body: { job: { active: true } } }), perModelMs: 1, slackMs: 0 });
+  busy.guard.watch(busy.guard.acquire(), 1);
+  for (let i = 0; i < 20; i++) await busy.tick();
+  assert.equal(busy.gate.held(), true, 'the manager is the authority while it answers');
+  const odd = harness({ progress: async () => null, perModelMs: 1000, slackMs: 0 });
+  odd.guard.watch(odd.guard.acquire(), NaN);
+  await odd.tick();
+  assert.equal(odd.gate.held(), false, 'a count that is no number is one model');
+});
