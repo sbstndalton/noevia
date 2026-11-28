@@ -31,7 +31,7 @@ pub const SETTING_KEYS: [&str; 6] = [
     "index_enabled",
 ];
 pub const EXPORT_ERROR: &str = "Workspace export could not be completed.";
-const BLOCKED_ERROR: &str = "Backup endpoint is not approved. Ask an administrator to review the connection; app saves are retained.";
+pub(crate) const BLOCKED_ERROR: &str = "Backup endpoint is not approved. Ask an administrator to review the connection; app saves are retained.";
 
 /// What a route produced: a JSON reply (status, value), raw bytes with headers, or a decline.
 pub enum Reply {
@@ -56,7 +56,7 @@ fn detail(status: u16, text: &str) -> Reply {
     json_reply(status, &json!({ "detail": text }))
 }
 
-fn sha256_hex(data: &[u8]) -> String {
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
     Sha256::digest(data)
         .iter()
         .map(|b| format!("{b:02x}"))

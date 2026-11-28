@@ -62,7 +62,7 @@ pub const RECOVERED_HERE_HEADER: &str = "x-noevia-diary-recovered-here";
 /// "1" when this process is the tenant's writer: set by Python only on the D5 write routes of a
 /// tenant whose writes all go here.
 pub const WRITER_HEADER: &str = "x-noevia-diary-writer";
-const MAX_STORAGE_HEADER_LEN: usize = 4096;
+pub(crate) const MAX_STORAGE_HEADER_LEN: usize = 4096;
 /// Python's bound on a buffered JSON body (app.py MAX_SIGNED_BODY); the forwarder sends nothing
 /// larger.
 pub const MAX_BODY: usize = 64 * 1024 * 1024;
@@ -104,12 +104,18 @@ pub struct App {
     /// Shift 4, step 6 (DIARY_RUST_EXCHANGE=on, main mode): this process's reading of what the
     /// exchange needs of the configuration. Unset: every exchange is the child's.
     pub exchange: std::sync::OnceLock<Arc<crate::exchange::Setup>>,
+    /// Diary S5a (`DIARY_RUST_LEGACY_STORAGE=1`): exchange setup for local-exchange & non-managed.
+    pub legacy_exchange: std::sync::OnceLock<Arc<crate::exchange::Setup>>,
     /// The exchange sessions this process holds (Python `SESSIONS`).
     pub sessions: Arc<crate::exchange::Sessions>,
     /// Diary S3 (`DIARY_RUST_INDEX_SUPPORT=1`): native `INDEX.md` support and batched recovery.
     pub index_support: bool,
     /// Diary S4 (`DIARY_RUST_WORKSPACE_OPS=1`): native workspace trash, ops & ZIP import.
     pub workspace_ops: bool,
+    /// Diary S5a (`DIARY_RUST_LEGACY_STORAGE=1`): native local-exchange & non-managed storage.
+    pub legacy_storage: bool,
+    /// Bounded LRU cache of non-managed tenant states (local, WebDAV, S3).
+    pub legacy_tenants: crate::legacy_storage::LegacyTenantCache,
 }
 
 impl App {
@@ -142,9 +148,12 @@ impl App {
             write_wait: None,
             save_embedder: std::sync::OnceLock::new(),
             exchange: std::sync::OnceLock::new(),
+            legacy_exchange: std::sync::OnceLock::new(),
             sessions: Arc::default(),
             index_support: false,
             workspace_ops: false,
+            legacy_storage: false,
+            legacy_tenants: crate::legacy_storage::LegacyTenantCache::default(),
         }
     }
 
@@ -157,6 +166,12 @@ impl App {
     /// Diary S4 (`DIARY_RUST_WORKSPACE_OPS=1`): native workspace trash, ops, and ZIP import.
     pub fn with_workspace_ops(mut self, on: bool) -> Self {
         self.workspace_ops = on;
+        self
+    }
+
+    /// Diary S5a (`DIARY_RUST_LEGACY_STORAGE=1`): native local-exchange and non-managed backends.
+    pub fn with_legacy_storage(mut self, on: bool) -> Self {
+        self.legacy_storage = on;
         self
     }
 }
@@ -605,6 +620,13 @@ pub async fn handle(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     } else {
         None
     };
+    let local_ex =
+        app.legacy_storage && parts.method == Method::POST && path == "/api/local-exchange";
+    let legacy_route = if app.legacy_storage && !local_ex {
+        crate::legacy_storage::match_route(&parts.method, &path)
+    } else {
+        None
+    };
     // For POST /api/workspace-import with non-hashed Content-Type (e.g. application/zip), keep
     // the stream unbuffered so workspace_ops enforces its strict 32 MiB streaming cap directly.
     let ws_stream_import = matches!(ws_route, Some(crate::workspace_ops::WorkspaceRoute::Import))
@@ -617,6 +639,8 @@ pub async fn handle(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         None
     } else if verify
         || r.is_some_and(Route::write)
+        || local_ex
+        || legacy_route.is_some_and(crate::legacy_storage::LegacyRoute::reads_body)
         || matches!(
             ws_route,
             Some(
@@ -676,6 +700,33 @@ pub async fn handle(app: Arc<App>, req: Request<Body>) -> Response<Body> {
                 .insert(VERIFIED_HEADER, axum::http::HeaderValue::from_static("1"));
         }
         return resp;
+    }
+    if local_ex {
+        let mut resp =
+            crate::local_exchange::handle_server(&app, &headers, asserted, bytes, None).await;
+        if verified {
+            resp.headers_mut()
+                .insert(VERIFIED_HEADER, axum::http::HeaderValue::from_static("1"));
+        }
+        return resp;
+    }
+    if let Some(lr) = legacy_route {
+        if let Some(mut resp) = crate::legacy_storage::handle_server(
+            &app,
+            lr,
+            &query,
+            &headers,
+            asserted,
+            bytes.clone(),
+        )
+        .await
+        {
+            if verified {
+                resp.headers_mut()
+                    .insert(VERIFIED_HEADER, axum::http::HeaderValue::from_static("1"));
+            }
+            return resp;
+        }
     }
     let backup = parts.method == Method::POST && path == "/api/storage-backup";
     let mut resp = serve(app, r, backup, query, headers, bytes, asserted).await;
@@ -1332,6 +1383,10 @@ pub(crate) fn descriptor_ok(
 /// Python `api_external_sources` after `_tenant_state` (which only resolves the tenant): each
 /// configured source scanned read-only, in order, with Python's key order. An error Python would
 /// not catch there (its 500) is declined so Python answers it.
+pub(crate) fn external_sources_response(paths: &[String]) -> Response<Body> {
+    external_sources(paths)
+}
+
 fn external_sources(paths: &[String]) -> Response<Body> {
     if paths.is_empty() {
         return json_response(

@@ -71,7 +71,7 @@ pub const SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// child's.
 const TRACE_FLAG: &str = "DIARY_RETRIEVAL_TRACE";
 const TRACE_HEADER: &str = "x-diary-retrieval-trace";
-const INVALID_ENTRY: &str = "Invalid diary date/time; include a timezone offset";
+pub(crate) const INVALID_ENTRY: &str = "Invalid diary date/time; include a timezone offset";
 
 /// What the exchange reads of the configuration (this process's own reading, at start).
 pub struct Setup {
@@ -318,7 +318,7 @@ pub fn parse(bytes: &[u8], trace_requested: bool) -> Option<Parsed> {
 
 /// `_replayable_history`: the answered exchanges of the client's earlier turns, the last 16
 /// messages, starting on a question.
-fn replayable_history(messages: &[Value]) -> Vec<Value> {
+pub(crate) fn replayable_history(messages: &[Value]) -> Vec<Value> {
     let raw: Vec<Value> = messages
         .iter()
         .filter(|m| {
@@ -355,7 +355,7 @@ fn truthy(v: Option<&Value>) -> bool {
 }
 
 /// `entry_target(body)`; None where `fromisoformat` might read the value differently.
-fn entry_target(body: &Map<String, Value>) -> Option<EntryTarget> {
+pub(crate) fn entry_target(body: &Map<String, Value>) -> Option<EntryTarget> {
     let raw = body.get("entryTime");
     let now = if truthy(raw) {
         match raw {
@@ -482,7 +482,7 @@ fn detail(status: u16, text: &str) -> Response<Body> {
 }
 
 /// The JSON reply of a successful exchange (app.py builds the same dict).
-fn completion(result: &Map<String, Value>) -> Response<Body> {
+pub(crate) fn completion(result: &Map<String, Value>) -> Response<Body> {
     let null = Value::Null;
     let empty = Value::String(String::new());
     let xid = result.get("xid").unwrap_or(&null);
@@ -523,7 +523,7 @@ fn completion(result: &Map<String, Value>) -> Response<Body> {
 }
 
 /// The JSON reply of a failed exchange, as v1_chat_completions maps each exception.
-fn failure_response(e: &ExchangeError) -> Response<Body> {
+pub(crate) fn failure_response(e: &ExchangeError) -> Response<Body> {
     match e {
         ExchangeError::Timeout { nothing_saved, .. } => {
             let message = if *nothing_saved {
@@ -555,7 +555,7 @@ fn failure_response(e: &ExchangeError) -> Response<Body> {
 }
 
 /// The stream's error event (exchange_stream's except clauses).
-fn failure_event(e: &ExchangeError) -> Value {
+pub(crate) fn failure_event(e: &ExchangeError) -> Value {
     let failure = match e {
         ExchangeError::Timeout { nothing_saved, .. } => Failure::Timeout {
             nothing_saved: *nothing_saved,
@@ -809,7 +809,7 @@ fn ready(app: &App, uid: &str) -> Option<Ready> {
 
 /// The served chat model of one client, or "" (the client then refuses the call: Python's
 /// ModelNotServed / unreachable engine fails the call the same way).
-async fn served(app: &App, aux: bool) -> String {
+pub(crate) async fn served(app: &App, aux: bool) -> String {
     let Some(models) = app.models.as_ref() else {
         return String::new();
     };
@@ -823,7 +823,7 @@ async fn served(app: &App, aux: bool) -> String {
     resolved.map(|(m, _)| m).unwrap_or_default()
 }
 
-fn client(app: &App, setup: &Setup, aux: bool, model: String) -> Option<Client> {
+pub(crate) fn client(app: &App, setup: &Setup, aux: bool, model: String) -> Option<Client> {
     let models = app.models.as_ref()?;
     let c = if aux {
         &models.aux.cfg
@@ -904,7 +904,7 @@ pub async fn serve(
 }
 
 /// `if prior and not sess["turns"]: sess["turns"].extend(prior)`.
-fn seed(session: &Arc<Mutex<Vec<Value>>>, prior: &[Value]) {
+pub(crate) fn seed(session: &Arc<Mutex<Vec<Value>>>, prior: &[Value]) {
     let mut turns = session.lock().unwrap_or_else(|e| e.into_inner());
     if !prior.is_empty() && turns.is_empty() {
         turns.extend(prior.iter().cloned());
@@ -1106,7 +1106,7 @@ impl Run {
 
 /// The stream's body: the frames the writer sends, until it drops its sender. Dropping the body
 /// (the reader went away) closes the channel; the writer then only drains the exchange's events.
-struct Frames(tokio::sync::mpsc::Receiver<Bytes>);
+pub(crate) struct Frames(pub(crate) tokio::sync::mpsc::Receiver<Bytes>);
 
 impl http_body::Body for Frames {
     type Data = Bytes;
