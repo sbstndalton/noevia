@@ -1031,7 +1031,7 @@ pub struct Entry {
 /// The primary file a reservation holds open: its (dev, ino) when opened, before SQLite opens the
 /// same path. Holding the File keeps that inode allocated, so no other file can take its number
 /// meanwhile. Necessary, not sufficient: see `Reservation::verify`.
-struct Bound {
+pub(crate) struct Bound {
     path: PathBuf,
     file: std::fs::File,
     dev: u64,
@@ -1040,7 +1040,7 @@ struct Bound {
 
 impl Bound {
     #[cfg(unix)]
-    fn open(path: &Path) -> Result<Self, Error> {
+    pub(crate) fn open(path: &Path) -> Result<Self, Error> {
         use std::os::unix::fs::MetadataExt;
         // Read-only and never created: a missing primary stays missing (legacy / removed tenant).
         let file = std::fs::File::open(path)?;
@@ -1054,14 +1054,14 @@ impl Bound {
     }
 
     #[cfg(not(unix))]
-    fn open(_path: &Path) -> Result<Self, Error> {
+    pub(crate) fn open(_path: &Path) -> Result<Self, Error> {
         // No file identity to bind: fail closed.
         Err(Error::primary_replaced())
     }
 
     /// The path still names the held file, and the held file is still linked.
     #[cfg(unix)]
-    fn current(&self) -> bool {
+    pub(crate) fn current(&self) -> bool {
         use std::os::unix::fs::MetadataExt;
         let Ok(held) = self.file.metadata() else {
             return false;
@@ -1073,7 +1073,7 @@ impl Bound {
     }
 
     #[cfg(not(unix))]
-    fn current(&self) -> bool {
+    pub(crate) fn current(&self) -> bool {
         false
     }
 }
