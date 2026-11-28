@@ -1672,11 +1672,13 @@ async fn tombstone_survives_restart_prunes_expired_and_persists_partial_failure(
         );
     }
 
-    // 3. Restart with DIARY_RUST_TENANT_DELETE=0 (OFF): persisted tombstones stay inactive!
+    // 3. Restart with DIARY_RUST_TENANT_DELETE=0 (OFF): persisted tombstones stay enforced
+    // (#3351 keep-tombstone rule) so half-deleted tenants never become reachable again, while
+    // untouched tenants still forward untouched to the child.
     {
         let (f_off, log_off) = setup_front(dir.path(), "", &["*"], false).await;
-        assert!(!f_off.app().unwrap().writers.is_deleted_natively(TENANT_A));
-        let (s, _) = send(
+        assert!(f_off.app().unwrap().writers.is_deleted_natively(TENANT_A));
+        let (s, v) = send(
             &f_off,
             "GET",
             "/api/workspace-trash",
@@ -1686,7 +1688,63 @@ async fn tombstone_survives_restart_prunes_expired_and_persists_partial_failure(
             b"",
         )
         .await;
-        assert_eq!(s, 207, "switch OFF must forward untouched");
+        assert_eq!(
+            s, 410,
+            "persisted tombstone must stay enforced even when switch is OFF (#3351)"
+        );
+        assert_eq!(v, serde_json::json!({"detail": "tenant deleted"}));
+        assert!(log_off.lock().unwrap().is_empty());
+
+        // Unauthenticated request for tombstoned tenant still gets 401 (never leaks deletion).
+        let (s_u, _) = send(
+            &f_off,
+            "GET",
+            "/api/workspace-trash",
+            None,
+            Some(TENANT_A),
+            None,
+            b"",
+        )
+        .await;
+        assert_eq!(s_u, 401);
+
+        // Health probe still returns 200 without recreating users/<TENANT_A>.
+        let (s_h, v_h) = send(
+            &f_off,
+            "GET",
+            "/api/health",
+            Some(TOKEN),
+            Some(TENANT_A),
+            None,
+            b"",
+        )
+        .await;
+        assert_eq!(s_h, 200);
+        assert_eq!(v_h["ok"], true);
+        assert!(!dir.path().join("users").join(TENANT_A).exists());
+
+        // Background lease acquisition is still refused with Fenced (410).
+        assert_eq!(
+            f_off
+                .app()
+                .unwrap()
+                .writers
+                .lease_acquire(TENANT_A, Duration::from_millis(50)),
+            Err(noevia_diary::write::Refused::Fenced)
+        );
+
+        // Untouched tenant (TENANT_B) still forwards untouched when switch is OFF.
+        let (s_b, _) = send(
+            &f_off,
+            "GET",
+            "/api/workspace-trash",
+            Some(TOKEN),
+            Some(TENANT_B),
+            None,
+            b"",
+        )
+        .await;
+        assert_eq!(s_b, 207, "untouched tenant must forward untouched when OFF");
         assert_eq!(log_off.lock().unwrap().len(), 1);
     }
 
@@ -1716,6 +1774,34 @@ async fn tombstone_survives_restart_prunes_expired_and_persists_partial_failure(
         };
         let _ = std::fs::set_permissions(&locked_sub, std::fs::Permissions::from_mode(0o700));
         if status == 500 {
+            // Even if DIARY_RUST_TENANT_DELETE is turned OFF after a partial-failure 500, the
+            // half-deleted tenant stays unreachable (410 on reads/writes/leases, #3351).
+            {
+                let (f_off_partial, log_off_partial) =
+                    setup_front(dir.path(), "", &["*"], false).await;
+                let (sr_off, vr_off) = send(
+                    &f_off_partial,
+                    "GET",
+                    "/api/files",
+                    Some(TOKEN),
+                    Some(TENANT_B),
+                    None,
+                    b"",
+                )
+                .await;
+                assert_eq!(sr_off, 410);
+                assert_eq!(vr_off, serde_json::json!({"detail": "tenant deleted"}));
+                assert!(log_off_partial.lock().unwrap().is_empty());
+                assert_eq!(
+                    f_off_partial
+                        .app()
+                        .unwrap()
+                        .writers
+                        .lease_acquire(TENANT_B, Duration::from_millis(50)),
+                    Err(noevia_diary::write::Refused::Fenced)
+                );
+            }
+
             let (f_restarted, _) = setup_front(dir.path(), "", &["*"], true).await;
             let (sr, vr) = send(
                 &f_restarted,
@@ -1988,4 +2074,307 @@ async fn residuals_auth_before_gate_models_none_health_legacy_user_and_embedding
         "headerless GET /api/internal/embedding must bypass legacy tombstone"
     );
     assert!(!log.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn mid_stream_disconnect_closes_upstream_releases_guard_and_keeps_tombstone() {
+    use http_body_util::BodyExt;
+
+    // #3349: When a client disconnects mid-stream during native tenant delete, GuardedBody
+    // explicitly closes the upstream child stream first, releases ForwardGuard so DELETE unblocks,
+    // keeps the 24h tombstone active, and refuses any late lease from the orphaned child handler.
+    let dir = tempfile::tempdir().unwrap();
+    seed_managed_tenant(dir.path(), TENANT_A, &[("context.md", "synthetic a")]);
+    let stream_started = Arc::new(tokio::sync::Notify::new());
+    let upstream_closed = Arc::new(tokio::sync::Notify::new());
+    let stream_started2 = stream_started.clone();
+    let upstream_closed2 = upstream_closed.clone();
+    let evicted: EvictLog = Arc::new(Mutex::new(Vec::new()));
+    let evicted2 = evicted.clone();
+
+    let router = axum::Router::new().fallback(move |req: Request<Body>| {
+        let stream_started = stream_started2.clone();
+        let upstream_closed = upstream_closed2.clone();
+        let evicted = evicted2.clone();
+        async move {
+            if let Some(resp) = handle_stub_evict(&req, &evicted) {
+                return resp;
+            }
+            let (tx, mut rx) =
+                tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(1);
+            let _ = tx
+                .send(Ok(axum::body::Bytes::from_static(
+                    b"data: {\"type\":\"status\"}\n\n",
+                )))
+                .await;
+            tokio::spawn(async move {
+                stream_started.notify_one();
+                // Wait for the client/GuardedBody drop to close the upstream response stream.
+                tx.closed().await;
+                upstream_closed.notify_one();
+            });
+            let stream = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx));
+            Response::builder()
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(Body::from_stream(stream))
+                .unwrap()
+        }
+    });
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+
+    let f = Arc::new(
+        Front::new(CTL.into(), SECRET.into(), port)
+            .with_tenant_delete(true)
+            .with_write_wait(Duration::from_secs(2)),
+    );
+    let cfg =
+        noevia_diary::config::parse(&child_config_with_opts(dir.path(), "", &["*"], false, None))
+            .unwrap();
+    f.install(cfg).unwrap();
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/chat/completions")
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .header("x-cowork-user-id", TENANT_A)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            br#"{"stream":true,"messages":[{"role":"user","content":"hi"}]}"#.to_vec(),
+        ))
+        .unwrap();
+    let resp = front::public(f.clone(), req).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    let mut body = resp.into_body();
+    let _ = body.frame().await.unwrap().unwrap();
+    stream_started.notified().await;
+
+    let f_del = f.clone();
+    let del_task = tokio::spawn(async move {
+        send(
+            &f_del,
+            "DELETE",
+            "/api/internal/tenant",
+            Some(TOKEN),
+            Some(TENANT_A),
+            None,
+            b"",
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(!del_task.is_finished());
+
+    // Client disconnects mid-stream -> GuardedBody explicitly closes upstream stream & drops guard.
+    drop(body);
+    tokio::time::timeout(Duration::from_secs(2), upstream_closed.notified())
+        .await
+        .expect("upstream child stream must close promptly on client disconnect");
+
+    let (s_del, v_del) = del_task.await.unwrap();
+    assert_eq!(s_del, 200);
+    assert_eq!(v_del, serde_json::json!({"ok": true}));
+    assert_eq!(evicted.lock().unwrap().as_slice(), &[TENANT_A.to_string()]);
+    assert!(!dir.path().join("users").join(TENANT_A).exists());
+
+    // Tombstone remains active and refuses both public reads and late child lease acquisition.
+    assert!(f.app().unwrap().writers.is_deleted_natively(TENANT_A));
+    let (s_read, v_read) = send(
+        &f,
+        "GET",
+        "/api/files",
+        Some(TOKEN),
+        Some(TENANT_A),
+        None,
+        b"",
+    )
+    .await;
+    assert_eq!(s_read, 410);
+    assert_eq!(v_read, serde_json::json!({"detail": "tenant deleted"}));
+
+    let lease_req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/internal/lease?tenant={TENANT_A}&wait_ms=100&holder=orphaned-sse"
+        ))
+        .header(noevia_diary::server::CONTROL_HEADER, CTL)
+        .body(Body::empty())
+        .unwrap();
+    let lease_resp = front::control(f.clone(), lease_req).await;
+    assert_eq!(lease_resp.status().as_u16(), 410);
+    assert!(!dir.path().join("users").join(TENANT_A).exists());
+}
+
+#[tokio::test]
+async fn mixed_case_uid_tombstone_and_delete_gate_normalize_internally() {
+    // #3353: Writers maps and DeleteGate normalize mixed-case UIDs internally without relying on
+    // callers to lowercase first.
+    let dir = tempfile::tempdir().unwrap();
+    let (f, _) = setup_front(dir.path(), "", &["*"], true).await;
+    let upper = TENANT_A.to_ascii_uppercase();
+    let mixed = "11111111-1111-4111-8111-111111111111".to_string();
+    let upper_b = "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE";
+    let lower_b = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+    // DeleteGate blocks lowercase forward while uppercase delete is active.
+    let gate_guard = noevia_diary::tenant_delete::DeleteGate::begin_delete(
+        &f,
+        upper_b,
+        Some(Duration::from_secs(1)),
+    )
+    .await
+    .unwrap();
+    let busy = noevia_diary::tenant_delete::DeleteGate::enter_forward(
+        &f,
+        lower_b,
+        &f.app().unwrap().writers,
+        Some(Duration::from_millis(30)),
+    )
+    .await;
+    assert!(matches!(
+        busy,
+        noevia_diary::tenant_delete::ForwardSlot::Busy
+    ));
+    drop(gate_guard);
+
+    // Mark tombstone with uppercase UID; verify lowercase and mixed-case lookups + lease refusal.
+    f.app()
+        .unwrap()
+        .writers
+        .mark_deleted_natively(upper_b)
+        .unwrap();
+    assert!(f.app().unwrap().writers.is_deleted_natively(lower_b));
+    assert!(f.app().unwrap().writers.is_fenced(lower_b));
+    assert_eq!(
+        f.app()
+            .unwrap()
+            .writers
+            .lease_acquire(lower_b, Duration::from_millis(20)),
+        Err(noevia_diary::write::Refused::Fenced)
+    );
+    let slot = noevia_diary::tenant_delete::DeleteGate::enter_forward(
+        &f,
+        lower_b,
+        &f.app().unwrap().writers,
+        Some(Duration::from_millis(20)),
+    )
+    .await;
+    assert!(matches!(
+        slot,
+        noevia_diary::tenant_delete::ForwardSlot::Deleted
+    ));
+
+    // Confirm uppercase header on HTTP request hits lowercase-normalized tombstone.
+    f.app()
+        .unwrap()
+        .writers
+        .mark_deleted_natively(&upper)
+        .unwrap();
+    let (s, v) = send(
+        &f,
+        "GET",
+        "/api/files",
+        Some(TOKEN),
+        Some(&mixed),
+        None,
+        b"",
+    )
+    .await;
+    assert_eq!(s, 410);
+    assert_eq!(v, serde_json::json!({"detail": "tenant deleted"}));
+}
+
+#[tokio::test]
+async fn unauth_unknown_path_and_wrong_method_parity_across_switch_states() {
+    // #3354: Unauthenticated requests to an unknown path or wrong HTTP method carrying a UUID
+    // header must NOT be hijacked into 401 when DIARY_RUST_TENANT_DELETE=1 — they must match OFF
+    // mode / Python / S6 standalone parity (forwarding to child for 404/405), both before and
+    // after tenant deletion, while known routes still authenticate before DeleteGate (#3340).
+    let dir = tempfile::tempdir().unwrap();
+    seed_managed_tenant(dir.path(), TENANT_A, &[("context.md", "synthetic a")]);
+
+    for tenant_delete in [false, true] {
+        let (f, log) = setup_front(dir.path(), "", &["*"], tenant_delete).await;
+
+        // Unknown path + UUID header + no auth -> bypasses auth/DeleteGate, reaches child (207 stub).
+        let (s_unk, _) = send(
+            &f,
+            "GET",
+            "/api/does-not-exist",
+            None,
+            Some(TENANT_A),
+            None,
+            b"",
+        )
+        .await;
+        assert_eq!(
+            s_unk, 207,
+            "unauth unknown path with UUID header must match OFF/Python parity (switch={tenant_delete})"
+        );
+
+        // Wrong method on known path + UUID header + no auth -> reaches child (207 stub, Python 405).
+        let (s_405, _) = send(&f, "POST", "/api/health", None, Some(TENANT_A), None, b"").await;
+        assert_eq!(
+            s_405, 207,
+            "unauth wrong method with UUID header must match OFF/Python parity (switch={tenant_delete})"
+        );
+        assert_eq!(log.lock().unwrap().len(), 2);
+
+        if tenant_delete {
+            // Known route with UUID header + no auth while DeleteGate is held still returns 401 (#3340).
+            let gate = noevia_diary::tenant_delete::DeleteGate::begin_delete(
+                &f,
+                TENANT_A,
+                Some(Duration::from_secs(1)),
+            )
+            .await
+            .unwrap();
+            let (s_known, v_known) = send(
+                &f,
+                "GET",
+                "/api/workspace-trash",
+                None,
+                Some(TENANT_A),
+                None,
+                b"",
+            )
+            .await;
+            assert_eq!(s_known, 401);
+            assert_eq!(v_known, serde_json::json!({"detail": "unauthorized"}));
+            drop(gate);
+
+            // Even after TENANT_A is deleted/tombstoned, an unknown path still forwards (404 parity)
+            // and never leaks deletion state or returns 401/410.
+            let (s_del, _) = send(
+                &f,
+                "DELETE",
+                "/api/internal/tenant",
+                Some(TOKEN),
+                Some(TENANT_A),
+                None,
+                b"",
+            )
+            .await;
+            assert_eq!(s_del, 200);
+            let before = log.lock().unwrap().len();
+            let (s_unk_del, _) = send(
+                &f,
+                "GET",
+                "/api/does-not-exist",
+                None,
+                Some(TENANT_A),
+                None,
+                b"",
+            )
+            .await;
+            assert_eq!(s_unk_del, 207);
+            assert_eq!(log.lock().unwrap().len(), before + 1);
+        }
+    }
 }

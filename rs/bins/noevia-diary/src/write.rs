@@ -260,10 +260,21 @@ impl Slot {
     }
 }
 
+/// Canonical lowercase tenant UUID key used by every `Writers` map so callers cannot diverge
+/// by passing mixed-case UUIDs (#3353).
+fn norm_uid(uid: &str) -> std::borrow::Cow<'_, str> {
+    if uid.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(uid.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(uid)
+    }
+}
+
 impl Writers {
     fn slot(&self, uid: &str) -> Arc<Slot> {
+        let uid = norm_uid(uid);
         let mut map = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-        map.entry(uid.to_string()).or_default().clone()
+        map.entry(uid.into_owned()).or_default().clone()
     }
 
     fn id(&self) -> u64 {
@@ -286,8 +297,9 @@ impl Writers {
         wait: Option<Duration>,
         f: impl FnOnce(&WriteGuard<'_>) -> T,
     ) -> Result<T, Refused> {
-        let slot = self.slot(uid);
-        let joined = lease.filter(|l| self.lease_holds(*l, uid) && slot.join(*l));
+        let uid = norm_uid(uid);
+        let slot = self.slot(&uid);
+        let joined = lease.filter(|l| self.lease_holds(*l, &uid) && slot.join(*l));
         let (id, joined) = match joined {
             Some(l) => (l, true),
             None => {
@@ -306,7 +318,7 @@ impl Writers {
             _writers: std::marker::PhantomData,
         };
         // Checked under the tenant lock: a fence taken before this point is always seen.
-        if self.is_fenced(uid) {
+        if self.is_fenced(&uid) {
             return Err(Refused::Fenced);
         }
         Ok(f(&held))
@@ -342,17 +354,28 @@ impl Writers {
     }
 
     /// Attach a persistent SQLite tombstone store (outside `users/<uid>`), reload any unexpired
-    /// tombstones (<24h), and prune expired rows. Called on startup only when
+    /// tombstones (<24h), and prune expired rows. Called on startup when
     /// `DIARY_RUST_TENANT_DELETE=1`.
     pub fn attach_tombstone_store(&self, path: PathBuf) -> Result<(), Error> {
         {
             let mut slot = self.tombstone_db.lock().unwrap_or_else(|e| e.into_inner());
             *slot = Some(path.clone());
         }
+        self.load_persisted_tombstones(&path)
+    }
+
+    /// Reload any unexpired (<24h) persisted tombstones from `path` if the file exists, pruning
+    /// expired rows, without attaching `path` for future writes.
+    ///
+    /// Called on startup when `DIARY_RUST_TENANT_DELETE=0` so tombstones persisted by an earlier
+    /// `DIARY_RUST_TENANT_DELETE=1` run (including partial-failure 500s) stay enforced instead of
+    /// making half-deleted tenants reachable again (#3351). When no tombstone DB file exists, this
+    /// is a no-op and creates nothing on disk.
+    pub fn load_persisted_tombstones(&self, path: &Path) -> Result<(), Error> {
         if !path.exists() {
             return Ok(());
         }
-        let mut conn = Connection::open(&path)?;
+        let mut conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch(
             "PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS tenant_tombstones (uid TEXT PRIMARY KEY, expires_at REAL NOT NULL);",
@@ -394,6 +417,7 @@ impl Writers {
     /// Record a 24h native deletion tombstone and write fence for `uid`, persisting it outside
     /// `users/<uid>` when a tombstone store is attached.
     pub fn mark_deleted_natively(&self, uid: &str) -> Result<(), Error> {
+        let uid = norm_uid(uid);
         let now_inst = Instant::now();
         let deadline = now_inst + FENCE_TTL;
         {
@@ -434,7 +458,7 @@ impl Writers {
             )?;
             tx.execute(
                 "INSERT OR REPLACE INTO tenant_tombstones (uid, expires_at) VALUES (?1, ?2)",
-                rusqlite::params![uid.to_ascii_lowercase(), expires_at],
+                rusqlite::params![uid.as_ref(), expires_at],
             )?;
             tx.commit()?;
         }
@@ -443,28 +467,31 @@ impl Writers {
 
     /// True if `uid` was deleted natively by this process within the 24h tombstone window.
     pub fn is_deleted_natively(&self, uid: &str) -> bool {
+        let uid = norm_uid(uid);
         let now = Instant::now();
         let mut map = self
             .natively_deleted
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         map.retain(|_, exp| now < *exp);
-        map.contains_key(uid)
+        map.contains_key(uid.as_ref())
     }
 
     /// Drop any recorded native-write counter for a deleted tenant.
     pub fn forget_native_writes(&self, uid: &str) {
+        let uid = norm_uid(uid);
         self.native_writes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(uid);
+            .remove(uid.as_ref());
     }
 
     pub fn is_fenced(&self, uid: &str) -> bool {
+        let uid = norm_uid(uid);
         let now = Instant::now();
         let mut map = self.fenced.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, exp| now < *exp);
-        map.contains_key(uid)
+        map.contains_key(uid.as_ref())
     }
 
     /// Python's DELETE /api/internal/tenant: refuse every later write for `uid` and wait for the
@@ -476,12 +503,13 @@ impl Writers {
     /// `fence` from a caller holding `lease` (Python deletes under its writer lock): when that lease
     /// is the tenant's holder nothing else can be in flight, so it does not wait for itself.
     pub fn fence_as(&self, uid: &str, lease: Option<u64>) {
+        let uid = norm_uid(uid);
         self.fenced
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(uid.to_string(), Instant::now() + FENCE_TTL);
-        let slot = self.slot(uid);
-        if lease.is_some_and(|l| self.lease_holds(l, uid) && slot.join(l)) {
+        let slot = self.slot(&uid);
+        if lease.is_some_and(|l| self.lease_holds(l, &uid) && slot.join(l)) {
             slot.unjoin(lease.unwrap_or_default());
             return;
         }
@@ -507,17 +535,18 @@ impl Writers {
         wait: Duration,
         holder: &str,
     ) -> Result<u64, Refused> {
-        if self.is_deleted_natively(uid) {
+        let uid = norm_uid(uid);
+        if self.is_deleted_natively(&uid) {
             return Err(Refused::Fenced);
         }
-        let slot = self.slot(uid);
+        let slot = self.slot(&uid);
         let id = self.id();
         if !slot.take(id, Some(Instant::now() + wait)) {
             return Err(Refused::Busy);
         }
         // Re-check under the acquired slot: if a native deletion finished while we waited,
         // release immediately and refuse.
-        if self.is_deleted_natively(uid) {
+        if self.is_deleted_natively(&uid) {
             slot.free(id);
             return Err(Refused::Fenced);
         }
@@ -577,31 +606,36 @@ impl Writers {
     }
 
     fn lease_holds(&self, id: u64, uid: &str) -> bool {
+        let uid = norm_uid(uid);
         self.leases
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&id)
-            .is_some_and(|(u, _, _)| u == uid)
+            .is_some_and(|(u, _, _)| u == uid.as_ref())
     }
 
     /// R9 main mode: a native write of `uid` ran (whatever its reply; counted inside the blocking
     /// write, so a caller that went away does not hide it). The child's state for it is stale.
     pub fn note_native_write(&self, uid: &str) {
+        let uid = norm_uid(uid);
         let mut map = self.native_writes.lock().unwrap_or_else(|e| e.into_inner());
-        map.entry(uid.to_string()).or_insert((0, 0)).0 += 1;
+        map.entry(uid.into_owned()).or_insert((0, 0)).0 += 1;
     }
 
     /// (native writes so far, whether the child has still to be told of some).
     pub fn native_writes(&self, uid: &str) -> (u64, bool) {
+        let uid = norm_uid(uid);
         let map = self.native_writes.lock().unwrap_or_else(|e| e.into_inner());
-        map.get(uid).map_or((0, false), |(n, told)| (*n, told < n))
+        map.get(uid.as_ref())
+            .map_or((0, false), |(n, told)| (*n, told < n))
     }
 
     /// The child answered a request sent at write count `sent` (`told`: it carried the news). True
     /// when its view is current: no native write since, and it knew of every one.
     pub fn child_current(&self, uid: &str, sent: u64, told: bool) -> bool {
+        let uid = norm_uid(uid);
         let mut map = self.native_writes.lock().unwrap_or_else(|e| e.into_inner());
-        match map.get_mut(uid) {
+        match map.get_mut(uid.as_ref()) {
             None => true,
             Some((n, delivered)) => {
                 if told && *delivered < sent {
@@ -1413,5 +1447,55 @@ mod tests {
         assert_eq!(id.len(), 36);
         assert_eq!(id.get(14..15), Some("4"));
         assert!(matches!(id.get(19..20), Some("8" | "9" | "a" | "b")));
+    }
+
+    #[test]
+    fn writers_maps_normalize_mixed_case_uids() {
+        let w = Writers::default();
+        let upper = "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE";
+        let mixed = "AaAaAaAa-BbBb-4CcC-8DdD-EeEeEeEeEeEe";
+        let lower = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+        // Native write counters normalize across mixed case.
+        w.note_native_write(upper);
+        assert_eq!(w.native_writes(lower), (1, true));
+        assert!(w.child_current(mixed, 1, true));
+        assert_eq!(w.native_writes(upper), (1, false));
+        w.forget_native_writes(mixed);
+        assert_eq!(w.native_writes(lower), (0, false));
+
+        // Slot + lease join + lease report normalize across mixed case.
+        let Ok(lease_id) = w.lease_acquire_for(upper, Duration::from_millis(50), "h1") else {
+            unreachable!("lease_acquire_for should succeed");
+        };
+        assert_eq!(
+            w.lease_report().first().map(|(u, _)| u.as_str()),
+            Some(lower)
+        );
+        let joined_uid = w.with_lock_as(
+            mixed,
+            Some(lease_id),
+            Some(Duration::from_millis(50)),
+            |g| g.uid().to_string(),
+        );
+        assert_eq!(joined_uid, Ok(lower.to_string()));
+        assert!(w.lease_release(lease_id));
+
+        // Fence and native deletion normalize across mixed case.
+        let w2 = Writers::default();
+        w2.fence(upper);
+        assert!(w2.is_fenced(lower));
+        assert!(w2.is_fenced(mixed));
+        assert_eq!(w2.with_lock(lower, |_| ()), None);
+
+        let w3 = Writers::default();
+        assert!(w3.mark_deleted_natively(mixed).is_ok());
+        assert!(w3.is_deleted_natively(lower));
+        assert!(w3.is_deleted_natively(upper));
+        assert!(w3.is_fenced(lower));
+        assert_eq!(
+            w3.lease_acquire(upper, Duration::from_millis(10)),
+            Err(Refused::Fenced)
+        );
     }
 }

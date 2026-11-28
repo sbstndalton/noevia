@@ -175,6 +175,18 @@ impl Drop for DeleteGateGuard {
 }
 
 impl DeleteGate {
+    #[cfg(test)]
+    pub(crate) fn in_flight_count(&self, uid: &str) -> usize {
+        let uid = uid.to_ascii_lowercase();
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .in_flight
+            .get(&uid)
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// Enter a child forward for `uid`. Waits if a native deletion of `uid` is currently in flight
     /// (so if deletion succeeds this request sees `Deleted` and gets 410 without reaching Python;
     /// if deletion fails closed with 503, this request proceeds normally).
@@ -184,6 +196,7 @@ impl DeleteGate {
         writers: &Writers,
         wait: Option<Duration>,
     ) -> ForwardSlot {
+        let uid = uid.to_ascii_lowercase();
         let gate = front.delete_gate();
         let deadline = wait.map(|w| Instant::now() + w);
         loop {
@@ -191,14 +204,14 @@ impl DeleteGate {
             tokio::pin!(notified);
             {
                 let mut state = gate.state.lock().unwrap_or_else(|e| e.into_inner());
-                if writers.is_deleted_natively(uid) {
+                if writers.is_deleted_natively(&uid) {
                     return ForwardSlot::Deleted;
                 }
-                if !state.deleting.contains(uid) {
-                    *state.in_flight.entry(uid.to_string()).or_insert(0) += 1;
+                if !state.deleting.contains(&uid) {
+                    *state.in_flight.entry(uid.clone()).or_insert(0) += 1;
                     return ForwardSlot::Allowed(ForwardGuard {
                         front: front.clone(),
-                        uid: uid.to_string(),
+                        uid,
                     });
                 }
                 // Register waiter BEFORE releasing mutex to avoid missed wakeups.
@@ -224,6 +237,7 @@ impl DeleteGate {
         uid: &str,
         wait: Option<Duration>,
     ) -> Result<DeleteGateGuard, Refused> {
+        let uid = uid.to_ascii_lowercase();
         let gate = front.delete_gate();
         let deadline = wait.map(|w| Instant::now() + w);
         // Phase 1: serialize concurrent native DELETE requests for the same tenant.
@@ -232,10 +246,10 @@ impl DeleteGate {
             tokio::pin!(notified);
             {
                 let mut state = gate.state.lock().unwrap_or_else(|e| e.into_inner());
-                if state.deleting.insert(uid.to_string()) {
+                if state.deleting.insert(uid.clone()) {
                     break DeleteGateGuard {
                         front: front.clone(),
-                        uid: uid.to_string(),
+                        uid: uid.clone(),
                     };
                 }
                 notified.as_mut().enable();
@@ -256,7 +270,7 @@ impl DeleteGate {
             tokio::pin!(notified);
             {
                 let state = gate.state.lock().unwrap_or_else(|e| e.into_inner());
-                if state.in_flight.get(uid).copied().unwrap_or(0) == 0 {
+                if state.in_flight.get(&uid).copied().unwrap_or(0) == 0 {
                     return Ok(guard);
                 }
                 notified.as_mut().enable();
@@ -487,9 +501,8 @@ pub async fn handle(
         .await
         {
             Ok(Ok(slot)) => slot,
-            Ok(Err(Refused::Busy)) => return server::reply(crate::workspace::Reply::Busy),
+            Ok(Err(Refused::Busy)) | Err(_) => return server::reply(crate::workspace::Reply::Busy),
             Ok(Err(Refused::Fenced)) => return server::detail(410, "tenant deleted"),
-            Err(_) => return server::internal_error(),
         };
 
         let root = app2.data_root.join("users").join(&uid);

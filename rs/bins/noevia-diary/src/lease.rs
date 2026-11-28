@@ -92,42 +92,10 @@ pub async fn internal(
                 .unwrap_or(Duration::ZERO)
                 .min(MAX_WAIT);
             let holder = py::query_get(query, "holder").unwrap_or_default();
-            // The grant is handed over through `Handoff`: when this request future is dropped
-            // (the caller went away) before taking it, the lease is returned, whenever it comes.
-            let handoff = Arc::new(Mutex::new(Handoff::default()));
-            let guard = Abandon {
-                app: app.clone(),
-                handoff: handoff.clone(),
-            };
-            let (app2, h2) = (app.clone(), handoff.clone());
-            let task = tokio::task::spawn_blocking(move || {
-                let r = app2.writers.lease_acquire_for(&uid, wait, &holder);
-                if let Ok(id) = r {
-                    let mut h = h2.lock().unwrap_or_else(|e| e.into_inner());
-                    if h.abandoned {
-                        drop(h);
-                        app2.writers.lease_release(id);
-                    } else {
-                        h.granted = Some(id);
-                    }
-                }
-                r.map(|_| ())
-            });
-            let res = task.await;
-            let id = handoff
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .granted
-                .take();
-            drop(guard);
-            match (res, id) {
-                (Ok(Ok(())), Some(id)) => status(200, json!({"lease": id.to_string()})),
-                (Ok(Err(crate::write::Refused::Fenced)), _) => {
-                    status(410, json!({"detail": "tenant deleted"}))
-                }
-                (Ok(Err(crate::write::Refused::Busy)), _) => status(503, json!({"detail": "busy"})),
-                _ => status(500, json!({})),
-            }
+            run_lease_acquire(app, uid, wait, holder, |writers, uid, wait, holder| {
+                writers.lease_acquire_for(uid, wait, holder)
+            })
+            .await
         }
         ("DELETE", "/internal/lease") => {
             let holder = py::query_get(query, "holder").unwrap_or_default();
@@ -152,4 +120,157 @@ pub async fn internal(
         ),
         _ => status(405, json!({})),
     })
+}
+
+/// Run the blocking lease acquisition with `Handoff`/`Abandon` teardown.
+///
+/// A panic or cancellation inside the blocking task surfaces as retryable `503 {"detail":"busy"}`
+/// (never 500), releases any lease already handed off, and leaves any active tombstone intact
+/// (#3352).
+async fn run_lease_acquire<F>(
+    app: &Arc<App>,
+    uid: String,
+    wait: Duration,
+    holder: String,
+    acquire: F,
+) -> Response<Body>
+where
+    F: FnOnce(&crate::write::Writers, &str, Duration, &str) -> Result<u64, crate::write::Refused>
+        + Send
+        + 'static,
+{
+    // The grant is handed over through `Handoff`: when this request future is dropped
+    // (the caller went away) before taking it, the lease is returned, whenever it comes.
+    let handoff = Arc::new(Mutex::new(Handoff::default()));
+    let guard = Abandon {
+        app: app.clone(),
+        handoff: handoff.clone(),
+    };
+    let (app2, h2) = (app.clone(), handoff.clone());
+    let task = tokio::task::spawn_blocking(move || {
+        let r = acquire(&app2.writers, &uid, wait, &holder);
+        if let Ok(id) = r {
+            let mut h = h2.lock().unwrap_or_else(|e| e.into_inner());
+            if h.abandoned {
+                drop(h);
+                app2.writers.lease_release(id);
+            } else {
+                h.granted = Some(id);
+            }
+        }
+        r.map(|_| ())
+    });
+    let res = task.await;
+    let id = handoff
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .granted
+        .take();
+    drop(guard);
+    match (res, id) {
+        (Ok(Ok(())), Some(id)) => status(200, json!({"lease": id.to_string()})),
+        (Ok(Err(crate::write::Refused::Fenced)), maybe_id) => {
+            if let Some(id) = maybe_id {
+                app.writers.lease_release(id);
+            }
+            status(410, json!({"detail": "tenant deleted"}))
+        }
+        (Ok(Err(crate::write::Refused::Busy)), maybe_id) | (Err(_), maybe_id) => {
+            if let Some(id) = maybe_id {
+                app.writers.lease_release(id);
+            }
+            status(503, json!({"detail": "busy"}))
+        }
+        (Ok(Ok(())), None) => status(500, json!({})),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    #[allow(clippy::panic)]
+    fn force_lease_panic(
+        _: &crate::write::Writers,
+        _: &str,
+        _: Duration,
+        _: &str,
+    ) -> Result<u64, crate::write::Refused> {
+        panic!("forced lease-task panic (#3352)")
+    }
+
+    #[tokio::test]
+    async fn lease_task_panic_returns_503_and_keeps_tombstone() {
+        let Ok(dir) = tempfile::tempdir() else {
+            unreachable!("tempdir failed");
+        };
+        let Ok(cfg) = crate::config::parse(
+            &serde_json::json!({
+                "port": 0,
+                "control_token": "ctl",
+                "forward_secret": "fwd",
+                "auth_token": "tok",
+                "tenant_key": "",
+                "data_root": dir.path().to_string_lossy(),
+                "legacy_user_id": "",
+                "corpus": {
+                    "entry_layout": "daily",
+                    "entries_prefix": "Entries",
+                    "index_enabled": false,
+                    "month_file_template": "{year}-{month02}.md",
+                    "monthly_prefix": "",
+                    "index_file": "INDEX.md"
+                },
+                "llm": {
+                    "main": {
+                        "base_url": "http://127.0.0.1:9/v1",
+                        "chat_model": "chat-a",
+                        "setting_key": "LLM_CHAT_MODEL",
+                        "fallback_setting_key": "LLM_CHAT_FALLBACK_MODEL"
+                    },
+                    "aux": {
+                        "base_url": "http://127.0.0.1:9/v1",
+                        "chat_model": "aux-a",
+                        "setting_key": "LLM_AUX_MODEL",
+                        "fallback_setting_key": "LLM_AUX_FALLBACK_MODEL"
+                    }
+                },
+                "native_routes": [],
+                "native_writers": ["*"]
+            })
+            .to_string(),
+        ) else {
+            unreachable!("config parse failed");
+        };
+        let app = Arc::new(App::new(cfg));
+        let uid = "11111111-1111-4111-8111-111111111111";
+        assert!(app.writers.mark_deleted_natively(uid).is_ok());
+
+        let resp = run_lease_acquire(
+            &app,
+            uid.to_string(),
+            Duration::from_millis(50),
+            "panic-holder".to_string(),
+            force_lease_panic,
+        )
+        .await;
+        assert_eq!(
+            resp.status().as_u16(),
+            503,
+            "lease task panic must return retryable 503, not 500"
+        );
+        let Ok(collected) = resp.into_body().collect().await else {
+            unreachable!("body collect failed");
+        };
+        let v: serde_json::Value =
+            serde_json::from_slice(&collected.to_bytes()).unwrap_or_default();
+        assert_eq!(v, json!({"detail": "busy"}));
+        assert!(
+            app.writers.is_deleted_natively(uid),
+            "tombstone must remain active after lease-task panic"
+        );
+        assert!(app.writers.is_fenced(uid));
+        assert!(app.writers.lease_report().is_empty());
+    }
 }
