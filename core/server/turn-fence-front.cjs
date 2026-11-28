@@ -27,6 +27,10 @@
 // restarts inside HELD_TTL_MS (especially with CHAT_FENCE off) or answers 200+OWNER_HEADER with revoked !== true,
 // the revoke is still held locally and any held approval answered at or before it lapses. Turn tokens stay in the
 // front alone (turn-fence.cjs keeps no turn records).
+// Limit (sbstndalton/noevia#3347): that local revoke copy is Node memory only, like the held approvals themselves.
+// A NODE restart inside HELD_TTL_MS loses it, together with the approvals it would lapse; the new process starts
+// with a new `node` id, so the front wipes every chat's turn and nothing held under the old process can write.
+// It covers a FRONT restart only, never a Node restart.
 // Every failure is closed: no answer in time (check 2 s, start/revoke 2.5 s), a non-200, a missing capability header
 // or a malformed body. Nothing is retried blindly (a retried start would reuse the same turn id; a revoke is asked
 // again only when the user asks again). Nothing here logs ids, tokens or text.
@@ -149,7 +153,7 @@ function createFrontFence({ call, monotonic = () => performance.now(), wall = Da
     const gone = () => { try { return deleted() !== false; } catch { return true; } };
     const trusted = () => !!current && monotonic() < current.until && !closedSince(current.user, current.chat, current.generation);
     // Always consult local revokes as well as the time bound (sbstndalton/noevia#3282): heldInForce enforces the
-    // same HELD_TTL_MS/SKEW_MS time bound as heldWithinTime AND lapses any held approval covered by a local revoke
+    // HELD_TTL_MS/SKEW_MS time bound on the held approval AND lapses any held approval covered by a local revoke
     // even if the front restarted inside the hold window (including with CHAT_FENCE off).
     const lapsed = () => held !== null && !fences.heldInForce(ticket?.user, ticket?.chat, held?.approvedAt, now());
     const rest = () => !signal?.aborted && !lapsed() && !gone() && (!inner || inner.open());
@@ -233,13 +237,7 @@ function createFrontFence({ call, monotonic = () => performance.now(), wall = Da
 let active = null;
 function configure(env, deps) { active = enabled(env) ? createFrontFence({ ...deps, owned: ownedEnabled(env) }) : null; return active; }
 
-/** A held approval's time bound alone (turn-fence.cjs heldInForce without its revoke state). */
-function heldWithinTime(approvedAt, now) {
-  if (!Number.isSafeInteger(approvedAt) || approvedAt <= 0) return false;
-  return !(approvedAt > now + local.SKEW_MS || now - approvedAt > local.HELD_TTL_MS);
-}
-
-module.exports = { SWITCH, OWNED_SWITCH, OWNER_HEADER, ownedEnabled, heldWithinTime, PROTOCOL, CAPABILITY_HEADER, CAPABILITY, CLOSED_PATH, WINDOW_MS, CHECK_TIMEOUT_MS, CALL_TIMEOUT_MS,
+module.exports = { SWITCH, OWNED_SWITCH, OWNER_HEADER, ownedEnabled, PROTOCOL, CAPABILITY_HEADER, CAPABILITY, CLOSED_PATH, WINDOW_MS, CHECK_TIMEOUT_MS, CALL_TIMEOUT_MS,
   enabled, createFrontFence, configure, active: () => active,
   /** Tests only. */
   setActiveForTest: (f) => { active = f; } };

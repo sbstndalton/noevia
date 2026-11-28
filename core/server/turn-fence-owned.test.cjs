@@ -157,7 +157,6 @@ test('owned: the held approval\'s own time bound still applies in Node, with no 
   assert.equal(await fenceAt(clock.wall + 60 * 1000 + 1), false, 'ahead of this clock by more than SKEW_MS');
   assert.equal(await fenceAt(0), false);
   assert.equal(await fenceAt(1.5), false);
-  assert.equal(front.heldWithinTime(clock.wall - 1000, clock.wall), true);
   assert.deepEqual(localState(), before, 'a pure function: no state read or written');
 });
 

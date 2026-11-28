@@ -86,9 +86,13 @@ services:
     extra_hosts:
       - host.docker.internal:host-gateway
     healthcheck:
-      test: ["CMD", "python", "-c", "import os,urllib.request; h={'Authorization':'Bearer '+os.environ.get('DIARY_AUTH_TOKEN','')} if os.environ.get('DIARY_AUTH_TOKEN') else {}; urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8010/api/health',headers=h),timeout=5)"]
-      interval: 30s
-      timeout: 10s
+      # Python-less: the noevia-diary binary probes /api/health itself (port and bearer token resolved as the server
+      # resolves them). Works on the standalone Rust image (services/diary/Dockerfile.standalone) and on any hybrid
+      # image whose noevia-diary carries --healthcheck.
+      test: ["CMD", "/usr/local/bin/noevia-diary", "--healthcheck"]
+      interval: 10s
+      timeout: 5s
+      start_period: 5s
       retries: 3
     labels:
       net.unraid.docker.managed: composeman
