@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { JSX } from 'react';
-import { cancelNextcloud, fetchStorage, pollNextcloud, saveStorage, startNextcloud, testStorage } from '../api';
+import { cancelNextcloud, fetchStorage, findStorageSpace, pollNextcloud, saveStorage, startNextcloud, testStorage } from '../api';
 import type { NextcloudError, StorageConnection, StorageSaveResult } from '../api';
 import { useT } from '../i18n';
 
@@ -28,6 +28,32 @@ export function nextcloudSignInAddress(raw: string): string {
 
 /** #1427: a WebDAV URL that is really a Nextcloud server, so the sign-in can be offered instead. */
 export const looksLikeNextcloud = (raw: string) => /\/remote\.php\/(?:dav|webdav)(?:\/|$)/i.test(String(raw || ''));
+
+/** #2768: asks the server for the personal space's WebDAV address with the typed login (the saved
+ *  secret only under Test's rule). The address to fill in, or the text to show; nothing is saved. */
+export async function findSpaceAddress(
+  find: typeof findStorageSpace,
+  value: StorageConnection,
+  secret: string,
+  loadedKind: StorageConnection['kind'] | null,
+  rejectedText: string,
+): Promise<{ baseUrl: string } | { problem: string }> {
+  try {
+    const found = await find({
+      kind: value.kind,
+      baseUrl: value.baseUrl.trim(),
+      username: value.username,
+      secret,
+      useSavedSecret: value.kind === loadedKind && !!value.secretConfigured && !secret,
+    });
+    const url = typeof found?.webDavUrl === 'string' ? found.webDavUrl : '';
+    if (!url) throw new Error('POST /api/integrations/storage/space returned no address');
+    return { baseUrl: url };
+  } catch (e) {
+    const err = e as { code?: string; message?: string };
+    return { problem: err?.code === 'storageLoginRejected' ? rejectedText : String(err?.message || e) };
+  }
+}
 
 interface PendingFlow { flowId: string; loginUrl: string; expiresAt: number }
 function storedFlow(): PendingFlow | null {
@@ -62,6 +88,11 @@ export function StoragePicker({ onSaved, onSkip, onlineOnly = false, backupOnly 
   const [flow, setFlow] = useState<PendingFlow | null>(null);
   const [starting, setStarting] = useState(false);
   const [popupBlocked, setPopupBlocked] = useState(false);
+  // #2768: "Find my address" (WebDAV): its request is on its way, and its answer under the field.
+  const [finding, setFinding] = useState(false);
+  const [spaceNote, setSpaceNote] = useState<{ error: boolean; text: string } | null>(null);
+  const valueRef = useRef(value);
+  valueRef.current = value;
   const onSavedRef = useRef(onSaved);
   onSavedRef.current = onSaved;
   // #1433: the poll request currently on its way, so Cancel can wait for it and see what it did.
@@ -94,7 +125,7 @@ export function StoragePicker({ onSaved, onSkip, onlineOnly = false, backupOnly 
   const patch = (next: Partial<StorageConnection>) => setValue((v) => ({ ...v, ...next }));
   const switchKind = (kind: StorageConnection['kind']) => {
     if (kind === 'nextcloud' && !server) setServer(nextcloudSignInAddress(value.baseUrl));
-    setProblem(''); setMessage('');
+    setProblem(''); setMessage(''); setSpaceNote(null);
     patch({ kind });
   };
 
@@ -200,6 +231,18 @@ export function StoragePicker({ onSaved, onSkip, onlineOnly = false, backupOnly 
     setMessage(t('storage.tested'));
   };
   const plainError = (e: unknown) => String((e as Error)?.message || e);
+  // #2768: fills the base URL field only (Save keeps it), and only if the field and kind are still
+  // what was asked about when the answer comes back.
+  const findSpace = async () => {
+    const asked = value.baseUrl;
+    setSpaceNote(null); setFinding(true);
+    try {
+      const found = await findSpaceAddress(findStorageSpace, value, secret, loadedKind, t('storage.loginRejected'));
+      if (valueRef.current.baseUrl !== asked || valueRef.current.kind !== 'webdav') return;
+      if ('baseUrl' in found) { patch({ baseUrl: found.baseUrl }); setSpaceNote({ error: false, text: t('storage.spaceFound') }); }
+      else setSpaceNote({ error: true, text: found.problem });
+    } finally { setFinding(false); }
+  };
 
   const nextcloudConnected = value.kind === 'nextcloud' && loadedKind === 'nextcloud' && !!value.secretConfigured && !value.secretNeedsReauth;
   const waiting = !!flow;
@@ -286,8 +329,22 @@ export function StoragePicker({ onSaved, onSkip, onlineOnly = false, backupOnly 
             className="modal-input"
             placeholder={value.kind === 's3' ? t('storage.endpointPlaceholder') : t('storage.webdavUrl')}
             value={value.baseUrl}
-            onChange={(e) => patch({ baseUrl: e.target.value })}
+            onChange={(e) => { patch({ baseUrl: e.target.value }); setSpaceNote(null); }}
           />
+          {value.kind === 'webdav' && (
+            <div>
+              <button
+                type="button"
+                className="modal-btn secondary"
+                disabled={!loaded || finding || !value.baseUrl.trim()}
+                aria-describedby={spaceNote ? `${id}-space-note` : undefined}
+                onClick={() => void findSpace()}
+              >
+                {finding ? t('storage.findingSpace') : t('storage.findSpace')}
+              </button>
+              {spaceNote && <p id={`${id}-space-note`} className="route-note" role={spaceNote.error ? 'alert' : 'status'}>{spaceNote.text}</p>}
+            </div>
+          )}
           {value.kind === 'webdav' && looksLikeNextcloud(value.baseUrl) && (
             <div>
               <p className="route-note">{t('storage.nc.detected')}</p>
