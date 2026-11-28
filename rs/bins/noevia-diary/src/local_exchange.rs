@@ -1046,6 +1046,7 @@ pub async fn handle_front(
     let ordered_files = extract_ordered_files(&bytes);
     let parsed = match parse_body(&body, ordered_files.as_deref()) {
         Ok(Some(p)) => p,
+        Ok(None) if app.standalone => return Some(server::detail(400, INVALID_ENTRY)),
         Ok(None) => return None,
         Err(resp) => return Some(*resp),
     };

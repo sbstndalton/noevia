@@ -4681,6 +4681,64 @@ fn raw_json(status: u16, body: &'static [u8]) -> Response<Body> {
         .unwrap_or_default()
 }
 
+/// True when a non-managed tenant is a brand-new local account with no existing corpus,
+/// index DB, dedicated volume, or remote storage descriptor (Python auto-activates managed).
+pub(crate) fn is_fresh_tenant(
+    app: &App,
+    uid: &str,
+    descriptor: Option<&Map<String, Value>>,
+    legacy_owner_hdr: bool,
+) -> bool {
+    let legacy_owner = legacy_owner_hdr
+        || (!app.legacy_user_id.is_empty() && uid == app.legacy_user_id.to_ascii_lowercase());
+    if legacy_owner {
+        return false;
+    }
+    let kind = descriptor
+        .and_then(|d| d.get("kind"))
+        .and_then(Value::as_str);
+    let is_remote_desc = matches!(kind, Some("nextcloud" | "webdav" | "s3"));
+    if is_remote_desc {
+        return false;
+    }
+    let volumes_env = std::env::var("DIARY_LOCAL_VOLUMES").ok();
+    if !matches!(tenant_volume(volumes_env.as_deref(), uid), Ok(None)) {
+        return false;
+    }
+    let tenant_root = app.data_root.join("users").join(uid);
+    if tenant_root.join("index.db").exists() {
+        return false;
+    }
+    let corpus_dir = tenant_root.join("corpus");
+    let has_local_files = std::fs::read_dir(&corpus_dir)
+        .ok()
+        .is_some_and(|mut it| it.next().is_some());
+    !has_local_files
+}
+
+/// Activate an empty app-managed diary for a fresh standalone tenant (mirrors Python
+/// `_build_tenant_state_locked` calling `managed.activate({}, corpus_settings(cfg))`).
+/// Caller holds the tenant writer slot.
+pub(crate) fn activate_empty_managed_tenant(app: &App, uid: &str) -> Result<(), &'static str> {
+    let tenant_root = app.data_root.join("users").join(uid);
+    let gate = FileMigrationGate::new(tenant_root.clone());
+    let mut result: Result<(), &'static str> = Ok(());
+    gate.locked(&mut || {
+        if is_managed_tenant_root(&tenant_root) {
+            return Ok(());
+        }
+        let settings = base_activation_settings(&app.corpus);
+        let empty_files = BTreeMap::new();
+        result = match activate_managed(&tenant_root, uid, &empty_files, &settings, &[]) {
+            Ok(()) | Err(ActivateError::Conflict(_)) => Ok(()),
+            Err(_) => Err("activate_failed"),
+        };
+        Ok(())
+    })
+    .map_err(|_| "migration_lock")?;
+    result
+}
+
 /// Handle a non-managed tenant request from `front::public` when `DIARY_RUST_LEGACY_STORAGE=1`.
 /// Returns `None` for managed tenants, fresh accounts, or declined requests (leaving `buffered`
 /// intact for downstream managed routes or child forwarding).
@@ -4703,6 +4761,14 @@ pub async fn handle_front(
         header_uid
     };
     if !server::is_uuid(&raw_uid) {
+        if app.standalone && route == LegacyRoute::StorageImport {
+            match server::check_auth(app, headers) {
+                Err(()) => return Some(server::internal_error()),
+                Ok(false) => return Some(server::detail(401, "unauthorized")),
+                Ok(true) => {}
+            }
+            return Some(server::detail(400, "missing or invalid X-Cowork-User-ID"));
+        }
         return None;
     }
     let uid = raw_uid.to_ascii_lowercase();
@@ -4776,6 +4842,7 @@ pub async fn handle_front(
             match serde_json::from_slice::<Value>(body_bytes.as_deref().unwrap_or_default()) {
                 Ok(Value::Object(map)) => Some(map),
                 // Let FastAPI produce exact 422 validation payload for malformed write/read bodies.
+                _ if app.standalone => return Some(crate::standalone::invalid_body_422()),
                 _ => return None,
             }
         } else {

@@ -1,0 +1,55 @@
+# syntax=docker/dockerfile:1.7
+# Diary S6 standalone Rust image (DIARY_RUST_STANDALONE): 100% native Rust noevia-diary service
+# built directly from the monorepo local rs/ workspace (--locked, zero codeload, zero gh_read).
+# Runtime ships zero Python, zero pip, zero requirements.txt, and zero agent/*.py.
+#
+# Build from the monorepo root context:
+#   docker build -f services/diary/Dockerfile.standalone -t cowork-diary-standalone .
+
+FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS builder
+ARG NOEVIA_RS_REF=unknown
+ENV RUSTUP_TOOLCHAIN=1.99.0 \
+    CARGO_TERM_COLOR=never \
+    CARGO_BUILD_JOBS=2 \
+    NOEVIA_RS_REF=${NOEVIA_RS_REF}
+WORKDIR /src
+COPY rs/ ./
+RUN cargo build --release --locked \
+      -p noevia-diary \
+      -p diary-operator \
+      -p tenant-assertion-cli \
+      -p workspace-restore-verify-cli \
+ && ./target/release/tenant-assertion self-test | grep -qx ok \
+ && ./target/release/workspace-restore-verify self-test | grep -qx ok \
+ && ./target/release/noevia-diary --version \
+ && mkdir /out \
+ && cp target/release/noevia-diary \
+       target/release/diary-backup-restore \
+       target/release/diary-config \
+       target/release/tenant-assertion \
+       target/release/workspace-restore-verify \
+       /out/ \
+ && rm -rf /src/target /usr/local/cargo/registry
+
+FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587 AS runtime
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY --from=builder /out/ /usr/local/bin/
+COPY services/diary/config/ /app/config/
+COPY services/diary/entrypoint.sh /usr/local/bin/diary-entrypoint
+RUN chmod 755 /usr/local/bin/diary-entrypoint \
+ && mkdir -p /app/data \
+ && tenant-assertion self-test | grep -qx ok \
+ && workspace-restore-verify self-test | grep -qx ok \
+ && diary-backup-restore --help | grep -q "^usage: backup_restore.py " \
+ && diary-config /nonexistent/diary-config-smoke.yaml | grep -qx "{\"configured\":true}" \
+ && noevia-diary --version
+
+EXPOSE 8010
+HEALTHCHECK --interval=10s --timeout=5s --start-period=5s --start-interval=1s --retries=3 \
+  CMD ["/usr/local/bin/noevia-diary", "--healthcheck"]
+
+ENTRYPOINT ["/usr/local/bin/diary-entrypoint"]
+CMD ["/usr/local/bin/noevia-diary", "--standalone"]

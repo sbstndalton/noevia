@@ -525,9 +525,12 @@ pub async fn handle(
 
         // Tell the Python child to mark `_deleted_tenants`, drop `SESSIONS` / `_backup_backends`,
         // and close cached tenant states (`_close_state`) BEFORE unlinking `users/<uid>`.
-        if let Err(kind) = evict_child_tenant(&front2, &uid).await {
-            eprintln!("noevia-diary: child tenant eviction failed ({kind})");
-            return server::error(500, "tenant deletion incomplete");
+        // In standalone mode (S6), there is no Python child process.
+        if !front2.is_standalone() {
+            if let Err(kind) = evict_child_tenant(&front2, &uid).await {
+                eprintln!("noevia-diary: child tenant eviction failed ({kind})");
+                return server::error(500, "tenant deletion incomplete");
+            }
         }
 
         let root_rm = root.clone();

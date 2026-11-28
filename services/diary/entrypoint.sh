@@ -20,6 +20,28 @@ case "${1:-}" in
     fi
     ;;
 esac
+# Diary S6 standalone switch (DIARY_RUST_STANDALONE; OFF by default):
+# unset / "" / "0" preserves the existing hybrid/Python paths verbatim;
+# "1" execs native Rust standalone directly (never invoking uvicorn or python);
+# any other value refuses startup with exit code 2 without echoing the value.
+case "${DIARY_RUST_STANDALONE:-}" in
+  ""|0)
+    ;;
+  1)
+    case "${1:-}" in
+      /usr/local/bin/noevia-diary|noevia-diary)
+        if [ "${2:-}" = "--standalone" ]; then
+          exec "$@"
+        fi
+        ;;
+    esac
+    exec /usr/local/bin/noevia-diary --standalone
+    ;;
+  *)
+    echo "diary-entrypoint: invalid DIARY_RUST_STANDALONE value (expected unset, empty, 0, or 1)" >&2
+    exit 2
+    ;;
+esac
 # R9 main mode (DIARY_MAIN=rust; unset = the line below, unchanged): the Rust Diary process becomes
 # the main process on the public port and runs the image's HTTP command as its child on loopback.
 if [ "${DIARY_MAIN:-}" = "rust" ] && [ "${1:-}" = "uvicorn" ] && [ "${2:-}" = "agent.app:app" ]; then

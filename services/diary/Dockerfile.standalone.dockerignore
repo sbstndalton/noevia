@@ -1,0 +1,8 @@
+# Keep monorepo build context small for Dockerfile.standalone: include only rs/ and services/diary/
+*
+!rs/
+!services/diary/config/
+!services/diary/entrypoint.sh
+rs/target/
+rs/**/target/
+**/.git/
