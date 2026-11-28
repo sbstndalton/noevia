@@ -21,12 +21,20 @@
 # front ... but Core ..."). It means that pair of main commits cannot ship together as they stand: the front or Core
 # side that moved last needs its counterpart (or the guard needs the new marker) before the next pin pull request.
 # A run that cannot reach github.com is a failure of the run, not of a pair: its message is a download error.
+#
+# RETIRED in the monorepo layout: when this checkout's release/versions.lock (CHECK_MAINS_LOCK overrides the path,
+# for the tests) says NOEVIA_LAYOUT=monorepo there are no split-repo mains to assemble, so this exits 0 with a notice
+# before it reads a token or touches the network. It stays only for pre-consolidation rollback branches.
 set -euo pipefail
 
 here="$(cd -- "$(dirname -- "$0")" && pwd)"
+repo="$(cd -- "$here" && git rev-parse --show-toplevel)"
+if [ "$(sed -n 's/^NOEVIA_LAYOUT=//p' "${CHECK_MAINS_LOCK:-$repo/release/versions.lock}" 2>/dev/null | tail -n 1)" = monorepo ]; then
+  echo "check-mains-assemble: retired: release/versions.lock is NOEVIA_LAYOUT=monorepo (web/, core/, services/ and rs/ are this repo's directories); nothing to assemble"
+  exit 0
+fi
 # The repos are private: reads go through lib/gh-read.sh (NOEVIA_READ_TOKEN or the host token file).
 . "$here/lib/gh-read.sh"
-repo="$(cd -- "$here" && git rev-parse --show-toplevel)"
 assemble="${ASSEMBLE_RELEASE:-$here/assemble-release.sh}"
 remote_base="${MAINS_REMOTE_BASE:-https://github.com/sbstndalton}"
 die() { echo "check-mains-assemble: $*" >&2; exit 1; }

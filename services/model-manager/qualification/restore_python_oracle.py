@@ -15,7 +15,7 @@ def restore(archive, destination, manifest):
         raise ValueError("Python oracle archive checksum mismatch")
     prefix = f"noevia-services-{manifest['ref']}/model-manager/app/"
     files = {}
-    with tarfile.open(archive, "r:gz") as tar:
+    with tarfile.open(archive, "r:*") as tar:
         for member in tar:
             if not member.name.startswith(prefix) or member.isdir():
                 continue

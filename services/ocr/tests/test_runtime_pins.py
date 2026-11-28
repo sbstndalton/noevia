@@ -7,7 +7,7 @@ def test_native_sidecar_runtime_defaults_match_merged_s4():
     root = Path(__file__).resolve().parents[2]
     expected = {
         "NOEVIA_RS_REF": "11bc1817aa2b190455a60d0c4ea97ca0740f1e61",
-        "NOEVIA_RS_SHA256": "7a0ab2acdcf95c27cbd9fb570c151f3479961ec1ca8663159ce27fbc26fc5341",
+        "NOEVIA_RS_SHA256": "2d2bb27c0f32fe992fafdec39ae77b4cea51fa935dc03525a03bd14832bda1a6",
     }
     for service in ("ocr", "diary", "model-manager", "docling", "laya"):
         text = (root / service / "Dockerfile").read_text()

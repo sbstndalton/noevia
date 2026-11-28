@@ -81,8 +81,11 @@ def test_native_image_build_copy_capability_and_default_entrypoint():
     assert "COPY requirements.txt ." in legacy
     assert "COPY app ./app" not in source
     assert "qualification/restore_python_oracle.py" in legacy
-    assert "RUN --mount=type=secret,id=gh_read,required=true python -c " in legacy
-    assert '  /tmp/python-oracle.tar.gz" | sha256sum -c -' in legacy
+    # The oracle is a staged snapshot of this repo's history (rs-pins/), never a download with a token.
+    assert "RUN --mount=type=bind,source=rs-pins,target=/pins \\" in legacy
+    assert 'python qualification/restore_python_oracle.py /pins/' in legacy
+    assert ".tar\" | sha256sum -c -" in legacy
+    assert "gh_read" not in source and "codeload.github.com" not in source
     for helper in ("gguf-meta", "model-files", "model-autoconfig"):
         assert f"COPY --from=legacy-builder /src/target/release/{helper} /usr/local/bin/{helper}" in legacy
     assert 'HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD python -c ' in legacy
@@ -131,7 +134,10 @@ def test_services_share_a_verified_rust_source_pin():
         ref = re.findall(r"^ARG NOEVIA_RS_REF=([0-9a-f]{40})$", source, re.M)
         digest = re.findall(r"^ARG NOEVIA_RS_SHA256=([0-9a-f]{64})$", source, re.M)
         assert len(ref) == len(digest) == 1
-        assert 'echo "${NOEVIA_RS_SHA256}  /tmp/noevia-rs.tar.gz" | sha256sum -c -' in source
+        # The snapshot is staged from this repo's history (deploy/tools/stage-rs-pins.sh), never downloaded.
+        assert 'echo "${NOEVIA_RS_SHA256}  /pins/${NOEVIA_RS_REF}.tar" | sha256sum -c -' in source
+        assert "RUN --mount=type=bind,source=rs-pins,target=/pins \\" in source
+        assert "codeload.github.com" not in source and "gh_read" not in source
         pins.append((ref[0], digest[0]))
     assert len(set(pins)) == 1
 

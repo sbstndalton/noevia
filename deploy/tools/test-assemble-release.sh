@@ -6605,8 +6605,41 @@ check "monorepo components come from the repo directories" '[ -f "$m/web/src/mai
 check "monorepo release-refs name the one commit and the layout" \
   'for k in NOEVIA_WEB_SHA NOEVIA_CORE_SHA NOEVIA_SERVICES_SHA NOEVIA_RS_SHA; do grep -qx "$k=$msha" "$m/release-refs" || exit 1; done; grep -qx NOEVIA_LAYOUT=monorepo "$m/release-refs"'
 check "dav-parse pin exported from history into rs-pins/<ref>/" '[ "$(cat "$m/rs-pins/$rs_old/marker")" = old-rs ] && grep -qx "NOEVIA_RS_PINS=$rs_old" "$m/release-refs"'
-check ".dockerignore keeps the dav-parse snapshot of rs-pins/ in the context" '! grep -q "rs-pins" "$m/.dockerignore"'
+check ".dockerignore keeps the dav-parse snapshot of rs-pins/ in the context" '! grep -q "^rs-pins" "$m/.dockerignore"'
 check "release-refs stays shell-sourceable" '( . "$m/release-refs" && [ "$NOEVIA_RS_PINS" = "$rs_old" ] )'
+# Phase 2: an image context whose Dockerfile builds from rs-pins/ gets each pin staged from history as
+# rs-pins/<ref>.tar (git archive --prefix=noevia-rs-<ref>/), checked against the sha256 the Dockerfile declares; two
+# contexts share one copy (hard links). A context that does not mention rs-pins/ is left alone. Nothing downloads.
+p2_sum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -f1; else shasum -a 256 | cut -d' ' -f1; fi; }
+psum="$(git -C "$mrepo" -c tar.umask=0002 archive --format=tar --prefix="noevia-rs-$rs_old/" "$rs_old" | p2_sum)"
+for svc in ocr docling; do
+  printf 'FROM scratch\nARG NOEVIA_RS_REF=%s\nARG NOEVIA_RS_SHA256=%s\nRUN --mount=type=bind,source=rs-pins,target=/pins true\n' \
+    "$rs_old" "$psum" > "$mrepo/services/$svc/Dockerfile"
+done
+gm add -A && gm commit -qm phase2-pins; p2="$(gm rev-parse HEAD)"
+: > "$work/curl-calls"
+PATH="$mbin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$p2" "$mout" >/dev/null 2>"$work/err"; rc=$?
+m2="$work/m2"; mkdir -p "$m2"; tar -xzf "$mout/noevia-release-$p2.tar.gz" -C "$m2" 2>/dev/null
+check "phase 2: a context that builds from rs-pins/ assembles" '[ $rc -eq 0 ]'
+if [ $rc -ne 0 ]; then sed "s/^/  phase 2 assemble: /" "$work/err"; fi
+check "phase 2: its pin is staged from history as a git archive tar with the declared sha256" \
+  '[ "$(p2_sum < "$m2/services/ocr/rs-pins/$rs_old.tar")" = "$psum" ] && tar -xOf "$m2/services/ocr/rs-pins/$rs_old.tar" "noevia-rs-$rs_old/marker" | grep -qx old-rs'
+check "phase 2: two contexts share one copy of a snapshot in the release tarball (hard link)" \
+  'cmp -s "$m2/services/ocr/rs-pins/$rs_old.tar" "$m2/services/docling/rs-pins/$rs_old.tar" && [ "$(tar -tvzf "$mout/noevia-release-$p2.tar.gz" | grep "rs-pins/$rs_old.tar" | grep -c "link to")" -eq 1 ]'
+check "phase 2: a context without rs-pins/ in its Dockerfile is left alone" '[ ! -e "$m2/services/diary/rs-pins" ] && [ ! -e "$m2/services/laya/rs-pins" ]'
+check "phase 2: release-refs names the staged context pins" \
+  '( . "$m2/release-refs" && case ",$NOEVIA_CONTEXT_PINS," in *",services/ocr:$rs_old,"*) [[ ",$NOEVIA_CONTEXT_PINS," == *",services/docling:$rs_old,"* ]] ;; *) exit 1 ;; esac )'
+check "phase 2: the web context ignores the code-sandbox pins" 'grep -qx "core/code-sandbox/rs-pins" "$m2/.dockerignore"'
+check "phase 2: staging downloads nothing" '[ ! -s "$work/curl-calls" ]'
+sed -i.bak "s/^ARG NOEVIA_RS_SHA256=.*/ARG NOEVIA_RS_SHA256=$(printf '%064d' 0)/" "$mrepo/services/ocr/Dockerfile" && rm -f "$mrepo/services/ocr/Dockerfile.bak"
+gm commit -qam phase2-bad-sum
+PATH="$mbin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
+check "phase 2: a declared sha256 that is not the git archive's is refused" '[ $rc -ne 0 ] && grep -q "services/ocr Dockerfile:NOEVIA_RS_REF: the git archive of $rs_old has tar .* the build expects 0" "$work/err"'
+sed -i.bak "s/^ARG NOEVIA_RS_REF=.*/ARG NOEVIA_RS_REF=$(printf '%040d' 7)/" "$mrepo/services/ocr/Dockerfile" && rm -f "$mrepo/services/ocr/Dockerfile.bak"
+gm commit -qam phase2-bad-ref
+PATH="$mbin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
+check "phase 2: a context pin that is not a commit of this repo is refused" '[ $rc -ne 0 ] && grep -q "is not a commit in this repo" "$work/err" && [ ! -s "$work/curl-calls" ]'
+gm reset -q --hard "$mcommit"
 # A leftover component pin, a pin outside the history and a missing directory are refused.
 printf 'NOEVIA_LAYOUT=monorepo\nNOEVIA_WEB_REF=%040d\n' 0 > "$mrepo/release/versions.lock"; gm commit -qam leftover-pin
 PATH="$mbin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?

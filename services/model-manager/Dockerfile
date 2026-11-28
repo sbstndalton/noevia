@@ -11,19 +11,18 @@ FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de
 # is built from the same source in its own cargo invocation, so its dependencies' features never
 # unify into the model manager's build.
 ARG NOEVIA_RS_REF=11bc1817aa2b190455a60d0c4ea97ca0740f1e61
-ARG NOEVIA_RS_SHA256=7a0ab2acdcf95c27cbd9fb570c151f3479961ec1ca8663159ce27fbc26fc5341
+ARG NOEVIA_RS_SHA256=2d2bb27c0f32fe992fafdec39ae77b4cea51fa935dc03525a03bd14832bda1a6
 # The source's rust-toolchain.toml names 1.99.0 plus clippy/rustfmt; pin to the image's own
 # toolchain so the build never downloads components it does not need.
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=8
 WORKDIR /src
-RUN --mount=type=secret,id=gh_read,required=true apt-get update -qq \
- && apt-get install -y -qq --no-install-recommends curl >/dev/null \
- && printf 'Authorization: Bearer %s\n' "$(cat /run/secrets/gh_read)" \
-  | curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -H @- -o /tmp/noevia-rs.tar.gz \
-    "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/${NOEVIA_RS_REF}"
-RUN echo "${NOEVIA_RS_SHA256}  /tmp/noevia-rs.tar.gz" | sha256sum -c - \
- && tar -xzf /tmp/noevia-rs.tar.gz --strip-components=1 \
- && rm /tmp/noevia-rs.tar.gz \
+# The noevia-rs snapshot comes from this repo's own history, never from GitHub: deploy/tools/stage-rs-pins.sh
+# (assemble-release.sh runs it for every release tree) writes `git archive --prefix=noevia-rs-<ref>/ <ref>` of
+# NOEVIA_RS_REF to rs-pins/<ref>.tar in this build context; NOEVIA_RS_SHA256 is that tar's sha256, checked before
+# anything is built. No token or secret is involved.
+RUN --mount=type=bind,source=rs-pins,target=/pins \
+    echo "${NOEVIA_RS_SHA256}  /pins/${NOEVIA_RS_REF}.tar" | sha256sum -c - \
+ && tar -xf "/pins/${NOEVIA_RS_REF}.tar" --strip-components=1 \
  && cargo build --release --locked -p gguf-meta -p model-files-cli -p model-autoconfig-cli -p noevia-model-manager --features noevia-model-manager/native-host,noevia-model-manager/native-sections,noevia-model-manager/native-prompts,noevia-model-manager/native-diagnose,noevia-model-manager/native-settings,noevia-model-manager/native-model-updates,noevia-model-manager/native-model-detail,noevia-model-manager/native-download-targets,noevia-model-manager/native-badges,noevia-model-manager/native-bench-runs,noevia-model-manager/native-section-writes,noevia-model-manager/native-settings-write,noevia-model-manager/native-backend-control,noevia-model-manager/native-benchmark-overview,noevia-model-manager/native-check-updates,noevia-model-manager/native-benchmark-runner,noevia-model-manager/native-downloads,noevia-model-manager/native-model-delete,noevia-model-manager/native-draft-heads,noevia-model-manager/native-backends,noevia-model-manager/native-model-list,noevia-model-manager/native-search,noevia-model-manager/native-section-autoconfig,noevia-model-manager/native-telemetry,noevia-model-manager/native-bench-observe,noevia-model-manager/native-db-init,noevia-model-manager/native-token-test,noevia-model-manager/native-safe-defaults,noevia-model-manager/native-download-plan,noevia-model-manager/native-routing \
  && native_features=$(./target/release/noevia-model-manager --features) \
  && printf '%s\n' "$native_features" | grep -Fx native-logs >/dev/null \
@@ -66,17 +65,16 @@ RUN echo "${NOEVIA_RS_SHA256}  /tmp/noevia-rs.tar.gz" | sha256sum -c - \
 # Test-only frozen supervisor oracle. It must never supply the production binary.
 FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS legacy-builder
 ARG LEGACY_ORACLE_REF=76a8e682a8cb0f02f9df5363281bbe0ede381d5b
-ARG LEGACY_ORACLE_SHA256=f2725e2a564b0a920ac5645ed81d2427b08d927749a0e842e5784e4996a6dd5c
+ARG LEGACY_ORACLE_SHA256=495ffc48a345f689ccb7cdf7decc308c1d8486470bd2cbd2fbba86097318d2a8
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=8
 WORKDIR /src
-RUN --mount=type=secret,id=gh_read,required=true apt-get update -qq \
- && apt-get install -y -qq --no-install-recommends curl >/dev/null \
- && printf 'Authorization: Bearer %s\n' "$(cat /run/secrets/gh_read)" \
-  | curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -H @- -o /tmp/legacy-oracle.tar.gz \
-    "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/${LEGACY_ORACLE_REF}"
-RUN echo "${LEGACY_ORACLE_SHA256}  /tmp/legacy-oracle.tar.gz" | sha256sum -c - \
- && tar -xzf /tmp/legacy-oracle.tar.gz --strip-components=1 \
- && rm /tmp/legacy-oracle.tar.gz \
+# The noevia-rs snapshot comes from this repo's own history, never from GitHub: deploy/tools/stage-rs-pins.sh
+# (assemble-release.sh runs it for every release tree) writes `git archive --prefix=noevia-rs-<ref>/ <ref>` of
+# LEGACY_ORACLE_REF to rs-pins/<ref>.tar in this build context; LEGACY_ORACLE_SHA256 is that tar's sha256, checked before
+# anything is built. No token or secret is involved.
+RUN --mount=type=bind,source=rs-pins,target=/pins \
+    echo "${LEGACY_ORACLE_SHA256}  /pins/${LEGACY_ORACLE_REF}.tar" | sha256sum -c - \
+ && tar -xf "/pins/${LEGACY_ORACLE_REF}.tar" --strip-components=1 \
  && cargo build --release --locked -p gguf-meta -p model-files-cli -p model-autoconfig-cli -p noevia-model-manager --features noevia-model-manager/native-host,noevia-model-manager/native-sections,noevia-model-manager/native-prompts,noevia-model-manager/native-diagnose
 
 FROM python:3.12-slim AS legacy-runtime
@@ -90,14 +88,14 @@ COPY --from=legacy-builder /src/target/release/model-files /usr/local/bin/model-
 COPY --from=legacy-builder /src/target/release/model-autoconfig /usr/local/bin/model-autoconfig
 COPY --from=legacy-builder /src/target/release/noevia-model-manager /usr/local/bin/noevia-model-manager
 COPY LICENSE ./
-# Historical source is fetched only in this test-only stage, never kept as application code. The repo is private:
-# the fetch reads the BuildKit secret gh_read (never an ARG, ENV or layer), then the pinned sha256 is checked.
-RUN --mount=type=secret,id=gh_read,required=true python -c "import sys, urllib.request; t = open('/run/secrets/gh_read').read().strip(); r = urllib.request.urlopen(urllib.request.Request(sys.argv[1], headers={'Authorization': 'Bearer ' + t}), timeout=120); open('/tmp/python-oracle.tar.gz', 'wb').write(r.read())" \
-    https://codeload.github.com/sbstndalton/noevia-services/tar.gz/ce1af82e055397df715ae837fa7cd393f02281c7 \
- && echo "f3c62670d50380937377a4a1cb06bf8b2bed2cbe0acd14d169a7998a0355f225  /tmp/python-oracle.tar.gz" | sha256sum -c -
+# Historical source is read only in this test-only stage, never kept as application code: the noevia-services
+# commit qualification/python-oracle.json names, from this repo's own history, staged by deploy/tools/stage-rs-pins.sh
+# as rs-pins/<ref>.tar (git archive --prefix=noevia-services-<ref>/). Its sha256 is checked here and again, with
+# every selected file's, by restore_python_oracle.py. No token or download.
 COPY qualification/restore_python_oracle.py qualification/python-oracle.json ./qualification/
-RUN python qualification/restore_python_oracle.py /tmp/python-oracle.tar.gz /srv \
- && rm /tmp/python-oracle.tar.gz
+RUN --mount=type=bind,source=rs-pins,target=/pins \
+    echo "437b602acb242f4189e0bd1f43f32dbddd8ce90fe1bccfe7ac5672a8c46010d8  /pins/ce1af82e055397df715ae837fa7cd393f02281c7.tar" | sha256sum -c - \
+ && python qualification/restore_python_oracle.py /pins/ce1af82e055397df715ae837fa7cd393f02281c7.tar /srv
 EXPOSE 8090
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8090/api/v1/health',timeout=4)"
 CMD ["noevia-model-manager"]

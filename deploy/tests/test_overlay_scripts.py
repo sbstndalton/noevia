@@ -392,10 +392,6 @@ exec "@REAL_SED@" "$@"
         for name in ('MISSING_RUNNING_DIR', 'FAIL_TOOL', 'FAIL_PWD', 'FAIL_MODE', 'TRUNCATED_MANIFEST'):
             environ.pop(name, None)
         environ.pop('INJECT_GZIP_FAILURE', None)
-        # A synthetic read token file: an rs stage is built with it as the gh_read BuildKit secret, by path.
-        token = self.temp / 'gh-read-token'
-        token.write_text('qa-synthetic-read-token\n')
-        environ['NOEVIA_READ_TOKEN_FILE'] = str(token)
         environ.update(env or {})
         return subprocess.run(['bash', str(self.script), self.NEW], env=environ, capture_output=True, text=True, timeout=60)
 
@@ -1077,10 +1073,15 @@ class RsStage(unittest.TestCase):
         end = next(i for i, l in enumerate(lines) if l.startswith(f'# END {name}'))
         return '\n'.join(lines[start + 1:end])
 
-    def stage(self, dockerfile, smoke=False):
+    def stage(self, dockerfile, smoke=False, staged=True):
         with tempfile.TemporaryDirectory(prefix='noevia-rs-stage-') as directory:
             temp = pathlib.Path(directory)
             (temp / 'releases/abc1234/services/diary').mkdir(parents=True)
+            if staged:
+                # The release tree's staged snapshot (assemble-release.sh, monorepo layout); its sha256 is the
+                # Rust stage's to check, so synthetic bytes do here.
+                (temp / 'releases/abc1234/services/diary/rs-pins').mkdir()
+                (temp / f'releases/abc1234/services/diary/rs-pins/{self.REF}.tar').write_bytes(b'synthetic snapshot')
             if dockerfile is not None:
                 (temp / 'releases/abc1234/services/diary/Dockerfile').write_text(dockerfile)
             if smoke:
@@ -1097,12 +1098,13 @@ class RsStage(unittest.TestCase):
         result, df = self.stage(f'FROM rust AS x\nARG NOEVIA_RS_REF={self.REF}\nARG NOEVIA_RS_SHA256={self.SUM}\nRUN pip install evil\n')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('STAGE 1', result.stdout)
-        self.assertIn(f'tar.gz/{self.REF}"\n', df)
-        # noevia-rs is private: the fetch reads the gh_read BuildKit secret, header on curl's stdin (never an ARG/ADD).
-        self.assertIn('RUN --mount=type=secret,id=gh_read,required=true apt-get update -qq \\\n', df)
-        self.assertIn("printf 'Authorization: Bearer %s\\n' \"$(cat /run/secrets/gh_read)\"", df)
-        self.assertNotIn('ADD ', df)
-        self.assertIn(f'echo "{self.SUM}  /tmp/noevia-rs.tar.gz" | sha256sum -c - \\\n', df)
+        # The source is the release's staged snapshot, bind-mounted from the overlay context and checked by
+        # sha256 before anything is built: no download, no token, no secret (monorepo layout).
+        self.assertIn('RUN --mount=type=bind,source=rs-pins,target=/pins \\\n', df)
+        self.assertIn(f'    echo "{self.SUM}  /pins/{self.REF}.tar" | sha256sum -c - \\\n', df)
+        self.assertIn(f' && tar -xf "/pins/{self.REF}.tar" --strip-components=1 \\\n', df)
+        for word in ('codeload', 'gh_read', 'curl', 'Authorization', 'ADD '):
+            self.assertNotIn(word, df)
         self.assertIn('cargo build --release --locked -p tenant-assertion-cli', df)
         # The builder image is pinned by registry digest, not a movable tag (#1145).
         self.assertRegex(df, r'(?m)^FROM rust:1\.99-slim-bookworm@sha256:[0-9a-f]{64} AS tenant-assertion$')
@@ -1141,10 +1143,11 @@ class RsStage(unittest.TestCase):
 
     @staticmethod
     def rust_run(df):
-        """The Rust stage's build RUN instruction (after the authenticated fetch RUN), continuation lines joined as
-        Docker joins them."""
+        """The Rust stage's build RUN instruction (the one that bind-mounts the staged snapshot), continuation lines
+        joined as Docker joins them."""
         stage = df.split('\nFROM cowork-diary:rollback-before-diary-overlay\n')[0]
-        run = stage[stage.index('\nRUN echo ') + 5:]
+        mount = '\nRUN --mount=type=bind,source=rs-pins,target=/pins '
+        run = stage[stage.index(mount) + len(mount):]
         return run.replace('\\\n', ' ')
 
     def test_a_release_with_the_leaf_smoke_builds_every_declared_leaf_into_the_bundle(self):
@@ -1165,8 +1168,8 @@ class RsStage(unittest.TestCase):
         self.assertEqual(checked.returncode, 0, checked.stderr)
         self.assertEqual([l for l in df.splitlines() if l.startswith('COPY --from=')],
                          ['COPY --from=tenant-assertion /out/ /usr/local/bin/'])
-        # the Rust stage's authenticated fetch and build RUNs, the stale-binary rm and the overlay's rm -rf
-        self.assertEqual(df.count('\nRUN '), 4, df)
+        # the Rust stage's one build RUN (on the staged snapshot, no fetch RUN), the stale-binary rm and the overlay's rm -rf
+        self.assertEqual(df.count('\nRUN '), 3, df)
         self.assertTrue(df.rstrip().endswith(OVERLAY_TAIL.rstrip()), df)
         self.assertNotIn('pip', df)
 
@@ -1248,6 +1251,26 @@ class RsStage(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('not a 40-hex ref', result.stderr)
                 self.assertIsNone(df)
+
+    def test_a_release_without_the_staged_snapshot_stops_before_any_build(self):
+        result, df = self.stage(self.PINNED, staged=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f'releases/abc1234/services/diary/rs-pins/{self.REF}.tar is missing', result.stderr)
+        self.assertIsNone(df)
+
+    def test_the_staged_snapshot_is_put_into_the_overlay_context(self):
+        with tempfile.TemporaryDirectory(prefix='noevia-rs-ctx-') as directory:
+            temp = pathlib.Path(directory)
+            release = temp / 'releases/abc1234/services/diary'
+            (release / 'rs-pins').mkdir(parents=True)
+            (release / f'rs-pins/{self.REF}.tar').write_bytes(b'synthetic snapshot')
+            (release / 'Dockerfile').write_text(self.PINNED)
+            (temp / 'ctx').mkdir()
+            script = ('set -euo pipefail\nbase=$1; V=abc1234; ctx=$1/ctx\n' + self.block('overlay-dirs') + '\n'
+                      + self.block('rust-leaves') + '\n' + self.block())
+            result = subprocess.run(['bash', '-c', script, 'x', str(temp)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((temp / f'ctx/rs-pins/{self.REF}.tar').read_bytes(), b'synthetic snapshot')
 
 
 class DiaryLeafSmoke(unittest.TestCase):

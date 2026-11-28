@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
 # release-idle-jobs (#1391): an unreadable Coding job directory must make the release gate refuse,
-# not read as "no jobs". Runs the gate against the pinned noevia-core jobs.cjs (release/versions.lock
-# NOEVIA_CORE_REF, fetched shallowly; or NOEVIA_CORE_DIR=<checkout>) on synthetic state roots only,
-# and through release-idle-jobs.sh with a stub `docker`. Needs node and git.
+# not read as "no jobs". Runs the gate against this commit's core/server/jobs.cjs (monorepo layout; or
+# NOEVIA_CORE_DIR=<checkout>) on synthetic state roots only, and through release-idle-jobs.sh with a stub
+# `docker`. Needs node and git. Nothing is downloaded and no token is read.
 set -u
 here="$(cd -- "$(dirname -- "$0")" && pwd)"
-# The repos are private: the pinned core and noevia-rs reads go through lib/gh-read.sh.
-. "$here/lib/gh-read.sh"
 repo="$(cd -- "$here/../.." && pwd)"
 gate="$here/release-idle-jobs.cjs"
 work="$(mktemp -d "${TMPDIR:-/tmp}/idle-jobs-test.XXXXXX")"
@@ -23,21 +21,14 @@ check() { # name expected-status expected-line-regex -- command...
 layout="$(sed -n 's/^NOEVIA_LAYOUT=//p' "$repo/release/versions.lock" | tail -1)"
 core="${NOEVIA_CORE_DIR:-}"
 if [[ -z "$core" ]]; then
-  if [[ "$layout" == monorepo ]]; then
-    core="$repo/core"
-  else
-    ref="$(sed -n 's/^NOEVIA_CORE_REF=//p' "$repo/release/versions.lock")"
-    [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "FAIL no NOEVIA_CORE_REF in release/versions.lock"; exit 1; }
-    core="$work/core"
-    git init -q "$core" && gh_read_git -C "$core" fetch -q --depth 1 https://github.com/sbstndalton/noevia-core "$ref" && git -C "$core" checkout -q FETCH_HEAD \
-      || { echo "FAIL could not fetch noevia-core $ref"; exit 1; }
-  fi
+  [[ "$layout" == monorepo ]] \
+    || { echo "FAIL release/versions.lock is not the monorepo layout: set NOEVIA_CORE_DIR to a noevia-core checkout"; exit 1; }
+  core="$repo/core"
 fi
-# Since noevia-core's completeness-report loads the Rust/WebAssembly module when jobs.cjs is required,
-# a fetched core needs server/wasm/dav-parse.wasm. Build it exactly as core CI and build/web.Dockerfile
-# do: the noevia-rs tarball pinned in server/dav-parse.lock, checksum-verified, built with
-# tools/build-dav-parse-wasm.sh (needs cargo with the wasm32-unknown-unknown target), module checksum
-# verified. A NOEVIA_CORE_DIR checkout that already has the module is used as is.
+# Since core's completeness-report loads the Rust/WebAssembly module when jobs.cjs is required, core needs
+# server/wasm/dav-parse.wasm. Build it exactly as build/web.Dockerfile does: the noevia-rs commit pinned in
+# server/dav-parse.lock, exported from this repo's history, built with tools/build-dav-parse-wasm.sh (needs cargo
+# with the wasm32-unknown-unknown target), module checksum verified. A core that already has the module is used as is.
 # sha256sum is GNU; macOS ships shasum (as assemble-release.sh's sha256_of allows for).
 sha256_check() { if command -v sha256sum >/dev/null 2>&1; then sha256sum -c -; else shasum -a 256 -c -; fi; }
 wasm="$core/server/wasm/dav-parse.wasm"
@@ -47,21 +38,13 @@ if [[ ! -f "$wasm" && -f "$dplock" ]]; then
   [[ "$rsref" =~ ^[0-9a-f]{40}$ && "$rssum" =~ ^[0-9a-f]{64}$ && "$wsum" =~ ^[0-9a-f]{64}$ ]] || { echo "FAIL core server/dav-parse.lock has no usable pins"; exit 1; }
   command -v cargo >/dev/null || { echo "FAIL cargo (with the wasm32-unknown-unknown target) is needed to build dav-parse.wasm"; exit 1; }
   mkdir -p "$work/rs" "$(dirname "$wasm")"
-  if [[ "$layout" == monorepo ]]; then
-    git -C "$repo" merge-base --is-ancestor "$rsref" HEAD 2>/dev/null \
-      && git -C "$repo" cat-file -e "$rsref:Cargo.toml" 2>/dev/null \
-      && git -C "$repo" archive "$rsref" | tar -x -C "$work/rs" \
-      && "$work/rs/tools/build-dav-parse-wasm.sh" "$wasm" >/dev/null 2>"$work/wasm-build.log" \
-      && echo "$wsum  $wasm" | sha256_check >/dev/null \
-      || { echo "FAIL could not build dav-parse.wasm at noevia-rs $rsref"; tail -5 "$work/wasm-build.log" 2>/dev/null; exit 1; }
-  else
-    gh_read_curl -fsSL --proto '=https' "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$rsref" -o "$work/rs.tgz" \
-      && echo "$rssum  $work/rs.tgz" | sha256_check >/dev/null \
-      && tar -xzf "$work/rs.tgz" --strip-components=1 -C "$work/rs" \
-      && "$work/rs/tools/build-dav-parse-wasm.sh" "$wasm" >/dev/null 2>"$work/wasm-build.log" \
-      && echo "$wsum  $wasm" | sha256_check >/dev/null \
-      || { echo "FAIL could not build dav-parse.wasm at noevia-rs $rsref"; tail -5 "$work/wasm-build.log" 2>/dev/null; exit 1; }
-  fi
+  # pipefail: a failed git archive must fail the export, not leave tar's empty success (#3371 review R2).
+  git -C "$repo" merge-base --is-ancestor "$rsref" HEAD 2>/dev/null \
+    && git -C "$repo" cat-file -e "$rsref:Cargo.toml" 2>/dev/null \
+    && ( set -o pipefail; git -C "$repo" archive "$rsref" | tar -x -C "$work/rs" ) \
+    && "$work/rs/tools/build-dav-parse-wasm.sh" "$wasm" >/dev/null 2>"$work/wasm-build.log" \
+    && echo "$wsum  $wasm" | sha256_check >/dev/null \
+    || { echo "FAIL could not build dav-parse.wasm at noevia-rs $rsref (a commit of this repo's history)"; tail -5 "$work/wasm-build.log" 2>/dev/null; exit 1; }
 fi
 jobs="$core/server/jobs.cjs"
 [[ -f "$jobs" ]] || { echo "FAIL no $jobs"; exit 1; }

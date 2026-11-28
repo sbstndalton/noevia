@@ -1,24 +1,23 @@
 # Native OCR (#1071): noevia-ocr from sbstndalton/noevia-rs is the only owner of every OCR route
-# (it reads DOCX through the docx-text library). It is pinned to release/versions.lock's
-# NOEVIA_RS_REF and fetched as an anonymous tarball whose sha256 is checked before anything is
-# built. Built on bookworm (glibc 2.36), the same Debian as the runtime base below. The retired
+# (it reads DOCX through the docx-text library). It is pinned to one noevia-rs commit of this
+# repo's history, staged into rs-pins/ (deploy/tools/stage-rs-pins.sh) as a tar whose sha256 is
+# checked before anything is built. Built on bookworm (glibc 2.36), the same Debian as the runtime base below. The retired
 # Python server is the test oracle at services bbed9b8, never part of this image.
 FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS native
 # Merged Rust runtime dependency; checksum verified below.
 ARG NOEVIA_RS_REF=11bc1817aa2b190455a60d0c4ea97ca0740f1e61
-ARG NOEVIA_RS_SHA256=7a0ab2acdcf95c27cbd9fb570c151f3479961ec1ca8663159ce27fbc26fc5341
+ARG NOEVIA_RS_SHA256=2d2bb27c0f32fe992fafdec39ae77b4cea51fa935dc03525a03bd14832bda1a6
 # The source's rust-toolchain.toml names 1.99.0 plus clippy/rustfmt; pin to the image's own
 # toolchain so the build never downloads components it does not need.
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 WORKDIR /src
-RUN --mount=type=secret,id=gh_read,required=true apt-get update -qq \
- && apt-get install -y -qq --no-install-recommends curl >/dev/null \
- && printf 'Authorization: Bearer %s\n' "$(cat /run/secrets/gh_read)" \
-  | curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -H @- -o /tmp/noevia-rs.tar.gz \
-    "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/${NOEVIA_RS_REF}"
-RUN echo "${NOEVIA_RS_SHA256}  /tmp/noevia-rs.tar.gz" | sha256sum -c - \
- && tar -xzf /tmp/noevia-rs.tar.gz --strip-components=1 \
- && rm /tmp/noevia-rs.tar.gz \
+# The noevia-rs snapshot comes from this repo's own history, never from GitHub: deploy/tools/stage-rs-pins.sh
+# (assemble-release.sh runs it for every release tree) writes `git archive --prefix=noevia-rs-<ref>/ <ref>` of
+# NOEVIA_RS_REF to rs-pins/<ref>.tar in this build context; NOEVIA_RS_SHA256 is that tar's sha256, checked before
+# anything is built. No token or secret is involved.
+RUN --mount=type=bind,source=rs-pins,target=/pins \
+    echo "${NOEVIA_RS_SHA256}  /pins/${NOEVIA_RS_REF}.tar" | sha256sum -c - \
+ && tar -xf "/pins/${NOEVIA_RS_REF}.tar" --strip-components=1 \
  && cargo build --release --locked -p noevia-ocr --features native-ocr
 
 # No interpreter: the native server and the external poppler, tesseract (eng+deu) and ghostscript

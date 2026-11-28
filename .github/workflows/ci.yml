@@ -207,10 +207,9 @@ jobs:
         if: env.RUN_JOB == 'true'
         with:
           targets: wasm32-unknown-unknown
-      # #1391: an unreadable Coding job directory makes the release idle gate refuse (pinned core jobs.cjs).
-      - env:
-          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
-        run: bash deploy/tools/test-release-idle-jobs.sh
+      # #1391: an unreadable Coding job directory makes the release idle gate refuse (this commit's core/ jobs.cjs;
+      # dav-parse.wasm from the lock's noevia-rs commit in this repo's history, no token).
+      - run: bash deploy/tools/test-release-idle-jobs.sh
         if: env.RUN_JOB == 'true'
       # Every Compose file the repo ships must still parse (no containers are started).
       - run: make compose-check
@@ -249,13 +248,15 @@ jobs:
       - name: Docker Hub pull-through mirror
         if: env.RUN_JOB == 'true'
         run: .github/scripts/docker-hub-mirror.sh
+      # Monorepo phase 2: the context is a copy of deploy/egress-proxy with its pinned noevia-rs snapshot staged from
+      # this repo's history (stage-rs-pins.sh checks the sha256); no token, secret or download.
       - name: Build egress-rs image
         if: env.RUN_JOB == 'true'
-        env:
-          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
-          docker build --secret id=gh_read,env=NOEVIA_READ_TOKEN -t noevia-egress-rs:ci deploy/egress-proxy
+          ctx="$RUNNER_TEMP/egress-ctx"; rm -rf "$ctx"; cp -R deploy/egress-proxy "$ctx"
+          bash deploy/tools/stage-rs-pins.sh "$ctx"
+          docker build -t noevia-egress-rs:ci "$ctx"
           # Refuses to start without grants or a key (exit 2), proving the binary runs on the base.
           set +e; docker run --rm noevia-egress-rs:ci > /tmp/egress.out 2>&1; code=$?; set -e
           cat /tmp/egress.out
@@ -267,7 +268,6 @@ jobs:
         if: env.RUN_JOB == 'true'
         env:
           NOEVIA_EGRESS_ISOLATED_QUALIFICATION: '1'
-          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: bash deploy/tools/qualify-egress-native-image.sh
 
   # The release path (#922, #952), end to end at this commit: assemble the release tarball from this
