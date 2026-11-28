@@ -31,3 +31,8 @@ local-test/
 
 # Framing eval reports (experiments/framing-eval)
 /experiments/framing-eval/results/
+
+# Staged image-context snapshots (deploy/tools/stage-rs-pins.sh, monorepo phase 2); never committed.
+/services/*/rs-pins/
+/core/code-sandbox/rs-pins/
+/deploy/egress-proxy/rs-pins/

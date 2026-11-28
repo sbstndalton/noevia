@@ -74,8 +74,10 @@ class Retirement(unittest.TestCase):
         self.assertTrue(all(Path(name).name == name and name.endswith(".py")
                             for name in manifest["files"]))
         docker = (HERE.parent / "Dockerfile").read_text()
-        self.assertIn('echo "' + manifest["sha256"] + '  /tmp/python-oracle.tar.gz" | sha256sum -c -', docker)
-        self.assertIn("/tar.gz/" + manifest["ref"], docker)
+        # The oracle is the staged git archive of that commit (deploy/tools/stage-rs-pins.sh), never a download.
+        self.assertIn('echo "' + manifest["sha256"] + '  /pins/' + manifest["ref"] + '.tar" | sha256sum -c -', docker)
+        self.assertNotIn("codeload.github.com", docker)
+        self.assertNotIn("gh_read", docker)
 
     def test_production_has_no_oracle_dependency(self):
         source = (HERE.parent / "Dockerfile").read_text()

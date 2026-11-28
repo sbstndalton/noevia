@@ -1,24 +1,22 @@
 # syntax=docker/dockerfile:1.7
-# noevia code-task egress proxy, Rust (#926): `egress-proxy` from sbstndalton/noevia-rs, pinned to
-# release/versions.lock's NOEVIA_RS_REF and fetched as a tarball whose sha256 is checked before
-# anything is built (the same pin and checksum as services/model-manager/Dockerfile; CI fails if
-# either default differs from the lock). The repo is private: the fetch reads the BuildKit secret
-# gh_read (--secret id=gh_read,src=$HOME/.config/noevia/github-read-token, or env=NOEVIA_READ_TOKEN
-# in Actions); the token never reaches an ARG, ENV, layer or log. Dark: used only with CODE_EGRESS_IMPL=rust and
-# deploy/examples/code-egress-rust.override.yml. See docs/egress-grant-contract.md.
+# noevia code-task egress proxy, Rust (#926): `egress-proxy` from the noevia-rs tree (rs/), pinned to
+# one noevia-rs commit of this repo's history (CI's "Rust pins are in this repo's history") and staged
+# into rs-pins/ by deploy/tools/stage-rs-pins.sh (assemble-release.sh does it for a release tree) as a
+# tar whose sha256 is checked before anything is built. No token, secret or download is involved.
+# Dark: used only with CODE_EGRESS_IMPL=rust and deploy/examples/code-egress-rust.override.yml.
+# See docs/egress-grant-contract.md.
 FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS build
 ARG NOEVIA_RS_REF=70d51bf14d117bb541c1a1ca3f194e90dca5943e
-ARG NOEVIA_RS_SHA256=653b84688e998e5c101f8ba8f5f751d1845332dc466056d42c92f504fcb34481
+ARG NOEVIA_RS_SHA256=53f984670ec24117ef8c92843e2cd19dad42ef07b35bc59e469a53924f4cc489
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=2
 WORKDIR /src
-RUN --mount=type=secret,id=gh_read,required=true apt-get update -qq \
- && apt-get install -y -qq --no-install-recommends curl >/dev/null \
- && printf 'Authorization: Bearer %s\n' "$(cat /run/secrets/gh_read)" \
-  | curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -H @- -o /tmp/noevia-rs.tar.gz \
-    "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/${NOEVIA_RS_REF}"
-RUN echo "${NOEVIA_RS_SHA256}  /tmp/noevia-rs.tar.gz" | sha256sum -c - \
- && tar -xzf /tmp/noevia-rs.tar.gz --strip-components=1 \
- && rm /tmp/noevia-rs.tar.gz \
+# The noevia-rs snapshot comes from this repo's own history, never from GitHub: deploy/tools/stage-rs-pins.sh
+# (assemble-release.sh runs it for every release tree) writes `git archive --prefix=noevia-rs-<ref>/ <ref>` of
+# NOEVIA_RS_REF to rs-pins/<ref>.tar in this build context; NOEVIA_RS_SHA256 is that tar's sha256, checked before
+# anything is built. No token or secret is involved.
+RUN --mount=type=bind,source=rs-pins,target=/pins \
+    echo "${NOEVIA_RS_SHA256}  /pins/${NOEVIA_RS_REF}.tar" | sha256sum -c - \
+ && tar -xf "/pins/${NOEVIA_RS_REF}.tar" --strip-components=1 \
  && cargo build --release --locked -p egress-proxy \
  && (./target/release/egress-proxy --help 2>&1 || true) | grep -q usage
 

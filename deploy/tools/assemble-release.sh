@@ -50,6 +50,12 @@
 # to a noevia-rs commit inside this repo's own history: it must be an ancestor of <noevia-sha> and is exported
 # with git archive into rs-pins/<ref>/, which build/web.Dockerfile copies instead of downloading. Locks without
 # NOEVIA_LAYOUT (every commit from before the consolidation) assemble exactly as before, for rollback.
+# Phase 2: every other image build context that builds from rs-pins/ (services/<sidecar>, core/code-sandbox,
+# noevia/deploy/egress-proxy) gets each snapshot it pins as <context>/rs-pins/<ref>.tar, a git archive of a commit in
+# this repo's history whose sha256 must equal the one its Dockerfile (or lock) declares (lib/context-pins.sh). Those
+# tars are hard links to one copy. A context whose Dockerfile does not mention rs-pins/ (a monorepo commit from before
+# phase 2) is left alone: it still downloads its pin with the gh_read secret, as before. The non-monorepo codeload
+# path below (fetch_remote) is kept only to re-assemble pre-consolidation commits (rollback).
 #
 # Build (no push): docker build -f noevia/build/web.Dockerfile --build-arg COWORK_VERSION=<sha> <tree>
 set -euo pipefail
@@ -59,7 +65,10 @@ die() { echo "assemble-release: $*" >&2; exit 1; }
 rs_capability_lib="$(cd -- "$(dirname -- "$0")" && pwd)/lib/rs-capability.cjs"
 . "$(dirname -- "$rs_capability_lib")/rs-capability.sh"
 # Authenticated codeload fetches of the private repos (gh_read_curl; token by key name only, see lib/gh-read.sh).
+# Used only to re-assemble a pre-consolidation commit (rollback); the monorepo layout never downloads.
 . "$(dirname -- "$rs_capability_lib")/gh-read.sh"
+# Monorepo phase 2: the image contexts' byte-pinned snapshots, staged from this repo's history (ctx_pins_stage).
+. "$(dirname -- "$rs_capability_lib")/context-pins.sh"
 # A source file without its comment lines: a pairing check that reads code must not be satisfied by a
 # sentence that mentions the thing (nor end the script silently when a file or a match is absent).
 code_lines() { grep -vE '^[[:space:]]*(//|/\*|\*|#)' "$1" 2>/dev/null || true; }
@@ -351,6 +360,16 @@ export_part() {
 # is the noevia-rs root); it is exported once into rs-pins/<ref>/. Not run in a subshell: it records the pin in
 # rs_pins (comma-separated, for release-refs).
 rs_pins=""
+# rs_pin_check <ref> <what>: the same checks without the export (the Diary pin, staged as a tar into its own context).
+rs_pin_check() {
+  local ref="$1" what="$2"
+  [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || die "monorepo layout: $what pins noevia-rs ref '$ref', not a 40-char lowercase sha"
+  [ "$(git -C "$repo" cat-file -t "$ref" 2>/dev/null)" = commit ] || die "monorepo layout: $what pins noevia-rs $ref, which is not a commit in this repo"
+  git -C "$repo" merge-base --is-ancestor "$ref" "$full_sha" \
+    || die "monorepo layout: $what pins noevia-rs $ref, which is not in the history of $sha"
+  [ "$(git -C "$repo" cat-file -t "$ref:Cargo.toml" 2>/dev/null)" = blob ] \
+    || die "monorepo layout: $what pins $ref, which is not a noevia-rs commit (no Cargo.toml at its root)"
+}
 rs_pin() {
   local ref="$1" what="$2"
   [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || die "monorepo layout: $what pins noevia-rs ref '$ref', not a 40-char lowercase sha"
@@ -425,9 +444,9 @@ if [ -f "$tree/services/diary/agent/rust_forward.py" ] && [ "$layout" = monorepo
   diary_ref="$(sed -n 's/^ARG NOEVIA_RS_REF=//p' "$tree/services/diary/Dockerfile" | head -1)"
   diary_sum="$(sed -n 's/^ARG NOEVIA_RS_SHA256=//p' "$tree/services/diary/Dockerfile" | head -1)"
   [[ "$diary_sum" =~ ^[0-9a-f]{64}$ ]] || die "Diary native packaging: services/diary/Dockerfile has no 64-hex ARG NOEVIA_RS_SHA256"
-  rs_pin "$diary_ref" services/diary/Dockerfile
+  rs_pin_check "$diary_ref" services/diary/Dockerfile
   for diary_native in bins/noevia-diary bins/tenant-assertion crates/diary-workspace-export; do
-    [ -f "$tree/rs-pins/$diary_ref/$diary_native/Cargo.toml" ] \
+    [ "$(git -C "$repo" cat-file -t "$diary_ref:$diary_native/Cargo.toml" 2>/dev/null)" = blob ] \
       || die "Diary native packaging: services/diary forwards to the Rust Diary server but its noevia-rs pin $diary_ref has no $diary_native"
   done
   diary_verdict="$(diary_dockerfile_check "$tree/noevia/deploy/tools/diary-dockerfile.template" "$diary_ref" "$diary_sum" "$tree/services/diary/Dockerfile")"
@@ -466,6 +485,22 @@ elif [ -f "$tree/services/diary/agent/rust_forward.py" ]; then
   diary_verdict="$(diary_dockerfile_check "$tree/noevia/deploy/tools/diary-dockerfile.template" "$diary_ref" "$diary_sum" "$tree/services/diary/Dockerfile")"
   [ "$diary_verdict" = ok ] \
     || die "Diary native packaging: services/diary/Dockerfile deviates from deploy/tools/diary-dockerfile.template: ${diary_verdict#bad: }"
+fi
+
+# Monorepo phase 2: stage every image context's byte-pinned snapshots from this repo's history (lib/context-pins.sh).
+# Each pin must be an ancestor of the release and its git archive must have the sha256 the context declares; the tars
+# are hard links to one copy in $work, so the release tarball holds each snapshot once. No download, no token.
+context_pins=""
+if [ "$layout" = monorepo ]; then
+  for ctx in services/diary services/docling services/laya services/model-manager services/ocr core/code-sandbox \
+             noevia/deploy/egress-proxy; do
+    [ -f "$tree/$ctx/Dockerfile" ] || continue  # a missing sidecar is refused below ("assembled tree lacks")
+    staged="$(ctx_pins_stage "$repo" "$full_sha" "$work/context-pins" "$tree/$ctx" 2>"$work/context-pins.err")" \
+      || die "image context pins: $(sed "s#$tree/##g" "$work/context-pins.err")"
+    for ref in $(printf '%s\n' "$staged" | sed -n 's#^staged .*/rs-pins/\([0-9a-f]\{40\}\)\.tar .*#\1#p'); do
+      context_pins="${context_pins:+$context_pins,}$ctx:$ref"
+    done
+  done
 fi
 
 # Full-Rust migration M4: the Rust front and Node share projects.json. Every project route the
@@ -5410,7 +5445,9 @@ if [ "$layout" = monorepo ]; then
   for pin in $(printf '%s' "$rs_pins" | tr ',' ' '); do
     [ "$pin" = "$dav_rs_ref" ] || printf 'rs-pins/%s\n' "$pin" >> "$tree/.dockerignore"
   done
-  printf 'NOEVIA_LAYOUT=monorepo\nNOEVIA_RS_PINS=%s\n' "$rs_pins" >> "$tree/release-refs"
+  # The other contexts' staged tars (core/ is in the web context; services/ and noevia/ are already ignored).
+  printf 'core/code-sandbox/rs-pins\n' >> "$tree/.dockerignore"
+  printf 'NOEVIA_LAYOUT=monorepo\nNOEVIA_RS_PINS=%s\nNOEVIA_CONTEXT_PINS=%s\n' "$rs_pins" "$context_pins" >> "$tree/release-refs"
 fi
 
 out="$out_dir/noevia-release-$sha.tar.gz"

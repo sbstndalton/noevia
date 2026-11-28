@@ -350,7 +350,9 @@ stale_native_bins_line() {
 # (ARG NOEVIA_RS_REF / NOEVIA_RS_SHA256), build them here in the same pinned, checksum-verified
 # Rust stage and copy only the binaries in: no pip install, no Python change, the runtime layers
 # stay the running image's. Only the two validated hex pins are taken from the release's
-# Dockerfile, never any of its text.
+# Dockerfile, never any of its text. The source is the release tree's own staged snapshot,
+# services/diary/rs-pins/<ref>.tar (assemble-release.sh writes it from the monorepo's history); the
+# Rust stage checks its sha256 before anything is built. Nothing is downloaded and no token is read.
 diary_df=$base/releases/$V/services/diary/Dockerfile
 rs_leaves=0
 if [ -f "$base/releases/$V/services/diary/$leaf_smoke" ]; then rs_leaves=1; fi
@@ -362,19 +364,17 @@ if [ -z "$rs_ref$rs_sum" ]; then
   rs_stage=0
 else
   [[ $rs_ref =~ ^[0-9a-f]{40}$ && $rs_sum =~ ^[0-9a-f]{64}$ ]] || { echo "release Diary Dockerfile noevia-rs pin is not a 40-hex ref and 64-hex sha256" >&2; exit 1; }
+  rs_tar=$base/releases/$V/services/diary/rs-pins/$rs_ref.tar
+  [ -f "$rs_tar" ] && [ ! -L "$rs_tar" ] || { echo "releases/$V/services/diary/rs-pins/$rs_ref.tar is missing: only a release tree assembled in the monorepo layout carries the Diary's staged noevia-rs snapshot (deploy/tools/assemble-release.sh); not deploying" >&2; exit 1; }
+  mkdir "$ctx/rs-pins" && { ln "$rs_tar" "$ctx/rs-pins/$rs_ref.tar" 2>/dev/null || cp "$rs_tar" "$ctx/rs-pins/$rs_ref.tar"; }
   cat > "$ctx/Dockerfile" <<DOCKERFILE
 FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS tenant-assertion
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=2
 ARG NOEVIA_RS_REF=$rs_ref
 WORKDIR /src
-RUN --mount=type=secret,id=gh_read,required=true apt-get update -qq \\
- && apt-get install -y -qq --no-install-recommends curl >/dev/null \\
- && printf 'Authorization: Bearer %s\\n' "\$(cat /run/secrets/gh_read)" \\
-  | curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -H @- -o /tmp/noevia-rs.tar.gz \\
-    "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$rs_ref"
-RUN echo "$rs_sum  /tmp/noevia-rs.tar.gz" | sha256sum -c - \\
- && tar -xzf /tmp/noevia-rs.tar.gz --strip-components=1 \\
- && rm /tmp/noevia-rs.tar.gz \\
+RUN --mount=type=bind,source=rs-pins,target=/pins \\
+    echo "$rs_sum  /pins/$rs_ref.tar" | sha256sum -c - \\
+ && tar -xf "/pins/$rs_ref.tar" --strip-components=1 \\
  && cargo build --release --locked -p tenant-assertion-cli \\
  && ./target/release/tenant-assertion self-test | grep -qx ok \\
  && mkdir /out && cp target/release/tenant-assertion /out/ \\
@@ -394,14 +394,8 @@ DOCKERFILE
 fi
 # END rs-stage
 candidate_built=1
-if [ "$rs_stage" = 1 ]; then
-  # noevia-rs is private: the rs stage reads the BuildKit secret gh_read (the host's read-only token file, by path).
-  gh_read_file=${NOEVIA_READ_TOKEN_FILE:-$HOME/.config/noevia/github-read-token}
-  [ -s "$gh_read_file" ] || { echo "no GitHub read token at $gh_read_file (set NOEVIA_READ_TOKEN_FILE): the rs stage cannot fetch noevia-rs" >&2; exit 1; }
-  docker build -q --secret "id=gh_read,src=$gh_read_file" -t cowork-diary:$V-candidate "$ctx" >/dev/null
-else
-  docker build -q -t cowork-diary:$V-candidate "$ctx" >/dev/null
-fi
+# The rs stage reads the staged snapshot from the build context: no secret, token or download.
+docker build -q -t cowork-diary:$V-candidate "$ctx" >/dev/null
 docker run --rm --entrypoint python cowork-diary:$V-candidate -c "import agent.app, agent.workspace_files as w, agent.workspace_ops as o; assert hasattr(w,'_modified'); print('candidate imports ok')"
 # BEGIN dirs-exact (#1624, #2112: deploy/tests/test_overlay_scripts.py runs this through the whole script)
 # COPY only adds and replaces, so the Dockerfile above deletes each directory first. This proves the result: the

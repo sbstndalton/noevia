@@ -3,15 +3,11 @@ import gzip
 import hashlib
 import importlib.util
 import io
-import os
 from pathlib import Path
-import subprocess
-import sys
 import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
-import urllib.request
 
 SPEC = importlib.util.spec_from_file_location('source', Path(__file__).parents[1] / 'verify-native-source.py')
 source = importlib.util.module_from_spec(SPEC)
@@ -158,93 +154,31 @@ class ReviewedSource(unittest.TestCase):
         finally:
             source.MAX_ARCHIVE, source.MAX_EXPANDED, source.MAX_ENTRIES = old
 
-    def test_fetch_refuses_without_token_before_network(self):
-        ref = 'a' * 40
-        with tempfile.TemporaryDirectory() as parent:
-            missing = str(Path(parent) / 'missing-token')
-            dest = Path(parent) / 'must-not-exist'
-            for env in ({'NOEVIA_READ_TOKEN_FILE': missing},
-                        {'NOEVIA_READ_TOKEN': '   \t', 'NOEVIA_READ_TOKEN_FILE': missing},
-                        {'NOEVIA_READ_TOKEN': 'tok\r\nX-Bad: 1', 'NOEVIA_READ_TOKEN_FILE': missing}):
-                with self.subTest(env=env), \
-                        patch.dict(os.environ, env, clear=True), \
-                        patch.object(source, 'BUILDKIT_SECRET_PATH', missing), \
-                        patch.object(urllib.request, 'build_opener',
-                                     side_effect=AssertionError('network opener called without token')):
-                    with self.assertRaisesRegex(ValueError, 'no GitHub read token'):
-                        source.main(['fetch', ref, '0' * 64, str(dest)])
-                self.assertFalse(dest.exists())
-            proc = subprocess.run(
-                [sys.executable, str(Path(__file__).parents[1] / 'verify-native-source.py'),
-                 'fetch', ref, '0' * 64, str(dest)],
-                env={'PATH': os.environ.get('PATH', ''), 'HOME': parent, 'NOEVIA_READ_TOKEN_FILE': missing},
-                capture_output=True, text=True, check=False)
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertFalse(dest.exists())
+    def test_no_network_fetch_mode_remains(self):
+        # Monorepo layout: the source is the staged git archive (deploy/tools/stage-rs-pins.sh), never a download.
+        text = (Path(__file__).parents[1] / 'verify-native-source.py').read_text()
+        for word in ('urllib', 'codeload', 'gh_read', 'NOEVIA_READ_TOKEN', 'Authorization'):
+            self.assertNotIn(word, text)
+        with self.assertRaisesRegex(ValueError, 'invalid source verifier arguments'):
+            source.main(['fetch', 'a' * 40, '0' * 64, '/must-not-exist'])
 
-    def test_fetch_sends_synthetic_bearer_header_from_env_and_secret_file(self):
+    def test_extract_accepts_a_git_archive_shaped_tar_by_content_digest(self):
         ref = 'b' * 40
         prefix = 'noevia-rs-' + ref
-        rows = [(prefix, 'directory', None, 0o755),
-                (prefix + '/src', 'directory', None, 0o755),
-                (prefix + '/src/main', 'file', b'reviewed source', 0o644)]
-        payload = gzip.compress(archive(rows), mtime=0)
-        digest, _ = source.inspect(payload, prefix)
-
-        seen = []
-        class FakeOpener:
-            def open(self, req, timeout=None):
-                seen.append((req.full_url, req.get_header('Authorization'), timeout))
-                return io.BytesIO(payload)
-
+        rows = [(prefix, 'directory', None, 0o775),
+                (prefix + '/src', 'directory', None, 0o775),
+                (prefix + '/src/main', 'file', b'reviewed source', 0o664)]
+        payload = archive(rows)
+        digest, _ = source.inspect(gzip.compress(payload, mtime=0), prefix)
         with tempfile.TemporaryDirectory() as parent:
-            missing = str(Path(parent) / 'missing-token')
-            secret_file = Path(parent) / 'gh_read'
-            secret_file.write_text('synthetic-secret-token-002\n', encoding='ascii')
-
-            dest_env = Path(parent) / 'from-env'
-            with patch.dict(os.environ, {'NOEVIA_READ_TOKEN': 'synthetic-env-token-001',
-                                         'NOEVIA_READ_TOKEN_FILE': missing}, clear=True), \
-                    patch.object(source, 'BUILDKIT_SECRET_PATH', missing), \
-                    patch.object(urllib.request, 'build_opener', return_value=FakeOpener()):
-                source.main(['fetch', ref, digest, str(dest_env)])
-            self.assertEqual((dest_env / 'src/main').read_bytes(), b'reviewed source')
-
-            dest_secret = Path(parent) / 'from-secret'
-            with patch.dict(os.environ, {'NOEVIA_READ_TOKEN_FILE': missing}, clear=True), \
-                    patch.object(source, 'BUILDKIT_SECRET_PATH', str(secret_file)), \
-                    patch.object(urllib.request, 'build_opener', return_value=FakeOpener()):
-                source.main(['fetch', ref, digest, str(dest_secret)])
-            self.assertEqual((dest_secret / 'src/main').read_bytes(), b'reviewed source')
-
-        expected_url = 'https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/' + ref
-        self.assertEqual(seen, [
-            (expected_url, 'Bearer synthetic-env-token-001', 30),
-            (expected_url, 'Bearer synthetic-secret-token-002', 30),
-        ])
-
-    def test_redirect_handler_strips_authorization_cross_origin_and_refuses_http(self):
-        handler = source.SameOriginRedirectHandler()
-        req = urllib.request.Request(
-            'https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/' + 'c' * 40,
-            headers={'Authorization': 'Bearer synthetic-redirect-token'})
-
-        same = handler.redirect_request(
-            req, None, 302, 'Found', {},
-            'https://codeload.github.com/sbstndalton/noevia-rs/legacy.tar.gz/' + 'c' * 40)
-        self.assertEqual(same.get_header('Authorization'), 'Bearer synthetic-redirect-token')
-
-        cross = handler.redirect_request(
-            req, None, 302, 'Found', {},
-            'https://objects.githubusercontent.com/some/archive.tar.gz')
-        self.assertIsNone(cross.get_header('Authorization'))
-        self.assertNotIn('Authorization', cross.headers)
-        self.assertNotIn('Authorization', cross.unredirected_hdrs)
-
-        with self.assertRaisesRegex(ValueError, 'non-https redirect'):
-            handler.redirect_request(
-                req, None, 302, 'Found', {},
-                'http://codeload.github.com/sbstndalton/noevia-rs/tar.gz/' + 'c' * 40)
+            staged = Path(parent) / (ref + '.tar')
+            staged.write_bytes(payload)
+            dest = Path(parent) / 'out'
+            source.main(['extract', str(staged), prefix, digest, str(dest)])
+            self.assertEqual((dest / 'src/main').read_bytes(), b'reviewed source')
+            with self.assertRaisesRegex(ValueError, 'differs from reviewed'):
+                source.main(['extract', str(staged), prefix, '0' * 64, str(Path(parent) / 'other')])
+            self.assertFalse((Path(parent) / 'other').exists())
 
 
 if __name__ == '__main__':

@@ -61,7 +61,14 @@ echo "stub: all four tarballs verified"
 [ "${STUB_FAIL:-}" != 1 ] || { echo "assemble-release: Code executor pairing: the Rust front ... but Core ..." >&2; exit 1; }
 STUB
 chmod +x "$work/assemble-stub.sh"
-run() { PATH="$work/bin:$PATH" ASSEMBLE_RELEASE="$work/assemble-stub.sh" bash "$here/check-mains-assemble.sh" "$@" >"$work/log" 2>&1; rc=$?; }
+# The split-repo cases run against a pre-consolidation lock; the monorepo one (this repo's own lock) is retired.
+printf 'NOEVIA_RS_REF=%040d\n' 0 > "$work/split.lock"
+run() { PATH="$work/bin:$PATH" ASSEMBLE_RELEASE="$work/assemble-stub.sh" CHECK_MAINS_LOCK="$work/split.lock" bash "$here/check-mains-assemble.sh" "$@" >"$work/log" 2>&1; rc=$?; }
+
+printf 'NOEVIA_LAYOUT=monorepo\n' > "$work/mono.lock"
+PATH="$work/bin:$PATH" ASSEMBLE_RELEASE=/nonexistent CHECK_MAINS_LOCK="$work/mono.lock" NOEVIA_READ_TOKEN= NOEVIA_READ_TOKEN_FILE=/nonexistent \
+  bash "$here/check-mains-assemble.sh" >"$work/log" 2>&1; rc=$?
+check "monorepo layout: the four-mains check is retired (rc 0, a notice, no assembler run)" '[ $rc -eq 0 ] && grep -q "check-mains-assemble: retired" "$work/log" && ! grep -q "stub:" "$work/log"'
 
 mkdir -p "$work/o1"
 run --rs "$rs" --core "$core" --web "$web" --services "$svc" "$work/o1"

@@ -207,10 +207,9 @@ jobs:
         if: env.RUN_JOB == 'true'
         with:
           targets: wasm32-unknown-unknown
-      # #1391: an unreadable Coding job directory makes the release idle gate refuse (pinned core jobs.cjs).
-      - env:
-          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
-        run: bash deploy/tools/test-release-idle-jobs.sh
+      # #1391: an unreadable Coding job directory makes the release idle gate refuse (this commit's core/ jobs.cjs;
+      # dav-parse.wasm from the lock's noevia-rs commit in this repo's history, no token).
+      - run: bash deploy/tools/test-release-idle-jobs.sh
         if: env.RUN_JOB == 'true'
       # Every Compose file the repo ships must still parse (no containers are started).
       - run: make compose-check
@@ -249,13 +248,15 @@ jobs:
       - name: Docker Hub pull-through mirror
         if: env.RUN_JOB == 'true'
         run: .github/scripts/docker-hub-mirror.sh
+      # Monorepo phase 2: the context is a copy of deploy/egress-proxy with its pinned noevia-rs snapshot staged from
+      # this repo's history (stage-rs-pins.sh checks the sha256); no token, secret or download.
       - name: Build egress-rs image
         if: env.RUN_JOB == 'true'
-        env:
-          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
-          docker build --secret id=gh_read,env=NOEVIA_READ_TOKEN -t noevia-egress-rs:ci deploy/egress-proxy
+          ctx="$RUNNER_TEMP/egress-ctx"; rm -rf "$ctx"; cp -R deploy/egress-proxy "$ctx"
+          bash deploy/tools/stage-rs-pins.sh "$ctx"
+          docker build -t noevia-egress-rs:ci "$ctx"
           # Refuses to start without grants or a key (exit 2), proving the binary runs on the base.
           set +e; docker run --rm noevia-egress-rs:ci > /tmp/egress.out 2>&1; code=$?; set -e
           cat /tmp/egress.out
@@ -267,7 +268,6 @@ jobs:
         if: env.RUN_JOB == 'true'
         env:
           NOEVIA_EGRESS_ISOLATED_QUALIFICATION: '1'
-          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: bash deploy/tools/qualify-egress-native-image.sh
 
   # The release path (#922, #952), end to end at this commit: assemble the release tarball from this
@@ -320,13 +320,19 @@ jobs:
           set -euo pipefail
           cat "$TREE/release-refs"
           printf 'NOEVIA_SHA=%s\nNOEVIA_WEB_SHA=%s\nNOEVIA_CORE_SHA=%s\nNOEVIA_SERVICES_SHA=%s\nNOEVIA_RS_SHA=%s\nNOEVIA_LAYOUT=monorepo\n' "$SHA" "$WEB_REF" "$CORE_REF" "$SERVICES_REF" "$SHA" \
-            | diff - <(grep -v '^NOEVIA_RS_PINS=' "$TREE/release-refs")
+            | diff - <(grep -Ev '^NOEVIA_(RS|CONTEXT)_PINS=' "$TREE/release-refs")
+          ctx_pins="$(sed -n 's/^NOEVIA_CONTEXT_PINS=//p' "$TREE/release-refs")"
+          [ -n "$ctx_pins" ] || { echo "::error::NOEVIA_CONTEXT_PINS missing or empty in release-refs"; exit 1; }
           [ -f "$TREE/rs/Cargo.toml" ] || { echo "::error::rs/ missing from the tree"; exit 1; }
-          # The tree's components are this commit's directories, file for file.
+          # The tree's components are this commit's directories, file for file (excluding staged */rs-pins).
           for part in web core services rs; do
-            diff <(git ls-tree -r --name-only "HEAD:$part" | sort) <(cd "$TREE/$part" && find . \( -type f -o -type l \) | sed 's|^\./||' | sort) \
+            diff <(git ls-tree -r --name-only "HEAD:$part" | sort) <(cd "$TREE/$part" && find . -path '*/rs-pins' -prune -o \( -type f -o -type l \) -print | sed 's|^\./||' | sort) \
               || { echo "::error::$part/ in the assembled tree differs from $part/ at HEAD"; exit 1; }
           done
+          # Verify staged rs-pins/*.tar files under $TREE match NOEVIA_CONTEXT_PINS exactly.
+          diff <(printf '%s\n' "$ctx_pins" | tr ',' '\n' | sed 's|:\([0-9a-f]\{40\}\)$|/rs-pins/\1.tar|' | sort) \
+            <(cd "$TREE" && find . -path './rs-pins' -prune -o -path '*/rs-pins/*' \( -type f -o -type l \) -print | sed 's|^\./||' | sort) \
+            || { echo "::error::staged rs-pins files under $TREE differ from NOEVIA_CONTEXT_PINS"; exit 1; }
           for svc in diary docling laya model-manager ocr; do
             [ -f "$TREE/services/$svc/Dockerfile" ] || { echo "::error::services/$svc build context missing"; exit 1; }
           done
