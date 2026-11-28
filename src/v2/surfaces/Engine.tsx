@@ -229,7 +229,7 @@ export function EngineSurface() {
       inspector={tab === 'models' ? <ModelCard key={model.id} model={model} /> : undefined}
     >
       <Column width="page" className="flex flex-col gap-6 py-10">
-        <h1 className="text-xl font-heading">Local engine</h1>
+        <h1 className="font-display text-display">Local engine</h1>
         <Tabs value={tab} onValueChange={setTab}>
           <TabsList className="max-w-full overflow-x-auto">
             <TabsTrigger value="models">Models</TabsTrigger>

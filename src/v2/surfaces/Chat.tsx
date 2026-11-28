@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronRight, Copy, GitBranch, RotateCcw, Server, UtensilsCrossed, Wifi, type LucideIcon } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Composer } from '../components/Composer';
+import { NoeviaMark } from '../components/NoeviaMark';
 import { useLastModel } from '../components/ModelPicker';
 import { Button } from '../components/ui/button';
 import { ScrollArea } from '../components/ui/scroll-area';
@@ -16,7 +17,7 @@ const SUGGESTION_ICON: Record<(typeof SUGGESTIONS)[number]['icon'], LucideIcon> 
 
 function greeting() {
   const h = new Date().getHours();
-  if (h < 5 || h >= 22) return "It's a late-night jam session.";
+  if (h < 5 || h >= 22) return "It's a late\u2011night jam session.";
   if (h < 12) return 'Good morning, Sebastian.';
   if (h < 18) return "What's up next, Sebastian?";
   return 'Good evening, Sebastian.';
@@ -87,10 +88,8 @@ export function ChatSurface() {
           <div className="relative flex flex-col items-center px-4 pt-greeting pb-8">
             <div aria-hidden className="pointer-events-none absolute inset-0 bg-ambient" />
             <Column width="composer" className="relative flex flex-col items-center gap-5 px-0">
-              <h1 className="text-center text-balance font-display font-display-greeting text-display text-fg">
-                <span aria-hidden className="mr-3 inline-block size-5 rounded-sm bg-brand align-baseline" />
-                {greeting()}
-              </h1>
+              <NoeviaMark className="size-9 text-fg" />
+              <h1 className="-mt-2 text-center text-balance font-display font-display-greeting text-display text-fg">{greeting()}</h1>
               <Composer placeholder="How can I help you today?" onSend={send} />
               <ModeSegment />
               <ul aria-label="Suggestions" className="flex w-full flex-col gap-0.5 px-1 pt-2">

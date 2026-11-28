@@ -6,6 +6,7 @@ import { Badge } from '../components/ui/badge';
 import { Textarea } from '../components/ui/textarea';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
+import { NoeviaMark } from '../components/NoeviaMark';
 import { DIARY_MONTHS } from '../data/mock';
 
 const PROMPTS = ['How was today?', 'Something I\'m grateful for', 'What\'s on my mind'];
@@ -64,6 +65,7 @@ export function DiarySurface() {
     >
       <Column width="diary" className="flex flex-col gap-6 py-12">
         <div className="flex flex-col gap-1">
+          <span className="mb-2 flex items-center gap-2 text-xs text-fg-subtle"><NoeviaMark tone="mono" className="size-4" />Private journal</span>
           <h1 className="font-display font-display-greeting text-display">{date}</h1>
           <p className="text-base text-fg-muted">Take a breath. What stood out today?</p>
         </div>
@@ -75,7 +77,7 @@ export function DiarySurface() {
             onBlur={() => setFocused(false)}
             placeholder="Start writing…"
             aria-label="Diary entry"
-            className="min-h-64 font-display font-display-body text-prose"
+            className="min-h-40 font-display font-display-body text-prose"
           />
         </div>
         {!text && (

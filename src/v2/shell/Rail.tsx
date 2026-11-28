@@ -9,6 +9,7 @@ import { ScrollArea } from '../components/ui/scroll-area';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/tooltip';
 import { NEEDS_YOU, PINNED_PROJECTS, RECENT_CHATS } from '../data/mock';
 import { go, type Surface } from './routes';
+import { NoeviaMark } from '../components/NoeviaMark';
 
 export const SURFACE_META: Record<Surface, { label: string; icon: LucideIcon }> = {
   chat: { label: 'Chat', icon: MessageCircle },
@@ -182,8 +183,8 @@ export function Rail({
       <div className={cn('flex h-topbar shrink-0 items-center gap-2 px-3', collapsed && 'justify-center px-0')}>
         {!collapsed && (
           <>
-            <span aria-hidden className="flex size-6 items-center justify-center rounded-md bg-brand text-xs font-heading text-brand-fg">N</span>
-            <span className="flex-1 text-sm font-medium">Noevia</span>
+            <NoeviaMark className="text-fg" />
+            <span className="flex-1 text-base font-medium tracking-tight">Noevia</span>
             <Button variant="ghost" size="icon-sm" aria-label="Search"><Search strokeWidth={1.75} /></Button>
           </>
         )}

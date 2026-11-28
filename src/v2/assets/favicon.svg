@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="Noevia">
+  <!-- Noevia mark (geometry mirrors src/v2/components/NoeviaMark.tsx). A favicon cannot read the
+       app's tokens, so the two theme accents are fixed here and switched by colour scheme. -->
+  <style>
+    .n { stroke: #1f1e1d; } .s { fill: #8a2a3b; }
+    @media (prefers-color-scheme: dark) { .n { stroke: #f2f0ea; } .s { fill: #d97a8b; } }
+  </style>
+  <path class="n" d="M5 19.5V5.5l12 14v-6" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path class="s" d="M17 2q.7 3.3 4 4q-3.3.7-4 4q-.7-3.3-4-4q3.3-.7 4-4Z"/>
+</svg>

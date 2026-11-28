@@ -199,9 +199,9 @@ function Home() {
           <CardHeader><CardTitle>Needs you</CardTitle><Badge>{NEEDS_YOU.length}</Badge></CardHeader>
           <CardContent>
             {NEEDS_YOU.map((n) => (
-              <div key={n.id} className="flex flex-col gap-2 border-t border-border pt-2 first:border-t-0 first:pt-0 md:flex-row md:items-center">
+              <div key={n.id} className="flex items-start gap-3 border-t border-border pt-2 first:border-t-0 first:pt-0 md:items-center">
                 <span className="flex-1 text-sm"><span className="font-medium">{n.agent}</span> <span className="text-fg-muted">{n.what}</span></span>
-                <div className="flex gap-1">
+                <div className="flex shrink-0 gap-1">
                   <Button size="sm" variant="secondary">Review</Button>
                 </div>
               </div>
@@ -299,7 +299,7 @@ export function AgentsSurface() {
       inspector={<Inspector />}
     >
       <Column width="composer" className="flex flex-col gap-8 py-10">
-        {run ? <RunView {...run} /> : <h1 className="text-display font-heading">What should we run?</h1>}
+        {run ? <RunView {...run} /> : <h1 className="font-display text-display">What should we run?</h1>}
         <Composer
           placeholder={run ? 'Message the agent…' : 'Describe a task for an agent…'}
           showModel={false}
