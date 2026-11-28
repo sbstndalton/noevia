@@ -55,6 +55,8 @@ const CHECK_TIMEOUT_MS = 2000;
 // The front's route cap is 2.5 s (its ack-or-wait ends within 2 s); start and revoke wait at least that.
 const CALL_TIMEOUT_MS = 2500;
 const CAP = local.CAP;
+// noevia#3232: maximum distinct concurrent in-flight lease renewals before failing closed.
+const MAX_CONCURRENT_RENEWALS = 64;
 const CHAT_ID_CAP = 400;
 const USER_CAP = 200;
 const TOKEN = local.TOKEN;
@@ -74,11 +76,16 @@ const keyOf = (user, chat) => JSON.stringify([user, chat]);
  * `monotonic` is Node's monotonic clock (ms), `wall` the wall clock the held approvals and revokes are in.
  */
 function createFrontFence({ call, monotonic = () => performance.now(), wall = Date.now, fences = local,
-  node = crypto.randomBytes(16).toString('hex'), cap = CAP, owned: wanted = false } = {}) {
+  node = crypto.randomBytes(16).toString('hex'), cap = CAP, owned: wanted = false,
+  maxConcurrentRenewals = MAX_CONCURRENT_RENEWALS } = {}) {
   if (typeof call !== 'function' || !TOKEN.test(node)) throw new Error('turn fence front: call and a 32-hex node id are required');
   const known = new Map(); // key -> token | null
   const closedAt = new Map(); // key -> generation
   const userClosedAt = new Map(); // user -> generation
+  // noevia#3232: merge concurrent renewals with the same (user, chat, token, approvedAt) and cap distinct in-flight checks.
+  const inFlightRenewals = new Map(); // renewKey -> Promise<ticket | null>
+  const renewalCap = Number.isInteger(maxConcurrentRenewals) && maxConcurrentRenewals > 0 ? maxConcurrentRenewals : MAX_CONCURRENT_RENEWALS;
+  const renewKeyOf = (user, chat, token, approvedAt) => JSON.stringify([user, chat, token, approvedAt ?? null]);
   let generation = 0;
   // A generation dropped for room: every check sent before it is untrusted (fail closed, never a lost close).
   let floor = 0;
@@ -145,6 +152,20 @@ function createFrontFence({ call, monotonic = () => performance.now(), wall = Da
     return Object.freeze({ user, chat, token, approvedAt: approvedAt ?? null, generation: g, until: sentAt + Math.min(body.windowMs, WINDOW_MS) });
   }
 
+  /** noevia#3232: coalesce concurrent renewals for the same (user, chat, token, approvedAt) into one in-flight check
+   *  and cap total distinct concurrent renewals (failing closed at the cap). Never merges across tokens or approvedAt. */
+  function renewTicket(user, chat, token, approvedAt) {
+    const rk = renewKeyOf(user, chat, token, approvedAt);
+    const existing = inFlightRenewals.get(rk);
+    if (existing) return existing;
+    if (inFlightRenewals.size >= renewalCap) return Promise.resolve(null);
+    const pending = check(user, chat, token, approvedAt).finally(() => {
+      if (inFlightRenewals.get(rk) === pending) inFlightRenewals.delete(rk);
+    });
+    inFlightRenewals.set(rk, pending);
+    return pending;
+  }
+
   /** A ticket's write fence (tool-write-fence.cjs): open while its trust lasts, nothing closed it since, the chat is not
    *  deleted, the call not aborted, Node's own revokes do not cover a held approval, and `inner` (a grant's redeemed
    *  fence) is open as well. Synchronous. */
@@ -169,9 +190,10 @@ function createFrontFence({ call, monotonic = () => performance.now(), wall = Da
        *  again; the caller reads open() with no await after it. */
       renew: async () => {
         if (!ticket || !current || closedSince(ticket.user, ticket.chat, current.generation) || !rest()) return false;
-        const fresh = await check(ticket.user, ticket.chat, ticket.token, ticket.approvedAt);
-        if (fresh) current = fresh;
-        return !!fresh;
+        const fresh = await renewTicket(ticket.user, ticket.chat, ticket.token, ticket.approvedAt);
+        if (!fresh) return false;
+        current = fresh;
+        return trusted() && rest();
       },
     };
   }
@@ -230,14 +252,14 @@ function createFrontFence({ call, monotonic = () => performance.now(), wall = Da
   }
 
   return { node, get owned() { return frontOwns; }, guarding: wanted === true, start, known: isKnown, check, fence, guard, revoke, close, closedRoute,
-    size: () => known.size };
+    size: () => known.size, inFlightRenewals: () => inFlightRenewals.size };
 }
 
 // The process's one instance (index.cjs configures it at start when the switch is on); null when off.
 let active = null;
 function configure(env, deps) { active = enabled(env) ? createFrontFence({ ...deps, owned: ownedEnabled(env) }) : null; return active; }
 
-module.exports = { SWITCH, OWNED_SWITCH, OWNER_HEADER, ownedEnabled, PROTOCOL, CAPABILITY_HEADER, CAPABILITY, CLOSED_PATH, WINDOW_MS, CHECK_TIMEOUT_MS, CALL_TIMEOUT_MS,
+module.exports = { SWITCH, OWNED_SWITCH, OWNER_HEADER, ownedEnabled, PROTOCOL, CAPABILITY_HEADER, CAPABILITY, CLOSED_PATH, WINDOW_MS, CHECK_TIMEOUT_MS, CALL_TIMEOUT_MS, MAX_CONCURRENT_RENEWALS,
   enabled, createFrontFence, configure, active: () => active,
   /** Tests only. */
   setActiveForTest: (f) => { active = f; } };

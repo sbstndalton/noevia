@@ -48,6 +48,8 @@ WEB=${CONF_WEB:-cowork-web-1}; EG=${CONF_EGRESS:-cowork-egress-rs-1}; URL=${CONF
 [ -n "$GATE" ] && [ -f "$GATE" ] || { echo switch_error=conf_gate_missing; exit 64; }
 ENV=$A/config/.env; UP=$A/tools/preflight/up.sh; KD=$A/egress-control; BASE=$C/docker-compose.yml; OVR=$C/docker-compose.override.yml
 AK=${CONF_WEB_ANCHOR_KEY:-NOEVIA_RUST_STATS}; ANCHOR_RE="^      $AK: "
+# #3231: an unreadable .env fails closed with env_unreadable (never echoes contents).
+kit_env_readable "$ENV" || { echo "switch_error=env_unreadable (the live .env cannot be read; nothing changed)"; exit 64; }
 # #3200: a held switch (held-switches.txt) is never SET by a forward run; removing one stays possible (ROLLBACK=1).
 if [ "$R" != 1 ]; then
   kit_held_keys "$HERE/held-switches.txt" >/dev/null || { echo switch_error=held_table_unreadable; exit 64; }
@@ -127,6 +129,7 @@ for ((i = 0; i < NKEYS; i++)); do
     fi
     [ "$oc" = 1 ] || echo "NOTE the override has $oc line(s) for $k (expected 1): allowed for a rollback"
   fi
+  # #3230: switch.sh only edits .env and override.yml; if the key is in base docker-compose.yml, see README.md manual undo.
   [ "$(grep -c -- "$k" "$BASE" || true)" = 0 ] || die key_in_base_compose
 done
 # #3208: no forward flip while another switch in the live .env holds a value its row does not allow (0, true, on, " 1"): the

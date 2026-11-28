@@ -658,7 +658,12 @@ async fn run_planned(call: Call, plan: Plan, mcp_ctx: McpContext) -> Ended {
     let ticket = match admission {
         // A poisoned owner answers nothing: not run.
         None => return ended(Ran::Aborted),
-        Some(Admission::Refused) => return ended(Ran::Refused),
+        Some(Admission::Refused) => {
+            if run.grant.is_some() {
+                chat_grants::log_redeem("native", "refused", "admission_refused");
+            }
+            return ended(Ran::Refused);
+        }
         Some(Admission::Unavailable) => return ended(Ran::Unavailable),
         Some(Admission::Aborted) => return ended(Ran::Aborted),
         Some(Admission::Proceed { grant }) => grant,
@@ -672,6 +677,7 @@ async fn run_planned(call: Call, plan: Plan, mcp_ctx: McpContext) -> Ended {
         let Ok(binding) =
             serde_json::from_str::<serde_json::Value>(&chat_turn::js::stringify(&g.binding))
         else {
+            chat_grants::log_redeem("native", "refused", "invalid_binding");
             return ended(Ran::Refused);
         };
         match chat_grants::redeem(&app, &data_dir, &user, &g.chat, &g.scope, &binding, ticket).await
