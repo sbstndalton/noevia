@@ -138,6 +138,21 @@ y="$work/y"; mkdir -p "$y"; tar -xzf "$out/noevia-release-$rsha.tar.gz" -C "$y" 
 check "remote repo root becomes web/, refs record the pinned sha" \
   'grep -qx remote "$y/web/src/main.tsx" && grep -qx "NOEVIA_WEB_SHA=$ref" "$y/release-refs"'
 
+# #3157: a pinned archive over a ceiling is refused before anything is extracted, with the checksum still
+# required. The ceilings can be lowered (only) through NOEVIA_RELEASE_*; the download asks curl to stop at the
+# compressed ceiling too.
+check "the codeload fetch caps the download at the compressed ceiling" 'grep -q -- "--max-filesize 268435456 " "$work/curl-calls"'
+for lim in "NOEVIA_RELEASE_TGZ_MAX_BYTES=100:compressed bytes" "NOEVIA_RELEASE_TAR_MAX_BYTES=1024:expanded bytes" \
+           "NOEVIA_RELEASE_TAR_MAX_MEMBERS=1:members"; do
+  rm -f "$out/noevia-release-$rsha.tar.gz"
+  env "${lim%%:*}" PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$rsha" "$out" >/dev/null 2>"$work/err"; rc=$?
+  check "#3157: ${lim%%:*} refuses the pinned web archive (${lim#*:})" \
+    '[ $rc -ne 0 ] && grep -q "noevia-web tarball at $ref is over the release archive limit of [0-9]* ${lim#*:}" "$work/err" && [ ! -f "$out/noevia-release-$rsha.tar.gz" ]'
+done
+env NOEVIA_RELEASE_TGZ_MAX_BYTES=99999999999 NOEVIA_RELEASE_TAR_MAX_MEMBERS=lots PATH="$work/bin:$PATH" \
+  bash "$repo/deploy/tools/assemble-release.sh" "$rsha" "$out" >/dev/null 2>"$work/err"; rc=$?
+check "#3157: a raised or malformed ceiling is ignored, so the same archive assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$rsha.tar.gz" ]'
+
 printf 'NOEVIA_WEB_REF=%s\nNOEVIA_WEB_SHA256=%064d\nNOEVIA_CORE_REF=self\n' "$ref" 0 > "$repo/release/versions.lock"
 g commit -qam badsum; bsha="$(g rev-parse --short HEAD)"
 PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$bsha" "$out" >/dev/null 2>"$work/err"; rc=$?
@@ -1391,6 +1406,44 @@ printf "[meta]\nnote = '''\n[[route]]\nswitch = \"X\"\n'''\n\n[[route]]\npath = 
 try_routes triple-in-meta < "$work/t.toml"
 check "#2096: ...and in another table, where it could hide a header" 'unreadable && grep -q "multi-line strings are not read" "$work/err"'
 
+# #3139: the routes.toml reader is plain POSIX awk. mawk 1.3.4 20200120 (the awk of the N5 builder) refused every
+# [[route]] header, because its regex engine never matched a group repeated zero times there. The reader is run on
+# its own under every awk this host has (mawk, gawk, busybox, original-awk, the default awk), plus any listed in
+# NOEVIA_TEST_AWKS (space-separated paths, e.g. an old mawk), and must read the same headers the same way.
+eval "$(sed -n '/^routes_toml() {$/,/^}$/p' "$here/assemble-release.sh")"
+rt_awks=""
+for a in mawk gawk busybox original-awk nawk awk ${NOEVIA_TEST_AWKS:-}; do
+  p="$(command -v "$a" 2>/dev/null)" || continue
+  case " $rt_awks " in *" $p "*) continue ;; esac
+  rt_awks="$rt_awks $p"
+done
+mkdir -p "$work/rt-ok"
+printf '[[route]]\npath = "/a"\nowner = "rust"\nmethods = ["GET"]\n\n[meta]\nx = 1\n[section.sub]\ny = 2\n' > "$work/rt-ok/plain.toml"
+printf '[[ route ]]\npath = "/a"\nowner = "rust"\nmethods = ["GET"]\n[ section . sub . deep ]  # spaced\n[\tmeta\t]\t\n[[x.y]]\n' > "$work/rt-ok/spaced.toml"
+printf '[[route]]\npath = "/a"\nowner = "rust"\nmethods = ["GET"]\n[[route]]  # second\npath = "/b"\nswitch = "S"\n' > "$work/rt-ok/two.toml"
+rt_bad=('[]' '[[]]' '[a..b]' '[.a]' '[a.]' '[a b]' '[[route]' '[a]]' '[a]x' '[["route"]]' '[route.sub]' '[[route.sub]]' '[route]' '[a-b.c_d]]]' '[a#]' '[ ]')
+for a in $rt_awks; do
+  mkdir -p "$work/rt-bin"; ln -sf "$a" "$work/rt-bin/awk"
+  [ "$(basename "$a")" = busybox ] && { printf '#!/bin/sh\nexec %s awk "$@"\n' "$a" > "$work/rt-bin/awk.sh"; rm -f "$work/rt-bin/awk"; mv "$work/rt-bin/awk.sh" "$work/rt-bin/awk"; chmod +x "$work/rt-bin/awk"; }
+  case "$(basename "$a")" in
+    busybox) an="$a (busybox awk)" ;;
+    *) an="$a ($("$a" -W version 2>&1 </dev/null | head -1 | cut -c1-30))" ;;
+  esac
+  PATH="$work/rt-bin:$PATH" routes_toml "$work/rt-ok/plain.toml" > "$work/rt.out" 2> "$work/rt.err"; rc=$?
+  check "#3139 [$an]: [[route]] and [section.sub] headers are read" '[ $rc -eq 0 ] && [ "$(cat "$work/rt.out")" = "$(printf "/a\trust\t-\tGET")" ]'
+  PATH="$work/rt-bin:$PATH" routes_toml "$work/rt-ok/spaced.toml" > "$work/rt.out" 2> "$work/rt.err"; rc=$?
+  check "#3139 [$an]: spaced, tabbed and commented headers are read" '[ $rc -eq 0 ] && [ "$(cat "$work/rt.out")" = "$(printf "/a\trust\t-\tGET")" ]'
+  PATH="$work/rt-bin:$PATH" routes_toml "$work/rt-ok/two.toml" > "$work/rt.out" 2> "$work/rt.err"; rc=$?
+  check "#3139 [$an]: two [[route]] tables give two rows" '[ $rc -eq 0 ] && [ "$(cat "$work/rt.out")" = "$(printf "/a\trust\t-\tGET\n/b\t-\tS\t-")" ]'
+  rt_wrong=""
+  for h in "${rt_bad[@]}"; do
+    printf '%s\npath = "/a"\n' "$h" > "$work/rt-bad.toml"
+    PATH="$work/rt-bin:$PATH" routes_toml "$work/rt-bad.toml" > "$work/rt.out" 2> "$work/rt.err"; rc=$?
+    { [ $rc -eq 2 ] && grep -q '^line 1: ' "$work/rt.err"; } || rt_wrong="$rt_wrong $h"
+  done
+  check "#3139 [$an]: malformed headers are refused naming line 1 (wrong:${rt_wrong:- none})" '[ -z "$rt_wrong" ]'
+done
+check "#3139: at least one awk was exercised" '[ -n "$rt_awks" ]'
 
 # Slice7 exact declarations/exports, real delegation/refusal, method and owner matrix.
 mkdir -p "$rz/crates/server-projects/src" "$rz/bins/noevia-server/src" "$w/server/routes"

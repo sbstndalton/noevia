@@ -617,21 +617,32 @@ test('per-task cap 1: a second tunnel for the same task gets 429, another task i
 });
 
 test('an idle tunnel closes after the tunnel idle timeout, logged with its task; traffic keeps it open', async () => {
-  const { p, log, port, stop } = await tunnelProxy({ tunnelIdleMs: 200 });
+  // #3152: timers on a loaded host fire late, never early. So the timeout is 1 s against traffic every 50 ms
+  // (a stall would have to last 950 ms to close a busy tunnel), and the idle check is a lower bound measured
+  // from the last write itself, not from a later moment that a slow timer could push back.
+  const idleMs = 1000;
+  const { p, log, port, stop } = await tunnelProxy({ tunnelIdleMs: idleMs });
   const { token } = p.grant({ taskId: 't-idle', domains: ['example.com'] });
   try {
     const busy = await rawConnect(port, 'example.com', basic(token));
     assert.equal(busy.status, 200);
-    let busyClosed = false; busy.socket.on('close', () => { busyClosed = true; });
-    // 400 ms of traffic every 50 ms: longer than the timeout, never idle for it.
-    for (let i = 0; i < 8; i++) { busy.socket.write('x'); await new Promise((r) => setTimeout(r, 50)); }
-    assert.equal(busyClosed, false, 'a tunnel with traffic stays open');
-    const started = Date.now();
-    await until(() => busyClosed, 3000);
-    assert.ok(Date.now() - started >= 150, 'it closes only after being idle');
+    let closedAt = 0; busy.socket.on('close', () => { closedAt = Date.now(); });
+    // 1.5 s of traffic every 50 ms: longer than the timeout, never idle for it.
+    let lastWrite = 0; let longestGap = 0;
+    const until1500 = Date.now() + 1500;
+    while (Date.now() < until1500) {
+      const t = Date.now();
+      if (lastWrite) longestGap = Math.max(longestGap, t - lastWrite);
+      busy.socket.write('x'); lastWrite = t;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(closedAt, 0, `a tunnel with traffic stays open (longest gap between writes ${longestGap} ms)`);
+    await until(() => closedAt !== 0, 5000);
+    // The proxy sees each write after it is sent, so its idle timer starts no earlier than lastWrite.
+    assert.ok(closedAt - lastWrite >= idleMs - 20, `it closes only after being idle (${closedAt - lastWrite} ms)`);
     const entry = log.find((e) => e.event === 'egress.tunnel_idle');
     assert.equal(entry?.taskId, 't-idle');
-    assert.equal(entry?.idleMs, 200);
+    assert.equal(entry?.idleMs, idleMs);
     await until(() => p.openCounts().connections === 0 && Object.keys(p.openCounts().byTask).length === 0);
   } finally { await stop(); }
 });
