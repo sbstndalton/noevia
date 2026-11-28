@@ -180,7 +180,7 @@ async fn native_download_tracker_handles_pull_status_sse_and_zero_node_calls() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn model_state_forget_switch_skips_node_bridge_when_on_and_calls_when_off() {
+async fn model_state_forget_switch_tells_a_live_node_both_on_and_off() {
     let d = tempfile::tempdir().unwrap();
     seed(d.path());
 
@@ -220,7 +220,7 @@ async fn model_state_forget_switch_skips_node_bridge_when_on_and_calls_when_off(
     assert_eq!(body["nodeCleared"], true);
     assert_eq!(forget_hits.load(Ordering::SeqCst), 1);
 
-    // ON: clears front local state with 0 Node calls.
+    // ON (#3301): the front clears its own copy AND still tells the live Node, which confirms.
     let f_on = front_env(
         d.path(),
         true,
@@ -241,12 +241,177 @@ async fn model_state_forget_switch_skips_node_bridge_when_on_and_calls_when_off(
     )
     .await;
     assert_eq!(st, 200, "{body}");
-    assert_eq!(body["nodeCleared"], false);
+    assert_eq!(
+        body["nodeCleared"], true,
+        "#3301: a live Node is cleared when ON"
+    );
     assert_eq!(
         forget_hits.load(Ordering::SeqCst),
-        1,
-        "must not call Node /internal/model-state/forget when ON"
+        2,
+        "ON must still tell a live Node through /internal/model-state/forget"
     );
+}
+
+fn forget_on_env(upstream: String) -> Vec<(&'static str, String)> {
+    vec![
+        ("NOEVIA_LEGACY_UPSTREAM", upstream),
+        ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()),
+        ("NOEVIA_RUST_MODEL_STATE_FORGET", "1".into()),
+    ]
+}
+
+async fn forget(f: &Front, extra: &str, body: &[u8]) -> (u16, String, String) {
+    raw_text(f.store, "POST", "/v1/model-state/forget", "", extra, body).await
+}
+
+/// sbstndalton/noevia#3301: with the switch ON and Node live, Node gets exactly the internal call it accepts
+/// (POST, the per-start secret in the store-token header, one name), confirms it, and the reply carries
+/// `nodeCleared: true` and no secret.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn issue_3301_forget_on_clears_a_live_node_over_the_authenticated_bridge() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let node = upstream().await;
+    node.set(|r| {
+        if r.path == "/internal/model-state/forget" && r.method == "POST" {
+            return reply("200 OK", r#"{"ok":true}"#);
+        }
+        reply("404 Not Found", "{}")
+    });
+    let f = front_env(d.path(), true, &forget_on_env(node.base())).await;
+    f.app.config.maint.adopt_last_loaded("qa-chat");
+    let store_hdrs = format!("X-Noevia-Store-Token: {STORE_TOKEN}\r\n");
+    let (st, head, body) = forget(&f, &store_hdrs, br#"{"name":"qa-chat"}"#).await;
+    assert_eq!(st, 200, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v, json!({"lastLoadedCleared": true, "nodeCleared": true}));
+    assert_eq!(f.app.config.maint.last_loaded(), None);
+    assert!(!body.contains(STORE_TOKEN) && !head.contains(STORE_TOKEN));
+
+    let seen: Vec<_> = node
+        .seen()
+        .into_iter()
+        .filter(|r| r.path == "/internal/model-state/forget")
+        .collect();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].method, "POST");
+    assert_eq!(
+        seen[0].header("x-noevia-store-token").as_deref(),
+        Some(STORE_TOKEN)
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&seen[0].body).unwrap(),
+        json!({"name": "qa-chat"})
+    );
+}
+
+/// #3301: a Node that refuses (503) or does not answer within the bound is `nodeCleared: false`, and the
+/// forget still succeeds with the front's own copy cleared.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn issue_3301_forget_on_failing_or_silent_node_is_uncleared_but_succeeds() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let node = upstream().await;
+    node.set(|_| {
+        reply(
+            "503 Service Unavailable",
+            r#"{"error":"Model state is unavailable."}"#,
+        )
+    });
+    let f = front_env(d.path(), true, &forget_on_env(node.base())).await;
+    let store_hdrs = format!("X-Noevia-Store-Token: {STORE_TOKEN}\r\n");
+
+    f.app.config.maint.adopt_last_loaded("qa-chat");
+    let (st, _, body) = forget(&f, &store_hdrs, br#"{"name":"qa-chat"}"#).await;
+    assert_eq!(st, 200, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v, json!({"lastLoadedCleared": true, "nodeCleared": false}));
+
+    // A Node that accepts the connection but never answers: bounded, never the 5 s OFF wait or longer.
+    node.hold();
+    f.app.config.maint.adopt_last_loaded("qa-chat");
+    let t0 = std::time::Instant::now();
+    let (st, _, body) = forget(&f, &store_hdrs, br#"{"name":"qa-chat"}"#).await;
+    let took = t0.elapsed();
+    node.release();
+    assert_eq!(st, 200, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v, json!({"lastLoadedCleared": true, "nodeCleared": false}));
+    assert!(
+        took < std::time::Duration::from_millis(4_000),
+        "bounded wait, took {took:?}"
+    );
+}
+
+/// #3301 Node-off: nothing listens on Node's address. The forget succeeds at once with `nodeCleared:
+/// false`, and once Node is provably absent (node_presence.rs) it is not asked at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn issue_3301_forget_on_with_node_off_succeeds_uncleared() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let closed = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap()
+    };
+    let f = front_env(d.path(), true, &forget_on_env(format!("http://{closed}"))).await;
+    let store_hdrs = format!("X-Noevia-Store-Token: {STORE_TOKEN}\r\n");
+    for round in 0..2 {
+        f.app.config.maint.adopt_last_loaded("qa-chat");
+        let t0 = std::time::Instant::now();
+        let (st, _, body) = forget(&f, &store_hdrs, br#"{"name":"qa-chat"}"#).await;
+        assert_eq!(st, 200, "round {round}: {body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v, json!({"lastLoadedCleared": true, "nodeCleared": false}));
+        assert!(t0.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(f.app.config.maint.last_loaded(), None);
+        if round == 0 {
+            // Let the sampler the first call started prove the absence (SETTLE 2.5 s).
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !f.app.config.node_presence.proven_absent().await {
+                assert!(std::time::Instant::now() < end, "Node never proven absent");
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
+    }
+}
+
+/// #3301 security boundary: a caller without the store secret (or with a wrong one) cannot reach the
+/// forget and so cannot make the front call Node's internal clear; the switch adds no new entry point.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn issue_3301_forget_on_unauthenticated_caller_cannot_reach_node_clear() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let node = upstream().await;
+    node.set(|r| {
+        if r.path == "/internal/model-state/forget" {
+            return reply("200 OK", r#"{"ok":true}"#);
+        }
+        reply("404 Not Found", r#"{"error":"Not found"}"#)
+    });
+    let f = front_env(d.path(), true, &forget_on_env(node.base())).await;
+    f.app.config.maint.adopt_last_loaded("qa-chat");
+    for extra in [
+        String::new(),
+        "X-Noevia-Store-Token: synthetic-wrong-token-0123456789abcdef\r\n".to_owned(),
+    ] {
+        let (st, head, body) = forget(&f, &extra, br#"{"name":"qa-chat"}"#).await;
+        assert_ne!(st, 200, "{body}");
+        assert!(!body.contains(STORE_TOKEN) && !head.contains(STORE_TOKEN));
+    }
+    // The public listener has no such route: it is only relayed to Node as an ordinary path, never as the
+    // internal clear (and Node answers it 404).
+    let (st, _, body) = raw_text(
+        f.addr,
+        "POST",
+        "/v1/model-state/forget",
+        "",
+        "",
+        br#"{"name":"qa-chat"}"#,
+    )
+    .await;
+    assert_ne!(st, 200, "{body}");
+    assert_eq!(node.count("/internal/model-state/forget"), 0);
+    assert_eq!(f.app.config.maint.last_loaded().as_deref(), Some("qa-chat"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

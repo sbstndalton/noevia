@@ -721,11 +721,18 @@ async function run() {
     });
     await new Promise((r) => setTimeout(r, 80));
     const dlListAfterOn = await httpReq(`${dlOn.base}/api/models/downloads`, { headers: adminHeaders });
+    // #3301: Node's own LAST_LOADED_MODEL names the model; the ON forget must clear it through the bridge.
+    modelService.clearLastLoadedModel(modelService.lastLoadedModel());
+    await modelService.installedFacts({ ids: [], scan: false, firstLoaded: 'chat-small' });
+    assert.equal(modelService.lastLoadedModel(), 'chat-small', 'Node must hold chat-small before the ON forget');
+    const forgetCallsBeforeOn = nodeSeen.filter((r) => r.path === '/internal/model-state/forget').length;
     const forgetOn = await httpReq(`${dlOn.storeBase}/v1/model-state/forget`, {
       method: 'POST',
       headers: { 'X-Noevia-Store-Token': STORE_TOKEN, 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: 'chat-small' }),
     });
+    const nodeLastLoadedAfterOn = modelService.lastLoadedModel();
+    const forgetCallsOn = nodeSeen.filter((r) => r.path === '/internal/model-state/forget').slice(forgetCallsBeforeOn);
 
     // Also run all Slice B endpoints on this ON instance so nodeSeen proves 0 calls across ALL of them!
     await httpReq(`${dlOn.base}/api/models/idle-unload`, { headers: adminHeaders });
@@ -746,7 +753,10 @@ async function run() {
     assert.deepEqual(dlListInitOn.body, dlListInitOff.body, 'initial downloads (restart recovery) mismatch');
     assert.deepEqual(dlListAfterOn.body, dlListAfterOff.body, 'post-pull downloads (SSE + rejected + active) mismatch');
     assert.equal(forgetOn.status, 200);
-    assert.equal(forgetOn.body.nodeCleared, false, 'NOEVIA_RUST_MODEL_STATE_FORGET=1 must skip /internal/model-state/forget (nodeCleared=false)');
+    assert.equal(forgetOn.body.nodeCleared, true, '#3301: NOEVIA_RUST_MODEL_STATE_FORGET=1 with Node live must clear Node (nodeCleared=true)');
+    assert.equal(nodeLastLoadedAfterOn, null, "#3301: Node's LAST_LOADED_MODEL must be cleared by the ON forget");
+    assert.equal(forgetCallsOn.length, 1, '#3301: exactly one Node model-state/forget call when ON');
+    assert.deepEqual(JSON.parse(forgetCallsOn[0].body), { name: 'chat-small' });
 
     // Two-way state-file compatibility check: read Rust-written native-downloads-*.json with Node!
     const rustFileRaw = JSON.parse(fs.readFileSync(downloadStatePath, 'utf8'));
@@ -769,12 +779,11 @@ async function run() {
       r.path === '/internal/inference-machines/ready' ||
       r.path === '/internal/model-downloads-read/facts' ||
       r.path === '/internal/models/downloads/requested' ||
-      r.path === '/internal/models/downloads/rejected' ||
-      r.path === '/internal/model-state/forget'
+      r.path === '/internal/models/downloads/rejected'
     );
     assert.equal(forbidden.length, 0, `Expected 0 Node bridge calls when ON, saw: ${JSON.stringify(forbidden)}`);
 
-    console.log('ORACLE PASS: Slice B + #3280 + 15s stale + Slice C (downloads tracker + model-state forget + two-way disk format + 0 Node bridge calls by body) verified.');
+    console.log('ORACLE PASS: Slice B + #3280 + 15s stale + Slice C (downloads tracker + model-state forget clears a live Node #3301 + two-way disk format + 0 other Node bridge calls by body) verified.');
   } finally {
     for (const fn of cleanup) { try { await fn(); } catch { /* ignore */ } }
     fs.rmSync(tmpDir, { recursive: true, force: true });

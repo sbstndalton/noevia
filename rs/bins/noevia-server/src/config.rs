@@ -194,7 +194,8 @@ pub struct Config {
     /// Strict: unset, empty or `0` is off; `1` is on; any other value refuses startup.
     pub download_tracker_native: bool,
     /// NOEVIA_RUST_MODEL_STATE_FORGET=1: `forget_model` clears the front's local `last_loaded`
-    /// and identity caches without calling Node's `/internal/model-state/forget` bridge.
+    /// and identity caches, then tells Node through `/internal/model-state/forget` only while Node
+    /// is not provably absent, with a short bound (#3301).
     /// Strict: unset, empty or `0` is off; `1` is on; any other value refuses startup.
     pub model_state_forget_native: bool,
     /// NOEVIA_RUST_FRAMING_SETTINGS=1: the front answers GET and PUT /api/admin/framing-settings
