@@ -281,3 +281,45 @@ test('legacy parity: chat search, pin, rename, move, export, archive and delete;
   const chat = fs.readFileSync(path.join(V2, 'surfaces', 'Chat.tsx'), 'utf8');
   for (const label of ['Copy chat', 'Export chat as Markdown', "'Unpin chat' : 'Pin chat'"]) assert.ok(chat.includes(label), label);
 });
+
+// Round 2 (2026-11-28): Agent Workspace Mode, away summary, AG-UI cards, parity fixes.
+test('Agent Workspace Mode: three presets, normalized, default Briefing Hub, picked in Settings → Layout', () => {
+  const { AGENT_MODES, DEFAULT_LAYOUT, normalizeLayout } = layoutModel();
+  assert.deepEqual(AGENT_MODES.map((m) => m.id), ['briefing', 'stream', 'console']);
+  assert.deepEqual(AGENT_MODES.map((m) => m.label), ['Briefing Hub', 'Minimal Stream', 'Operator Console']);
+  assert.equal(DEFAULT_LAYOUT.agentMode, 'briefing');
+  assert.equal(normalizeLayout({ agentMode: 'console' }).agentMode, 'console');
+  assert.equal(normalizeLayout({ agentMode: 'bogus' }).agentMode, 'briefing');
+  const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsDialog.tsx'), 'utf8');
+  assert.match(settings, /<Section title="Agent workspace mode"[\s\S]*<AgentModePicker value=\{layout\.agentMode\}/);
+  assert.match(settings, /role="radiogroup" aria-label="Agent workspace mode"/);
+  const agents = fs.readFileSync(path.join(V2, 'surfaces', 'Agents.tsx'), 'utf8');
+  assert.match(agents, /if \(mode === 'stream'\)[\s\S]*<StreamView/);
+  assert.match(agents, /if \(mode === 'console'\)[\s\S]*<ConsoleView/);
+  assert.match(agents, /setLayout\(\{ \.\.\.layout, agentMode: m\.id \}\)/, 'header switcher writes the same setting');
+  assert.match(agents, /<BackgroundDots/);
+  for (const pane of ['Sessions', 'Workspace', 'Live tool calls']) assert.ok(agents.includes(pane), pane);
+  assert.match(agents, /Back to \{mode === 'stream' \? 'stream' : 'console'\}/, 'Tasks/Outputs/Access stay reachable in every mode');
+});
+
+test('Briefing Hub opens with what matters: away summary, approvals first, diff and gate cards', () => {
+  const agents = fs.readFileSync(path.join(V2, 'surfaces', 'Agents.tsx'), 'utf8');
+  assert.match(agents, /While you were away/);
+  assert.match(agents, /aria-label="Needs you" role="feed"[\s\S]*aria-label="Proactive updates" role="feed"/);
+  assert.match(agents, /\{item\.diff && <DiffBlock diff=\{item\.diff\} \/>\}/);
+  assert.match(agents, /\{item\.browser && <Button[^>]*>.*Open in Remote Browser/, 'remote browser only where it is needed');
+  assert.match(agents, /Open the gate/);
+  const mock = fs.readFileSync(path.join(V2, 'data', 'mock.ts'), 'utf8');
+  assert.match(mock, /state: 'gate'/);
+  assert.match(mock, /diff: VAULT_DIFF/);
+});
+
+test('parity: Stop generating, global shortcuts, one Search chats button in the rail', () => {
+  const composer = fs.readFileSync(path.join(V2, 'components', 'Composer.tsx'), 'utf8');
+  assert.match(composer, /aria-label="Stop generating" onClick=\{onStop\}/);
+  assert.match(fs.readFileSync(path.join(V2, 'surfaces', 'Chat.tsx'), 'utf8'), /streaming=\{streaming\} onStop=\{stop\}/);
+  const shell = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
+  assert.match(shell, /k === 'k'[\s\S]*RAIL_SEARCH_EVENT[\s\S]*k === ','[\s\S]*setSettingsOpen\(true\)[\s\S]*k === 'o' && e\.shiftKey/);
+  const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
+  assert.equal(rail.match(/aria-label="Search chats"/g).length, 1);
+});

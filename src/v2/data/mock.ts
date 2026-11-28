@@ -224,6 +224,8 @@ export type FeedItem =
   | {
     id: string; kind: 'approval'; channel: string; when: string; title: string; agent: string;
     action: string; detail: string; browser?: boolean;
+    /** A diff to approve (AG-UI style inline diff card) instead of a bare tool call. */
+    diff?: { file: string; lines: { kind: 'same' | 'add' | 'del'; text: string }[] };
   };
 
 export const FEED: FeedItem[] = [
@@ -263,6 +265,56 @@ export const FEED: FeedItem[] = [
     body: 'Split problem set 7 into three 40-minute sessions before Monday.',
     links: [{ id: 't4', title: 'Chemistry problem set 7 study plan', state: 'queued' }],
   },
+  {
+    id: 'f7', kind: 'approval', channel: 'server-management', when: '08:31', title: 'Update the KV offload note',
+    agent: 'Researcher', action: 'edit HomeLab/pages/kv-offload.md', detail: 'Two lines added from last night’s soak results.',
+    diff: VAULT_DIFF,
+  },
+];
+
+/** "While you were away": what happened since the last visit (the away summary). */
+export const AWAY = {
+  since: '23:10 yesterday',
+  stats: [
+    { id: 'done', label: 'finished', value: 3 },
+    { id: 'outputs', label: 'new outputs', value: 4 },
+    { id: 'needs', label: 'need you', value: 4 },
+  ],
+  lines: [
+    'Overnight soak on MS02 finished clean; the report is in Outputs.',
+    'Backup drill passed; nothing to do.',
+    'Researcher wants to edit one vault note and needs a sign-in on the course site.',
+  ],
+};
+
+/** n8n-style flow for the HomeLab summary run: every write sits behind an approval gate. */
+export type FlowStepState = 'done' | 'running' | 'gate' | 'pending';
+export const RUN_FLOW: { id: string; label: string; detail: string; state: FlowStepState }[] = [
+  { id: 's1', label: 'Read', detail: '6 changed notes', state: 'done' },
+  { id: 's2', label: 'Search', detail: 'SearXNG · 2 queries', state: 'done' },
+  { id: 's3', label: 'Draft', detail: 'summary page', state: 'running' },
+  { id: 's4', label: 'Your approval', detail: 'before any write', state: 'gate' },
+  { id: 's5', label: 'Write', detail: 'weekly-2026-48.md', state: 'pending' },
+];
+
+/** Live tool log for the selected run (Operator Console middle pane). */
+export const TOOL_LOG = [
+  { id: 'l1', at: '08:28:02', tool: 'vault.read', arg: 'pages/kv-offload.md', ok: true },
+  { id: 'l2', at: '08:28:04', tool: 'vault.read', arg: 'pages/MS02.md', ok: true },
+  { id: 'l3', at: '08:28:31', tool: 'web.search', arg: '"llama.cpp --fit"', ok: true },
+  { id: 'l4', at: '08:29:10', tool: 'vault.diff', arg: 'pages/kv-offload.md (+2 −1)', ok: true },
+  { id: 'l5', at: '08:29:12', tool: 'approval.request', arg: 'edit kv-offload.md', ok: false },
+];
+
+/** The agents' shared workspace (Operator Console right pane): folders of files with previews. */
+export interface WorkspaceFile { path: string; kind: 'md' | 'sh' | 'json' | 'log'; size: string; preview: string }
+export const WORKSPACE: WorkspaceFile[] = [
+  { path: 'HomeLab/pages/weekly-2026-48.md', kind: 'md', size: '1.3 KB', preview: '# Week 48\n- KV offload notes updated\n- Router presets sealed for Flash-Next\n- Backup drill passed' },
+  { path: 'HomeLab/pages/kv-offload.md', kind: 'md', size: '0.6 KB', preview: VAULT[0].body },
+  { path: 'HomeLab/scripts/restore-drill.sh', kind: 'sh', size: '0.4 KB', preview: '#!/usr/bin/env bash\nset -euo pipefail\n# pick 3 random files and verify hashes' },
+  { path: 'runs/r1/plan.json', kind: 'json', size: '0.2 KB', preview: '{\n  "steps": ["read", "search", "draft", "approve", "write"]\n}' },
+  { path: 'runs/r1/tools.log', kind: 'log', size: '2.1 KB', preview: '08:28:02 vault.read pages/kv-offload.md ok\n08:28:31 web.search "llama.cpp --fit" ok' },
+  { path: 'School/chem/ps7-plan.md', kind: 'md', size: '0.3 KB', preview: 'Session 1: stoichiometry\nSession 2: equilibria\nSession 3: review' },
 ];
 
 export interface AgentTask {

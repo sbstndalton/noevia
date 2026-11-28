@@ -29,6 +29,14 @@ export const DENSITY = [
   { id: 'compact', label: 'Compact' },
 ] as const;
 
+/** Agent Workspace Mode: how the Agents surface is laid out (choose-your-own-style preset). */
+export const AGENT_MODES = [
+  { id: 'briefing', label: 'Briefing Hub', hint: 'Opens with what matters: away summary, approvals, channels and task chips' },
+  { id: 'stream', label: 'Minimal Stream', hint: 'One quiet stream; background work shows as small status dots' },
+  { id: 'console', label: 'Operator Console', hint: 'Three panes: sessions, the live subagent run tree, workspace files with previews' },
+] as const;
+export type AgentMode = (typeof AGENT_MODES)[number]['id'];
+
 export type Layout = {
   rail: RailEntry[];
   modeSwitch: (typeof MODE_SWITCH)[number]['id'];
@@ -36,6 +44,7 @@ export type Layout = {
   quickPills: (typeof SHOW_HIDE)[number]['id'];
   inspector: (typeof INSPECTOR_DEFAULT)[number]['id'];
   density: (typeof DENSITY)[number]['id'];
+  agentMode: AgentMode;
 };
 
 export const DEFAULT_LAYOUT: Layout = {
@@ -45,6 +54,7 @@ export const DEFAULT_LAYOUT: Layout = {
   quickPills: 'show',
   inspector: 'auto',
   density: 'comfortable',
+  agentMode: 'briefing',
 };
 
 const pick = <T extends string>(options: readonly { id: T }[], value: unknown, fallback: T): T =>
@@ -70,6 +80,7 @@ export function normalizeLayout(stored: unknown): Layout {
     quickPills: pick(SHOW_HIDE, s.quickPills, DEFAULT_LAYOUT.quickPills),
     inspector: pick(INSPECTOR_DEFAULT, s.inspector, DEFAULT_LAYOUT.inspector),
     density: pick(DENSITY, s.density, DEFAULT_LAYOUT.density),
+    agentMode: pick(AGENT_MODES, s.agentMode, DEFAULT_LAYOUT.agentMode),
   };
 }
 
