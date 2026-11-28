@@ -89,17 +89,26 @@ const ragRec = { ...rag, filesContext: (...a) => {
 const tb = toolboxesLib.createToolboxes({ mcpBoxes: () => [], offered: () => true, prefill: { budgetFor: () => null, rateFor: () => null } });
 const coreBox = tb.allToolboxes()[0];
 const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
-const H1 = 'a'.repeat(64), H2 = 'b'.repeat(64);
-const ASSETS = [
+const H1 = 'a'.repeat(64), H2 = 'b'.repeat(64), H3 = 'c'.repeat(64), H4 = 'd'.repeat(64);
+const BASE_ASSETS = [
   { id: 'img-png', name: 'pixel.png', mime: 'image/png', bytes: PIXEL.length, sourceName: 'pixel.png' },
   { id: 'img-link', name: 'link.png', mime: 'image/png', bytes: 9, sourceName: 'link.png' },
   { id: '../qa-outside-secret.txt', name: 'traversal.png', mime: 'image/png' },
 ];
+const EXTRA_INDEXED_ASSETS = [
+  { id: 'img-chart', name: 'chart.png', mime: 'image/png', bytes: PIXEL.length, sourceName: 'chart.png' },
+  { id: 'img-diagram', name: 'diagram.png', mime: 'image/png', bytes: PIXEL.length, sourceName: 'diagram.png' },
+];
+const ASSETS = INDEXED ? [...BASE_ASSETS, ...EXTRA_INDEXED_ASSETS] : BASE_ASSETS;
 const ALL_FILES = [
   { name: 'notes.md', content: 'QA notes: the garden gate is green.' },
   { name: 'big.md', content: 'QA large line about the shed.\n'.repeat(160) },
   { name: 'pixel.png', content: '', attachment: { id: H1, bytes: PIXEL.length, group: 'Images', state: 'ready', assetId: 'img-png' } },
   { name: 'link.png', content: '', attachment: { id: H2, bytes: 9, group: 'Images', state: 'ready', assetId: 'img-link' } },
+  ...(INDEXED ? [
+    { name: 'chart.png', content: '', attachment: { id: H3, bytes: PIXEL.length, group: 'Images', state: 'ready', assetId: 'img-chart' } },
+    { name: 'diagram.png', content: '', attachment: { id: H4, bytes: PIXEL.length, group: 'Images', state: 'ready', assetId: 'img-diagram' } },
+  ] : []),
 ];
 const FILES = INDEXED ? ALL_FILES.filter((f) => f.name !== 'big.md') : ALL_FILES;
 const project = (assets, kind) => ({ id: 'pa', name: 'QA mm', routing: kind === 'code' ? 'auto' : 'manual', ...(kind === 'code' ? {} : { model: 'good' }), toolsMode: 'manual', toolboxes: [], files: FILES, assets });
@@ -114,14 +123,23 @@ function workspace(name, projects) {
   fs.writeFileSync(path.join(ws, 'project-assets', 'qa-outside-secret.txt'), 'QA-SECRET');
   fs.writeFileSync(path.join(assetDir, 'img-png'), PIXEL);
   fs.symlinkSync(path.join(ws, 'qa-outside-secret.txt'), path.join(assetDir, 'img-link'));
+  if (INDEXED) {
+    fs.writeFileSync(path.join(assetDir, 'img-chart'), PIXEL);
+    fs.writeFileSync(path.join(assetDir, 'img-diagram'), PIXEL);
+  }
   return ws;
 }
-// The index core's own writers make: the notes as text, the two images as image vectors.
+// The index core's own writers make: the notes as text, and several (4 > RAG_IMAGE_TOP_K=2) images as image vectors.
 async function buildIndex() {
   await rag.indexProjectFile('pa', 'notes.md', FILES[0].content, USER_ID);
   const img = (file, label, assetId) => ({ file, hash: `img:${crypto.createHash('sha256').update(label).digest('hex')}`, label, meta: { source: file, assetId }, part: () => ({ type: 'image_url', image_url: { url: `data:image/png;base64,${Buffer.from(label).toString('base64')}` } }) });
   const embedParts = async (parts) => parts.map((p) => vectorFor(Buffer.from(p.image_url.url.split(',')[1], 'base64').toString()));
-  await rag.syncProjectMedia('pa', USER_ID, [img('pixel.png', 'qa pixel alpha alpha bravo', 'img-png'), img('link.png', 'qa link hotel golf', 'img-link')], { limit: 10, embedParts });
+  await rag.syncProjectMedia('pa', USER_ID, [
+    img('pixel.png', 'qa pixel alpha alpha bravo', 'img-png'),
+    img('link.png', 'qa link hotel golf', 'img-link'),
+    img('chart.png', 'qa chart alpha charlie delta', 'img-chart'),
+    img('diagram.png', 'qa diagram alpha echo foxtrot', 'img-diagram'),
+  ], { limit: 10, embedParts });
 }
 async function runCase(c) {
   if (c.multimodal) process.env.NOEVIA_MULTIMODAL_RAG = '1'; else delete process.env.NOEVIA_MULTIMODAL_RAG;
@@ -184,10 +202,17 @@ async function runCase(c) {
 const code = { fast: 'good', smart: 'good', code: 'good' };
 const codeMsg = 'Fix this bug in the shed:\n```rust\nfn main() { panic!(); }\n```';
 const history = [{ role: 'user', content: 'QA before' }, { role: 'assistant', content: 'QA ok' }];
+const longNoHitMsg = 'QA long question about notes.md: ' + 'zulu '.repeat(1200);
+const unicodeNoHitMsg = 'QA 日本語 絵文字 🚀 café résumé: what does notes.md say?';
 const turns = [
   { kind: 'text', body: { projectId: 'pa', chatId: 'pc1', message: 'QA what does notes.md say about the garden?', history: [], turnImageIds: [] } },
   { kind: 'unknown', body: { projectId: 'pa', chatId: 'pc2', message: 'QA tell me about pixel.png', history, turnImageIds: ['img-nope'] } },
   { kind: 'code', roles: code, body: { projectId: 'pa', chatId: 'pc3', message: codeMsg, history: [], turnImageIds: [] } },
+  ...(INDEXED ? [
+    { kind: 'empty', body: { projectId: 'pa', chatId: 'pc4', message: '   ', history: [], turnImageIds: [] } },
+    { kind: 'long', body: { projectId: 'pa', chatId: 'pc5', message: longNoHitMsg, history: [], turnImageIds: [] } },
+    { kind: 'unicode', body: { projectId: 'pa', chatId: 'pc6', message: unicodeNoHitMsg, history: [], turnImageIds: [] } },
+  ] : []),
 ];
 const cases = [];
 for (const t of turns) {
@@ -195,19 +220,40 @@ for (const t of turns) {
   cases.push({ name: `off:${t.kind}`, multimodal: false, roles: t.roles, projects: [project(ASSETS, t.kind)], body: t.body });
   cases.push({ name: `twin:${t.kind}`, multimodal: true, roles: t.roles, projects: [project([], t.kind)], body: t.body });
 }
+const imageOnlyCases = INDEXED ? [
+  { name: 'image-only:single', multimodal: true, projects: [project(ASSETS, 'text')], body: { projectId: 'pa', chatId: 'pc-img1', message: '   ', history: [], turnImageIds: ['img-png'] } },
+  { name: 'image-only:several', multimodal: true, projects: [project(ASSETS, 'text')], body: { projectId: 'pa', chatId: 'pc-img3', message: '   ', history: [], turnImageIds: ['img-png', 'img-chart', 'img-diagram'] } },
+  { name: 'image-only:empty-msg', multimodal: true, projects: [project(ASSETS, 'text')], body: { projectId: 'pa', chatId: 'pc-img0', message: '', history: [], turnImageIds: ['img-png'] } },
+] : [];
+const indexedQueries = [
+  { label: 'hit-alpha-pixel', query: 'alpha pixel', expectHit: true },
+  { label: 'hit-hotel-golf', query: 'hotel golf', expectHit: true },
+  { label: 'hit-several-alpha', query: 'alpha', expectHit: true, expectCount: 2 },
+  { label: 'hit-third-chart', query: 'charlie delta', expectHit: true },
+  { label: 'hit-fourth-diagram', query: 'echo foxtrot', expectHit: true },
+  { label: 'miss-zulu', query: 'zulu', expectHit: false },
+  { label: 'empty-string', query: '', expectHit: false },
+  { label: 'empty-whitespace', query: '   ', expectHit: false },
+  { label: 'long-miss', query: 'zulu '.repeat(1200), expectHit: false },
+  { label: 'long-hit', query: 'alpha pixel ' + 'quux '.repeat(1200), expectHit: true },
+  { label: 'unicode-miss', query: '日本語 絵文字 🚀 café résumé naïve', expectHit: false },
+  { label: 'unicode-hit', query: 'café 日本語 🌿 alpha pixel', expectHit: true },
+];
 (async () => {
   const out = [];
   for (const c of cases) out.push(await runCase(c));
+  const imageOnly = [];
+  for (const c of imageOnlyCases) imageOnly.push(await runCase(c));
   const searches = [];
-  if (INDEXED) for (const q of ['alpha pixel', 'hotel golf', 'zulu']) {
-    wsDir = workspace(`search-${q}`, [project(ASSETS, 'text')]);
+  if (INDEXED) for (const item of indexedQueries) {
+    wsDir = workspace(`search-${item.label}`, [project(ASSETS, 'text')]);
     await buildIndex();
     lastQuery = null;
-    const r = await rag.searchProjectWithImages('pa', q, USER_ID);
-    searches.push({ query: q, root: path.dirname(path.dirname(wsDir)), lastQuery, images: r.images.length, indexed: r.indexed.length });
+    const r = await rag.searchProjectWithImages('pa', item.query, USER_ID);
+    searches.push({ label: item.label, query: item.query, expectHit: item.expectHit, expectCount: item.expectCount ?? null, root: path.dirname(path.dirname(wsDir)), lastQuery, images: r.images.length, indexed: r.indexed.length });
   }
   // Exit only once the (large) answer is flushed: a pipe may take it in 64 KiB pieces.
-  process.stdout.write(JSON.stringify({ dir, out, searches }), () => process.exit(0));
+  process.stdout.write(JSON.stringify({ dir, out, imageOnly, searches }), () => process.exit(0));
 })().catch((err) => { console.error(err); process.exit(1); });
 "#;
 
@@ -577,7 +623,7 @@ fn live_core_multimodal_indexed_oracle() {
             .unwrap_or_else(|| panic!("{name}"))
     };
     let mut checked = 0;
-    for kind in ["text", "code"] {
+    for kind in ["text", "code", "empty", "long", "unicode"] {
         let on = by(&format!("on:{kind}"));
         let off = by(&format!("off:{kind}"));
         let twin = by(&format!("twin:{kind}"));
@@ -616,8 +662,8 @@ fn live_core_multimodal_indexed_oracle() {
         );
         assert_eq!(
             found[0].get("indexed").as_num(),
-            Some(2.0),
-            "{kind}: both images indexed"
+            Some(4.0),
+            "{kind}: all 4 images indexed"
         );
         assert_eq!(
             on.get("messages"),
@@ -686,28 +732,80 @@ fn live_core_multimodal_indexed_oracle() {
         );
         checked += 1;
     }
-    assert_eq!(checked, 2);
+    assert_eq!(checked, 5);
 
-    // Core's searches on the same index: an image hit (native defers) or none (native serves).
+    // #3269: image-only messages (whitespace or empty message with attached turnImageIds).
+    let image_only = arr(parsed.get("imageOnly"));
+    assert_eq!(image_only.len(), 3, "three image-only oracle turns");
+    for r in image_only {
+        let name = r.get("name").as_str().unwrap();
+        let ud = Path::new(r.get("wsDir").as_str().unwrap());
+        let project = r.get("project");
+        let body = r.get("body");
+        if name == "image-only:empty-msg" {
+            // chat.cjs requires a truthy message string (400), and native unattached_images_probed
+            // also defers any turn with attached assets even when the probe proved no RAG image hit.
+            assert_eq!(r.get("status").as_num(), Some(400.0), "{name}: core status");
+            assert_eq!(
+                unattached_images_probed(project, body, true, ud, true).err(),
+                Some("assets-attached"),
+                "{name}: native defers attached image"
+            );
+        } else {
+            assert_eq!(r.get("status").as_num(), Some(200.0), "{name}: core status");
+            let wire = js_json::wtf16::stringify(r.get("messages")).unwrap();
+            assert!(
+                wire.contains("image_url"),
+                "{name}: core attaches the selected image(s) to the wire"
+            );
+            let reads = arr(r.get("reads"));
+            assert!(
+                !reads.is_empty(),
+                "{name}: core reads the attached asset file(s)"
+            );
+            if name == "image-only:several" {
+                assert_eq!(reads.len(), 3, "{name}: core reads all 3 attached images");
+            }
+            // Native must ALWAYS defer image-only turns with attached assets even when no_images=true.
+            assert_eq!(
+                unattached_images_probed(project, body, true, ud, true).err(),
+                Some("assets-attached"),
+                "{name}: native must defer attached image-only turn"
+            );
+            assert_eq!(
+                unattached_images_probed(project, body, true, ud, false).err(),
+                Some("assets-multimodal"),
+                "{name}: without probe proof, native defers on multimodal index"
+            );
+        }
+    }
+
+    // Core's searches on the same index (#3269: empty, very long, unicode, several images).
     let mut seen = 0;
     for s in arr(parsed.get("searches")) {
+        let label = s.get("label").as_str().unwrap();
         let query = s.get("query").as_str().unwrap();
+        let expect_hit = s.get("expectHit").as_bool().unwrap();
         let core_images = s.get("images").as_num().unwrap();
+        let core_indexed = s.get("indexed").as_num().unwrap();
+        assert_eq!(core_indexed, 4.0, "{label}: all 4 images indexed");
+        if let Some(want_count) = s.get("expectCount").as_num() {
+            assert_eq!(
+                core_images, want_count,
+                "{label}: top-K cap across several matching images"
+            );
+        }
         let root = Path::new(s.get("root").as_str().unwrap());
         let native = native_no_images(root, "pa", query, s.get("lastQuery"));
         assert_eq!(
             native,
             core_images == 0.0,
-            "{query}: native agrees with core"
+            "{label}: native agrees with core"
         );
-        assert_eq!(
-            core_images > 0.0,
-            query != "zulu",
-            "{query}: fixture sanity"
-        );
+        assert_eq!(core_images > 0.0, expect_hit, "{label}: fixture sanity");
         seen += 1;
     }
-    assert_eq!(seen, 3);
+    assert_eq!(seen, 12);
     let _ = std::fs::remove_dir_all(parsed.get("dir").as_str().unwrap());
 }
 
@@ -768,4 +866,59 @@ fn the_probe_asks_once_and_off_proves_nothing() {
         unattached_images_probed(&with_assets, &unnamed, true, ud.path(), true).err(),
         Some("assets-unnamed")
     );
+}
+
+/// #3269: non-ignored unit coverage for empty, very long, unicode, several-image and image-only
+/// inputs through `prepare_project_files_with` and `unattached_images_probed`.
+#[test]
+fn widened_edge_cases_in_probe_and_unattached_images() {
+    let ud = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(ud.path().join("rag")).unwrap();
+    std::fs::write(ud.path().join("rag").join("pa.db"), b"").unwrap();
+    let project = js_json::wtf16::parse(
+        r#"{"id":"pa","assets":[
+            {"id":"img-1","name":"pixel.png","mime":"image/png"},
+            {"id":"img-2","name":"link.png","mime":"image/png"},
+            {"id":"img-3","name":"chart.png","mime":"image/png"},
+            {"id":"img-4","name":"diagram.png","mime":"image/png"}
+        ],"files":[{"name":"notes.md","content":"QA notes"}]}"#,
+    )
+    .unwrap();
+
+    let long_msg = "zulu ".repeat(1200);
+    let unicode_msg = "日本語 絵文字 🚀 café résumé";
+    for msg in ["", "   ", long_msg.as_str(), unicode_msg] {
+        let probe = ImageProbe::new(&|_| true);
+        let res = prepare_project_files_with(ud.path(), &project, msg, "u", true, &probe);
+        assert!(
+            res.is_ok(),
+            "query {msg:?} should serve when probe proves no images"
+        );
+        assert!(probe.proven());
+        let body = js_json::wtf16::parse(
+            &serde_json::json!({"message": msg, "turnImageIds": []}).to_string(),
+        )
+        .unwrap();
+        let imgs = unattached_images_probed(&project, &body, true, ud.path(), probe.proven())
+            .expect("no attached images")
+            .expect("unattached image names");
+        assert_eq!(imgs.unattached_names.len(), 4);
+    }
+
+    // Image-only messages (empty or whitespace text + 1 or several attached images) must defer.
+    for (msg, ids) in [
+        ("", vec!["img-1"]),
+        ("   ", vec!["img-1"]),
+        ("   ", vec!["img-1", "img-3", "img-4"]),
+    ] {
+        let body = js_json::wtf16::parse(
+            &serde_json::json!({"message": msg, "turnImageIds": ids}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            unattached_images_probed(&project, &body, true, ud.path(), true).err(),
+            Some("assets-attached"),
+            "image-only turn ({msg:?}, {ids:?}) must defer"
+        );
+    }
 }

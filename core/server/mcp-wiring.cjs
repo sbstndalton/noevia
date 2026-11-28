@@ -104,6 +104,9 @@ function createMcpWiring({
 }) {
   const rateLimit = require('./tool-rate-limit.cjs');
   const REFRESH_ASK_MS = 5000;
+  // #3240: short bounded startup backoff when Node's first discovery hits a startup race
+  // (front store not yet accepting or 127.0.0.1:8022 binding moments after Node starts).
+  const STARTUP_RETRY_MS = [200, 400, 800, 1500, 3000];
   const PER_USER_AUTH = new Set(['nextcloud', 'personal', 'oauth']);
   /** An access token for one call: the broker's session ({ accessToken, generation }), or null. */
   const oauthSessionFor = async (userId, serverId, rejected = null, signal = undefined) => {
@@ -361,6 +364,34 @@ function createMcpWiring({
       mcpState.incarnation = snap.incarnation;
     });
     await applying;
+    return mcpState;
+  }
+
+  function startupNeedsRetry() {
+    if (!MCP_ENABLED) return false;
+    if (mcpState.generation === null) return true;
+    const internalServers = MCP_SERVERS.filter((sv) => sv.auth === 'internal');
+    if (!internalServers.length) return false;
+    return internalServers.some((sv) => {
+      const status = mcpState.servers.get(sv.id);
+      return !status || !!status.error;
+    });
+  }
+
+  /**
+   * Startup warm-up (#3240): runs initial discovery and, if the front store was briefly unreachable
+   * or an internal MCP server (127.0.0.1:8022) had not bound yet, retries with a short bounded
+   * backoff (force=true) using unref'd timers so in-app tools are never missing for 30–90 s.
+   */
+  async function warmMcpTools({ delaysMs = STARTUP_RETRY_MS, setTimer = setTimeout } = {}) {
+    await discoverMcpTools(false);
+    for (let i = 0; i < delaysMs.length && startupNeedsRetry(); i += 1) {
+      await new Promise((resolve) => {
+        const t = setTimer(resolve, delaysMs[i]);
+        if (t && typeof t.unref === 'function') t.unref();
+      });
+      await discoverMcpTools(true);
+    }
     return mcpState;
   }
 
@@ -633,7 +664,7 @@ function createMcpWiring({
     enabled: () => MCP_ENABLED,
     state: mcpState,
     oauthServerIds, accountReady, syncDirectoryServers, refreshDirectory,
-    discoverMcpTools, refreshSoon,
+    discoverMcpTools, warmMcpTools, refreshSoon,
     mcpStaticAuth, mcpAuthHeaders, mcpInternalAuth, internalCallProjectId,
     executeMcpToolCall, operatorServerFor, executeOperatorToolCall,
   };

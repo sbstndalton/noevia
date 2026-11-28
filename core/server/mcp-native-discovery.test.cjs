@@ -150,3 +150,120 @@ test('unchanged for a different incarnation fails closed', async () => {
   await wiring.discoverMcpTools(); await wiring.discoverMcpTools();
   assert.equal(wiring.state.tools.size, 0);
 });
+
+test('#3240: warmMcpTools recovers immediately when internal 8022 binds slightly after Node starts', async () => {
+  const internalTool = fn('project_list_files');
+  const internalBox = { id: 'project-files', server: 'noevia', label: 'Project files', description: 'd', source: 'mcp', inApp: true, tools: [internalTool], reads: ['project_list_files'] };
+  const asked = [];
+  let attempt = 0;
+  const broker = {
+    mcpDiscovery: async (opts) => {
+      asked.push(opts);
+      attempt += 1;
+      if (attempt === 1) {
+        return snap(1, {
+          servers: [{ id: 'noevia', url: 'http://127.0.0.1:8022/mcp', auth: 'internal', error: 'fetch failed', discoveredAt: 1000, toolCount: 0 }],
+          offers: [],
+          boxes: [],
+          error: 'fetch failed',
+        });
+      }
+      return snap(2, {
+        servers: [{ id: 'noevia', url: 'http://127.0.0.1:8022/mcp', auth: 'internal', error: null, discoveredAt: 1100, toolCount: 1 }],
+        offers: [{ name: 'project_list_files', server: 'noevia', readOnly: true, tool: internalTool }],
+        boxes: [internalBox],
+        error: null,
+      });
+    },
+  };
+  const wiring = createMcpWiring({
+    servers: [{ id: 'noevia', url: 'http://127.0.0.1:8022/mcp', auth: 'internal' }],
+    mcp: {}, discovery: createNativeDiscovery({ broker }),
+    directoryMcp: { signal: () => 0, asServers: () => [], headersFor: () => ({}) }, mcpOAuth: { connected: () => false }, mcpKeys: { hasKey: () => false },
+    directoryUrlAllowed: async () => true, credentialOriginAllowed: () => false, scope: { getStore: () => undefined }, storageFor: () => ({}),
+    isWriteTool: () => false, internal: {}, internalKey: 'k', reduceToolResult: (t) => ({ text: t }), env: {}, logger: { log() {}, warn() {} },
+  });
+  const delays = [];
+  const state = await wiring.warmMcpTools({
+    delaysMs: [5, 10, 20],
+    setTimer: (cb, ms) => { delays.push(ms); cb(); return { unref() {} }; },
+  });
+  assert.deepEqual(delays, [5], 'should retry once and stop immediately after recovery');
+  assert.equal(asked.length, 2);
+  assert.equal(asked[0].force, false);
+  assert.equal(asked[1].force, true, 'retry must force rediscovery to bypass 30 s failure cooldown');
+  assert.equal(state.tools.has('project_list_files'), true);
+  assert.equal(state.boxes.length, 1);
+  assert.equal(state.servers.get('noevia').error, null);
+});
+
+test('#3240: warmMcpTools recovers after initial front store ECONNREFUSED and bounds permanent failure', async () => {
+  const internalTool = fn('project_list_files');
+  let calls = 0;
+  const broker = {
+    mcpDiscovery: async () => {
+      calls += 1;
+      if (calls === 1) throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:10021'), { code: 'ECONNREFUSED' });
+      return snap(1, {
+        servers: [{ id: 'noevia', url: 'http://127.0.0.1:8022/mcp', auth: 'internal', error: null, discoveredAt: 1000, toolCount: 1 }],
+        offers: [{ name: 'project_list_files', server: 'noevia', readOnly: true, tool: internalTool }],
+        boxes: [],
+        error: null,
+      });
+    },
+  };
+  const wiring = createMcpWiring({
+    servers: [{ id: 'noevia', url: 'http://127.0.0.1:8022/mcp', auth: 'internal' }],
+    mcp: {}, discovery: createNativeDiscovery({ broker }),
+    directoryMcp: { signal: () => 0, asServers: () => [], headersFor: () => ({}) }, mcpOAuth: { connected: () => false }, mcpKeys: { hasKey: () => false },
+    directoryUrlAllowed: async () => true, credentialOriginAllowed: () => false, scope: { getStore: () => undefined }, storageFor: () => ({}),
+    isWriteTool: () => false, internal: {}, internalKey: 'k', reduceToolResult: (t) => ({ text: t }), env: {}, logger: { log() {}, warn() {} },
+  });
+  const delays = [];
+  const state = await wiring.warmMcpTools({
+    delaysMs: [5, 10, 20],
+    setTimer: (cb, ms) => { delays.push(ms); cb(); return { unref() {} }; },
+  });
+  assert.deepEqual(delays, [5]);
+  assert.equal(calls, 2);
+  assert.equal(state.tools.has('project_list_files'), true);
+
+  // Permanent failure is strictly bounded to delaysMs.length retries.
+  let downCalls = 0;
+  const downBroker = {
+    mcpDiscovery: async () => {
+      downCalls += 1;
+      return snap(downCalls, {
+        servers: [{ id: 'noevia', url: 'http://127.0.0.1:8022/mcp', auth: 'internal', error: 'fetch failed', discoveredAt: 1000, toolCount: 0 }],
+        offers: [],
+        boxes: [],
+        error: 'fetch failed',
+      });
+    },
+  };
+  const downWiring = createMcpWiring({
+    servers: [{ id: 'noevia', url: 'http://127.0.0.1:8022/mcp', auth: 'internal' }],
+    mcp: {}, discovery: createNativeDiscovery({ broker: downBroker }),
+    directoryMcp: { signal: () => 0, asServers: () => [], headersFor: () => ({}) }, mcpOAuth: { connected: () => false }, mcpKeys: { hasKey: () => false },
+    directoryUrlAllowed: async () => true, credentialOriginAllowed: () => false, scope: { getStore: () => undefined }, storageFor: () => ({}),
+    isWriteTool: () => false, internal: {}, internalKey: 'k', reduceToolResult: (t) => ({ text: t }), env: {}, logger: { log() {}, warn() {} },
+  });
+  const downDelays = [];
+  await downWiring.warmMcpTools({
+    delaysMs: [5, 10, 20],
+    setTimer: (cb, ms) => { downDelays.push(ms); cb(); return { unref() {} }; },
+  });
+  assert.deepEqual(downDelays, [5, 10, 20]);
+  assert.equal(downCalls, 4);
+});
+
+test('#3240: warmMcpTools does not spin retrying when only a remote server failed', async () => {
+  const { wiring, asked } = build([snap(1)]); // server b is auth:"none" and has error:"fetch failed"
+  const delays = [];
+  await wiring.warmMcpTools({
+    delaysMs: [5, 10, 20],
+    setTimer: (cb, ms) => { delays.push(ms); cb(); return { unref() {} }; },
+  });
+  assert.deepEqual(delays, []);
+  assert.equal(asked.length, 1);
+});

@@ -365,10 +365,6 @@ async fn server_main() -> ExitCode {
     if let Some(mcp) = app.mcp.as_ref() {
         mcp.sweep_once(&app).await;
     }
-    // sbstndalton/noevia row T: MCP tool discovery is this process's; the first listing warms the
-    // catalogue so the first chat does not pay for it (a server still starting is retried by the cadence).
-    #[cfg(feature = "rust-storage-reads")]
-    noevia_server::mcp_discovery_backend::warm(&app);
     // sbstndalton/noevia#2190 round 7: Google Drive's state file is brought up to date with the disk,
     // and the off-site backup's nightly schedule starts.
     if let Some(drive) = app.drive.as_ref() {
@@ -491,6 +487,11 @@ async fn server_main() -> ExitCode {
     noevia_server::chat_facts_native::latch_start_values(&app);
     let _feature_context_native =
         noevia_server::feature_context_native::spawn(&app, stop_rx.clone());
+    // noevia#2987, #3240: bind noevia's own internal MCP listener (127.0.0.1:MCP_INTERNAL_PORT)
+    // BEFORE exposing the project store or warming discovery so neither Node's initial
+    // POST /v1/mcp/discovery nor the front's warm pass can race ahead of the loopback bind.
+    #[cfg(feature = "rust-storage-reads")]
+    let _mcp_internal = noevia_server::mcp_internal_server::start(&app, stop_rx.clone()).await;
     // sbstndalton/noevia#1264: Node's projects.json / free-chats.json writes, loopback only.
     let switch = app.config.rust_projects;
     if let (Some(cfg), Some(data_dir)) = (
@@ -535,6 +536,11 @@ async fn server_main() -> ExitCode {
             "the project store listener did not start",
         );
     }
+    // sbstndalton/noevia row T, #3240: MCP tool discovery is this process's; warm it only after
+    // both mcp_internal_server (8022) and the project store are bound so the first pass sees
+    // noevia's own tools immediately and Node can register feature_context concurrently.
+    #[cfg(feature = "rust-storage-reads")]
+    noevia_server::mcp_discovery_backend::warm(&app);
     #[cfg(feature = "rust-storage-reads")]
     let storage_metadata = std::sync::Arc::clone(&app.storage_metadata);
     let embedding_background =
@@ -555,9 +561,6 @@ async fn server_main() -> ExitCode {
     } else {
         eprintln!("noevia-server: chat mirror schedule idle (no data directory)");
     }
-    // noevia#2987: noevia's own MCP tools on MCP_INTERNAL_PORT (NOEVIA_RUST_MCP_INTERNAL=1 only).
-    #[cfg(feature = "rust-storage-reads")]
-    let _mcp_internal = noevia_server::mcp_internal_server::start(&app, stop_rx.clone()).await;
     let dav = match noevia_server::dav::start(&app, stop_rx.clone()).await {
         Ok(worker) => worker,
         Err(error) => {
@@ -828,6 +831,23 @@ mod tests {
                 .unwrap();
             assert_eq!(n, 0);
         }
+    }
+
+    #[test]
+    fn server_main_binds_mcp_internal_before_project_store_and_warm() {
+        let src = include_str!("main.rs");
+        let main_body = src.split("async fn server_main()").nth(1).unwrap();
+        let bind_pos = main_body.find("mcp_internal_server::start").unwrap();
+        let store_pos = main_body.find("project_store::serve_with_context").unwrap();
+        let warm_pos = main_body.find("mcp_discovery_backend::warm").unwrap();
+        assert!(
+            bind_pos < store_pos,
+            "#3240: mcp_internal_server::start must bind 8022 before project_store accepts Node discovery"
+        );
+        assert!(
+            bind_pos < warm_pos,
+            "#3240: mcp_internal_server::start must bind 8022 before warm discovery starts"
+        );
     }
 
     #[test]

@@ -1037,6 +1037,22 @@ mod tests {
         assert_eq!(got, [DIARY_SETTLE_LOG]);
     }
 
+    #[tokio::test]
+    async fn bind_wait_returns_ready_immediately_after_same_ms_transition() {
+        // #3240: if bind_pending_on was true before the first connect, and start() transitions
+        // to Ready in the same millisecond that the connect fails with ECONNREFUSED, wait_bound_on
+        // must return true immediately so discovery retries instead of waiting 30-90 s.
+        let (tx, rx) = tokio::sync::watch::channel(BindState::Pending);
+        drop(rx);
+        let pending_before = bind_pending_on(&tx);
+        assert!(pending_before);
+        set_bind_state(&tx, BindState::Ready);
+        assert!(!bind_pending_on(&tx));
+        let started = std::time::Instant::now();
+        assert!(wait_bound_on(&tx, Duration::from_secs(5)).await);
+        assert!(started.elapsed() < Duration::from_millis(200));
+    }
+
     #[test]
     fn the_diary_write_timeout_line_names_the_setting_and_the_wait_and_carries_no_content() {
         assert!(DIARY_SETTLE_LOG.contains("features.diaryMcpWrite"));
