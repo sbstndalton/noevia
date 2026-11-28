@@ -1,0 +1,151 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  WORKSPACE_KEY, deleteChat as deleteProjectChat, deleteFreeChat, fetchWorkspace, moveChatToProject, saveFreeChats, saveProjectChats,
+} from '../../api';
+import { invalidateCached } from '../../request-cache';
+import { enqueueKeyed, upsertChatMeta } from '../../chat-save';
+import { skippedChatIds, withoutSkipped } from '../../list-save';
+import type { ChatMeta, Project } from '../../types';
+
+// Phase 2: the person's real chat lists and projects from GET /api/workspace. Every list write is
+// the legacy whole-list save (POST /api/freechats, POST /api/projects/:id/chats), queued per list
+// so two writes to one list never race (the same rule App.tsx follows).
+
+export type ChatRow = ChatMeta & { projectId: string | null };
+
+interface WorkspaceState {
+  loaded: boolean;
+  error: string | null;
+  projects: Project[];
+  /** Every chat the person can open: free chats and each project's chats, newest first. */
+  chats: ChatRow[];
+  refresh: () => Promise<void>;
+  patchChat: (chat: ChatRow, patch: Partial<ChatMeta>) => Promise<void>;
+  /** Insert or update a chat's meta in its list (the send path). */
+  upsertChat: (projectId: string | null, chatId: string, make: (existing: ChatMeta | undefined) => ChatMeta) => Promise<void>;
+  deleteChat: (chat: ChatRow) => Promise<void>;
+  moveChat: (chat: ChatRow, projectId: string | null) => Promise<void>;
+}
+
+const WorkspaceContext = createContext<WorkspaceState | null>(null);
+
+export function useWorkspace(): WorkspaceState {
+  const ctx = useContext(WorkspaceContext);
+  if (!ctx) throw new Error('useWorkspace must be used inside <WorkspaceProvider>');
+  return ctx;
+}
+
+const listKey = (projectId: string | null) => (projectId === null ? 'free' : `project:${projectId}`);
+
+export function WorkspaceProvider({ children }: { children: ReactNode }) {
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [freeChats, setFreeChats] = useState<ChatMeta[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const projectsRef = useRef(projects);
+  const freeRef = useRef(freeChats);
+  projectsRef.current = projects;
+  freeRef.current = freeChats;
+  const queue = useRef(new Map<string, Promise<void>>());
+  const request = useRef(0);
+
+  const refresh = useCallback(async () => {
+    const mine = ++request.current;
+    invalidateCached(WORKSPACE_KEY);
+    try {
+      const ws = await fetchWorkspace();
+      if (mine !== request.current) return;
+      projectsRef.current = ws.projects ?? [];
+      freeRef.current = ws.freeChats ?? [];
+      setProjects(projectsRef.current);
+      setFreeChats(freeRef.current);
+      setError(null);
+    } catch (e) {
+      if (mine === request.current) setError(e instanceof Error ? e.message : 'Could not load your chats.');
+    } finally {
+      if (mine === request.current) setLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    const changed = () => void refresh();
+    window.addEventListener('cowork:workspace-changed', changed);
+    return () => window.removeEventListener('cowork:workspace-changed', changed);
+  }, [refresh]);
+
+  const listOf = (projectId: string | null): ChatMeta[] | undefined =>
+    projectId === null ? freeRef.current : projectsRef.current.find((p) => p.id === projectId)?.chats;
+
+  const writeList = async (projectId: string | null, next: ChatMeta[]) => {
+    const result = projectId === null ? await saveFreeChats(next) : await saveProjectChats(projectId, next);
+    request.current += 1; // a GET begun before this write may carry the old list
+    const saved = withoutSkipped(next, skippedChatIds(result));
+    if (projectId === null) { freeRef.current = saved; setFreeChats(saved); }
+    else {
+      projectsRef.current = projectsRef.current.map((p) => (p.id === projectId ? { ...p, chats: saved } : p));
+      setProjects(projectsRef.current);
+    }
+    if (saved.length !== next.length) await refresh();
+  };
+
+  const run = (projectId: string | null, task: () => Promise<void>) =>
+    enqueueKeyed(queue.current, listKey(projectId), async () => {
+      try { await task(); } catch (e) { setError(e instanceof Error ? `Change did not save: ${e.message}` : 'Change did not save.'); throw e; }
+    });
+
+  const patchChat = useCallback((chat: ChatRow, patch: Partial<ChatMeta>) => run(chat.projectId, async () => {
+    const list = listOf(chat.projectId);
+    if (!list?.some((c) => c.id === chat.id)) return;
+    const saved = typeof patch.title === 'string' ? { ...patch, title: patch.title.slice(0, 120) } : patch;
+    await writeList(chat.projectId, list.map((c) => (c.id === chat.id ? { ...c, ...saved } : c)));
+  }), []);
+
+  const upsertChat = useCallback((projectId: string | null, chatId: string, make: (existing: ChatMeta | undefined) => ChatMeta) => run(projectId, async () => {
+    const list = listOf(projectId);
+    if (!list) return;
+    await writeList(projectId, upsertChatMeta(list, chatId, make));
+  }), []);
+
+  const deleteChat = useCallback((chat: ChatRow) => run(chat.projectId, async () => {
+    await (chat.projectId ? deleteProjectChat(chat.projectId, chat.id) : deleteFreeChat(chat.id));
+    request.current += 1;
+    if (chat.projectId === null) { freeRef.current = freeRef.current.filter((c) => c.id !== chat.id); setFreeChats(freeRef.current); }
+    else {
+      projectsRef.current = projectsRef.current.map((p) => (p.id === chat.projectId ? { ...p, chats: (p.chats || []).filter((c) => c.id !== chat.id) } : p));
+      setProjects(projectsRef.current);
+    }
+  }), []);
+
+  const moveChat = useCallback((chat: ChatRow, projectId: string | null) => run(chat.projectId, async () => {
+    await moveChatToProject(chat.id, projectId);
+    await refresh();
+  }), [refresh]);
+
+  const chats = useMemo<ChatRow[]>(() => {
+    const rows: ChatRow[] = [
+      ...freeChats.map((c) => ({ ...c, projectId: null })),
+      ...projects.filter((p) => !p.archived).flatMap((p) => (p.chats || []).map((c) => ({ ...c, projectId: p.id }))),
+    ];
+    return rows.filter((c) => c.mode !== 'cowork').sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  }, [freeChats, projects]);
+
+  const value = useMemo(() => ({ loaded, error, projects, chats, refresh, patchChat, upsertChat, deleteChat, moveChat }),
+    [loaded, error, projects, chats, refresh, patchChat, upsertChat, deleteChat, moveChat]);
+  return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
+}
+
+/** "12 min", "2 h", "Yesterday", "Tue", "Nov 20": the rail's short age of a chat. */
+export function shortAge(ms: number, now = Date.now()): string {
+  if (!ms) return '';
+  const min = Math.max(0, Math.round((now - ms) / 60000));
+  if (min < 1) return 'now';
+  if (min < 60) return `${min} min`;
+  const h = Math.round(min / 60);
+  if (h < 24) return `${h} h`;
+  const d = new Date(ms);
+  const days = Math.floor((new Date(now).setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 86400000);
+  if (days <= 1) return 'Yesterday';
+  if (days < 7) return d.toLocaleDateString(undefined, { weekday: 'short' });
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}

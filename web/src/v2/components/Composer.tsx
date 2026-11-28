@@ -7,6 +7,7 @@ import { Button } from './ui/button';
 import { Textarea } from './ui/textarea';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './ui/dropdown-menu';
 import { ModelPicker } from './ModelPicker';
+import type { Project } from '../../types';
 
 interface Props {
   placeholder?: string;
@@ -23,11 +24,13 @@ interface Props {
   /** While a reply streams, Send becomes Stop (legacy ChatView parity). */
   streaming?: boolean;
   onStop?: () => void;
+  /** The open chat's project: the model picker saves to it (free chats follow the routing default). */
+  project?: Project | null;
   className?: string;
 }
 
 /** C2 composer: 14px box, chip row underneath, quiet model text, G4 round send. No stub voice button (NEON §2 cut list). */
-export function Composer({ placeholder = 'Reply to Noevia…', onSend, topBar, chips, inline, showModel = true, showWebSearch = true, streaming = false, onStop, className }: Props) {
+export function Composer({ placeholder = 'Reply to Noevia…', onSend, topBar, chips, inline, showModel = true, showWebSearch = true, streaming = false, onStop, project = null, className }: Props) {
   const [text, setText] = useState('');
   const [web, setWeb] = usePref('webSearch', false);
   const send = () => {
@@ -87,7 +90,7 @@ export function Composer({ placeholder = 'Reply to Noevia…', onSend, topBar, c
           )}
           {chips}
           <div className="flex-1" />
-          {showModel && <ModelPicker />}
+          {showModel && <ModelPicker project={project} />}
           {streaming ? (
             <Button variant="secondary" size="round" aria-label="Stop generating" onClick={onStop}>
               <Square className="fill-current" strokeWidth={2} />

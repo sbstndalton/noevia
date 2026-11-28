@@ -17,8 +17,9 @@ import {
   contrastIssues, parseHex, readPresetColors,
   type Appearance, type CustomColors, type ThemeChoice, type useTheme,
 } from './theme';
+import { AccountPane, EnginePane, IntegrationsPane, PrivacyPane } from './SettingsPanes';
 
-const CATEGORIES = ['Appearance', 'Layout', 'Account', 'Integrations', 'Privacy'] as const;
+const CATEGORIES = ['Appearance', 'Layout', 'Account', 'Integrations', 'Privacy', 'Engine'] as const;
 const COLOR_LABELS: Record<(typeof CUSTOM_KEYS)[number], string> = { bg: 'Background', surface: 'Surface', text: 'Text', accent: 'Accent' };
 
 function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
@@ -427,9 +428,10 @@ export function SettingsDialog({
                 {cat === 'Appearance' ? <AppearancePane themeState={themeState} /> : <LayoutPane layoutState={layoutState} />}
                 <ResetUiButton onReset={onResetUi} />
               </>
-            ) : (
-              <p className="text-sm text-fg-muted">{cat} settings move here in Phase 2 (connectors, MCP, skills and provider sign-in live under Integrations).</p>
-            )}
+            ) : cat === 'Account' ? <AccountPane />
+              : cat === 'Integrations' ? <IntegrationsPane />
+              : cat === 'Privacy' ? <PrivacyPane />
+              : <EnginePane />}
           </div>
         </div>
       </DialogContent>

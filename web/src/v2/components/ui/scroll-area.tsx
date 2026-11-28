@@ -2,10 +2,14 @@ import * as React from 'react';
 import { ScrollArea as ScrollAreaPrimitive } from 'radix-ui';
 import { cn } from '../../lib/utils';
 
-function ScrollArea({ className, children, ...props }: React.ComponentProps<typeof ScrollAreaPrimitive.Root>) {
+function ScrollArea({ className, children, viewportRef, onViewportScroll, ...props }: React.ComponentProps<typeof ScrollAreaPrimitive.Root> & {
+  /** The scrolling element, for scroll-to-end and "Jump to latest". */
+  viewportRef?: React.Ref<HTMLDivElement>;
+  onViewportScroll?: React.UIEventHandler<HTMLDivElement>;
+}) {
   return (
     <ScrollAreaPrimitive.Root data-slot="scroll-area" className={cn('relative min-h-0', className)} {...props}>
-      <ScrollAreaPrimitive.Viewport data-slot="scroll-area-viewport" className="size-full rounded-inherit outline-none">
+      <ScrollAreaPrimitive.Viewport ref={viewportRef} onScroll={onViewportScroll} data-slot="scroll-area-viewport" className="size-full rounded-inherit outline-none">
         {children}
       </ScrollAreaPrimitive.Viewport>
       <ScrollBar />

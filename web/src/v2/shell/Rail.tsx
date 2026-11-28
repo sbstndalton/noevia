@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, Check, Clock, Cpu, Download, FolderInput, FolderKanban, ListFilter,
+  Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, Clock, LogOut, Cpu, Download, FolderInput, FolderKanban, ListFilter,
   MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Server, Settings,
   Sparkles, SquarePen, Sun, Trash2, UtensilsCrossed, type LucideIcon,
 } from 'lucide-react';
@@ -12,9 +12,14 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
-import { downloadText, slug } from '../lib/download';
-import { NEEDS_YOU_COUNT, PINNED_PROJECTS, RECENT_CHATS, type ChatSummary } from '../data/mock';
-import { go, type Surface } from './routes';
+import { NEEDS_YOU_COUNT } from '../data/mock';
+import { useSession } from '../data/session';
+import { shortAge, useWorkspace, type ChatRow } from '../data/workspace';
+import { searchChatText } from '../../api';
+import { downloadChatExport } from '../../chat-export';
+import { archivePatch, restorePatch } from '../../chat-archive';
+import { chatMoveTargets } from '../../chat-move';
+import { go, useSubroute, useSurface, type Surface } from './routes';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { visibleRailSections, type RailEntry } from './layout-model';
 
@@ -79,10 +84,10 @@ function QuickActions({ collapsed, nav }: { collapsed: boolean; nav: Nav }) {
   );
 }
 
-function Surfaces({ surface, collapsed, nav }: { surface: Surface; collapsed: boolean; nav: (s: Surface) => void }) {
+function Surfaces({ surface, collapsed, nav, hideProjects }: { surface: Surface; collapsed: boolean; nav: (s: Surface) => void; hideProjects: boolean }) {
   return (
     <section aria-label="Surfaces" className="flex flex-col gap-0.5">
-      {ORDER.map((s) => (
+      {ORDER.filter((s) => !(hideProjects && s === 'projects')).map((s) => (
         <RailRow
           key={s}
           icon={SURFACE_META[s].icon}
@@ -101,11 +106,7 @@ function Surfaces({ surface, collapsed, nav }: { surface: Surface; collapsed: bo
   );
 }
 
-const PROJECT_ICON: Record<(typeof PINNED_PROJECTS)[number]['icon'], LucideIcon> = {
-  server: Server,
-  sparkles: Sparkles,
-  utensils: UtensilsCrossed,
-};
+const PROJECT_ICON: Record<string, LucideIcon> = { server: Server, sparkles: Sparkles, utensils: UtensilsCrossed };
 
 function SectionLabel({ children, trailing }: { children: ReactNode; trailing?: ReactNode }) {
   return (
@@ -118,18 +119,21 @@ function SectionLabel({ children, trailing }: { children: ReactNode; trailing?: 
 
 const LIST_ROW = 'group flex h-row w-full min-w-0 items-center gap-2 rounded-md px-2 text-sm transition-colors duration-instant hover:bg-hover hover:text-fg';
 
-function ProjectsList({ nav }: { nav: (s: Surface) => void }) {
+/** The one Projects entry in the rail: its heading opens the Projects surface, the rows are the person's projects. */
+function ProjectsList({ nav, active }: { nav: (s: Surface) => void; active: boolean }) {
+  const { projects } = useWorkspace();
+  const shown = projects.filter((p) => !p.archived).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned)).slice(0, 8);
   return (
     <section aria-label="Projects" className="flex flex-col gap-0.5">
-      <SectionLabel>Projects</SectionLabel>
-      <button type="button" onClick={() => nav('projects')} className={cn(LIST_ROW, 'text-fg-muted')}>
-        <Plus className="size-4 shrink-0" strokeWidth={1.75} />
-        <span className="flex-1 truncate text-left">New project</span>
+      <button type="button" onClick={() => nav('projects')} aria-current={active ? 'page' : undefined} className={cn(LIST_ROW, 'text-fg-muted', active && 'bg-selected font-medium text-fg')}>
+        <FolderKanban className="size-4 shrink-0" strokeWidth={1.75} />
+        <span className="flex-1 truncate text-left">Projects</span>
+        <Plus className="size-3.5 shrink-0 text-fg-subtle" strokeWidth={1.75} aria-label="New project" />
       </button>
-      {PINNED_PROJECTS.map((p) => {
-        const Icon = PROJECT_ICON[p.icon];
+      {shown.map((p) => {
+        const Icon = PROJECT_ICON[p.icon ?? ''] ?? FolderKanban;
         return (
-          <button key={p.id} type="button" onClick={() => nav('projects')} className={cn(LIST_ROW, 'text-fg')}>
+          <button key={p.id} type="button" onClick={() => nav('projects')} className={cn(LIST_ROW, 'pl-4 text-fg')}>
             <Icon className="size-4 shrink-0 text-brand" strokeWidth={1.75} />
             <span className="flex-1 truncate text-left">{p.name}</span>
           </button>
@@ -142,21 +146,21 @@ function ProjectsList({ nav }: { nav: (s: Surface) => void }) {
 /** The rail header's Search button asks the chat list to open its filter (it may be in a drawer). */
 export const RAIL_SEARCH_EVENT = 'noevia:rail-search';
 
-type ChatRow = ChatSummary & { pinned?: boolean; archived?: boolean };
-
 function ChatRowMenu({
   chat, onPin, onRename, onMove, onExport, onArchive, onDelete,
 }: {
-  chat: ChatRow; onPin: () => void; onRename: () => void; onMove: (project: string) => void;
+  chat: ChatRow; onPin: () => void; onRename: () => void; onMove: (projectId: string | null) => void;
   onExport: () => void; onArchive: () => void; onDelete: () => void;
 }) {
+  const { projects } = useWorkspace();
+  const targets = chatMoveTargets(projects, chat);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
           aria-label={`${chat.title} actions`}
-          className="flex size-6 shrink-0 items-center justify-center rounded-sm text-fg-subtle opacity-0 transition-opacity duration-fast group-hover:opacity-100 hover:bg-hover hover:text-fg focus-visible:opacity-100 data-[state=open]:opacity-100"
+          className="flex size-6 shrink-0 items-center justify-center rounded-sm text-fg-subtle opacity-0 transition-opacity duration-fast group-hover:opacity-100 hover:bg-hover hover:text-fg focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100"
         >
           <MoreHorizontal className="size-3.5" strokeWidth={1.75} />
         </button>
@@ -167,11 +171,13 @@ function ChatRowMenu({
         <DropdownMenuItem onSelect={onExport}><Download /> Export as Markdown</DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuLabel>Move to project</DropdownMenuLabel>
-        {PINNED_PROJECTS.map((p) => (
-          <DropdownMenuItem key={p.id} onSelect={() => onMove(p.name)}>
-            <FolderInput /> {p.name}{chat.project === p.name && <Check className="ml-auto text-brand" />}
+        {targets.map((p) => (
+          <DropdownMenuItem key={p.id} onSelect={() => onMove(p.id)}>
+            <FolderInput /> {p.name}
           </DropdownMenuItem>
         ))}
+        {chat.projectId && <DropdownMenuItem onSelect={() => onMove(null)}><ArrowLeft /> Remove from project</DropdownMenuItem>}
+        {targets.length === 0 && !chat.projectId && <DropdownMenuItem disabled>No projects yet</DropdownMenuItem>}
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={onArchive}>{chat.archived ? <ArchiveRestore /> : <Archive />} {chat.archived ? 'Unarchive' : 'Archive'}</DropdownMenuItem>
         <DropdownMenuItem onSelect={onDelete} className="text-danger"><Trash2 /> Delete</DropdownMenuItem>
@@ -180,11 +186,14 @@ function ChatRowMenu({
   );
 }
 
-function RecentsList({ nav }: { nav: (s: Surface) => void }) {
+function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
+  const { chats: rows, projects, loaded, error, patchChat, deleteChat, moveChat } = useWorkspace();
+  const surface = useSurface();
+  const openId = useSubroute();
   const [activeOnly, setActiveOnly] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
-  const [rows, setRows] = useState<ChatRow[]>(RECENT_CHATS);
   const [query, setQuery] = useState<string | null>(null);
+  const [textHits, setTextHits] = useState<Set<string>>(new Set());
   const [renaming, setRenaming] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<ChatRow | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -195,12 +204,22 @@ function RecentsList({ nav }: { nav: (s: Surface) => void }) {
     return () => window.removeEventListener(RAIL_SEARCH_EVENT, open);
   }, []);
 
-  const patch = (id: string, p: Partial<ChatRow>) => setRows((rs) => rs.map((r) => (r.id === id ? { ...r, ...p } : r)));
+  const patch = (c: ChatRow, p: Partial<ChatRow>) => { void patchChat(c, p).catch(() => undefined); };
   const q = query?.trim().toLowerCase() ?? '';
+  // #1450 parity: titles match here, message text on the server (debounced).
+  useEffect(() => {
+    if (q.length < 2) { setTextHits(new Set()); return; }
+    let live = true;
+    const id = window.setTimeout(() => { searchChatText(q).then((r) => { if (live) setTextHits(new Set(r.chats)); }).catch(() => undefined); }, 250);
+    return () => { live = false; window.clearTimeout(id); };
+  }, [q]);
+  const projectName = (c: ChatRow) => projects.find((p) => p.id === c.projectId)?.name;
+  // "Active" = touched in the last day (the server keeps no unread state yet).
+  const isActive = (c: ChatRow) => Date.now() - (c.updatedAt || 0) < 86400000;
   const visible = rows
     .filter((c) => !!c.archived === showArchived)
-    .filter((c) => !activeOnly || c.active)
-    .filter((c) => !q || c.title.toLowerCase().includes(q) || c.project?.toLowerCase().includes(q));
+    .filter((c) => !activeOnly || isActive(c))
+    .filter((c) => !q || c.title.toLowerCase().includes(q) || projectName(c)?.toLowerCase().includes(q) || textHits.has(c.id));
   const pinned = visible.filter((c) => c.pinned);
   const rest = visible.filter((c) => !c.pinned);
   const archivedCount = rows.filter((c) => c.archived).length;
@@ -213,28 +232,26 @@ function RecentsList({ nav }: { nav: (s: Surface) => void }) {
           defaultValue={c.title}
           aria-label="Chat name"
           className="h-6 min-w-0 flex-1 rounded-sm border border-border-strong bg-bg px-1.5 text-sm text-fg outline-none"
-          onBlur={(e) => { patch(c.id, { title: e.currentTarget.value.trim() || c.title }); setRenaming(null); }}
+          onBlur={(e) => { const title = e.currentTarget.value.trim(); if (title && title !== c.title) patch(c, { title }); setRenaming(null); }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') e.currentTarget.blur();
             if (e.key === 'Escape') setRenaming(null);
           }}
         />
       ) : (
-        <button type="button" onClick={() => nav('chat')} className="flex h-full min-w-0 flex-1 items-center gap-2 text-left">
+        <button type="button" onClick={() => onOpen(c.id)} aria-current={surface === 'chat' && openId === c.id ? 'page' : undefined} className="flex h-full min-w-0 flex-1 items-center gap-2 text-left">
           {c.pinned && <Pin className="size-3 shrink-0 text-fg-subtle" strokeWidth={1.75} aria-label="Pinned" />}
-          <span className="flex-1 truncate">{c.title}</span>
-          {c.active
-            ? <span role="img" aria-label="New activity" className="size-1.5 shrink-0 rounded-full bg-brand" />
-            : <span className="shrink-0 text-xs text-fg-subtle group-hover:hidden">{c.when}</span>}
+          <span className={cn('flex-1 truncate', surface === 'chat' && openId === c.id && 'font-medium text-fg')}>{c.title || 'Untitled chat'}</span>
+          <span className="shrink-0 text-xs text-fg-subtle group-hover:hidden">{shortAge(c.updatedAt)}</span>
         </button>
       )}
       <ChatRowMenu
         chat={c}
-        onPin={() => patch(c.id, { pinned: !c.pinned })}
+        onPin={() => patch(c, { pinned: !c.pinned })}
         onRename={() => setRenaming(c.id)}
-        onMove={(project) => patch(c.id, { project })}
-        onExport={() => downloadText(`${slug(c.title)}.md`, `# ${c.title}\n\n_Exported from Noevia${c.project ? ` · ${c.project}` : ''}_\n`)}
-        onArchive={() => patch(c.id, { archived: !c.archived, pinned: false })}
+        onMove={(projectId) => { void moveChat(c, projectId).catch(() => undefined); }}
+        onExport={() => { void downloadChatExport(c.id).catch((e) => window.alert(e instanceof Error ? e.message : 'Export failed')); }}
+        onArchive={() => patch(c, c.archived ? restorePatch() : archivePatch())}
         onDelete={() => setConfirmDelete(c)}
       />
     </div>
@@ -282,8 +299,9 @@ function RecentsList({ nav }: { nav: (s: Surface) => void }) {
       {pinned.map(row)}
       {pinned.length > 0 && rest.length > 0 && <span className="px-2 pt-1 text-xs text-fg-subtle">Recent</span>}
       {rest.map(row)}
+      {error && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{error}</span>}
       {visible.length === 0 && (
-        <span className="px-2 py-1.5 text-xs text-fg-subtle">{q ? `No chats match “${query}”` : showArchived ? 'Nothing archived' : 'No chats yet'}</span>
+        <span className="px-2 py-1.5 text-xs text-fg-subtle">{!loaded ? 'Loading chats…' : q ? `No chats match “${query}”` : showArchived ? 'Nothing archived' : 'No chats yet'}</span>
       )}
       <button type="button" onClick={() => setShowArchived(!showArchived)} className={cn(LIST_ROW, 'text-xs text-fg-subtle')}>
         {showArchived ? <ArrowLeft className="size-3.5" strokeWidth={1.75} /> : <Archive className="size-3.5" strokeWidth={1.75} />}
@@ -297,7 +315,7 @@ function RecentsList({ nav }: { nav: (s: Surface) => void }) {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => { const id = confirmDelete?.id; setRows((rs) => rs.filter((r) => r.id !== id)); setConfirmDelete(null); }}>Delete</AlertDialogAction>
+            <AlertDialogAction onClick={() => { const c = confirmDelete; setConfirmDelete(null); if (c) { void deleteChat(c).catch(() => undefined); if (openId === c.id) go('chat'); } }}>Delete</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -314,14 +332,15 @@ export function RailSections({
 }: { surface: Surface; collapsed: boolean; rail: RailEntry[]; onNavigate?: () => void }) {
   const nav: Nav = (s, sub) => { go(s, sub); onNavigate?.(); };
   const ids = visibleRailSections(rail, collapsed);
+  const projectsShown = ids.includes('projects');
   return (
     <div className="flex flex-col gap-3 pb-3">
       {ids.map((id) => {
         switch (id) {
           case 'quick': return <QuickActions key={id} collapsed={collapsed} nav={nav} />;
-          case 'surfaces': return <Surfaces key={id} surface={surface} collapsed={collapsed} nav={nav} />;
-          case 'projects': return <ProjectsList key={id} nav={nav} />;
-          default: return <RecentsList key={id} nav={nav} />;
+          case 'surfaces': return <Surfaces key={id} surface={surface} collapsed={collapsed} nav={nav} hideProjects={projectsShown} />;
+          case 'projects': return <ProjectsList key={id} nav={nav} active={surface === 'projects'} />;
+          default: return <RecentsList key={id} onOpen={(chatId) => nav('chat', chatId)} />;
         }
       })}
     </div>
@@ -329,10 +348,25 @@ export function RailSections({
 }
 
 export function AccountRow({ collapsed, onSettings }: { collapsed: boolean; onSettings: () => void }) {
+  const { user, signOut } = useSession();
+  const name = user.displayName || user.username;
   return (
     <div className={cn('flex items-center gap-2', collapsed && 'flex-col')}>
-      <span aria-hidden className="flex size-7 shrink-0 items-center justify-center rounded-full bg-selected text-xs font-medium">S</span>
-      {!collapsed && <span className="flex-1 truncate text-sm">Sebastian</span>}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button type="button" aria-label={`Account: ${name}`} className="flex min-w-0 flex-1 items-center gap-2 rounded-md text-left hover:bg-hover">
+            <span aria-hidden className="flex size-7 shrink-0 items-center justify-center rounded-full bg-selected text-xs font-medium">{name.slice(0, 1).toUpperCase()}</span>
+            {!collapsed && <span className="flex-1 truncate text-sm">{name}</span>}
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" side="top">
+          <DropdownMenuLabel>{user.username}{user.role === 'admin' ? ' · admin' : ''}</DropdownMenuLabel>
+          <DropdownMenuItem onSelect={onSettings}><Settings /> Settings</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => { window.location.href = '/'; }}><ArrowLeft /> Classic Noevia</DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => void signOut()}><LogOut /> Sign out</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
       <Button variant="ghost" size="icon-sm" aria-label="Settings" onClick={onSettings}>
         <Settings strokeWidth={1.75} />
       </Button>
