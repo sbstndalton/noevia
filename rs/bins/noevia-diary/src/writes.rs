@@ -464,11 +464,11 @@ pub fn append_validate(body: &Map<String, Value>) -> Result<AppendReq, Reply> {
 }
 
 pub struct AppendReq {
-    text: String,
-    title: String,
-    request_id: String,
-    now: DateTime<FixedOffset>,
-    day: NaiveDate,
+    pub(crate) text: String,
+    pub(crate) title: String,
+    pub(crate) request_id: String,
+    pub(crate) now: DateTime<FixedOffset>,
+    pub(crate) day: NaiveDate,
 }
 
 /// CorpusStore.log_exchange (native transform) and the rest of api_entries_append.
@@ -633,11 +633,11 @@ pub(crate) fn seed(c: &Ctx<'_>) -> Result<(), WriteFailure> {
 // ------------------------------------------------------------------ POST /api/entries/edit
 
 pub struct EditReq {
-    xid: String,
-    me: String,
-    assistant: String,
-    month: Option<String>,
-    base_hash: Option<String>,
+    pub(crate) xid: String,
+    pub(crate) me: String,
+    pub(crate) assistant: String,
+    pub(crate) month: Option<String>,
+    pub(crate) base_hash: Option<String>,
 }
 
 /// The EditEntryRequest model (pydantic): None when Python would answer 422 (or might read the
@@ -938,8 +938,8 @@ pub fn edit(c: &Ctx<'_>, req: &EditReq) -> Reply {
 /// The ImportRequest model (pydantic: two `str` fields; other keys are ignored). None: FastAPI's
 /// 422, or a value this side does not read as pydantic does: the child's.
 pub struct ImportReq {
-    source_path: String,
-    rel_path: String,
+    pub(crate) source_path: String,
+    pub(crate) rel_path: String,
 }
 
 pub fn import_model(body: &Map<String, Value>) -> Option<ImportReq> {

@@ -487,6 +487,7 @@ pub async fn handle(
             tokio::task::spawn_blocking(move || app_mark.writers.mark_deleted_natively(&uid_mark))
                 .await;
         app2.sessions.forget_tenant(&uid);
+        app2.legacy_tenants.evict_tenant(&uid);
         front2.forget(&uid);
         crate::recovery::forget(&app2, &uid);
         app2.writers.forget_native_writes(&uid);

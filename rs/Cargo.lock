@@ -2409,6 +2409,7 @@ dependencies = [
  "diary-answer",
  "diary-backup-run",
  "diary-core",
+ "diary-corpus-backend",
  "diary-corpus-parse",
  "diary-corpus-write",
  "diary-index-transform",

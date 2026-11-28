@@ -197,7 +197,7 @@ fn serialize_index_ops(ops: &[Value]) -> String {
 /// Rejects non-object ops and non-string `text`, `replacement`, `action`, or `date` fields
 /// (matching `recovery::supported` at `recovery.rs:537-548` so noncanonical shapes decline to
 /// Python instead of silently coercing).
-fn to_edit_ops(ops: &[Value]) -> Result<Vec<ix::EditOp>, &'static str> {
+pub(crate) fn to_edit_ops(ops: &[Value]) -> Result<Vec<ix::EditOp>, &'static str> {
     if ops.len() > 1000 {
         return Err("too many index edit ops");
     }

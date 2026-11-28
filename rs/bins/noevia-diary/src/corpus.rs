@@ -190,7 +190,21 @@ pub fn list_months(store: &Managed, l: &Layout) -> Result<Vec<MonthItem>, ListEr
     if l.daily {
         return Ok(list_daily_months(store, l));
     }
-    // Build the regex as Python does: escape, then replace the escaped fields.
+    let _ = list_monthly_from_entries(std::iter::empty(), l)?;
+    let Ok(entries) = store.list_dir(&join(&[&l.monthly_prefix])) else {
+        return Ok(Vec::new());
+    };
+    list_monthly_from_entries(entries.iter().map(|e| (e.name.as_str(), e.is_dir)), l)
+}
+
+/// Pure monthly-filename filter shared by managed and non-managed backends.
+pub(crate) fn list_monthly_from_entries<'a, I>(
+    entries: I,
+    l: &Layout,
+) -> Result<Vec<MonthItem>, ListError>
+where
+    I: IntoIterator<Item = (&'a str, bool)>,
+{
     let fields: [(&str, &str); 4] = [
         ("{year}", "(?P<year>[0-9]{4})"),
         ("{month02}", "(?P<month02>[0-9]{2})"),
@@ -203,8 +217,6 @@ pub fn list_months(store: &Managed, l: &Layout) -> Result<Vec<MonthItem>, ListEr
     let mut rest = l.month_file_template.as_str();
     let mut used: Vec<&str> = Vec::new();
     'outer: while !rest.is_empty() {
-        // Python replaces each field in turn over the whole string; with distinct fields this is
-        // the same as a left-to-right scan for the earliest field occurrence.
         let mut best: Option<(usize, &str, &str)> = None;
         for (field, group) in fields {
             if let Some(at) = rest.find(field) {
@@ -236,21 +248,16 @@ pub fn list_months(store: &Managed, l: &Layout) -> Result<Vec<MonthItem>, ListEr
     let Ok(rx) = regex::Regex::new(&format!("^{pattern}{END}")) else {
         return Err(ListError::Template);
     };
-    let Ok(entries) = store.list_dir(&join(&[&l.monthly_prefix])) else {
-        return Ok(Vec::new());
-    };
     let mut months: Vec<MonthItem> = Vec::new();
     let mut seen: Vec<(u32, u32)> = Vec::new();
-    for entry in entries {
-        if entry.is_dir || entry.name == l.index_file {
+    for (entry_name, is_dir) in entries {
+        if is_dir || entry_name == l.index_file {
             continue;
         }
-        let Some(m) = rx.captures(&entry.name) else {
+        let Some(m) = rx.captures(entry_name) else {
             continue;
         };
         let Some(year) = m.name("year").and_then(|y| y.as_str().parse::<u32>().ok()) else {
-            // Python: int(gd["year"]) raises KeyError without {year} -> the entry is skipped
-            // (caught as TypeError/ValueError? KeyError is not caught; see Template).
             return Err(ListError::Template);
         };
         let month = if let Some(name) = m.name("month_name").filter(|g| !g.as_str().is_empty()) {
@@ -278,7 +285,7 @@ pub fn list_months(store: &Managed, l: &Layout) -> Result<Vec<MonthItem>, ListEr
         months.push(MonthItem {
             id: format!("{year:04}-{month:02}"),
             label: format!("{} {year}", month_name(month)),
-            file: entry.name.clone(),
+            file: entry_name.to_owned(),
         });
     }
     months.sort_by(|a, b| a.id.cmp(&b.id));
@@ -474,8 +481,21 @@ pub(crate) fn day_text_with(
     let Some(text) = text.filter(|t| !t.is_empty()) else {
         return String::new();
     };
+    format_day_text(&text, day, max_chars, include_markers)
+}
+
+/// Pure `get_day_text` formatter over already-read document text.
+pub(crate) fn format_day_text(
+    text: &str,
+    day: NaiveDate,
+    max_chars: i64,
+    include_markers: bool,
+) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
     let header = canonical_day_header(day);
-    for d in diary_corpus_parse::parse_diary(&text) {
+    for d in diary_corpus_parse::parse_diary(text) {
         if d.header != header {
             continue;
         }
@@ -509,7 +529,6 @@ pub(crate) fn day_text_with(
                 .ok()
                 .filter(|n| len > *n)
                 .map(|n| py::tail_chars(text, n)),
-            // text[-max_chars:] with max_chars < 0: len > max_chars always holds.
             n => {
                 let skip = usize::try_from(n.unsigned_abs()).unwrap_or(usize::MAX);
                 Some(
@@ -521,8 +540,8 @@ pub(crate) fn day_text_with(
             }
         };
         return match cut {
-            Some(tail) => format!("(earlier exchanges today truncated)\n…{tail}"),
-            None => text.to_string(),
+            Some(tail) => format!("(earlier exchanges today truncated)\n\u{2026}{tail}"),
+            None => text.to_owned(),
         };
     }
     String::new()
