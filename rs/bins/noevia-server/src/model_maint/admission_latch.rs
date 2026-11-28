@@ -329,8 +329,13 @@ impl Holds for NativeHolds {
 
     fn machine_ready<'a>(&'a self, target: &'a Target) -> Wait<'a, Result<(), Fault>> {
         Box::pin(async move {
-            match (self.machine_side(), target.place.as_ref()) {
-                (Some(side), Some(place)) => side.ready(place).await,
+            match (
+                self.machine_side(),
+                target.place.as_ref(),
+                target.unready.as_ref(),
+            ) {
+                (Some(side), Some(place), _) => side.ready(place).await,
+                (Some(_), None, Some(fault)) => Err(fault.clone()),
                 _ => Err(machine_turns::unavailable()),
             }
         })

@@ -1166,16 +1166,38 @@ async fn property_only_fenced_mcp_writes_execute_and_counts_match() {
     assert_eq!(stub.calls.load(Ordering::SeqCst), expected_calls);
 }
 
+const ISOLATED_CHILD_ENV: &str = "NOEVIA_TEST_TOOL_RUNNER_MCP_CHILD";
+const CHILD_OK_MARKER: &str = "NOEVIA_TOOL_RUNNER_MCP_CHILD_OK";
+
 /// Helper to spawn a focused child test inside this binary with isolated process env vars
 /// (for OnceLock-gated switches and real OS-level stdout/stderr capture).
 fn run_isolated_child(test_name: &str, envs: &[(&str, &str)]) -> std::process::Output {
     let exe = std::env::current_exe().expect("current_exe");
     let mut cmd = std::process::Command::new(exe);
     cmd.args(["--exact", test_name, "--ignored", "--nocapture"]);
+    cmd.env(ISOLATED_CHILD_ENV, test_name);
     for (k, v) in envs {
         cmd.env(k, v);
     }
     cmd.output().expect("spawn isolated child test")
+}
+
+/// Assert that an isolated child test actually executed (not 0 filtered tests) and ran to
+/// completion, returning its captured `(stdout, stderr)`.
+fn assert_isolated_child_passed(test_name: &str, out: &std::process::Output) -> (String, String) {
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let ok_line = format!("test {test_name} ... ok");
+    let marker = format!("{CHILD_OK_MARKER}:{test_name}");
+    assert!(
+        out.status.success()
+            && stdout.contains("test result: ok. 1 passed; 0 failed; 0 ignored;")
+            && stdout.contains(&ok_line)
+            && stdout.contains(&marker),
+        "{test_name} did not run and pass (status {:?}):\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
+        out.status
+    );
+    (stdout, stderr)
 }
 
 #[cfg(all(feature = "rust-storage-browse", target_os = "linux"))]
@@ -1189,19 +1211,16 @@ fn rs425_inprocess_storage_and_project_writes_are_fenced() {
             ("NOEVIA_RUST_MCP_CALLS", "1"),
         ],
     );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        out.status.success(),
-        "rs425_inprocess_fence_child failed ({:?}):\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
-        out.status
-    );
+    let _ = assert_isolated_child_passed("rs425_inprocess_fence_child", &out);
 }
 
 #[cfg(all(feature = "rust-storage-browse", target_os = "linux"))]
 #[tokio::test]
 #[ignore]
 async fn rs425_inprocess_fence_child() {
+    if std::env::var(ISOLATED_CHILD_ENV).as_deref() != Ok("rs425_inprocess_fence_child") {
+        return;
+    }
     use dav_dialects::{server, Dialect, FILES_HOME, TOKEN, USER};
     use noevia_server::config::Config;
 
@@ -1532,23 +1551,21 @@ async fn rs425_inprocess_fence_child() {
         0,
         "neither storage_write_file nor project_create_file may fall back to HTTP tools/call"
     );
+    println!("{CHILD_OK_MARKER}:rs425_inprocess_fence_child");
 }
 
 #[test]
 fn startup_race_internal_mcp_bind_wait_and_post_bind_no_hang() {
     let out = run_isolated_child("startup_race_child", &[("NOEVIA_RUST_MCP_INTERNAL", "1")]);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        out.status.success(),
-        "startup_race_child failed ({:?}):\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
-        out.status
-    );
+    let _ = assert_isolated_child_passed("startup_race_child", &out);
 }
 
 #[tokio::test]
 #[ignore]
 async fn startup_race_child() {
+    if std::env::var(ISOLATED_CHILD_ENV).as_deref() != Ok("startup_race_child") {
+        return;
+    }
     use noevia_server::config::Config;
 
     assert!(
@@ -1630,6 +1647,7 @@ async fn startup_race_child() {
         elapsed < Duration::from_secs(2),
         "post-bind discovery failure took {elapsed:?} (>= 2s), indicating BindState::Pending leaked!"
     );
+    println!("{CHILD_OK_MARKER}:startup_race_child");
 }
 
 #[tokio::test]
@@ -1745,13 +1763,7 @@ fn mcp_secrets_never_appear_in_stderr_stdout_or_results() {
     use base64::Engine as _;
 
     let out = run_isolated_child("mcp_secrets_stderr_probe_child", &[]);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        out.status.success(),
-        "mcp_secrets_stderr_probe_child failed ({:?}):\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
-        out.status
-    );
+    let (stdout, stderr) = assert_isolated_child_passed("mcp_secrets_stderr_probe_child", &out);
     // Confirm stderr capture genuinely received eprintln! from mcp_call.rs.
     assert!(
         stderr.contains("[mcp] refusing to forward Nextcloud credentials: origin not in MCP_NEXTCLOUD_ORIGINS"),
@@ -1761,7 +1773,7 @@ fn mcp_secrets_never_appear_in_stderr_stdout_or_results() {
         base64::engine::general_purpose::STANDARD.encode("qa-nc-user-777:qa-nc-secret-999");
     let b64_denied =
         base64::engine::general_purpose::STANDARD.encode("qa-nc-evil-user:qa-nc-evil-secret");
-    for (stream_name, content) in [("stdout", stdout.as_ref()), ("stderr", stderr.as_ref())] {
+    for (stream_name, content) in [("stdout", stdout.as_str()), ("stderr", stderr.as_str())] {
         for forbidden in [
             "super-secret-mcp-token-xyz",
             "qa-nc-user-777",
@@ -1785,6 +1797,9 @@ fn mcp_secrets_never_appear_in_stderr_stdout_or_results() {
 #[tokio::test]
 #[ignore]
 async fn mcp_secrets_stderr_probe_child() {
+    if std::env::var(ISOLATED_CHILD_ENV).as_deref() != Ok("mcp_secrets_stderr_probe_child") {
+        return;
+    }
     let bearer_stub = start_stub_mcp(
         vec![tool_def("qa_secret_test", None)],
         Arc::new(|_name, _args, hdrs, _id| {
@@ -1899,4 +1914,5 @@ async fn mcp_secrets_stderr_probe_child() {
         write_fence: Some("lease-debug-999".into()),
     };
     eprintln!("debug-check: {req:?}");
+    println!("{CHILD_OK_MARKER}:mcp_secrets_stderr_probe_child");
 }

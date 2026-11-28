@@ -108,6 +108,10 @@ pub struct Target {
     /// Where that machine is (its name, address and port), for the holds that check its readiness
     /// themselves. The latch compares `machine` and `model` only.
     pub place: Option<crate::machines::Target>,
+    /// When `place` is `None` because the registry row carried an integer port outside
+    /// `0..=u32::MAX`, the 409 `machineUnreachable` fault `machine_ready` answers (matching Node's
+    /// `native-machines-client` + `chatMachines.ready` 409 rather than 503).
+    pub unready: Option<Fault>,
 }
 
 pub type Wait<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
