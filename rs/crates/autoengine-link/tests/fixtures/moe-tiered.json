@@ -1,0 +1,211 @@
+{
+ "candidates": [
+  {
+   "batch": 2048,
+   "ctx": 40960,
+   "devices": [
+    0,
+    1
+   ],
+   "engine": "llamacpp",
+   "env": {},
+   "fa": true,
+   "gguf": "candidates/hf-downloads/ornith-1.5-122b-q3/UD-Q3_K_XL/Ornith-1.5-122B-UD-Q3_K_XL-00001-of-00003.gguf",
+   "image": "prod",
+   "kv_offload": true,
+   "kv_type": "f16",
+   "label": "hand-tuned",
+   "mem_limit_gb": 31,
+   "n_cpu_moe": 29,
+   "no_warmup": true,
+   "predicted": {
+    "ceiling": {
+     "bound": "gpu0",
+     "ms": {
+      "gpu0": 14.638,
+      "gpu1": 9.99,
+      "kv": 0.449,
+      "ram": 11.505
+     },
+     "pp": 1368.0,
+     "tg": 27.34
+    },
+    "cls": "moe-tiered",
+    "cpu_expert_gb": 28.27,
+    "eff": {
+     "pp": 0.178,
+     "pp_basis": "same model",
+     "tg": 0.54,
+     "tg_basis": "same model"
+    },
+    "fit": true,
+    "fit_reasons": [],
+    "gains": {},
+    "latency_s": 51.5,
+    "nvme_gb": 0.0,
+    "overhead_ms": 0.0,
+    "per_gpu_gib": [
+     13.85,
+     15.24
+    ],
+    "pp": 244.0,
+    "split": "layer",
+    "tg": 14.75
+   },
+   "role": "reference",
+   "spec": null,
+   "split_mode": "layer",
+   "tensor_split": [
+    36,
+    13
+   ],
+   "threads": 16,
+   "ubatch": 2048
+  },
+  {
+   "batch": 2048,
+   "ctx": 40960,
+   "devices": [
+    0,
+    1
+   ],
+   "engine": "llamacpp",
+   "env": {},
+   "fa": true,
+   "gguf": "candidates/hf-downloads/ornith-1.5-122b-q3/UD-Q3_K_XL/Ornith-1.5-122B-UD-Q3_K_XL-00001-of-00003.gguf",
+   "image": "combo",
+   "kv_offload": true,
+   "kv_type": "f16",
+   "label": "combo/tiered",
+   "mem_limit_gb": 30,
+   "n_cpu_moe": 28,
+   "no_warmup": true,
+   "predicted": {
+    "ceiling": {
+     "bound": "gpu0",
+     "ms": {
+      "gpu0": 14.817,
+      "gpu1": 9.99,
+      "kv": 0.449,
+      "ram": 10.982
+     },
+     "pp": 1413.6,
+     "tg": 27.6
+    },
+    "cls": "moe-tiered",
+    "cpu_expert_gb": 26.99,
+    "eff": {
+     "pp": 0.273,
+     "pp_basis": "same model x image 1.53",
+     "tg": 0.541,
+     "tg_basis": "same model x image 1.00"
+    },
+    "fit": true,
+    "fit_reasons": [],
+    "gains": {},
+    "latency_s": 44.94,
+    "nvme_gb": 0.0,
+    "overhead_ms": 0.0,
+    "per_gpu_gib": [
+     15.05,
+     15.24
+    ],
+    "pp": 385.6,
+    "split": "layer",
+    "tg": 14.92
+   },
+   "role": "best-predicted",
+   "spec": null,
+   "split_mode": "layer",
+   "tensor_split": [
+    73,
+    25
+   ],
+   "threads": 16,
+   "ubatch": 2048
+  },
+  {
+   "batch": 2048,
+   "ctx": 40960,
+   "devices": [
+    0,
+    1
+   ],
+   "engine": "llamacpp",
+   "env": {},
+   "fa": true,
+   "gguf": "candidates/hf-downloads/ornith-1.5-122b-q3/UD-Q3_K_XL/Ornith-1.5-122B-UD-Q3_K_XL-00001-of-00003.gguf",
+   "image": "combo",
+   "kv_offload": true,
+   "kv_type": "f16",
+   "label": "combo/tiered+mtp",
+   "mem_limit_gb": 31,
+   "n_cpu_moe": 30,
+   "no_warmup": true,
+   "predicted": {
+    "ceiling": {
+     "bound": "gpu0",
+     "ms": {
+      "gpu0": 15.619,
+      "gpu1": 8.83,
+      "kv": 0.449,
+      "ram": 12.027
+     },
+     "pp": 1325.3,
+     "tg": 27.08
+    },
+    "cls": "moe-tiered",
+    "cpu_expert_gb": 29.56,
+    "eff": {
+     "pp": 0.273,
+     "pp_basis": "same model x image 1.53",
+     "tg": 0.541,
+     "tg_basis": "same model x image 1.00"
+    },
+    "fit": true,
+    "fit_reasons": [],
+    "gains": {
+     "spec:draft-mtp": {
+      "n": 1,
+      "pp": 0.53,
+      "tg": 0.94
+     }
+    },
+    "latency_s": 58.57,
+    "nvme_gb": 0.0,
+    "overhead_ms": 0.0,
+    "per_gpu_gib": [
+     15.22,
+     15.18
+    ],
+    "pp": 191.6,
+    "split": "layer",
+    "tg": 13.76
+   },
+   "role": "ablation:spec",
+   "spec": {
+    "n_max": 3,
+    "type": "draft-mtp"
+   },
+   "split_mode": "layer",
+   "tensor_split": [
+    77,
+    21
+   ],
+   "threads": 16,
+   "ubatch": 2048
+  }
+ ],
+ "ctx": 40960,
+ "fingerprint": "cbc7635b41a1a997",
+ "gguf": "candidates/hf-downloads/ornith-1.5-122b-q3/UD-Q3_K_XL/Ornith-1.5-122B-UD-Q3_K_XL-00001-of-00003.gguf",
+ "hardware": "2c93084e49ce3b76",
+ "inferssd": {
+  "engine": "inferssd",
+  "reason": "no measured t/s yet (inferssd/runs empty); experts run on the CPU sink on non-CUDA backends; jobs 0100/0101 will tell (research/measured.md section 4)",
+  "status": "unproven"
+ },
+ "model": "Ornith 1.5 122B",
+ "name": "Ornith 1.5 122B",
+ "strata": null
+}

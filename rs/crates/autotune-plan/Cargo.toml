@@ -1,0 +1,19 @@
+[package]
+name = "autotune-plan"
+version = "0.1.0"
+description = "Deterministic step planner for noevia's model auto-tune: KV cache type precision first (a more compact type only when it doubles the context), then context, fill-and-recall probes, then the remaining phases, a final fill check and the serving check, never repeating a measured step (noevia#1003, #1057)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json = "1"
+js-json = { path = "../js-json" }
+sha2 = "=0.10.9"
+
+[dev-dependencies]
+proptest = "1"

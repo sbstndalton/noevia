@@ -1,0 +1,17 @@
+[package]
+name = "task-lifecycle"
+version = "0.1.0"
+description = "noevia-core's task-lifecycle.cjs in Rust: the guarded task state table, the pipeline's stricter stage moves and the fold over a job journal; authoritative policy with compatible legacy replies and diagnostic context"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+prompt-framing = { path = "../prompt-framing" }
+
+[dev-dependencies]
+proptest = "1"

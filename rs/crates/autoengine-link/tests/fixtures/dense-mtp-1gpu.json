@@ -1,0 +1,199 @@
+{
+ "about": "dense-mtp.json with every candidate on one card (devices [0], no split): a plan the preset can carry whole",
+ "candidates": [
+  {
+   "batch": 2048,
+   "ctx": 32768,
+   "devices": [
+    0
+   ],
+   "engine": "llamacpp",
+   "env": {},
+   "fa": true,
+   "gguf": "models/Qwen3.5-9B-UD-Q4_K_XL/Qwen3.5-9B-UD-Q4_K_XL.gguf",
+   "image": "prod",
+   "kv_offload": true,
+   "kv_type": "f16",
+   "label": "hand-tuned",
+   "mem_limit_gb": null,
+   "n_cpu_moe": 0,
+   "no_warmup": false,
+   "predicted": {
+    "ceiling": {
+     "bound": "gpu0",
+     "ms": {
+      "gpu0": 24.094,
+      "kv": 0.599
+     },
+     "pp": 5354.9,
+     "tg": 40.5
+    },
+    "cls": "dense-1gpu",
+    "cpu_expert_gb": 0.0,
+    "eff": {
+     "pp": 0.102,
+     "pp_basis": "same model",
+     "tg": 0.755,
+     "tg_basis": "same model"
+    },
+    "fit": true,
+    "fit_reasons": [],
+    "gains": {},
+    "latency_s": 24.25,
+    "nvme_gb": 0.0,
+    "overhead_ms": 0.0,
+    "per_gpu_gib": [
+     6.73
+    ],
+    "pp": 545.8,
+    "split": "none",
+    "tg": 30.58
+   },
+   "role": "reference",
+   "spec": null,
+   "split_mode": "none",
+   "tensor_split": null,
+   "threads": null,
+   "ubatch": 1024
+  },
+  {
+   "batch": 2048,
+   "ctx": 32768,
+   "devices": [
+    0
+   ],
+   "engine": "llamacpp",
+   "env": {
+    "GGML_SYCL_DEV2DEV_MEMCPY": "2"
+   },
+   "fa": true,
+   "gguf": "models/Qwen3.5-9B-UD-Q4_K_XL/Qwen3.5-9B-UD-Q4_K_XL.gguf",
+   "image": "prod",
+   "kv_offload": true,
+   "kv_type": "f16",
+   "label": "prod/tensor+mtp",
+   "mem_limit_gb": null,
+   "n_cpu_moe": 0,
+   "no_warmup": false,
+   "predicted": {
+    "ceiling": {
+     "bound": "gpu0",
+     "ms": {
+      "gpu0": 6.024,
+      "gpu1": 6.024,
+      "kv": 0.3
+     },
+     "pp": 10709.8,
+     "tg": 80.99
+    },
+    "cls": "dense-2gpu",
+    "cpu_expert_gb": 0.0,
+    "eff": {
+     "pp": 0.168,
+     "pp_basis": "exact",
+     "tg": 0.8,
+     "tg_basis": "exact"
+    },
+    "fit": true,
+    "fit_reasons": [],
+    "gains": {
+     "spec:draft-mtp": {
+      "n": 1,
+      "pp": 1.0,
+      "tg": 2.425
+     }
+    },
+    "latency_s": 7.56,
+    "nvme_gb": 0.0,
+    "overhead_ms": 9.6,
+    "per_gpu_gib": [
+     3.71,
+     3.86
+    ],
+    "pp": 1800.3,
+    "split": "tensor",
+    "tg": 96.87
+   },
+   "role": "best-predicted",
+   "spec": {
+    "n_max": 3,
+    "type": "draft-mtp"
+   },
+   "split_mode": "none",
+   "tensor_split": null,
+   "threads": null,
+   "ubatch": 1024
+  },
+  {
+   "batch": 2048,
+   "ctx": 32768,
+   "devices": [
+    0
+   ],
+   "engine": "llamacpp",
+   "env": {
+    "GGML_SYCL_DEV2DEV_MEMCPY": "2"
+   },
+   "fa": true,
+   "gguf": "models/Qwen3.5-9B-UD-Q4_K_XL/Qwen3.5-9B-UD-Q4_K_XL.gguf",
+   "image": "prod",
+   "kv_offload": true,
+   "kv_type": "f16",
+   "label": "prod/tensor",
+   "mem_limit_gb": null,
+   "n_cpu_moe": 0,
+   "no_warmup": false,
+   "predicted": {
+    "ceiling": {
+     "bound": "gpu0",
+     "ms": {
+      "gpu0": 6.024,
+      "gpu1": 6.024,
+      "kv": 0.3
+     },
+     "pp": 10709.8,
+     "tg": 80.99
+    },
+    "cls": "dense-2gpu",
+    "cpu_expert_gb": 0.0,
+    "eff": {
+     "pp": 0.168,
+     "pp_basis": "exact",
+     "tg": 0.8,
+     "tg_basis": "exact"
+    },
+    "fit": true,
+    "fit_reasons": [],
+    "gains": {},
+    "latency_s": 15.09,
+    "nvme_gb": 0.0,
+    "overhead_ms": 9.6,
+    "per_gpu_gib": [
+     3.71,
+     3.71
+    ],
+    "pp": 1800.3,
+    "split": "tensor",
+    "tg": 39.95
+   },
+   "role": "ablation:spec",
+   "spec": null,
+   "split_mode": "none",
+   "tensor_split": null,
+   "threads": null,
+   "ubatch": 1024
+  }
+ ],
+ "ctx": 32768,
+ "fingerprint": "4d2b4117349cb68b",
+ "gguf": "models/Qwen3.5-9B-UD-Q4_K_XL/Qwen3.5-9B-UD-Q4_K_XL.gguf",
+ "hardware": "2c93084e49ce3b76",
+ "inferssd": {
+  "engine": "inferssd",
+  "reason": "no measured t/s yet (inferssd/runs empty); experts run on the CPU sink on non-CUDA backends; jobs 0100/0101 will tell (research/measured.md section 4)",
+  "status": "unproven"
+ },
+ "model": "Qwen3.5-9B",
+ "name": "Qwen3.5-9B",
+ "strata": null
+}

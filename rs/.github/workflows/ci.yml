@@ -1,0 +1,2954 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# One group per pull request head and one per main run: nothing cancels or replaces a run of another
+# head (an older head's rerun cannot touch the current head's checks) and main runs never queue behind each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  # tools/ci/changed_areas.py: on a pull request that only changes leaf crates nobody depends on
+  # or names (and docs), the jobs below are skipped (a skipped job satisfies a required check);
+  # anything else runs them all, and so does a detect job that failed.
+  changes:
+    uses: ./.github/workflows/changed-areas.yml
+
+  rust:
+    # Waits for jobs.changes only for its runner choice and runs whatever that job's result.
+    needs: changes
+    if: ${{ !cancelled() }}
+    name: Rust fmt, clippy, test
+    # Heavy job: its runner comes from jobs.changes (changed-areas.yml, step Choose runners), which reads
+    # the repository variable CI_RUNNER_HEAVY, a JSON object from job id to runner labels, e.g.
+    # {"rust":["self-hosted","dapc"]}. A job the object does not name, every job when the variable is
+    # unset, malformed or {}, and every job of an event other than a same-repository pull request or a
+    # manual dispatch off main runs GitHub-hosted, so nothing on main runs self-hosted. Self-hosted jobs
+    # skip every cache step; the steps marked github-hosted only are what a persistent runner has already.
+    runs-on: ${{ fromJSON(needs.changes.outputs.runners || '{}')['rust'] || 'ubuntu-latest' }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      NOEVIA_DOCLING_REFERENCE: ${{ github.workspace }}/.ci-docling/docling
+      NOEVIA_LAYA_REFERENCE: ${{ github.workspace }}/.ci-laya/laya
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: runner.environment == 'github-hosted'
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: runner.environment == 'github-hosted'
+        with:
+          python-version: "3.12"
+      # The workspace tests run the replay launcher under the Node the corpus targets (22, as every
+      # corpus job pins), not whatever Node the hosted image ships (sbstndalton/noevia#2124).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Verify merged Docling worker oracle (#1322)
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" -o /tmp/docling-services.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/bbed9b8a5af9f66ea3133fd8ee5495013d11d6c7
+          echo 'd35a0351a98514411a0e87f112d041e53096b1cda6d3e3b409a4765f9601d9bb  /tmp/docling-services.tgz' | sha256sum -c -
+          mkdir .ci-docling
+          tar -xzf /tmp/docling-services.tgz -C .ci-docling --strip-components=1
+      - name: Verify merged Laya worker oracle (#1326)
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" -o /tmp/laya-services.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/920d57d82d8f4c817760255cff602e15ccc64448
+          echo '540e14cf3e495e74387cb6f39b12395615b31e8737bf304e757a0d3ab8976ffd  /tmp/laya-services.tgz' | sha256sum -c -
+          mkdir .ci-laya
+          tar -xzf /tmp/laya-services.tgz -C .ci-laya --strip-components=1
+      # The model-kind replay (bins/noevia-server/tests/model_kind_node.rs) is core's own answer at
+      # its pin: regenerate it there and compare, so a re-record cannot drift (noevia#2684 item 1).
+      - name: Read the model-kind recorder's core pin
+        id: model-kind-core
+        run: |
+          set -euo pipefail
+          ref=$(tr -d ' \n' < contracts/http/model-kind-core.ref)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::contracts/http/model-kind-core.ref is not a 40-char SHA"; exit 1; }
+          echo "sha=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: ${{ steps.model-kind-core.outputs.sha }}
+          path: .ci-model-kind-core
+      - name: The committed model-kind fixture is the pinned core's output
+        run: |
+          set -euo pipefail
+          node tools/gen-model-kind-fixtures.cjs "$GITHUB_WORKSPACE/.ci-model-kind-core" "$RUNNER_TEMP/model-kind-node.json"
+          cmp bins/noevia-server/tests/fixtures/model-kind-node.json "$RUNNER_TEMP/model-kind-node.json" \
+            || { echo "::error::regenerate bins/noevia-server/tests/fixtures/model-kind-node.json with tools/gen-model-kind-fixtures.cjs at contracts/http/model-kind-core.ref"; exit 1; }
+      - name: Check if the workspace has any packages
+        id: pkgs
+        run: |
+          if ls crates/*/Cargo.toml bins/*/Cargo.toml >/dev/null 2>&1; then
+            echo "any=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "any=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: cargo fmt --check
+        if: steps.pkgs.outputs.any == 'true'
+        run: cargo fmt --all --check
+      - name: cargo clippy
+        if: steps.pkgs.outputs.any == 'true'
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: cargo test
+        if: steps.pkgs.outputs.any == 'true'
+        # The retrieval train's Node recordings are committed: a missing one fails here instead of
+        # being skipped (noevia#2891 item 2).
+        env:
+          IMAGE_ANSWER_ORACLE_REQUIRED: "1"
+          VERSION_CUT_ORACLE_REQUIRED: "1"
+          INAPP_SEARCH_ORACLE_REQUIRED: "1"
+        run: cargo test --locked --workspace
+      - name: Optimized code-actions performance qualification (#1328)
+        run: cargo test --locked --release -p code-actions --test deep_find --test properties -- --test-threads=1
+
+  ci-scope-selftest:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    # tools/ci/changed_areas.py replays five merged pull requests at their own merge commits
+    # (tools/ci/changed_areas_samples.json) and a set of synthetic edits, and prints the job table.
+    name: CI scoping decides recorded pull requests as expected
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - run: python3 -m unittest -v tools/ci/test_changed_areas.py
+
+  laya-native:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native Laya HTTP and retained worker lifecycle
+    runs-on: ubuntu-latest
+    env:
+      NOEVIA_LAYA_REFERENCE: ${{ github.workspace }}/.ci-laya/laya
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Verify actual merged worker and production interpreter
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import sys; assert sys.version_info[:2] == (3, 12)'
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" -o /tmp/laya-services.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/920d57d82d8f4c817760255cff602e15ccc64448
+          echo '540e14cf3e495e74387cb6f39b12395615b31e8737bf304e757a0d3ab8976ffd  /tmp/laya-services.tgz' | sha256sum -c -
+          mkdir .ci-laya
+          tar -xzf /tmp/laya-services.tgz -C .ci-laya --strip-components=1
+      - name: Actual Python HTTP oracle is reproducible
+        run: |
+          cargo run --locked -p sensitivity-service --example gen-fixtures -- "$NOEVIA_LAYA_REFERENCE" /tmp/laya-http.json
+          cmp /tmp/laya-http.json crates/sensitivity-service/tests/fixtures/python-http.v1.json
+      - name: Native HTTP, frames, pool lifecycle and actual synthetic engine
+        run: cargo test --locked -p sensitivity-service
+      - name: Real feature omission refusal before listener or child
+        run: cargo test --locked -p noevia-laya --test capability
+      - name: Compiled native capability and no fallback on engine failure
+        run: cargo test --locked -p noevia-laya --features native-laya --test capability
+      - name: Image health probe exits as the retired production HEALTHCHECK's python urllib probe does
+        env:
+          LAYA_HEALTH_ORACLE_PYTHON: python3
+          LAYA_HEALTH_ORACLE_REQUIRED: "1"
+        run: |
+          cargo test --locked -p urlopen-probe
+          cargo test --locked -p noevia-laya --bins --test healthcheck
+
+  docling-native:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native Docling HTTP and real worker transport
+    runs-on: ubuntu-latest
+    env:
+      NOEVIA_DOCLING_REFERENCE: ${{ github.workspace }}/.ci-docling/docling
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Verify actual merged worker and production interpreter
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import sys; assert sys.version_info[:2] == (3, 12)'
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" -o /tmp/docling-services.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/bbed9b8a5af9f66ea3133fd8ee5495013d11d6c7
+          echo 'd35a0351a98514411a0e87f112d041e53096b1cda6d3e3b409a4765f9601d9bb  /tmp/docling-services.tgz' | sha256sum -c -
+          mkdir .ci-docling
+          tar -xzf /tmp/docling-services.tgz -C .ci-docling --strip-components=1
+      - name: Actual Python oracle is reproducible
+        run: |
+          cargo run --locked -p docling-service --example gen-fixtures -- "$NOEVIA_DOCLING_REFERENCE" /tmp/docling-http.json
+          cmp /tmp/docling-http.json crates/docling-service/tests/fixtures/python-http.v1.json
+      # The retired extraction policy (extract.py, synthetic_pdfs.py) at the last services main that had
+      # it, and the engine half the native policy drives (engine.py, isolated_worker.py).
+      - name: Fetch the retired Python policy and the retained engine half
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" -o /tmp/docling-policy.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/53b30a6a30a81690f3508b4b8dbe02ed616e4f34
+          echo '9e128f2204b1b1e9d3a1ad06916c6bd93b8e2a83b64104b0b42b0e4c5ebe9f06  /tmp/docling-policy.tgz' | sha256sum -c -
+          mkdir .ci-docling-policy
+          tar -xzf /tmp/docling-policy.tgz -C .ci-docling-policy --strip-components=1
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" -o /tmp/docling-engine.tgz https://codeload.github.com/sbstndalton/noevia-services/tar.gz/35b90f04b4964d550c21dd4fab80c06c50513fcf
+          echo '39e63210788c75f5fdc5e8630000215f94fc56124b8065e127bc59ed54f6bce4  /tmp/docling-engine.tgz' | sha256sum -c -
+          mkdir .ci-docling-engine
+          tar -xzf /tmp/docling-engine.tgz -C .ci-docling-engine --strip-components=1
+      - name: Native policy equals the retired extract.py, through engine.py's raw replies (every oracle required)
+        env:
+          DOCLING_EXTRACT_ORACLE: ${{ github.workspace }}/.ci-docling-policy/docling
+          DOCLING_ENGINE_DIR: ${{ github.workspace }}/.ci-docling-engine/docling
+          DOCLING_EXTRACT_ORACLE_REQUIRED: "1"
+        run: cargo test --locked -p docling-extract
+      - name: Native HTTP, frames, cancellation, actual fake-engine worker and the hostile differential against the retired Python server
+        env:
+          DOCLING_HEALTH_ORACLE_PYTHON: python3
+          DOCLING_HEALTH_ORACLE_REQUIRED: "1"
+          DOCLING_SYNTHETIC_ORACLE: ${{ github.workspace }}/.ci-docling-policy/docling/synthetic_pdfs.py
+          DOCLING_SYNTHETIC_ORACLE_REQUIRED: "1"
+        run: cargo test --locked -p urlopen-probe -p docling-service
+      - name: Actual binary refuses omitted compiled capability before spawn, whatever the retired selector says
+        run: cargo test --locked -p noevia-docling --test capability
+      - name: Actual feature-enabled binary serves and reaps its warm child
+        run: cargo test --locked -p noevia-docling --features native-docling --test capability
+
+  routes-check:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    # Full-Rust migration M0: every /api/ path the web client names (noevia-web src/ at the ref in
+    # contracts/http/web.ref) must be listed in contracts/http/routes.toml with an owner. Bump
+    # web.ref (and add the new paths) when the client grows a route. A second, advisory step checks
+    # noevia-web main so drift shows before the pin moves.
+    name: HTTP routes cover the web client
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Read the pinned web ref
+        id: ref
+        run: |
+          set -euo pipefail
+          ref=$(tr -d ' \n' < contracts/http/web.ref)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::contracts/http/web.ref is not a 40-char SHA"; exit 1; }
+          echo "sha=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-web
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: ${{ steps.ref.outputs.sha }}
+          path: web
+      - run: python3 -m unittest tools/contracts/test_routes_check.py
+      - run: python3 tools/contracts/routes_check.py --web web
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-web
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          path: web-main
+      - name: Advisory, noevia-web main
+        continue-on-error: true
+        run: python3 tools/contracts/routes_check.py --web web-main
+
+  corpus-replay-node:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    # /api/usage's hour-of-day histogram (hours, peakHour.hour) follows the wall clock of the replay,
+    # not the server: those two body paths are left out of every replay (--ignore-body).
+    # Full-Rust migration M0: the committed contract corpus must replay clean against the Node
+    # server it was recorded from (noevia-core at contracts/http/core.ref, booted by its
+    # tools/contract-corpus/serve.cjs: mock model and Diary, outbound connections refused, a fresh
+    # copy of an empty data dir). A Rust slice later passes the same replay to take a route over.
+    name: Contract corpus replays clean against Node
+    # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
+    runs-on: ${{ fromJSON(needs.changes.outputs.runners || '{}')['corpus-replay-node'] || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Read the pinned core ref
+        id: ref
+        run: |
+          set -euo pipefail
+          ref=$(tr -d ' \n' < contracts/http/core.ref)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::contracts/http/core.ref is not a 40-char SHA"; exit 1; }
+          echo "sha=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: ${{ steps.ref.outputs.sha }}
+          path: core
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: npm ci --no-fund --no-audit
+        working-directory: core/server
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          targets: wasm32-unknown-unknown
+      # The server refuses to start without dav-parse.wasm at the noevia-rs ref core pins
+      # (server/dav-parse.lock); build that ref, checksum-verified, as core's own CI does.
+      - name: Build dav-parse.wasm at core's pinned noevia-rs ref
+        working-directory: core
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' server/dav-parse.lock)"
+          [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::dav-parse.lock NOEVIA_RS_REF is not a 40-char SHA"; exit 1; }
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
+          echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/rs.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/rs-pin" && tar -xzf "$RUNNER_TEMP/rs.tgz" --strip-components=1 -C "$RUNNER_TEMP/rs-pin"
+          "$RUNNER_TEMP/rs-pin/tools/build-dav-parse-wasm.sh" "$PWD/server/wasm/dav-parse.wasm"
+          echo "$DAV_PARSE_WASM_SHA256  server/wasm/dav-parse.wasm" | sha256sum -c -
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: runner.environment == 'github-hosted'
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - run: cargo build --locked -p replay
+      - name: Replay
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/seed"
+          # Native publication keeps this flock inode after release. Seed it in
+          # BOTH copies; retain the complete state comparison and validate it.
+          python3 tools/stats-seed.py initialize "$RUNNER_TEMP/seed"
+          target/debug/replay run --corpus contracts/http/corpus --base http://127.0.0.1:18021 \
+            --ignore-body hours --ignore-body peakHour/hour \
+            --seed "$RUNNER_TEMP/seed" --work "$RUNNER_TEMP/work" \
+            --server-cmd "exec '$GITHUB_WORKSPACE/target/debug/corpus-launcher' serve '$GITHUB_WORKSPACE/core'" \
+            --report "$RUNNER_TEMP/replay-report.json" --state-out "$RUNNER_TEMP/node-state.json"
+          python3 tools/stats-seed.py verify "$RUNNER_TEMP/seed" "$RUNNER_TEMP/work"
+          target/debug/replay coverage --corpus contracts/http/corpus --routes contracts/http/routes.toml | tail -1
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: replay-node
+          path: |
+            ${{ runner.temp }}/replay-report.json
+            ${{ runner.temp }}/node-state.json
+          if-no-files-found: ignore
+
+  corpus-replay-front:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    # Hosted-runner disk: no debuginfo or incremental state (the link of noevia-server ran out of
+    # space), and the free-disk step below runs before anything is fetched.
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    # Full-Rust migration M1: the same corpus, replayed through bins/noevia-server in front of the
+    # same Node (tools/front/replay-front.sh: Node on UI_PORT+1000, the front on UI_PORT, as the web
+    # image runs them with NOEVIA_FRONT=rust). Zero response differences, and the data dir the run
+    # leaves must equal the one a Node-direct run leaves. The front's own streaming tests (SSE
+    # flush per event, client abort reaching Node, X-Forwarded-For, body cap, route ownership)
+    # run here by name as well as in the workspace tests.
+    name: Contract corpus replays clean through the Rust front
+    # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
+    runs-on: ${{ fromJSON(needs.changes.outputs.runners || '{}')['corpus-replay-front'] || 'ubuntu-latest' }}
+    steps:
+      - name: Free runner disk (preinstalled toolchains this job does not use)
+        if: runner.environment == 'github-hosted'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift \
+            /usr/lib/jvm /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium \
+            /opt/microsoft /opt/google /opt/az /usr/local/julia* \
+            /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/go /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/Ruby
+          df -h /
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Read the pinned core ref
+        id: ref
+        run: |
+          set -euo pipefail
+          ref=$(tr -d ' \n' < contracts/http/core.ref)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::contracts/http/core.ref is not a 40-char SHA"; exit 1; }
+          echo "sha=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: ${{ steps.ref.outputs.sha }}
+          path: core
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: npm ci --no-fund --no-audit
+        working-directory: core/server
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Build dav-parse.wasm at core's pinned noevia-rs ref
+        working-directory: core
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' server/dav-parse.lock)"
+          [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::dav-parse.lock NOEVIA_RS_REF is not a 40-char SHA"; exit 1; }
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
+          echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/rs.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/rs-pin" && tar -xzf "$RUNNER_TEMP/rs.tgz" --strip-components=1 -C "$RUNNER_TEMP/rs-pin"
+          "$RUNNER_TEMP/rs-pin/tools/build-dav-parse-wasm.sh" "$PWD/server/wasm/dav-parse.wasm"
+          echo "$DAV_PARSE_WASM_SHA256  server/wasm/dav-parse.wasm" | sha256sum -c -
+      # Front replays run behind the Core generation paired with this front (front-core.ref).
+      - uses: ./.github/actions/paired-core
+        with:
+          read-token: ${{ secrets.NOEVIA_READ_TOKEN }}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: runner.environment == 'github-hosted'
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - run: |
+          cargo build --locked -p replay -p noevia-server
+          df -h /
+      # Chat port S5: tests/chat_turn.rs reads a broken chat stream with the web client's own reader
+      # (noevia-web src/api.ts at contracts/http/web.ref, run by tests/web-stream-chat.cjs).
+      - name: Read the pinned web ref
+        id: webref
+        run: |
+          set -euo pipefail
+          ref=$(tr -d ' \n' < contracts/http/web.ref)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::contracts/http/web.ref is not a 40-char SHA"; exit 1; }
+          echo "sha=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-web
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: ${{ steps.webref.outputs.sha }}
+          path: web
+      # Chat port S7: tests/chat_turn.rs replays tests/fixtures/node-chat-wire.v1.json, the paired Core's own
+      # rust-chat-wire.cjs writing each recorded turn as its event stream and as the front's NDJSON. Regenerate it.
+      - name: The paired Core's chat wire reproduces the committed turns
+        run: |
+          set -euo pipefail
+          node bins/noevia-server/tests/chat-wire-oracle.cjs "$GITHUB_WORKSPACE/front-core" "$RUNNER_TEMP/node-chat-wire.json"
+          cmp "$RUNNER_TEMP/node-chat-wire.json" bins/noevia-server/tests/fixtures/node-chat-wire.v1.json
+      - name: Front tests (SSE flush, client abort, forwarding, body cap, route ownership, code-net guard, timeouts)
+        env:
+          NOEVIA_WEB_API_TS: ${{ github.workspace }}/web/src/api.ts
+          NOEVIA_WEB_API_TS_REQUIRED: "1"
+        run: |
+          cargo test --locked -p noevia-server
+          df -h /
+      - name: "Core refuses exactly the Diary methods routes.toml gives the front (#2206)"
+        # tests/diary_core_pair.rs asks the paired Core's own rust-diary-routes.cjs and rust-diary.cjs
+        # about every method on every Diary route in routes.toml. A missing Core or node is a failure here.
+        env:
+          NOEVIA_DIARY_CORE: ${{ github.workspace }}/front-core
+          NOEVIA_DIARY_CORE_REQUIRED: "1"
+        run: cargo test --locked -p noevia-server --test diary_core_pair -- --nocapture
+      - name: Replay against Node directly (reference data dir)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/seed"
+          # Native publication keeps this flock inode after release. Seed it in
+          # BOTH copies; retain the complete state comparison and validate it.
+          python3 tools/stats-seed.py initialize "$RUNNER_TEMP/seed"
+          target/debug/replay run --corpus contracts/http/corpus --base http://127.0.0.1:18021 \
+            --ignore-body hours --ignore-body peakHour/hour \
+            --seed "$RUNNER_TEMP/seed" --work "$RUNNER_TEMP/work-node" \
+            --server-cmd "exec '$GITHUB_WORKSPACE/target/debug/corpus-launcher' serve '$GITHUB_WORKSPACE/core'" \
+            --state-out "$RUNNER_TEMP/node-state.json"
+          python3 tools/stats-seed.py verify "$RUNNER_TEMP/seed" "$RUNNER_TEMP/work-node"
+      - name: Replay through the Rust front
+        run: |
+          set -euo pipefail
+          target/debug/replay run --corpus contracts/http/corpus --base http://127.0.0.1:18021 \
+            --ignore-body hours --ignore-body peakHour/hour \
+            --seed "$RUNNER_TEMP/seed" --work "$RUNNER_TEMP/work-front" \
+            --native-move-state --server-cmd "exec sh '$GITHUB_WORKSPACE/tools/front/replay-front.sh' '$GITHUB_WORKSPACE/front-core' '$GITHUB_WORKSPACE/target/debug/noevia-server'" \
+            --report "$RUNNER_TEMP/replay-front-report.json" \
+            --state-ignore '*projects.json.lock' --state-ignore '*free-chats.json.lock' --state-ignore '*chat-transcripts.lock' --state-ignore '*chat-changes.jsonl' --state-ignore '*chat-retention.json.lock' --state-ignore '*rag-status.json' --state-ignore '*auto-roles-snapshot.json' --state-ignore '*mcp-discovery.json' --state-ignore '*toolbox-chat-facts.json' --state-ignore '*snapshot-demand' --state-ignore '*embedding-worker-status.json' --state-ignore '*embedding-worker.lock' --state-ignore '*chat-activity.json' --state-ignore '*/rag/' --expect-state "$RUNNER_TEMP/node-state.json"
+          python3 tools/stats-seed.py verify "$RUNNER_TEMP/seed" "$RUNNER_TEMP/work-front"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: replay-front
+          path: |
+            ${{ runner.temp }}/replay-front-report.json
+            ${{ runner.temp }}/node-state.json
+          if-no-files-found: ignore
+
+  corpus-replay-front-rust-auth:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    # Full-Rust migration M3: the same corpus through the front with the deployment switch on.
+    # The front answers sign-in and the account itself (crates/server-account), Node behind it
+    # refuses to write the account tables (core server/rust-auth.cjs), and the replay must still
+    # show zero differences and leave the data dir a Node-only run leaves.
+    name: Contract corpus replays clean with Rust owning sign-in (NOEVIA_RUST_AUTH=1)
+    # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
+    runs-on: ${{ fromJSON(needs.changes.outputs.runners || '{}')['corpus-replay-front-rust-auth'] || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Read the pinned core ref
+        id: ref
+        run: |
+          set -euo pipefail
+          ref=$(tr -d ' \n' < contracts/http/core.ref)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::contracts/http/core.ref is not a 40-char SHA"; exit 1; }
+          echo "sha=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: ${{ steps.ref.outputs.sha }}
+          path: core
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: npm ci --no-fund --no-audit
+        working-directory: core/server
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Build dav-parse.wasm at core's pinned noevia-rs ref
+        working-directory: core
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' server/dav-parse.lock)"
+          [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::dav-parse.lock NOEVIA_RS_REF is not a 40-char SHA"; exit 1; }
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
+          echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/rs.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/rs-pin" && tar -xzf "$RUNNER_TEMP/rs.tgz" --strip-components=1 -C "$RUNNER_TEMP/rs-pin"
+          "$RUNNER_TEMP/rs-pin/tools/build-dav-parse-wasm.sh" "$PWD/server/wasm/dav-parse.wasm"
+          echo "$DAV_PARSE_WASM_SHA256  server/wasm/dav-parse.wasm" | sha256sum -c -
+      # Front replays run behind the Core generation paired with this front (front-core.ref).
+      - uses: ./.github/actions/paired-core
+        with:
+          read-token: ${{ secrets.NOEVIA_READ_TOKEN }}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: runner.environment == 'github-hosted'
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - run: cargo build --locked -p replay -p noevia-server
+      # Ownership follows the current paired guard, not the historical behavior oracle.
+      - name: Read the exact paired store-guard counterpart
+        id: guard_ref
+        run: |
+          set -euo pipefail
+          ref=$(tr -d ' \n' < contracts/http/store-guard-core.ref)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::store-guard-core.ref is not a 40-char SHA"; exit 1; }
+          echo "sha=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: ${{ steps.guard_ref.outputs.sha }}
+          path: core-guard
+      - name: Node's guard refuses exactly the tables and keys server-store owns
+        run: NOEVIA_CORE_CHECKOUT="$GITHUB_WORKSPACE/core-guard" cargo test --locked -p server-store --test node_guard
+      - name: Replay against Node directly (reference data dir)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/seed"
+          # Native publication keeps this flock inode after release. Seed it in
+          # BOTH copies; retain the complete state comparison and validate it.
+          python3 tools/stats-seed.py initialize "$RUNNER_TEMP/seed"
+          target/debug/replay run --corpus contracts/http/corpus --base http://127.0.0.1:18021 \
+            --ignore-body hours --ignore-body peakHour/hour \
+            --seed "$RUNNER_TEMP/seed" --work "$RUNNER_TEMP/work-node" \
+            --server-cmd "exec '$GITHUB_WORKSPACE/target/debug/corpus-launcher' serve '$GITHUB_WORKSPACE/core'" \
+            --state-out "$RUNNER_TEMP/node-state.json"
+          python3 tools/stats-seed.py verify "$RUNNER_TEMP/seed" "$RUNNER_TEMP/work-node"
+      - name: Replay through the Rust front with NOEVIA_RUST_AUTH=1
+        run: |
+          set -euo pipefail
+          target/debug/replay run --corpus contracts/http/corpus --base http://127.0.0.1:18021 \
+            --ignore-body hours --ignore-body peakHour/hour \
+            --seed "$RUNNER_TEMP/seed" --work "$RUNNER_TEMP/work-front" \
+            --native-move-state --server-cmd "exec env NOEVIA_RUST_AUTH=1 sh '$GITHUB_WORKSPACE/tools/front/replay-front.sh' '$GITHUB_WORKSPACE/front-core' '$GITHUB_WORKSPACE/target/debug/noevia-server'" \
+            --report "$RUNNER_TEMP/replay-front-report.json" --state-out "$RUNNER_TEMP/rust-auth-state.json" \
+            --state-ignore '*projects.json.lock' --state-ignore '*free-chats.json.lock' --state-ignore '*chat-transcripts.lock' --state-ignore '*chat-changes.jsonl' --state-ignore '*chat-retention.json.lock' --state-ignore '*rag-status.json' --state-ignore '*auto-roles-snapshot.json' --state-ignore '*mcp-discovery.json' --state-ignore '*toolbox-chat-facts.json' --state-ignore '*snapshot-demand' --state-ignore '*embedding-worker-status.json' --state-ignore '*embedding-worker.lock' --state-ignore '*chat-activity.json' --state-ignore '*/rag/' --expect-state "$RUNNER_TEMP/node-state.json"
+          python3 tools/stats-seed.py verify "$RUNNER_TEMP/seed" "$RUNNER_TEMP/work-front"
+      - name: "Negative control: Node alone with the switch on refuses the account writes"
+        # Proves the guard engaged in the run above: without the front, sign-in and setup must fail
+        # with 503 (core server/rust-auth.cjs), so the clean replay was the front's work. The
+        # confirmation is what the supervisor (or replay-front.sh) gives Node after checking the front.
+        run: |
+          set -uo pipefail
+          if target/debug/replay run --corpus contracts/http/corpus --base http://127.0.0.1:18021 \
+              --ignore-body hours --ignore-body peakHour/hour \
+              --seed "$RUNNER_TEMP/seed" --work "$RUNNER_TEMP/work-control" \
+              --server-cmd "exec env NOEVIA_RUST_AUTH=1 NOEVIA_RUST_AUTH_CONFIRMED=1 '$GITHUB_WORKSPACE/target/debug/corpus-launcher' serve '$GITHUB_WORKSPACE/core'" \
+              --report "$RUNNER_TEMP/control-report.json"; then
+            echo "::error::Node with NOEVIA_RUST_AUTH=1 replayed clean: the single-writer guard did not engage"; exit 1
+          fi
+          python3 - "$RUNNER_TEMP/control-report.json" <<'PY'
+          import json, sys
+          rows = json.load(open(sys.argv[1]))
+          setup = [r for r in rows if r["path"] == "/api/setup/complete" and r["expectedStatus"] == 201]
+          assert setup and all(r["status"] == 503 for r in setup), setup
+          print("negative control: Node refused setup with", setup[0]["status"])
+          PY
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: replay-front-rust-auth
+          path: |
+            ${{ runner.temp }}/replay-front-report.json
+            ${{ runner.temp }}/node-state.json
+            ${{ runner.temp }}/rust-auth-state.json
+          if-no-files-found: ignore
+
+  corpus-replay-front-rust-projects:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    # Full-Rust migration M4, permanent since sbstndalton/noevia#1071 (NOEVIA_RUST_PROJECTS is
+    # retired): the front always answers a project's image routes, its chat list and
+    # GET/POST /api/freechats itself (crates/server-projects) and is the only writer of
+    # projects.json and free-chats.json; Node's own project writers save through the front's
+    # project store (#1264). Zero differences and the data dir a Node-only run leaves.
+    name: Contract corpus replays clean with Rust owning the project routes
+    # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
+    runs-on: ${{ fromJSON(needs.changes.outputs.runners || '{}')['corpus-replay-front-rust-projects'] || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Read the pinned core ref
+        id: ref
+        run: |
+          set -euo pipefail
+          ref=$(tr -d ' \n' < contracts/http/core.ref)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::contracts/http/core.ref is not a 40-char SHA"; exit 1; }
+          echo "sha=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: ${{ steps.ref.outputs.sha }}
+          path: core
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: npm ci --no-fund --no-audit
+        working-directory: core/server
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Build dav-parse.wasm at core's pinned noevia-rs ref
+        working-directory: core
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' server/dav-parse.lock)"
+          [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::dav-parse.lock NOEVIA_RS_REF is not a 40-char SHA"; exit 1; }
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/rs.tgz"
+          echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/rs.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/rs-pin" && tar -xzf "$RUNNER_TEMP/rs.tgz" --strip-components=1 -C "$RUNNER_TEMP/rs-pin"
+          "$RUNNER_TEMP/rs-pin/tools/build-dav-parse-wasm.sh" "$PWD/server/wasm/dav-parse.wasm"
+          echo "$DAV_PARSE_WASM_SHA256  server/wasm/dav-parse.wasm" | sha256sum -c -
+      # Front replays run behind the Core generation paired with this front (front-core.ref).
+      - uses: ./.github/actions/paired-core
+        with:
+          read-token: ${{ secrets.NOEVIA_READ_TOKEN }}
+      - name: The committed chat-list fixture is core.ref's route output (sbstndalton/noevia#1411)
+        run: |
+          set -euo pipefail
+          node tools/gen-project-chats-fixtures.cjs "$GITHUB_WORKSPACE/core" "$RUNNER_TEMP/node-chats.v1.json"
+          cmp crates/server-projects/tests/fixtures/node-chats.v1.json "$RUNNER_TEMP/node-chats.v1.json" \
+            || { echo "::error::regenerate crates/server-projects/tests/fixtures/node-chats.v1.json with tools/gen-project-chats-fixtures.cjs at contracts/http/core.ref"; exit 1; }
+      - name: The committed free-chat fixture is core.ref's route output
+        run: |
+          set -euo pipefail
+          node tools/gen-free-chats-fixtures.cjs "$GITHUB_WORKSPACE/core" "$RUNNER_TEMP/node-free-chats.v1.json"
+          cmp crates/server-projects/tests/fixtures/node-free-chats.v1.json "$RUNNER_TEMP/node-free-chats.v1.json" \
+            || { echo "::error::regenerate crates/server-projects/tests/fixtures/node-free-chats.v1.json with tools/gen-free-chats-fixtures.cjs at contracts/http/core.ref"; exit 1; }
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: runner.environment == 'github-hosted'
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Build the front with both chat-list slices
+        run: |
+          set -euo pipefail
+          cargo build --locked -p replay -p noevia-server --features rust-project-chats,rust-free-chats
+          target/debug/noevia-server --features | grep -x rust-project-chats >/dev/null
+          target/debug/noevia-server --features | grep -x rust-free-chats >/dev/null
+      - name: The chat-list slices' routing and capability tests
+        # The free slice alone first: each `cargo test` rebuilds target/debug/noevia-server with its
+        # features, and the replays below must run the front with both slices.
+        run: |
+          set -euo pipefail
+          cargo clippy --locked -p noevia-server --all-targets --features rust-free-chats -- -D warnings
+          cargo test --locked -p noevia-server --features rust-free-chats
+          cargo clippy --locked -p noevia-server --all-targets --features rust-project-chats,rust-free-chats -- -D warnings
+          cargo test --locked -p noevia-server --features rust-project-chats,rust-free-chats
+          cargo build --locked -p replay -p noevia-server --features rust-project-chats,rust-free-chats
+          target/debug/noevia-server --features | grep -x rust-project-chats >/dev/null
+          target/debug/noevia-server --features | grep -x rust-free-chats >/dev/null
+      - name: Node and Rust share the projects.json and free-chats.json locks and lose no write (and the blind-save controls do); generated chat-list saves answer as core's route; generated retention cases expire as core's rule
+        run: NOEVIA_CORE_CHECKOUT="$GITHUB_WORKSPACE/core" cargo test --locked -p server-projects --test node_lock --test chats_property --test free_chats_property --test retention_property
+      - name: Node and Rust save a transcript through the store and lose nothing (and the blind-save control does); the transcript sanitiser answers as core's (sbstndalton/noevia#1071)
+        run: |
+          set -euo pipefail
+          NOEVIA_CORE_CHECKOUT="$GITHUB_WORKSPACE/core" cargo test --locked -p noevia-server --test history_store --test history_save
+          cargo test --locked -p server-projects --test history_sanitize_differential
+      - name: Project replay seed contract and corruption controls
+        run: python3 -B tools/project-seed.test.py
+      - name: Replay against Node directly (reference data dir)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/seed"
+          # Native publication keeps this flock inode after release. Seed it in
+          # BOTH copies; retain the complete state comparison and validate it.
+          python3 tools/stats-seed.py initialize "$RUNNER_TEMP/seed"
+          target/debug/replay run --corpus contracts/http/corpus --base http://127.0.0.1:18021 \
+            --ignore-body hours --ignore-body peakHour/hour \
+            --seed "$RUNNER_TEMP/seed" --work "$RUNNER_TEMP/work-node" \
+            --server-cmd "exec '$GITHUB_WORKSPACE/target/debug/corpus-launcher' serve '$GITHUB_WORKSPACE/core'" \
+            --state-out "$RUNNER_TEMP/node-state.json"
+          python3 tools/stats-seed.py verify "$RUNNER_TEMP/seed" "$RUNNER_TEMP/work-node"
+      - name: Replay through the Rust front
+        run: |
+          set -euo pipefail
+          features="$(target/debug/noevia-server --features)"
+          grep -qx rust-project-chats <<<"$features" && grep -qx rust-free-chats <<<"$features" \
+            || { echo "::error::the front under test lacks a chat slice"; exit 1; }
+          target/debug/replay run --corpus contracts/http/corpus --base http://127.0.0.1:18021 \
+            --ignore-body hours --ignore-body peakHour/hour \
+            --seed "$RUNNER_TEMP/seed" --work "$RUNNER_TEMP/work-front" \
+            --native-move-state --server-cmd "exec sh '$GITHUB_WORKSPACE/tools/front/replay-front.sh' '$GITHUB_WORKSPACE/front-core' '$GITHUB_WORKSPACE/target/debug/noevia-server'" \
+            --report "$RUNNER_TEMP/replay-front-report.json" --state-out "$RUNNER_TEMP/rust-projects-state.json" \
+            --state-ignore '*projects.json.lock' --state-ignore '*free-chats.json.lock' --state-ignore '*chat-transcripts.lock' --state-ignore '*chat-changes.jsonl' --state-ignore '*chat-retention.json.lock' --state-ignore '*rag-status.json' --state-ignore '*auto-roles-snapshot.json' --state-ignore '*mcp-discovery.json' --state-ignore '*toolbox-chat-facts.json' --state-ignore '*snapshot-demand' --state-ignore '*embedding-worker-status.json' --state-ignore '*embedding-worker.lock' --state-ignore '*chat-activity.json' --state-ignore '*/rag/' \
+            --expect-state "$RUNNER_TEMP/node-state.json"
+          python3 tools/stats-seed.py verify "$RUNNER_TEMP/seed" "$RUNNER_TEMP/work-front"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: replay-front-rust-projects
+          path: |
+            ${{ runner.temp }}/replay-front-report.json
+            ${{ runner.temp }}/node-state.json
+            ${{ runner.temp }}/rust-projects-state.json
+            ${{ runner.temp }}/node-chats.v1.json
+            ${{ runner.temp }}/node-free-chats.v1.json
+          if-no-files-found: ignore
+
+  dav-parse-wasm:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    # noevia#967 (+ #976 s3-list-parse, #978 storage-path, #977 upload-sniff, #979 secret-envelope, #980 mcp-frame, #1002 chat-template-caps and provider-error, #1003 autotune-plan, #1062 tune-contention, #769/#740 prompt-framing, #1079 long-profile, s3-sign, #795 ssrf-policy, #516/#704 stream-guard, gguf-meta, policy-leaves, review-verdict, tool-exchange, mcp-servers, decision, code-net-guard, role-context, completeness-report, task-lifecycle, llamacpp-autoconfig, code-actions, project-file-names, provider-egress, browser-policy, tool-gate, toolboxes-permitted, llamacpp-presets, project-edit-target in the same module): dav-parse.wasm is consumed by noevia-core at a pinned sha256, so the build must be
+    # reproducible. Build it twice from clean target dirs, require identical bytes, and record the
+    # digest in the job summary (compare it with DAV_PARSE_WASM_SHA256 in noevia-core's
+    # server/dav-parse.lock when re-pinning).
+    name: dav-parse.wasm (reproducible build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Build twice and compare
+        run: |
+          set -euo pipefail
+          rustup target add wasm32-unknown-unknown
+          tools/build-dav-parse-wasm.sh "$RUNNER_TEMP/a.wasm"
+          rm -rf target
+          tools/build-dav-parse-wasm.sh "$RUNNER_TEMP/b.wasm"
+          cmp "$RUNNER_TEMP/a.wasm" "$RUNNER_TEMP/b.wasm"
+          sha=$(sha256sum "$RUNNER_TEMP/a.wasm" | cut -d' ' -f1)
+          echo "dav-parse.wasm sha256: \`$sha\` ($(stat -c %s "$RUNNER_TEMP/a.wasm") bytes)" >> "$GITHUB_STEP_SUMMARY"
+          echo "dav-parse.wasm sha256 $sha"
+      - name: No imports, expected exports
+        run: |
+          node -e '
+            const m = new WebAssembly.Module(require("fs").readFileSync(process.argv[1]));
+            const imports = WebAssembly.Module.imports(m), exports = WebAssembly.Module.exports(m).map((e) => e.name);
+            if (imports.length) { console.error("unexpected imports", imports); process.exit(1); }
+            for (const n of ["memory", "dav_input", "dav_list", "s3_list", "storage_path", "upload_validate", "upload_classify", "upload_decode", "secret_open", "secret_seal", "mcp_rpc_body", "mcp_schema_refs", "template_caps", "provider_error", "serving_verdict", "autotune_plan", "frame_untrusted", "escape_closing", "provenance", "task_packet", "s3_sign", "s3_region", "long_profile", "ssrf_policy", "stream_guard", "gguf_summary", "auth_tokens", "tool_policy", "llamacpp_presets", "project_edit_target", "dav_output_ptr", "dav_output_len"])
+              if (!exports.includes(n)) { console.error("missing export", n); process.exit(1); }
+          ' "$RUNNER_TEMP/a.wasm"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dav-parse-wasm
+          path: ${{ runner.temp }}/a.wasm
+
+  sandbox-bridge-wasm:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    # noevia#999: sandbox-bridge.wasm (the code sandbox bridge's framing, toolCallFor, start line and
+    # containment rules) is consumed by noevia-core at a pinned sha256 (code-sandbox/sandbox-bridge.lock),
+    # so the build must be reproducible. Build it twice from clean target dirs, require identical
+    # bytes, check the ABI, and record the digest in the job summary.
+    name: sandbox-bridge.wasm (reproducible build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Build twice and compare
+        run: |
+          set -euo pipefail
+          rustup target add wasm32-unknown-unknown
+          tools/build-sandbox-bridge-wasm.sh "$RUNNER_TEMP/a.wasm"
+          rm -rf target
+          tools/build-sandbox-bridge-wasm.sh "$RUNNER_TEMP/b.wasm"
+          cmp "$RUNNER_TEMP/a.wasm" "$RUNNER_TEMP/b.wasm"
+          sha=$(sha256sum "$RUNNER_TEMP/a.wasm" | cut -d' ' -f1)
+          echo "sandbox-bridge.wasm sha256: \`$sha\` ($(stat -c %s "$RUNNER_TEMP/a.wasm") bytes)" >> "$GITHUB_STEP_SUMMARY"
+          echo "sandbox-bridge.wasm sha256 $sha"
+      - name: No imports, expected exports
+        run: |
+          node -e '
+            const m = new WebAssembly.Module(require("fs").readFileSync(process.argv[1]));
+            const imports = WebAssembly.Module.imports(m), exports = WebAssembly.Module.exports(m).map((e) => e.name);
+            if (imports.length) { console.error("unexpected imports", imports); process.exit(1); }
+            for (const n of ["memory", "sb_input", "sb_frame_new", "sb_frame_push", "sb_frame_reset", "sb_frame_free", "sb_tool_call", "sb_start", "sb_contained", "sb_output_ptr", "sb_output_len"])
+              if (!exports.includes(n)) { console.error("missing export", n); process.exit(1); }
+          ' "$RUNNER_TEMP/a.wasm"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sandbox-bridge-wasm
+          path: ${{ runner.temp }}/a.wasm
+
+  passkey-compat:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    # Full-Rust migration M3: passkeys registered under Node must sign in under Rust and the
+    # reverse. tools/gen-passkey-fixtures.cjs builds registrations and assertions with a software
+    # authenticator and has noevia-core's own @simplewebauthn/server v14 (at contracts/http/core.ref)
+    # verify each; crates/passkey must reach every verdict, store exactly what auth.cjs stores and
+    # return the same counter. Keys are random per run, so the test runs on the fresh output.
+    name: Passkeys verify like @simplewebauthn
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Read the pinned core ref
+        id: ref
+        run: |
+          set -euo pipefail
+          ref=$(tr -d ' \n' < contracts/http/core.ref)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::contracts/http/core.ref is not a 40-char SHA"; exit 1; }
+          echo "sha=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: ${{ steps.ref.outputs.sha }}
+          path: core
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: npm ci --no-fund --no-audit
+        working-directory: core/server
+      - name: Generate registrations and assertions with @simplewebauthn
+        run: NOEVIA_CORE_CHECKOUT="$PWD/core" node tools/gen-passkey-fixtures.cjs > "$RUNNER_TEMP/simplewebauthn-v14.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: passkey-fixture
+          path: ${{ runner.temp }}/simplewebauthn-v14.json
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Rust agrees with @simplewebauthn on the fresh output
+        run: NOEVIA_PASSKEY_FIXTURE="$RUNNER_TEMP/simplewebauthn-v14.json" cargo test --locked -p passkey --test compat
+
+  auth-differential:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    # Full-Rust migration M2: crates/server-auth must give Node's verdicts. tools/gen-auth-fixtures.cjs
+    # runs noevia-core's own auth code (at contracts/http/core.ref) over synthetic databases and
+    # requests; the committed fixture must equal that output byte for byte, and the Rust
+    # differential test runs against the freshly generated file as well as the committed one.
+    name: Auth verdicts match Node
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Read the pinned core ref
+        id: ref
+        run: |
+          set -euo pipefail
+          ref=$(tr -d ' \n' < contracts/http/core.ref)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::contracts/http/core.ref is not a 40-char SHA"; exit 1; }
+          echo "sha=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: ${{ steps.ref.outputs.sha }}
+          path: core
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: npm ci --no-fund --no-audit
+        working-directory: core/server
+      - name: Generate the fixture from Node
+        run: NOEVIA_CORE_CHECKOUT="$PWD/core" node tools/gen-auth-fixtures.cjs > "$RUNNER_TEMP/node-auth.v1.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: node-auth-fixture
+          path: ${{ runner.temp }}/node-auth.v1.json
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Rust agrees with the fresh Node output
+        run: NOEVIA_AUTH_FIXTURE="$RUNNER_TEMP/node-auth.v1.json" cargo test --locked -p server-auth --test differential
+      - name: The committed fixture is current
+        run: |
+          cmp crates/server-auth/tests/fixtures/node-auth.v1.json "$RUNNER_TEMP/node-auth.v1.json" \
+            || { echo "::error::regenerate crates/server-auth/tests/fixtures/node-auth.v1.json with tools/gen-auth-fixtures.cjs"; exit 1; }
+
+  native-model-manager:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native model-manager policy, bounded Docker transport and omission
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: ff8f314d7496e83d3b2d229089f8aabb4ddf67f9
+          path: legacy-services
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          # noevia#2127: the oracle is recorded against services main (merged code). services#121 (role-key reader, changes ini.py) re-records it when it merges.
+          ref: 0efed4e7cfb1f44aa7d4e5fb02252500ac03137a
+          path: sections-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Regenerate actual Python policy fixture without starting the app
+        run: |
+          cargo run --locked -q -p noevia-model-manager --bin generate-oracle -- legacy-services/model-manager/app/api.py > "$RUNNER_TEMP/logs.json"
+          cmp bins/noevia-model-manager/tests/fixtures/logs.json "$RUNNER_TEMP/logs.json"
+      - name: Regenerate actual Python host oracle
+        run: |
+          cargo run --locked -q -p noevia-model-manager --bin generate-host-oracle -- legacy-services/model-manager/app > "$RUNNER_TEMP/host.json"
+          cmp bins/noevia-model-manager/tests/fixtures/host.json "$RUNNER_TEMP/host.json"
+      - name: Install fixed section oracle framework
+        run: python3 -m pip install fastapi==0.115.6 httpx==0.28.1
+      - name: Regenerate actual section schema and complete response oracle
+        run: |
+          cargo run --locked -q -p noevia-model-manager --bin generate-sections-schema -- legacy-services/model-manager/app "$RUNNER_TEMP/sections-schema.json"
+          cmp bins/noevia-model-manager/src/sections/schema.json "$RUNNER_TEMP/sections-schema.json"
+          cargo run --locked -q -p noevia-model-manager --bin generate-sections-oracle -- sections-services/model-manager/app "$RUNNER_TEMP/sections.json"
+          cmp bins/noevia-model-manager/tests/fixtures/sections.json "$RUNNER_TEMP/sections.json"
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-host,native-sections -- -D warnings
+      - name: Native host differential and synthetic sampler lifecycle
+        env:
+          NOEVIA_HOST_FIXTURE: ${{ runner.temp }}/host.json
+        run: cargo test --locked -p noevia-model-manager --features native-host,native-sections
+      - name: Tighter GGUF component limits and section policy mutations
+        run: |
+          cargo test --locked -p gguf --test limits
+          cargo run --locked -q -p noevia-model-manager --bin check-sections-mutations
+      - name: Host behavior mutations must fail assertions
+        run: cargo run --locked -q -p noevia-model-manager --bin check-host-mutations
+      - name: Host capability omission (logs-only)
+        run: cargo test --locked -p noevia-model-manager --features native-logs --test lifecycle
+      - name: Feature omission refuses before legacy child spawn
+        run: cargo test --locked -p noevia-model-manager --no-default-features --test lifecycle
+
+  native-prompts:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native prompt CRUD, seed, actual Python differential and omission
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 2360cb51f6475122ba0aa3d32272849a63028d66
+          path: prompts-services
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 6c233f4a05730ed5dccd7997ae601e9999eaa6d7
+          path: prompts-runtime
+      - name: Read actual merged core pin
+        id: prompts-core
+        run: |
+          set -euo pipefail
+          ref=$(tr -d ' \n' < contracts/http/core.ref)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: ${{ steps.prompts-core.outputs.sha }}
+          path: prompts-core
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Install immutable core dependencies outside the source checkout
+        run: |
+          set -euo pipefail
+          umask 077
+          dependency_root="$RUNNER_TEMP/prompts-node-dependencies"
+          mkdir -m 700 "$dependency_root"
+          ref="${{ steps.prompts-core.outputs.sha }}"
+          git -C prompts-core show "$ref:server/package.json" > "$dependency_root/package.json"
+          git -C prompts-core show "$ref:server/package-lock.json" > "$dependency_root/package-lock.json"
+          cmp prompts-core/server/package.json "$dependency_root/package.json"
+          cmp prompts-core/server/package-lock.json "$dependency_root/package-lock.json"
+          npm ci --prefix "$dependency_root" --no-fund --no-audit
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r prompts-runtime/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Build independently pinned actual-core WASM prerequisite
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' prompts-core/server/dav-parse.lock)"
+          [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]]
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/prompts-wasm.tgz"
+          echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/prompts-wasm.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/prompts-wasm"
+          tar -xzf "$RUNNER_TEMP/prompts-wasm.tgz" --strip-components=1 -C "$RUNNER_TEMP/prompts-wasm"
+          "$RUNNER_TEMP/prompts-wasm/tools/build-dav-parse-wasm.sh" "$GITHUB_WORKSPACE/prompts-core/server/wasm/dav-parse.wasm"
+          echo "$DAV_PARSE_WASM_SHA256  prompts-core/server/wasm/dav-parse.wasm" | sha256sum -c -
+      - name: Execute immutable actual Python API and SQLite oracle
+        env:
+          PYTHON: python3
+        run: |
+          cargo run --locked -q -p noevia-model-manager --bin generate-prompts-oracle -- prompts-services/model-manager/app "$RUNNER_TEMP/prompts.json"
+          cargo run --locked -q -p noevia-model-manager --bin check-prompts-oracle -- "$RUNNER_TEMP/prompts.json"
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-host,native-sections,native-prompts -- -D warnings
+      - name: Full native differential, synthetic stores and lifecycle
+        env:
+          NOEVIA_PROMPTS_ORACLE: ${{ runner.temp }}/prompts.json
+          NOEVIA_PROMPTS_APP: ${{ github.workspace }}/prompts-services/model-manager/app
+          PYTHON: python3
+        run: cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts
+      - name: Shared compatibility defaults
+        run: |
+          cargo test --locked -p model-files
+          cargo test --locked -p gguf
+      - name: Native prompt capability omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-logs --test lifecycle
+          cargo test --locked -p noevia-model-manager --no-default-features --test lifecycle
+      - name: Prime actual mandatory-native worker drain and deadline proof
+        run: cargo test --locked -p noevia-model-manager --all-features --lib service::tests
+      - name: Native prompt behavior mutations must fail assertions
+        run: cargo run --locked -q -p noevia-model-manager --bin check-prompts-mutations
+      - name: Actual public front, Node proxy and native prompt binary differential
+        env:
+          PYTHON: python3
+          NOEVIA_PROMPTS_DEPENDENCIES: ${{ runner.temp }}/prompts-node-dependencies
+        run: |
+          cargo build --locked -p noevia-model-manager --bin noevia-model-manager --features native-routing
+          cargo build --locked -p noevia-server --bin noevia-server
+          cargo build --locked -p replay --bin corpus-launcher --bin prompts-contracts
+          cargo clippy --locked -p replay --bin corpus-launcher --bin prompts-contracts -- -D warnings
+          cargo test --locked -p replay --bin prompts-contracts
+          cargo test --locked -p replay --bin corpus-launcher capture_tests::verified_dependency_override_preserves_literal_spawn_options -- --exact
+          target/debug/corpus-launcher verify "$PWD/prompts-core"
+          target/debug/prompts-contracts "$PWD/prompts-core" "$PWD/prompts-runtime/model-manager/app" "$RUNNER_TEMP/prompts-publicfront.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-prompts-actual-python-oracle
+          path: |
+            ${{ runner.temp }}/prompts.json
+            ${{ runner.temp }}/prompts-publicfront.json
+
+  native-settings:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native settings read, actual Python differential and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 26b4aa91eb0945602b63ad491668817802574bc4
+          path: settings-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r settings-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Regenerate the actual Python GET /api/v1/settings oracle
+        run: |
+          python3 -I tools/gen-settings-oracle.py settings-services/model-manager/app > "$RUNNER_TEMP/settings.json"
+          cmp bins/noevia-model-manager/tests/fixtures/settings-python.v1.json "$RUNNER_TEMP/settings.json"
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-settings -- -D warnings
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-host,native-sections,native-prompts,native-settings -- -D warnings
+      - name: Native settings differential, bounds and route policy
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-settings --test settings --test lifecycle --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-settings --lib settings::
+      - name: Combined native features keep every existing test
+        # Prompt store tests need the prompt oracle env; the native-prompts job runs them.
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings --test settings --test lifecycle --test policy --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings --lib settings::
+      - name: Settings capability omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-logs --test lifecycle
+          cargo test --locked -p noevia-model-manager --no-default-features --test lifecycle
+
+  native-downloads:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native downloads, actual Python differential and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: bf552c19c761510d7353bcbeb5b8a7cd81ddf0da
+          path: downloads-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r downloads-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Regenerate the actual Python downloads oracle against fake hub and CDN servers
+        run: |
+          python3 -I tools/gen-downloads-oracle.py downloads-services/model-manager/app > "$RUNNER_TEMP/downloads.json"
+          cmp bins/noevia-model-manager/tests/fixtures/downloads-python.v1.json "$RUNNER_TEMP/downloads.json"
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-downloads -- -D warnings
+      - name: Native downloads differential, failures and route policy
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-downloads --test downloads --test embedding --test lifecycle --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-downloads --lib downloads::
+      - name: Downloads capability omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-check-updates --test lifecycle
+          cargo test --locked -p noevia-model-manager --no-default-features --test lifecycle
+
+  native-model-delete:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native model delete, actual Python differential and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          # noevia#1964/#1966: services#81 (no flat fallback, partial downloads count as models).
+          ref: 54b8b51f2facbe85804e89cd944114fc7cd9d612
+          path: model-delete-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r model-delete-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Regenerate the actual Python POST /api/v1/models/delete oracle (synthetic trees, fake Docker)
+        run: |
+          python3 -I tools/gen-model-delete-oracle.py model-delete-services/model-manager/app > "$RUNNER_TEMP/model-delete.json"
+          cmp bins/noevia-model-manager/tests/fixtures/model-delete-python.v1.json "$RUNNER_TEMP/model-delete.json" || {
+            python3 -c 'import sys; a, b = (open(p, "rb").read() for p in sys.argv[1:]); i = next(i for i in range(min(len(a), len(b)) + 1) if a[i:i + 1] != b[i:i + 1]); print("committed:", a[max(0, i - 160):i + 160]); print("regenerated:", b[max(0, i - 160):i + 160])' bins/noevia-model-manager/tests/fixtures/model-delete-python.v1.json "$RUNNER_TEMP/model-delete.json"
+            exit 1
+          }
+      - run: cargo fmt --check -p noevia-model-manager
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-model-delete -- -D warnings
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-host,native-sections,native-prompts,native-diagnose,native-settings,native-model-updates,native-model-detail,native-download-targets,native-badges,native-bench-runs,native-section-writes,native-settings-write,native-backend-control,native-benchmark-overview,native-check-updates,native-benchmark-runner,native-downloads,native-model-delete,native-draft-heads -- -D warnings
+      - name: Native model delete differential (lib and Linux router), bounds and route policy
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-model-delete --test model_delete --test model_detail --test lifecycle --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-model-delete --lib model_delete::
+          cargo test --locked -p noevia-model-manager --features native-model-delete --lib model_detail::
+      - name: Model delete capability omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-model-detail --test lifecycle
+          cargo test --locked -p noevia-model-manager --no-default-features --test lifecycle
+
+  native-draft-heads:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native draft-head read, actual Python differential and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          # noevia#1318 slice 12: services feat/1318-native-draft-heads (the guard; routes unchanged).
+          ref: 1c966cde911f9f0946b47052ffc039e5fc776495
+          path: draft-heads-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r draft-heads-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Build model-files for the Python child's tree listing
+        run: cargo build --locked -p model-files-cli
+      - name: Regenerate the actual Python GET /api/v1/sections/{name}/draft-heads oracle (synthetic folders, fake Hub)
+        env:
+          MODEL_FILES_BIN: ${{ github.workspace }}/target/debug/model-files
+        run: |
+          python3 -I tools/gen-draft-heads-oracle.py draft-heads-services/model-manager/app > "$RUNNER_TEMP/draft-heads.json"
+          cmp bins/noevia-model-manager/tests/fixtures/draft-heads-python.v1.json "$RUNNER_TEMP/draft-heads.json" || {
+            python3 -c 'import sys; a, b = (open(p, "rb").read() for p in sys.argv[1:]); i = next(i for i in range(min(len(a), len(b)) + 1) if a[i:i + 1] != b[i:i + 1]); print("committed:", a[max(0, i - 160):i + 160]); print("regenerated:", b[max(0, i - 160):i + 160])' bins/noevia-model-manager/tests/fixtures/draft-heads-python.v1.json "$RUNNER_TEMP/draft-heads.json"
+            exit 1
+          }
+      - run: cargo fmt --check -p noevia-model-manager
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-draft-heads -- -D warnings
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-host,native-sections,native-prompts,native-diagnose,native-settings,native-model-updates,native-model-detail,native-download-targets,native-badges,native-bench-runs,native-section-writes,native-settings-write,native-backend-control,native-benchmark-overview,native-check-updates,native-benchmark-runner,native-downloads,native-model-delete,native-draft-heads -- -D warnings
+      - name: Native draft-head differential (lib and Linux router), route policy and selector
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-draft-heads --test draft_heads --test lifecycle --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-draft-heads --lib draft_heads::
+          cargo test --locked -p noevia-model-manager --features native-draft-heads --lib model_detail::
+          cargo test --locked -p noevia-model-manager --features native-draft-heads --lib check_updates::
+          cargo test --locked -p noevia-model-manager --features native-draft-heads --lib hub_page::
+      - name: Draft-head capability omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-model-detail --test lifecycle
+          cargo test --locked -p noevia-model-manager --no-default-features --test lifecycle
+
+  native-search:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native search reads, actual Python differential and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          # noevia#1318 slice 14: services feat/1318-native-search (the guard and the two private
+          # calls; the routes are unchanged).
+          ref: 2bbe5e1bd4ecbbc6c11b70c21f5af15953970fc0
+          path: search-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r search-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Build model-files for the Python child's tree listing
+        run: cargo build --locked -p model-files-cli
+      - name: Regenerate the actual Python GET /api/v1/search and /search/repo oracle (synthetic repositories, fake Hub)
+        env:
+          MODEL_FILES_BIN: ${{ github.workspace }}/target/debug/model-files
+        run: |
+          python3 -I tools/gen-search-oracle.py search-services/model-manager/app > "$RUNNER_TEMP/search.json"
+          cmp bins/noevia-model-manager/tests/fixtures/search-python.v1.json "$RUNNER_TEMP/search.json" || {
+            python3 -c 'import sys; a, b = (open(p, "rb").read() for p in sys.argv[1:]); i = next(i for i in range(min(len(a), len(b)) + 1) if a[i:i + 1] != b[i:i + 1]); print("committed:", a[max(0, i - 160):i + 160]); print("regenerated:", b[max(0, i - 160):i + 160])' bins/noevia-model-manager/tests/fixtures/search-python.v1.json "$RUNNER_TEMP/search.json"
+            exit 1
+          }
+      - run: cargo fmt --check -p noevia-model-manager
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-search -- -D warnings
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-host,native-sections,native-prompts,native-diagnose,native-settings,native-model-updates,native-model-detail,native-download-targets,native-badges,native-bench-runs,native-section-writes,native-settings-write,native-backend-control,native-benchmark-overview,native-check-updates,native-benchmark-runner,native-downloads,native-model-delete,native-draft-heads,native-backends,native-model-list,native-search -- -D warnings
+      - name: Native search differential (lib and Linux router), bounds, route policy and selector
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-search --test search --test lifecycle --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-search --lib search::
+          cargo test --locked -p noevia-model-manager --features native-search,native-backends --lib search::live
+          cargo test --locked -p noevia-model-manager --features native-search --lib draft_heads::
+          cargo test --locked -p noevia-model-manager --features native-search --lib check_updates::
+          cargo test --locked -p noevia-model-manager --features native-search --lib hub_page::
+      - name: Search capability omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-draft-heads --test lifecycle
+          cargo test --locked -p noevia-model-manager --no-default-features --test lifecycle
+
+  native-benchmark-overview:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native benchmark overview, actual Python differential and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: d475f427ffe6e0b9d44a3d1be2926eb7851801ea
+          path: benchmark-overview-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r benchmark-overview-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Regenerate the actual Python GET /api/v1/benchmark oracle
+        run: |
+          python3 -I tools/gen-benchmark-overview-oracle.py benchmark-overview-services/model-manager/app > "$RUNNER_TEMP/benchmark-overview.json"
+          cmp bins/noevia-model-manager/tests/fixtures/benchmark-overview-python.v1.json "$RUNNER_TEMP/benchmark-overview.json" || {
+            diff bins/noevia-model-manager/tests/fixtures/benchmark-overview-python.v1.json "$RUNNER_TEMP/benchmark-overview.json" | head -40
+            exit 1
+          }
+      - run: cargo fmt --check -p noevia-model-manager
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-benchmark-overview -- -D warnings
+      - name: Native benchmark overview differential, bounds and route policy
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-benchmark-overview --test benchmark_overview --test bench_runs --test lifecycle --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-benchmark-overview --lib bench_runs::
+      - name: Benchmark overview capability omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-bench-runs --test lifecycle
+          cargo test --locked -p noevia-model-manager --no-default-features --test lifecycle
+
+  native-check-updates:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native model update check, actual Python differential and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: d475f427ffe6e0b9d44a3d1be2926eb7851801ea
+          path: check-updates-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r check-updates-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Regenerate the actual Python POST /api/v1/models/check-updates oracle
+        run: |
+          python3 -I tools/gen-check-updates-oracle.py check-updates-services/model-manager/app > "$RUNNER_TEMP/check-updates.json"
+          cmp bins/noevia-model-manager/tests/fixtures/check-updates-python.v1.json "$RUNNER_TEMP/check-updates.json" || {
+            diff bins/noevia-model-manager/tests/fixtures/check-updates-python.v1.json "$RUNNER_TEMP/check-updates.json" | head -40
+            exit 1
+          }
+      - run: cargo fmt --check -p noevia-model-manager
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-check-updates -- -D warnings
+      - name: Native update check differential, bounds and route policy
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-check-updates --test check_updates --test model_updates --test lifecycle --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-check-updates --lib check_updates::
+          cargo test --locked -p noevia-model-manager --features native-check-updates --lib hub_page::
+      - name: Update check capability omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-model-updates --test lifecycle
+          cargo test --locked -p noevia-model-manager --no-default-features --test lifecycle
+
+  native-benchmark-runner:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native benchmark runner (prompt suite, sweeps, startup cleanup), actual Python differential and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: d475f427ffe6e0b9d44a3d1be2926eb7851801ea
+          path: bench-runner-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r bench-runner-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Regenerate the actual Python benchmark start/progress/cancel oracle
+        run: |
+          python3 -I tools/gen-bench-runner-oracle.py bench-runner-services/model-manager/app > "$RUNNER_TEMP/bench-runner.json"
+          cmp bins/noevia-model-manager/tests/fixtures/bench-runner-python.v1.json "$RUNNER_TEMP/bench-runner.json" || {
+            diff bins/noevia-model-manager/tests/fixtures/bench-runner-python.v1.json "$RUNNER_TEMP/bench-runner.json" | head -40
+            exit 1
+          }
+      - name: Regenerate the actual Python sweep and startup cleanup oracle
+        run: |
+          python3 -I tools/gen-bench-sweep-oracle.py bench-runner-services/model-manager/app > "$RUNNER_TEMP/bench-sweep.json"
+          cmp bins/noevia-model-manager/tests/fixtures/bench-sweep-python.v1.json "$RUNNER_TEMP/bench-sweep.json" || {
+            diff bins/noevia-model-manager/tests/fixtures/bench-sweep-python.v1.json "$RUNNER_TEMP/bench-sweep.json" | head -40
+            exit 1
+          }
+      - run: cargo fmt --check -p noevia-model-manager
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-benchmark-runner -- -D warnings
+      - name: Native benchmark runner differential and route policy
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-benchmark-runner --test bench_runner --test bench_sweep --test benchmark_overview --test lifecycle --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-benchmark-runner --lib bench_runner::
+          cargo test --locked -p noevia-model-manager --features native-benchmark-runner --lib docker::sweep::
+      - name: Benchmark runner capability omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-benchmark-overview --test lifecycle
+          cargo test --locked -p noevia-model-manager --no-default-features --test lifecycle
+
+  validation-422-order:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: FastAPI 422 bodies byte for byte, actual Python (#1908)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 1d44f5eefff4706b3a62788a0401fe676e770f1a
+          path: validation-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r validation-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Regenerate the actual Python 422 bodies
+        run: |
+          python3 -I tools/gen-validation-422-oracle.py validation-services/model-manager/app > "$RUNNER_TEMP/validation-422.json"
+          cmp bins/noevia-model-manager/tests/fixtures/validation-422-python.v1.json "$RUNNER_TEMP/validation-422.json"
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-host,native-sections,native-prompts -- -D warnings
+      - run: cargo test --locked -p noevia-model-manager --features native-prompts --test validation_order
+
+  native-settings-write:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native settings write, actual Python differential and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 8db7b082e5c248900fdf75f07c0ed722c8743895
+          path: settings-write-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r settings-write-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Regenerate the actual Python PUT /api/v1/settings oracle
+        run: |
+          python3 -I tools/gen-settings-write-oracle.py settings-write-services/model-manager/app > "$RUNNER_TEMP/settings-write.json"
+          cmp bins/noevia-model-manager/tests/fixtures/settings-write-python.v1.json "$RUNNER_TEMP/settings-write.json"
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-settings-write -- -D warnings
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-host,native-sections,native-prompts,native-settings,native-settings-write -- -D warnings
+      - name: Native settings differential, bounds and route policy
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-settings-write --test settings_write --test settings --test lifecycle --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-settings-write --lib settings_write::
+      - name: Combined native features keep every existing test
+        # Prompt store tests need the prompt oracle env; the native-prompts job runs them.
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-settings-write --test settings --test lifecycle --test policy --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-settings-write --lib settings_write::
+      - name: Settings write capability omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-logs --test lifecycle
+          cargo test --locked -p noevia-model-manager --no-default-features --test lifecycle
+
+  native-backends:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native backend sampler and GET /backends, actual Python differential and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 0a885dbb491af663279b5852b977f57c24103019
+          path: backends-services
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 03ace5835f86b4457baef8c60510e9eb0e95bfbd
+          path: fit-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r backends-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Regenerate the actual Python backends oracle
+        run: |
+          python3 -I tools/gen-backends-oracle.py backends-services/model-manager/app > "$RUNNER_TEMP/backends.json"
+          cmp bins/noevia-model-manager/tests/fixtures/backends-python.v1.json "$RUNNER_TEMP/backends.json"
+      - name: Regenerate the actual Python fit primitives oracle (#1318 step 1)
+        run: |
+          python3 -I tools/gen-fit-oracle.py fit-services/model-manager/app > "$RUNNER_TEMP/fit.json"
+          cmp bins/noevia-model-manager/tests/fixtures/fit-python.v1.json "$RUNNER_TEMP/fit.json"
+      - run: cargo fmt --check -p noevia-model-manager
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-backends -- -D warnings
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-host,native-sections,native-prompts,native-settings,native-backend-control,native-backends -- -D warnings
+      - name: Native backends differential, transport allowlist and selector
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-backends --test backends --test backend_control --test lifecycle --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-backends --lib backend_stats::
+          cargo test --locked -p noevia-model-manager --features native-backends --lib docker::
+      - name: Backends capability omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-backend-control --test lifecycle
+          cargo test --locked -p noevia-model-manager --no-default-features --test lifecycle
+
+  native-backend-control:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native backend restart and test, actual Python differential and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 8ae55c97cad3d16137d0306040d5be22d224f916
+          path: backend-control-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r backend-control-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Regenerate the actual Python backend restart/test oracle
+        run: |
+          python3 -I tools/gen-backend-control-oracle.py backend-control-services/model-manager/app > "$RUNNER_TEMP/backend-control.json"
+          cmp bins/noevia-model-manager/tests/fixtures/backend-control-python.v1.json "$RUNNER_TEMP/backend-control.json"
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-backend-control -- -D warnings
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-host,native-sections,native-prompts,native-settings,native-backend-control -- -D warnings
+      - name: Native backend control differential, bounds and route policy
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-backend-control --test backend_control --test lifecycle --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-backend-control --lib backends::
+      - name: Combined native features keep every existing test
+        # Prompt store tests need the prompt oracle env; the native-prompts job runs them.
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-backend-control --test backend_control --test lifecycle --test policy --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-backend-control --lib backends::
+      - name: Backend control capability omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-logs --test lifecycle
+          cargo test --locked -p noevia-model-manager --no-default-features --test lifecycle
+
+  native-model-updates:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native model update status read, actual Python differential and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 42065fa0f173cd9f0d03d899b2a92e6b7db5a87b
+          path: model-updates-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r model-updates-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Regenerate the actual Python GET /api/v1/models/updates oracle
+        run: |
+          python3 -I tools/gen-model-updates-oracle.py model-updates-services/model-manager/app > "$RUNNER_TEMP/model-updates.json"
+          cmp bins/noevia-model-manager/tests/fixtures/model-updates-python.v1.json "$RUNNER_TEMP/model-updates.json" || {
+            python3 -c 'import sys; a, b = (open(p, "rb").read() for p in sys.argv[1:]); i = next(i for i in range(min(len(a), len(b)) + 1) if a[i:i + 1] != b[i:i + 1]); print("committed:", a[max(0, i - 160):i + 160]); print("regenerated:", b[max(0, i - 160):i + 160])' bins/noevia-model-manager/tests/fixtures/model-updates-python.v1.json "$RUNNER_TEMP/model-updates.json"
+            exit 1
+          }
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-model-updates -- -D warnings
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-host,native-sections,native-prompts,native-settings,native-model-updates -- -D warnings
+      - name: Native model updates differential (lib and Linux router), bounds and route policy
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-model-updates --test model_updates --test lifecycle --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-model-updates --lib model_updates::
+      - name: Combined native features keep every existing test
+        # Prompt store tests need the prompt oracle env; the native-prompts job runs them.
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-model-updates --test model_updates --test settings --test lifecycle --test policy --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-model-updates --lib model_updates::
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-model-updates --lib settings::
+      - name: Model updates capability omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-settings --test lifecycle
+          cargo test --locked -p noevia-model-manager --no-default-features --test lifecycle
+
+  native-model-detail:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native model detail read, actual Python differential and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 419a72bdb3acc386baad6407ed02a634997d3abf
+          path: model-detail-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r model-detail-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Regenerate the actual Python GET /api/v1/models/detail oracle
+        run: |
+          python3 -I tools/gen-model-detail-oracle.py model-detail-services/model-manager/app > "$RUNNER_TEMP/model-detail.json"
+          cmp bins/noevia-model-manager/tests/fixtures/model-detail-python.v1.json "$RUNNER_TEMP/model-detail.json" || {
+            python3 -c 'import sys; a, b = (open(p, "rb").read() for p in sys.argv[1:]); i = next(i for i in range(min(len(a), len(b)) + 1) if a[i:i + 1] != b[i:i + 1]); print("committed:", a[max(0, i - 160):i + 160]); print("regenerated:", b[max(0, i - 160):i + 160])' bins/noevia-model-manager/tests/fixtures/model-detail-python.v1.json "$RUNNER_TEMP/model-detail.json"
+            exit 1
+          }
+      - run: cargo fmt --check -p noevia-model-manager
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-model-detail -- -D warnings
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-host,native-sections,native-prompts,native-diagnose,native-settings,native-model-updates,native-model-detail -- -D warnings
+      - name: Native model detail differential (lib and Linux router), bounds and route policy
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-model-detail --test model_detail --test model_updates --test lifecycle --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-model-detail --lib model_detail::
+          cargo test --locked -p noevia-model-manager --features native-model-detail --lib model_updates::
+      - name: Combined native features keep every existing test
+        # Prompt store tests need the prompt oracle env; the native-prompts job runs them.
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-model-updates,native-model-detail --test model_detail --test model_updates --test settings --test lifecycle --test policy --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-model-updates,native-model-detail --lib model_detail::
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-model-updates,native-model-detail --lib model_updates::
+      - name: Model detail capability omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-model-updates --test lifecycle
+          cargo test --locked -p noevia-model-manager --no-default-features --test lifecycle
+
+  native-model-list:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native model list and overview reads, actual Python differential and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 0863a9d63b664e70f40daa32a2ec239d8e2cca2f
+          path: model-list-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r model-list-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Regenerate the actual Python GET /api/v1/models and /api/v1/overview oracle
+        run: |
+          python3 -I tools/gen-model-list-oracle.py model-list-services/model-manager/app > "$RUNNER_TEMP/model-list.json"
+          cmp bins/noevia-model-manager/tests/fixtures/model-list-python.v1.json "$RUNNER_TEMP/model-list.json" || {
+            python3 -c 'import sys; a, b = (open(p, "rb").read() for p in sys.argv[1:]); i = next(i for i in range(min(len(a), len(b)) + 1) if a[i:i + 1] != b[i:i + 1]); print("committed:", a[max(0, i - 160):i + 160]); print("regenerated:", b[max(0, i - 160):i + 160])' bins/noevia-model-manager/tests/fixtures/model-list-python.v1.json "$RUNNER_TEMP/model-list.json"
+            exit 1
+          }
+      - run: cargo fmt --check -p noevia-model-manager
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-model-list -- -D warnings
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-host,native-sections,native-prompts,native-diagnose,native-settings,native-downloads,native-model-list -- -D warnings
+      - name: Native model list differential (lib and Linux router), bounds and route policy
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-model-list --test model_list --test model_list_lifecycle --test model_detail --test lifecycle --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-model-list,native-backends,native-downloads --test model_list --test model_detail
+          cargo test --locked -p noevia-model-manager --features native-model-list --lib model_list::
+          cargo test --locked -p noevia-model-manager --features native-model-list --lib model_detail::
+      - name: Combined native features keep every existing test
+        # Prompt store tests need the prompt oracle env; the native-prompts job runs them.
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-downloads,native-model-list --test model_list --test model_list_lifecycle --test model_detail --test downloads --test settings --test lifecycle --test policy --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-downloads,native-model-list --lib model_list::
+      - name: Model list capability omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-model-detail --test model_list_lifecycle --test lifecycle
+          cargo test --locked -p noevia-model-manager --no-default-features --test model_list_lifecycle --test lifecycle
+
+  native-section-autoconfig:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native section autoconfig read, actual Python differential and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 5f50d65f505140e0f71f6b9fa51b8d0a89a49f8b
+          path: section-autoconfig-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r section-autoconfig-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Regenerate the actual Python GET /api/v1/sections/{name}/autoconfig oracle
+        run: |
+          python3 -I tools/gen-section-autoconfig-oracle.py section-autoconfig-services/model-manager/app > "$RUNNER_TEMP/section-autoconfig.json"
+          cmp bins/noevia-model-manager/tests/fixtures/section-autoconfig-python.v1.json "$RUNNER_TEMP/section-autoconfig.json" || {
+            diff bins/noevia-model-manager/tests/fixtures/section-autoconfig-python.v1.json "$RUNNER_TEMP/section-autoconfig.json" | head -40
+            exit 1
+          }
+      - name: Regenerate chart prediction oracle from the actual helper
+        run: |
+          python3 -I tools/gen-bench-chart-oracle.py section-autoconfig-services/model-manager/app > "$RUNNER_TEMP/bench-chart.json"
+          cmp bins/noevia-model-manager/tests/fixtures/bench-chart-python.v1.json "$RUNNER_TEMP/bench-chart.json"
+      - run: cargo test --locked -p noevia-model-manager --features native-section-autoconfig,native-backends,native-bench-runs --lib section_autoconfig::charts
+      - run: cargo test --locked -p noevia-model-manager --features native-section-autoconfig,native-backends,native-bench-runs --test bench_runs
+      - run: cargo fmt --check -p noevia-model-manager
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-section-autoconfig -- -D warnings
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-host,native-sections,native-prompts,native-diagnose,native-settings,native-model-updates,native-model-detail,native-download-targets,native-badges,native-bench-runs,native-section-writes,native-settings-write,native-backend-control,native-benchmark-overview,native-check-updates,native-benchmark-runner,native-downloads,native-model-delete,native-draft-heads,native-backends,native-search,native-model-list,native-section-autoconfig -- -D warnings
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --no-default-features -- -D warnings
+      - name: Native section autoconfig differential (lib and Linux router), bounds and route policy
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-section-autoconfig --test section_autoconfig --test section_autoconfig_lifecycle --test draft_heads --test lifecycle --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-section-autoconfig --lib section_autoconfig
+          # noevia#1318 step 3a: the repository estimates through the same analysis.
+          cargo test --locked -p noevia-model-manager --features native-search,native-backends,native-section-autoconfig --lib search::estimates
+          # noevia#1318 step 3b: the native backend inventory.
+          cargo test --locked -p noevia-model-manager --features native-backends,native-section-autoconfig --lib section_autoconfig::inventory
+          cargo test --locked -p noevia-model-manager --features native-section-autoconfig --lib draft_heads::
+      - name: Combined native features keep every existing test
+        # Prompt store tests need the prompt oracle env; the native-prompts job runs them.
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-downloads,native-draft-heads,native-model-list,native-section-autoconfig --test section_autoconfig --test section_autoconfig_lifecycle --test model_list --test draft_heads --test downloads --test settings --test lifecycle --test policy --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-downloads,native-draft-heads,native-model-list,native-section-autoconfig --lib section_autoconfig
+      - name: Section autoconfig capability omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-draft-heads --test section_autoconfig_lifecycle --test lifecycle
+          cargo test --locked -p noevia-model-manager --no-default-features --test section_autoconfig_lifecycle --test lifecycle
+
+  native-telemetry:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native section autoconfig telemetry ingest, actual Python differential (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: e5f0c045a17a0331f4d660d4d0147fca11dc67dc
+          path: telemetry-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r telemetry-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Regenerate the actual Python telemetry ingest oracle
+        run: |
+          python3 -I tools/gen-telemetry-ingest-oracle.py telemetry-services/model-manager/app > "$RUNNER_TEMP/telemetry-ingest.json"
+          cmp bins/noevia-model-manager/tests/fixtures/telemetry-ingest-python.v1.json "$RUNNER_TEMP/telemetry-ingest.json" || {
+            diff bins/noevia-model-manager/tests/fixtures/telemetry-ingest-python.v1.json "$RUNNER_TEMP/telemetry-ingest.json" | head -40
+            exit 1
+          }
+      - run: cargo fmt --check -p noevia-model-manager
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-telemetry -- -D warnings
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-host,native-sections,native-prompts,native-diagnose,native-settings,native-model-updates,native-model-detail,native-download-targets,native-badges,native-bench-runs,native-section-writes,native-settings-write,native-backend-control,native-benchmark-overview,native-check-updates,native-benchmark-runner,native-downloads,native-model-delete,native-draft-heads,native-backends,native-search,native-model-list,native-section-autoconfig,native-telemetry -- -D warnings
+      - name: Ingest differential, store, caps, selector and route
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-telemetry --lib section_autoconfig
+          cargo test --locked -p noevia-model-manager --features native-telemetry --lib backend_stats::
+          cargo test --locked -p noevia-model-manager --features native-telemetry --lib docker::
+          cargo test --locked -p noevia-model-manager --features native-telemetry --test section_autoconfig --test section_autoconfig_lifecycle --test backends --test lifecycle --bin noevia-model-manager
+
+  native-bench-observe:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native benchmark observations, actual Python differential and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: e5f0c045a17a0331f4d660d4d0147fca11dc67dc
+          path: observe-services
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 2360cb51f6475122ba0aa3d32272849a63028d66
+          path: observe-prompts-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r observe-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Regenerate actual Python benchmark observations
+        run: |
+          python3 -I tools/gen-bench-observe-oracle.py observe-services/model-manager/app > "$RUNNER_TEMP/bench-observe.json"
+          cmp bins/noevia-model-manager/tests/fixtures/bench-observe-python.v1.json "$RUNNER_TEMP/bench-observe.json" || {
+            diff bins/noevia-model-manager/tests/fixtures/bench-observe-python.v1.json "$RUNNER_TEMP/bench-observe.json" | head -40
+            exit 1
+          }
+      - run: cargo fmt --check -p noevia-model-manager
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-bench-observe -- -D warnings
+      - name: Native observations, benchmark regression and omission
+        env:
+          NOEVIA_PROMPTS_APP: ${{ github.workspace }}/observe-prompts-services/model-manager/app
+          PYTHON: python3
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-bench-observe --lib
+          cargo test --locked -p noevia-model-manager --features native-bench-observe --test bench_observe --test bench_runner --test bench_sweep
+          cargo test --locked -p noevia-model-manager --no-default-features --test bench_observe
+
+  native-download-targets:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native download targets read, actual Python differential and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 1d44f5eefff4706b3a62788a0401fe676e770f1a
+          path: download-targets-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r download-targets-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Regenerate the actual Python GET /api/v1/download-targets oracle
+        run: |
+          python3 -I tools/gen-download-targets-oracle.py download-targets-services/model-manager/app > "$RUNNER_TEMP/download-targets.json"
+          cmp bins/noevia-model-manager/tests/fixtures/download-targets-python.v1.json "$RUNNER_TEMP/download-targets.json" || {
+            diff bins/noevia-model-manager/tests/fixtures/download-targets-python.v1.json "$RUNNER_TEMP/download-targets.json" | head -40
+            exit 1
+          }
+      - run: cargo fmt --check -p noevia-model-manager
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-download-targets -- -D warnings
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-host,native-sections,native-prompts,native-diagnose,native-settings,native-model-updates,native-model-detail,native-download-targets,native-badges -- -D warnings
+      - name: Native download targets differential (Linux), bounds and route policy
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-download-targets --test download_targets --test lifecycle --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-download-targets --lib download_targets::
+      - name: Combined native features keep every existing test
+        # Prompt store tests need the prompt oracle env; the native-prompts job runs them.
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-model-updates,native-model-detail,native-download-targets,native-badges --test badges --test download_targets --test model_detail --test model_updates --test settings --test lifecycle --test policy --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-model-updates,native-model-detail,native-download-targets,native-badges --lib download_targets::
+      - name: Download targets capability omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-model-detail --test lifecycle
+          cargo test --locked -p noevia-model-manager --no-default-features --test lifecycle
+
+  native-badges:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native badge writes, actual Python differential and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 641c9c342256de69251097d4839d05ee41044fe0
+          path: badges-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r badges-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Regenerate the actual Python PUT/DELETE /api/v1/badges oracle
+        run: |
+          python3 -I tools/gen-badges-oracle.py badges-services/model-manager/app > "$RUNNER_TEMP/badges.json"
+          cmp bins/noevia-model-manager/tests/fixtures/badges-python.v1.json "$RUNNER_TEMP/badges.json" || {
+            diff bins/noevia-model-manager/tests/fixtures/badges-python.v1.json "$RUNNER_TEMP/badges.json" | head -40
+            exit 1
+          }
+      - run: cargo fmt --check -p noevia-model-manager
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-badges -- -D warnings
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-host,native-sections,native-prompts,native-diagnose,native-settings,native-model-updates,native-model-detail,native-download-targets,native-badges -- -D warnings
+      - name: Native badges differential, bounds and route policy
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-badges --test badges --test lifecycle --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-badges --lib badges::
+      - name: Combined native features keep every existing test
+        # Prompt store tests need the prompt oracle env; the native-prompts job runs them.
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-model-updates,native-model-detail,native-download-targets,native-badges --test badges --test download_targets --test model_detail --test model_updates --test settings --test lifecycle --test policy --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-model-updates,native-model-detail,native-download-targets,native-badges --lib badges::
+      - name: Production feature set advertises and selects exactly (#1925)
+        # The model-manager image's --features list; lifecycle checks --features output and every selector.
+        run: cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-diagnose,native-settings,native-model-updates,native-model-detail,native-download-targets,native-badges,native-bench-runs,native-section-writes,native-settings-write,native-backend-control,native-benchmark-overview,native-check-updates --test lifecycle
+      - name: Badges capability omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-download-targets --test lifecycle
+          cargo test --locked -p noevia-model-manager --no-default-features --test lifecycle
+
+  native-bench-runs:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native benchmark run read, actual Python differential and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 641c9c342256de69251097d4839d05ee41044fe0
+          path: bench-runs-services
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 60764e67f390ea9dad5c91c3f41aad865d757823
+          path: bench-paths-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r bench-runs-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Regenerate the actual Python GET /api/v1/benchmark/runs/{id} oracle
+        run: |
+          python3 -I tools/gen-bench-runs-oracle.py bench-runs-services/model-manager/app > "$RUNNER_TEMP/bench-runs.json"
+          cmp bins/noevia-model-manager/tests/fixtures/bench-runs-python.v1.json "$RUNNER_TEMP/bench-runs.json" || {
+            diff bins/noevia-model-manager/tests/fixtures/bench-runs-python.v1.json "$RUNNER_TEMP/bench-runs.json" | head -40
+            exit 1
+          }
+      - name: Regenerate actual ASGI benchmark path and integer oracle
+        run: |
+          python3 -I tools/gen-bench-run-paths-oracle.py bench-paths-services/model-manager/app > "$RUNNER_TEMP/bench-paths.json"
+          cmp bins/noevia-model-manager/tests/fixtures/bench-run-paths-python.v1.json "$RUNNER_TEMP/bench-paths.json"
+      - run: cargo fmt --check -p noevia-model-manager
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-bench-runs -- -D warnings
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-host,native-sections,native-prompts,native-diagnose,native-settings,native-model-updates,native-model-detail,native-download-targets,native-badges,native-bench-runs -- -D warnings
+      - name: Native benchmark run differential, bounds and route policy
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-bench-runs --test bench_runs --test lifecycle --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-bench-runs --lib bench_runs::
+      - name: Combined native features keep every existing test
+        # Prompt store tests need the prompt oracle env; the native-prompts job runs them.
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-model-updates,native-model-detail,native-download-targets,native-badges,native-bench-runs --test bench_runs --test badges --test download_targets --test model_detail --test model_updates --test settings --test lifecycle --test policy --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-model-updates,native-model-detail,native-download-targets,native-badges,native-bench-runs --lib bench_runs::
+      - name: Benchmark run capability omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-badges --test lifecycle
+          cargo test --locked -p noevia-model-manager --no-default-features --test lifecycle
+
+  native-section-writes:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native models.ini writers, actual Python differential and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: ff8f314d7496e83d3b2d229089f8aabb4ddf67f9
+          path: section-writes-services
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 60764e67f390ea9dad5c91c3f41aad865d757823
+          path: startup-ready-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded oracle framework resolution
+        run: |
+          python3 -m pip install -r section-writes-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+      - name: Regenerate the actual Python models.ini writers oracle
+        run: |
+          cargo build --locked --release -p model-files-cli
+          MODEL_FILES_BIN="$PWD/target/release/model-files" python3 -I tools/gen-section-writes-oracle.py section-writes-services/model-manager/app > "$RUNNER_TEMP/section-writes.json"
+          cmp bins/noevia-model-manager/tests/fixtures/section-writes-python.v1.json "$RUNNER_TEMP/section-writes.json" || {
+            diff bins/noevia-model-manager/tests/fixtures/section-writes-python.v1.json "$RUNNER_TEMP/section-writes.json" | head -40
+            exit 1
+          }
+      - name: Actual child startup and native readiness barrier (#2044)
+        run: |
+          STARTUP_TEST_PYTHON="$(command -v python3)" STARTUP_TEST_APP="$PWD/startup-ready-services/model-manager" cargo test --locked -p noevia-model-manager --features native-section-writes,native-model-list,native-backends,native-downloads,native-search --lib startup::
+          cargo test --locked -p noevia-model-manager --features native-section-writes,native-model-list,native-backends,native-downloads --test model_list --test section_writes
+      - run: cargo fmt --check -p noevia-model-manager
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-section-writes -- -D warnings
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-host,native-sections,native-prompts,native-diagnose,native-settings,native-model-updates,native-model-detail,native-download-targets,native-badges,native-bench-runs,native-section-writes -- -D warnings
+      - name: Native models.ini writers differential, bounds and route policy
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-section-writes --test section_writes --test lifecycle --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-section-writes --lib section_writes::
+          # The idle-unload header rule is cross-checked against the section parser only with this feature (#2019).
+          cargo test --locked -p noevia-model-manager --features native-section-writes --lib idle_unload::
+      - name: Combined native features keep every existing test
+        # Prompt store tests need the prompt oracle env; the native-prompts job runs them.
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-model-updates,native-model-detail,native-download-targets,native-badges,native-bench-runs,native-section-writes --test section_writes --test bench_runs --test badges --test download_targets --test model_detail --test model_updates --test settings --test lifecycle --test policy --bin noevia-model-manager
+          cargo test --locked -p noevia-model-manager --features native-host,native-sections,native-prompts,native-settings,native-model-updates,native-model-detail,native-download-targets,native-badges,native-bench-runs,native-section-writes --lib section_writes::
+      - name: Section writes capability omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-bench-runs --test lifecycle
+          cargo test --locked -p noevia-model-manager --no-default-features --test lifecycle
+
+  native-diagnose:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native diagnosis closed transport, actual oracles and ownership
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: d890ab476d1f1a8b6de799d6428e45b6af42a473
+          path: diagnose-services
+      - name: Read unchanged actual core pin
+        id: diagnose-core
+        run: |
+          set -euo pipefail
+          ref=$(tr -d ' \n' < contracts/http/core.ref)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: ${{ steps.diagnose-core.outputs.sha }}
+          path: diagnose-core
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Prepare immutable oracle and external locked Node dependencies
+        run: |
+          set -euo pipefail
+          python3 -m pip install docker==7.1.0 requests==2.34.2 fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3 uvicorn==0.34.0
+          echo "PYTHON=$(command -v python3)" >> "$GITHUB_ENV"
+          umask 077
+          dependency_root="$RUNNER_TEMP/diagnose-node-dependencies"
+          mkdir -m 700 "$dependency_root"
+          git -C diagnose-core show '${{ steps.diagnose-core.outputs.sha }}:server/package.json' > "$dependency_root/package.json"
+          git -C diagnose-core show '${{ steps.diagnose-core.outputs.sha }}:server/package-lock.json' > "$dependency_root/package-lock.json"
+          npm ci --prefix "$dependency_root" --no-fund --no-audit
+      - name: Build unchanged actual-core WASM prerequisite
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' diagnose-core/server/dav-parse.lock)"
+          [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]]
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/diagnose-wasm.tgz"
+          echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/diagnose-wasm.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/diagnose-wasm"
+          tar -xzf "$RUNNER_TEMP/diagnose-wasm.tgz" --strip-components=1 -C "$RUNNER_TEMP/diagnose-wasm"
+          "$RUNNER_TEMP/diagnose-wasm/tools/build-dav-parse-wasm.sh" "$GITHUB_WORKSPACE/diagnose-core/server/wasm/dav-parse.wasm"
+          echo "$DAV_PARSE_WASM_SHA256  diagnose-core/server/wasm/dav-parse.wasm" | sha256sum -c -
+      - name: Fresh immutable SDK wire and selected FastAPI AST gates
+        env:
+          NOEVIA_DIAGNOSE_SERVICES_SOURCE: ${{ github.workspace }}/diagnose-services
+          NOEVIA_DIAGNOSE_DOCKER_SDK: ${{ env.pythonLocation }}/lib/python3.12/site-packages/docker
+        run: |
+          cargo run --locked -q -p noevia-model-manager --bin generate-diagnose-transport-oracle > "$RUNNER_TEMP/diagnose-sdk.json"
+          cargo run --locked -q -p noevia-model-manager --bin generate-diagnose-transport-oracle -- --routes > "$RUNNER_TEMP/diagnose-routes.json"
+      - name: Committed Python diagnosis oracles are exactly what the generators produce
+        env:
+          NOEVIA_DIAGNOSE_SERVICES_SOURCE: ${{ github.workspace }}/diagnose-services
+        run: |
+          set -euo pipefail
+          cargo run --locked -q -p noevia-model-manager --bin generate-diagnose-oracle > "$RUNNER_TEMP/diagnose-pure.json"
+          # Only the interpreter's own patch/build string may differ from the committed bytes.
+          python3 - "$RUNNER_TEMP/diagnose-pure.json" bins/noevia-model-manager/tests/fixtures/diagnose-python.v1.json "$RUNNER_TEMP/diagnose-routes.json" bins/noevia-model-manager/tests/fixtures/diagnose-transport-python.v1.json <<'PYCMP'
+          import json, sys
+          for fresh, committed in [(sys.argv[1], sys.argv[2]), (sys.argv[3], sys.argv[4])]:
+              a = json.load(open(fresh)); b = json.load(open(committed))
+              assert a.get("python", "").startswith("3.12.") and b.get("python", "").startswith("3.12."), committed
+              a.pop("python"); b.pop("python")
+              assert a == b, committed + " is not what its generator produces"
+              print("current:", committed)
+          PYCMP
+      - name: New closed native transport, route and retained ownership controls
+        env:
+          NOEVIA_DIAGNOSE_SDK_ORACLE: ${{ runner.temp }}/diagnose-sdk.json
+          NOEVIA_DIAGNOSE_ROUTE_ORACLE: ${{ runner.temp }}/diagnose-routes.json
+        run: |
+          cargo clippy --locked -p noevia-model-manager --features native-diagnose --lib --bin noevia-model-manager --bin generate-diagnose-transport-oracle --test diagnose_transport --test diagnose_route --test diagnose_lifecycle -- -D warnings
+          cargo test --locked -p noevia-model-manager --features native-diagnose --test diagnose_transport --test diagnose_route --test diagnose_lifecycle
+      - name: Actual connected Linux Unix reset witness and retained driver join
+        run: |
+          set -euo pipefail
+          umask 077
+          evidence="$RUNNER_TEMP/diagnose-unix-reset"
+          mkdir -m 700 "$evidence"
+          git rev-parse HEAD 'HEAD^{tree}' > "$evidence/source.identity"
+          sha256sum bins/noevia-model-manager/src/diagnose_docker.rs > "$evidence/source.sha256"
+          uname -srm > "$evidence/runtime.txt"
+          set +e
+          cargo clippy --locked -p noevia-model-manager --features native-diagnose --lib --profile test --message-format=json -- -D warnings > "$evidence/clippy.stdout" 2> "$evidence/clippy.stderr"
+          result=$?
+          printf '%s\n' "$result" > "$evidence/clippy.status"
+          set -e
+          test "$result" -eq 0
+          set +e
+          cargo test --locked -p noevia-model-manager --features native-diagnose --lib --no-run --message-format=json > "$evidence/build.stdout" 2> "$evidence/build.stderr"
+          result=$?
+          printf '%s\n' "$result" > "$evidence/build.status"
+          set -e
+          test "$result" -eq 0
+          binary=$(jq -ser '[.[] | select(.reason == "compiler-artifact" and .target.name == "noevia_model_manager" and .profile.test == true and .executable != null) | .executable] | if length == 1 then .[0] else error("unique owned lib test executable required") end' "$evidence/build.stdout")
+          binary=$(realpath -e "$binary")
+          case "$binary" in "$GITHUB_WORKSPACE"/target/debug/deps/noevia_model_manager-*) ;; *) exit 1 ;; esac
+          leaf=${binary##*/}
+          [[ "$leaf" =~ ^noevia_model_manager-[0-9a-f]{16}$ ]]
+          test -f "$binary" && test -x "$binary"
+          sha256sum -c "$evidence/source.sha256"
+          sha256sum "$binary" > "$evidence/binary.sha256"
+          printf '%s\n' "$binary" '--exact' 'diagnose_docker::transport_error_tests::connected_unix_unread_request_reset_is_ordinary_after_actual_driver_join' '--nocapture' > "$evidence/command.txt"
+          set +e
+          "$binary" --exact diagnose_docker::transport_error_tests::connected_unix_unread_request_reset_is_ordinary_after_actual_driver_join --nocapture > "$evidence/control.stdout" 2> "$evidence/control.stderr"
+          result=$?
+          printf '%s\n' "$result" > "$evidence/control.status"
+          set -e
+          test "$result" -eq 0
+          grep -Fx 'test diagnose_docker::transport_error_tests::connected_unix_unread_request_reset_is_ordinary_after_actual_driver_join ... ok' "$evidence/control.stdout"
+          grep -E '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in .+$' "$evidence/control.stdout"
+      - name: Whole actual public front and mandatory native ownership
+        env:
+          NOEVIA_DIAGNOSE_CORE_SOURCE: ${{ github.workspace }}/diagnose-core
+          NOEVIA_DIAGNOSE_SERVICES_SOURCE: ${{ github.workspace }}/diagnose-services
+          NOEVIA_DIAGNOSE_DEPENDENCIES: ${{ runner.temp }}/diagnose-node-dependencies
+        run: |
+          cargo build --locked -p noevia-model-manager --bin noevia-model-manager --no-default-features
+          cp target/debug/noevia-model-manager /tmp/s1-diagnose-featureless-manager
+          cargo build --locked -p replay --bin diagnose-contracts --bin corpus-launcher
+          target/debug/diagnose-contracts --featureless
+          cargo build --locked -p noevia-model-manager --bin noevia-model-manager --features native-routing
+          cargo build --locked -p noevia-server --bin noevia-server
+          cargo clippy --locked -p replay --bin diagnose-contracts -- -D warnings
+          cargo test --locked -p replay --bin diagnose-contracts
+          cargo test --locked -p noevia-model-manager --features native-diagnose --bin noevia-model-manager diagnosis_command_tests::native_child_confirmation_semantics -- --exact
+          target/debug/corpus-launcher verify "$PWD/diagnose-core"
+          target/debug/diagnose-contracts --startup
+          target/debug/diagnose-contracts --controls
+          target/debug/diagnose-contracts --security
+          target/debug/diagnose-contracts
+      - name: Five new source-bound production diagnosis mutations
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          NOEVIA_DIAGNOSE_MUTATION_EVIDENCE: ${{ runner.temp }}/diagnose-wave-b-mutations
+          NOEVIA_DIAGNOSE_CORE_SOURCE: ${{ github.workspace }}/diagnose-core
+          NOEVIA_DIAGNOSE_SERVICES_SOURCE: ${{ github.workspace }}/diagnose-services
+          NOEVIA_DIAGNOSE_DEPENDENCIES: ${{ runner.temp }}/diagnose-node-dependencies
+        run: |
+          cargo clippy --locked -p noevia-model-manager --bin check-diagnose-wave-b-mutations -- -D warnings
+          cargo test --locked -p noevia-model-manager --bin check-diagnose-wave-b-mutations
+          cargo build --locked -p noevia-model-manager --bin check-diagnose-wave-b-mutations
+          target/debug/check-diagnose-wave-b-mutations --execute
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-diagnose-closed-qualification
+          path: |
+            ${{ runner.temp }}/diagnose-sdk.json
+            ${{ runner.temp }}/diagnose-routes.json
+            ${{ runner.temp }}/diagnose-unix-reset
+            /tmp/s1-diagnose-public-current.json
+            /tmp/s1-diagnose-public-security.json
+            /tmp/s1-diagnose-public-control-*.json
+            /tmp/s1-diagnose-startup-*.json
+            /tmp/s1-diagnose-featureless-control.json
+            ${{ runner.temp }}/diagnose-wave-b-mutations
+
+  native-ocr:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native OCR matches the pinned Python sidecar (real engines)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: bbed9b8a5af9f66ea3133fd8ee5495013d11d6c7
+          path: legacy-services
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install the real OCR/PDF engines
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils ghostscript tesseract-ocr tesseract-ocr-eng tesseract-ocr-deu
+      - run: cargo clippy --locked -p noevia-ocr --all-targets --features native-ocr -- -D warnings
+      - name: HTTP differential, scanned-only negative control and oversized PDF reduction
+        env:
+          NOEVIA_OCR_REFERENCE: ${{ github.workspace }}/legacy-services/ocr
+          NOEVIA_OCR_REAL_ENGINES: '1'
+        run: cargo test --locked -p noevia-ocr --features native-ocr -- --nocapture
+      - name: Fixture generator parity with the pinned Python reference (noevia#2727 item 1)
+        # The real-engine tests above take their PDFs from crates/synthetic-pdfs; this proves those
+        # bytes are the reference generator's (33 cases, two negative controls). _REQUIRED=1 turns
+        # a missing oracle into a failure instead of a silent skip.
+        env:
+          SYNTHETIC_PDFS_ORACLE: ${{ github.workspace }}/legacy-services/ocr
+          SYNTHETIC_PDFS_ORACLE_REQUIRED: '1'
+        run: cargo test --locked -p synthetic-pdfs -- --nocapture
+      # The OCR front gate's fixture script (core tools/ocr-front/fixtures.py at contracts/http/core.ref)
+      # loads the services generator; synthetic-pdfs ocr-front must write what it writes.
+      - name: Read the pinned core ref
+        id: ref
+        run: |
+          set -euo pipefail
+          ref=$(tr -d ' \n' < contracts/http/core.ref)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::contracts/http/core.ref is not a 40-char SHA"; exit 1; }
+          echo "sha=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: ${{ steps.ref.outputs.sha }}
+          path: core
+      - name: OCR front fixtures (synthetic-pdfs ocr-front vs core fixtures.py)
+        env:
+          OCR_FRONT_FIXTURES_ORACLE: ${{ github.workspace }}/core/tools/ocr-front/fixtures.py
+          OCR_FRONT_FIXTURES_ORACLE_REQUIRED: '1'
+          SYNTHETIC_PDFS_ORACLE: ${{ github.workspace }}/legacy-services/ocr
+        run: cargo test --locked -p synthetic-pdfs --test ocr_front -- --nocapture
+      - name: Featureless startup and advertised capability fail closed
+        run: |
+          cargo build --locked -p noevia-ocr --no-default-features
+          if target/debug/noevia-ocr --features; then echo '::error::featureless binary claimed native OCR'; exit 1; fi
+          if target/debug/noevia-ocr; then echo '::error::featureless binary started'; exit 1; fi
+          cargo build --locked -p noevia-ocr --features native-ocr
+          test "$(target/debug/noevia-ocr --features)" = native-ocr
+
+  reasoning-native:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Required native reasoning default contracts
+    # Heavy job: runner chosen by jobs.changes (see changed-areas.yml, step Choose runners).
+    runs-on: ${{ fromJSON(needs.changes.outputs.runners || '{}')['reasoning-native'] || 'ubuntu-latest' }}
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Read actual merged core pin
+        id: core
+        run: |
+          set -euo pipefail
+          ref=$(tr -d ' \n' < contracts/http/core.ref)
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: ${{ steps.core.outputs.sha }}
+          path: core
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: npm ci --no-fund --no-audit
+        working-directory: core/server
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        if: runner.environment == 'github-hosted'
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Build the independently checksum-pinned actual-core WASM
+        env:
+          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256|DAV_PARSE_WASM_SHA256)=[0-9a-f]+$' core/server/dav-parse.lock)"
+          [[ "$NOEVIA_RS_REF" =~ ^[0-9a-f]{40}$ ]]
+          curl -fsSL -H @- <<<"Authorization: Bearer ${NOEVIA_READ_TOKEN:?the NOEVIA_READ_TOKEN secret is not set}" "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$NOEVIA_RS_REF" -o "$RUNNER_TEMP/reasoning-wasm.tgz"
+          echo "$NOEVIA_RS_SHA256  $RUNNER_TEMP/reasoning-wasm.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/reasoning-wasm"
+          tar -xzf "$RUNNER_TEMP/reasoning-wasm.tgz" --strip-components=1 -C "$RUNNER_TEMP/reasoning-wasm"
+          "$RUNNER_TEMP/reasoning-wasm/tools/build-dav-parse-wasm.sh" "$GITHUB_WORKSPACE/core/server/wasm/dav-parse.wasm"
+          echo "$DAV_PARSE_WASM_SHA256  core/server/wasm/dav-parse.wasm" | sha256sum -c -
+      # Front replays run behind the Core generation paired with this front (front-core.ref).
+      - uses: ./.github/actions/paired-core
+        with:
+          read-token: ${{ secrets.NOEVIA_READ_TOKEN }}
+      - name: Checked-in corpus retains strict request-anchored calendar checks
+        run: cargo test --locked -p replay calendar
+      - name: Regenerate actual Node SQLite oracle and require its full contract
+        run: |
+          set -euo pipefail
+          node crates/server-reasoning-settings/tests/oracle.cjs "$PWD/core" "$RUNNER_TEMP/node-reasoning.json"
+          python3 - "$RUNNER_TEMP/node-reasoning.json" <<'PYORACLE'
+          import json,sys
+          a=json.load(open(sys.argv[1]));b=json.load(open('crates/server-reasoning-settings/tests/fixtures/node-reasoning.v1.json'))
+          a.pop('node');b.pop('node')
+          assert a==b,'actual merged core oracle changed'
+          assert len(a['cases'])==52
+          PYORACLE
+          NOEVIA_REASONING_FIXTURE="$RUNNER_TEMP/node-reasoning.json" NOEVIA_REASONING_CORE_SHA="$(cat contracts/http/core.ref)" cargo test --locked -p server-reasoning-settings
+      - run: cargo clippy --locked -p server-reasoning-settings -p noevia-server --all-targets --features rust-reasoning-settings -- -D warnings
+      - run: cargo test --locked -p noevia-server --features rust-reasoning-settings
+      - name: Compiled capability and isolated featureless startup refusal
+        run: |
+          set -euo pipefail
+          cargo build --locked --target-dir target/reasoning-featureless -p noevia-server --no-default-features
+          if target/reasoning-featureless/debug/noevia-server --features | grep -x rust-reasoning-settings >/dev/null; then exit 1; fi
+          if NOEVIA_LEGACY_UPSTREAM=http://127.0.0.1:9 target/reasoning-featureless/debug/noevia-server > omission.log 2>&1; then exit 1; fi
+          grep -q 'needs compiled rust-reasoning-settings' omission.log
+          cargo build --locked -p replay -p noevia-server --features rust-reasoning-settings
+          target/debug/noevia-server --features | grep -x rust-reasoning-settings >/dev/null
+      - name: Actual spawn and actual budget factory synthetic input seam
+        run: |
+          target/debug/corpus-launcher verify "$PWD/core"
+          target/debug/corpus-launcher verify-omission "$PWD/core"
+          target/debug/host-control "$PWD/core" "$PWD/contracts/http/corpus" "$RUNNER_TEMP/wrong-host"
+      - name: Full actual merged-core replay and equal state
+        run: sh tools/front/reasoning-contracts.sh "$PWD/core" "$PWD/front-core" "$PWD/target/debug/noevia-server" "$PWD/target/debug/replay" "$RUNNER_TEMP/reasoning-front"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-reasoning-contracts
+          path: |
+            ${{ runner.temp }}/reasoning-front/*json
+            ${{ runner.temp }}/node-reasoning.json
+            omission.log
+          if-no-files-found: error
+
+  backend-telemetry:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Backend telemetry parser, actual Python differential (#1318 step 3c)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 32596e012c4e637427f70628c2bf861613302e1a
+          path: telemetry-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install the services requirements
+        run: python3 -m pip install -r telemetry-services/model-manager/requirements.txt
+      - name: Regenerate the actual Python telemetry oracle
+        run: |
+          python3 -I tools/gen-telemetry-oracle.py telemetry-services/model-manager/app > "$RUNNER_TEMP/telemetry.json"
+          cmp crates/backend-telemetry/tests/fixtures/telemetry-python.v1.json "$RUNNER_TEMP/telemetry.json"
+      - run: cargo fmt --check -p backend-telemetry
+      - run: cargo clippy --locked -p backend-telemetry --all-targets -- -D warnings
+      - run: cargo test --locked -p backend-telemetry
+
+  native-token-test:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native stored-token validator matches actual Python
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: eefbcbaeebd3f806c62dd5aea48036da8b20bfbf
+          path: token-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - run: python3 -m pip install -r token-services/model-manager/requirements.txt
+      - name: Regenerate actual Python validator oracle without network
+        run: |
+          python3 -I tools/gen-token-test-oracle.py token-services/model-manager/app > "$RUNNER_TEMP/token-test.json"
+          cmp bins/noevia-model-manager/tests/fixtures/token-test-python.v1.json "$RUNNER_TEMP/token-test.json"
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-token-test -- -D warnings
+      - run: cargo test --locked -p noevia-model-manager --features native-token-test --lib token_test
+      - run: cargo test --locked -p noevia-model-manager --features native-token-test --test token_test_startup
+      - name: Deliberate compiled capability omission refuses before startup
+        run: |
+          cargo build --locked -p noevia-model-manager --no-default-features --features native-logs --target-dir target/token-omission
+          if MODEL_MANAGER_TOKEN_TEST_IMPL=rust MODEL_MANAGER_SETTINGS_WRITE_IMPL=rust target/token-omission/debug/noevia-model-manager > token-omission.log 2>&1; then exit 1; fi
+          grep -Fxq 'Error: "mandatory native-routing capability is not compiled"' token-omission.log
+
+  native-db-init:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native database bootstrap, actual Python schema and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHON: python3
+      NOEVIA_PROMPTS_APP: ${{ github.workspace }}/db-init-prompts-services/model-manager/app
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: eefbcbaeebd3f806c62dd5aea48036da8b20bfbf
+          path: db-init-services
+      # Existing prompt-store reader probes are bound to their own older actual Python source.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 2360cb51f6475122ba0aa3d32272849a63028d66
+          path: db-init-prompts-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Regenerate actual Python fresh, legacy and repeated schemas
+        run: |
+          python3 -I tools/gen-db-init-oracle.py --db-file db-init-services/model-manager/app/db.py --services-ref eefbcbaeebd3f806c62dd5aea48036da8b20bfbf --output-root "$RUNNER_TEMP/db-init-oracle"
+          cmp bins/noevia-model-manager/src/prompts/db_schema.sql "$RUNNER_TEMP/db-init-oracle/bins/noevia-model-manager/src/prompts/db_schema.sql"
+          cmp bins/noevia-model-manager/src/prompts/db_schema.json "$RUNNER_TEMP/db-init-oracle/bins/noevia-model-manager/src/prompts/db_schema.json"
+          cmp bins/noevia-model-manager/tests/fixtures/db-init-python.v1.json "$RUNNER_TEMP/db-init-oracle/bins/noevia-model-manager/tests/fixtures/db-init-python.v1.json"
+      - run: cargo fmt --check -p noevia-model-manager
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-db-init -- -D warnings
+      - name: Bootstrap parity, rollback, prompt behavior and selector contracts
+        run: python3 tools/run-db-init-tests.py
+      - name: Omitted feature and default Python owner
+        run: python3 tools/run-db-init-tests.py --features native-prompts --omitted
+
+  native-safe-defaults:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native safe-default plans, actual Python oracle and omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 60764e67f390ea9dad5c91c3f41aad865d757823
+          path: safe-defaults-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Regenerate actual Python plans, responses and files
+        run: |
+          python3 -m pip install -r safe-defaults-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+          cargo build --locked -p model-files-cli
+          MODEL_FILES_BIN="$PWD/target/debug/model-files" python3 -I tools/gen-safe-defaults-oracle.py safe-defaults-services/model-manager/app > "$RUNNER_TEMP/safe-defaults.json"
+          cmp bins/noevia-model-manager/tests/fixtures/safe-defaults-python.v1.json "$RUNNER_TEMP/safe-defaults.json"
+          MODEL_FILES_BIN="$PWD/target/debug/model-files" python3 -I tools/gen-safe-defaults-oracle.py safe-defaults-services/model-manager/app --projector-order a-first > "$RUNNER_TEMP/safe-defaults-a-first.json"
+          MODEL_FILES_BIN="$PWD/target/debug/model-files" python3 -I tools/gen-safe-defaults-oracle.py safe-defaults-services/model-manager/app --projector-order z-first > "$RUNNER_TEMP/safe-defaults-z-first.json"
+          python3 -I tools/gen-safe-defaults-oracle.py safe-defaults-services/model-manager/app --assemble-order-variants "$RUNNER_TEMP/safe-defaults-a-first.json" "$RUNNER_TEMP/safe-defaults-z-first.json" > "$RUNNER_TEMP/safe-defaults-projector-order.json"
+          cmp bins/noevia-model-manager/tests/fixtures/safe-defaults-projector-order-python.v1.json "$RUNNER_TEMP/safe-defaults-projector-order.json"
+      - run: cargo fmt --check -p noevia-model-manager
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-safe-defaults -- -D warnings
+      - run: cargo test --locked -p noevia-model-manager --features native-safe-defaults --lib sections::safe_defaults
+      - run: cargo test --locked -p noevia-model-manager --features native-safe-defaults --test section_writes --test safe_defaults_lifecycle
+      - run: cargo test --locked -p noevia-model-manager --no-default-features --test safe_defaults_lifecycle
+
+  native-runtime-integration:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Combined native runtime helpers and real capability omission (#1318)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PYTHON: python3
+      NOEVIA_PROMPTS_APP: ${{ github.workspace }}/integration-prompts-services/model-manager/app
+      STARTUP_TEST_APP: ${{ github.workspace }}/integration-startup-services/model-manager
+      NOEVIA_DIAGNOSE_SDK_ORACLE: ${{ github.workspace }}/integration-diagnose-sdk.json
+      NOEVIA_DIAGNOSE_SERVICES_SOURCE: ${{ github.workspace }}/integration-diagnose-services
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 2360cb51f6475122ba0aa3d32272849a63028d66
+          path: integration-prompts-services
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 60764e67f390ea9dad5c91c3f41aad865d757823
+          path: integration-startup-services
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: d890ab476d1f1a8b6de799d6428e45b6af42a473
+          path: integration-diagnose-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Install recorded actual-companion and SDK dependencies
+        run: |
+          echo "PYTHON=$(command -v python3)" >> "$GITHUB_ENV"
+          echo "STARTUP_TEST_PYTHON=$(command -v python3)" >> "$GITHUB_ENV"
+          python3 -m pip install -r integration-startup-services/model-manager/requirements.txt
+          python3 -m pip install docker==7.1.0 requests==2.34.2 fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3 uvicorn==0.34.0
+      - name: Generate source-bound SDK wire input for the full package suite
+        env:
+          NOEVIA_DIAGNOSE_DOCKER_SDK: ${{ env.pythonLocation }}/lib/python3.12/site-packages/docker
+        run: cargo run --locked -q -p noevia-model-manager --bin generate-diagnose-transport-oracle > "$NOEVIA_DIAGNOSE_SDK_ORACLE"
+      - run: cargo fmt --check -p noevia-model-manager
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --all-features -- -D warnings
+      - name: Native model-manager HTTP health check
+        run: cargo test --locked -p noevia-model-manager --all-features --lib healthcheck::tests
+      - name: Combined helpers, startup barriers, shared cooldown and store lifetimes
+        run: python3 tools/run-native-runtime-tests.py
+      - name: Real CLI with deliberately omitted native helpers
+        run: python3 tools/run-native-runtime-tests.py --capability-omission
+
+  native-download-plan:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native download planning, actual Python oracle and omission (#1318)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: e5f0c045a17a0331f4d660d4d0147fca11dc67dc
+          path: download-plan-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Actual Python planner oracle
+        run: |
+          python3 -m pip install -r download-plan-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+          python3 -I tools/gen-download-plan-oracle.py download-plan-services/model-manager/app > "$RUNNER_TEMP/download-plan.json"
+          cmp bins/noevia-model-manager/tests/fixtures/download-plan-python.v1.json "$RUNNER_TEMP/download-plan.json"
+      - run: cargo fmt --check -p noevia-model-manager
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-download-plan -- -D warnings
+      - name: Native planning, download compatibility and omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-download-plan --lib download_plan
+          cargo test --locked -p noevia-model-manager --features native-download-plan --test downloads --test draft_heads --test download_plan_capability
+          cargo test --locked -p noevia-model-manager --no-default-features --test download_plan_capability
+
+  native-routing:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full != 'false') }}
+    name: Native public ASGI routing, actual framework oracle and omission (#1318)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: sbstndalton/noevia-services
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          persist-credentials: false
+          ref: 60764e67f390ea9dad5c91c3f41aad865d757823
+          path: routing-services
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          # Only main saves caches: pull-request caches are scoped to their PR and evicted main's (10 GB repo cap).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Actual pinned ASGI oracle, with endpoint execution stubbed only
+        run: |
+          python3 -m pip install -r routing-services/model-manager/requirements.txt
+          python3 -m pip install fastapi==0.115.6 httpx==0.28.1 pydantic==2.14.0 pydantic-core==2.50.0 starlette==0.41.3
+          python3 -I tools/gen-routing-oracle.py routing-services/model-manager/app > "$RUNNER_TEMP/routing.json"
+          cmp bins/noevia-model-manager/tests/fixtures/routing-python.v1.json "$RUNNER_TEMP/routing.json"
+      - run: cargo fmt --check -p noevia-model-manager
+      - run: cargo clippy --locked -p noevia-model-manager --all-targets --features native-routing -- -D warnings
+      - name: Actual repository runtime, metadata failures and Docker fault oracle (#214)
+        run: |
+          python3 -I tools/gen-repo-runtime-oracle.py routing-services/model-manager/app > "$RUNNER_TEMP/repo-runtime.json"
+          cmp bins/noevia-model-manager/tests/fixtures/repo-runtime-python.v1.json "$RUNNER_TEMP/repo-runtime.json"
+      - name: Framework routing, startup controls, compatibility and omission
+        run: |
+          cargo test --locked -p noevia-model-manager --features native-routing --lib search::estimates::tests
+          cargo test --locked -p noevia-model-manager --features native-routing --lib backend_stats::fit::tests
+          cargo test --locked -p noevia-model-manager --features native-routing --lib routing
+          cargo test --locked -p noevia-model-manager --features native-routing --test routing_capability --test backends --test lifecycle --test validation_order --test bench_runs
+          cargo test --locked -p noevia-model-manager --no-default-features --test routing_capability

@@ -1,0 +1,3142 @@
+{
+ "source": "noevia-core server/model-maintenance-lease.cjs createLeaseRoutes",
+ "coreCommit": "4696025ded3280ecce0f946a77358dcf8dfd9411",
+ "prefix": "/internal/model-maintenance/lease",
+ "untrusted": [
+  {
+   "why": "no secret",
+   "status": 404,
+   "body": {
+    "error": "Not found"
+   }
+  },
+  {
+   "why": "wrong secret",
+   "status": 404,
+   "body": {
+    "error": "Not found"
+   }
+  },
+  {
+   "why": "proxied",
+   "status": 404,
+   "body": {
+    "error": "Not found"
+   }
+  },
+  {
+   "why": "client ip",
+   "status": 404,
+   "body": {
+    "error": "Not found"
+   }
+  }
+ ],
+ "scenarios": [
+  {
+   "name": "grant-renew-release",
+   "gate": "scripted",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 1024
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     },
+     "effects": [
+      "held#0:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "renew",
+      0
+     ],
+     "status": 200,
+     "body": {},
+     "effects": []
+    },
+    {
+     "step": [
+      "release",
+      0
+     ],
+     "status": 204,
+     "body": null,
+     "effects": [
+      "released#0"
+     ]
+    },
+    {
+     "step": [
+      "renew",
+      0
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "release",
+      0
+     ],
+     "status": 204,
+     "body": null,
+     "effects": []
+    }
+   ]
+  },
+  {
+   "name": "no-body-and-blank-bodies-are-an-empty-ask",
+   "gate": "scripted",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 1024
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "acquire",
+      null
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     },
+     "effects": [
+      "held#0:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "acquire-raw",
+      ""
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:1>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 2
+     },
+     "effects": [
+      "held#1:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "acquire-raw",
+      "  \n\t"
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:2>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 3
+     },
+     "effects": [
+      "held#2:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:3>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 4
+     },
+     "effects": [
+      "held#3:recovery=false"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "cap-is-clamped",
+   "gate": "scripted",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 1024
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "acquire",
+      {
+       "maxMs": 1
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     },
+     "effects": [
+      "held#0:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "maxMs": 1500
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:1>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 1500,
+      "generation": 2
+     },
+     "effects": [
+      "held#1:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "maxMs": 999999
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:2>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 2000,
+      "generation": 3
+     },
+     "effects": [
+      "held#2:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "maxMs": -5
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:3>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 4
+     },
+     "effects": [
+      "held#3:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "acquire-raw",
+      "{\"maxMs\":1200.0}"
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:4>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 1200,
+      "generation": 5
+     },
+     "effects": [
+      "held#4:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "acquire-raw",
+      "{\"maxMs\":1e3}"
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:5>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 1000,
+      "generation": 6
+     },
+     "effects": [
+      "held#5:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "maxMs": 0
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:6>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 7
+     },
+     "effects": [
+      "held#6:recovery=false"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "not-an-ask-is-400-and-holds-nothing",
+   "gate": "scripted",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 1024
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "acquire-raw",
+      "{\"maxMs\":1.5}"
+     ],
+     "status": 400,
+     "body": {
+      "error": "maxMs must be a whole number of milliseconds."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire-raw",
+      "{\"maxMs\":\"5\"}"
+     ],
+     "status": 400,
+     "body": {
+      "error": "maxMs must be a whole number of milliseconds."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire-raw",
+      "{\"maxMs\":null}"
+     ],
+     "status": 400,
+     "body": {
+      "error": "maxMs must be a whole number of milliseconds."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire-raw",
+      "{\"x\":1}"
+     ],
+     "status": 400,
+     "body": {
+      "error": "maxMs must be a whole number of milliseconds."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire-raw",
+      "[]"
+     ],
+     "status": 400,
+     "body": {
+      "error": "maxMs must be a whole number of milliseconds."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire-raw",
+      "nope"
+     ],
+     "status": 400,
+     "body": {
+      "error": "maxMs must be a whole number of milliseconds."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire-raw",
+      "\"s\""
+     ],
+     "status": 400,
+     "body": {
+      "error": "maxMs must be a whole number of milliseconds."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire-raw",
+      "5"
+     ],
+     "status": 400,
+     "body": {
+      "error": "maxMs must be a whole number of milliseconds."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire-raw",
+      "null"
+     ],
+     "status": 400,
+     "body": {
+      "error": "maxMs must be a whole number of milliseconds."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire-raw",
+      "{\"ticket\":\"abc\"}"
+     ],
+     "status": 400,
+     "body": {
+      "error": "maxMs must be a whole number of milliseconds."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire-raw",
+      "{\"ticket\":5}"
+     ],
+     "status": 400,
+     "body": {
+      "error": "maxMs must be a whole number of milliseconds."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire-raw",
+      "{\"ticket\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+     ],
+     "status": 400,
+     "body": {
+      "error": "maxMs must be a whole number of milliseconds."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire-raw",
+      "{\"recovery\":\"yes\"}"
+     ],
+     "status": 400,
+     "body": {
+      "error": "maxMs must be a whole number of milliseconds."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire-raw",
+      "{\"recovery\":null}"
+     ],
+     "status": 400,
+     "body": {
+      "error": "maxMs must be a whole number of milliseconds."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire-raw",
+      "{\"recovery\":1}"
+     ],
+     "status": 400,
+     "body": {
+      "error": "maxMs must be a whole number of milliseconds."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire-raw",
+      "{\"maxMs\":9007199254740993}"
+     ],
+     "status": 400,
+     "body": {
+      "error": "maxMs must be a whole number of milliseconds."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire-raw",
+      "{\"maxMs\":1e400}"
+     ],
+     "status": 400,
+     "body": {
+      "error": "maxMs must be a whole number of milliseconds."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire-raw",
+      "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        "
+     ],
+     "status": 400,
+     "body": {
+      "error": "maxMs must be a whole number of milliseconds."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire-raw",
+      "{\"maxMs\":1500,\"ticket\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"recovery\":false,\"more\":true}"
+     ],
+     "status": 400,
+     "body": {
+      "error": "maxMs must be a whole number of milliseconds."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     },
+     "effects": [
+      "held#0:recovery=false"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "one-ticket-is-one-latch",
+   "gate": "scripted",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 1024
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     },
+     "effects": [
+      "held#0:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "maxMs": 1500
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "release-ticket",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": [
+      "released#0"
+     ]
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     ],
+     "status": 410,
+     "body": {
+      "error": "That maintenance hold was given back before it was granted.",
+      "code": "ticketCancelled"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "renew",
+      0
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "release-ticket",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     ],
+     "status": 410,
+     "body": {
+      "error": "That maintenance hold was given back before it was granted.",
+      "code": "ticketCancelled"
+     },
+     "effects": []
+    }
+   ]
+  },
+  {
+   "name": "ticket-given-back-before-its-ask",
+   "gate": "scripted",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 1024
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "release-ticket",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+     ],
+     "status": 410,
+     "body": {
+      "error": "That maintenance hold was given back before it was granted.",
+      "code": "ticketCancelled"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     },
+     "effects": [
+      "held#0:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "cccccccccccccccccccccccccccccccc"
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:1>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 2
+     },
+     "effects": [
+      "held#1:recovery=false"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "released-by-id-the-ticket-may-ask-again",
+   "gate": "scripted",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 1024
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     },
+     "effects": [
+      "held#0:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "release",
+      0
+     ],
+     "status": 204,
+     "body": null,
+     "effects": [
+      "released#0"
+     ]
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:1>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 2
+     },
+     "effects": [
+      "held#1:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "renew",
+      0
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "renew",
+      1
+     ],
+     "status": 200,
+     "body": {},
+     "effects": []
+    }
+   ]
+  },
+  {
+   "name": "tombstones-saturate-and-refuse",
+   "gate": "scripted",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 2
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     },
+     "effects": [
+      "held#0:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "release-ticket",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "release-ticket",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "release-ticket",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:1>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 2
+     },
+     "effects": [
+      "held#1:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "release-ticket",
+      "cccccccccccccccccccccccccccccccc"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 503,
+     "body": {
+      "error": "The maintenance hold could not be taken."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "dddddddddddddddddddddddddddddddd"
+      }
+     ],
+     "status": 503,
+     "body": {
+      "error": "The maintenance hold could not be taken."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     ],
+     "status": 410,
+     "body": {
+      "error": "That maintenance hold was given back before it was granted.",
+      "code": "ticketCancelled"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "cccccccccccccccccccccccccccccccc"
+      }
+     ],
+     "status": 503,
+     "body": {
+      "error": "The maintenance hold could not be taken."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "renew",
+      0
+     ],
+     "status": 200,
+     "body": {},
+     "effects": []
+    },
+    {
+     "step": [
+      "release",
+      0
+     ],
+     "status": 204,
+     "body": null,
+     "effects": [
+      "released#0"
+     ]
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      }
+     ],
+     "status": 503,
+     "body": {
+      "error": "The maintenance hold could not be taken."
+     },
+     "effects": []
+    }
+   ]
+  },
+  {
+   "name": "hold-refusals",
+   "gate": "scripted",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 1024
+   },
+   "holds": [
+    "busy",
+    "chat",
+    "fail",
+    "ok"
+   ],
+   "steps": [
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 409,
+     "body": {
+      "error": "Inference is busy. Wait for requests to finish before changing native presets.",
+      "chatActive": false
+     },
+     "effects": [
+      "refused:busy:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     ],
+     "status": 409,
+     "body": {
+      "error": "Inference is busy. Wait for requests to finish before changing native presets.",
+      "chatActive": true
+     },
+     "effects": [
+      "refused:chat:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 503,
+     "body": {
+      "error": "The maintenance hold could not be taken."
+     },
+     "effects": [
+      "refused:fail:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     },
+     "effects": [
+      "held#0:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "renew",
+      0
+     ],
+     "status": 200,
+     "body": {},
+     "effects": []
+    }
+   ]
+  },
+  {
+   "name": "recovery-flag-reaches-the-hold",
+   "gate": "scripted",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 1024
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "acquire",
+      {
+       "recovery": true
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     },
+     "effects": [
+      "held#0:recovery=true"
+     ]
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "recovery": false
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:1>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 2
+     },
+     "effects": [
+      "held#1:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:2>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 3
+     },
+     "effects": [
+      "held#2:recovery=false"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "unrenewed-latch-ends-and-owes-a-recovery",
+   "gate": "scripted",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 1024
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     },
+     "effects": [
+      "held#0:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "wait",
+      150
+     ],
+     "status": 0,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "renew",
+      0
+     ],
+     "status": 200,
+     "body": {},
+     "effects": []
+    },
+    {
+     "step": [
+      "wait",
+      450
+     ],
+     "status": 0,
+     "body": null,
+     "effects": [
+      "barrier",
+      "released#0"
+     ]
+    },
+    {
+     "step": [
+      "renew",
+      0
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "release",
+      0
+     ],
+     "status": 204,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:1>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 2
+     },
+     "effects": [
+      "held#1:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "complete",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      1,
+      2
+     ],
+     "status": 409,
+     "body": {
+      "error": "That repair no longer covers this incident."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "recovery": true
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:2>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 3
+     },
+     "effects": [
+      "held#2:recovery=true"
+     ]
+    },
+    {
+     "step": [
+      "complete",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      2,
+      2
+     ],
+     "status": 409,
+     "body": {
+      "error": "That repair no longer covers this incident."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "complete",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      2,
+      3
+     ],
+     "status": 204,
+     "body": null,
+     "effects": [
+      "unbarred"
+     ]
+    },
+    {
+     "step": [
+      "complete",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      2,
+      3
+     ],
+     "status": 204,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "complete",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      1,
+      2
+     ],
+     "status": 204,
+     "body": null,
+     "effects": []
+    }
+   ]
+  },
+  {
+   "name": "unticketed-latch-owes-under-its-own-id",
+   "gate": "scripted",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 1024
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     },
+     "effects": [
+      "held#0:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "wait",
+      450
+     ],
+     "status": 0,
+     "body": null,
+     "effects": [
+      "barrier",
+      "released#0"
+     ]
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "recovery": true
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:1>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 2
+     },
+     "effects": [
+      "held#1:recovery=true"
+     ]
+    },
+    {
+     "step": [
+      "complete",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      1,
+      2
+     ],
+     "status": 409,
+     "body": {
+      "error": "That repair no longer covers this incident."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "complete-raw",
+      "<lease:0>",
+      "{\"lease\":\"<lease:1>\",\"generation\":2}"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": [
+      "unbarred"
+     ]
+    },
+    {
+     "step": [
+      "complete-raw",
+      "<lease:0>",
+      "{\"lease\":\"<lease:1>\",\"generation\":2}"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": []
+    }
+   ]
+  },
+  {
+   "name": "renewed-to-its-hard-cap-then-ends",
+   "gate": "scripted",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 1024
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     },
+     "effects": [
+      "held#0:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "wait",
+      200
+     ],
+     "status": 0,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "renew",
+      0
+     ],
+     "status": 200,
+     "body": {},
+     "effects": []
+    },
+    {
+     "step": [
+      "wait",
+      200
+     ],
+     "status": 0,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "renew",
+      0
+     ],
+     "status": 200,
+     "body": {},
+     "effects": []
+    },
+    {
+     "step": [
+      "wait",
+      200
+     ],
+     "status": 0,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "renew",
+      0
+     ],
+     "status": 200,
+     "body": {},
+     "effects": []
+    },
+    {
+     "step": [
+      "wait",
+      200
+     ],
+     "status": 0,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "renew",
+      0
+     ],
+     "status": 200,
+     "body": {},
+     "effects": []
+    },
+    {
+     "step": [
+      "wait",
+      250
+     ],
+     "status": 0,
+     "body": null,
+     "effects": [
+      "barrier",
+      "released#0"
+     ]
+    },
+    {
+     "step": [
+      "renew",
+      0
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "release",
+      0
+     ],
+     "status": 204,
+     "body": null,
+     "effects": []
+    }
+   ]
+  },
+  {
+   "name": "longer-cap-outlives-the-default",
+   "gate": "scripted",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 1024
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "acquire",
+      {
+       "maxMs": 1500
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 1500,
+      "generation": 1
+     },
+     "effects": [
+      "held#0:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "wait",
+      250
+     ],
+     "status": 0,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "renew",
+      0
+     ],
+     "status": 200,
+     "body": {},
+     "effects": []
+    },
+    {
+     "step": [
+      "wait",
+      250
+     ],
+     "status": 0,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "renew",
+      0
+     ],
+     "status": 200,
+     "body": {},
+     "effects": []
+    },
+    {
+     "step": [
+      "wait",
+      250
+     ],
+     "status": 0,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "renew",
+      0
+     ],
+     "status": 200,
+     "body": {},
+     "effects": []
+    },
+    {
+     "step": [
+      "wait",
+      250
+     ],
+     "status": 0,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "renew",
+      0
+     ],
+     "status": 200,
+     "body": {},
+     "effects": []
+    },
+    {
+     "step": [
+      "wait",
+      250
+     ],
+     "status": 0,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "renew",
+      0
+     ],
+     "status": 200,
+     "body": {},
+     "effects": []
+    },
+    {
+     "step": [
+      "wait",
+      450
+     ],
+     "status": 0,
+     "body": null,
+     "effects": [
+      "barrier",
+      "released#0"
+     ]
+    },
+    {
+     "step": [
+      "renew",
+      0
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    }
+   ]
+  },
+  {
+   "name": "repair-proof-refusals",
+   "gate": "scripted",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 1024
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "require",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": [
+      "barrier"
+     ]
+    },
+    {
+     "step": [
+      "require",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "recovery": true
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     },
+     "effects": [
+      "held#0:recovery=true"
+     ]
+    },
+    {
+     "step": [
+      "complete",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      0,
+      2
+     ],
+     "status": 409,
+     "body": {
+      "error": "That repair no longer covers this incident."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "complete",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      0,
+      1
+     ],
+     "status": 409,
+     "body": {
+      "error": "That repair no longer covers this incident."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "require",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "complete",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      0,
+      1
+     ],
+     "status": 409,
+     "body": {
+      "error": "That repair no longer covers this incident."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "complete-raw",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      ""
+     ],
+     "status": 400,
+     "body": {
+      "error": "A current repair lease and generation are required."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "complete-raw",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "{\"lease\":\"zz\",\"generation\":1}"
+     ],
+     "status": 400,
+     "body": {
+      "error": "A current repair lease and generation are required."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "complete-raw",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "{\"lease\":\"<lease:0>\",\"generation\":0}"
+     ],
+     "status": 400,
+     "body": {
+      "error": "A current repair lease and generation are required."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "complete-raw",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "{\"lease\":\"<lease:0>\",\"generation\":-1}"
+     ],
+     "status": 400,
+     "body": {
+      "error": "A current repair lease and generation are required."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "complete-raw",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "{\"lease\":\"<lease:0>\",\"generation\":\"1\"}"
+     ],
+     "status": 400,
+     "body": {
+      "error": "A current repair lease and generation are required."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "complete-raw",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "{\"lease\":\"<lease:0>\",\"generation\":1,\"x\":1}"
+     ],
+     "status": 400,
+     "body": {
+      "error": "A current repair lease and generation are required."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "complete-raw",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "{\"lease\":\"<lease:0>\"}"
+     ],
+     "status": 400,
+     "body": {
+      "error": "A current repair lease and generation are required."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "complete-raw",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "[]"
+     ],
+     "status": 400,
+     "body": {
+      "error": "A current repair lease and generation are required."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "complete",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      0,
+      1
+     ],
+     "status": 204,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "complete",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      0,
+      1
+     ],
+     "status": 409,
+     "body": {
+      "error": "That repair no longer covers this incident."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "recovery": true
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:1>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 2
+     },
+     "effects": [
+      "held#1:recovery=true"
+     ]
+    },
+    {
+     "step": [
+      "complete",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      1,
+      2
+     ],
+     "status": 204,
+     "body": null,
+     "effects": [
+      "unbarred"
+     ]
+    },
+    {
+     "step": [
+      "complete",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      1,
+      2
+     ],
+     "status": 204,
+     "body": null,
+     "effects": []
+    }
+   ]
+  },
+  {
+   "name": "repair-under-an-unknown-or-ended-latch",
+   "gate": "scripted",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 1024
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "require",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": [
+      "barrier"
+     ]
+    },
+    {
+     "step": [
+      "complete-raw",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "{\"lease\":\"0123456789abcdef0123456789abcdef\",\"generation\":1}"
+     ],
+     "status": 409,
+     "body": {
+      "error": "That repair no longer covers this incident."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "recovery": true
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     },
+     "effects": [
+      "held#0:recovery=true"
+     ]
+    },
+    {
+     "step": [
+      "release",
+      0
+     ],
+     "status": 204,
+     "body": null,
+     "effects": [
+      "released#0"
+     ]
+    },
+    {
+     "step": [
+      "complete",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      0,
+      1
+     ],
+     "status": 409,
+     "body": {
+      "error": "That repair no longer covers this incident."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "recovery": true
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:1>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 2
+     },
+     "effects": [
+      "held#1:recovery=true"
+     ]
+    },
+    {
+     "step": [
+      "wait",
+      450
+     ],
+     "status": 0,
+     "body": null,
+     "effects": [
+      "released#1"
+     ]
+    },
+    {
+     "step": [
+      "complete",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      1,
+      2
+     ],
+     "status": 409,
+     "body": {
+      "error": "That repair no longer covers this incident."
+     },
+     "effects": []
+    }
+   ]
+  },
+  {
+   "name": "recovery-keys-overflow-saturates",
+   "gate": "scripted",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 2
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "require",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": [
+      "barrier"
+     ]
+    },
+    {
+     "step": [
+      "require",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "recovery": true
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     },
+     "effects": [
+      "held#0:recovery=true"
+     ]
+    },
+    {
+     "step": [
+      "require",
+      "cccccccccccccccccccccccccccccccc"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 503,
+     "body": {
+      "error": "The maintenance hold could not be taken."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "recovery": true
+      }
+     ],
+     "status": 503,
+     "body": {
+      "error": "The maintenance hold could not be taken."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "complete",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      0,
+      1
+     ],
+     "status": 409,
+     "body": {
+      "error": "That repair no longer covers this incident."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "renew",
+      0
+     ],
+     "status": 200,
+     "body": {},
+     "effects": []
+    }
+   ]
+  },
+  {
+   "name": "completed-recoveries-saturate",
+   "gate": "scripted",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 2
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "require",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": [
+      "barrier"
+     ]
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "recovery": true
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     },
+     "effects": [
+      "held#0:recovery=true"
+     ]
+    },
+    {
+     "step": [
+      "complete",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      0,
+      1
+     ],
+     "status": 204,
+     "body": null,
+     "effects": [
+      "unbarred"
+     ]
+    },
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:1>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 2
+     },
+     "effects": [
+      "held#1:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "require",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": [
+      "barrier"
+     ]
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "recovery": true
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:2>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 3
+     },
+     "effects": [
+      "held#2:recovery=true"
+     ]
+    },
+    {
+     "step": [
+      "complete",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      2,
+      3
+     ],
+     "status": 204,
+     "body": null,
+     "effects": [
+      "unbarred"
+     ]
+    },
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 503,
+     "body": {
+      "error": "The maintenance hold could not be taken."
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "require",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "require",
+      "cccccccccccccccccccccccccccccccc"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": [
+      "barrier"
+     ]
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "recovery": true
+      }
+     ],
+     "status": 503,
+     "body": {
+      "error": "The maintenance hold could not be taken."
+     },
+     "effects": []
+    }
+   ]
+  },
+  {
+   "name": "not-a-latch",
+   "gate": "scripted",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 1024
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "raw",
+      "GET",
+      ""
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "PUT",
+      ""
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "DELETE",
+      ""
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "POST",
+      "/zz"
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "POST",
+      "/0123456789abcdef0123456789abcdef/renew"
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "DELETE",
+      "/0123456789abcdef0123456789abcdef"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "GET",
+      "/0123456789abcdef0123456789abcdef"
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "DELETE",
+      "/0123456789abcdef0123456789abcdef/renew"
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "POST",
+      "/0123456789abcdef0123456789abcdef"
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "PUT",
+      "/0123456789abcdef0123456789abcdef/renew"
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "POST",
+      "/ticket/0123456789abcdef0123456789abcdef"
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "GET",
+      "/ticket/0123456789abcdef0123456789abcdef"
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "DELETE",
+      "/ticket/zz"
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "DELETE",
+      "/ticket/0123456789abcdef0123456789abcdef/more"
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "GET",
+      "/recovery/0123456789abcdef0123456789abcdef"
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "PUT",
+      "/recovery/0123456789abcdef0123456789abcdef"
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "POST",
+      "/recovery/zz"
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "DELETE",
+      "/recovery/zz"
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "POST",
+      "/0123456789abcdef0123456789abcdef/renew/x"
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "POST",
+      "/0123456789ABCDEF0123456789ABCDEF/renew"
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "POST",
+      "/123456789abcdef0123456789abcdef/renew"
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "POST",
+      "/"
+     ],
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "POST",
+      "x"
+     ],
+     "status": 418,
+     "body": null,
+     "effects": []
+    },
+    {
+     "step": [
+      "raw",
+      "POST",
+      "?x=1"
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     },
+     "effects": [
+      "held#0:recovery=false"
+     ]
+    },
+    {
+     "step": [
+      "raw",
+      "DELETE",
+      "/0123456789abcdef0123456789abcdef?x=1"
+     ],
+     "status": 204,
+     "body": null,
+     "effects": []
+    }
+   ]
+  },
+  {
+   "name": "real-gate-one-latch-at-a-time",
+   "gate": "real",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 1024
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     }
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+     ],
+     "status": 409,
+     "body": {
+      "error": "Inference is busy. Wait for requests to finish before changing native presets.",
+      "chatActive": false
+     }
+    },
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 409,
+     "body": {
+      "error": "Inference is busy. Wait for requests to finish before changing native presets.",
+      "chatActive": false
+     }
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     }
+    },
+    {
+     "step": [
+      "release",
+      0
+     ],
+     "status": 204,
+     "body": null
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:1>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 2
+     }
+    },
+    {
+     "step": [
+      "release",
+      1
+     ],
+     "status": 204,
+     "body": null
+    }
+   ]
+  },
+  {
+   "name": "real-gate-busy-while-an-inference-runs",
+   "gate": "real",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 1024
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "enter"
+     ],
+     "status": 0,
+     "body": null
+    },
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 409,
+     "body": {
+      "error": "Inference is busy. Wait for requests to finish before changing native presets.",
+      "chatActive": true
+     }
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     ],
+     "status": 409,
+     "body": {
+      "error": "Inference is busy. Wait for requests to finish before changing native presets.",
+      "chatActive": true
+     }
+    },
+    {
+     "step": [
+      "leave"
+     ],
+     "status": 0,
+     "body": null
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     }
+    },
+    {
+     "step": [
+      "release",
+      0
+     ],
+     "status": 204,
+     "body": null
+    }
+   ]
+  },
+  {
+   "name": "real-gate-owed-recovery-refuses-all-but-the-repair",
+   "gate": "real",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 1024
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     }
+    },
+    {
+     "step": [
+      "wait",
+      450
+     ],
+     "status": 0,
+     "body": null
+    },
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 409,
+     "body": {
+      "error": "Inference is busy. Wait for requests to finish before changing native presets.",
+      "chatActive": false
+     }
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "ticket": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+     ],
+     "status": 409,
+     "body": {
+      "error": "Inference is busy. Wait for requests to finish before changing native presets.",
+      "chatActive": false
+     }
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "recovery": true
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:1>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 2
+     }
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "recovery": true,
+       "ticket": "cccccccccccccccccccccccccccccccc"
+      }
+     ],
+     "status": 409,
+     "body": {
+      "error": "Inference is busy. Wait for requests to finish before changing native presets.",
+      "chatActive": false
+     }
+    },
+    {
+     "step": [
+      "complete",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      1,
+      2
+     ],
+     "status": 204,
+     "body": null
+    },
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 409,
+     "body": {
+      "error": "Inference is busy. Wait for requests to finish before changing native presets.",
+      "chatActive": false
+     }
+    },
+    {
+     "step": [
+      "release",
+      1
+     ],
+     "status": 204,
+     "body": null
+    },
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:2>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 3
+     }
+    },
+    {
+     "step": [
+      "release",
+      2
+     ],
+     "status": 204,
+     "body": null
+    }
+   ]
+  },
+  {
+   "name": "real-gate-required-recovery-refuses-until-proven",
+   "gate": "real",
+   "limits": {
+    "ttlMs": 300,
+    "hardMs": 900,
+    "maxMs": 2000,
+    "tombstones": 1024
+   },
+   "holds": [],
+   "steps": [
+    {
+     "step": [
+      "require",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ],
+     "status": 204,
+     "body": null
+    },
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 409,
+     "body": {
+      "error": "Inference is busy. Wait for requests to finish before changing native presets.",
+      "chatActive": false
+     }
+    },
+    {
+     "step": [
+      "acquire",
+      {
+       "recovery": true
+      }
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:0>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 1
+     }
+    },
+    {
+     "step": [
+      "complete",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      0,
+      2
+     ],
+     "status": 409,
+     "body": {
+      "error": "That repair no longer covers this incident."
+     }
+    },
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 409,
+     "body": {
+      "error": "Inference is busy. Wait for requests to finish before changing native presets.",
+      "chatActive": false
+     }
+    },
+    {
+     "step": [
+      "complete",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      0,
+      1
+     ],
+     "status": 204,
+     "body": null
+    },
+    {
+     "step": [
+      "release",
+      0
+     ],
+     "status": 204,
+     "body": null
+    },
+    {
+     "step": [
+      "acquire",
+      {}
+     ],
+     "status": 201,
+     "body": {
+      "lease": "<lease:1>",
+      "ttlMs": 300,
+      "renewMs": 100,
+      "hardMs": 900,
+      "generation": 2
+     }
+    },
+    {
+     "step": [
+      "release",
+      1
+     ],
+     "status": 204,
+     "body": null
+    }
+   ]
+  }
+ ]
+}

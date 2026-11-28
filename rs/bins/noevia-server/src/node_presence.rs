@@ -1,0 +1,487 @@
+//! Whether Node is provably absent: the runtime proof the Node-only acknowledgements and the front-only
+//! embedding owner need before they act without Node (chat executor slice 2, sbstndalton/noevia#3259).
+//!
+//! Node answers on one loopback address (`config.upstream`). "Absent" is a claim that nothing can still act
+//! for Node, so it is deliberately hard to reach:
+//! - a connection that is ACCEPTED means Node (or something) is there: never absent;
+//! - a connection that is REFUSED means no listener. The first refusal only starts a clock: a Node that is
+//!   shutting down closes its listener first and may still finish a write it already had in flight (a grant
+//!   redeemed up to [`SETTLE`] earlier is still honoured by its own 2 s dispatch window), so absence is
+//!   proven only once the refusals have lasted [`SETTLE`] with no accepted connection in between;
+//! - a timeout, a reset, an unreachable network or any other error proves nothing: not absent, and the clock
+//!   is cleared.
+//!
+//! Refusals must be CONSECUTIVE. A background sampler (started on first use, one look every [`POLL`]) keeps the
+//! clock, so a run of refusals is continuous by construction; a gap of more than [`GAP`] between two refusals
+//! (a stalled sampler, a Node that listened in between) starts the run over, an accepted connect or any other
+//! outcome clears it, and a reading whose latest look is older than [`GAP`] proves nothing. A stale first
+//! refusal followed by one fresh refusal is therefore never "absent".
+//!
+//! The probe is a bare TCP connect that is closed at once (no bytes sent). It never logs. A caller that cannot
+//! wait (a user's revoke) treats "not yet proven" as "Node may be there" and fails as it always did, so the
+//! user's retry succeeds (the first call only starts the sampler); [`NodePresence::confirm_absent`] waits for
+//! a caller that can (a worker's start).
+use std::io::ErrorKind;
+use std::sync::Mutex;
+use std::time::Duration;
+use tokio::net::TcpStream;
+use tokio::time::Instant;
+
+/// sbstndalton/noevia#3332 (strict `^1$`, off by default): start the Node-absence sampler eagerly at
+/// server startup so the settle clock finishes before the first revoke, and attach `Retry-After: 3`
+/// on pending-revocation 503 responses while absence is not yet proven.
+pub const EAGER_SWITCH: &str = "NOEVIA_RUST_NODE_PRESENCE_EAGER";
+/// Printed once at startup when [`EAGER_SWITCH`] is on (no secrets).
+pub const EAGER_STARTUP_LOG: &str = "noevia-server: Node-absence sampler starts eagerly at boot and pending revocations send Retry-After: 3 (NOEVIA_RUST_NODE_PRESENCE_EAGER=1)";
+/// Retry-After seconds sent on a pending-revocation 503 under [`EAGER_SWITCH`] (ceil of [`SETTLE`]).
+pub const RETRY_AFTER_SECS: &str = "3";
+
+/// A strict `^1$` switch (the slice 2 switches): unset, empty or `0` is off, exactly `1` is on, anything else
+/// refuses the start without echoing the value.
+pub fn parse_strict(name: &str, raw: Option<&str>) -> Result<bool, String> {
+    match raw {
+        None | Some("") | Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        Some(_) => Err(format!("{name} must be unset, 0 or 1")),
+    }
+}
+
+/// How long refusals must have lasted before Node counts as absent: past the 2 s grant dispatch window
+/// (rust-approval-registry.cjs DISPATCH_WINDOW_MS) and the turn-fence trust window, plus a margin.
+pub const SETTLE: Duration = Duration::from_millis(2_500);
+/// One connect attempt; a loopback refusal is immediate, so anything slower is "no answer".
+pub const CONNECT: Duration = Duration::from_millis(250);
+/// How often [`NodePresence::confirm_absent`] asks again.
+const POLL: Duration = Duration::from_millis(250);
+
+/// Refusals further apart than this are not "continuous": the sampler looks every [`POLL`] and a look takes at
+/// most [`CONNECT`], so a longer silence between two refusals means Node may have been up in between (or the
+/// sampler stalled), and the settle clock starts afresh. A reading older than this proves nothing either.
+const GAP: Duration = Duration::from_millis(750);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    /// Node's listener accepted a connection.
+    Present,
+    /// Nothing listens (refused).
+    Refused,
+    /// No answer in time or another error: nothing is proven either way.
+    Unknown,
+}
+
+#[derive(Debug, Default)]
+struct Clock {
+    /// What the latest look saw (`None`: nothing looked yet).
+    last_look: Option<Look>,
+    /// When the current run of consecutive refusals began.
+    since: Option<Instant>,
+    /// The latest refusal of that run.
+    last: Option<Instant>,
+}
+
+#[derive(Debug)]
+struct Shared {
+    addr: String,
+    settle: Duration,
+    clock: Mutex<Clock>,
+}
+
+impl Shared {
+    /// One connect attempt, recorded in the clock.
+    async fn look(&self) {
+        let seen = tokio::time::timeout(CONNECT, TcpStream::connect(&self.addr)).await;
+        let Ok(mut clock) = self.clock.lock() else {
+            return;
+        };
+        match seen {
+            // Accepted: Node is there.
+            Ok(Ok(_)) => {
+                *clock = Clock {
+                    last_look: Some(Look::Present),
+                    ..Clock::default()
+                };
+            }
+            Ok(Err(e)) if e.kind() == ErrorKind::ConnectionRefused => {
+                let now = Instant::now();
+                // Only CONSECUTIVE refusals count: a long silence since the last one starts the run over.
+                let stale = clock.last.is_none_or(|last| now.duration_since(last) > GAP);
+                if stale || clock.since.is_none() {
+                    clock.since = Some(now);
+                }
+                clock.last = Some(now);
+                clock.last_look = Some(Look::Refused);
+            }
+            // No answer in time or any other error: nothing is proven.
+            _ => {
+                *clock = Clock {
+                    last_look: Some(Look::Unknown),
+                    ..Clock::default()
+                };
+            }
+        }
+    }
+
+    /// Whether the refusals seen so far were continuous (no look more than [`GAP`] apart), the latest one is
+    /// fresh, and they have lasted the settle time.
+    fn absent_now(&self) -> bool {
+        let Ok(clock) = self.clock.lock() else {
+            return false;
+        };
+        let now = Instant::now();
+        match (clock.last_look, clock.since, clock.last) {
+            (Some(Look::Refused), Some(since), Some(last)) => {
+                now.duration_since(last) <= GAP && last.duration_since(since) >= self.settle
+            }
+            _ => false,
+        }
+    }
+
+    /// `Some(false)` when Node answered (or the look proved nothing): waiting for refusals is pointless.
+    fn refusing(&self) -> Option<bool> {
+        let clock = self.clock.lock().ok()?;
+        clock.last_look.map(|l| l == Look::Refused)
+    }
+}
+
+#[derive(Debug)]
+pub struct NodePresence {
+    shared: std::sync::Arc<Shared>,
+    /// Whether a background sampler keeps the clock (the real wiring); tests of the clock itself drive it by hand.
+    auto: bool,
+    started: std::sync::atomic::AtomicBool,
+}
+
+impl NodePresence {
+    /// `authority`: `host:port` of Node's listener (`config.upstream.authority()`).
+    pub fn new(authority: &str) -> Self {
+        Self::with_settle(authority, SETTLE)
+    }
+
+    #[doc(hidden)]
+    pub fn with_settle(authority: &str, settle: Duration) -> Self {
+        Self::build(authority, settle, true)
+    }
+
+    /// No sampler: the caller drives looks with [`NodePresence::sample_once`] (tests of the clock).
+    #[doc(hidden)]
+    pub fn manual(authority: &str, settle: Duration) -> Self {
+        Self::build(authority, settle, false)
+    }
+
+    fn build(authority: &str, settle: Duration, auto: bool) -> Self {
+        Self {
+            shared: std::sync::Arc::new(Shared {
+                addr: authority.to_owned(),
+                settle,
+                clock: Mutex::new(Clock::default()),
+            }),
+            auto,
+            started: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// One look at the listener (no sampler involved).
+    #[doc(hidden)]
+    pub async fn sample_once(&self) {
+        self.shared.look().await;
+    }
+
+    /// The reading from the looks so far, without looking.
+    #[doc(hidden)]
+    pub fn reading(&self) -> bool {
+        self.shared.absent_now()
+    }
+
+    /// Starts the one background sampler on first use (inside a runtime): it looks every [`POLL`] for as long
+    /// as this value lives, so the refusals it counts are consecutive by construction, and nobody has to wait
+    /// for the settle time inside a request.
+    fn ensure_sampler(&self) {
+        if !self.auto || self.started.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let weak = std::sync::Arc::downgrade(&self.shared);
+        tokio::spawn(async move {
+            loop {
+                let Some(shared) = weak.upgrade() else {
+                    return;
+                };
+                shared.look().await;
+                drop(shared);
+                tokio::time::sleep(POLL).await;
+            }
+        });
+    }
+
+    /// Starts the background sampler eagerly (inside a Tokio runtime). Idempotent: safe to call at boot
+    /// (sbstndalton/noevia#3332) and again on later [`NodePresence::proven_absent`] / [`NodePresence::confirm_absent`]
+    /// calls. Does not weaken [`SETTLE`] or [`GAP`]: a listening Node still resets the clock to present.
+    pub fn start(&self) {
+        self.ensure_sampler();
+    }
+
+    /// `true` only when the listener has been refusing, look after look with no gap, for the whole settle time.
+    /// Never waits: unless [`NodePresence::start`] already warmed the sampler, the first call only starts it
+    /// (the first refusal starts the clock), so a caller that cannot wait (a user's revoke) fails "pending"
+    /// and its retry succeeds.
+    pub async fn proven_absent(&self) -> bool {
+        self.ensure_sampler();
+        self.shared.absent_now()
+    }
+
+    /// Waits up to `wait` for [`NodePresence::proven_absent`]; gives up at once when Node answers (or a look
+    /// proved nothing): only refusals are worth waiting on.
+    pub async fn confirm_absent(&self, wait: Duration) -> bool {
+        self.ensure_sampler();
+        let end = Instant::now() + wait;
+        loop {
+            if self.shared.absent_now() {
+                return true;
+            }
+            if self.shared.refusing() == Some(false) || Instant::now() >= end {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Real sockets, real (short) time: a paused clock would fire the connect timeout before the loopback
+    /// handshake is polled.
+    const FAST: Duration = Duration::from_millis(300);
+
+    /// A port nothing listens on (bound, then closed).
+    async fn dead_port() -> String {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let a = l.local_addr().unwrap().to_string();
+        drop(l);
+        a
+    }
+
+    #[test]
+    fn the_switches_are_strict() {
+        for off in [None, Some(""), Some("0")] {
+            assert_eq!(parse_strict("X", off), Ok(false));
+        }
+        assert_eq!(parse_strict("X", Some("1")), Ok(true));
+        for bad in ["true", "on", "2", " 1", "1 ", "01", "secret-val"] {
+            let e = parse_strict("X", Some(bad)).unwrap_err();
+            assert!(e.contains('X') && !e.contains("secret-val"), "{e}");
+        }
+    }
+
+    /// A manual clock: looks are taken by hand, so "consecutive" is exact.
+    async fn manual(settle: Duration) -> NodePresence {
+        NodePresence::manual(&dead_port().await, settle)
+    }
+
+    #[tokio::test]
+    async fn refusals_prove_absence_only_after_the_settle_time() {
+        let p = manual(FAST).await;
+        p.sample_once().await; // the first refusal starts the clock
+        assert!(!p.reading());
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            p.sample_once().await;
+        }
+        assert!(p.reading(), "refusals every 100 ms for 400 ms");
+    }
+
+    /// The stale-timer case: one refusal, a long gap (Node was up, or nothing looked), then a refusal. That is NOT
+    /// a settle time of continuous refusals.
+    #[tokio::test]
+    async fn a_stale_refusal_does_not_count_towards_the_settle_time() {
+        let p = manual(FAST).await;
+        p.sample_once().await;
+        tokio::time::sleep(FAST + GAP + Duration::from_millis(100)).await;
+        p.sample_once().await;
+        assert!(
+            !p.reading(),
+            "a stale first refusal plus one fresh one is not absent"
+        );
+        // The run began again at the fresh refusal and has to last the settle time from there.
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            p.sample_once().await;
+        }
+        assert!(p.reading());
+    }
+
+    /// A reading is only as good as its latest look: when nothing has looked for longer than the gap, absence is
+    /// not claimed (a stalled sampler is never proof).
+    #[tokio::test]
+    async fn an_old_reading_proves_nothing() {
+        let p = manual(Duration::ZERO).await;
+        p.sample_once().await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        p.sample_once().await;
+        assert!(p.reading());
+        tokio::time::sleep(GAP + Duration::from_millis(100)).await;
+        assert!(!p.reading());
+    }
+
+    /// Node restarts (listens, then goes away again) while looks are sparse: the first outage's clock must not
+    /// carry over into the second.
+    #[tokio::test]
+    async fn a_node_restart_does_not_carry_the_absence_clock_over() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let p = NodePresence::manual(&addr, FAST);
+        drop(l);
+        p.sample_once().await; // first outage: clock starts
+                               // Node is back on the same port for a while (nobody looks), then goes away again.
+        let l = tokio::net::TcpListener::bind(&addr).await.unwrap();
+        tokio::time::sleep(FAST + GAP).await;
+        drop(l);
+        p.sample_once().await;
+        assert!(!p.reading(), "the second outage starts its own clock");
+        // An accepted connect in between clears the run as well, however soon it is followed by refusals.
+        let l = tokio::net::TcpListener::bind(&addr).await.unwrap();
+        p.sample_once().await;
+        drop(l);
+        for _ in 0..5 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            p.sample_once().await;
+        }
+        assert!(
+            p.reading(),
+            "refusals only after the accept: the clock ran from there"
+        );
+        let l = tokio::net::TcpListener::bind(&addr).await.unwrap();
+        p.sample_once().await;
+        assert!(!p.reading(), "accepted: present at once");
+        drop(l);
+    }
+
+    /// The real wiring: the sampler counts the refusals, nobody waits inside a request, and a Node that answers
+    /// is never absent.
+    #[tokio::test]
+    async fn the_sampler_proves_absence_without_a_caller_waiting() {
+        let p = NodePresence::with_settle(&dead_port().await, FAST);
+        // The first ask only starts the sampler: nothing proven, and it does not wait.
+        let began = std::time::Instant::now();
+        assert!(!p.proven_absent().await);
+        assert!(began.elapsed() < Duration::from_millis(100));
+        tokio::time::sleep(FAST + Duration::from_millis(400)).await;
+        assert!(
+            p.proven_absent().await,
+            "a later ask (the user's retry) is proven"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_accepted_connection_is_never_absent_and_resets_the_clock() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let p = NodePresence::with_settle(&addr, FAST);
+        assert!(!p.proven_absent().await);
+        assert!(!p.confirm_absent(Duration::from_secs(2)).await);
+        drop(l);
+        // (A confirm that starts before the sampler's next look still sees the old "answering" reading.)
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(p.confirm_absent(Duration::from_secs(3)).await);
+        // It comes back on the same port: present, and the next outage starts the clock afresh.
+        let l = tokio::net::TcpListener::bind(&addr).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(!p.proven_absent().await);
+        drop(l);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let began = std::time::Instant::now();
+        assert!(p.confirm_absent(Duration::from_secs(3)).await);
+        assert!(
+            p.reading(),
+            "a new outage is proven again after its own settle time: {:?}",
+            began.elapsed()
+        );
+    }
+
+    /// The embedding takeover waits with `confirm_absent`: a Node that comes back while it waits ends the proof
+    /// (never absent).
+    #[tokio::test]
+    async fn a_node_coming_back_during_the_wait_ends_the_proof() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        drop(l);
+        let p = NodePresence::with_settle(&addr, Duration::from_millis(1_200));
+        let back = addr.clone();
+        let node = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            tokio::net::TcpListener::bind(&back).await.unwrap()
+        });
+        assert!(
+            !p.confirm_absent(Duration::from_secs(3)).await,
+            "Node came back before the settle time"
+        );
+        drop(node.await.unwrap());
+    }
+
+    /// `confirm_absent` does not wait out its budget on a Node that answers.
+    #[tokio::test]
+    async fn confirm_absent_returns_at_once_when_node_answers() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let p = NodePresence::with_settle(&l.local_addr().unwrap().to_string(), FAST);
+        let began = std::time::Instant::now();
+        assert!(!p.confirm_absent(Duration::from_secs(5)).await);
+        assert!(began.elapsed() < Duration::from_millis(1_000));
+    }
+
+    #[tokio::test]
+    async fn a_malformed_address_proves_nothing() {
+        let p = NodePresence::with_settle("not an address", Duration::ZERO);
+        for _ in 0..3 {
+            assert!(!p.proven_absent().await);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!p.confirm_absent(Duration::from_millis(500)).await);
+    }
+
+    #[tokio::test]
+    async fn confirm_absent_waits_out_the_settle_time_within_its_budget() {
+        let p = NodePresence::with_settle(&dead_port().await, FAST);
+        assert!(p.confirm_absent(Duration::from_secs(3)).await);
+        let q = NodePresence::with_settle(&dead_port().await, Duration::from_secs(30));
+        assert!(!q.confirm_absent(Duration::from_millis(600)).await);
+    }
+
+    #[tokio::test]
+    async fn eager_start_proves_absence_before_first_check() {
+        // Without start(), the first proven_absent() only starts the sampler and returns false even after waiting.
+        let lazy = NodePresence::with_settle(&dead_port().await, FAST);
+        tokio::time::sleep(FAST + Duration::from_millis(350)).await;
+        assert!(
+            !lazy.proven_absent().await,
+            "lazy sampler must not be absent on first check"
+        );
+
+        // With start(), the sampler runs from boot so the very first proven_absent() after SETTLE is true.
+        let eager = NodePresence::with_settle(&dead_port().await, FAST);
+        eager.start();
+        eager.start(); // idempotent
+        assert!(
+            !eager.proven_absent().await,
+            "settle window must still hold before SETTLE elapses"
+        );
+        tokio::time::sleep(FAST + Duration::from_millis(350)).await;
+        assert!(
+            eager.proven_absent().await,
+            "first check after SETTLE must be absent when eagerly started"
+        );
+    }
+
+    #[tokio::test]
+    async fn eager_start_never_marks_listening_node_absent() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let eager = NodePresence::with_settle(&addr, FAST);
+        eager.start();
+        tokio::time::sleep(FAST + Duration::from_millis(350)).await;
+        assert!(
+            !eager.proven_absent().await,
+            "a listening Node must never be marked absent"
+        );
+    }
+}

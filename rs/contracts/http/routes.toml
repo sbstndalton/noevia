@@ -1,0 +1,1227 @@
+# Every /api/ path the noevia web client (sbstndalton/noevia-web src/, tests excluded) names,
+# and which server owns it. M0 of the full-Rust migration: everything is owner = "node" until a
+# Rust slice takes the route over and tools/replay shows its contract corpus replays clean.
+#
+# Generated from noevia-web at the ref in web.ref by tools/contracts/routes_check.py --list;
+# CI (routes-check job) fails when the client names a path that is missing here. Parameter
+# names do not matter for the match ({id} == {chatId}); {*} is a computed segment, {*?} an
+# optional suffix or query. A path kept for a non-web caller sets client = false.
+#
+# M1: bins/noevia-server (the Rust front) reads this file at build time. A route with
+# owner = "rust" is answered natively, for the listed `methods` (all methods when absent); every
+# other request is proxied to Node (bins/noevia-server/src/legacy_proxy.rs). Its tests fail when a
+# rust route has no native handler or a node route does not reach the proxy. The non-/api entries
+# at the end are the pages; `catch_all = true` is the build bundle + SPA fallback (core
+# static-files.cjs, spa-routes.cjs) for every non-/api path no other entry names.
+#
+# M3: sign-in and the account (crates/server-account) are owner = "rust" with no switch: the old
+# deployment switch NOEVIA_RUST_AUTH is retired (sbstndalton/noevia#1071) and Node no longer has
+# those routes. `methods` lists what Rust answers; other methods stay Node's. The front read
+# routes (usage, sampling/reasoning settings, routing mode/default, stats, ChatGPT status,
+# storage metadata/list/read) are permanent the same way; their old switches are retired too. So
+# are the M4 project routes (a project's images and chat list, the free-chat list) and the
+# conversation export: their switch NOEVIA_RUST_PROJECTS is retired (sbstndalton/noevia#1071).
+# Deployment ownership switches are retired (#1071); naming one fails the build.
+
+[[route]]
+path = "/api/account/instructions"
+owner = "rust"
+
+[[route]]
+path = "/api/account/memory"
+owner = "rust"
+
+[[route]]
+path = "/api/account/preferences"
+owner = "rust"
+
+[[route]]
+path = "/api/account/retention"
+owner = "rust"
+methods = ["GET", "PUT"]
+
+# sbstndalton/noevia#2190: Settings -> Models -> Decision service, every method (each answers its
+# own 405); Rust alone writes decision:configuration, Node re-reads it per decision and refuses the
+# routes (core rust-decision-settings.cjs).
+[[route]]
+path = "/api/admin/decision-settings"
+owner = "rust"
+
+[[route]]
+path = "/api/admin/decision-settings/test"
+owner = "rust"
+
+[[route]]
+path = "/api/admin/features"
+owner = "rust"
+
+[[route]]
+path = "/api/admin/features/{name}"
+owner = "rust"
+
+[[route]]
+path = "/api/admin/invitations"
+owner = "rust"
+methods = ["POST"]
+
+# sbstndalton/noevia#2202 round 2 (rust-mcp-directory): the admin MCP directory, every method of
+# the six paths (an administrator gets 403 or 405 as core answered). Rust lists a candidate
+# server's tools itself and is the only writer of directory_mcp_servers; Node re-reads the table
+# for its chat-time MCP client and refuses the routes (core rust-mcp-directory.cjs).
+[[route]]
+path = "/api/admin/mcp-directory"
+owner = "rust"
+
+[[route]]
+path = "/api/admin/mcp-directory/custom"
+owner = "rust"
+
+[[route]]
+path = "/api/admin/mcp-directory/custom/preview"
+owner = "rust"
+
+[[route]]
+path = "/api/admin/mcp-directory/{*}"
+owner = "rust"
+
+[[route]]
+path = "/api/admin/mcp-directory/{*}/keys"
+owner = "rust"
+
+[[route]]
+path = "/api/admin/mcp-directory/{id}/oauth-client"
+owner = "rust"
+
+# sbstndalton/noevia#2190 round 7 (rust-offsite-backup): the off-site backup, every method of the eight
+# paths (each answers its own 403/405); Rust owns the jobs, the schedule, the status and the store.
+# new-store (POST, administrators, CSRF) is the review's remedy for a legitimately empty destination.
+[[route]]
+path = "/api/admin/offsite-backup"
+owner = "rust"
+
+[[route]]
+path = "/api/admin/offsite-backup/copy"
+owner = "rust"
+
+[[route]]
+path = "/api/admin/offsite-backup/google/connect"
+owner = "rust"
+
+[[route]]
+path = "/api/admin/offsite-backup/google/disconnect"
+owner = "rust"
+
+[[route]]
+path = "/api/admin/offsite-backup/new-store"
+owner = "rust"
+
+[[route]]
+path = "/api/admin/offsite-backup/recovery-key"
+owner = "rust"
+
+[[route]]
+path = "/api/admin/offsite-backup/run"
+owner = "rust"
+
+[[route]]
+path = "/api/admin/offsite-backup/verify"
+owner = "rust"
+
+[[route]]
+path = "/api/admin/users"
+owner = "rust"
+methods = ["GET"]
+
+# sbstndalton/noevia#2190, #2191 round 9 (rust-admin-users): an account's deletion, complete (the rows,
+# the folder, the Drive, MCP and ChatGPT credentials and the Diary tenant), the front's
+# (bins/noevia-server admin_user_routes.rs, crates/server-account delete.rs); Node refuses it
+# (core rust-admin-users.cjs).
+[[route]]
+path = "/api/admin/users/{id}"
+owner = "rust"
+methods = ["DELETE"]
+
+[[route]]
+path = "/api/admin/users/{id}/disabled"
+owner = "rust"
+methods = ["PUT"]
+
+[[route]]
+path = "/api/admin/users/{id}/recovery"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/admin/web-address"
+owner = "rust"
+methods = ["GET", "POST"]
+
+[[route]]
+path = "/api/admin/web-address/remove"
+owner = "rust"
+methods = ["POST"]
+client = false
+
+[[route]]
+path = "/api/instance"
+owner = "rust"
+methods = ["GET"]
+client = false
+
+[[route]]
+path = "/api/auth/device/approve"
+owner = "rust"
+
+[[route]]
+path = "/api/auth/device/code"
+owner = "rust"
+client = false
+
+[[route]]
+path = "/api/auth/device/token"
+owner = "rust"
+client = false
+
+[[route]]
+path = "/api/auth/device/lookup"
+owner = "rust"
+
+[[route]]
+path = "/api/auth/devices"
+owner = "rust"
+
+[[route]]
+path = "/api/auth/devices/{id}"
+owner = "rust"
+
+[[route]]
+path = "/api/auth/invitations/accept"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/auth/login/passkey/options"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/auth/login/passkey/verify"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/auth/login/password"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/auth/logout"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/auth/passkeys/register/options"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/auth/passkeys/register/verify"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/auth/passkeys/{id}"
+owner = "rust"
+methods = ["DELETE", "PATCH"]
+
+[[route]]
+path = "/api/auth/recovery/complete"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/auth/session"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+path = "/api/auth/sessions/{id}"
+owner = "rust"
+methods = ["DELETE"]
+
+# sbstndalton/noevia#2190 close-out (rust-auto-roles): the GET is the front's, from the user's
+# auto-roles.json and the snapshot Node publishes. F1 moves PUT and deletion cleanup to the
+# native writer, keeping the existing warming trigger behind a private bridge.
+[[route]]
+path = "/api/auto-roles"
+owner = "rust"
+methods = ["GET", "PUT"]
+
+# sbstndalton/noevia#2446 slice 1 (rust-specialists): Coworkers and Spaces, native from the start. Every
+# method is Rust's and each path answers its own 405 with Allow (bins/noevia-server specialists_routes.rs).
+# The web client (noevia-web slices 2 and 3) calls these paths, so they are checked against it.
+[[route]]
+path = "/api/specialists"
+owner = "rust"
+
+[[route]]
+path = "/api/specialists/{id}"
+owner = "rust"
+
+# Slice 5: the coworker's conversation as AG-UI events (replay form). Every method is Rust's and the
+# path answers its own 405 with Allow. The web client does not call it yet, so client = false.
+[[route]]
+path = "/api/specialists/{id}/events"
+owner = "rust"
+client = false
+
+[[route]]
+path = "/api/spaces"
+owner = "rust"
+
+[[route]]
+path = "/api/spaces/{id}"
+owner = "rust"
+
+[[route]]
+path = "/api/spaces/{id}/pages"
+owner = "rust"
+
+[[route]]
+path = "/api/spaces/{id}/pages/{pageId}"
+owner = "rust"
+
+# Chat port S5: the turn is the front's as a transparent relay (bins/noevia-server chat_turn.rs): the
+# session gate, then the request unread to core's loopback /internal/chat/turn, whose unchanged pipeline
+# answers. Core refuses any other POST /api/chat (rust-chat-turn.cjs). The other methods stay Node's.
+# TRANSITIONAL (executor = "node"): Node still executes every turn (generation, tools, persistence), so
+# this is not a completed port until the native pipeline (crates/chat-pipeline) owns the turn.
+[[route]]
+path = "/api/chat"
+owner = "rust"
+methods = ["POST"]
+executor = "node"
+
+[[route]]
+path = "/api/chat-framing/preferences"
+owner = "rust"
+
+# Chat port S4: every method of exactly this path is the front's (bins/noevia-server
+# chat_framing_suggest.rs); core refuses the POST (rust-chat-framing-suggest.cjs) and keeps only the
+# user's lists and the decision behind its loopback /internal/chat-framing/suggest.
+[[route]]
+path = "/api/chat-framing/suggest"
+owner = "rust"
+
+# Chat framing admin settings (core routes/chat-framing.cjs, the admin half): Node's unless
+# NOEVIA_RUST_FRAMING_SETTINGS=1, when the front answers GET and PUT of exactly this path
+# (bins/noevia-server framing_settings_routes.rs). The row stays owner = "node" because the front
+# answers only behind that switch (as /api/embedding does); the switch name here is documentation,
+# not a routes.toml field. Core still answers the path, so the flip needs core to refuse it first.
+[[route]]
+path = "/api/admin/framing-settings"
+owner = "node"
+client = false
+
+[[route]]
+path = "/api/chat-vault-mirror/preferences"
+owner = "rust"
+
+[[route]]
+path = "/api/chats/{chatId}/context"
+owner = "rust"
+methods = ["GET", "POST"]
+
+[[route]]
+path = "/api/chats/{chatId}/context-window"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+path = "/api/chats/{chatId}/history"
+owner = "rust"
+methods = ["GET", "POST"]
+
+[[route]]
+path = "/api/chats/{chatId}/move"
+owner = "rust"
+methods = ["POST"]
+
+# #1450 transcript search and #1471 single-chat Markdown download: the front's, GET only
+# (bins/noevia-server project_routes.rs, crates/server-projects workspace.rs `search` and
+# chat_download.rs, crates/server-export single.rs); Node refuses both GETs (core
+# rust-chat-search.cjs, rust-chat-export.cjs). Other methods stay Node's (its 404).
+[[route]]
+path = "/api/chats/search"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+path = "/api/chats/{chatId}/export"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+path = "/api/code/active"
+owner = "rust"
+
+[[route]]
+path = "/api/connectors"
+owner = "rust"
+methods = ["GET"]
+
+# sbstndalton/noevia#2190 round 7 (rust-google-drive): the Google Drive connector writes.
+# sbstndalton/noevia#2202 round 2 (rust-connectors): GET /api/connectors and PUT
+# /api/connectors/nextcloud/policy are Rust's too; the Nextcloud tools come from the discovery
+# snapshot Node publishes.
+[[route]]
+path = "/api/connectors/gdrive/backup-copy"
+owner = "rust"
+methods = ["PUT"]
+
+[[route]]
+path = "/api/connectors/gdrive/connect"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/connectors/gdrive/disconnect"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/connectors/gdrive/policy"
+owner = "rust"
+methods = ["PUT"]
+
+[[route]]
+path = "/api/connectors/nextcloud/policy"
+owner = "rust"
+methods = ["PUT"]
+
+[[route]]
+# sbstndalton/noevia#2206: the rest of the Diary routes the web client names (the local exchange
+# moved later, below). Every method unless `methods` is listed.
+path = "/api/diary"
+owner = "rust"
+
+[[route]]
+path = "/api/diary-connector"
+owner = "rust"
+
+[[route]]
+path = "/api/diary/context"
+owner = "rust"
+methods = ["GET", "POST"]
+
+[[route]]
+path = "/api/diary/exchanges"
+owner = "rust"
+methods = ["GET", "POST"]
+
+[[route]]
+# The Diary local exchange (capability rust-diary-local-exchange): every method; a POST relays the
+# companion exchange. The model throttle chat shares and the inference gate it holds stay Node's and
+# are taken by the front's inference-admission lease (contracts/http/README.md).
+path = "/api/diary/local-exchange"
+owner = "rust"
+
+[[route]]
+# sbstndalton/noevia#2185: the five proxy-only Diary routes (crates/server-diary): source, today,
+# storage-import, workspace-export, workspace-import. All methods; each answers its own 405 after the
+# add-on gate. The other Diary routes stay Node's (contracts/http/README.md).
+path = "/api/diary/source"
+owner = "rust"
+
+[[route]]
+path = "/api/diary/storage-import"
+owner = "rust"
+
+[[route]]
+path = "/api/diary/storage-status"
+owner = "rust"
+
+[[route]]
+path = "/api/diary/today"
+owner = "rust"
+
+[[route]]
+path = "/api/diary/workspace-export"
+owner = "rust"
+
+[[route]]
+path = "/api/diary/workspace-import"
+owner = "rust"
+
+# The embedding role's settings, listed for the web client at web.ref. Track R11: the front answers
+# every method of the exact WHATWG path itself, always (bins/noevia-server embedding_admin_routes.rs,
+# dispatched in lib.rs before the table's proxy; NOEVIA_RUST_EMBEDDING_ADMIN is retired) and core
+# refuses it before authentication (core rust-embedding-admin.cjs; routes/embedding.cjs is deleted).
+# The row stays owner = "node" only because the dispatch is by exact WHATWG pathname, not the table.
+[[route]]
+path = "/api/embedding"
+owner = "node"
+
+[[route]]
+# M4 (#1315): GET only (crates/server-export, read from the user's files on disk); every other
+# method stays Node's, which answers 405.
+path = "/api/export/conversations"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+path = "/api/features"
+owner = "rust"
+
+[[route]]
+path = "/api/freechats"
+owner = "rust"
+methods = ["GET", "POST"]
+
+[[route]]
+path = "/api/freechats/{chatId}"
+owner = "rust"
+methods = ["DELETE"]
+
+# sbstndalton/noevia#2190 close-out (rust-health): authenticated, the GET only. The front probes the
+# default provider and the Diary itself and reads retrieval from the snapshot Node publishes
+# (rag-status.json); core refuses the GET (rust-health.cjs).
+[[route]]
+path = "/api/health"
+owner = "rust"
+methods = ["GET"]
+
+# sbstndalton/noevia#2191 round 4 (rust-conversation-import): Settings -> Data -> Import
+# conversations, the front's (crates/server-projects import.rs); Node refuses the POST (core
+# rust-conversation-import.cjs) and answers other methods' 405 as before.
+[[route]]
+path = "/api/import/conversations"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+# GET: the metadata worker (#1071). PUT, the save (sbstndalton/noevia#2190 round 4,
+# rust-storage-connection): Rust is the only writer of the storage_connections row.
+path = "/api/integrations/storage"
+owner = "rust"
+methods = ["GET", "PUT"]
+
+[[route]]
+path = "/api/integrations/storage/file"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/integrations/storage/files{*?}"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+path = "/api/integrations/storage/folder"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/integrations/storage/nextcloud/cancel"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/integrations/storage/nextcloud/poll"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/integrations/storage/nextcloud/start"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+# sbstndalton/noevia#2768 (track S1): the personal space's WebDAV address from the server's
+# LibreGraph drives list (storage_integration_routes.rs); Node never had this path.
+path = "/api/integrations/storage/space"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/integrations/storage/test"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+# sbstndalton/noevia#2202 (rust-mcp-credentials): the MCP server credentials are the Rust broker's
+# (mcp_routes.rs): each account's own API keys and OAuth sign-ins. Node answered exactly these
+# methods on these paths; the sign-in callback is the service's browser return, not a web client call.
+path = "/api/mcp-keys/servers"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+path = "/api/mcp-keys/{*}"
+owner = "rust"
+methods = ["DELETE", "PUT"]
+
+[[route]]
+path = "/api/mcp-oauth/callback"
+owner = "rust"
+methods = ["GET"]
+client = false
+
+[[route]]
+path = "/api/mcp-oauth/servers"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+path = "/api/mcp-oauth/{id}"
+owner = "rust"
+methods = ["DELETE"]
+
+[[route]]
+path = "/api/mcp-oauth/{id}/connect"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/model-manager"
+owner = "node"
+
+[[route]]
+path = "/api/model-manager/models"
+owner = "rust"
+methods = ["GET"]
+
+# The model role assignments (noevia-core routes/models.cjs), listed for the web client at
+# web.ref: the front answers the GET (bins/noevia-server model_assignments.rs); other methods get
+# Node's 405 through the residual fallback.
+[[route]]
+path = "/api/models/assignments"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+# GET status. POST start: the native runner when AUTOTUNE_RUNNER_IMPL=rust (#2516), else forwarded to
+# Node by the handler; every other verb still goes to Node through the methods fallback.
+path = "/api/models/autotune"
+owner = "rust"
+methods = ["GET", "POST"]
+
+[[route]]
+path = "/api/models/autotune/cancel"
+owner = "rust"
+
+[[route]]
+path = "/api/models/autotune/clear"
+owner = "rust"
+
+[[route]]
+path = "/api/models/autotune/resume"
+owner = "rust"
+
+[[route]]
+path = "/api/models/autotune/settings"
+owner = "rust"
+
+[[route]]
+path = "/api/models/autotune/untuned"
+owner = "rust"
+
+[[route]]
+path = "/api/models/calibration"
+owner = "rust"
+
+[[route]]
+path = "/api/models/calibration/cancel"
+owner = "rust"
+
+# sbstndalton/noevia#2187: configuration-only reads, the front's (bins/noevia-server
+# model_routes.rs); Node refuses the GET (core rust-models.cjs). Other methods stay Node's.
+[[route]]
+path = "/api/models/capabilities"
+owner = "rust"
+methods = ["GET"]
+
+# sbstndalton/noevia#2291: the delete, the front's (bins/noevia-server delete_model.rs). Other methods keep
+# Node's answers (405, through the residual fallback).
+[[route]]
+path = "/api/models/delete"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/models/downloads"
+owner = "rust"
+methods = ["GET"]
+
+# sbstndalton/noevia#2189: the read-only sizing reads, the front's (bins/noevia-server
+# model_sizing.rs); Node refuses the GET (core rust-model-sizing.cjs). Other methods stay Node's.
+[[route]]
+path = "/api/models/estimate"
+owner = "rust"
+methods = ["GET"]
+
+# sbstndalton/noevia#2210: the evidence read and the model-card import, the front's (bins/noevia-server
+# model_maint/evidence_live.rs). #2286 also moves the recheck POST to the front:
+# model_maint/evidence_recheck.rs owns the probe and evidence write, using Node's authenticated
+# inference admission lease for the shared budget and memory-watchdog quarantine.
+[[route]]
+path = "/api/models/evidence"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+path = "/api/models/evidence/import"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/models/evidence/recheck"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/models/hardware"
+owner = "rust"
+methods = ["GET"]
+
+# sbstndalton/noevia#2262: the GETs are the front's (bins/noevia-server model_state_routes.rs); Node refuses them
+# (core rust-model-state-reads.cjs) and keeps the budget's PUT, on the loopback facts bridge for what only it holds.
+[[route]]
+path = "/api/models/inference-budget"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+path = "/api/models/idle-unload"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+path = "/api/models/installed"
+owner = "rust"
+methods = ["GET"]
+
+# sbstndalton/noevia#2291: load and unload, the front's (bins/noevia-server load_model.rs): the gate's lease queue,
+# Core's budget decision and the router's fence stand under the load. Other methods keep Node's answers (405,
+# through the residual fallback).
+[[route]]
+path = "/api/models/load"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/models/unload"
+owner = "rust"
+methods = ["POST"]
+
+# #1638: Settings → Inference machines (noevia-core routes/inference-machines.cjs), administrators only.
+[[route]]
+path = "/api/models/machines"
+owner = "rust"
+
+[[route]]
+path = "/api/models/preset"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+path = "/api/models/preset/suggest"
+owner = "rust"
+methods = ["GET"]
+
+# sbstndalton/noevia#1695: the missing-file prune, the front's (bins/noevia-server prune_missing.rs).
+# Other methods keep Node's answers (405, through the residual fallback).
+[[route]]
+path = "/api/models/prune-missing"
+owner = "rust"
+methods = ["POST"]
+
+# The reranker role (noevia-core routes/models.cjs): the front answers every method itself (no
+# `methods`): GET, PUT and DELETE as Node did, and Node's 405 for the others (bins/noevia-server
+# reranker_routes.rs).
+[[route]]
+path = "/api/models/reranker"
+owner = "rust"
+
+# sbstndalton/noevia#2210: the preset reload, the front's (bins/noevia-server model_maint/reload.rs);
+# Node's core server/rust-model-maintenance.cjs refuses its POST. Other methods stay Node's (403/405).
+[[route]]
+path = "/api/models/presets/reload"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/models/{*}"
+owner = "node"
+
+# sbstndalton/noevia#2190: the front's (bins/noevia-server plugin_directory_routes.rs); Node
+# refuses it (core rust-plugin-directory.cjs).
+[[route]]
+path = "/api/plugins/directory"
+owner = "rust"
+
+[[route]]
+path = "/api/profile"
+owner = "rust"
+methods = ["GET", "PATCH"]
+
+[[route]]
+path = "/api/profile/app-passwords"
+owner = "rust"
+methods = ["GET", "POST"]
+
+[[route]]
+path = "/api/profile/app-passwords/{*}"
+owner = "rust"
+methods = ["DELETE"]
+
+[[route]]
+path = "/api/profile/appearance"
+owner = "rust"
+
+[[route]]
+path = "/api/profile/diary-connectors"
+owner = "rust"
+methods = ["GET", "POST"]
+
+[[route]]
+path = "/api/profile/diary-connectors/{*}"
+owner = "rust"
+methods = ["DELETE"]
+
+[[route]]
+path = "/api/profile/features"
+owner = "rust"
+methods = ["PUT"]
+
+[[route]]
+path = "/api/profile/onboarding"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/profile/sharing"
+owner = "rust"
+methods = ["GET", "PUT"]
+
+# sbstndalton/noevia#2191 (rust-project-lifecycle): a project's create and delete, the front's
+# (bins/noevia-server project_routes.rs, crates/server-projects lifecycle.rs); Node refuses them
+# (core rust-project-lifecycle.cjs).
+[[route]]
+path = "/api/projects"
+owner = "rust"
+methods = ["POST"]
+
+# sbstndalton/noevia#2191 (rust-project-lifecycle), see /api/projects.
+[[route]]
+path = "/api/projects/{projectId}"
+owner = "rust"
+methods = ["DELETE"]
+
+[[route]]
+path = "/api/projects/{id}/assets"
+owner = "rust"
+methods = ["POST"]
+client = false
+
+[[route]]
+path = "/api/projects/{id}/assets/{assetId}"
+owner = "rust"
+methods = ["GET", "DELETE"]
+
+# sbstndalton/noevia#2257 (rust-task-reads): the reads of a project's Code and Browser tasks, and the active
+# list above, are the front's (bins/noevia-server task_routes.rs, crates/server-projects task_journals.rs); Node
+# refuses them (core rust-task-reads.cjs), keeps the POSTs and the tasks, and is still the journals' only writer.
+[[route]]
+path = "/api/projects/{projectId}/browser"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+# The web client does call this (`fetchTask` over a `base()` template), but routes_check cannot see a path
+# built that way; client = false only keeps its stale warning quiet (sbstndalton/noevia#2261).
+path = "/api/projects/{projectId}/browser/{task}"
+owner = "rust"
+methods = ["GET"]
+client = false
+
+[[route]]
+path = "/api/projects/{projectId}/chats"
+owner = "rust"
+methods = ["GET", "POST"]
+
+[[route]]
+path = "/api/projects/{projectId}/chats/{chatId}"
+owner = "rust"
+methods = ["DELETE"]
+
+# Code mode (track R7, bins/noevia-server code_routes.rs; core's routes/code.cjs is gone, core#420):
+# every method of these paths is the front's. GET reads the panel or a task (task_routes.rs); POST
+# starts a task, answers an approval card or cancels one; any other method gets core's 405 "method
+# not allowed", after the flag (404), administrator (403) and project (404) checks.
+[[route]]
+path = "/api/projects/{projectId}/code"
+owner = "rust"
+
+[[route]]
+# The web client does call this (`fetchTask` over a `base()` template), but routes_check cannot see a path
+# built that way; client = false only keeps its stale warning quiet (sbstndalton/noevia#2261).
+path = "/api/projects/{projectId}/code/{task}"
+owner = "rust"
+client = false
+
+[[route]]
+path = "/api/projects/{projectId}/code/{task}/approve"
+owner = "rust"
+client = false
+
+[[route]]
+path = "/api/projects/{projectId}/code/{task}/cancel"
+owner = "rust"
+client = false
+
+# sbstndalton/noevia#2191 round 9 (rust-project-config): a project's configuration, its instruction
+# skills and a published skill's install, the front's (crates/server-projects config.rs,
+# instruction_skills.rs, skill_routes.rs; bins/noevia-server project_config_routes.rs); Node refuses
+# them (core rust-project-config.cjs).
+[[route]]
+path = "/api/projects/{projectId}/config"
+owner = "rust"
+methods = ["POST"]
+
+# sbstndalton/noevia#2191 (rust-project-reads): a source's stored text or original, the front's
+# (bins/noevia-server project_routes.rs); Node refuses the GET (core rust-project-reads.cjs).
+[[route]]
+path = "/api/projects/{id}/documents/original"
+owner = "rust"
+methods = ["GET"]
+
+# sbstndalton/noevia#2191 round 4 (rust-project-document-pages): a stored document's page text, the
+# front's (crates/server-projects document_pages.rs); Node refuses the GET
+# (core rust-project-document-pages.cjs).
+[[route]]
+path = "/api/projects/{id}/documents/pages"
+owner = "rust"
+methods = ["GET"]
+
+# sbstndalton/noevia#2191 round 5 (rust-project-documents): a project document's upload, the
+# front's (crates/server-projects project_documents.rs) on the Rust extraction pipeline (Docling,
+# the durable extraction queue); Node refuses the POST (core rust-project-documents.cjs).
+[[route]]
+path = "/api/projects/{id}/documents"
+owner = "rust"
+methods = ["POST"]
+
+# sbstndalton/noevia#2191 round 3 (rust-project-files): a source file's delete from the user's
+# storage, the front's (crates/server-projects files.rs); Node refuses it (core rust-project-files.cjs).
+[[route]]
+path = "/api/projects/{id}/files"
+owner = "rust"
+methods = ["DELETE"]
+
+# sbstndalton/noevia#2191 round 8 (rust-project-source-work): a folder import's plan and its tickets, the
+# front's (crates/server-projects upload.rs, folder_import.rs); Node refuses the POST
+# (core rust-project-source-work.cjs).
+[[route]]
+path = "/api/projects/{id}/folder-import/plan"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/projects/{projectId}/instruction-skills"
+owner = "rust"
+methods = ["GET", "PUT"]
+
+[[route]]
+path = "/api/projects/{projectId}/instruction-skills/manifests"
+owner = "rust"
+methods = ["GET"]
+
+# Not named by the web client (the portable manifests' content is for other clients), so not in
+# the corpus; Node answered it beside the manifests and refuses it with them.
+[[route]]
+path = "/api/projects/{projectId}/instruction-skills/manifests/{skillId}/content"
+owner = "rust"
+methods = ["GET"]
+client = false
+
+# sbstndalton/noevia#2218 (rust-research): deep research, every method, the front's
+# (bins/noevia-server research_routes.rs, crates/research-core); Node refuses them (core rust-research.cjs).
+[[route]]
+path = "/api/projects/{projectId}/research"
+owner = "rust"
+
+[[route]]
+path = "/api/projects/{projectId}/research/plan"
+owner = "rust"
+client = false
+
+[[route]]
+path = "/api/projects/{projectId}/research/{job}"
+owner = "rust"
+client = false
+
+[[route]]
+path = "/api/projects/{projectId}/research/{job}/cancel"
+owner = "rust"
+client = false
+
+[[route]]
+path = "/api/projects/{projectId}/research/{job}/save"
+owner = "rust"
+client = false
+
+[[route]]
+path = "/api/projects/{project}/skills/install"
+owner = "rust"
+methods = ["POST"]
+
+# sbstndalton/noevia#2191 round 8 (rust-project-source-work): the front's, in the foreground and (round 6,
+# rust-source-jobs: `?background=1`) as a source job it owns (crates/server-projects source_work.rs); the
+# operation runs in the front (crates/server-projects sync.rs). Node refuses the POST
+# (core rust-project-source-work.cjs, rust-source-jobs.cjs).
+[[route]]
+path = "/api/projects/{id}/sources/sync"
+owner = "rust"
+methods = ["POST"]
+
+# sbstndalton/noevia#2191 (rust-project-reads): a source's stored text or original, the front's
+# (bins/noevia-server project_routes.rs); Node refuses the GET (core rust-project-reads.cjs).
+# sbstndalton/noevia#2191 round 6 (rust-source-jobs): a source job's status, the front's
+# (crates/server-projects source_work.rs); Node refuses the GET (core rust-source-jobs.cjs).
+[[route]]
+path = "/api/projects/{id}/source-jobs/{jobId}"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+path = "/api/projects/{id}/sources/text"
+owner = "rust"
+methods = ["GET"]
+
+# sbstndalton/noevia#2191 round 8 (rust-project-source-work): the front's, in the foreground and (round 6,
+# rust-source-jobs: `?background=1`) as a source job it owns (crates/server-projects source_work.rs); the
+# operation runs in the front (crates/server-projects upload.rs). Node refuses the POST
+# (core rust-project-source-work.cjs, rust-source-jobs.cjs).
+[[route]]
+path = "/api/projects/{id}/upload"
+owner = "rust"
+methods = ["POST"]
+
+# sbstndalton/noevia#2191 (rust-project-reads): a source's stored text or original, the front's
+# (bins/noevia-server project_routes.rs); Node refuses the GET (core rust-project-reads.cjs).
+[[route]]
+path = "/api/projects/{id}/{*}/original"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+# sbstndalton/noevia#2190 round 6 (rust-providers): the registry's list and create; the Rust front is
+# the only writer of providers.json and shared-providers.json (provider_routes.rs).
+path = "/api/providers"
+owner = "rust"
+methods = ["GET", "POST"]
+
+[[route]]
+# M6 (#1373): GET (crates/server-chatgpt-status, read-only). Round 6 (rust-providers): DELETE is the
+# disconnect (the broker's tokens, the provider row and the projects' fallbacks, provider_routes.rs);
+# the other methods stay Node's (its 404/405).
+path = "/api/providers/chatgpt"
+owner = "rust"
+methods = ["GET", "DELETE"]
+
+[[route]]
+# sbstndalton/noevia#2190 round 5 (rust-chatgpt-oauth): the device sign-in, the token store and the
+# catalogue are the Rust broker's (chatgpt_oauth_routes.rs). Node answered only these methods.
+path = "/api/providers/chatgpt/device"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/providers/chatgpt/device/cancel"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/providers/chatgpt/device/poll"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/providers/chatgpt/models"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+# sbstndalton/noevia#2190 round 4 (rust-provider-test): the probe (POST). Round 6 (rust-providers):
+# PUT and DELETE read `test` as a provider id, the registry's like any other.
+path = "/api/providers/test"
+owner = "rust"
+methods = ["POST", "PUT", "DELETE"]
+
+[[route]]
+# sbstndalton/noevia#2190 round 6 (rust-providers): edit and remove one row.
+path = "/api/providers/{id}"
+owner = "rust"
+methods = ["PUT", "DELETE"]
+
+[[route]]
+# sbstndalton/noevia#2190 round 5 (rust-provider-models): a stored provider's model list, every
+# method (Node answered 405 for the others); a ChatGPT row's list is the token broker's.
+path = "/api/providers/{providerId}/models{*?}"
+owner = "rust"
+
+[[route]]
+path = "/api/ready"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+# GET (the resolved effort and provider mode) and PUT; every other method is the front's residual
+# 405 (residual_fallback.rs). NOEVIA_RUST_SETTINGS_ROUTES is retired.
+path = "/api/reasoning-settings"
+owner = "rust"
+methods = ["GET", "PUT"]
+
+[[route]]
+# M6 (#1305) GET, track R12 PUT (preferences and projects writes); every other method is the
+# front's residual 405 (residual_fallback.rs). NOEVIA_RUST_SETTINGS_ROUTES is retired.
+path = "/api/routing-default"
+owner = "rust"
+methods = ["GET", "PUT"]
+
+[[route]]
+path = "/api/routing-mode"
+owner = "rust"
+
+[[route]]
+path = "/api/routing-mode/allowed"
+owner = "rust"
+
+[[route]]
+path = "/api/sampling-settings"
+owner = "rust"
+
+[[route]]
+path = "/api/setup/complete"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/setup/status"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+# M6 (#1650): GET only (crates/server-stats); every other method stays Node's, which answers them
+# all as it always did.
+path = "/api/stats"
+owner = "rust"
+methods = ["GET"]
+
+# sbstndalton/noevia#2580: GET ?chat=<chatId>, the signed-in account's own open approval
+# questions in that chat (ids, kinds, expiry; no card content), from the front's registry
+# (bins/noevia-server tool_approval_routes.rs). New with the front; other methods stay Node's (404).
+[[route]]
+path = "/api/tool-approvals"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+path = "/api/tool-approvals/{approvalId}"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/toolboxes"
+owner = "rust"
+
+# sbstndalton/noevia#2202 round 2 (rust-toolboxes-permitted): computed by the front, every method
+# (non-GET is its 405). The sibling picker is also Rust's (#2281).
+[[route]]
+path = "/api/toolboxes/permitted"
+owner = "rust"
+
+[[route]]
+path = "/api/usage"
+owner = "rust"
+
+[[route]]
+path = "/api/usage/aggregate"
+owner = "rust"
+
+# sbstndalton/noevia#2191 close-out (rust-workspace): the GET, with the delete-old-chats sweep and the
+# orphan chat-context cleanup it runs; core refuses it (rust-workspace.cjs).
+[[route]]
+path = "/api/workspace"
+owner = "rust"
+methods = ["GET"]
+
+# Non-/api pages (M1). Node answers these before its static fallback, so they stay Node's.
+# sbstndalton/noevia#2190: the public pages and the device approval page are the front's
+# (bins/noevia-server public_pages.rs); Node refuses them (core rust-public-pages.cjs). The other
+# methods of /about and /privacy stay Node's.
+[[route]]
+path = "/about"
+owner = "rust"
+methods = ["GET", "HEAD"]
+client = false
+
+[[route]]
+path = "/privacy"
+owner = "rust"
+methods = ["GET", "HEAD"]
+client = false
+
+[[route]]
+path = "/.well-known/webauthn"
+owner = "rust"
+methods = ["GET"]
+client = false
+
+# /device answers a JSON 404 while the nativeClientAuth feature is off (routes/device-auth.cjs).
+[[route]]
+path = "/device"
+owner = "rust"
+client = false
+
+# The built web client: a file of the bundle (cache headers, ETag, br/gzip as static-files.cjs),
+# else index.html for a client place (spa-routes.cjs), else a JSON 404.
+[[route]]
+path = "/{*}"
+owner = "rust"
+methods = ["GET", "HEAD"]
+catch_all = true
+client = false
+
+# Remaining proxy surface; unmatched import/edit verbs retain Core fallback.
+
+[[route]]
+path = "/api/diary/files"
+owner = "rust"
+
+[[route]]
+path = "/api/diary/file"
+owner = "rust"
+
+[[route]]
+path = "/api/diary/workspace-trash"
+owner = "rust"
+
+[[route]]
+path = "/api/diary/history"
+owner = "rust"
+
+[[route]]
+path = "/api/diary/external-sources"
+owner = "rust"
+
+[[route]]
+path = "/api/diary/external-sources/import"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/diary/entries/edit"
+owner = "rust"
+methods = ["POST"]
