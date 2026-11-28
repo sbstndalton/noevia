@@ -6564,15 +6564,24 @@ check "inference machines pairing adversarial cases" 'bash "$here/test-machines-
 # Monorepo layout (repo consolidation): web/, core/, services/ and rs/ are directories of the repo, imported with
 # their history; NOEVIA_LAYOUT=monorepo pins no component and nothing is downloaded. dav-parse.lock's noevia-rs ref
 # must be an imported commit (an ancestor of the release) and lands in rs-pins/<ref>/.
-mrepo="$work/mono"; mout="$work/mono-out"; mkdir -p "$mrepo" "$mout"
+mrepo="$work/mono"; mout="$work/mono-out"; mbin="$work/mono-bin"; mkdir -p "$mrepo" "$mout" "$mbin"
+# Its own PATH shims: the case above leaves a failing tar in $work/bin. curl only records (nothing may download).
+cat > "$mbin/curl" <<SHIM
+#!/usr/bin/env bash
+echo "\$*" >> "$work/curl-calls"
+exit 1
+SHIM
+chmod +x "$mbin/curl"
 gm() { git -C "$mrepo" -c user.name=t -c user.email=t@example.invalid "$@"; }
 git init -q "$mrepo"
 echo '[workspace]' > "$mrepo/Cargo.toml"; echo old-rs > "$mrepo/marker"
 gm add -A && gm commit -qm rs-old; rs_old="$(gm rev-parse HEAD)"
 gm checkout -q --orphan int; gm rm -rq --cached . && rm -f "$mrepo/Cargo.toml" "$mrepo/marker"
 mkdir -p "$mrepo/deploy/tools" "$mrepo/release" "$mrepo/build"
-cp "$repo/deploy/tools/assemble-release.sh" "$repo/deploy/tools/diary-dockerfile.template" "$mrepo/deploy/tools/"
-cp -R "$repo/deploy/tools/lib" "$mrepo/deploy/tools/"
+# Pristine copies from this checkout: earlier cases may have changed the synthetic repo's tools.
+cp "$here/assemble-release.sh" "$mrepo/deploy/tools/"
+cp "$repo/deploy/tools/diary-dockerfile.template" "$mrepo/deploy/tools/"
+cp -R "$here/lib" "$mrepo/deploy/tools/"
 echo synthetic > "$mrepo/build/web-supervisor.sh"
 mkdir -p "$mrepo/web/src" "$mrepo/core/server" "$mrepo/core/contracts" "$mrepo/core/code-sandbox"
 for f in web/package.json web/package-lock.json web/index.html web/src/main.tsx core/server/package.json core/server/index.cjs \
@@ -6586,10 +6595,10 @@ gm read-tree --prefix=rs/ -u "$rs_old"
 mtree="$(gm write-tree)"; mcommit="$(gm commit-tree "$mtree" -p HEAD -p "$rs_old" -m import-rs)"; gm reset -q --hard "$mcommit"
 msha="$(gm rev-parse HEAD)"
 : > "$work/curl-calls"
-PATH="$work/bin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$msha" "$mout" >/dev/null 2>"$work/err"; rc=$?
+PATH="$mbin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$msha" "$mout" >/dev/null 2>"$work/err"; rc=$?
 m="$work/m"; mkdir -p "$m"; tar -xzf "$mout/noevia-release-$msha.tar.gz" -C "$m" 2>/dev/null
 check "monorepo layout assembles" '[ $rc -eq 0 ] && [ -f "$mout/noevia-release-$msha.tar.gz" ]'
-[ $rc -eq 0 ] || sed "s/^/  monorepo assemble: /" "$work/err"
+if [ $rc -ne 0 ] || [ ! -f "$mout/noevia-release-$msha.tar.gz" ]; then echo "  monorepo assemble: rc=$rc sha=$msha out=$(ls "$mout" 2>&1)"; sed "s/^/  monorepo assemble: /" "$work/err"; fi
 check "monorepo layout downloads nothing" '[ ! -s "$work/curl-calls" ]'
 check "monorepo noevia/ is the integration part only" '[ -f "$m/noevia/release/versions.lock" ] && [ ! -e "$m/noevia/web" ] && [ ! -e "$m/noevia/core" ] && [ ! -e "$m/noevia/services" ] && [ ! -e "$m/noevia/rs" ]'
 check "monorepo components come from the repo directories" '[ -f "$m/web/src/main.tsx" ] && [ -f "$m/core/server/index.cjs" ] && [ -f "$m/services/ocr/Dockerfile" ] && [ -f "$m/rs/Cargo.toml" ] && [ -f "$m/core/code-sandbox/Dockerfile" ]'
@@ -6600,22 +6609,22 @@ check ".dockerignore keeps the dav-parse snapshot of rs-pins/ in the context" '!
 check "release-refs stays shell-sourceable" '( . "$m/release-refs" && [ "$NOEVIA_RS_PINS" = "$rs_old" ] )'
 # A leftover component pin, a pin outside the history and a missing directory are refused.
 printf 'NOEVIA_LAYOUT=monorepo\nNOEVIA_WEB_REF=%040d\n' 0 > "$mrepo/release/versions.lock"; gm commit -qam leftover-pin
-PATH="$work/bin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
+PATH="$mbin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
 check "monorepo layout refuses a leftover component pin" '[ $rc -ne 0 ] && grep -q "still pins NOEVIA_WEB_REF" "$work/err"'
 printf 'NOEVIA_LAYOUT=monorepo\n' > "$mrepo/release/versions.lock"
 gm checkout -q --orphan stray; echo '[workspace]' > "$mrepo/Cargo.toml"; gm add Cargo.toml; gm commit -qm stray-rs; stray="$(gm rev-parse HEAD)"
 gm checkout -q -f int 2>/dev/null; gm reset -q --hard "$mcommit"
 printf 'NOEVIA_RS_REF=%s\nDAV_PARSE_WASM_SHA256=%064d\n' "$stray" 0 > "$mrepo/core/server/dav-parse.lock"; gm commit -qam stray-pin
-PATH="$work/bin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
+PATH="$mbin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
 check "monorepo layout refuses an rs pin outside the release history" '[ $rc -ne 0 ] && grep -q "not in the history of" "$work/err"'
 gm reset -q --hard "$mcommit"; gm rm -rq services/ocr; gm commit -qm no-ocr
-PATH="$work/bin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
+PATH="$mbin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
 check "monorepo layout still requires every sidecar context" '[ $rc -ne 0 ] && grep -q "lacks services/ocr/Dockerfile" "$work/err"'
 gm reset -q --hard "$mcommit"; gm rm -rq rs; gm commit -qm no-rs
-PATH="$work/bin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
+PATH="$mbin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
 check "monorepo layout requires rs/" '[ $rc -ne 0 ] && grep -q "rs/ is missing" "$work/err"'
 printf 'NOEVIA_LAYOUT=split\n' > "$mrepo/release/versions.lock"; gm add -A; gm commit -qm bad-layout
-PATH="$work/bin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
+PATH="$mbin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
 check "an unknown NOEVIA_LAYOUT is refused" '[ $rc -ne 0 ] && grep -q "NOEVIA_LAYOUT" "$work/err"'
 
 echo "passed $passes, failed $fails"
