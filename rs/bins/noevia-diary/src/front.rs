@@ -159,6 +159,8 @@ pub struct Front {
     workspace_ops: bool,
     /// Diary S5a (`DIARY_RUST_LEGACY_STORAGE=1`): native local-exchange & non-managed backends.
     legacy_storage: bool,
+    /// Diary S6 (`DIARY_RUST_STANDALONE=1`): standalone native Rust server with zero Python child.
+    standalone: bool,
     /// Diary S5a (`DIARY_RUST_LEGACY_STORAGE=1`): exchange setup for local-exchange & legacy.
     legacy_exchange_setup: OnceLock<Arc<crate::exchange::Setup>>,
     /// Diary S2: per-tenant forward drain / deletion gate.
@@ -195,6 +197,7 @@ impl Front {
             index_support: false,
             workspace_ops: false,
             legacy_storage: false,
+            standalone: false,
             legacy_exchange_setup: OnceLock::new(),
             delete_gate: crate::tenant_delete::DeleteGate::default(),
             http,
@@ -222,6 +225,16 @@ impl Front {
     pub fn with_legacy_storage(mut self, on: bool) -> Self {
         self.legacy_storage = on;
         self
+    }
+
+    /// Diary S6 (`DIARY_RUST_STANDALONE=1`): run without a Python child process.
+    pub fn with_standalone(mut self, on: bool) -> Self {
+        self.standalone = on;
+        self
+    }
+
+    pub fn is_standalone(&self) -> bool {
+        self.standalone
     }
 
     pub fn set_legacy_exchange_setup(&self, setup: crate::exchange::Setup) {
@@ -281,10 +294,14 @@ impl Front {
         if embedding.is_some() && self.embedding_epoch.is_empty() {
             return Err("no embedding epoch for the child");
         }
-        let mut app = App::new(cfg)
-            .with_index_support(self.index_support)
-            .with_workspace_ops(self.workspace_ops)
-            .with_legacy_storage(self.legacy_storage);
+        let mut app = if self.standalone {
+            App::new_standalone(cfg)
+        } else {
+            App::new(cfg)
+        }
+        .with_index_support(self.index_support)
+        .with_workspace_ops(self.workspace_ops)
+        .with_legacy_storage(self.legacy_storage);
         app.write_wait = Some(self.write_wait);
         if self.tenant_delete {
             if let Err(err) = app
@@ -520,9 +537,17 @@ pub async fn public(front: Arc<Front>, req: Request<Body>) -> Response<Body> {
             return resp;
         }
     }
+    if front.standalone
+        && !front.tenant_delete
+        && parts.method == Method::DELETE
+        && path == "/api/internal/tenant"
+    {
+        return crate::standalone::disabled_tenant_delete(&app, &parts.headers, asserted);
+    }
     // Diary S5a with native delete OFF: Python serves the DELETE, but cached legacy-storage states
     // for the tenant must still be closed so they cannot commit into the deleted corpus.
     if !front.tenant_delete
+        && !front.standalone
         && front.legacy_storage
         && parts.method == Method::DELETE
         && path == "/api/internal/tenant"
@@ -549,6 +574,18 @@ pub async fn public(front: Arc<Front>, req: Request<Body>) -> Response<Body> {
                 .await;
             }
         }
+    }
+    // Diary S6 standalone: auto-activate fresh accounts & ensure managed-index.db schema before
+    // dispatching to managed/workspace/exchange handlers (mirrors Python `_build_tenant_state_locked`).
+    if front.standalone {
+        crate::standalone::ensure_tenant_ready(
+            &app,
+            &parts.method,
+            &path,
+            &parts.headers,
+            asserted,
+        )
+        .await;
     }
     // Diary S4 (`DIARY_RUST_WORKSPACE_OPS=1`): serve managed workspace trash, ops, and ZIP import
     // natively for writer-owned tenants; non-managed or declined requests fall through to Python
@@ -635,6 +672,16 @@ pub async fn public(front: Arc<Front>, req: Request<Body>) -> Response<Body> {
     // recovered here as Python's `_tenant_state` recovers on entry; declined to the child before
     // any effect when this side does not reproduce the request.
     if parts.method == Method::POST && path == "/v1/chat/completions" {
+        if front.standalone {
+            return crate::standalone::handle_chat_completions(
+                &app,
+                &parts.headers,
+                asserted,
+                &mut buffered,
+                &mut stream,
+            )
+            .await;
+        }
         let setup = app.exchange.get().cloned();
         let tenant = stamp_tenant(&parts.headers).filter(|uid| !app.writers.is_fenced(uid));
         let credited = matches!(server::check_auth(&app, &parts.headers), Ok(true))
@@ -747,7 +794,10 @@ pub async fn public(front: Arc<Front>, req: Request<Body>) -> Response<Body> {
                     && declared_length(&parts.headers)
                         .is_some_and(|n| n <= server::MAX_BODY as u64)
                     && !parts.headers.contains_key("transfer-encoding"));
-        if (reads_body && bounded) || (!reads_body && !declares_body(&parts.headers)) {
+        if front.standalone
+            || (reads_body && bounded)
+            || (!reads_body && !declares_body(&parts.headers))
+        {
             let body = if reads_body {
                 let bytes = match (buffered.take(), stream.take()) {
                     (Some(b), _) => b,
@@ -789,9 +839,10 @@ pub async fn public(front: Arc<Front>, req: Request<Body>) -> Response<Body> {
     let writer = stamp_tenant(&parts.headers)
         .filter(|uid| front.is_writer(uid) && !app.writers.is_fenced(uid));
     if (write.is_some() || backup)
-        && writer.is_some()
-        && json_media(&parts.headers)
-        && declared_length(&parts.headers).is_none_or(|n| n <= server::MAX_BODY as u64)
+        && (front.standalone
+            || (writer.is_some()
+                && json_media(&parts.headers)
+                && declared_length(&parts.headers).is_none_or(|n| n <= server::MAX_BODY as u64)))
     {
         let bytes = match (buffered.take(), stream.take()) {
             (Some(b), _) => b,
@@ -822,6 +873,9 @@ pub async fn public(front: Arc<Front>, req: Request<Body>) -> Response<Body> {
             return resp;
         }
         buffered = Some(bytes);
+    }
+    if front.standalone {
+        return crate::standalone::route_not_matched(&parts.method, &path);
     }
     let body = match (buffered, stream) {
         (Some(b), _) => Body::from(b),
@@ -1469,7 +1523,7 @@ pub async fn run(args: Args) -> u8 {
     }
 }
 
-async fn stop_signal() {
+pub(crate) async fn stop_signal() {
     use tokio::signal::unix::{signal, SignalKind};
     match (
         signal(SignalKind::terminate()),

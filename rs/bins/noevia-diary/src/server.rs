@@ -114,18 +114,31 @@ pub struct App {
     pub workspace_ops: bool,
     /// Diary S5a (`DIARY_RUST_LEGACY_STORAGE=1`): native local-exchange & non-managed storage.
     pub legacy_storage: bool,
+    /// Diary S6 (`DIARY_RUST_STANDALONE=1`): standalone native Rust mode (no Python child).
+    pub standalone: bool,
     /// Bounded LRU cache of non-managed tenant states (local, WebDAV, S3).
     pub legacy_tenants: crate::legacy_storage::LegacyTenantCache,
 }
 
 impl App {
     pub fn new(cfg: Config) -> Self {
-        let models = health::supported(&[&cfg.llm.main, &cfg.llm.aux]).then(|| Models {
-            main: health::Client::new(cfg.llm.main.clone()),
-            aux: health::Client::new(cfg.llm.aux.clone()),
-            aux_prefers_main: cfg.llm.aux_prefers_main,
-            configured: cfg.llm.configured.clone(),
-        });
+        Self::new_with_mode(cfg, false)
+    }
+
+    /// Construct an `App` for standalone mode (`DIARY_RUST_STANDALONE=1`): always builds `Models`
+    /// (including `https://` endpoints via rustls) and never declines to a Python child.
+    pub fn new_standalone(cfg: Config) -> Self {
+        Self::new_with_mode(cfg, true)
+    }
+
+    fn new_with_mode(cfg: Config, standalone: bool) -> Self {
+        let models =
+            (standalone || health::supported(&[&cfg.llm.main, &cfg.llm.aux])).then(|| Models {
+                main: health::Client::new(cfg.llm.main.clone()),
+                aux: health::Client::new(cfg.llm.aux.clone()),
+                aux_prefers_main: cfg.llm.aux_prefers_main,
+                configured: cfg.llm.configured.clone(),
+            });
         let key = cfg.tenant_key.trim().to_string();
         App {
             auth_token: cfg.auth_token.trim().to_string(),
@@ -153,6 +166,7 @@ impl App {
             index_support: false,
             workspace_ops: false,
             legacy_storage: false,
+            standalone,
             legacy_tenants: crate::legacy_storage::LegacyTenantCache::default(),
         }
     }
@@ -405,9 +419,11 @@ fn export_settings(app: &App, tenant: &Settings) -> Option<String> {
     if app.export.implementation != "rust" {
         return None;
     }
-    let meta = std::fs::metadata(&app.export.binary).ok()?;
-    if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
-        return None;
+    if !app.standalone {
+        let meta = std::fs::metadata(&app.export.binary).ok()?;
+        if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
+            return None;
+        }
     }
     workspace::export_settings_text(&app.export.settings, tenant)
 }
@@ -453,11 +469,18 @@ fn plan(app: &App, r: Route, headers: &HeaderMap, recovered: bool) -> Plan {
                 || header_uid.is_empty()
                 || header(headers, "x-cowork-storage").is_empty()
             {
-                Plan::Decline
+                if app.standalone {
+                    Plan::Serve(None)
+                } else {
+                    Plan::Decline
+                }
             } else {
                 // S8 (main mode, the embedding owner here: the live target is this process's):
                 // the detail of a ready managed tenant, planned as a read of it.
-                plan(app, Route::Months, headers, recovered)
+                match plan(app, Route::Months, headers, recovered) {
+                    Plan::Decline if app.standalone => Plan::Serve(None),
+                    other => other,
+                }
             }
         }
         Route::Months
@@ -473,8 +496,13 @@ fn plan(app: &App, r: Route, headers: &HeaderMap, recovered: bool) -> Plan {
         | Route::Edit
         | Route::ExternalImport => {
             if r.write() && header_uid.is_empty() {
-                // The legacy (header-less) tenant's writes stay with Python.
-                return Plan::Decline;
+                // The legacy (header-less) tenant's writes stay with Python; in standalone mode
+                // missing X-Cowork-User-ID is answered directly (401 auth / 422 body / 400 UUID).
+                return if app.standalone && app.legacy_user_id.is_empty() {
+                    Plan::Serve(None)
+                } else {
+                    Plan::Decline
+                };
             }
             if r == Route::ExternalImport && app.external_sources.is_none() {
                 return Plan::Decline;
@@ -504,7 +532,7 @@ fn plan(app: &App, r: Route, headers: &HeaderMap, recovered: bool) -> Plan {
             let Ok(descriptor) = strict_descriptor(&storage) else {
                 return Plan::Decline;
             };
-            if !recovered && !r.write() {
+            if !recovered && !r.write() && !app.standalone {
                 // Python recovers a tenant's state on its first request (journal replay, dirty
                 // reindex, outbox): let it serve until it has.
                 return Plan::Decline;
@@ -518,6 +546,8 @@ fn plan(app: &App, r: Route, headers: &HeaderMap, recovered: bool) -> Plan {
                 managed::ready_for_write(&root, &uid, false)
             } else if flag(headers, RECOVERED_HERE_HEADER) {
                 managed::ready_for_write(&root, &uid, true)
+            } else if app.standalone {
+                managed::ready_for_write(&root, &uid, false)
             } else {
                 managed::ready(&root, &uid)
             };
@@ -834,16 +864,23 @@ async fn serve(
         if !app.tenant_key.is_empty() && !asserted {
             return unverified();
         }
-        let Ok(storage) = strict_descriptor(&header(&headers, "x-cowork-storage")) else {
-            return decline();
+        let storage = match strict_descriptor(&header(&headers, "x-cowork-storage")) {
+            Ok(s) => s,
+            Err(()) if app.standalone => None,
+            Err(()) => return decline(),
         };
-        if storage.as_ref().is_some_and(|s| {
-            ["baseUrl", "username", "secret", "corpusRoot"]
-                .iter()
-                .any(|key| s.get(*key).is_some_and(|v| !v.is_string()))
-        }) {
-            return decline();
-        }
+        let storage = if app.standalone {
+            crate::standalone::sanitize_backup_descriptor(storage)
+        } else {
+            if storage.as_ref().is_some_and(|s| {
+                ["baseUrl", "username", "secret", "corpusRoot"]
+                    .iter()
+                    .any(|key| s.get(*key).is_some_and(|v| !v.is_string()))
+            }) {
+                return decline();
+            }
+            storage
+        };
         let app2 = app.clone();
         // Dropping the HTTP future detaches this task; its locks remain until all effects settle.
         return tokio::task::spawn_blocking(move || {
@@ -891,6 +928,7 @@ async fn serve(
     let write = if r.write() {
         match write_body(r, &headers, bytes.as_deref().unwrap_or_default()) {
             Some(w) => Some(w),
+            None if app.standalone => return crate::standalone::invalid_body_422(),
             None => return decline(),
         }
     } else {
@@ -900,6 +938,7 @@ async fn serve(
     let read_body = if r == Route::ReadFile {
         match json_body(&headers, bytes.as_deref().unwrap_or_default()) {
             Some(j) => Some(j),
+            None if app.standalone => return crate::standalone::invalid_body_422(),
             None => return decline(),
         }
     } else {
@@ -943,24 +982,27 @@ async fn serve(
                 match resolve_tenant(&app, &uid, asserted, &headers, tenant) {
                     Err(resp) if resp.status().is_client_error() => {}
                     Ok(t) => detail_of = Some(t),
+                    Err(_) if app.standalone => {}
                     Err(_) => return decline(),
                 }
             }
             let detail = match detail_of {
                 None => None,
-                Some(t) => {
-                    let Some(embedder) = app.save_embedder.get().cloned() else {
-                        return decline();
-                    };
-                    match tokio::task::spawn_blocking(move || {
-                        crate::reindex::health_detail(&t.store, embedder)
-                    })
-                    .await
-                    {
-                        Ok(Some(d)) => Some(d),
-                        _ => return decline(),
+                Some(t) => match app.save_embedder.get().cloned() {
+                    None if app.standalone => None,
+                    None => return decline(),
+                    Some(embedder) => {
+                        match tokio::task::spawn_blocking(move || {
+                            crate::reindex::health_detail(&t.store, embedder)
+                        })
+                        .await
+                        {
+                            Ok(Some(d)) => Some(d),
+                            _ if app.standalone => None,
+                            _ => return decline(),
+                        }
                     }
-                }
+                },
             };
             let h = health::health(&app.http, models, !app.auth_token.is_empty()).await;
             match detail {

@@ -8,6 +8,16 @@ fn main() -> ExitCode {
         println!("{}", noevia_diary::version_line());
         return ExitCode::SUCCESS;
     }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "--healthcheck")
+    {
+        return run_healthcheck();
+    }
+    if let Err(msg) = noevia_diary::standalone::from_env() {
+        eprintln!("noevia-diary: {msg}");
+        return ExitCode::from(2);
+    }
     if let Err(msg) = noevia_diary::tenant_delete::from_env() {
         eprintln!("noevia-diary: {msg}");
         return ExitCode::from(2);
@@ -38,6 +48,15 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
+    if args.first().is_some_and(|a| a == "--standalone") {
+        return match noevia_diary::standalone::parse_args(&args) {
+            Ok(a) => serve_standalone(a),
+            Err(e) => {
+                eprintln!("noevia-diary: {e}");
+                ExitCode::from(2)
+            }
+        };
+    }
     if args.first().is_some_and(|a| a == "--main") {
         return match noevia_diary::front::parse_args(&args) {
             Ok(a) => serve_main(a),
@@ -48,6 +67,16 @@ fn main() -> ExitCode {
         };
     }
     serve_from_stdin(index_support, workspace_ops, legacy_storage)
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn run_healthcheck() -> ExitCode {
+    ExitCode::from(noevia_diary::standalone::healthcheck().await)
+}
+
+#[tokio::main(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_standalone(args: noevia_diary::standalone::Args) -> ExitCode {
+    ExitCode::from(noevia_diary::standalone::run(args).await)
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]

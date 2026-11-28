@@ -203,6 +203,7 @@ enum TenantCheck {
 
 fn check_tenant(
     app: &App,
+    route: WorkspaceRoute,
     headers: &HeaderMap,
     asserted: bool,
     require_writer: bool,
@@ -248,7 +249,11 @@ fn check_tenant(
     let root = app.data_root.join("users").join(&uid);
     let Ok(Some((managed, settings))) = managed::ready_for_workspace_ops(&root, &uid, need_index)
     else {
-        return TenantCheck::Decline;
+        return if app.standalone {
+            TenantCheck::Respond(crate::standalone::non_managed_workspace_409(route))
+        } else {
+            TenantCheck::Decline
+        };
     };
     let Some((layout, _)) = corpus::answer_layout(&app.corpus, &settings) else {
         return TenantCheck::Decline;
@@ -352,11 +357,12 @@ async fn handle_common(
                 Ok(false) => return Some(detail_resp(401, "unauthorized")),
                 Err(()) => return Some(server::internal_error()),
             }
-            let (managed, _uid) = match check_tenant(app, headers, asserted, true, is_read, false) {
-                TenantCheck::Ready { uid, managed, .. } => (managed, uid),
-                TenantCheck::Respond(r) => return Some(r),
-                TenantCheck::Decline => return None,
-            };
+            let (managed, _uid) =
+                match check_tenant(app, route, headers, asserted, true, is_read, false) {
+                    TenantCheck::Ready { uid, managed, .. } => (managed, uid),
+                    TenantCheck::Respond(r) => return Some(r),
+                    TenantCheck::Decline => return None,
+                };
             let after = py::query_get(query, "after").unwrap_or_default();
             let resp = tokio::task::spawn_blocking(move || list_trash(&managed, &after))
                 .await
@@ -385,10 +391,19 @@ async fn handle_common(
                 }
                 return Some(detail_resp(401, "tenant assertion required"));
             }
-            if !json_media(headers)
-                || declared_length(headers).is_some_and(|n| n > server::MAX_BODY as u64)
-            {
-                return None;
+            if declared_length(headers).is_some_and(|n| n > server::MAX_BODY as u64) {
+                return if app.standalone {
+                    Some(raw_static(413, TOO_LARGE))
+                } else {
+                    None
+                };
+            }
+            if !json_media(headers) {
+                return if app.standalone {
+                    Some(crate::standalone::invalid_body_422())
+                } else {
+                    None
+                };
             }
             let bytes = match buffered.clone() {
                 Some(b) => b,
@@ -406,16 +421,23 @@ async fn handle_common(
                 }
             };
             let content_type = headers.get("content-type").map(|v| v.as_bytes());
-            let json = workspace::file_body(content_type, &bytes)?;
+            let Some(json) = workspace::file_body(content_type, &bytes) else {
+                return if app.standalone {
+                    Some(crate::standalone::invalid_body_422())
+                } else {
+                    None
+                };
+            };
 
             if route == WorkspaceRoute::Ops
                 && json.get("op").and_then(Value::as_str) == Some("stat")
             {
-                let managed = match check_tenant(app, headers, asserted, true, is_read, false) {
-                    TenantCheck::Ready { managed, .. } => managed,
-                    TenantCheck::Respond(r) => return Some(r),
-                    TenantCheck::Decline => return None,
-                };
+                let managed =
+                    match check_tenant(app, route, headers, asserted, true, is_read, false) {
+                        TenantCheck::Ready { managed, .. } => managed,
+                        TenantCheck::Respond(r) => return Some(r),
+                        TenantCheck::Decline => return None,
+                    };
                 let resp = tokio::task::spawn_blocking(move || ops_stat(&managed, &json))
                     .await
                     .unwrap_or_else(|_| server::internal_error());
@@ -423,7 +445,7 @@ async fn handle_common(
             }
 
             let (uid, managed, layout) =
-                match check_tenant(app, headers, asserted, true, is_write, true) {
+                match check_tenant(app, route, headers, asserted, true, is_write, true) {
                     TenantCheck::Ready {
                         uid,
                         managed,
@@ -549,7 +571,7 @@ async fn handle_common(
                 }
             };
             let (uid, managed, _layout) =
-                match check_tenant(app, headers, asserted, true, is_write, true) {
+                match check_tenant(app, route, headers, asserted, true, is_write, true) {
                     TenantCheck::Ready {
                         uid,
                         managed,
