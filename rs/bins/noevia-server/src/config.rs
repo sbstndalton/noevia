@@ -19,6 +19,9 @@ use std::path::PathBuf;
 /// Set by the web supervisor on a front it starts without Node (see [`Config::front_only`]).
 pub const FRONT_ONLY: &str = "NOEVIA_FRONT_ONLY";
 
+/// sbstndalton/noevia#2953's switch for the project file text search (see `Config::project_text_search`).
+pub const PROJECT_TEXT_SEARCH: &str = "NOEVIA_PROJECT_TEXT_SEARCH";
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub approval_revocation: crate::approval_revocation::Revoker,
@@ -215,6 +218,11 @@ pub struct Config {
         crate::inference_budget::Mode,
         std::sync::Arc<crate::inference_budget::Reader>,
     )>,
+    /// sbstndalton/noevia#2953, NOEVIA_PROJECT_TEXT_SEARCH=1: the front answers
+    /// GET /api/workspace/search (project_routes.rs, crates/server-projects `file_search`).
+    /// Strict: unset, empty or `0` is off (the path is not the front's and goes to Node like any
+    /// unlisted one); `1` is on; any other value refuses startup.
+    pub project_text_search: bool,
     /// The default provider row and engine variables GET /api/reasoning-settings reads, from the
     /// same environment core index.cjs and reasoning-effort.cjs read.
     pub reasoning_defaults: server_reasoning_settings::read::Defaults,
@@ -622,6 +630,10 @@ impl Config {
             crate::node_presence::EAGER_SWITCH,
             get(crate::node_presence::EAGER_SWITCH).as_deref(),
         )?;
+        let project_text_search = crate::node_presence::parse_strict(
+            PROJECT_TEXT_SEARCH,
+            get(PROJECT_TEXT_SEARCH).as_deref(),
+        )?;
         let node_presence = std::sync::Arc::new(crate::node_presence::NodePresence::new(
             &upstream.authority(),
         ));
@@ -812,6 +824,7 @@ impl Config {
             framing_settings,
             auto_roles_native,
             inference_budget,
+            project_text_search,
             reasoning_defaults: server_reasoning_settings::read::Defaults::from_lookup(&get),
             start_id,
             rust_chatgpt_status,
@@ -1846,6 +1859,34 @@ mod export_tests {
                     "must not echo the value: {err}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn project_text_search_switch_is_strict_and_off_by_default() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(!lookup(&base).unwrap().project_text_search);
+        let key = PROJECT_TEXT_SEARCH;
+        for off in ["", "0"] {
+            let mut pairs = base.to_vec();
+            pairs.push((key, off));
+            assert!(!lookup(&pairs).unwrap().project_text_search, "{off:?}");
+        }
+        let mut on = base.to_vec();
+        on.push((key, "1"));
+        assert!(lookup(&on).unwrap().project_text_search);
+        for bad in ["true", "on", "2", " 1", "1 ", "01", "secret-val"] {
+            let mut pairs = base.to_vec();
+            pairs.push((key, bad));
+            let err = lookup(&pairs).unwrap_err();
+            assert!(err.contains(key), "{bad:?}: {err}");
+            assert!(
+                !err.contains("secret-val"),
+                "must not echo the value: {err}"
+            );
         }
     }
 
