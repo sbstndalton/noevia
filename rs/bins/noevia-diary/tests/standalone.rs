@@ -801,8 +801,15 @@ async fn standalone_all_24_routes_and_guards_without_python_child() {
         Some("no-store")
     );
     let trash_json: Value = serde_json::from_slice(&body).unwrap();
-    let trash_id = trash_json["records"][0]["id"].as_str().unwrap().to_string();
-    assert_eq!(trash_id, trash_op_id);
+    // Records are listed by id; earlier steps may have trashed other files (random ids).
+    let trash_id = trash_json["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["id"].as_str())
+        .find(|id| *id == trash_op_id)
+        .expect("trashed record listed")
+        .to_string();
 
     let (st, _, body) = send(
         &front_del_off,
@@ -1186,4 +1193,733 @@ async fn standalone_binary_starts_passes_healthcheck_and_exits_cleanly_on_sigter
     nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(0), "expected clean SIGTERM exit 0");
+}
+
+// ------------------------------------------------------------------ #3378 pre-flip-ON residuals
+
+const UID_OWNER: &str = "22222222-2222-4222-8222-222222222201";
+const UID_OWNER_LEGACY: &str = "22222222-2222-4222-8222-222222222202";
+const UID_MALFORMED: &str = "22222222-2222-4222-8222-222222222203";
+const UID_FTP: &str = "22222222-2222-4222-8222-222222222204";
+const UID_EMPTY_DESC: &str = "22222222-2222-4222-8222-222222222205";
+const UID_LOCAL_DESC: &str = "22222222-2222-4222-8222-222222222206";
+const UID_UNKNOWN_PATH: &str = "22222222-2222-4222-8222-222222222207";
+const UID_BACKUP: &str = "22222222-2222-4222-8222-222222222208";
+const UID_NONOBJ: &str = "22222222-2222-4222-8222-222222222209";
+
+fn nonce() -> String {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    format!(
+        "x3378-{}",
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    )
+}
+
+/// A request with exactly the given headers (no bearer token or assertion added).
+async fn send_raw(
+    f: &std::sync::Arc<front::Front>,
+    method: Method,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Vec<u8>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method.clone()).uri(uri);
+    for (k, v) in headers {
+        builder = builder.header(*k, *v);
+    }
+    let resp = front::public(f.clone(), builder.body(Body::from(body)).unwrap()).await;
+    let status = resp.status();
+    assert_ne!(
+        status,
+        StatusCode::MISDIRECTED_REQUEST,
+        "421 on {method} {uri}"
+    );
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+fn bearer() -> String {
+    format!("Bearer {AUTH_TOKEN}")
+}
+
+fn base_env(data_root: &Path, ext: &str) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    env.insert("DIARY_AUTH_TOKEN".into(), AUTH_TOKEN.into());
+    env.insert(
+        "DIARY_DATA_ROOT".into(),
+        data_root.to_string_lossy().into_owned(),
+    );
+    env.insert("DIARY_EXTERNAL_SOURCES".into(), ext.into());
+    env
+}
+
+fn user_root(data_root: &Path, uid: &str) -> PathBuf {
+    data_root.join("users").join(uid)
+}
+
+fn active(data_root: &Path, uid: &str) -> bool {
+    user_root(data_root, uid)
+        .join("managed-diary.active")
+        .is_file()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn standalone_legacy_user_and_tenant_key_never_500_or_421() {
+    let tmp = TempDir::new().unwrap();
+    let data_root = tmp.path().join("data");
+    let config_dir = tmp.path().join("config");
+    let ext_dir = tmp.path().join("external");
+    std::fs::create_dir_all(&data_root).unwrap();
+    std::fs::create_dir_all(&ext_dir).unwrap();
+    let llm_url = start_mock_llm().await;
+    write_test_config_dir(&config_dir, &llm_url, &data_root);
+    let ext = ext_dir.to_string_lossy().into_owned();
+
+    // The owner's diary is app-managed first (fresh activation, no legacy mapping yet).
+    let plain = base_env(&data_root, &ext);
+    let (f_plain, _) = standalone::build_front(&config_dir, &plain, Some(0), false).unwrap();
+    let (st, _, _) = send(
+        &f_plain,
+        Method::GET,
+        "/api/months",
+        Some(UID_OWNER),
+        None,
+        None,
+        vec![],
+        &nonce(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(active(&data_root, UID_OWNER));
+
+    // Production shape: DIARY_LEGACY_USER_ID + DIARY_TENANT_KEY.
+    let mut prod = plain.clone();
+    prod.insert("DIARY_TENANT_KEY".into(), TENANT_KEY.into());
+    prod.insert("DIARY_LEGACY_USER_ID".into(), UID_OWNER.into());
+    let (f, _) = standalone::build_front(&config_dir, &prod, Some(0), false).unwrap();
+    let auth = bearer();
+    let json_ct = ("content-type", "application/json");
+
+    // Missing X-Cowork-User-ID: the unasserted legacy fallback is 401 on every tenant route.
+    let append = serde_json::to_vec(&json!({
+        "text": "legacy client note",
+        "requestId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    }))
+    .unwrap();
+    let put = serde_json::to_vec(&json!({"path": "Notes/x.md", "content": "x", "version": null}))
+        .unwrap();
+    let import =
+        serde_json::to_vec(&json!({"source_path": "/nonexistent/a.md", "rel_path": "a.md"}))
+            .unwrap();
+    let cases: Vec<(Method, &str, Vec<u8>)> = vec![
+        (Method::GET, "/api/months", vec![]),
+        (Method::GET, "/api/day?month=2026-03", vec![]),
+        (Method::GET, "/api/files", vec![]),
+        (Method::GET, "/api/storage-status", vec![]),
+        (Method::GET, "/api/external-sources", vec![]),
+        (Method::GET, "/api/workspace-trash", vec![]),
+        (Method::GET, "/api/workspace-export", vec![]),
+        (
+            Method::POST,
+            "/api/file",
+            serde_json::to_vec(&json!({"path": "x.md"})).unwrap(),
+        ),
+        (Method::PUT, "/api/file", put.clone()),
+        (
+            Method::POST,
+            "/api/directory",
+            serde_json::to_vec(&json!({"path": "D"})).unwrap(),
+        ),
+        (Method::POST, "/api/entries/append", append.clone()),
+        (Method::POST, "/api/external-sources/import", import.clone()),
+        (
+            Method::POST,
+            "/v1/chat/completions",
+            serde_json::to_vec(&json!({"messages": [{"role": "user", "content": "hi"}]})).unwrap(),
+        ),
+    ];
+    for (m, uri, body) in &cases {
+        let (st, v) = send_raw(
+            &f,
+            m.clone(),
+            uri,
+            &[("authorization", &auth), json_ct],
+            body.clone(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "{m} {uri}: {v}");
+        assert_eq!(v["detail"], json!("tenant assertion required"), "{m} {uri}");
+    }
+    // ... and without the bearer token, the route's own 401 comes first.
+    let (st, v) = send_raw(&f, Method::GET, "/api/months", &[], vec![]).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(v, json!({"error": "unauthorized"}));
+    let (st, v) = send_raw(&f, Method::GET, "/api/files", &[], vec![]).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(v, json!({"detail": "unauthorized"}));
+    // Liveness probe without a tenant stays 200.
+    let (st, _) = send_raw(
+        &f,
+        Method::GET,
+        "/api/health",
+        &[("authorization", &auth)],
+        vec![],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // A valid assertion for the legacy owner is served.
+    let (st, _, body) = send(
+        &f,
+        Method::GET,
+        "/api/months",
+        Some(UID_OWNER),
+        None,
+        None,
+        vec![],
+        &nonce(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let (st, _, body) = send(
+        &f,
+        Method::POST,
+        "/api/entries/append",
+        Some(UID_OWNER),
+        None,
+        Some("application/json"),
+        append.clone(),
+        &nonce(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+
+    // DIARY_TENANT_KEY unset: the header-less request IS the legacy owner (served, not 500).
+    let mut open = plain.clone();
+    open.insert("DIARY_LEGACY_USER_ID".into(), UID_OWNER.into());
+    let (f_open, _) = standalone::build_front(&config_dir, &open, Some(0), false).unwrap();
+    let (st, v) = send_raw(
+        &f_open,
+        Method::GET,
+        "/api/months",
+        &[("authorization", &auth)],
+        vec![],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (st, v) = send_raw(
+        &f_open,
+        Method::GET,
+        "/api/files",
+        &[("authorization", &auth)],
+        vec![],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (st, v) = send_raw(
+        &f_open,
+        Method::POST,
+        "/api/entries/append",
+        &[("authorization", &auth), json_ct],
+        append.clone(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (st, v) = send_raw(
+        &f_open,
+        Method::GET,
+        "/api/workspace-trash",
+        &[("authorization", &auth)],
+        vec![],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+
+    // A legacy owner whose deployment corpus is not app-managed: a fixed 503, no state built.
+    let mut legacy_unmanaged = prod.clone();
+    legacy_unmanaged.insert("DIARY_LEGACY_USER_ID".into(), UID_OWNER_LEGACY.into());
+    let (f_lu, _) =
+        standalone::build_front(&config_dir, &legacy_unmanaged, Some(0), false).unwrap();
+    for (m, uri, body, ct) in [
+        (Method::GET, "/api/months", vec![], None),
+        (Method::GET, "/api/files", vec![], None),
+        (
+            Method::PUT,
+            "/api/file",
+            put.clone(),
+            Some("application/json"),
+        ),
+    ] {
+        let (st, _, body) = send(
+            &f_lu,
+            m.clone(),
+            uri,
+            Some(UID_OWNER_LEGACY),
+            None,
+            ct,
+            body,
+            &nonce(),
+        )
+        .await;
+        assert_eq!(
+            st,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{m} {uri}: {}",
+            String::from_utf8_lossy(&body)
+        );
+    }
+    assert!(!user_root(&data_root, UID_OWNER_LEGACY)
+        .join("index.db")
+        .exists());
+    assert!(!active(&data_root, UID_OWNER_LEGACY));
+    // Header-less + key: still 401 first.
+    let (st, v) = send_raw(
+        &f_lu,
+        Method::GET,
+        "/api/months",
+        &[("authorization", &auth)],
+        vec![],
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn standalone_storage_header_edge_cases_and_activation_parity() {
+    let tmp = TempDir::new().unwrap();
+    let data_root = tmp.path().join("data");
+    let config_dir = tmp.path().join("config");
+    let ext_dir = tmp.path().join("external");
+    std::fs::create_dir_all(&data_root).unwrap();
+    std::fs::create_dir_all(&ext_dir).unwrap();
+    let llm_url = start_mock_llm().await;
+    write_test_config_dir(&config_dir, &llm_url, &data_root);
+    let mut env = base_env(&data_root, &ext_dir.to_string_lossy());
+    env.insert("DIARY_TENANT_KEY".into(), TENANT_KEY.into());
+    env.insert("DIARY_LEGACY_USER_ID".into(), UID_OWNER.into());
+    let (f, _) = standalone::build_front(&config_dir, &env, Some(0), false).unwrap();
+
+    // Malformed X-Cowork-Storage (not base64url / not JSON / JSON but not an object): 400 and
+    // never an activation, on read, write and workspace routes alike.
+    let not_b64 = "%%%not-base64%%%";
+    let not_json = b64url_json(&json!("x")).replace("Ig", "!!");
+    let non_object = b64url_json(&json!([1, 2, 3]));
+    for (uid, storage) in [
+        (UID_MALFORMED, not_b64),
+        (UID_MALFORMED, not_json.as_str()),
+        (UID_NONOBJ, non_object.as_str()),
+    ] {
+        for (m, uri, body, ct) in [
+            (Method::GET, "/api/months", vec![], None),
+            (Method::GET, "/api/files", vec![], None),
+            (Method::GET, "/api/storage-status", vec![], None),
+            (Method::GET, "/api/workspace-trash", vec![], None),
+            (
+                Method::PUT,
+                "/api/file",
+                serde_json::to_vec(&json!({"path": "a.md", "content": "a", "version": null}))
+                    .unwrap(),
+                Some("application/json"),
+            ),
+            (
+                Method::POST,
+                "/api/entries/append",
+                serde_json::to_vec(&json!({
+                    "text": "x",
+                    "requestId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+                }))
+                .unwrap(),
+                Some("application/json"),
+            ),
+        ] {
+            let (st, _, b) = send(
+                &f,
+                m.clone(),
+                uri,
+                Some(uid),
+                Some(storage),
+                ct,
+                body,
+                &nonce(),
+            )
+            .await;
+            assert_eq!(
+                st,
+                StatusCode::BAD_REQUEST,
+                "{m} {uri} storage={storage}: {}",
+                String::from_utf8_lossy(&b)
+            );
+            let v: Value = serde_json::from_slice(&b).unwrap();
+            assert_eq!(v["detail"], json!("invalid storage descriptor"));
+        }
+        assert!(
+            !active(&data_root, uid),
+            "malformed storage activated {uid}"
+        );
+        assert!(!user_root(&data_root, uid).join("index.db").exists());
+    }
+    // Malformed storage without credentials: auth first (401).
+    let (st, _) = send_raw(
+        &f,
+        Method::GET,
+        "/api/months",
+        &[("x-cowork-storage", not_b64)],
+        vec![],
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // Unknown storage kind: Python never auto-activates it and serves the tenant's local corpus.
+    let ftp = b64url_json(&json!({"kind": "ftp"}));
+    let (st, _, b) = send(
+        &f,
+        Method::GET,
+        "/api/months",
+        Some(UID_FTP),
+        Some(&ftp),
+        None,
+        vec![],
+        &nonce(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
+    assert!(!active(&data_root, UID_FTP));
+    let managed_kind = b64url_json(&json!({"kind": "managed"}));
+    let (st, _, _) = send(
+        &f,
+        Method::GET,
+        "/api/months",
+        Some(UID_FTP),
+        Some(&managed_kind),
+        None,
+        vec![],
+        &nonce(),
+    )
+    .await;
+    assert_ne!(st, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!active(&data_root, UID_FTP));
+
+    // `{}` and `{"kind":"local"}` are fresh local accounts: activated.
+    for (uid, desc) in [
+        (UID_EMPTY_DESC, json!({})),
+        (UID_LOCAL_DESC, json!({"kind": "local"})),
+    ] {
+        let s = b64url_json(&desc);
+        let (st, _, b) = send(
+            &f,
+            Method::GET,
+            "/api/months",
+            Some(uid),
+            Some(&s),
+            None,
+            vec![],
+            &nonce(),
+        )
+        .await;
+        assert_eq!(
+            st,
+            StatusCode::OK,
+            "{desc}: {}",
+            String::from_utf8_lossy(&b)
+        );
+        assert!(active(&data_root, uid), "{desc} did not activate");
+    }
+
+    // Unknown paths and wrong methods never build tenant state.
+    for (m, uri) in [
+        (Method::GET, "/api/does-not-exist"),
+        (Method::POST, "/api/nope"),
+        (Method::DELETE, "/api/months"),
+        (Method::POST, "/api/health"),
+    ] {
+        let (st, _, _) = send(
+            &f,
+            m.clone(),
+            uri,
+            Some(UID_UNKNOWN_PATH),
+            None,
+            None,
+            vec![],
+            &nonce(),
+        )
+        .await;
+        assert!(
+            st == StatusCode::NOT_FOUND || st == StatusCode::METHOD_NOT_ALLOWED,
+            "{m} {uri}: {st}"
+        );
+    }
+    assert!(!user_root(&data_root, UID_UNKNOWN_PATH).exists());
+
+    // Storage backup never initializes an empty diary (Python's backup route).
+    let (st, _, b) = send(
+        &f,
+        Method::POST,
+        "/api/storage-backup",
+        Some(UID_BACKUP),
+        None,
+        Some("application/json"),
+        b"{}".to_vec(),
+        &nonce(),
+    )
+    .await;
+    assert_ne!(
+        st,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{}",
+        String::from_utf8_lossy(&b)
+    );
+    assert!(!active(&data_root, UID_BACKUP));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn standalone_unresolvable_external_sources_answer_503_after_auth() {
+    let tmp = TempDir::new().unwrap();
+    let data_root = tmp.path().join("data");
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&data_root).unwrap();
+    let llm_url = start_mock_llm().await;
+    write_test_config_dir(&config_dir, &llm_url, &data_root);
+    let mut env = base_env(&data_root, "~no-such-user-s6-3378/notes");
+    env.insert("DIARY_TENANT_KEY".into(), TENANT_KEY.into());
+    env.insert("DIARY_LEGACY_USER_ID".into(), UID_OWNER.into());
+    let (f, _) = standalone::build_front(&config_dir, &env, Some(0), false).unwrap();
+
+    let (st, _, b) = send(
+        &f,
+        Method::GET,
+        "/api/external-sources",
+        Some(UID_MANAGED),
+        None,
+        None,
+        vec![],
+        &nonce(),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        String::from_utf8_lossy(&b)
+    );
+    let v: Value = serde_json::from_slice(&b).unwrap();
+    assert!(v["detail"].as_str().unwrap().contains("External"));
+    let (st, _, b) = send(
+        &f,
+        Method::POST,
+        "/api/external-sources/import",
+        Some(UID_MANAGED),
+        None,
+        Some("application/json"),
+        serde_json::to_vec(&json!({"source_path": "/nonexistent/a.md", "rel_path": "a.md"}))
+            .unwrap(),
+        &nonce(),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        String::from_utf8_lossy(&b)
+    );
+    // Auth, then tenant checks, before the 503.
+    let (st, v) = send_raw(&f, Method::GET, "/api/external-sources", &[], vec![]).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{v}");
+    let auth = bearer();
+    let (st, v) = send_raw(
+        &f,
+        Method::GET,
+        "/api/external-sources",
+        &[("authorization", &auth)],
+        vec![],
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{v}");
+    assert_eq!(v["detail"], json!("tenant assertion required"));
+    let (st, v) = send_raw(
+        &f,
+        Method::GET,
+        "/api/external-sources",
+        &[("authorization", &auth), ("x-cowork-user-id", "not-a-uuid")],
+        vec![],
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{v}");
+
+    // `~` without HOME resolves through the passwd entry of this process's uid (Python's
+    // `pwd.getpwuid(os.getuid())`): scanned when that entry exists, else the same 503.
+    let env_home = base_env(&data_root, "~/s6-3378-missing");
+    let (f_home, _) = standalone::build_front(&config_dir, &env_home, Some(0), false).unwrap();
+    let (st, _, b) = send(
+        &f_home,
+        Method::GET,
+        "/api/external-sources",
+        Some(UID_MANAGED),
+        None,
+        None,
+        vec![],
+        &nonce(),
+    )
+    .await;
+    let v: Value = serde_json::from_slice(&b).unwrap();
+    if passwd_has_own_uid() {
+        assert_eq!(st, StatusCode::OK, "{v}");
+        assert_eq!(v["configured"], json!(true), "{v}");
+        assert_eq!(v["sources"][0]["exists"], json!(false), "{v}");
+    } else {
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    }
+}
+
+fn passwd_has_own_uid() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let uid = std::fs::metadata("/proc/self").map(|m| m.uid()).ok();
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    passwd.lines().any(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        f.len() >= 7 && f[2].parse::<u32>().ok() == uid
+    })
+}
+
+fn write_yaml_ui(dir: &Path, port: u16, token: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(
+        dir.join("config.yaml"),
+        format!("ui:\n  host: 127.0.0.1\n  port: {port}\n  auth_token: \"{token}\"\n"),
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn healthcheck_reads_yaml_port_and_token_like_standalone() {
+    let yaml_tok = "yaml-hc-secret-token-never-echo-3378";
+    let app = Router::new().route(
+        "/api/health",
+        axum::routing::get(move |headers: axum::http::HeaderMap| async move {
+            let auth = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if auth == format!("Bearer {yaml_tok}") {
+                (StatusCode::OK, r#"{"ok":true}"#)
+            } else {
+                (StatusCode::UNAUTHORIZED, r#"{"error":"unauthorized"}"#)
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let tmp = TempDir::new().unwrap();
+
+    // <cwd>/config/config.yaml (the --standalone default), no DIARY_PORT / DIARY_AUTH_TOKEN.
+    write_yaml_ui(&tmp.path().join("config"), port, yaml_tok);
+    let out = Command::new(bin())
+        .arg("--healthcheck")
+        .current_dir(tmp.path())
+        .env_remove("DIARY_PORT")
+        .env_remove("DIARY_AUTH_TOKEN")
+        .env_remove("DIARY_CONFIG")
+        .env_remove("DIARY_CONFIG_PATH")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // DIARY_CONFIG_PATH alias.
+    let other = tmp.path().join("other");
+    write_yaml_ui(&other, port, yaml_tok);
+    let out = Command::new(bin())
+        .arg("--healthcheck")
+        .current_dir(&other)
+        .env_remove("DIARY_PORT")
+        .env_remove("DIARY_AUTH_TOKEN")
+        .env_remove("DIARY_CONFIG")
+        .env("DIARY_CONFIG_PATH", other.join("config.yaml"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Env wins over YAML (as for --standalone): a wrong env token fails without echoing either.
+    let bad = "env-token-canary-3378";
+    let out = Command::new(bin())
+        .arg("--healthcheck")
+        .current_dir(tmp.path())
+        .env_remove("DIARY_PORT")
+        .env("DIARY_AUTH_TOKEN", bad)
+        .env_remove("DIARY_CONFIG")
+        .env_remove("DIARY_CONFIG_PATH")
+        .output()
+        .unwrap();
+    assert_ne!(out.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains(bad) && !stderr.contains(yaml_tok),
+        "{stderr}"
+    );
+
+    // A wrong YAML token fails without echo; a dead env port overrides the YAML port.
+    let wrong = tmp.path().join("wrong");
+    write_yaml_ui(&wrong.join("config"), port, "yaml-wrong-canary-3378");
+    let out = Command::new(bin())
+        .arg("--healthcheck")
+        .current_dir(&wrong)
+        .env_remove("DIARY_PORT")
+        .env_remove("DIARY_AUTH_TOKEN")
+        .env_remove("DIARY_CONFIG")
+        .env_remove("DIARY_CONFIG_PATH")
+        .output()
+        .unwrap();
+    assert_ne!(out.status.code(), Some(0));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("yaml-wrong-canary-3378"));
+    let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_port = dead.local_addr().unwrap().port();
+    drop(dead);
+    let out = Command::new(bin())
+        .arg("--healthcheck")
+        .current_dir(tmp.path())
+        .env("DIARY_PORT", dead_port.to_string())
+        .env_remove("DIARY_AUTH_TOKEN")
+        .env_remove("DIARY_CONFIG")
+        .env_remove("DIARY_CONFIG_PATH")
+        .output()
+        .unwrap();
+    assert_ne!(out.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains(yaml_tok), "{stderr}");
+
+    // Unit view of the same resolution.
+    let mut env = BTreeMap::new();
+    let cfg = tmp.path().join("config");
+    assert_eq!(
+        standalone::healthcheck_target(&cfg, &env).unwrap(),
+        (port, Some(yaml_tok.to_string()))
+    );
+    env.insert("DIARY_PORT".to_string(), "9123".to_string());
+    env.insert("DIARY_AUTH_TOKEN".to_string(), " envtok ".to_string());
+    assert_eq!(
+        standalone::healthcheck_target(&cfg, &env).unwrap(),
+        (9123, Some("envtok".to_string()))
+    );
+    env.insert("DIARY_PORT".to_string(), "secret-port-canary".to_string());
+    let err = standalone::healthcheck_target(&cfg, &env).unwrap_err();
+    assert!(!err.contains("secret-port-canary"));
+    let empty = tmp.path().join("no-config-here");
+    assert_eq!(
+        standalone::healthcheck_target(&empty, &BTreeMap::new()).unwrap(),
+        (8010, None)
+    );
 }

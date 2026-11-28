@@ -756,7 +756,13 @@ pub async fn public(front: Arc<Front>, req: Request<Body>) -> Response<Body> {
         // verified) or declares a bounded length; anything else goes to the child untouched.
         let reads_body = r == server::Route::ReadFile;
         // A tenant the child deleted (its fence) is the child's to answer (410), never native.
-        let tenant = stamp_tenant(&parts.headers).filter(|uid| !app.writers.is_fenced(uid));
+        // Diary S6: the tenant `_tenant_state` resolves (DIARY_LEGACY_USER_ID when header-less).
+        let tenant = if front.standalone {
+            effective_tenant(&parts.headers, &app)
+        } else {
+            stamp_tenant(&parts.headers)
+        }
+        .filter(|uid| !app.writers.is_fenced(uid));
         let stamped = tenant
             .as_ref()
             .is_some_and(|uid| front.is_recovered(uid, app.writers.native_writes(uid).0));
@@ -827,6 +833,10 @@ pub async fn public(front: Arc<Front>, req: Request<Body>) -> Response<Body> {
             }
             let resp =
                 server::serve_native(app.clone(), r, query.clone(), headers, asserted, body).await;
+            if front.standalone {
+                // Diary S6: no child to decline to (#3378 R1).
+                return crate::standalone::declined_to_503(resp);
+            }
             if !is_decline(&resp) {
                 return resp;
             }
@@ -869,13 +879,22 @@ pub async fn public(front: Arc<Front>, req: Request<Body>) -> Response<Body> {
             asserted,
         )
         .await;
+        if front.standalone {
+            // Diary S6: no child to decline to (#3378 R1).
+            return crate::standalone::declined_to_503(resp);
+        }
         if !is_decline(&resp) {
             return resp;
         }
         buffered = Some(bytes);
     }
     if front.standalone {
-        return crate::standalone::route_not_matched(&parts.method, &path);
+        return crate::standalone::route_not_matched_for(
+            Some(&app),
+            &parts.headers,
+            &parts.method,
+            &path,
+        );
     }
     let body = match (buffered, stream) {
         (Some(b), _) => Body::from(b),

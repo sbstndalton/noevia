@@ -1548,6 +1548,15 @@ enum ResolveResult {
     },
 }
 
+/// A decline, or in standalone mode (no child to decline to) a fixed 503.
+fn standalone_or_decline(app: &App) -> ResolveResult {
+    if app.standalone {
+        ResolveResult::Respond(crate::standalone::unserved(server::Unserved::Unavailable))
+    } else {
+        ResolveResult::Decline
+    }
+}
+
 fn resolve_tenant(
     app: &App,
     route: LegacyRoute,
@@ -1602,9 +1611,18 @@ fn resolve_tenant(
     if storage_header.len() > MAX_STORAGE_HEADER_LEN {
         return ResolveResult::Respond(server::detail(413, "X-Cowork-Storage header too large"));
     }
-    let descriptor = match server::strict_descriptor(&storage_header) {
-        Ok(d) => d,
-        Err(()) => return ResolveResult::Decline,
+    let descriptor = if app.standalone {
+        match crate::standalone::storage_descriptor(&storage_header) {
+            Ok(d) => d,
+            Err(()) => {
+                return ResolveResult::Respond(server::detail(400, "invalid storage descriptor"))
+            }
+        }
+    } else {
+        match server::strict_descriptor(&storage_header) {
+            Ok(d) => d,
+            Err(()) => return ResolveResult::Decline,
+        }
     };
     let (credential_key, credential_missing) =
         match storage_credential(app, descriptor.as_ref(), &uid) {
@@ -1647,6 +1665,10 @@ fn resolve_tenant(
     if legacy_owner {
         // Hand legacy-owner requests to Python so deployment-level CORPUS_BACKEND/WebDAV/config
         // and source_db -> tenant_db snapshotting run without prematurely creating index.db.
+        // Standalone mode has no Python: a fixed 503 (no state is built, nothing is written).
+        if app.standalone {
+            return ResolveResult::Respond(crate::standalone::legacy_owner_unavailable());
+        }
         return ResolveResult::Decline;
     }
 
@@ -1679,10 +1701,17 @@ fn resolve_tenant(
                 .read_dir()
                 .ok()
                 .is_some_and(|mut it| it.next().is_some());
+            // Standalone: Python's rule (any non-local kind is not fresh, and is served from the
+            // tenant's local corpus below); a fresh tenant here was not activated (503).
+            let not_fresh_kind = if app.standalone {
+                !crate::standalone::descriptor_allows_fresh(&storage_header)
+            } else {
+                is_remote_desc
+            };
             let fresh =
-                volume.is_none() && !tenant_db.exists() && !is_remote_desc && !has_local_files;
+                volume.is_none() && !tenant_db.exists() && !not_fresh_kind && !has_local_files;
             if fresh {
-                return ResolveResult::Decline;
+                return standalone_or_decline(app);
             }
 
             let gates_db = app.data_root.join("storage-gates.db");
@@ -1777,7 +1806,7 @@ fn resolve_tenant(
                     None,
                 ) {
                     Ok(b) => b,
-                    Err(_) => return ResolveResult::Decline,
+                    Err(_) => return standalone_or_decline(app),
                 };
                 (RawLegacyBackend::Local(Arc::new(lb)), String::new(), false)
             };
@@ -1788,10 +1817,14 @@ fn resolve_tenant(
                 activation_settings,
             }) = build_legacy_layout(app, remote_root, force_empty_monthly)
             else {
-                return ResolveResult::Decline;
+                return if app.standalone {
+                    ResolveResult::Respond(crate::standalone::unserved(server::Unserved::Settings))
+                } else {
+                    ResolveResult::Decline
+                };
             };
             if LegacyJournal::open(tenant_db.clone()).is_err() {
-                return ResolveResult::Decline;
+                return standalone_or_decline(app);
             }
             let backend = LegacyBackend::guarded(raw_backend, tenant_root.clone());
             let state = Arc::new(LegacyTenantState {
@@ -4682,11 +4715,13 @@ fn raw_json(status: u16, body: &'static [u8]) -> Response<Body> {
 }
 
 /// True when a non-managed tenant is a brand-new local account with no existing corpus,
-/// index DB, dedicated volume, or remote storage descriptor (Python auto-activates managed).
+/// index DB, dedicated volume, or non-local storage descriptor (Python auto-activates managed:
+/// `not (storage and storage.get("kind") != "local")`). A malformed or non-object
+/// `X-Cowork-Storage` never counts as fresh (#3378 R2).
 pub(crate) fn is_fresh_tenant(
     app: &App,
     uid: &str,
-    descriptor: Option<&Map<String, Value>>,
+    storage_header: &str,
     legacy_owner_hdr: bool,
 ) -> bool {
     let legacy_owner = legacy_owner_hdr
@@ -4694,11 +4729,7 @@ pub(crate) fn is_fresh_tenant(
     if legacy_owner {
         return false;
     }
-    let kind = descriptor
-        .and_then(|d| d.get("kind"))
-        .and_then(Value::as_str);
-    let is_remote_desc = matches!(kind, Some("nextcloud" | "webdav" | "s3"));
-    if is_remote_desc {
+    if !crate::standalone::descriptor_allows_fresh(storage_header) {
         return false;
     }
     let volumes_env = std::env::var("DIARY_LOCAL_VOLUMES").ok();
