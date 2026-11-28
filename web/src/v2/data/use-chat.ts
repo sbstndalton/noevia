@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { decideRoute, decideToolApproval, fetchChatHistoryRevision, saveChatHistory, streamChat } from '../../api';
+import { decideRoute, decideToolApproval, fetchChatHistoryRevision, fetchPermittedTools, saveChatHistory, streamChat } from '../../api';
+import { turnBoxesFor } from '../../tool-catalogue';
+import { notifyIfAway } from '../../components/notifications/notify';
+import { readPref } from '../lib/persist';
 import { declinedNames, editBase, modelHistory, rerunBase } from '../../applied-writes';
 import { deriveChatTitle, titleAfterSend, adoptGeneratedTitle } from '../../chat-title';
 import { STOPPED_SENDER } from '../../chat-labels';
@@ -124,8 +127,14 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
       setMessages((prev) => prev.map((m) => (m.id === replyId ? settleReply({ ...m, processingStatus: undefined }) : m)));
       persist(chatId, ref.current);
     };
+    // The composer's Web chip adds the web-search toolbox for this turn, when the server offers it to this account.
+    let turnToolboxes: string[] = [];
+    if (readPref('webSearch', false)) {
+      try { turnToolboxes = turnBoxesFor(text, (await fetchPermittedTools(home, 'chat')).boxes, ['web-search']); } catch { /* the reply still goes out without it */ }
+    }
     try {
       for await (const ev of streamChat({ spaceId: home || 'free', message: text, history, projectId: home, chatId, mode: 'chat', turnImageIds: [],
+        ...(turnToolboxes.length ? { turnToolboxes } : {}),
         ...(turn.resend ? { resend: turn.resend } : {}) }, controller.signal)) {
         if (settled && ev.type !== 'title') continue;
         if (ev.type === 'status' && ev.text) patchReply(replyId, { processingStatus: ev.text });
@@ -144,6 +153,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
           tools[at] = { name: ev.name || 'tool', args: ev.args || '', status: 'running' };
           patchReply(replyId, { toolCalls: tools.filter(Boolean).map((c) => ({ ...c })) });
         } else if (ev.type === 'tool_pending') {
+          notifyIfAway('Approval needed', 'A tool is waiting for you in noevia.', `approval-${chatId}`, 'approvalNeeded');
           const at = typeof ev.index === 'number' ? ev.index : Math.max(0, tools.length - 1);
           tools[at] = pendingToolCall(ev);
           patchReply(replyId, { toolCalls: tools.filter(Boolean).map((c) => ({ ...c })) });
@@ -175,7 +185,10 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
           }
         } else if (ev.type === 'error') {
           throw Object.assign(new Error(ev.text || 'Generation failed'), typeof ev.code === 'string' ? { code: ev.code } : {});
-        } else if (ev.type === 'done') settle();
+        } else if (ev.type === 'done') {
+          settle();
+          if (!controller.signal.aborted) notifyIfAway('Reply ready', 'noevia finished answering.', `reply-${chatId}`, 'replyFinished');
+        }
       }
     } catch (err) {
       if (!settled) {
@@ -184,6 +197,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
           patchReply(replyId, (m) => (m.content ? { ...m, stopped: true } : { ...m, senderLabel: STOPPED_SENDER }));
         } else {
           patchReply(replyId, (m) => failedReply(m, failureCopy(err, t, Boolean(m.content.trim()))));
+          notifyIfAway('Reply failed', 'noevia could not finish answering.', `reply-${chatId}`, 'replyFinished');
         }
       }
     } finally {

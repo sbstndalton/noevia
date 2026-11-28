@@ -359,3 +359,29 @@ test('parity: Stop generating, global shortcuts, one Search chats button in the 
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
   assert.equal(rail.match(/aria-label="Search chats"/g).length, 1);
 });
+
+test('QA batch: replies render Markdown, the Thinking panel folds, sample-data pages say so, and real data feeds the badge, Engine, Projects and the Web chip', () => {
+  const read = (...p) => fs.readFileSync(path.join(V2, ...p), 'utf8');
+  const chat = read('surfaces', 'Chat.tsx');
+  assert.match(chat, /MarkdownPreview text=\{m\.content\} autolink/);
+  assert.match(chat, /function ThinkingPanel[\s\S]*useEffect\(\(\) => \{ if \(!touched\.current\) setOpen\(noAnswer\)/);
+  // Pages that still show sample data carry the Preview note; the rail badge counts real code tasks only.
+  for (const f of ['Agents.tsx', 'Diary.tsx', 'Engine.tsx', 'Projects.tsx']) assert.match(read('surfaces', f), /preview=/, `${f} must say it is a preview`);
+  const rail = read('shell', 'Rail.tsx');
+  assert.doesNotMatch(rail, /NEEDS_YOU_COUNT/);
+  assert.match(rail, /useActiveTasks\(\)/);
+  assert.match(read('data', 'active-tasks.tsx'), /\/api\/code\/active/);
+  // Engine and Projects read the server, and Projects creates and deletes for real.
+  assert.match(read('surfaces', 'Engine.tsx'), /fetchInstalledModels/);
+  assert.match(read('data', 'engine-status.ts'), /fetchStats/);
+  const projects = read('surfaces', 'Projects.tsx');
+  assert.match(projects, /createProject\(/);
+  assert.match(projects, /deleteProject\(/);
+  assert.doesNotMatch(projects, /PROJECTS\b/);
+  // The Web chip adds the web-search toolbox to the turn; the + menu has no inert items.
+  assert.match(read('data', 'use-chat.ts'), /readPref\('webSearch'[\s\S]*turnBoxesFor\(text,[\s\S]*\['web-search'\]/);
+  assert.match(read('components', 'Composer.tsx'), /disabled title="Attach files in the classic chat for now"/);
+  assert.match(chat, /The reply ended without any answer text/);
+  assert.match(read('surfaces', 'Agents.tsx'), /function LiveTools[\s\S]*fetchPermittedTools\(null, 'chat'\)/);
+  assert.match(read('surfaces', 'Agents.tsx'), /decideTask\(task\.projectId, task\.id, approval\.id, decision\)/);
+});

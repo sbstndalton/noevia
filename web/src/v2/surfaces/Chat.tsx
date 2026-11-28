@@ -18,7 +18,9 @@ import { useWorkspace } from '../data/workspace';
 import { uid, useChat } from '../data/use-chat';
 import { answerCount, branchCount } from '../../transcript-variants';
 import { t } from '../../i18n';
-import type { Message, ToolCallView } from '../../types';
+import { MarkdownPreview } from '../../components/DiaryModal';
+import { sourceChips } from '../../source-chips';
+import type { Message, Project, ToolCallView } from '../../types';
 
 const SUGGESTION_ICON: Record<(typeof SUGGESTIONS)[number]['icon'], LucideIcon> = { lab: Server, plan: UtensilsCrossed, fix: Wifi };
 
@@ -105,21 +107,33 @@ function statsLine(m: Message): string {
 
 type ChatApi = ReturnType<typeof useChat>;
 
-function AssistantMessage({ m, prev, last, chat }: { m: Message; prev?: Message; last: boolean; chat: ChatApi }) {
+/** The model's reasoning: open while it thinks, folds itself away once the answer starts, and stays re-openable. */
+function ThinkingPanel({ m, live }: { m: Message; live: boolean }) {
+  const thinking = live && !m.content;
+  // Open while thinking and whenever no answer text exists (a reply that ended mid-thought shows its thoughts);
+  // folded once the answer begins. The reader's own toggle wins from then on.
+  const noAnswer = !m.content;
+  const [open, setOpen] = useState(noAnswer);
+  const touched = useRef(false);
+  useEffect(() => { if (!touched.current) setOpen(noAnswer); }, [noAnswer]);
+  return (
+    <Collapsible open={open} onOpenChange={(v) => { touched.current = true; setOpen(v); }}>
+      <CollapsibleTrigger className="group/think flex items-center gap-1 text-sm text-fg-subtle hover:text-fg-muted">
+        <ChevronRight className="size-3.5 transition-transform duration-fast group-data-[state=open]/think:rotate-90" />
+        {thinking ? 'Thinking…' : m.reasoningMs ? `Thought for ${Math.max(1, Math.round(m.reasoningMs / 1000))} seconds` : 'Thinking'}
+      </CollapsibleTrigger>
+      <CollapsibleContent className="mt-1 border-l border-border pl-3 text-sm text-fg-muted"><MarkdownPreview text={m.reasoning ?? ''} /></CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+function AssistantMessage({ m, prev, last, chat, project }: { m: Message; prev?: Message; last: boolean; chat: ChatApi; project?: Project | null }) {
   const live = last && chat.streaming;
   const cutOff = !live && last && (m.interrupted || m.stopped);
   const answers = answerCount(prev);
   return (
     <div className="group flex flex-col gap-2" data-role="assistant">
-      {m.reasoning && (
-        <Collapsible defaultOpen={live && !m.content}>
-          <CollapsibleTrigger className="group/think flex items-center gap-1 text-sm text-fg-subtle hover:text-fg-muted">
-            <ChevronRight className="size-3.5 transition-transform duration-fast group-data-[state=open]/think:rotate-90" />
-            {live && !m.content ? 'Thinking…' : m.reasoningMs ? `Thought for ${Math.max(1, Math.round(m.reasoningMs / 1000))} seconds` : 'Thinking'}
-          </CollapsibleTrigger>
-          <CollapsibleContent className="mt-1 whitespace-pre-wrap border-l border-border pl-3 text-sm text-fg-muted">{m.reasoning}</CollapsibleContent>
-        </Collapsible>
-      )}
+      {m.reasoning && <ThinkingPanel m={m} live={live} />}
       {m.toolCalls && m.toolCalls.length > 0 && <ToolCalls calls={m.toolCalls} onDecide={(id, d) => void chat.decideTool(m.id, id, d).catch(() => undefined)} />}
       {m.warning && <p className="text-sm text-warning">{m.warning}</p>}
       {m.routePending && (
@@ -131,8 +145,22 @@ function AssistantMessage({ m, prev, last, chat }: { m: Message; prev?: Message;
           </span>
         </div>
       )}
+      {!live && !m.content && !m.error && !cutOff && !(m.toolCalls && m.toolCalls.length > 0) && !m.routePending && !m.paused && (
+        <div className="flex flex-wrap items-center gap-2 text-sm text-fg-muted">
+          <span className="flex-1">The reply ended without any answer text{m.reasoning ? ' (it stopped while thinking)' : ''}.</span>
+          {last && <Button size="sm" variant="secondary" onClick={() => chat.retry(m.id)}><RotateCcw /> Retry</Button>}
+        </div>
+      )}
       {live && !m.content && !m.reasoning && <p className="text-sm text-fg-subtle animate-pulse">{m.processingStatus || 'Waiting for the model…'}</p>}
-      {m.content && <div className="whitespace-pre-wrap break-words text-prose text-fg">{m.content}</div>}
+      {m.content && (m.error ? <div className="whitespace-pre-wrap break-words text-prose text-fg">{m.content}</div> : <div className="break-words text-prose text-fg"><MarkdownPreview text={m.content} autolink /></div>)}
+      {project && !m.error && m.sources && m.sources.length > 0 && (
+        <div role="group" aria-label="Sources" className="flex flex-wrap items-center gap-1.5 text-xs text-fg-subtle">
+          <span aria-hidden>Sources</span>
+          {sourceChips(m.sources, project.files).map((c) => (
+            <span key={c.file} title={c.snippet ? `${c.path}\n${c.snippet}` : c.path} className={cn('rounded-full border border-border px-2 py-0.5 text-fg-muted', c.available ? '' : 'line-through')}>{c.label}</span>
+          ))}
+        </div>
+      )}
       {m.error && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-md border border-danger px-3 py-2 text-sm text-danger">
           <span className="flex-1">{m.failure || m.content || 'The reply could not be finished.'}</span>
@@ -147,7 +175,7 @@ function AssistantMessage({ m, prev, last, chat }: { m: Message; prev?: Message;
         </div>
       )}
       {!live && (
-        <div className="flex items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+        <div className="flex items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
           {m.content && <CopyButton text={m.content} />}
           {last && !m.error && <Button variant="ghost" size="icon-sm" aria-label="Regenerate" onClick={() => chat.regenerate(m.id)}><RotateCcw /></Button>}
           {prev && <Stepper label="Answer" index={prev.answer ?? 0} count={answers} onPick={(n) => chat.chooseAnswer(prev.id, n)} disabled={chat.streaming} />}
@@ -177,7 +205,7 @@ function UserMessage({ m, chat }: { m: Message; chat: ChatApi }) {
   return (
     <div className="group ml-auto flex max-w-4/5 flex-col items-end gap-1" data-role="user">
       <div className="animate-message-in whitespace-pre-wrap break-words rounded-lg bg-elevated px-4 py-2 text-base">{m.content}</div>
-      <div className="flex items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+      <div className="flex items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
         <Stepper label="Version" index={m.branch ?? 0} count={versions} onPick={(n) => chat.chooseVersion(m.id, n)} disabled={chat.streaming} />
         <CopyButton text={m.content} />
         <Button variant="ghost" size="icon-sm" aria-label="Edit and re-run" disabled={chat.streaming} onClick={() => { setDraft(m.content); setEditing(true); }}><Pencil /></Button>
@@ -281,7 +309,7 @@ export function ChatSurface() {
                 {messages.map((m, i) => m.role === 'user' ? (
                   <UserMessage key={m.id} m={m} chat={chat} />
                 ) : (
-                  <AssistantMessage key={m.id} m={m} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} />
+                  <AssistantMessage key={m.id} m={m} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} />
                 ))}
               </Column>
             </ScrollArea>

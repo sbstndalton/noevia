@@ -46,7 +46,6 @@ export function DiarySurface() {
   const today = new Date();
   const [selectedDay, setSelectedDay] = useState(today.getDate());
   const [text, setText] = useState('');
-  const [saved, setSaved] = useState<string | null>(null);
   const [focused, setFocused] = useState(false);
   const activeDate = new Date(today.getFullYear(), today.getMonth(), selectedDay);
   const date = activeDate.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
@@ -56,6 +55,7 @@ export function DiarySurface() {
   return (
     <SurfaceLayout
       title="Diary"
+      preview="Sample entries and calendar; nothing here is read from or saved to your real Diary yet. Use the classic Diary for your own entries."
       actions={
         <Popover>
           <PopoverTrigger asChild>
@@ -97,7 +97,7 @@ export function DiarySurface() {
         <div className={cn('-mx-3 rounded-lg p-3 transition-colors duration-base', focused ? 'bg-elevated shadow-raised' : 'bg-transparent')}>
           <Textarea
             value={text}
-            onChange={(e) => { setText(e.target.value); setSaved(null); }}
+            onChange={(e) => setText(e.target.value)}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
             placeholder="Start writing…"
@@ -112,15 +112,12 @@ export function DiarySurface() {
             ))}
           </div>
         )}
-        <div className="flex items-center gap-3">
-          <Button onClick={() => setSaved(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))} disabled={!text.trim()}>Save entry</Button>
-          {saved ? (
-            <span className="text-sm text-fg-subtle">Saved at {saved}</span>
-          ) : words > 0 ? (
-            <span className="text-xs text-fg-subtle tabular-nums">{words} {words === 1 ? 'word' : 'words'}</span>
-          ) : null}
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Saving is not wired: a button that said "Saved" here would lose a real entry. */}
+          <Button disabled title="Saving needs the Diary backend wiring; write in the classic Diary for now">Save entry</Button>
+          <span className="text-sm text-fg-muted">Not saved: this preview does not write to your Diary.{words > 0 ? ` (${words} ${words === 1 ? 'word' : 'words'} typed)` : ''}</span>
           <div className="flex-1" />
-          <Button variant="ghost" disabled={!saved}>Reflect on this</Button>
+          <Button variant="ghost" disabled>Reflect on this</Button>
         </div>
       </Column>
     </SurfaceLayout>

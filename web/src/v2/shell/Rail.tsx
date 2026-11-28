@@ -12,7 +12,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
-import { NEEDS_YOU_COUNT } from '../data/mock';
+import { useActiveTasks } from '../data/active-tasks';
+import { useEngineStats } from '../data/engine-status';
 import { useSession } from '../data/session';
 import { shortAge, useWorkspace, type ChatRow } from '../data/workspace';
 import { searchChatText } from '../../api';
@@ -85,6 +86,9 @@ function QuickActions({ collapsed, nav }: { collapsed: boolean; nav: Nav }) {
 }
 
 function Surfaces({ surface, collapsed, nav, hideProjects }: { surface: Surface; collapsed: boolean; nav: (s: Surface) => void; hideProjects: boolean }) {
+  const { needsYou } = useActiveTasks();
+  const stats = useEngineStats();
+  const busy = !!stats?.up && (stats.gpuPercent ?? 0) >= 20;
   return (
     <section aria-label="Surfaces" className="flex flex-col gap-0.5">
       {ORDER.filter((s) => !(hideProjects && s === 'projects')).map((s) => (
@@ -96,8 +100,8 @@ function Surfaces({ surface, collapsed, nav, hideProjects }: { surface: Surface;
           active={surface === s}
           onClick={() => nav(s)}
           trailing={
-            s === 'agents' ? <span className="rounded-sm bg-selected px-1.5 text-xs text-fg">{NEEDS_YOU_COUNT}</span>
-            : s === 'engine' ? <span aria-label="GPU busy" className="size-1.5 rounded-full bg-success" />
+            s === 'agents' ? needsYou > 0 ? <span aria-label={`${needsYou} waiting for you`} className="rounded-sm bg-selected px-1.5 text-xs text-fg">{needsYou}</span> : null
+            : s === 'engine' ? (stats ? <span aria-label={stats.up === false ? 'Engine down' : busy ? 'GPU busy' : 'Engine idle'} className={cn('size-1.5 rounded-full', stats.up === false ? 'bg-danger' : busy ? 'bg-success' : 'border border-fg-subtle')} /> : null)
             : null
           }
         />
@@ -125,11 +129,13 @@ function ProjectsList({ nav, active }: { nav: (s: Surface) => void; active: bool
   const shown = projects.filter((p) => !p.archived).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned)).slice(0, 8);
   return (
     <section aria-label="Projects" className="flex flex-col gap-0.5">
-      <button type="button" onClick={() => nav('projects')} aria-current={active ? 'page' : undefined} className={cn(LIST_ROW, 'text-fg-muted', active && 'bg-selected font-medium text-fg')}>
-        <FolderKanban className="size-4 shrink-0" strokeWidth={1.75} />
-        <span className="flex-1 truncate text-left">Projects</span>
-        <Plus className="size-3.5 shrink-0 text-fg-subtle" strokeWidth={1.75} aria-label="New project" />
-      </button>
+      <div className="flex items-center gap-0.5">
+        <button type="button" onClick={() => nav('projects')} aria-current={active ? 'page' : undefined} className={cn(LIST_ROW, 'flex-1 text-fg-muted', active && 'bg-selected font-medium text-fg')}>
+          <FolderKanban className="size-4 shrink-0" strokeWidth={1.75} />
+          <span className="flex-1 truncate text-left">Projects</span>
+        </button>
+        <Button variant="ghost" size="icon-sm" aria-label="New project" onClick={() => go('projects', 'new')}><Plus strokeWidth={1.75} /></Button>
+      </div>
       {shown.map((p) => {
         const Icon = PROJECT_ICON[p.icon ?? ''] ?? FolderKanban;
         return (
@@ -160,7 +166,7 @@ function ChatRowMenu({
         <button
           type="button"
           aria-label={`${chat.title} actions`}
-          className="flex size-6 shrink-0 items-center justify-center rounded-sm text-fg-subtle opacity-0 transition-opacity duration-fast group-hover:opacity-100 hover:bg-hover hover:text-fg focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100"
+          className="flex size-6 shrink-0 items-center justify-center rounded-sm text-fg-subtle opacity-0 transition-opacity duration-fast group-hover:opacity-100 hover:bg-hover hover:text-fg focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100"
         >
           <MoreHorizontal className="size-3.5" strokeWidth={1.75} />
         </button>

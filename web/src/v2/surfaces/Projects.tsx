@@ -1,8 +1,7 @@
 import { useMemo, useState } from 'react';
-import { ArrowLeft, Calendar, FileText, Folder, Link2, Lock, MoreHorizontal, Pencil, Plus, Search, Server, Sparkles, UtensilsCrossed, type LucideIcon } from 'lucide-react';
+import { ArrowLeft, FileText, Folder, Link2, Lock, MoreHorizontal, Plus, Search, Server, Sparkles, UtensilsCrossed, type LucideIcon } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useIsMobile } from '../lib/use-mobile';
-import { Composer } from '../components/Composer';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
@@ -13,22 +12,73 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '../components/ui/resizable';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
-import { PROJECTS, RECENT_CHATS, ROUTINES, VAULT, VAULT_DIFF, type VaultFile } from '../data/mock';
-
-type Project = (typeof PROJECTS)[number];
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '../components/ui/alert-dialog';
+import { VAULT, VAULT_DIFF, type VaultFile } from '../data/mock';
+import { go, useSubroute } from '../shell/routes';
+import { shortAge, useWorkspace } from '../data/workspace';
+import { createProject, deleteProject } from '../../api';
+import type { Project } from '../../types';
 
 const PROJECT_ICON: Record<string, LucideIcon> = {
-  homelab: Server,
-  noevia: Sparkles,
-  kitchen: UtensilsCrossed,
+  server: Server,
+  sparkles: Sparkles,
+  utensils: UtensilsCrossed,
 };
 
-function Library({ onOpen }: { onOpen: (p: Project) => void }) {
+function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpenChange: (o: boolean) => void; onCreated: (p: Project) => void }) {
+  const { refresh } = useWorkspace();
+  const [name, setName] = useState('');
+  const [goal, setGoal] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const submit = async () => {
+    if (!name.trim() || busy) return;
+    setBusy(true); setError(null);
+    try {
+      const p = await createProject({ name: name.trim(), goal: goal.trim() || undefined });
+      await refresh();
+      setName(''); setGoal('');
+      onOpenChange(false);
+      onCreated(p);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not create the project.');
+    } finally { setBusy(false); }
+  };
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>New project</DialogTitle><DialogDescription>A project groups chats, instructions and files.</DialogDescription></DialogHeader>
+        <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+          <label className="flex flex-col gap-1 text-sm">Name<Input value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={80} aria-label="Project name" /></label>
+          <label className="flex flex-col gap-1 text-sm">What is it for? <span className="text-xs text-fg-subtle">optional</span><Textarea value={goal} onChange={(e) => setGoal(e.target.value)} rows={3} aria-label="Project goal" /></label>
+          {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
+            <Button type="submit" variant="brand" disabled={!name.trim() || busy}>{busy ? 'Creating…' : 'Create project'}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew: () => void }) {
+  const { projects, loaded, error, refresh } = useWorkspace();
   const [query, setQuery] = useState('');
+  const [doomed, setDoomed] = useState<Project | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const live = useMemo(() => projects.filter((p) => !p.archived).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned)), [projects]);
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return q ? PROJECTS.filter((p) => p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q)) : PROJECTS;
-  }, [query]);
+    return q ? live.filter((p) => p.name.toLowerCase().includes(q) || (p.goal || '').toLowerCase().includes(q)) : live;
+  }, [query, live]);
+  const remove = async () => {
+    if (!doomed) return;
+    try { await deleteProject(doomed.id); setDoomed(null); await refresh(); } catch (e) { setFailure(e instanceof Error ? e.message : 'Could not delete the project.'); setDoomed(null); }
+  };
   return (
     <Column width="page" className="flex flex-col gap-6 py-10">
       <h1 className="font-display text-display">Projects</h1>
@@ -38,68 +88,80 @@ function Library({ onOpen }: { onOpen: (p: Project) => void }) {
           <Search className="size-4 shrink-0 text-fg-subtle" />
           <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search projects" className="h-auto border-0 px-0" aria-label="Search projects" />
         </label>
-        <Button><Plus /> New project</Button>
+        <Button onClick={onNew}><Plus /> New project</Button>
       </div>
+      {(error || failure) && <p role="alert" className="text-sm text-danger">{failure || error}</p>}
       <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
         {filtered.map((p) => {
-          const Icon = PROJECT_ICON[p.id] ?? Folder;
+          const Icon = PROJECT_ICON[p.icon ?? ''] ?? Folder;
+          const last = Math.max(0, ...(p.chats || []).map((c) => c.updatedAt || 0));
           return (
             <Card key={p.id} className="cursor-pointer transition-colors duration-instant hover:bg-hover" onClick={() => onOpen(p)}>
               <CardHeader>
-                <span className="flex items-center gap-2">
+                <span className="flex min-w-0 items-center gap-2">
                   <Icon className="size-4 shrink-0 text-brand" strokeWidth={1.75} />
-                  <CardTitle>{p.name}</CardTitle>
+                  <CardTitle className="truncate">{p.name}</CardTitle>
                 </span>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
                     <Button variant="ghost" size="icon-sm" aria-label={`${p.name} actions`}><MoreHorizontal /></Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
-                    <DropdownMenuItem>Pin</DropdownMenuItem>
-                    <DropdownMenuItem>Edit project</DropdownMenuItem>
-                    <DropdownMenuItem>Archive</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => onOpen(p)}>Open</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setDoomed(p)}>Delete project…</DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
               </CardHeader>
-              <p className="text-sm text-fg-muted">{p.description}</p>
+              <p className="line-clamp-2 text-sm text-fg-muted">{p.goal || 'No description yet.'}</p>
               <div className="flex items-center justify-between gap-2 pt-1 text-xs text-fg-subtle">
-                <span>{p.last}</span>
-                {p.id === 'homelab' && <Badge variant="outline">1 diff</Badge>}
+                <span>{(p.chats || []).length} {(p.chats || []).length === 1 ? 'chat' : 'chats'} · {(p.files || []).length} {(p.files || []).length === 1 ? 'file' : 'files'}</span>
+                <span>{last ? shortAge(last) : ''}</span>
               </div>
             </Card>
           );
         })}
-        {filtered.length === 0 && (
+        {loaded && live.length === 0 && !query && <p className="col-span-full py-6 text-center text-sm text-fg-subtle">No projects yet. Create one to group chats, instructions and files.</p>}
+        {filtered.length === 0 && query && (
           <p className="col-span-full py-6 text-center text-sm text-fg-subtle">No projects match “{query}”.</p>
         )}
       </div>
+      <AlertDialog open={!!doomed} onOpenChange={(o) => { if (!o) setDoomed(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete “{doomed?.name}”?</AlertDialogTitle>
+            <AlertDialogDescription>This removes the project, its chats and its files from Noevia. It cannot be undone.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => void remove()}>Delete project</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Column>
   );
 }
 
-function CardStack() {
+function CardStack({ project }: { project: Project }) {
   return (
     <div className="flex flex-col gap-3">
       <Card>
-        <CardHeader><CardTitle>Instructions</CardTitle><Button variant="ghost" size="icon-sm" aria-label="Edit instructions"><Pencil /></Button></CardHeader>
-        <p className="text-sm text-fg-muted">Prefer local models. Keep notes in plain Markdown.</p>
+        <CardHeader><CardTitle>Instructions</CardTitle></CardHeader>
+        <p className="whitespace-pre-wrap break-words text-sm text-fg-muted">{project.instructions?.trim() || 'No instructions yet. Add them in the classic project page.'}</p>
       </Card>
       <Card>
         <CardHeader><CardTitle>Memory</CardTitle><Badge variant="outline"><Lock /> Only you</Badge></CardHeader>
         <CardContent>
-          {['preferences.md', 'hardware.md'].map((f) => (
-            <span key={f} className="flex items-center gap-2 text-sm text-fg-muted"><FileText className="size-4" />{f}</span>
+          {(project.memories || []).length === 0 && <span className="text-sm text-fg-subtle">Nothing remembered yet.</span>}
+          {(project.memories || []).map((m, i) => (
+            <span key={i} className="flex items-start gap-2 text-sm text-fg-muted"><FileText className="mt-0.5 size-4 shrink-0" /><span className="break-words">{m}</span></span>
           ))}
         </CardContent>
       </Card>
       <Card>
-        <CardHeader><CardTitle>Context</CardTitle><Button variant="ghost" size="icon-sm" aria-label="Add context"><Plus /></Button></CardHeader>
-        <span className="flex items-center gap-2 text-sm text-fg-muted"><Folder className="size-4" />vault/</span>
-      </Card>
-      <Card>
-        <CardHeader><CardTitle>Scheduled</CardTitle><Button variant="ghost" size="icon-sm" aria-label="Add schedule"><Plus /></Button></CardHeader>
-        {ROUTINES.slice(1, 2).map((r) => (
-          <span key={r.id} className="flex items-center gap-2 text-sm text-fg-muted"><Calendar className="size-4" />{r.name} · {r.schedule}</span>
+        <CardHeader><CardTitle>Context</CardTitle></CardHeader>
+        {(project.files || []).length === 0 && <span className="text-sm text-fg-subtle">No files or sources yet.</span>}
+        {(project.files || []).map((f) => (
+          <span key={f.name} className="flex items-center gap-2 text-sm text-fg-muted"><Folder className="size-4 shrink-0" /><span className="truncate">{f.name}</span></span>
         ))}
       </Card>
     </div>
@@ -107,35 +169,26 @@ function CardStack() {
 }
 
 function ProjectHome({ project }: { project: Project }) {
+  const chats = [...(project.chats || [])].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 8);
   return (
     <Column width="page" className="grid gap-8 py-10 lg:grid-cols-3">
       <div className="flex flex-col gap-6 lg:col-span-2">
         <div>
           <h1 className="font-display text-display">{project.name}</h1>
-          <p className="text-sm text-fg-muted">{project.description}</p>
-        </div>
-        <Composer placeholder={`Ask about ${project.name}…`} />
-        <div className="flex flex-col gap-2">
-          <h2 className="text-sm font-medium">Outputs</h2>
-          <div className="flex gap-2 overflow-x-auto">
-            {['weekly-2026-47.md', 'kv-offload.md', 'network-map.md'].map((o) => (
-              <div key={o} className="flex w-40 shrink-0 flex-col gap-1 rounded-lg border border-border p-3 text-sm">
-                <FileText className="size-4 text-fg-muted" />{o}
-              </div>
-            ))}
-          </div>
+          <p className="text-sm text-fg-muted">{project.goal || 'No description yet.'}</p>
         </div>
         <div className="flex flex-col">
-          <h2 className="pb-2 text-sm font-medium">Recents</h2>
-          {RECENT_CHATS.filter((c) => c.project === project.name || project.name !== 'HomeLab').slice(0, 4).map((c) => (
-            <div key={c.id} className="flex items-center gap-3 border-t border-border py-3">
-              <span className="flex-1 truncate text-sm">{c.title}</span>
-              <span className="text-xs text-fg-subtle">{c.when}</span>
-            </div>
+          <h2 className="pb-2 text-sm font-medium">Chats</h2>
+          {chats.length === 0 && <p className="border-t border-border py-3 text-sm text-fg-subtle">No chats in this project yet. Start one from the chat list's “Move to project”.</p>}
+          {chats.map((c) => (
+            <button key={c.id} type="button" onClick={() => go('chat', c.id)} className="flex items-center gap-3 border-t border-border py-3 text-left hover:bg-hover">
+              <span className="flex-1 truncate text-sm">{c.title || 'Untitled chat'}</span>
+              <span className="text-xs text-fg-subtle">{shortAge(c.updatedAt || 0)}</span>
+            </button>
           ))}
         </div>
       </div>
-      <CardStack />
+      <CardStack project={project} />
     </Column>
   );
 }
@@ -309,12 +362,15 @@ function VaultSide({ file, onPick }: { file: VaultFile; onPick: (f: VaultFile) =
 
 export function ProjectsSurface() {
   const isMobile = useIsMobile();
-  const [project, setProject] = useState<Project | null>(null);
+  const sub = useSubroute();
+  const { projects } = useWorkspace();
   const [view, setView] = useState<'home' | 'vault'>('home');
   const [file, setFile] = useState<VaultFile>(VAULT[0]);
+  const project = sub && sub !== 'new' ? projects.find((p) => p.id === sub) ?? null : null;
+  const dialog = <NewProjectDialog open={sub === 'new'} onOpenChange={(o) => { if (!o) go('projects'); }} onCreated={(p) => go('projects', p.id)} />;
 
   if (!project) {
-    return <SurfaceLayout title="Projects"><Library onOpen={(p) => { setProject(p); setView('home'); }} /></SurfaceLayout>;
+    return <SurfaceLayout title="Projects"><Library onOpen={(p) => { setView('home'); go('projects', p.id); }} onNew={() => go('projects', 'new')} />{dialog}</SurfaceLayout>;
   }
 
   const switcher = (
@@ -328,19 +384,20 @@ export function ProjectsSurface() {
 
   const title = (
     <span className="flex items-center gap-1">
-      <Button variant="ghost" size="icon-sm" aria-label="All projects" onClick={() => setProject(null)}><ArrowLeft /></Button>
+      <Button variant="ghost" size="icon-sm" aria-label="All projects" onClick={() => go('projects')}><ArrowLeft /></Button>
       {project.name}
     </span>
   );
 
   if (view === 'home') {
-    return <SurfaceLayout title={title} actions={switcher}><ProjectHome project={project} /></SurfaceLayout>;
+    return <SurfaceLayout title={title} actions={switcher}><ProjectHome project={project} />{dialog}</SurfaceLayout>;
   }
 
   return (
     <SurfaceLayout
       title={title}
       actions={switcher}
+      preview="The Vault shows sample notes and a sample proposed change. Your project's real files are listed under Context on the Home tab."
       inspectorTitle="Links and inbox"
       inspector={<VaultSide file={file} onPick={setFile} />}
       bare

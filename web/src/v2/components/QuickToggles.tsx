@@ -2,6 +2,8 @@ import { Cpu, Globe } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { usePref } from '../lib/persist';
 import { useShell } from '../shell/shell-context';
+import { go } from '../shell/routes';
+import { useEngineStats } from '../data/engine-status';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 
 /**
@@ -40,12 +42,13 @@ function TogglePill({ label, hint, icon: Icon, on, onChange, compact }: {
 
 export function QuickToggles() {
   const { isMobile } = useShell();
-  const [engine, setEngine] = usePref('quickEngine', true);
+  const stats = useEngineStats();
   const [browser, setBrowser] = usePref('quickRemoteBrowser', false);
   return (
     <div role="group" aria-label="Quick toggles" className="flex items-center gap-1.5">
-      <TogglePill label="Engine" hint="Local engine on MS02" icon={Cpu} on={engine} onChange={setEngine} compact={isMobile} />
-      <TogglePill label="Remote Browser" hint="Let agents use a remote browser" icon={Globe} on={browser} onChange={setBrowser} compact={isMobile} />
+      {/* The engine pill shows the server's real state and opens the Engine page; it cannot start or stop the engine from here. */}
+      <TogglePill label="Engine" hint={stats ? (stats.up ? 'Local engine is up. Open the Engine page' : 'Local engine is down. Open the Engine page') : 'Open the Engine page'} icon={Cpu} on={!!stats?.up} onChange={() => go('engine')} compact={isMobile} />
+      <TogglePill label="Remote Browser" hint="Preview: remembered on this device only; agents do not use it yet" icon={Globe} on={browser} onChange={setBrowser} compact={isMobile} />
     </div>
   );
 }

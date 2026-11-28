@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Archive, ArrowLeft, ArrowUpRight, BarChart3, Braces, Columns3, Coffee, LayoutList, Minus, ScrollText, Waves, Calendar, Camera, Check, ChevronRight, Copy, Download, FileText, FolderOpen, Globe, Hand,
   KeyRound, Lock, Mail, Monitor, MoreHorizontal, Palette, Plug, Plus, RotateCw, Search, Server, Shield, ShieldCheck, ShieldOff,
-  Sun, Terminal, TriangleAlert, type LucideIcon,
+  Sun, Terminal, TriangleAlert, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useIsMobile } from '../lib/use-mobile';
@@ -27,8 +27,13 @@ import { useShell } from '../shell/shell-context';
 import { AGENT_MODES, type AgentMode } from '../shell/layout-model';
 import { Progress } from '../components/ui/progress';
 import { downloadText, slug } from '../lib/download';
+import { useActiveTasks } from '../data/active-tasks';
+import { cancelTask, decideTask, fetchTask, isUnreadableTask, type CodeApproval } from '../../components/code/api';
+import { shortAge } from '../data/workspace';
+import { fetchPermittedTools, ToolsPreparingError } from '../../api';
+import type { PermittedBox } from '../../tool-catalogue';
 import {
-  ACCESS, AGENTS, AWAY, CHANNELS, FEED, RUN_FLOW, TOOL_LOG, WORKSPACE, HARNESSES, MODELS, NEEDS_YOU_COUNT, OUTPUTS, PROJECTS, PROVIDERS, ROUTINES, RUN_TREE, SUGGESTED_CONNECTORS, TASKS,
+  ACCESS, AGENTS, AWAY, CHANNELS, FEED, RUN_FLOW, TOOL_LOG, WORKSPACE, HARNESSES, MODELS, OUTPUTS, PROJECTS, PROVIDERS, ROUTINES, RUN_TREE, SUGGESTED_CONNECTORS, TASKS,
   type AccessGroup, type AgentOutput, type FlowStepState, type WorkspaceFile, type AgentTask, type FeedItem, type OutputKind, type RunNode, type TaskLink, type TaskState,
 } from '../data/mock';
 
@@ -531,6 +536,82 @@ function Segmented<T extends string>({ label, options, value, onChange }: { labe
   );
 }
 
+const LIVE_STATUS: Record<string, string> = { queued: 'Queued', running: 'Running', waiting_approval: 'Waiting for your decision' };
+
+/** The step a code task is waiting on, read from the task itself, with the same three answers the classic Code view gives. */
+function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: string }; onDone: () => void }) {
+  const [approval, setApproval] = useState<CodeApproval | null | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    fetchTask(task.projectId, task.id).then((t) => { if (live) setApproval(isUnreadableTask(t) ? null : t.approval); }).catch((e: unknown) => { if (live) { setApproval(null); setError(e instanceof Error ? e.message : 'Could not read the task.'); } });
+    return () => { live = false; };
+  }, [task.id, task.projectId]);
+  const decide = async (decision: 'approve' | 'approve_all' | 'deny') => {
+    if (!approval) return;
+    setBusy(true); setError(null);
+    try { await decideTask(task.projectId, task.id, approval.id, decision); onDone(); }
+    catch (e) { setError((e as { status?: number }).status === 409 ? 'That request is already answered. Refreshing.' : e instanceof Error ? e.message : 'Could not send your answer.'); onDone(); }
+    finally { setBusy(false); }
+  };
+  if (approval === undefined) return <p className="pb-2 text-xs text-fg-subtle">Loading the request…</p>;
+  if (!approval) return <p role={error ? 'alert' : undefined} className="pb-2 text-xs text-fg-muted">{error || 'This task is not waiting on a request any more.'}</p>;
+  return (
+    <div className="mb-2 flex flex-col gap-2 rounded-md border border-warning p-3 text-sm">
+      <span className="font-medium">{approval.title}</span>
+      {approval.command && <code className="break-words rounded-sm bg-surface px-2 py-1 font-mono text-xs">{approval.command}</code>}
+      {approval.paths.length > 0 && <span className="break-words font-mono text-xs text-fg-muted">{approval.paths.join(', ')}</span>}
+      {approval.reason && <span className="text-xs text-fg-muted">{approval.reason}</span>}
+      {approval.diff && (
+        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-surface p-2 font-mono text-xs">{`${approval.diff.path}\n${approval.diff.newText ?? '(file removed)'}`}</pre>
+      )}
+      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+      <span className="flex flex-wrap gap-2">
+        <Button size="sm" variant="brand" disabled={busy} onClick={() => void decide('approve')}>Approve</Button>
+        <Button size="sm" variant="secondary" disabled={busy} onClick={() => void decide('approve_all')}>Allow for this task</Button>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void decide('deny')}>Deny</Button>
+      </span>
+    </div>
+  );
+}
+
+/** The real thing: code tasks the server is running now (GET /api/code/active), with their approval cards and Cancel. */
+function LiveCodeTasks() {
+  const { tasks, error, restricted, loaded, refresh } = useActiveTasks();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const cancel = async (t: { id: string; projectId: string }) => {
+    setBusy(t.id); setFailure(null);
+    try { await cancelTask(t.projectId, t.id); await refresh(); } catch (e) { setFailure(e instanceof Error ? e.message : 'Could not cancel the task.'); } finally { setBusy(null); }
+  };
+  return (
+    <section aria-label="Live code tasks" className="flex flex-col gap-2 rounded-lg border border-border p-3">
+      <h2 className="flex items-center gap-2 text-sm font-medium">Live code tasks <Badge variant="success">Live</Badge><span className="ml-auto text-xs font-normal text-fg-subtle">{tasks.length} active</span></h2>
+      {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+      {failure && <p role="alert" className="text-sm text-danger">{failure}</p>}
+      {restricted && <p className="text-sm text-fg-subtle">Code tasks are shown to administrators only. Nothing to show for this account.</p>}
+      {loaded && !error && !restricted && tasks.length === 0 && <p className="text-sm text-fg-subtle">No code tasks are running.</p>}
+      <ul className="flex flex-col">
+        {tasks.map((t) => (
+          <li key={t.id} className="flex flex-col border-t border-border py-2 first:border-t-0">
+            <span className="flex items-center gap-3 pb-1">
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate text-sm">{t.title || 'Code task'}</span>
+                <span className={cn('text-xs text-fg-subtle', t.status === 'waiting_approval' && 'text-warning')}>
+                  {LIVE_STATUS[t.status] ?? t.status}{t.approvalAction ? ` · ${t.approvalAction}` : ''} · {t.projectName}{t.stage ? ` · ${t.stage}` : ''} · {shortAge(t.updatedAt)}
+                </span>
+              </span>
+              <Button size="sm" variant="ghost" disabled={busy === t.id} onClick={() => void cancel(t)}>Cancel</Button>
+            </span>
+            {t.status === 'waiting_approval' && <CodeApprovalCard task={t} onDone={() => void refresh()} />}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function TasksTab({ channels, focus, onOpenRun }: { channels: string[]; focus: string | null; onOpenRun: () => void }) {
   const [filter, setFilter] = useState<TaskFilter>('today');
   const [tasks, setTasks] = useState<AgentTask[]>(TASKS);
@@ -562,6 +643,8 @@ function TasksTab({ channels, focus, onOpenRun }: { channels: string[]; focus: s
 
   return (
     <div className="flex flex-col gap-4">
+      <LiveCodeTasks />
+      <h2 className="text-sm font-medium">Sample tasks <Badge variant="outline">Preview</Badge></h2>
       <div className="flex flex-wrap items-center gap-3">
         <Segmented label="Show tasks" options={TASK_FILTERS} value={filter} onChange={setFilter} />
         <span className="ml-auto flex items-center gap-3 text-xs text-fg-subtle">
@@ -700,12 +783,66 @@ function OutputsTab({ onOpen, selected }: { onOpen: (o: AgentOutput) => void; se
 
 const ACCESS_ICON: Record<AccessGroup['icon'], LucideIcon> = { files: FolderOpen, mail: Mail, calendar: Calendar, server: Server, vault: KeyRound, browser: Globe };
 
+const PERMISSION_LABEL: Record<string, string> = { allowed: 'Allowed', 'needs-approval': 'Asks first', unavailable: 'Unavailable' };
+
+/** The real access list: the tool boxes this account may use and how each tool is gated (GET /api/toolboxes/permitted). Read-only; the server decides. */
+function LiveTools() {
+  const [boxes, setBoxes] = useState<PermittedBox[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    let timer = 0;
+    const load = () => fetchPermittedTools(null, 'chat').then((r) => { if (live) { setBoxes(r.boxes); setError(null); } }).catch((e: unknown) => {
+      if (!live) return;
+      if (e instanceof ToolsPreparingError) { timer = window.setTimeout(load, Math.max(1000, e.retryAfterMs)); return; }
+      setError(e instanceof Error ? e.message : 'Could not read the tool list.');
+    });
+    void load();
+    return () => { live = false; window.clearTimeout(timer); };
+  }, []);
+  return (
+    <section aria-label="Tools this account can use" className="flex flex-col gap-1 rounded-lg border border-border bg-surface p-3">
+      <header className="flex items-center gap-2 pb-1">
+        <Wrench className="size-4 shrink-0 text-fg-muted" strokeWidth={1.75} />
+        <h3 className="flex-1 text-sm font-medium">Tools this account can use</h3>
+        <Badge variant="success">Live</Badge>
+      </header>
+      {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+      {!error && !boxes && <p className="text-sm text-fg-subtle">Reading the tool list…</p>}
+      {boxes?.length === 0 && <p className="text-sm text-fg-subtle">No tools are set up yet.</p>}
+      {boxes?.map((b) => (
+        <Collapsible key={b.id}>
+          <CollapsibleTrigger className="group/box flex w-full items-center gap-2 rounded-md px-1 py-1.5 text-left hover:bg-hover">
+            <ChevronRight className="size-3.5 shrink-0 text-fg-subtle transition-transform duration-fast group-data-[state=open]/box:rotate-90" />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm">{b.label}</span>
+              <span className="block truncate text-xs text-fg-subtle">{b.state === 'available' ? b.description : b.reason || 'Unavailable'}</span>
+            </span>
+            <Badge variant={b.state === 'available' ? 'outline' : 'warning'}>{b.state === 'available' ? `${b.tools.length} ${b.tools.length === 1 ? 'tool' : 'tools'}` : 'Unavailable'}</Badge>
+          </CollapsibleTrigger>
+          <CollapsibleContent className="flex flex-col gap-0.5 pb-1 pl-6">
+            {b.tools.length === 0 && <span className="text-xs text-fg-subtle">No individual tools listed.</span>}
+            {b.tools.map((t) => (
+              <span key={t.name} className="flex items-center gap-2 text-xs">
+                <span className="min-w-0 flex-1 truncate font-mono text-fg-muted">{t.name}</span>
+                <span className={cn('shrink-0', t.permission === 'needs-approval' ? 'text-warning' : 'text-fg-subtle')}>{PERMISSION_LABEL[t.permission] ?? t.permission}{t.write ? ' · writes' : ''}</span>
+              </span>
+            ))}
+          </CollapsibleContent>
+        </Collapsible>
+      ))}
+    </section>
+  );
+}
+
 function AccessTab() {
   const [connected, setConnected] = useState<Record<string, boolean>>({});
   const [mcpUrl, setMcpUrl] = useState('');
   return (
     <div className="flex flex-col gap-4">
-      <p className="text-sm text-fg-muted">What Noevia has access to. Turn anything off and the always-on agent stops using it at its next step.</p>
+      <LiveTools />
+      <h2 className="pt-2 text-sm font-medium">Sample access rules <Badge variant="outline">Preview</Badge></h2>
+      <p className="text-sm text-fg-muted">What an always-on agent could be given. These switches are samples and change nothing yet.</p>
       {ACCESS.map((g) => {
         const Icon = ACCESS_ICON[g.icon];
         return (
@@ -1120,8 +1257,10 @@ export function AgentsSurface() {
   const [focusTask, setFocusTask] = useState<string | null>(null);
 
   const openInspector = (t: InspectorTab) => { setInspectorTab(t); setInspectorOpen(true); };
-  const needsYou = NEEDS_YOU_COUNT;
-  const running = TASKS.filter((t) => t.state === 'running').length;
+  // The header counts the real code tasks only; the rest of the page is sample data.
+  const live = useActiveTasks();
+  const needsYou = live.needsYou;
+  const running = live.tasks.filter((t) => t.status === 'running').length;
   const onTask = (id: string) => { setFocusTask(id); go('agents', 'tasks'); };
   const inspector = <Inspector tab={inspectorTab} onTab={setInspectorTab} output={output} />;
 
@@ -1131,7 +1270,7 @@ export function AgentsSurface() {
       <div className="min-w-0 flex-1">
         <h1 className="font-display text-display leading-none">Agents</h1>
         <p className="mt-1 flex items-center gap-1.5 text-xs text-fg-subtle">
-          <StatusDot state="running" /> Always on · {running} running · {needsYou} need you
+          <StatusDot state={running > 0 ? 'running' : 'idle'} /> {running} code {running === 1 ? 'task' : 'tasks'} running · {needsYou} {needsYou === 1 ? 'needs' : 'need'} you
         </p>
       </div>
     </header>
@@ -1174,7 +1313,7 @@ export function AgentsSurface() {
 
   if (mode === 'stream') {
     return (
-      <SurfaceLayout title="Agents" actions={<><BackgroundDots onTask={onTask} />{pageLinks}<AgentModeMenu /></>} inspectorTitle="Run" inspector={inspector}>
+      <SurfaceLayout title="Agents" preview="Sample data: the server has no agent runner, scheduler, daily brief or notifications yet, so Approve/Deny here do nothing real. Live code tasks are under Tasks." actions={<><BackgroundDots onTask={onTask} />{pageLinks}<AgentModeMenu /></>} inspectorTitle="Run" inspector={inspector}>
         {subPage || (
           <Column width="prose" className="flex flex-col gap-6 py-8">
             <StreamView onTask={onTask} onBrowser={() => openInspector('desktop')} />
@@ -1186,14 +1325,14 @@ export function AgentsSurface() {
 
   if (mode === 'console') {
     return (
-      <SurfaceLayout title="Agents · Operator Console" actions={<>{pageLinks}<AgentModeMenu /></>} bare={!subPage} inspectorTitle="Run" inspector={subPage ? inspector : undefined}>
+      <SurfaceLayout title="Agents · Operator Console" preview="Sample data: the server has no agent runner, scheduler, daily brief or notifications yet, so Approve/Deny here do nothing real. Live code tasks are under Tasks." actions={<>{pageLinks}<AgentModeMenu /></>} bare={!subPage} inspectorTitle="Run" inspector={subPage ? inspector : undefined}>
         {subPage || <ConsoleView focus={focusTask} />}
       </SurfaceLayout>
     );
   }
 
   return (
-    <SurfaceLayout title="Agents" actions={<AgentModeMenu />} inspectorTitle="Run" inspector={inspector}>
+    <SurfaceLayout title="Agents" preview="Sample data: the server has no agent runner, scheduler, daily brief or notifications yet, so Approve/Deny here do nothing real. Live code tasks are under Tasks." actions={<AgentModeMenu />} inspectorTitle="Run" inspector={inspector}>
       <Column width="composer" className="flex flex-col gap-6 py-8">
         {header}
         <Tabs value={tab} onValueChange={(v) => go('agents', v)}>

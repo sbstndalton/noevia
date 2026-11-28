@@ -7,6 +7,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '../compone
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '../components/ui/sheet';
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
 import { QuickToggles } from '../components/QuickToggles';
+import { PreviewNote } from '../components/PreviewNote';
 import { useShell } from './shell-context';
 
 interface Props {
@@ -17,6 +18,8 @@ interface Props {
   center?: ReactNode;
   inspectorTitle?: string;
   inspector?: ReactNode;
+  /** Set when the page shows sample data: a note under the top bar says so. */
+  preview?: ReactNode;
   /** Set when the surface manages its own scrolling panes (vault, chat). */
   bare?: boolean;
   children: ReactNode;
@@ -27,7 +30,7 @@ interface Props {
  * Desktop: the inspector is a resizable panel in the same flex row (no overlay, no z-index).
  * Tablet: a right Sheet. Mobile: a Vaul bottom Drawer.
  */
-export function SurfaceLayout({ title, actions, center, inspectorTitle, inspector, bare, children }: Props) {
+export function SurfaceLayout({ title, actions, center, inspectorTitle, inspector, preview, bare, children }: Props) {
   const { isMobile, isTablet, inspectorOpen, setInspectorOpen, openHistory, layout } = useShell();
   const desktopInspector = inspector && !isMobile && !isTablet && inspectorOpen;
 
@@ -67,6 +70,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {topbar}
+      {preview && <PreviewNote>{preview}</PreviewNote>}
       {desktopInspector ? (
         <ResizablePanelGroup orientation="horizontal" id="noevia-inspector">
           <ResizablePanel id="canvas" minSize="40%">

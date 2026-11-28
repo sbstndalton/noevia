@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CheckCircle2, Circle, Download, Loader2, Pause, RotateCcw, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
@@ -15,21 +15,26 @@ import {
 import { StatusDot } from '../components/StatusDot';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { useShell } from '../shell/shell-context';
+import { fetchInstalledModels } from '../../api';
+import type { InstalledModel } from '../../types';
+import { useEngineStats } from '../data/engine-status';
 import {
   AUTOTUNE_STEPS, CARD_DEFAULTS, DOWNLOADS, ENGINE_MODELS, MACHINES, SEARCH_RESULTS, USAGE_GRID, USAGE_STATS,
 } from '../data/mock';
 
-type EngineModel = (typeof ENGINE_MODELS)[number];
+type EngineModel = InstalledModel;
+const gb = (v: number | null) => (v == null ? '—' : `${v.toFixed(1)} GB`);
+const ctxLabel = (v: number | null) => (v == null ? '—' : v >= 1024 ? `${Math.round(v / 1024)}K` : String(v));
 
 function ModelCard({ model }: { model: EngineModel }) {
   const [values, setValues] = useState(() => Object.fromEntries(CARD_DEFAULTS.map((c) => [c.key, c.override])));
   return (
     <div className="flex flex-col gap-4">
       <div>
-        <div className="text-lg font-heading">{model.name}</div>
-        <div className="text-xs text-fg-subtle">{model.quant} · {model.size} · {model.ctx} context</div>
+        <div className="break-words text-lg font-heading">{model.name}</div>
+        <div className="text-xs text-fg-subtle">{gb(model.sizeGB)} · {ctxLabel(model.maxContext)} context · {model.loaded ? 'loaded' : 'not loaded'}</div>
       </div>
-      <p className="text-sm text-fg-muted">Settings below are read from the Hugging Face model card. Overrides apply on the next load.</p>
+      <p className="rounded-md border border-border bg-surface px-3 py-2 text-xs text-fg-muted"><strong className="font-medium text-fg">Preview.</strong> The values below are sample numbers and overrides are not saved yet. Change real model settings in the classic Models page.</p>
       <div className="flex flex-col gap-2">
         {CARD_DEFAULTS.map((c) => {
           const overridden = !!values[c.key];
@@ -61,31 +66,33 @@ function ModelCard({ model }: { model: EngineModel }) {
   );
 }
 
-function Models({ onPick, selected }: { onPick: (m: EngineModel) => void; selected: string }) {
+function Models({ models, error, onPick, selected }: { models: InstalledModel[] | null; error: string | null; onPick: (m: EngineModel) => void; selected: string | null }) {
   const { setInspectorOpen } = useShell();
+  if (error) return <p role="alert" className="rounded-lg border border-danger px-3 py-4 text-sm text-danger">{error}</p>;
+  if (!models) return <p className="px-1 py-4 text-sm text-fg-subtle">Loading models…</p>;
+  if (models.length === 0) return <p className="px-1 py-4 text-sm text-fg-subtle">No models installed yet.</p>;
   return (
     <div className="overflow-x-auto rounded-lg border border-border">
       <table className="w-full text-sm">
         <thead className="text-left text-xs text-fg-subtle">
           <tr className="border-b border-border">
-            {['Name', 'Quant', 'Size', 'Context', 'Roles', 'Status'].map((h) => <th key={h} className="px-3 py-2 font-normal">{h}</th>)}
+            {['Name', 'Size', 'Context', 'Roles', 'Status'].map((h) => <th key={h} className="px-3 py-2 font-normal">{h}</th>)}
           </tr>
         </thead>
         <tbody>
-          {ENGINE_MODELS.map((m) => (
+          {models.map((m) => (
             <tr
-              key={m.id}
+              key={m.name}
               tabIndex={0}
               onClick={() => { onPick(m); setInspectorOpen(true); }}
               onKeyDown={(e) => { if (e.key === 'Enter') { onPick(m); setInspectorOpen(true); } }}
-              className={cn('cursor-pointer border-b border-border last:border-b-0 hover:bg-hover', selected === m.id && 'bg-selected')}
+              className={cn('cursor-pointer border-b border-border last:border-b-0 hover:bg-hover', selected === m.name && 'bg-selected')}
             >
               <td className="px-3 py-2">{m.name}</td>
-              <td className="px-3 py-2 text-fg-muted">{m.quant}</td>
-              <td className="px-3 py-2 text-fg-muted">{m.size}</td>
-              <td className="px-3 py-2 text-fg-muted">{m.ctx}</td>
-              <td className="px-3 py-2"><span className="flex gap-1">{m.roles.map((r) => <Badge key={r} variant="outline">{r}</Badge>)}</span></td>
-              <td className="px-3 py-2"><span className="flex items-center gap-1.5 text-fg-muted"><StatusDot state={m.status === 'loaded' ? 'running' : 'idle'} />{m.status}</span></td>
+              <td className="px-3 py-2 text-fg-muted">{gb(m.sizeGB)}</td>
+              <td className="px-3 py-2 text-fg-muted">{ctxLabel(m.maxContext)}</td>
+              <td className="px-3 py-2"><span className="flex flex-wrap gap-1">{m.labels.map((r) => <Badge key={r} variant="outline">{r}</Badge>)}{m.suggested && <Badge variant="outline">suggested</Badge>}</span></td>
+              <td className="px-3 py-2"><span className="flex items-center gap-1.5 text-fg-muted"><StatusDot state={m.failed ? 'disconnected' : m.loaded ? 'running' : 'idle'} />{m.failed ? 'failed' : m.loaded ? 'loaded' : 'ready'}</span></td>
             </tr>
           ))}
         </tbody>
@@ -257,39 +264,48 @@ function Usage() {
   );
 }
 
-/** Compact 2× Arc Pro B50 telemetry strip visible across all Engine tabs. */
+/** The live engine strip, from GET /api/stats: up or down, tokens per second, GPU load, VRAM and memory. */
 function TelemetryStrip() {
-  const host = MACHINES[0];
+  const stats = useEngineStats(15_000);
+  if (!stats) return <p className="rounded-lg border border-border bg-surface p-3 text-sm text-fg-subtle">Reading engine status…</p>;
+  const cell = (label: string, value: string, pct: number | null) => (
+    <div className="flex flex-col justify-center gap-1.5">
+      <span className={cn('flex gap-x-3 text-xs tabular-nums', pct == null ? 'flex-col gap-y-1' : 'justify-between')}><span className="font-medium text-fg">{label}</span><span className="font-mono text-fg-muted">{value}</span></span>
+      {pct != null && <Progress value={Math.min(100, Math.max(0, pct))} aria-label={label} />}
+    </div>
+  );
   return (
     <div className="grid gap-3 rounded-lg border border-border bg-surface p-3 md:grid-cols-3">
       <div className="flex flex-col justify-center gap-0.5">
         <span className="flex items-center gap-1.5 text-sm font-medium">
-          <StatusDot state="running" /> {host.name}
-          <Badge variant="outline" className="ml-auto font-mono text-xs tabular-nums">41.2 tok/s</Badge>
+          <StatusDot state={stats.up ? 'running' : 'disconnected'} /> {stats.up ? 'Engine up' : 'Engine down'}
+          <Badge variant="outline" className="ml-auto font-mono text-xs tabular-nums">{stats.tokensPerSecond != null ? `${stats.tokensPerSecond.toFixed(1)} tok/s` : 'idle'}</Badge>
         </span>
-        <span className="text-xs text-fg-subtle">{host.detail}</span>
+        <span className="text-xs text-fg-subtle">{stats.requestCount != null ? `${stats.requestCount} ${stats.requestCount === 1 ? 'request' : 'requests'}` : 'live from the server'}{stats.timeToFirstToken != null ? ` · first token ${stats.timeToFirstToken.toFixed(1)} s` : ''}</span>
       </div>
-      {host.gpus.map((g) => (
-        <div key={g.id} className="flex flex-col justify-center gap-1.5">
-          <span className="flex justify-between text-xs tabular-nums">
-            <span className="font-medium text-fg">{g.id} · Arc Pro B50</span>
-            <span className="font-mono text-fg-muted">{g.used} / {g.total} GB</span>
-          </span>
-          <Progress value={(g.used / g.total) * 100} aria-label={`${g.id} VRAM`} />
-        </div>
-      ))}
+      {cell('GPU', stats.gpuPercent != null ? `${Math.round(stats.gpuPercent)}%` : '—', stats.gpuPercent)}
+      {cell('Memory', stats.vramGb != null || stats.memoryGb != null ? [stats.vramGb != null ? `VRAM ${stats.vramGb.toFixed(1)} GB` : null, stats.memoryGb != null ? `RAM ${stats.memoryGb.toFixed(1)} GB` : null].filter(Boolean).join(' · ') : '—', null)}
     </div>
   );
 }
 
 export function EngineSurface() {
-  const [model, setModel] = useState<EngineModel>(ENGINE_MODELS[0]);
+  const [models, setModels] = useState<InstalledModel[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [model, setModel] = useState<EngineModel | null>(null);
   const [tab, setTab] = useState('models');
+  useEffect(() => {
+    let live = true;
+    fetchInstalledModels().then((rows) => { if (live) { setModels(rows); setModel((cur) => cur ?? rows.find((r) => r.loaded) ?? rows[0] ?? null); } })
+      .catch((e: unknown) => { if (live) setError(e instanceof Error ? e.message : 'Could not load the model list.'); });
+    return () => { live = false; };
+  }, []);
   return (
     <SurfaceLayout
       title="Engine"
-      inspectorTitle={tab === 'models' ? 'Model card' : undefined}
-      inspector={tab === 'models' ? <ModelCard key={model.id} model={model} /> : undefined}
+      preview={tab !== 'models' ? 'Downloads, auto-tune, machines and usage show sample data here; the Models list and the strip above are live. Use the classic Models page for the real controls.' : undefined}
+      inspectorTitle={tab === 'models' && model ? 'Model card' : undefined}
+      inspector={tab === 'models' && model ? <ModelCard key={model.name} model={model} /> : undefined}
     >
       <Column width="page" className="flex flex-col gap-6 py-10">
         <h1 className="font-display text-display">Local engine</h1>
@@ -302,7 +318,7 @@ export function EngineSurface() {
             <TabsTrigger value="machines">Machines</TabsTrigger>
             <TabsTrigger value="usage">Usage</TabsTrigger>
           </TabsList>
-          <TabsContent value="models"><Models onPick={setModel} selected={model.id} /></TabsContent>
+          <TabsContent value="models"><Models models={models} error={error} onPick={setModel} selected={model?.name ?? null} /></TabsContent>
           <TabsContent value="downloads"><Downloads /></TabsContent>
           <TabsContent value="autotune"><AutoTune /></TabsContent>
           <TabsContent value="machines"><Machines /></TabsContent>
