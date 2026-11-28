@@ -1125,6 +1125,12 @@ lk_ref="$(sed -n 's/^NOEVIA_RS_REF=//p' "$here/../../release/versions.lock" | he
 # A lock with NOEVIA_SERVICES_RS_REF/SHA256 (a release that leaves the Services pin alone) pairs the Diary with those.
 lk_sref="$(sed -n 's/^NOEVIA_SERVICES_RS_REF=//p' "$here/../../release/versions.lock" | head -1)"; lk_ssum="$(sed -n 's/^NOEVIA_SERVICES_RS_SHA256=//p' "$here/../../release/versions.lock" | head -1)"
 if [ -n "$lk_sref" ]; then lk_ref="$lk_sref"; lk_sum="$lk_ssum"; fi
+# Monorepo layout: the lock pins no Rust ref; the Diary Dockerfile is this repo's services/diary/Dockerfile and is
+# checked against its own ARG pin (assemble-release.sh resolves that pin from history).
+if grep -qx 'NOEVIA_LAYOUT=monorepo' "$here/../../release/versions.lock" && [ -f "$here/../../services/diary/Dockerfile" ]; then
+  svc_df="$here/../../services/diary/Dockerfile"
+  lk_ref="$(sed -n 's/^ARG NOEVIA_RS_REF=//p' "$svc_df" | head -1)"; lk_sum="$(sed -n 's/^ARG NOEVIA_RS_SHA256=//p' "$svc_df" | head -1)"
+fi
 check "Diary native: the real template accepts the pinned services Diary Dockerfile (e20bad08) against the lock pin" \
   '[ "$(diary_dockerfile_check "$rtpl" "$lk_ref" "$lk_sum" "$svc_df")" = ok ]'
 sed 's/^ENTRYPOINT \["diary-entrypoint"\]$/COPY evil \/usr\/local\/bin\/evil\n&/' "$svc_df" > "$work/real-extra-copy.df"
@@ -6554,6 +6560,63 @@ check "failing final tar leaves no .partial and no tarball" '[ -z "$(ls -A "$fou
 
 check "native media ownership adversarial pairings" 'node "$here/test-media-pairing.cjs"'
 check "inference machines pairing adversarial cases" 'bash "$here/test-machines-pairing.sh"'
+
+# Monorepo layout (repo consolidation): web/, core/, services/ and rs/ are directories of the repo, imported with
+# their history; NOEVIA_LAYOUT=monorepo pins no component and nothing is downloaded. dav-parse.lock's noevia-rs ref
+# must be an imported commit (an ancestor of the release) and lands in rs-pins/<ref>/.
+mrepo="$work/mono"; mout="$work/mono-out"; mkdir -p "$mrepo" "$mout"
+gm() { git -C "$mrepo" -c user.name=t -c user.email=t@example.invalid "$@"; }
+git init -q "$mrepo"
+echo '[workspace]' > "$mrepo/Cargo.toml"; echo old-rs > "$mrepo/marker"
+gm add -A && gm commit -qm rs-old; rs_old="$(gm rev-parse HEAD)"
+gm checkout -q --orphan int; gm rm -rq --cached . && rm -f "$mrepo/Cargo.toml" "$mrepo/marker"
+mkdir -p "$mrepo/deploy/tools" "$mrepo/release" "$mrepo/build"
+cp "$repo/deploy/tools/assemble-release.sh" "$repo/deploy/tools/diary-dockerfile.template" "$mrepo/deploy/tools/"
+cp -R "$repo/deploy/tools/lib" "$mrepo/deploy/tools/"
+echo synthetic > "$mrepo/build/web-supervisor.sh"
+mkdir -p "$mrepo/web/src" "$mrepo/core/server" "$mrepo/core/contracts" "$mrepo/core/code-sandbox"
+for f in web/package.json web/package-lock.json web/index.html web/src/main.tsx core/server/package.json core/server/index.cjs \
+         core/contracts/c.json core/code-sandbox/Dockerfile; do echo "synthetic $f" > "$mrepo/$f"; done
+for svc in diary docling laya model-manager ocr; do mkdir -p "$mrepo/services/$svc" && echo "synthetic $svc" > "$mrepo/services/$svc/Dockerfile"; done
+printf 'NOEVIA_RS_REF=%s\nDAV_PARSE_WASM_SHA256=%064d\n' "$rs_old" 0 > "$mrepo/core/server/dav-parse.lock"
+printf '# monorepo\nNOEVIA_LAYOUT=monorepo\n' > "$mrepo/release/versions.lock"
+gm add -A && gm commit -qm integration
+# rs/ arrives as a subtree of the imported history (second parent), the way git subtree add does it.
+gm read-tree --prefix=rs/ -u "$rs_old"
+mtree="$(gm write-tree)"; mcommit="$(gm commit-tree "$mtree" -p HEAD -p "$rs_old" -m import-rs)"; gm reset -q --hard "$mcommit"
+msha="$(gm rev-parse HEAD)"
+: > "$work/curl-calls"
+PATH="$work/bin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$msha" "$mout" >/dev/null 2>"$work/err"; rc=$?
+m="$work/m"; mkdir -p "$m"; tar -xzf "$mout/noevia-release-$msha.tar.gz" -C "$m" 2>/dev/null
+check "monorepo layout assembles" '[ $rc -eq 0 ] && [ -f "$mout/noevia-release-$msha.tar.gz" ]'
+[ $rc -eq 0 ] || sed "s/^/  monorepo assemble: /" "$work/err"
+check "monorepo layout downloads nothing" '[ ! -s "$work/curl-calls" ]'
+check "monorepo noevia/ is the integration part only" '[ -f "$m/noevia/release/versions.lock" ] && [ ! -e "$m/noevia/web" ] && [ ! -e "$m/noevia/core" ] && [ ! -e "$m/noevia/services" ] && [ ! -e "$m/noevia/rs" ]'
+check "monorepo components come from the repo directories" '[ -f "$m/web/src/main.tsx" ] && [ -f "$m/core/server/index.cjs" ] && [ -f "$m/services/ocr/Dockerfile" ] && [ -f "$m/rs/Cargo.toml" ] && [ -f "$m/core/code-sandbox/Dockerfile" ]'
+check "monorepo release-refs name the one commit and the layout" \
+  'for k in NOEVIA_WEB_SHA NOEVIA_CORE_SHA NOEVIA_SERVICES_SHA NOEVIA_RS_SHA; do grep -qx "$k=$msha" "$m/release-refs" || exit 1; done; grep -qx NOEVIA_LAYOUT=monorepo "$m/release-refs"'
+check "dav-parse pin exported from history into rs-pins/<ref>/" '[ "$(cat "$m/rs-pins/$rs_old/marker")" = old-rs ] && grep -qx "NOEVIA_RS_PINS=$rs_old" "$m/release-refs"'
+check ".dockerignore keeps the dav-parse snapshot of rs-pins/ in the context" '! grep -q "rs-pins" "$m/.dockerignore"'
+check "release-refs stays shell-sourceable" '( . "$m/release-refs" && [ "$NOEVIA_RS_PINS" = "$rs_old" ] )'
+# A leftover component pin, a pin outside the history and a missing directory are refused.
+printf 'NOEVIA_LAYOUT=monorepo\nNOEVIA_WEB_REF=%040d\n' 0 > "$mrepo/release/versions.lock"; gm commit -qam leftover-pin
+PATH="$work/bin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
+check "monorepo layout refuses a leftover component pin" '[ $rc -ne 0 ] && grep -q "still pins NOEVIA_WEB_REF" "$work/err"'
+printf 'NOEVIA_LAYOUT=monorepo\n' > "$mrepo/release/versions.lock"
+gm checkout -q --orphan stray; echo '[workspace]' > "$mrepo/Cargo.toml"; gm add Cargo.toml; gm commit -qm stray-rs; stray="$(gm rev-parse HEAD)"
+gm checkout -q -f int 2>/dev/null; gm reset -q --hard "$mcommit"
+printf 'NOEVIA_RS_REF=%s\nDAV_PARSE_WASM_SHA256=%064d\n' "$stray" 0 > "$mrepo/core/server/dav-parse.lock"; gm commit -qam stray-pin
+PATH="$work/bin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
+check "monorepo layout refuses an rs pin outside the release history" '[ $rc -ne 0 ] && grep -q "not in the history of" "$work/err"'
+gm reset -q --hard "$mcommit"; gm rm -rq services/ocr; gm commit -qm no-ocr
+PATH="$work/bin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
+check "monorepo layout still requires every sidecar context" '[ $rc -ne 0 ] && grep -q "lacks services/ocr/Dockerfile" "$work/err"'
+gm reset -q --hard "$mcommit"; gm rm -rq rs; gm commit -qm no-rs
+PATH="$work/bin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
+check "monorepo layout requires rs/" '[ $rc -ne 0 ] && grep -q "rs/ is missing" "$work/err"'
+printf 'NOEVIA_LAYOUT=split\n' > "$mrepo/release/versions.lock"; gm add -A; gm commit -qm bad-layout
+PATH="$work/bin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
+check "an unknown NOEVIA_LAYOUT is refused" '[ $rc -ne 0 ] && grep -q "NOEVIA_LAYOUT" "$work/err"'
 
 echo "passed $passes, failed $fails"
 [ "$fails" -eq 0 ]

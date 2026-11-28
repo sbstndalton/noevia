@@ -8,7 +8,7 @@
 # DAV_PARSE_IMPL=wasm. core/server/dav-parse.lock pins the noevia-rs ref and the module sha256; the
 # module is checked after it is built. Since the monorepo consolidation that ref is a commit of this repo's own
 # history: deploy/tools/assemble-release.sh checks it is an ancestor of the released commit and exports it with
-# git archive into the tree's rs-pins/<ref>/ (the tree's .dockerignore keeps only that snapshot in the context).
+# git archive into the tree's rs-pins/<ref>/ (the tree's .dockerignore names every other snapshot, so only this one is in the context).
 # Nothing is downloaded and no read token or BuildKit secret is needed.
 FROM node:22-alpine AS dav-parse-src
 COPY core/server/dav-parse.lock /lock

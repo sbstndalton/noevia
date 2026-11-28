@@ -5405,8 +5405,11 @@ printf 'NOEVIA_SHA=%s\nNOEVIA_WEB_SHA=%s\nNOEVIA_CORE_SHA=%s\nNOEVIA_SERVICES_SH
 find "$tree" -type d -path '*/server/ui-data' -prune -exec rm -rf {} +
 printf 'noevia\n!noevia/build/web-supervisor.sh\nservices\n**/server/ui-data\n' > "$tree/.dockerignore"
 if [ "$layout" = monorepo ]; then
-  # Only the dav-parse snapshot belongs in the web image context; the other rs-pins/ serve sidecar builds.
-  printf 'rs-pins\n!rs-pins/%s\n' "$dav_rs_ref" >> "$tree/.dockerignore"
+  # Only the dav-parse snapshot belongs in the web image context; the other rs-pins/ serve sidecar builds. Each is
+  # named (no negated pattern), so the context holds exactly rs-pins/<dav-parse ref>/.
+  for pin in $(printf '%s' "$rs_pins" | tr ',' ' '); do
+    [ "$pin" = "$dav_rs_ref" ] || printf 'rs-pins/%s\n' "$pin" >> "$tree/.dockerignore"
+  done
   printf 'NOEVIA_LAYOUT=monorepo\nNOEVIA_RS_PINS=%s\n' "$rs_pins" >> "$tree/release-refs"
 fi
 

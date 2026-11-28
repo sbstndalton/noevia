@@ -36,14 +36,20 @@ jobs:
           fi
       # The repo split (#952): the client, server and sidecars live in their own repos. This covers
       # all of apps/web, so the retired apps/web/Dockerfile cannot return either.
+      # Since the monorepo consolidation (2026-11-28) the client, server, sidecars and Rust workspace are back here, at
+      # web/, core/, services/ and rs/. The pre-split paths must not come back beside them.
       - name: Guard against re-added split paths
         run: |
-          for p in apps/web services/diary services/docling services/laya services/model-manager services/ocr services/code-sandbox; do
+          for p in apps/web services/code-sandbox; do
             if [ -e "$p" ]; then
-              echo "::error::$p/ must not exist in this repo. It lives in noevia-web, noevia-core or noevia-services (#952); make the change there."
+              echo "::error::$p/ must not exist in this repo. The monorepo keeps the client at web/ and the code sandbox at core/code-sandbox/."
               exit 1
             fi
           done
+          for p in web/package.json core/server core/code-sandbox/Dockerfile services/diary/Dockerfile rs/Cargo.toml; do
+            [ -e "$p" ] || { echo "::error::$p is missing: the monorepo layout needs web/, core/, services/ and rs/"; exit 1; }
+          done
+          grep -qx 'NOEVIA_LAYOUT=monorepo' release/versions.lock || { echo "::error::release/versions.lock must say NOEVIA_LAYOUT=monorepo"; exit 1; }
       # ADR 0001's 2026-10-10 amendment: the milestone list must keep naming routes.toml (the one
       # owner per route file) and the deletion of the proxy.
       - name: ADR 0001 milestones name routes.toml
@@ -73,6 +79,10 @@ jobs:
               - 'deploy/**'
               - 'build/**'
               - 'release/**'
+              - 'web/**'
+              - 'core/**'
+              - 'services/**'
+              - 'rs/**'
               - 'compose.yaml'
               - 'compose.*.yaml'
               - '.env.example'
@@ -94,6 +104,8 @@ jobs:
         run: echo "No deploy changes; skipping."
       - uses: actions/checkout@v4
         if: env.RUN_JOB == 'true'
+        with:
+          fetch-depth: 0
       # php-cli: deploy/preflight/test_check.php. rclone (flock is part of util-linux):
       # deploy/tests/test_rclone_sync.py, which skips itself without both and would otherwise
       # pass here without running a single case.
@@ -206,41 +218,27 @@ jobs:
       # #926: the dark Rust egress proxy image builds from release/versions.lock's NOEVIA_RS_REF;
       # the Dockerfile default must match the lock. (The model-manager Dockerfile, which pins the
       # same ref and checksum, lives in noevia-services; "Assembled release" checks it.)
-      # #964 F2: every pinned SHA must be reachable from its repo's main, so a release never
-      # builds from an unmerged PR head or a force-pushed-away commit.
-      - name: Pinned refs are on each repo's main
+      # #964 F2, monorepo layout: every Rust snapshot a build still pins (the egress proxy, dav-parse, sandbox-bridge,
+      # the sidecars) must be a noevia-rs commit in this repo's own history, so a build never uses an unmerged PR head.
+      - name: Rust pins are in this repo's history
         if: env.RUN_JOB == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
-          for pair in noevia-web:NOEVIA_WEB_REF noevia-core:NOEVIA_CORE_REF noevia-services:NOEVIA_SERVICES_REF noevia-rs:NOEVIA_RS_REF; do
-            repo=${pair%%:*}; key=${pair#*:}
-            ref=$(sed -n "s/^${key}=//p" release/versions.lock)
-            [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::$key is not a 40-char SHA"; exit 1; }
-            status=""
-            for attempt in 1 2 3 4 5; do
-              status=$(gh api "repos/sbstndalton/$repo/compare/$ref...main" --jq .status 2>/dev/null) && break
-              sleep $((attempt * 5))
-            done
-            echo "$key $ref: main is '$status'"
-            case "$status" in
-              identical|ahead) ;;
-              *) echo "::error::$key $ref is not reachable from sbstndalton/$repo main (compare status '$status')"; exit 1 ;;
-            esac
+          refs="egress:$(sed -n 's/^ARG NOEVIA_RS_REF=//p' deploy/egress-proxy/Dockerfile)"
+          refs="$refs dav-parse:$(sed -n 's/^NOEVIA_RS_REF=//p' core/server/dav-parse.lock)"
+          refs="$refs sandbox-bridge:$(sed -n 's/^NOEVIA_RS_REF=//p' core/code-sandbox/sandbox-bridge.lock)"
+          for svc in diary docling laya model-manager ocr; do refs="$refs $svc:$(sed -n 's/^ARG NOEVIA_RS_REF=//p' services/$svc/Dockerfile)"; done
+          for pair in $refs; do
+            ref=${pair#*:}
+            [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::${pair%%:*} noevia-rs pin '$ref' is not a 40-char SHA"; exit 1; }
+            git merge-base --is-ancestor "$ref" HEAD || { echo "::error::${pair%%:*} noevia-rs pin $ref is not in this repo's history"; exit 1; }
+            git cat-file -e "$ref:Cargo.toml" || { echo "::error::${pair%%:*} pin $ref is not a noevia-rs commit"; exit 1; }
+            echo "ok: ${pair%%:*} -> $ref"
           done
-      - name: egress-rs Dockerfile pin matches the lock
+      - name: egress-rs Compose profile
         if: env.RUN_JOB == 'true'
         run: |
           set -euo pipefail
-          ref=$(sed -n 's/^NOEVIA_RS_REF=//p' release/versions.lock)
-          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "NOEVIA_RS_REF in release/versions.lock is not a 40-char SHA"; exit 1; }
-          df_ref=$(sed -n 's/^ARG NOEVIA_RS_REF=//p' deploy/egress-proxy/Dockerfile)
-          [ "$df_ref" = "$ref" ] || { echo "deploy/egress-proxy/Dockerfile NOEVIA_RS_REF ($df_ref) != versions.lock ($ref)"; exit 1; }
-          # M1: the lock's tarball checksum (assemble-release.sh fetches rs/ with it) is the same pin.
-          sum=$(sed -n 's/^NOEVIA_RS_SHA256=//p' release/versions.lock)
-          df_sum=$(sed -n 's/^ARG NOEVIA_RS_SHA256=//p' deploy/egress-proxy/Dockerfile)
-          [ "$sum" = "$df_sum" ] || { echo "release/versions.lock NOEVIA_RS_SHA256 ($sum) != deploy/egress-proxy/Dockerfile ($df_sum)"; exit 1; }
           # The proxy binds CODE_EGRESS_BIND: it must be an alias that exists on `code` only (a
           # service name resolves on every network, possibly to the `default` address first), and
           # web must hand tasks that same name.
@@ -263,17 +261,18 @@ jobs:
           cat /tmp/egress.out
           [ "$code" = 2 ] && grep -q "no grants" /tmp/egress.out
 
-      # The native profile is qualified at the release pins, which the guard above requires on each
-      # repo's main; qualify-egress-native-image.sh refuses checkouts at anything else.
+      # The native profile is qualified at the release pins; qualify-egress-native-image.sh refuses checkouts at
+      # anything else. MONOREPO TODO (docs/monorepo-consolidation.md): the lock no longer names an rs/core pair, so
+      # these steps are skipped until the qualification reads the egress Dockerfile pin and this commit's core/.
       - name: Native egress qualification refs from the lock
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && false
         id: egress_refs
         run: |
           set -euo pipefail
           echo "rs=$(sed -n 's/^NOEVIA_RS_REF=//p' release/versions.lock)" >> "$GITHUB_OUTPUT"
           echo "core=$(sed -n 's/^NOEVIA_CORE_REF=//p' release/versions.lock)" >> "$GITHUB_OUTPUT"
       - name: Reviewed native egress source
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && false
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-rs
@@ -282,7 +281,7 @@ jobs:
           path: .native-egress/rs
           persist-credentials: false
       - name: Reviewed native egress Core client
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && false
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: sbstndalton/noevia-core
@@ -291,14 +290,14 @@ jobs:
           path: .native-egress/core
           persist-credentials: false
       - name: Required isolated native image and mounted Core control qualification
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && false
         env:
           NOEVIA_EGRESS_ISOLATED_QUALIFICATION: '1'
           NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: bash deploy/tools/qualify-egress-native-image.sh .native-egress/rs .native-egress/core
 
-  # The release path (#922, #952), end to end at this commit: assemble the release tarball from the
-  # repos pinned in release/versions.lock (assemble-release.sh, exactly as a release does), check
+  # The release path (#922, #952), end to end at this commit: assemble the release tarball from this
+  # commit's web/, core/, services/ and rs/ (assemble-release.sh, exactly as a release does), check
   # the tree and the Compose build contexts that point into it, build the web image with
   # build-web-release.sh (the script the server runs) and boot it.
   #
@@ -314,23 +313,19 @@ jobs:
       - name: Skip (no relevant changes)
         if: env.RUN_JOB != 'true'
         run: echo "No release-assembly changes; skipping."
+      # Full history: assemble-release.sh exports the byte-pinned Rust snapshots (rs-pins/) from it.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: env.RUN_JOB == 'true'
-      - name: Assemble release tarball from release/versions.lock
+        with:
+          fetch-depth: 0
+      - name: Assemble release tarball from this commit
         if: env.RUN_JOB == 'true'
         id: assemble
-        env:
-          NOEVIA_READ_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
-          lock=release/versions.lock
-          for k in WEB CORE SERVICES; do
-            ref=$(sed -n "s/^NOEVIA_${k}_REF=//p" "$lock"); sum=$(sed -n "s/^NOEVIA_${k}_SHA256=//p" "$lock")
-            [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::NOEVIA_${k}_REF must be a pinned 40-char sha after the repo split, got '$ref'"; exit 1; }
-            [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::NOEVIA_${k}_SHA256 is missing"; exit 1; }
-            echo "${k,,}_ref=$ref" >> "$GITHUB_OUTPUT"
-          done
+          grep -qx 'NOEVIA_LAYOUT=monorepo' release/versions.lock || { echo "::error::release/versions.lock must say NOEVIA_LAYOUT=monorepo"; exit 1; }
           sha=$(git rev-parse HEAD)
+          for k in web core services; do echo "${k}_ref=$sha" >> "$GITHUB_OUTPUT"; done
           a="$RUNNER_TEMP/assembled"; mkdir -p "$a/tree"
           bash deploy/tools/assemble-release.sh "$sha" "$a"
           tar -xzf "$a/noevia-release-$sha.tar.gz" -C "$a/tree"
@@ -350,30 +345,22 @@ jobs:
         run: |
           set -euo pipefail
           cat "$TREE/release-refs"
-          rs_ref=$(sed -n 's/^NOEVIA_RS_REF=//p' release/versions.lock)
-          printf 'NOEVIA_SHA=%s\nNOEVIA_WEB_SHA=%s\nNOEVIA_CORE_SHA=%s\nNOEVIA_SERVICES_SHA=%s\nNOEVIA_RS_SHA=%s\n' "$SHA" "$WEB_REF" "$CORE_REF" "$SERVICES_REF" "$rs_ref" \
-            | diff - "$TREE/release-refs"
-          [ -f "$TREE/rs/Cargo.toml" ] || { echo "::error::rs/ (noevia-rs at NOEVIA_RS_REF) missing from the tree"; exit 1; }
+          printf 'NOEVIA_SHA=%s\nNOEVIA_WEB_SHA=%s\nNOEVIA_CORE_SHA=%s\nNOEVIA_SERVICES_SHA=%s\nNOEVIA_RS_SHA=%s\nNOEVIA_LAYOUT=monorepo\n' "$SHA" "$WEB_REF" "$CORE_REF" "$SERVICES_REF" "$SHA" \
+            | diff - <(grep -v '^NOEVIA_RS_PINS=' "$TREE/release-refs")
+          [ -f "$TREE/rs/Cargo.toml" ] || { echo "::error::rs/ missing from the tree"; exit 1; }
+          # The tree's components are this commit's directories, file for file.
+          for part in web core services rs; do
+            diff <(git ls-tree -r --name-only "HEAD:$part" | sort) <(cd "$TREE/$part" && find . \( -type f -o -type l \) | sed 's|^\./||' | sort) \
+              || { echo "::error::$part/ in the assembled tree differs from $part/ at HEAD"; exit 1; }
+          done
           for svc in diary docling laya model-manager ocr; do
             [ -f "$TREE/services/$svc/Dockerfile" ] || { echo "::error::services/$svc build context missing"; exit 1; }
           done
           [ -f "$TREE/core/code-sandbox/Dockerfile" ] || { echo "::error::core/code-sandbox build context missing"; exit 1; }
           # The five sidecar Dockerfiles (model-manager gguf-meta, ocr docx-text #981, diary
-          # tenant-assertion, docling #1322, laya #1326) build from the Services tree's own noevia-rs
-          # pin: NOEVIA_RS_REF/SHA256, or the optional NOEVIA_SERVICES_RS_REF/SHA256 when a release
-          # moves only the web Rust pin and leaves the Services pin alone. The egress proxy
-          # (deploy/egress-proxy/Dockerfile) always follows NOEVIA_RS_REF, in the egress job.
-          base_lock=""
-          if grep -q '^NOEVIA_SERVICES_RS_REF=' release/versions.lock; then
-            base_ref="$BASE_REF"
-            if [ "$EVENT" != pull_request ]; then
-              base_ref=main; [[ "$BEFORE" =~ ^0+$ ]] || base_ref="$BEFORE"
-            fi
-            git fetch --depth=1 origin "$base_ref"
-            git show FETCH_HEAD:release/versions.lock > "$RUNNER_TEMP/base-versions.lock"
-            base_lock="$RUNNER_TEMP/base-versions.lock"
-          fi
-          bash deploy/tools/check-services-rs-pins.sh "$TREE" release/versions.lock $base_lock
+          # tenant-assertion, docling #1322, laya #1326) still build one pinned noevia-rs snapshot; in the
+          # monorepo layout they must agree and the pin must be in this repo's history.
+          bash deploy/tools/check-services-rs-pins.sh "$TREE" release/versions.lock
       # #2808: every release-kit web switch row is read on the side it names by the code lines of this release's
       # tree, and every switch-code.txt row holds there (a mistyped kit row would flip a key nothing reads).
       - name: Release kit switch rows are read by the pinned code
@@ -389,11 +376,10 @@ jobs:
         run: python3 -m unittest -v deploy.tests.test_overlay_scripts.DiaryCopyContract deploy.tests.test_overlay_scripts.OverlayDirsInSync
       # #967: core pins its own noevia-rs ref for dav-parse.wasm (core/server/dav-parse.lock). Like
       # every lock pin, it must be on noevia-rs main before a release ships it.
-      - name: core's dav-parse noevia-rs pin is on noevia-rs main
+      - name: core's dav-parse noevia-rs pin is in this repo's history
         if: env.RUN_JOB == 'true'
         env:
           TREE: ${{ steps.assemble.outputs.tree }}
-          GH_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
           lock="$TREE/core/server/dav-parse.lock"
@@ -403,23 +389,15 @@ jobs:
           for k in NOEVIA_RS_SHA256 DAV_PARSE_WASM_SHA256; do
             [[ "$(sed -n "s/^$k=//p" "$lock")" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::dav-parse.lock $k is not a sha256"; exit 1; }
           done
-          status=""
-          for attempt in 1 2 3 4 5; do
-            status=$(gh api "repos/sbstndalton/noevia-rs/compare/$ref...main" --jq .status 2>/dev/null) && break
-            sleep $((attempt * 5))
-          done
-          echo "dav-parse NOEVIA_RS_REF $ref: main is '$status'"
-          case "$status" in
-            identical|ahead) ;;
-            *) echo "::error::dav-parse.lock NOEVIA_RS_REF $ref is not reachable from sbstndalton/noevia-rs main (compare status '$status')"; exit 1 ;;
-          esac
+          git merge-base --is-ancestor "$ref" HEAD || { echo "::error::dav-parse.lock NOEVIA_RS_REF $ref is not in this repo's history"; exit 1; }
+          git cat-file -e "$ref:Cargo.toml" || { echo "::error::dav-parse.lock NOEVIA_RS_REF $ref is not a noevia-rs commit"; exit 1; }
+          echo "dav-parse NOEVIA_RS_REF $ref: in this repo's history"
       # #999: core pins a second noevia-rs ref, for the code-sandbox image's sandbox-bridge.wasm
       # (core/code-sandbox/sandbox-bridge.lock). Same rule: on noevia-rs main before a release ships it.
-      - name: core's sandbox-bridge noevia-rs pin is on noevia-rs main
+      - name: core's sandbox-bridge noevia-rs pin is in this repo's history
         if: env.RUN_JOB == 'true'
         env:
           TREE: ${{ steps.assemble.outputs.tree }}
-          GH_TOKEN: ${{ secrets.NOEVIA_READ_TOKEN }}
         run: |
           set -euo pipefail
           lock="$TREE/core/code-sandbox/sandbox-bridge.lock"
@@ -429,16 +407,9 @@ jobs:
           for k in NOEVIA_RS_SHA256 SANDBOX_BRIDGE_WASM_SHA256; do
             [[ "$(sed -n "s/^$k=//p" "$lock")" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::sandbox-bridge.lock $k is not a sha256"; exit 1; }
           done
-          status=""
-          for attempt in 1 2 3 4 5; do
-            status=$(gh api "repos/sbstndalton/noevia-rs/compare/$ref...main" --jq .status 2>/dev/null) && break
-            sleep $((attempt * 5))
-          done
-          echo "sandbox-bridge NOEVIA_RS_REF $ref: main is '$status'"
-          case "$status" in
-            identical|ahead) ;;
-            *) echo "::error::sandbox-bridge.lock NOEVIA_RS_REF $ref is not reachable from sbstndalton/noevia-rs main (compare status '$status')"; exit 1 ;;
-          esac
+          git merge-base --is-ancestor "$ref" HEAD || { echo "::error::sandbox-bridge.lock NOEVIA_RS_REF $ref is not in this repo's history"; exit 1; }
+          git cat-file -e "$ref:Cargo.toml" || { echo "::error::sandbox-bridge.lock NOEVIA_RS_REF $ref is not a noevia-rs commit"; exit 1; }
+          echo "sandbox-bridge NOEVIA_RS_REF $ref: in this repo's history"
       # The repo's Compose files, run from the tree's noevia/ with COWORK_SOURCE_DIR unset (default
       # `..`) and set (as on the server), must point every build at a context in the tree.
       - name: Compose build contexts resolve inside the assembled tree

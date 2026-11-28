@@ -52,4 +52,22 @@ check "redundant services keys fail" 1 "remove the redundant services rs keys" "
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_SERVICES_REF=%s\nNOEVIA_SERVICES_RS_REF=%s\n' "$B" "$SB" "$S1" "$A" > "$work/l"
 check "only one services key fails" 1 "must both be set" "$work/tree" "$work/l" "$work/base"
 
+# Monorepo layout: no Rust keys in the lock; the five sidecars agree on one pin, which must be in the repo history.
+printf 'NOEVIA_LAYOUT=monorepo\n' > "$work/m"
+mkdir -p "$work/nogit"
+export NOEVIA_REPO="$work/nogit"
+tree "$A" "$SA"
+check "monorepo: agreeing sidecar pins pass" 0 - "$work/tree" "$work/m"
+sed -i.bak "s/^ARG NOEVIA_RS_REF=.*/ARG NOEVIA_RS_REF=$C/" "$work/tree/services/ocr/Dockerfile"
+check "monorepo: one sidecar on another rs fails" 1 "differs from the other sidecars" "$work/tree" "$work/m"
+tree "$A" "$SA"; printf 'NOEVIA_LAYOUT=monorepo\nNOEVIA_RS_REF=%s\n' "$A" > "$work/m2"
+check "monorepo: a lock Rust pin fails" 1 "must not pin NOEVIA_RS_REF" "$work/tree" "$work/m2"
+git init -q "$work/g" && git -C "$work/g" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m one
+in_hist="$(git -C "$work/g" rev-parse HEAD)"
+NOEVIA_REPO="$work/g"; tree "$in_hist" "$SA"
+check "monorepo: a pin in the history passes" 0 - "$work/tree" "$work/m"
+tree "$A" "$SA"
+check "monorepo: a pin outside the history fails" 1 "not in this repo's history" "$work/tree" "$work/m"
+unset NOEVIA_REPO
+
 echo "$passes passed, $fails failed"; [ "$fails" = 0 ]

@@ -1,8 +1,13 @@
-.PHONY: test test-deploy assemble compose-check
+.PHONY: test test-deploy assemble compose-check rs-metadata
 
-# The client, server and sidecar tests live with their code since the repo split (#952):
-# sbstndalton/noevia-web, noevia-core and noevia-services each run them in their own CI.
+# Since the monorepo consolidation (docs/monorepo-consolidation.md) the client, server, sidecars and Rust
+# workspace are this repo's web/, core/, services/ and rs/. Their own suites still run from those
+# directories (their former CI files are kept, inactive, under <dir>/.github/ until they are ported to the
+# root workflows); `make rs-metadata` checks that the Rust workspace resolves from its lockfile offline.
 test: test-deploy
+
+rs-metadata:
+	cargo metadata --locked --offline --format-version 1 --manifest-path rs/Cargo.toml > /dev/null
 
 # Deploy tooling: the shell and wrapper tests CI runs, plus the unittest suites under deploy/tests
 # (rclone/flock-dependent cases skip themselves when those are absent) and the PHP preflight test
@@ -12,15 +17,16 @@ test-deploy:
 	python3 deploy/preflight/test_wrapper.py
 	python3 deploy/nextcloud/test_repair_push.py
 	bash deploy/tools/test-build-web-release.sh
+	bash deploy/tools/test-check-services-rs-pins.sh
 	bash deploy/tools/test-assemble-release.sh
 	bash deploy/tools/test-web-supervisor.sh
 	bash deploy/tools/test-sidecar-restart-alert.sh
 	bash deploy/tools/test-flags.sh
 	@if command -v php >/dev/null 2>&1; then php deploy/preflight/test_check.php; else echo "php not installed; skipping deploy/preflight/test_check.php"; fi
 
-# A release tree for HEAD from the pinned repos: out/noevia-release-<sha>.tar.gz, unpacked into a
-# fresh out/tree. Point COWORK_SOURCE_DIR at it ($(CURDIR)/out/tree) and Compose builds from it.
-# Needs a clean checkout.
+# A release tree for HEAD from this commit's web/, core/, services/ and rs/: out/noevia-release-<sha>.tar.gz,
+# unpacked into a fresh out/tree. Point COWORK_SOURCE_DIR at it ($(CURDIR)/out/tree) and Compose builds from it.
+# Needs a clean checkout with full history (the byte-pinned Rust snapshots in rs-pins/ come from it).
 assemble:
 	rm -rf out/tree
 	mkdir -p out/tree
