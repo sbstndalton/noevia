@@ -31,10 +31,12 @@
 //! forced preset reload or a forced unload of its model ends the lease, and a lease whose model is
 //! being reloaded or unloaded or no longer holds the slot is ended when it is next used
 //! (`lease_unknown`), so the turn asks again (chat_native `with_lease_renewal`, as Node's gate client
-//! `fetch`) and its next load is checked again. One case is not seen (noevia#3027): the router
-//! restarting the leased model by itself (a crash and a lazy reload, no unload through the gate)
-//! keeps the lease, because the gate still sees that model in the slot. That reload is of the same
-//! model and preset the lease was checked for, so the budget figure it was checked against holds. Without a gate there is no queue lease to end: each
+//! `fetch`) and its next load is checked again. A fresh listing showing a once-resident leased
+//! model non-resident (e.g. a router-side crash before lazy reload) also ends its lease
+//! (noevia#3027); only a crash and lazy reload that completes strictly between two router listings
+//! without an intervening non-resident listing can keep the lease, and that reload is of the same
+//! model and preset the lease was checked for, so the budget figure holds. Without a gate there is
+//! no queue lease to end: each
 //! engine step is checked on its own, as in Node.
 //!
 //! - **the auto-tuner's owed re-read before a load** (`prepareLoad` → `flushReload`, noevia#2991):

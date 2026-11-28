@@ -352,6 +352,9 @@ impl<H: Host, R: Rows> Host for ProviderHost<'_, H, R> {
     fn await_approval(&self, request: &JValue) -> impl Future<Output = String> + Send {
         self.inner.await_approval(request)
     }
+    fn confirm_call(&self) -> impl Future<Output = bool> + Send {
+        self.inner.confirm_call()
+    }
     fn revoke_grant(&self, chat_id: Option<&str>) -> impl Future<Output = ()> + Send {
         self.inner.revoke_grant(chat_id)
     }

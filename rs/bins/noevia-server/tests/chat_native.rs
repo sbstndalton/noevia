@@ -181,6 +181,13 @@ struct Script {
     /// Run once, by the fake Core, while it answers the next target check (a change in the chat during the
     /// gate's own awaits, after a card was approved).
     on_target: Option<Box<dyn FnOnce() + Send>>,
+    /// noevia#3002: when set, `/internal/chat/tools/target` notifies `.0` and awaits `.1` (without holding
+    /// the script lock) so a newer native turn can start on the front while the target check is in flight.
+    pause_target: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+    /// noevia#3002: when set, the next model-lease PUT notifies `.0` (proving the newer turn passed
+    /// `TurnMark::start` in `drive_prepared`) and awaits `.1` before answering 503 so the newer turn
+    /// neither writes the transcript nor hits the engine while the old turn finishes.
+    pause_model_lease: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
     /// noevia-rs#566: the token handed off in `chat.turnFence` (`None`: an older core, which hands off none).
     turn_fence: Option<String>,
     /// Run once, by the fake Core, while it answers the next execute call (after every check the front made).
@@ -231,6 +238,8 @@ impl Default for Script {
             held: Vec::new(),
             leaving: Arc::default(),
             on_target: None,
+            pause_target: None,
+            pause_model_lease: None,
             turn_fence: None,
             on_execute: None,
             fence_closed: false,
@@ -302,6 +311,9 @@ const REGISTRY_CASES: &[(&str, &str)] = &[
     ("approval_left", "leave_resent"),
     // noevia#2954: the same, but sent while the approved call's own target check is still being answered.
     ("approval_left", "leave_raced"),
+    // noevia#3002: a newer native turn takes a TurnMark while the target check is being answered, with the
+    // transcript unchanged on disk (isolates `TurnMark::latest` in `FrontHost::left` / `held_call_current`).
+    ("approval_left", "leave_raced_mark"),
     // noevia-rs#566: the same, but sent while the approved call is in flight to core (after every check here):
     // core's turn fence refuses it at the outbound write; nothing is written, the call is recorded as not run.
     ("approval_left", "leave_inflight"),
@@ -745,6 +757,25 @@ async fn core_service(
             // ({gate}, chat port S8) is granted.
             let for_model = !matches!(sent.get("model"), JValue::Undefined);
             if for_model {
+                if let Some((entered, resume)) = sc.pause_model_lease.take() {
+                    drop(sc);
+                    let body = js::stringify(&js::obj([
+                        ("error", js::s("newer turn paused after TurnMark")),
+                        ("code", js::s("test_mark_only")),
+                    ]));
+                    let (mut tx, b) =
+                        http_body_util::channel::Channel::<Bytes, std::io::Error>::new(1);
+                    tokio::spawn(async move {
+                        entered.notify_one();
+                        resume.notified().await;
+                        let _ = tx.send_data(Bytes::from(body)).await;
+                    });
+                    return Ok(Response::builder()
+                        .status(503)
+                        .header("content-type", "application/json")
+                        .body(b.boxed())
+                        .unwrap());
+                }
                 sc.model_leases.push(rest.to_string());
             }
             let refusal = input.get("leaseRefusal");
@@ -882,15 +913,33 @@ async fn core_service(
             let Some(next) = tool_bridge(&mut sc, "target", &sent) else {
                 return Ok(json(500, &js::obj([("error", js::s("unrecorded"))])));
             };
-            if let Some(change) = sc.on_target.take() {
+            let on_target = sc.on_target.take();
+            let pause_target = sc.pause_target.take();
+            drop(sc);
+            if let Some(change) = on_target {
                 change();
             }
             let found = next.get("found");
-            ok(if found.is_object() {
+            let answer = if found.is_object() {
                 found.clone()
             } else {
                 js::obj(Vec::<(String, JValue)>::new())
-            })
+            };
+            if let Some((entered, resume)) = pause_target {
+                let body = js::stringify(&answer);
+                let (mut tx, b) = http_body_util::channel::Channel::<Bytes, std::io::Error>::new(1);
+                tokio::spawn(async move {
+                    entered.notify_one();
+                    resume.notified().await;
+                    let _ = tx.send_data(Bytes::from(body)).await;
+                });
+                return Ok(Response::builder()
+                    .status(200)
+                    .header("content-type", "application/json")
+                    .body(b.boxed())
+                    .unwrap());
+            }
+            ok(answer)
         }
         "/internal/chat/skills/revoked" => {
             let Some(next) = tool_bridge(&mut sc, "skills-revoked", &sent) else {
@@ -2227,6 +2276,16 @@ async fn run_case(
             )
             .await;
         }
+        if decision == "leave_raced_mark" {
+            return approved_then_newer_turn_during_the_check(
+                &f,
+                &script,
+                &decided,
+                chat_id.as_deref(),
+                &js::stringify(&body),
+            )
+            .await;
+        }
         // #2936: the card a leaving client had open is still answerable (from another tab).
         if decision == "leave" {
             for (id, _) in &decided {
@@ -2757,6 +2816,152 @@ async fn approved_then_resent_during_the_check(
     if now.len() != history.len() + 1
         || now.get(..history.len()) != Some(history.as_slice())
         || call.get("status").as_str() != Some("stopped")
+    {
+        return Err(format!(
+            "the transcript after: {}",
+            js::stringify(&JValue::Arr(now))
+        ));
+    }
+    let sc = script.lock().unwrap();
+    if !sc.executions.is_empty() || !sc.errors.is_empty() || !sc.bridge.is_empty() {
+        return Err(format!(
+            "ran {:?}, errors {:?}, left over {:?}",
+            sc.executions,
+            sc.errors,
+            texts(&sc.bridge, "", (0.0, 0.0))
+        ));
+    }
+    Ok(())
+}
+
+/// noevia#3002: the client left while the card was open and another tab approves it; WHILE the gate's
+/// target check is being answered, a newer native turn starts on the front in the same chat and takes a
+/// fresh `TurnMark`, without modifying the transcript on disk. Because the transcript tail is unchanged,
+/// only `TurnMark::latest()` (checked by `FrontHost::left` and `FrontHost::held_call_current`) can stop
+/// the old turn's call. The fake Core holds no recorded execute, so dispatching anyway fails here.
+async fn approved_then_newer_turn_during_the_check(
+    f: &Front,
+    script: &Shared,
+    decided: &[(String, u16)],
+    chat: Option<&str>,
+    chat_body: &str,
+) -> Result<(), String> {
+    let chat = chat.ok_or("no chat")?;
+    let [(id, _)] = decided else {
+        return Err(format!("cards: {decided:?}"));
+    };
+    let before =
+        server_projects::transcript::read(&f.data, &f.user, chat).map_err(|e| format!("{e:?}"))?;
+    let history = arr(&before.history);
+    let last = history.last().cloned().unwrap_or(JValue::Null);
+    if last.get("role").as_str() != Some("user") {
+        return Err(format!(
+            "the transcript before: {}",
+            js::stringify(&before.history)
+        ));
+    }
+    let target_entered = Arc::new(tokio::sync::Notify::new());
+    let target_resume = Arc::new(tokio::sync::Notify::new());
+    let newer_marked = Arc::new(tokio::sync::Notify::new());
+    let newer_release = Arc::new(tokio::sync::Notify::new());
+    {
+        let mut sc = script.lock().unwrap();
+        sc.bridge.push(js::obj([
+            ("op", js::s("target")),
+            ("name", js::s("drive_trash_file")),
+            ("args", js::s("{\"fileId\":\"qa-file-14\"}")),
+            (
+                "found",
+                js::obj([
+                    ("target", js::s("QA file qa-file-14 (id qa-file-14)")),
+                    ("kind", js::s("drive")),
+                ]),
+            ),
+        ]));
+        sc.pause_target = Some((Arc::clone(&target_entered), Arc::clone(&target_resume)));
+        sc.pause_model_lease = Some((Arc::clone(&newer_marked), Arc::clone(&newer_release)));
+    }
+    let status = decide_card(f, id, "approve").await;
+    if status != 200 {
+        return Err(format!("approved from another tab: {status}"));
+    }
+    tokio::time::timeout(Duration::from_secs(10), target_entered.notified())
+        .await
+        .map_err(|_| "target check never entered after approval".to_string())?;
+
+    // Start a newer native turn on the same front and chat while the old turn's target check is paused.
+    // The transcript on disk is NOT modified; the newer turn takes a fresh TurnMark in `drive_prepared`
+    // and then pauses on its model lease request.
+    let addr = f.addr;
+    let jar = f.jar.clone();
+    let csrf = f.csrf.clone();
+    let req_body = chat_body.to_string();
+    let newer_task = tokio::spawn(async move {
+        let stream = TcpStream::connect(addr).await.unwrap();
+        let (mut send, conn) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+                .await
+                .unwrap();
+        let conn = tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/chat")
+            .header("host", "front.test")
+            .header("origin", ORIGIN)
+            .header("content-type", "application/json")
+            .header("cookie", &jar)
+            .header("x-csrf-token", &csrf)
+            .body(Full::new(Bytes::from(req_body)))
+            .unwrap();
+        let res = send.send_request(req).await.unwrap();
+        let mut body = res.into_body();
+        while body.frame().await.is_some() {}
+        drop(send);
+        conn.abort();
+    });
+    tokio::time::timeout(Duration::from_secs(10), newer_marked.notified())
+        .await
+        .map_err(|_| {
+            "newer native turn did not reach lease acquisition after TurnMark".to_string()
+        })?;
+
+    // Confirm the transcript on disk is still completely unchanged before resuming the old turn.
+    let mid =
+        server_projects::transcript::read(&f.data, &f.user, chat).map_err(|e| format!("{e:?}"))?;
+    if arr(&mid.history) != history {
+        newer_release.notify_one();
+        target_resume.notify_one();
+        return Err("transcript changed before resuming the old turn".into());
+    }
+
+    // Resume the target check: the old turn must see `!mark.latest()` and stop without executing.
+    target_resume.notify_one();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let now = loop {
+        let now = server_projects::transcript::read(&f.data, &f.user, chat)
+            .map_err(|e| format!("{e:?}"))?;
+        if arr(&now.history).len() > history.len() || tokio::time::Instant::now() >= deadline {
+            break arr(&now.history);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    newer_release.notify_one();
+    let _ = tokio::time::timeout(Duration::from_secs(10), newer_task).await;
+
+    let kept = now.last().cloned().unwrap_or(JValue::Null);
+    let call = arr(kept.get("toolCalls"))
+        .first()
+        .cloned()
+        .unwrap_or(JValue::Null);
+    // Because `FrontHost::left()` checks `mark.latest()`, the gate's `host.left()` check after
+    // `write_target` stops the call at once with `CANCELLED` (and `interrupted: true`), without
+    // reaching `execute_tool`.
+    if now.len() != history.len() + 1
+        || now.get(..history.len()) != Some(history.as_slice())
+        || kept.get("interrupted") != &JValue::Bool(true)
+        || call.get("result").as_str() != Some("ERROR: exchange cancelled; tool was not run.")
     {
         return Err(format!(
             "the transcript after: {}",

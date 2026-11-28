@@ -154,6 +154,14 @@ struct Fake {
     files: Mutex<BTreeMap<String, String>>,
     /// The idle limit each read was asked with.
     idles: Mutex<Vec<Option<u64>>>,
+    /// When true, `tool_policy` answers `"ask"` so the gate opens an approval card.
+    policy_ask: bool,
+    /// Answer for `open_approval` (default `false`).
+    open_ok: bool,
+    /// Answer for `await_approval` (default `"deny"`).
+    approval: Option<String>,
+    /// Answer for `confirm_call` (`None`: default `true` without logging).
+    confirm: Option<bool>,
 }
 
 impl Fake {
@@ -288,7 +296,11 @@ impl Host for Fake {
         "qa-uuid-1".into()
     }
     fn tool_policy(&self, _name: &str, _write: bool) -> String {
-        "allow".into()
+        if self.policy_ask {
+            "ask".into()
+        } else {
+            "allow".into()
+        }
     }
     async fn write_target(&self, _n: &str, _a: &str, _k: Option<&str>) -> ToolTarget {
         ToolTarget::None
@@ -302,7 +314,11 @@ impl Host for Fake {
         _s: &str,
         _h: &JValue,
     ) -> Result<JValue, ()> {
-        Ok(JValue::Null)
+        Ok(js::obj([
+            ("user", js::s("qa-member")),
+            ("canonicalChatId", js::s("qa-chat-1")),
+            ("scope", js::s("project:qa-project")),
+        ]))
     }
     async fn chat_wide_approved(
         &self,
@@ -314,10 +330,19 @@ impl Host for Fake {
         None
     }
     async fn open_approval(&self, _r: &JValue) -> bool {
-        false
+        self.open_ok
     }
     async fn await_approval(&self, _r: &JValue) -> String {
-        "deny".into()
+        self.approval.clone().unwrap_or_else(|| "deny".into())
+    }
+    async fn confirm_call(&self) -> bool {
+        match self.confirm {
+            Some(ok) => {
+                self.call(format!("confirm {ok}"));
+                ok
+            }
+            None => true,
+        }
     }
     async fn revoke_grant(&self, _c: Option<&str>) {}
     fn audit(&self, event: &str, _d: &JValue) {
@@ -1047,4 +1072,89 @@ fn a_provider_rows_stream_has_no_local_idle_limit() {
         !seen.is_empty() && seen.iter().all(Option::is_none),
         "{seen:?}"
     );
+}
+
+/// noevia#3001: `ProviderHost` must forward `Host::confirm_call` to its inner host so a stale late
+/// approval is stopped at the gate (with its `aborted` audit line and not-run record), matching the
+/// plain front-host turn instead of falling through to `execute_tool`.
+#[test]
+fn confirm_call_is_forwarded_through_provider_host() {
+    let r = row("https://qa-provider.example", false);
+    let t = resolved(&r);
+    let f = frame(&t.url, true, false);
+
+    // Direct forwarding for both outcomes.
+    for outcome in [false, true] {
+        let mut inner = Fake::new(vec![]);
+        inner.confirm = Some(outcome);
+        let rows = ScriptRows::steady(&r);
+        let host = ProviderHost::new(&inner, &rows, t.clone(), bound(&r, &t), DEFAULT_ID).unwrap();
+        assert_eq!(block_on(host.confirm_call()), outcome);
+        assert_eq!(inner.calls(), vec![format!("confirm {outcome}")]);
+    }
+
+    // End-to-end turn differential: approval granted, then `confirm_call` answers false (stale
+    // late approval). Wrapped turn matches the plain turn: `confirm_call` runs, the `aborted`
+    // denial audit is recorded, and `execute_tool` is never called.
+    let make = |confirm: bool, script: Vec<Scripted>| {
+        let mut fake = Fake::new(script);
+        fake.policy_ask = true;
+        fake.open_ok = true;
+        fake.approval = Some("approve".into());
+        fake.confirm = Some(confirm);
+        fake
+    };
+    let rejected_script = vec![
+        stream(tool_stream(), Tail::End),
+        stream(reply_stream(), Tail::End),
+    ];
+    let plain = make(false, rejected_script.clone());
+    let ended_plain = run_on(&plain, &f);
+
+    let inner = make(false, rejected_script);
+    let rows = ScriptRows::steady(&r);
+    let host = ProviderHost::new(&inner, &rows, t.clone(), bound(&r, &t), DEFAULT_ID).unwrap();
+    let ended = run_on(&host, &f);
+
+    assert_eq!(ended, ended_plain);
+    assert_eq!(inner.events(), plain.events());
+    assert_eq!(inner.calls(), plain.calls());
+    assert!(
+        inner.calls().iter().any(|c| c == "confirm false"),
+        "confirm_call was not forwarded: {:?}",
+        inner.calls()
+    );
+    assert!(
+        inner.calls().iter().any(|c| c.starts_with("audit ")),
+        "aborted denial audit missing: {:?}",
+        inner.calls()
+    );
+    assert!(
+        !inner.calls().iter().any(|c| c.starts_with("execute ")),
+        "stale call should not execute: {:?}",
+        inner.calls()
+    );
+
+    // When `confirm_call` returns true, the approved tool executes and matches the plain turn.
+    let approved_script = vec![
+        stream(tool_stream(), Tail::End),
+        stream(reply_stream(), Tail::End),
+    ];
+    let plain_ok = make(true, approved_script.clone());
+    let ended_plain_ok = run_on(&plain_ok, &f);
+
+    let inner_ok = make(true, approved_script);
+    let rows_ok = ScriptRows::steady(&r);
+    let host_ok =
+        ProviderHost::new(&inner_ok, &rows_ok, t.clone(), bound(&r, &t), DEFAULT_ID).unwrap();
+    let ended_ok = run_on(&host_ok, &f);
+
+    assert_eq!(ended_ok, ended_plain_ok);
+    assert_eq!(inner_ok.events(), plain_ok.events());
+    assert_eq!(inner_ok.calls(), plain_ok.calls());
+    assert!(inner_ok.calls().iter().any(|c| c == "confirm true"));
+    assert!(inner_ok
+        .calls()
+        .iter()
+        .any(|c| c == "execute get_current_time"));
 }

@@ -1232,6 +1232,26 @@ impl Drop for TurnMark {
     }
 }
 
+/// The check behind [`FrontHost::held_call_current`]: a held call requires core's turn fence
+/// (noevia-rs#566), an unchanged transcript tail at `at`, and `mark.latest()` read with no await
+/// after the transcript check.
+async fn held_answers_current(
+    data_dir: &Path,
+    user: &str,
+    answers: Option<&(String, String, Option<usize>, Arc<TurnMark>)>,
+    has_turn_fence: bool,
+) -> bool {
+    let Some((chat, message, at, mark)) = answers.filter(|_| has_turn_fence).cloned() else {
+        return false;
+    };
+    let (data, user) = (data_dir.to_path_buf(), user.to_string());
+    let now = tokio::task::spawn_blocking(move || ends_with_user(&data, &user, &chat, &message))
+        .await
+        .ok()
+        .flatten();
+    at.is_some() && now == at && mark.latest()
+}
+
 /// An engine answer being read.
 pub(crate) struct EngineBody {
     response: Option<reqwest::Response>,
@@ -1380,31 +1400,27 @@ impl FrontHost {
         "aborted".into()
     }
 
-    /// The last check before a call is dispatched ([`Host::confirm_call`], and again in
-    /// [`Host::execute_tool`]). A card answered after the client
-    /// left was checked when its answer arrived ([`Self::wait_after_leaving`]); the gate then awaits its own
-    /// target, binding and skill checks, and a newer turn, a newer message or a deleted chat during those must
-    /// still stop the call. So the transcript's position is read again and then, with no await after it, the
-    /// newest-turn mark. False: the hold is over (the turn is left) and the call must not run. A call that is
-    /// not held (its client is there, or it needed no card) has nothing to check.
+    /// Checks whether a held call (one whose card was answered after the client left) is still current
+    /// ([`Host::confirm_call`], [`Host::execute_tool`], and again in [`Self::run_tool`] after its local
+    /// branches right before the outbound execute bridge call). A card answered after the client left was
+    /// checked when its answer arrived ([`Self::wait_after_leaving`]); the gate and `run_tool` may then
+    /// await target, binding, skill, local-tool or grant checks, and a newer turn, a newer message or a
+    /// deleted chat during those must still stop the call. Within this check, the transcript position is
+    /// read and then, with no await between them, the newest-turn mark is read; core's `turnFence`
+    /// backstops the remaining outbound HTTP send window. False: the hold is over (the turn is left) and
+    /// the call must not run. A call that is not held (its client is there, or it needed no card) has
+    /// nothing to check.
     async fn held_call_current(&self) -> bool {
         if !*self.hold.borrow() {
             return true;
         }
-        // noevia-rs#566: without core's turn fence the call could not be refused in flight, so it is not run.
-        let current = match self.answers.clone().filter(|_| self.turn_fence.is_some()) {
-            Some((chat, message, at, mark)) => {
-                let (data, user) = (self.data_dir.clone(), self.user.clone());
-                let now = tokio::task::spawn_blocking(move || {
-                    ends_with_user(&data, &user, &chat, &message)
-                })
-                .await
-                .ok()
-                .flatten();
-                at.is_some() && now == at && mark.latest()
-            }
-            None => false,
-        };
+        let current = held_answers_current(
+            &self.data_dir,
+            &self.user,
+            self.answers.as_ref(),
+            self.turn_fence.is_some(),
+        )
+        .await;
         if !current {
             self.hold.send_replace(false);
         }
@@ -2561,6 +2577,11 @@ impl FrontHost {
                 run.edit_target.clone().map_or(JValue::Null, js::s),
             ),
         ];
+        // noevia#3002: re-check after any awaits in the local-tool or grant branches above, right before
+        // the outbound execute call, so a superseding turn or transcript write during that window stops here.
+        if !self.held_call_current().await {
+            return Ran::Aborted;
+        }
         // noevia-rs#566: every call carries core's turn fence when the turn has one (core refuses a write in a fenced
         // chat without it, up to its outbound write). A call a card answered after the client left is `held`, with
         // the time it was approved: core refuses it without both; [`Self::held_call_current`] already stopped one
@@ -3193,6 +3214,43 @@ mod tests {
         );
         assert_eq!(*renewed_for.lock().unwrap(), ["T1", "T2"]);
         assert_eq!(current.lock().unwrap().as_deref(), Some("T3"));
+    }
+
+    /// noevia#3002: `held_call_current` rejects a held call when a newer `TurnMark` has been taken
+    /// for the same `(user, chat)`, even while the transcript on disk still ends at `at`.
+    #[tokio::test]
+    async fn held_answers_current_rejects_stale_turn_mark_with_unchanged_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = "11111111-2222-4333-8444-555555555555";
+        std::fs::create_dir_all(server_projects::store::user_dir(dir.path(), user).unwrap())
+            .unwrap();
+        let chat = "qa-chat-held-mark";
+        let msg = "delete the draft";
+        let history = vec![js::obj([("role", js::s("user")), ("content", js::s(msg))])];
+        server_projects::transcript::write(
+            dir.path(),
+            user,
+            chat,
+            &history,
+            &server_projects::transcript::Base::Any,
+            None,
+        )
+        .unwrap();
+        let at = ends_with_user(dir.path(), user, chat, msg);
+        assert_eq!(at, Some(1));
+        let old = TurnMark::start(user, chat);
+        let answers = (chat.to_string(), msg.to_string(), at, Arc::clone(&old));
+        assert!(held_answers_current(dir.path(), user, Some(&answers), true).await);
+        // Without a turn fence, even a current mark is refused.
+        assert!(!held_answers_current(dir.path(), user, Some(&answers), false).await);
+        // A newer turn takes a mark without touching the transcript: `ends_with_user` still matches `at`,
+        // yet `mark.latest()` rejects the old held call.
+        let newer = TurnMark::start(user, chat);
+        assert_eq!(ends_with_user(dir.path(), user, chat, msg), at);
+        assert!(!held_answers_current(dir.path(), user, Some(&answers), true).await);
+        // Even after the newer turn ends, the older mark stays stale.
+        drop(newer);
+        assert!(!held_answers_current(dir.path(), user, Some(&answers), true).await);
     }
 
     #[test]
