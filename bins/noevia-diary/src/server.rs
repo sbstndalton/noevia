@@ -108,6 +108,8 @@ pub struct App {
     pub sessions: Arc<crate::exchange::Sessions>,
     /// Diary S3 (`DIARY_RUST_INDEX_SUPPORT=1`): native `INDEX.md` support and batched recovery.
     pub index_support: bool,
+    /// Diary S4 (`DIARY_RUST_WORKSPACE_OPS=1`): native workspace trash, ops & ZIP import.
+    pub workspace_ops: bool,
 }
 
 impl App {
@@ -142,12 +144,19 @@ impl App {
             exchange: std::sync::OnceLock::new(),
             sessions: Arc::default(),
             index_support: false,
+            workspace_ops: false,
         }
     }
 
     /// Diary S3 (`DIARY_RUST_INDEX_SUPPORT=1`): native `INDEX.md` support and batched recovery.
     pub fn with_index_support(mut self, on: bool) -> Self {
         self.index_support = on;
+        self
+    }
+
+    /// Diary S4 (`DIARY_RUST_WORKSPACE_OPS=1`): native workspace trash, ops, and ZIP import.
+    pub fn with_workspace_ops(mut self, on: bool) -> Self {
+        self.workspace_ops = on;
         self
     }
 }
@@ -332,7 +341,7 @@ pub(crate) fn storage_header_ok(app: &App, headers: &HeaderMap, header_uid: &str
 
 /// The X-Cowork-Storage descriptor, when it decodes strictly (unpadded base64url, a JSON
 /// object). Err(()) means "Python's lenient decoder might read it differently": decline.
-fn strict_descriptor(raw: &str) -> Result<Option<serde_json::Map<String, Value>>, ()> {
+pub(crate) fn strict_descriptor(raw: &str) -> Result<Option<serde_json::Map<String, Value>>, ()> {
     if raw.is_empty() || raw.len() > MAX_STORAGE_HEADER_LEN {
         return Ok(None);
     }
@@ -591,9 +600,32 @@ pub async fn handle(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     }
     let verify = flag(&headers, VERIFY_HEADER);
     let r = route(&parts.method, &path);
+    let ws_route = if app.workspace_ops {
+        crate::workspace_ops::match_route(&parts.method, &path)
+    } else {
+        None
+    };
+    // For POST /api/workspace-import with non-hashed Content-Type (e.g. application/zip), keep
+    // the stream unbuffered so workspace_ops enforces its strict 32 MiB streaming cap directly.
+    let ws_stream_import = matches!(ws_route, Some(crate::workspace_ops::WorkspaceRoute::Import))
+        && !(verify && assertion::body_is_hashed(&header(&headers, "content-type")));
     // The body is read once, bounded by Python's MAX_SIGNED_BODY: for a write, and for any request
     // this side verifies (its hash is signed).
-    let bytes = if verify || r.is_some_and(Route::write) {
+    let mut stream_body: Option<Body> = None;
+    let bytes = if ws_stream_import {
+        stream_body = Some(body);
+        None
+    } else if verify
+        || r.is_some_and(Route::write)
+        || matches!(
+            ws_route,
+            Some(
+                crate::workspace_ops::WorkspaceRoute::TrashChange
+                    | crate::workspace_ops::WorkspaceRoute::Ops
+                    | crate::workspace_ops::WorkspaceRoute::Import
+            )
+        )
+    {
         match axum::body::to_bytes(body, MAX_BODY).await {
             Ok(b) => Some(b),
             // TenantAssertionMiddleware's 413; without verification, Python's to answer.
@@ -628,6 +660,23 @@ pub async fn handle(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     } else {
         flag(&headers, ASSERTED_HEADER)
     };
+    if let Some(wr) = ws_route {
+        let mut resp = crate::workspace_ops::handle_server(
+            &app,
+            wr,
+            &query,
+            &headers,
+            asserted,
+            bytes,
+            stream_body,
+        )
+        .await;
+        if verified {
+            resp.headers_mut()
+                .insert(VERIFIED_HEADER, axum::http::HeaderValue::from_static("1"));
+        }
+        return resp;
+    }
     let backup = parts.method == Method::POST && path == "/api/storage-backup";
     let mut resp = serve(app, r, backup, query, headers, bytes, asserted).await;
     if verified {
@@ -1234,7 +1283,11 @@ fn resolve_tenant(
 /// `_storage_credential`'s refusals of a descriptor (400 "invalid storage descriptor"): a remote
 /// descriptor's `secretRef` not a string of 32 lowercase hex digits (or empty), or, with a tenant
 /// key, a truthy `secret` that does not match it.
-fn descriptor_ok(app: &App, header_uid: &str, d: &serde_json::Map<String, Value>) -> bool {
+pub(crate) fn descriptor_ok(
+    app: &App,
+    header_uid: &str,
+    d: &serde_json::Map<String, Value>,
+) -> bool {
     let remote = matches!(
         d.get("kind").and_then(Value::as_str),
         Some("nextcloud" | "webdav" | "s3")

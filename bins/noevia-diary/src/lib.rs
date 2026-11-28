@@ -22,6 +22,7 @@ pub mod server;
 pub mod storage_gate;
 pub mod tenant_delete;
 pub mod workspace;
+pub mod workspace_ops;
 pub mod write;
 pub mod writes;
 

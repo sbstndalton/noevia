@@ -38,6 +38,10 @@ diary-index-transform = { path = "../../crates/diary-index-transform" }
 s3-sign = { path = "../../crates/s3-sign" }
 diary-storage-backoff = { path = "../../crates/diary-storage-backoff" }
 diary-backup-run = { path = "../../crates/diary-backup-run" }
+diary-workspace-rules = { path = "../../crates/diary-workspace-rules" }
+diary-workspace-transaction = { path = "../../crates/diary-workspace-transaction" }
+diary-workspace-import-apply = { path = "../../crates/diary-workspace-import-apply" }
+workspace-restore-verify = { path = "../../crates/workspace-restore-verify" }
 
 [dev-dependencies]
 tempfile = "3"
