@@ -160,6 +160,11 @@ body { margin: 0; background: var(--bg); }
 /* #2601: a page found by the sidebar search shows its Space after the title, clipped to a third of the row. */
 .sidebar .side-page .sidebar-label { flex: 1 1 auto; min-width: 0; }
 .sidebar .side-page .side-page-space { flex: 0 1 auto; max-width: 38%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-faint); font-size: var(--text-caption); }
+/* #2953: a file found by its text shows the words around the match under its name, two lines at most. */
+.sidebar .side-file.has-excerpt { align-items: flex-start; padding-block: 7px; }
+.sidebar .side-file .side-file-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; text-align: start; }
+.sidebar .side-file .side-file-text .sidebar-label { flex: 0 0 auto; }
+.sidebar .side-file .side-file-excerpt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; white-space: normal; color: var(--text-faint); font-size: var(--text-caption); line-height: 1.35; }
 
 .pinned {
   display: flex; align-items: center; gap: 10px;

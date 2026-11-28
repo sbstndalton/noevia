@@ -42,6 +42,7 @@ export const FR_FR: Catalogue = {
   'sidebar.files': "Fichiers",
   'sidebar.fileInProject': "{name}, dans {project}",
   'sidebar.searchPagesTruncated': "La recherche de pages peut être incomplète. Affinez la recherche pour voir plus de résultats.",
+  'sidebar.searchFilesTruncated': "La recherche dans les fichiers peut être incomplète. Affinez la recherche pour voir plus de résultats.",
   'sidebar.searchResults.one': "{count} résultat",
   'sidebar.searchResults.other': "{count} résultats",
   'sidebar.showPinned': "Afficher les éléments épinglés",

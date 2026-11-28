@@ -42,6 +42,7 @@ export const DE_DE: Catalogue = {
   'sidebar.files': "Dateien",
   'sidebar.fileInProject': "{name}, in {project}",
   'sidebar.searchPagesTruncated': "Die Seitensuche ist möglicherweise unvollständig. Die Suche eingrenzen, um mehr Treffer zu sehen.",
+  'sidebar.searchFilesTruncated': "Die Dateisuche ist möglicherweise unvollständig. Die Suche eingrenzen, um mehr Treffer zu sehen.",
   'sidebar.searchResults.one': "{count} Ergebnis",
   'sidebar.searchResults.other': "{count} Ergebnisse",
   'sidebar.showPinned': "Angeheftete anzeigen",

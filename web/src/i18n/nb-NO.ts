@@ -42,6 +42,7 @@ export const NB_NO: Catalogue = {
   'sidebar.files': "Filer",
   'sidebar.fileInProject': "{name}, i {project}",
   'sidebar.searchPagesTruncated': "Sidesøket kan være ufullstendig. Snevre inn søket for å se flere treff.",
+  'sidebar.searchFilesTruncated': "Filsøket kan være ufullstendig. Snevre inn søket for å se flere treff.",
   'sidebar.searchResults.one': "{count} resultat",
   'sidebar.searchResults.other': "{count} resultater",
   'sidebar.showPinned': "Vis festede",

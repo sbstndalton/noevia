@@ -42,6 +42,7 @@ export const NL_NL: Catalogue = {
   'sidebar.files': "Bestanden",
   'sidebar.fileInProject': "{name}, in {project}",
   'sidebar.searchPagesTruncated': "Zoeken in pagina’s is mogelijk onvolledig. Verfijn de zoekopdracht om meer resultaten te zien.",
+  'sidebar.searchFilesTruncated': "Zoeken in bestanden is mogelijk onvolledig. Verfijn de zoekopdracht om meer resultaten te zien.",
   'sidebar.searchResults.one': "{count} resultaat",
   'sidebar.searchResults.other': "{count} resultaten",
   'sidebar.showPinned': "Vastgezette items tonen",
