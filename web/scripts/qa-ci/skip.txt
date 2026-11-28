@@ -1,0 +1,230 @@
+# Browser QA scripts the CI job does not run, one per line: <script>.cjs <reason>.
+# A script not named here runs on every pull request (scripts/qa-ci/run.cjs). Keep the reason true: a script
+# that needs something CI cannot give is listed here, never dropped silently; run.cjs fails on an entry whose script is gone.
+# To try a listed script anyway: the manual run (Actions -> Browser QA -> Run workflow) takes any script name.
+
+api-contract-268.cjs compares two builds (QA_BASE_DIST and QA_BRANCH_DIST): the job builds once
+app-passwords.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+browser-service-live.cjs live script: needs a real model, service or account that CI cannot give
+chat-context.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+claude-code-e2e.cjs live script: needs a real model, service or account that CI cannot give
+composer-434.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+composer-mode-catalogue.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+connect-device.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+create-dialog-files-687.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+customise-footer-i18n.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+data-export.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+dav-clients.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+dav-interop.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+dav-obsidian.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+dav.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+deepseek-e2e.cjs live script: needs a real model, service or account that CI cannot give
+device-approval-555.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+diary-append-http.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+diary-append-ui.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+diary-connector.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+diary-fixture.cjs library for other scripts, not a script
+diary-live.cjs live script: needs a real model, service or account that CI cannot give
+diary-recovery-http.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+docling-storage-path.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+docx.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+drive-tools-live.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+fake-google.cjs library for other scripts, not a script
+folder-import-1805.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+fresh-project-edit-659.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+google-drive.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+instruction-skills-http.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+laya-chat-smoke.cjs live script: needs a real model, service or account that CI cannot give
+live-bugs-1167-1173-1174-1175.cjs live script: needs a real model, service or account that CI cannot give
+live-bugs-960-962.cjs live script: needs a real model, service or account that CI cannot give
+live-r2-562-567.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+live-stats.cjs live script: needs a real model, service or account that CI cannot give
+llamacpp-http.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+load-perf.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+mcp-directory-http.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+mcp-internal-http.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+mobile-surfaces.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+model-context-http.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+model-hardware-http.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+models-state-fixture.cjs library for other scripts, not a script
+mtp-artifact-http.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+mtp.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+native-live.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+nav.cjs library for other scripts, not a script
+notifications.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+offsite-backup.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+onboarding.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+passkey-rename.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+pdf-reduce.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+personalization.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+phone-composer-527.cjs compares two builds (QA_BASE_DIST and QA_BRANCH_DIST): the job builds once
+pi-bridge-e2e.cjs live script: needs a real model, service or account that CI cannot give
+project-edit-upload-648.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+project-file-by-name-642.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+projects-empty.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+provenance-policy-769.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+qa-locale.cjs library for other scripts, not a script
+qwen-code-e2e.cjs live script: needs a real model, service or account that CI cannot give
+reasoning.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+reload-mid-reply-679.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+restore-http.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+sources-panel-lib.cjs library for other scripts, not a script
+spaces-harness.cjs library for other scripts, not a script
+storage-load.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+supervision-after-write-658.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+theme-cards-phone-630.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+tool-catalogue-placement.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+tool-scope-http.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+ui-batch-harness.cjs library for other scripts, not a script
+upload-readability-577.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+usage-http.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+web-fixes-lib.cjs library for other scripts, not a script
+wizard-backup.cjs starts the real noevia-core server (server/index.cjs) with its native dependencies and a data directory, or a Python service: needs a real backend
+
+# Found by the first CI run (run 43659959546, main + this job): fails on current main, or is not hermetic (manual run 43667449147 evaluated the ones the first run did not reach). They are stale or need other things, not
+# CI fixes: tracked in one issue; fix a script, then delete its line here and it runs on every pull request.
+admin-user-actions.cjs fails on main: Error: Expected alert containing Single-use invitation (expires in 24 hours) was created
+appearance-system.cjs fails on main: times out waiting for getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Appearance & language', exact: true })
+autotune-kv-policy-1057.cjs fails on main: times out waiting for getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Models & routing' })
+autotune-long-mode-1079.cjs fails on main: times out waiting for getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Models & routing' })
+autotune-poll-ordering.cjs reads ../dist, not QA_DIST
+browser-executor.cjs requires ../server/browser-executor.cjs: the old in-repo server directory, which this repository does not have
+byte-plural-653.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+card-names-2487.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+chat-framing-destination-810.cjs fails on main: FAIL AssertionError [ERR_ASSERTION]: p-old: picker hides Synthetic code project
+chat-metadata-recovery.cjs fails on main: AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value: 
+code-access-flash-450.cjs fails on main: times out waiting for locator('.coding-checking') to be visible
+code-header-inset-651.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+code-layout-1629-1630.cjs fails on main: times out waiting for locator('.coding-project-picker') to be visible
+code-mode.cjs fails on main: times out waiting for getByText('OpenCode 1.18.31') to be visible
+code-plugins-initial-tab.cjs fails on main: times out waiting for getByRole('navigation', { name: 'Coding navigation' }).getByRole('button', { name: 'Plugins' })
+code-request-ordering.cjs fails on main: times out waiting for getByText('Finished') to be visible
+code-task-badges-1156-1157.cjs fails on main: FAIL unaccepted finished task badge: Finished
+connector-drive-ordering.cjs fails on main: times out waiting for getByRole('dialog', { name: 'Settings', exact: true }).getByRole('button', { name: 'Connectors', exact: true })
+coworkers-2446.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+decision-reset-1765.cjs models-state-fixture.cjs: noevia-core's rerank-settings.cjs no longer exports createRerankSettings
+decision-setup-1804.cjs models-state-fixture.cjs: noevia-core's rerank-settings.cjs no longer exports createRerankSettings
+diary-editor.cjs fails on main: times out waiting for getByRole('region', { name: 'Markdown workspace' }).getByText('1 matches · 3 files checked', { exact: true }) to be
+diary-files-424-1154.cjs fails on main: times out waiting for locator('#diary-draft') to be visible
+diary-graph-prototype.cjs exits 0 but prints no pass line the runner can recognise (add a PASS line at its end)
+diary-hidden-view.cjs exits 0 but prints no pass line the runner can recognise (add a PASS line at its end)
+diary-not-in-chat-1635.cjs fails on main: times out waiting for getByRole('button', { name: 'Code', exact: true })
+diary-phone-layout-637.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+diary-retry-file-list-1198.cjs fails on main: times out waiting for locator('#diary-draft') to be visible
+diary-storage-throttle-1168.cjs fails on main: times out waiting for locator('#diary-draft') to be visible
+features.cjs fails on main: AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value: 
+fit-to-viewport.cjs fails on main: times out waiting for getByRole('dialog', { name: 'Navigation' }).getByRole('button', { name: 'Code', exact: true })
+folder-picker-ordering.cjs fails on main: times out waiting for getByRole('button', { name: 'Link folder', exact: true })
+free-chat-mode-row-1595.cjs fails on main: times out waiting for locator('.composer-mode-harness').first() to be visible
+french-wording-652.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+general-settings.cjs fails on main: times out waiting for getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Appearance & language', exact: true }) to be
+german-page-606-610.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+header-container-parity.cjs fails on main: header-container-parity: 7 configs in /home/runner/work/noevia-web/noevia-web/qa-shots-ci/header-container-parity; findings=4
+heading-focus-2486.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+i18n-locale.cjs fails on main: times out waiting for getByRole('radiogroup', { name: 'Sitzungsmodus' }) to be visible
+icon-tones-1623.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+inference-health-1856.cjs models-state-fixture.cjs: noevia-core's rerank-settings.cjs no longer exports createRerankSettings
+inference-health-1861.cjs models-state-fixture.cjs: noevia-core's rerank-settings.cjs no longer exports createRerankSettings
+inference-machines-1638.cjs models-state-fixture.cjs: noevia-core's rerank-settings.cjs no longer exports createRerankSettings
+inference-machines-1840.cjs models-state-fixture.cjs: noevia-core's rerank-settings.cjs no longer exports createRerankSettings
+inference-machines-1841.cjs models-state-fixture.cjs: noevia-core's rerank-settings.cjs no longer exports createRerankSettings
+inference-machines-1854.cjs models-state-fixture.cjs: noevia-core's rerank-settings.cjs no longer exports createRerankSettings
+inference-machines-tune-1880.cjs models-state-fixture.cjs: noevia-core's rerank-settings.cjs no longer exports createRerankSettings
+inspector-sources-586.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+instruction-skills-conflict.cjs requires ../server/instruction-skills.cjs: the old in-repo server directory, which this repository does not have
+lazy-app.cjs fails on main: times out waiting for getByRole('status').filter({ hasText: 'Loading Settings…' }) to be visible
+library-orphan-apply-1036.cjs fails on main: times out waiting for getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Models & routing' })
+locale-600-603.cjs fails on main: times out waiting for locator('[data-stat="total"] dd') to be visible
+locale-613-616-620.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+locale-615-626-628.cjs requires ../server/mcp-toolbox-manifest.cjs: the old in-repo server directory, which this repository does not have
+locale-640-645.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+locale-second-browser-635.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+logo-header.cjs needs an output-dir argument (not a stand-alone check)
+main-landmark-553.cjs exits 0 but prints no pass line the runner can recognise (add a PASS line at its end)
+managed-diary.cjs fails on main: times out waiting for locator('.diary-backup-status').getByRole('button', { name: 'Preview import into noevia' })
+markdown-fidelity.cjs starts its own Chrome from a macOS path
+mcp-status.cjs fails on main: times out waiting for getByRole('dialog', { name: 'Settings' }).getByRole('heading', { name: /Connected tools · Not configured — set MCP_
+mobile-audit.cjs starts its own Chrome from a macOS path
+mobile-overflow-530.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+mobile-populated.cjs fails on main: times out waiting for locator('.sidebar').getByRole('button', { name: 'Projects', exact: true }).first()
+mobile-viewport.cjs fails on main: times out waiting for getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Appearance & language', exact: true })
+model-card-labels.cjs fails on main: times out waiting for locator('.model-manager-page').getByRole('article', { name: 'Fast-Model' }).getByRole('button', { name: 'Hide details
+models-autotune.cjs fails on main: AssertionError [ERR_ASSERTION]: Laya must not offer a Delete action 
+models-decision-row-1796.cjs models-state-fixture.cjs: noevia-core's rerank-settings.cjs no longer exports createRerankSettings
+models-discover-estimate-reason-1159.cjs fails on main: times out waiting for getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Models & routing' })
+models-embedding-state-1795.cjs models-state-fixture.cjs: noevia-core's rerank-settings.cjs no longer exports createRerankSettings
+models-guided.cjs exits 0 but prints no pass line the runner can recognise (add a PASS line at its end)
+models-idle-unload-1863.cjs times out and fails on main: models-idle-unload-1863: 2000 px light: the card shows the 30 minute default
+models-installed-initial-state.cjs fails on main: times out waiting for locator('.mm-summary').getByText('1 model · loaded: Synthetic-9B-Q5', { exact: true }) to be visible
+models-locale-587.cjs fails on main: times out waiting for locator('.model-manager-page').getByRole('tab', { name: 'Deine Modelle', exact: true })
+models-locale-592-598.cjs fails on main: times out waiting for locator('.model-manager-page').getByRole('tab', { name: 'Entdecken', exact: true })
+models-page-1660.cjs fails on main: FAIL #1662 overview rows line up: one column of pills, inline controls, no empty block under the last row: 25px of empty card under the last row
+models-reranker-overflow-2114.cjs models-state-fixture.cjs: noevia-core's rerank-settings.cjs no longer exports createRerankSettings
+models-size-fallback-1088.cjs fails on main: times out waiting for getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Models & routing' })
+models-sleeping-1761.cjs models-state-fixture.cjs: noevia-core's rerank-settings.cjs no longer exports createRerankSettings
+models-states-2238-2239.cjs requires server/model-assignments.cjs, which noevia-core main does not have
+models-switches-1665-1666-1667.cjs models-state-fixture.cjs: noevia-core's rerank-settings.cjs no longer exports createRerankSettings
+models-tablet-width-2121.cjs models-state-fixture.cjs: noevia-core's rerank-settings.cjs no longer exports createRerankSettings
+models-tune-discover-1158-1159-1160.cjs fails on main: times out waiting for getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Models & routing' })
+native-calibration.cjs fails on main: times out waiting for getByRole('button', { name: 'Models & routing' })
+native-model-picker.cjs fails on main: times out waiting for getByRole('button', { name: 'Choose model' }).filter({ hasText: 'Auto (Fast/Smart)' }) to be visible
+nextcloud-signin-1427.cjs fails on main: times out waiting for getByRole('dialog', { name: 'Settings', exact: true }).getByRole('button', { name: 'Diary & storage', exact: true }
+ordered-ui-loads.cjs fails on main: times out waiting for getByPlaceholder('Corpus folder')
+phone-declutter-510.cjs fails on main: first failed check: tier2 390x844: Chat/Cowork switch still reachable
+phone-drawer-mode-switch-2461.cjs fails on main: FAIL phone-drawer-mode-switch-2461: 375 px light: the open drawer's mode switch is drawn inside its track, clear of the header controls
+phone-drawer-settings.cjs fails on main: page.evaluate: TypeError: Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'.
+phone-preview-views-650.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+plugins-remove-errors-861.cjs fails on main: times out waiting for getByRole('radio', { name: 'Plugins' })
+prefs-cache-905.cjs requires ../server/spa-routes.cjs: the old in-repo server directory, which this repository does not have
+projects-library.cjs fails on main: times out waiting for locator('.sidebar').getByRole('button', { name: 'Projects', exact: true }).first()
+remaining-english-624.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+route-fallback-cause-1070.cjs fails on main: first failed check: summary still says which router answered
+routing-modes-778.cjs requires server/approvals.cjs, which noevia-core main does not have
+safari-mobile-layout-1314.cjs fails on main: times out waiting for locator('.save-error-storage').locator('.save-error-list')
+settings-admin-deeplink-focus.cjs fails on main: AssertionError [ERR_ASSERTION]: Tab must leave the temporary focus + actual - expected
+settings-back-loop.cjs fails on main: times out waiting for getByRole('dialog', { name: 'Settings', exact: true }).getByRole('button', { name: 'Models & routing', exact: true
+settings-i18n.cjs fails on main: times out waiting for getByRole('region', { name: 'Einstellungen', exact: true }) to be visible
+settings-nav-edge-and-summary-wrap.cjs fails on main: FAIL (3 finding(s))
+settings-navigation.cjs fails on main: times out waiting for getByRole('dialog', { name: 'Settings', exact: true }).getByRole('button', { name: 'Appearance & language', exact:
+settings-phone-preview-desktop.cjs fails on main: times out waiting for getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Appearance & language', exact: true }) to be
+shared-sidebar.cjs fails on main: times out waiting for getByRole('button', { name: 'Code', exact: true })
+sidebar-focus-undo.cjs fails on main: times out waiting for getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Your data & privacy', exact: true })
+sidebar-new-chat-1716.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+sidebar-reachability.cjs fails on main: AssertionError [ERR_ASSERTION]: 320x360 light: target unreachable or smaller than 44px: null {"ok":false,"rect":[122,21,192,32],"hit":""} at reach (qa/sidebar-reachabilit
+sidebar-search-nested-menu.cjs fails on main: AssertionError [ERR_ASSERTION]: the nested row's context menu must offer the same items as a top-level row: {"nestedItems":["Pin","Rename","Remove from project","Export c
+sidebar-surfaces-502.cjs fails on main: first failed check: editorial-dark-667x375: no redundant rectangular surface
+sources-header-count-1879.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+sources-typography-588.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+spaces-editor-2446.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+spaces-library-2446.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+spacing-rhythm.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+stopped-language-634.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+storage-accessibility.cjs fails on main: times out waiting for getByLabel('Nextcloud URL', { exact: true }) to be visible
+storage-login-849.cjs fails on main: FAIL #849 a: locator.waitFor: Timeout 8000ms exceeded.
+storage-login-check-770.cjs fails on main: times out waiting for getByRole('dialog', { name: 'Settings', exact: true }).getByRole('button', { name: 'Diary & storage', exact: true }
+tokens-per-second-661.cjs timed out after 240 s without printing anything in the first CI run (not hermetic, or hangs on main)
+tool-gate-shots.cjs starts its own Chrome from a macOS path
+toolbox-inapp-615.cjs requires ../server/mcp-toolbox-manifest.cjs: the old in-repo server directory, which this repository does not have
+ui-redo-951.cjs fails on main: times out waiting for locator('.settings-navigation').getByRole('button', { name: 'Appearance & language', exact: true })
+units-fr-636.cjs timed out after 240 s without printing anything (manual run 43667449147)
+unreadable-source-586.cjs timed out after 240 s without printing anything (manual run 43667449147)
+url-history.cjs requires ../server/static-files.cjs: the old in-repo server directory, which this repository does not have
+usage-view.cjs fails on main: the peak hour shows '14' where the script expects '2 pm' (the CI runner's clock format, or a real change: look)
+web-address-request-recovery.cjs fails on main: times out waiting for getByRole('dialog', { name: 'Settings', exact: true }).getByRole('button', { name: 'Appearance & language', exact: true })
+workspace-export.cjs fails on main: times out waiting for locator('.sidebar').getByRole('button', { name: 'Diary', exact: true })
+workspace-filters.cjs fails on main: times out waiting for locator('.sidebar').getByRole('button', { name: 'Diary', exact: true })
+workspace-import.cjs fails on main: times out waiting for locator('.sidebar').getByRole('button', { name: 'Diary', exact: true })
+workspace-mode-shape-503.cjs fails on main: times out waiting for getByRole('group', { name: 'Workspace mode', exact: true })
+workspace-preview.cjs stand-alone preview server that never exits (started by hand to look at the UI), not a check
+workspace-trash.cjs fails on main: times out waiting for locator('.sidebar').getByRole('button', { name: 'Diary', exact: true })
+spaces-hidden-2446.cjs slow (174 s in the first CI run): the default set must fit 15 minutes; run it with the manual run
+code-view-2599.cjs slow (120 s in the first CI run): the default set must fit 15 minutes; run it with the manual run
+settings-layout-1612-1614.cjs slow (109 s in the first CI run): the default set must fit 15 minutes; run it with the manual run
+experimental-fixture.cjs stand-alone fixture server that never exits (started by hand to look at the UI), not a check
+
+# Found by the full runs of the first push to this job (runs 43667446691, 43671104646): too slow for the 15-minute job, or failed once in the full run.
+routing-refresh-note-1857.cjs slow (90 s in a full run): the default set must fit 15 minutes; run it with the manual run
+project-cards-1542-1626.cjs slow (82 s in a full run): the default set must fit 15 minutes; run it with the manual run
+sidebar-focus-strip-1721.cjs slow (77 s in a full run): the default set must fit 15 minutes; run it with the manual run
+two-tabs-restored-chat-2691.cjs slow (over 67 s in a full run): the default set must fit 15 minutes; run it with the manual run
+locale-617-619.cjs passes alone (manual run 43667449147) but failed once in a full run: "#618 German: Settings > features is translated" got 'Features' (order or load dependent: look)

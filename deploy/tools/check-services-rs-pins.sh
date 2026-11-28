@@ -16,6 +16,33 @@ tree="${1:?assembled tree}"; lock="${2:?lock file}"; base="${3:-}"
 val() { sed -n "s/^$1=//p" "$2" | tail -1; }
 fail() { echo "::error::$*"; exit 1; }
 
+# Monorepo layout (NOEVIA_LAYOUT=monorepo): the lock pins no Rust ref. The five sidecar Dockerfiles must still
+# agree on ONE noevia-rs ref and checksum, and with GIT_DIR or a checkout at hand (NOEVIA_REPO, default the
+# current directory) that ref must be in the history of HEAD (an imported noevia-rs commit).
+if [ "$(val NOEVIA_LAYOUT "$lock")" = monorepo ]; then
+  for k in NOEVIA_RS_REF NOEVIA_RS_SHA256 NOEVIA_SERVICES_RS_REF NOEVIA_SERVICES_RS_SHA256; do
+    [ -z "$(val "$k" "$lock")" ] || fail "monorepo layout: release/versions.lock must not pin $k"
+  done
+  want_ref=""; want_sum=""
+  for svc in model-manager ocr diary docling laya; do
+    df="$tree/services/$svc/Dockerfile"
+    [ -f "$df" ] || fail "services/$svc/Dockerfile missing from the assembled tree"
+    r="$(sed -n 's/^ARG NOEVIA_RS_REF=//p' "$df")"; s="$(sed -n 's/^ARG NOEVIA_RS_SHA256=//p' "$df")"
+    [[ "$r" =~ ^[0-9a-f]{40}$ && "$s" =~ ^[0-9a-f]{64}$ ]] || fail "services/$svc/Dockerfile has no 40-hex NOEVIA_RS_REF and 64-hex NOEVIA_RS_SHA256"
+    [ -n "$want_ref" ] || { want_ref="$r"; want_sum="$s"; }
+    [ "$r" = "$want_ref" ] && [ "$s" = "$want_sum" ] || fail "services/$svc/Dockerfile noevia-rs pin differs from the other sidecars ($want_ref)"
+  done
+  repo="${NOEVIA_REPO:-.}"
+  if git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
+    git -C "$repo" merge-base --is-ancestor "$want_ref" HEAD 2>/dev/null \
+      || fail "the sidecars' noevia-rs pin $want_ref is not in this repo's history (fetch with full history)"
+    git -C "$repo" cat-file -e "$want_ref:Cargo.toml" 2>/dev/null \
+      || fail "the sidecars' noevia-rs pin $want_ref is not a noevia-rs commit"
+  fi
+  echo "services Dockerfile rs pins agree ($want_ref, monorepo layout)"
+  exit 0
+fi
+
 rs_ref=$(val NOEVIA_RS_REF "$lock"); rs_sum=$(val NOEVIA_RS_SHA256 "$lock")
 s_ref=$(val NOEVIA_SERVICES_RS_REF "$lock"); s_sum=$(val NOEVIA_SERVICES_RS_SHA256 "$lock")
 

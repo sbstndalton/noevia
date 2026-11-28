@@ -1,0 +1,27 @@
+'use strict';
+// #398: the create/edit project name fields silently let a user type past what the server keeps;
+// both server call sites (the project create and the config route) truncate to 120 characters and
+// are the Rust front's since #2191. The fix adds a client-side maxLength/counter reading the same
+// cap; these tests pin that one JSON file (project-limits.json) is the only place the number 120 is
+// allowed to live, which src/project-limits.ts gives the UI, and that Node keeps no copy of it.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { nameMaxLength } = require('../contracts/project-limits.json');
+
+test('project-limits.json defines the 120-character cap the #398 fix reads on both client and server', () => {
+  assert.equal(nameMaxLength, 120);
+});
+
+test('projects.cjs keeps no copy of the name cap: the Rust front cuts project names', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'projects.cjs'), 'utf8');
+  assert.doesNotMatch(src, /slice\(0, 120\)/, 'the literal 120 must not reappear once the shared constant exists');
+  assert.doesNotMatch(src, /function createProject\b/);
+});
+
+test('the client reads the identical JSON file (src/project-limits.ts), so the dialogs cannot drift from the server cap', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../src/project-limits.ts'), 'utf8');
+  assert.match(src, /project-limits\.json/);
+  assert.match(src, /PROJECT_NAME_MAX_LENGTH/);
+});

@@ -1,0 +1,26 @@
+[package]
+name = "replay"
+version = "0.1.0"
+description = "Replay a recorded noevia HTTP contract corpus against a server and diff the answers (full-Rust migration M0)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "replay"
+path = "src/main.rs"
+
+[dependencies]
+httparse = "1"
+chrono = "0.4"
+serde_json = "1"
+sha2 = "0.10"
+rustix = { version = "1", features = ["fs", "process", "net"] }
+tempfile = "3"
+
+[dev-dependencies]
+server-projects = { path = "../../crates/server-projects" }

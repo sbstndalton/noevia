@@ -1,0 +1,96 @@
+{
+  "v": 1,
+  "seq": 31,
+  "request": {
+    "method": "GET",
+    "path": "/api/workspace",
+    "query": [],
+    "headers": {
+      "accept": "application/json, text/event-stream",
+      "cookie": "cowork_session=<secret:3>; cowork_csrf=<secret:4>",
+      "origin": "<origin>",
+      "user-agent": "node"
+    },
+    "body": {
+      "kind": "empty"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store",
+      "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+      "content-type": "application/json",
+      "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), hid=(), midi=(), magnetometer=(), gyroscope=(), accelerometer=()",
+      "referrer-policy": "same-origin",
+      "strict-transport-security": "max-age=15552000",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "x-noevia-api": "1"
+    },
+    "body": {
+      "kind": "json",
+      "json": {
+        "projects": [
+          {
+            "id": "<id:3>",
+            "name": "Synthetic project",
+            "goal": "Contract corpus",
+            "instructions": "Answer very briefly.",
+            "pinned": false,
+            "archived": false,
+            "sourceFolders": [],
+            "memories": [],
+            "files": [
+              {
+                "name": "notes.md",
+                "textRef": "<id:4>",
+                "chars": 36
+              }
+            ],
+            "model": "synthetic-chat-model",
+            "routing": "auto",
+            "modes": [
+              "chat"
+            ],
+            "toolboxes": [
+              "core"
+            ],
+            "toolsMode": "auto",
+            "chats": [],
+            "createdAt": "<ts>",
+            "updatedAt": "<ts>",
+            "instructionSkills": {},
+            "assets": [
+              {
+                "id": "<id:5>",
+                "name": "pixel.png",
+                "mime": "image/png",
+                "bytes": 70
+              },
+              {
+                "id": "<id:6>",
+                "name": "loose.gif",
+                "mime": "image/gif",
+                "bytes": 12
+              },
+              {
+                "id": "<id:7>",
+                "name": "a,,7",
+                "mime": "image/webp",
+                "bytes": 70
+              },
+              {
+                "id": "<id:8>",
+                "name": "two-byte.png",
+                "mime": "image/png",
+                "bytes": 4
+              }
+            ]
+          }
+        ],
+        "freeChats": []
+      }
+    }
+  }
+}

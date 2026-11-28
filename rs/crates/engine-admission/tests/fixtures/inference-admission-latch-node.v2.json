@@ -1,0 +1,3020 @@
+{
+ "version": 2,
+ "recordedFrom": "core e63e349cd27f08707cc83d8c09ea164611ee94c2 server/inference-admission-lease.cjs (createAdmissionRoutes over loopback HTTP)",
+ "node": "v22.23.3",
+ "ttlMs": 80,
+ "settleMs": 150,
+ "gateWaitMs": 3000,
+ "sessions": {
+  "own": {
+   "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "incarnation": 1
+  },
+  "other": {
+   "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "incarnation": 1
+  }
+ },
+ "scenarios": [
+  {
+   "name": "engine-gate-grant-renew-release",
+   "spec": {
+    "gate": {
+     "header": "abc123"
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "release",
+     0
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80,
+      "headers": {
+       "x-noevia-lease": "abc123"
+      }
+     },
+     "holds": [
+      "enter",
+      "gate m 120000"
+     ],
+     "open": 1
+    },
+    {
+     "op": "renew",
+     "status": 200,
+     "body": {
+      "ttlMs": 80
+     },
+     "holds": [],
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [
+      "gate-release",
+      "leave"
+     ],
+     "open": 0
+    },
+    {
+     "op": "renew",
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "engine-gate-not-renewed-expires",
+   "spec": {
+    "gate": {
+     "header": "abc123"
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ],
+    [
+     "wait",
+     250
+    ],
+    [
+     "renew",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80,
+      "headers": {
+       "x-noevia-lease": "abc123"
+      }
+     },
+     "holds": [
+      "enter",
+      "gate m 120000"
+     ],
+     "open": 1
+    },
+    {
+     "op": "wait",
+     "holds": [
+      "gate-release",
+      "leave"
+     ],
+     "open": 0
+    },
+    {
+     "op": "renew",
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "engine-no-gate-budget-ok",
+   "spec": {},
+   "schedule": [
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "enter",
+      "budget m"
+     ],
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [
+      "leave"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "engine-no-gate-over-budget",
+   "spec": {
+    "budget": {
+     "status": 409,
+     "publicMessage": "Over the inference budget.",
+     "code": "overBudget"
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "model": "big"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "Over the inference budget.",
+      "code": "overBudget"
+     },
+     "hdr": {
+      "code": "overBudget"
+     },
+     "holds": [
+      "enter",
+      "budget big",
+      "leave"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "engine-gate-refusal-kept",
+   "spec": {
+    "gate": {
+     "refuse": {
+      "status": 409,
+      "publicMessage": "The engine is switching models.",
+      "code": "engine_busy"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "The engine is switching models.",
+      "code": "engine_busy"
+     },
+     "hdr": {
+      "code": "engine_busy"
+     },
+     "holds": [
+      "enter",
+      "gate m 120000",
+      "leave"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "engine-gate-500-is-busy",
+   "spec": {
+    "gate": {
+     "refuse": {
+      "status": 500
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 503,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "holds": [
+      "enter",
+      "gate m 120000",
+      "leave"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "engine-maintenance-tuning-503",
+   "spec": {
+    "maintenance": {
+     "status": 503,
+     "message": "A model is being tuned."
+    },
+    "gate": {}
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 503,
+     "body": {
+      "error": "A model is being tuned."
+     },
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "engine-maintenance-other-busy",
+   "spec": {
+    "maintenance": {
+     "status": 409,
+     "message": "internal words"
+    },
+    "gate": {}
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "engine-caller-leaves-while-queued",
+   "spec": {
+    "gate": {
+     "wait": true
+    }
+   },
+   "schedule": [
+    [
+     "acquire-abort",
+     {
+      "model": "m"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire-abort",
+     "outcome": "gone",
+     "holds": [
+      "enter",
+      "gate m 120000",
+      "leave",
+      "gate-release"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "ask-without-model",
+   "spec": {},
+   "schedule": [
+    [
+     "acquire",
+     {}
+    ],
+    [
+     "acquire",
+     {
+      "model": ""
+     }
+    ],
+    [
+     "acquire",
+     {
+      "model": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "A model is required."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "A model is required."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "A model is required."
+     },
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "embedding-grant",
+   "spec": {
+    "gate": {}
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "model": "e",
+      "embedding": true
+     }
+    ],
+    [
+     "release",
+     0
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "enter"
+     ],
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [
+      "leave"
+     ],
+     "open": 0
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "embedding-invalid",
+   "spec": {},
+   "schedule": [
+    [
+     "acquire",
+     {
+      "model": "e",
+      "embedding": false
+     }
+    ],
+    [
+     "acquire",
+     {
+      "model": "e",
+      "embedding": true,
+      "role": "smart"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "Invalid embedding lease."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "Invalid embedding lease."
+     },
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "machine-turn",
+   "spec": {
+    "machine": {}
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "m1",
+      "model": "m"
+     }
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "ready",
+      "turn"
+     ],
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [
+      "turn-end"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "machine-moved",
+   "spec": {
+    "machine": {
+     "moved": true
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "m1",
+      "model": "m"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "machine-offline",
+   "spec": {
+    "machine": {
+     "unready": {
+      "ok": false,
+      "error": "The machine is not answering.",
+      "code": "machineUnreachable"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "machine": "m1",
+      "model": "m"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "The machine is not answering.",
+      "code": "machineUnreachable"
+     },
+     "hdr": {
+      "code": "machineUnreachable"
+     },
+     "holds": [
+      "ready"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "machine-wrong-role",
+   "spec": {
+    "machine": {}
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "role": "fast",
+      "machine": "m1",
+      "model": "m"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "role": "smart",
+      "model": "m"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "Only the Smart role runs research."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "Only the Smart role runs research."
+     },
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "machine-caller-leaves",
+   "spec": {
+    "machine": {
+     "wait": true
+    }
+   },
+   "schedule": [
+    [
+     "acquire-abort",
+     {
+      "role": "smart",
+      "machine": "m1",
+      "model": "m"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire-abort",
+     "outcome": "gone",
+     "holds": [
+      "ready",
+      "turn",
+      "turn-end"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "diary-grant",
+   "spec": {
+    "diary": {}
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "diaryExchange": {
+       "user": "u-synthetic"
+      }
+     }
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "enter-within 3000",
+      "throttle u-synthetic",
+      "pause"
+     ],
+     "open": 1
+    },
+    {
+     "op": "renew",
+     "status": 200,
+     "body": {
+      "ttlMs": 80
+     },
+     "holds": [],
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [
+      "resume",
+      "leave"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "diary-throttled",
+   "spec": {
+    "diary": {
+     "limited": true
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "diaryExchange": {
+       "user": "u-synthetic"
+      }
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 429,
+     "body": {
+      "error": "Please wait before sending another message"
+     },
+     "holds": [
+      "enter-within 3000",
+      "throttle u-synthetic",
+      "leave"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "diary-maintenance",
+   "spec": {
+    "diary": {},
+    "maintenance": {
+     "status": 503,
+     "message": "Model configuration is being applied. Try again shortly.",
+     "code": "inferenceMaintenance"
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "diaryExchange": {
+       "user": "u1"
+      }
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 503,
+     "body": {
+      "error": "Model configuration is being applied. Try again shortly.",
+      "code": "inferenceMaintenance"
+     },
+     "hdr": {
+      "code": "inferenceMaintenance"
+     },
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "diary-bad-asks",
+   "spec": {
+    "diary": {}
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "diaryExchange": {}
+     }
+    ],
+    [
+     "acquire",
+     {
+      "diaryExchange": {
+       "user": 7
+      }
+     }
+    ],
+    [
+     "acquire",
+     {
+      "diaryExchange": {
+       "user": "u1"
+      },
+      "model": "m"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "diaryExchange": null
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "A user is required."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "A user is required."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "A user is required."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "A user is required."
+     },
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "diary-not-wired",
+   "spec": {},
+   "schedule": [
+    [
+     "acquire",
+     {
+      "diaryExchange": {
+       "user": "u1"
+      }
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "Diary exchanges are not admitted here."
+     },
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "diary-caller-leaves",
+   "spec": {
+    "diary": {},
+    "exchangeWait": true
+   },
+   "schedule": [
+    [
+     "acquire-abort",
+     {
+      "diaryExchange": {
+       "user": "u1"
+      }
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire-abort",
+     "outcome": "gone",
+     "holds": [
+      "enter-within 3000"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "concurrent-chat-worker-diary",
+   "spec": {
+    "gate": {
+     "header": "abc123"
+    },
+    "diary": {}
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "model": "e",
+      "embedding": true
+     }
+    ],
+    [
+     "acquire",
+     {
+      "diaryExchange": {
+       "user": "u1"
+      }
+     }
+    ],
+    [
+     "release",
+     1
+    ],
+    [
+     "release",
+     0
+    ],
+    [
+     "release",
+     2
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80,
+      "headers": {
+       "x-noevia-lease": "abc123"
+      }
+     },
+     "holds": [
+      "enter",
+      "gate m 120000"
+     ],
+     "open": 1
+    },
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "enter"
+     ],
+     "open": 2
+    },
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "enter-within 3000",
+      "throttle u1",
+      "pause"
+     ],
+     "open": 3
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [
+      "leave"
+     ],
+     "open": 2
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [
+      "gate-release",
+      "leave"
+     ],
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [
+      "resume",
+      "leave"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "no-session-fails-closed",
+   "spec": {
+    "gate": {}
+   },
+   "session": null,
+   "schedule": [
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ],
+    [
+     "renew-as",
+     -1,
+     {
+      "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "incarnation": 1
+     }
+    ],
+    [
+     "session",
+     {
+      "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "incarnation": 1
+     }
+    ],
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 503,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "renew-as",
+     "status": 410,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "session",
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "enter",
+      "gate m 120000"
+     ],
+     "open": 1
+    },
+    {
+     "op": "renew",
+     "status": 200,
+     "body": {
+      "ttlMs": 80
+     },
+     "holds": [],
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [
+      "gate-release",
+      "leave"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "another-session-is-410",
+   "spec": {
+    "gate": {}
+   },
+   "schedule": [
+    [
+     "acquire-as",
+     {
+      "model": "m"
+     },
+     {
+      "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "incarnation": 1
+     }
+    ],
+    [
+     "acquire-as",
+     {
+      "model": "m"
+     },
+     {
+      "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "incarnation": 2
+     }
+    ],
+    [
+     "acquire-as",
+     {
+      "model": "m"
+     },
+     null
+    ],
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ],
+    [
+     "renew-as",
+     0,
+     {
+      "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "incarnation": 1
+     }
+    ],
+    [
+     "renew-as",
+     0,
+     null
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire-as",
+     "status": 410,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "acquire-as",
+     "status": 410,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "acquire-as",
+     "status": 410,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "enter",
+      "gate m 120000"
+     ],
+     "open": 1
+    },
+    {
+     "op": "renew-as",
+     "status": 410,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "holds": [],
+     "open": 1
+    },
+    {
+     "op": "renew-as",
+     "status": 410,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "holds": [],
+     "open": 1
+    },
+    {
+     "op": "renew",
+     "status": 200,
+     "body": {
+      "ttlMs": 80
+     },
+     "holds": [],
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [
+      "gate-release",
+      "leave"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "restarted-front-new-epoch-ends-every-latch",
+   "spec": {
+    "gate": {
+     "header": "abc123"
+    },
+    "diary": {}
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "model": "e",
+      "embedding": true
+     }
+    ],
+    [
+     "acquire",
+     {
+      "diaryExchange": {
+       "user": "u-synthetic"
+      }
+     }
+    ],
+    [
+     "session",
+     {
+      "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "incarnation": 1
+     }
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "renew-as",
+     0,
+     {
+      "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "incarnation": 1
+     }
+    ],
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ],
+    [
+     "acquire-as",
+     {
+      "model": "m"
+     },
+     {
+      "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "incarnation": 1
+     }
+    ],
+    [
+     "renew-as",
+     3,
+     {
+      "epoch": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "incarnation": 1
+     }
+    ],
+    [
+     "release",
+     3
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80,
+      "headers": {
+       "x-noevia-lease": "abc123"
+      }
+     },
+     "holds": [
+      "enter",
+      "gate m 120000"
+     ],
+     "open": 1
+    },
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "enter"
+     ],
+     "open": 2
+    },
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "enter-within 3000",
+      "throttle u-synthetic",
+      "pause"
+     ],
+     "open": 3
+    },
+    {
+     "op": "session",
+     "holds": [
+      "gate-release",
+      "leave",
+      "leave",
+      "resume",
+      "leave"
+     ],
+     "open": 0
+    },
+    {
+     "op": "renew",
+     "status": 410,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "renew-as",
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 410,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "acquire-as",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80,
+      "headers": {
+       "x-noevia-lease": "abc123"
+      }
+     },
+     "holds": [
+      "enter",
+      "gate m 120000"
+     ],
+     "open": 1
+    },
+    {
+     "op": "renew-as",
+     "status": 200,
+     "body": {
+      "ttlMs": 80
+     },
+     "holds": [],
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [
+      "gate-release",
+      "leave"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "retired-start-ends-every-latch",
+   "spec": {
+    "gate": {}
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "gate": "chat"
+     }
+    ],
+    [
+     "session",
+     null
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "enter",
+      "gate m 120000"
+     ],
+     "open": 1
+    },
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "enter-within 3000"
+     ],
+     "open": 2
+    },
+    {
+     "op": "session",
+     "holds": [
+      "gate-release",
+      "leave",
+      "leave"
+     ],
+     "open": 0
+    },
+    {
+     "op": "renew",
+     "status": 410,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 503,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "new-incarnation-same-epoch-keeps-latches",
+   "spec": {
+    "gate": {}
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ],
+    [
+     "session",
+     {
+      "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "incarnation": 2
+     }
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "renew-as",
+     0,
+     {
+      "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "incarnation": 2
+     }
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "enter",
+      "gate m 120000"
+     ],
+     "open": 1
+    },
+    {
+     "op": "session",
+     "holds": [],
+     "open": 1
+    },
+    {
+     "op": "renew",
+     "status": 410,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "holds": [],
+     "open": 1
+    },
+    {
+     "op": "renew-as",
+     "status": 200,
+     "body": {
+      "ttlMs": 80
+     },
+     "holds": [],
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [
+      "gate-release",
+      "leave"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "ticket-latched-twice-409-given-back-404",
+   "spec": {
+    "gate": {}
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ],
+    [
+     "reacquire",
+     0,
+     {
+      "model": "m"
+     }
+    ],
+    [
+     "release",
+     0
+    ],
+    [
+     "reacquire",
+     0,
+     {
+      "model": "m"
+     }
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "enter",
+      "gate m 120000"
+     ],
+     "open": 1
+    },
+    {
+     "op": "reacquire",
+     "status": 409,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "holds": [],
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [
+      "gate-release",
+      "leave"
+     ],
+     "open": 0
+    },
+    {
+     "op": "reacquire",
+     "status": 404,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "renew",
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "given-back-while-queued",
+   "spec": {
+    "gate": {
+     "wait": true,
+     "header": "abc123"
+    }
+   },
+   "schedule": [
+    [
+     "acquire-given-back",
+     {
+      "model": "m"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire-given-back",
+     "release": 204,
+     "status": 503,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "holds": [
+      "enter",
+      "gate m 120000",
+      "gate-release",
+      "leave"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "given-back-while-gate-waits",
+   "spec": {
+    "exchangeWait": true
+   },
+   "schedule": [
+    [
+     "acquire-given-back",
+     {
+      "gate": "chat"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire-given-back",
+     "release": 204,
+     "status": 503,
+     "body": {
+      "error": "The model is busy. Try again shortly."
+     },
+     "holds": [
+      "enter-within 3000",
+      "leave"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "renewed-past-ttl-then-expires",
+   "spec": {
+    "gate": {}
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ],
+    [
+     "wait",
+     25
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "wait",
+     25
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "wait",
+     25
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "wait",
+     250
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "enter",
+      "gate m 120000"
+     ],
+     "open": 1
+    },
+    {
+     "op": "wait",
+     "holds": [],
+     "open": 1
+    },
+    {
+     "op": "renew",
+     "status": 200,
+     "body": {
+      "ttlMs": 80
+     },
+     "holds": [],
+     "open": 1
+    },
+    {
+     "op": "wait",
+     "holds": [],
+     "open": 1
+    },
+    {
+     "op": "renew",
+     "status": 200,
+     "body": {
+      "ttlMs": 80
+     },
+     "holds": [],
+     "open": 1
+    },
+    {
+     "op": "wait",
+     "holds": [],
+     "open": 1
+    },
+    {
+     "op": "renew",
+     "status": 200,
+     "body": {
+      "ttlMs": 80
+     },
+     "holds": [],
+     "open": 1
+    },
+    {
+     "op": "wait",
+     "holds": [
+      "gate-release",
+      "leave"
+     ],
+     "open": 0
+    },
+    {
+     "op": "renew",
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "not-a-ticket",
+   "spec": {},
+   "schedule": [
+    [
+     "raw",
+     "PUT",
+     "/XYZ"
+    ],
+    [
+     "raw",
+     "POST",
+     "/XYZ/renew"
+    ],
+    [
+     "raw",
+     "DELETE",
+     "/XYZ"
+    ],
+    [
+     "raw",
+     "PUT",
+     "/0000000000000000000000000000000"
+    ]
+   ],
+   "steps": [
+    {
+     "op": "raw",
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "raw",
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "raw",
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "raw",
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "engine-queue-full-503",
+   "spec": {
+    "gate": {
+     "refuse": {
+      "status": 503,
+      "publicMessage": "Too many requests are waiting for the model. Try again shortly.",
+      "code": "queue_full"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 503,
+     "body": {
+      "error": "Too many requests are waiting for the model. Try again shortly.",
+      "code": "queue_full"
+     },
+     "hdr": {
+      "code": "queue_full"
+     },
+     "holds": [
+      "enter",
+      "gate m 120000",
+      "leave"
+     ],
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 503,
+     "body": {
+      "error": "Too many requests are waiting for the model. Try again shortly.",
+      "code": "queue_full"
+     },
+     "hdr": {
+      "code": "queue_full"
+     },
+     "holds": [
+      "enter",
+      "gate m 120000",
+      "leave"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "engine-refused-429-and-odd-code",
+   "spec": {
+    "gate": {
+     "refuse": {
+      "status": 429,
+      "publicMessage": "Slow down.",
+      "code": "not a header value"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 429,
+     "body": {
+      "error": "Slow down.",
+      "code": "not a header value"
+     },
+     "holds": [
+      "enter",
+      "gate m 120000",
+      "leave"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "engine-refused-409-odd-code",
+   "spec": {
+    "gate": {
+     "refuse": {
+      "status": 409,
+      "publicMessage": "Busy.",
+      "code": "not a header value"
+     }
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "Busy.",
+      "code": "not a header value"
+     },
+     "holds": [
+      "enter",
+      "gate m 120000",
+      "leave"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "gate-chat-grant-renew-release",
+   "spec": {},
+   "schedule": [
+    [
+     "acquire",
+     {
+      "gate": "chat"
+     }
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "release",
+     0
+    ],
+    [
+     "renew",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "enter-within 3000"
+     ],
+     "open": 1
+    },
+    {
+     "op": "renew",
+     "status": 200,
+     "body": {
+      "ttlMs": 80
+     },
+     "holds": [],
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [
+      "leave"
+     ],
+     "open": 0
+    },
+    {
+     "op": "renew",
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "gate-diary-grant",
+   "spec": {},
+   "schedule": [
+    [
+     "acquire",
+     {
+      "gate": "diary"
+     }
+    ],
+    [
+     "release",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "enter-within 3000"
+     ],
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [
+      "leave"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "gate-chat-refused-retry-after",
+   "spec": {
+    "maintenance": {
+     "status": 503,
+     "message": "A model is being tuned.",
+     "code": "inferenceMaintenance"
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "gate": "chat"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 503,
+     "body": {
+      "error": "A model is being tuned.",
+      "code": "inferenceMaintenance"
+     },
+     "hdr": {
+      "code": "inferenceMaintenance",
+      "retryAfter": "3"
+     },
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "gate-diary-refused-no-retry-after",
+   "spec": {
+    "maintenance": {
+     "status": 503,
+     "message": "A model is being tuned."
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "gate": "diary"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 503,
+     "body": {
+      "error": "A model is being tuned."
+     },
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "gate-refusal-other-status",
+   "spec": {
+    "maintenance": {
+     "status": 409,
+     "message": "internal words"
+    }
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "gate": "chat"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 409,
+     "body": {
+      "error": "internal words"
+     },
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "gate-unknown",
+   "spec": {},
+   "schedule": [
+    [
+     "acquire",
+     {
+      "gate": "x"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "gate": "chat",
+      "model": "m"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "gate": null
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "Unknown gate."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "Unknown gate."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "Unknown gate."
+     },
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "gate-caller-leaves",
+   "spec": {
+    "exchangeWait": true
+   },
+   "schedule": [
+    [
+     "acquire-abort",
+     {
+      "gate": "chat"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire-abort",
+     "outcome": "gone",
+     "holds": [
+      "enter-within 3000"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "gate-covers-one-call-of-its-route",
+   "spec": {
+    "gate": {}
+   },
+   "schedule": [
+    [
+     "acquire",
+     {
+      "gate": "chat"
+     }
+    ],
+    [
+     "acquire",
+     {
+      "model": "m"
+     }
+    ],
+    [
+     "cover",
+     0,
+     "diary"
+    ],
+    [
+     "cover",
+     1,
+     "chat"
+    ],
+    [
+     "cover",
+     0,
+     "chat"
+    ],
+    [
+     "cover",
+     0,
+     "chat"
+    ],
+    [
+     "settle",
+     0
+    ],
+    [
+     "release",
+     0
+    ],
+    [
+     "release",
+     1
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "enter-within 3000"
+     ],
+     "open": 1
+    },
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "enter",
+      "gate m 120000"
+     ],
+     "open": 2
+    },
+    {
+     "op": "cover",
+     "covered": false,
+     "holds": [],
+     "open": 2
+    },
+    {
+     "op": "cover",
+     "covered": false,
+     "holds": [],
+     "open": 2
+    },
+    {
+     "op": "cover",
+     "covered": true,
+     "holds": [],
+     "open": 2
+    },
+    {
+     "op": "cover",
+     "covered": false,
+     "holds": [],
+     "open": 2
+    },
+    {
+     "op": "settle",
+     "holds": [],
+     "open": 2
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [
+      "leave"
+     ],
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [
+      "gate-release",
+      "leave"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "gate-ended-lease-waits-for-its-covered-call",
+   "spec": {},
+   "schedule": [
+    [
+     "acquire",
+     {
+      "gate": "chat"
+     }
+    ],
+    [
+     "cover",
+     0,
+     "chat"
+    ],
+    [
+     "release",
+     0
+    ],
+    [
+     "wait",
+     20
+    ],
+    [
+     "settle",
+     0
+    ],
+    [
+     "settle",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "enter-within 3000"
+     ],
+     "open": 1
+    },
+    {
+     "op": "cover",
+     "covered": true,
+     "holds": [],
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "wait",
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "settle",
+     "holds": [
+      "leave"
+     ],
+     "open": 0
+    },
+    {
+     "op": "settle",
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "gate-covered-call-never-settles",
+   "spec": {},
+   "schedule": [
+    [
+     "acquire",
+     {
+      "gate": "chat"
+     }
+    ],
+    [
+     "cover",
+     0,
+     "chat"
+    ],
+    [
+     "release",
+     0
+    ],
+    [
+     "wait",
+     200
+    ],
+    [
+     "settle",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "enter-within 3000"
+     ],
+     "open": 1
+    },
+    {
+     "op": "cover",
+     "covered": true,
+     "holds": [],
+     "open": 1
+    },
+    {
+     "op": "release",
+     "status": 204,
+     "body": null,
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "wait",
+     "holds": [
+      "leave"
+     ],
+     "open": 0
+    },
+    {
+     "op": "settle",
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "gate-covered-lease-expires-then-settles",
+   "spec": {},
+   "schedule": [
+    [
+     "acquire",
+     {
+      "gate": "diary"
+     }
+    ],
+    [
+     "cover",
+     0,
+     "diary"
+    ],
+    [
+     "wait",
+     110
+    ],
+    [
+     "renew",
+     0
+    ],
+    [
+     "settle",
+     0
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 201,
+     "body": {
+      "lease": "<lease>",
+      "ttlMs": 80
+     },
+     "holds": [
+      "enter-within 3000"
+     ],
+     "open": 1
+    },
+    {
+     "op": "cover",
+     "covered": true,
+     "holds": [],
+     "open": 1
+    },
+    {
+     "op": "wait",
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "renew",
+     "status": 404,
+     "body": {
+      "error": "Not found"
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "settle",
+     "holds": [
+      "leave"
+     ],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  },
+  {
+   "name": "odd-asks",
+   "spec": {},
+   "schedule": [
+    [
+     "acquire",
+     null
+    ],
+    [
+     "acquire",
+     5
+    ],
+    [
+     "acquire",
+     "m"
+    ],
+    [
+     "acquire",
+     []
+    ],
+    [
+     "acquire",
+     {
+      "model": "m",
+      "role": "smart",
+      "machine": ""
+     }
+    ],
+    [
+     "acquire",
+     {
+      "model": "m",
+      "machine": "m1"
+     }
+    ]
+   ],
+   "steps": [
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "A model is required."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "A model is required."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "A model is required."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "A model is required."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "Only the Smart role runs research."
+     },
+     "holds": [],
+     "open": 0
+    },
+    {
+     "op": "acquire",
+     "status": 400,
+     "body": {
+      "error": "Only the Smart role runs research."
+     },
+     "holds": [],
+     "open": 0
+    }
+   ],
+   "after": [],
+   "open": 0
+  }
+ ]
+}

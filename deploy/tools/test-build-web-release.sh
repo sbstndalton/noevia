@@ -9,9 +9,13 @@ trap 'rm -rf "$work"' EXIT
 sha=682a45e
 # An assembled release tree (deploy/tools/assemble-release.sh) and a monorepo-style context.
 mkdir -p "$work/bin" "$work/ctx/noevia/build" "$work/plain"
-touch "$work/ctx/noevia/build/web.Dockerfile" "$work/plain/Dockerfile"
+# A pre-consolidation tree's Dockerfile mounts the gh_read secret; a monorepo tree's (mono/) does not.
+echo 'RUN --mount=type=secret,id=gh_read,required=true true' > "$work/ctx/noevia/build/web.Dockerfile"
+touch "$work/plain/Dockerfile"
+mkdir -p "$work/mono/noevia/build" && echo 'COPY rs-pins/ /pins/' > "$work/mono/noevia/build/web.Dockerfile"
 printf 'NOEVIA_SHA=%s\nNOEVIA_WEB_SHA=%s\nNOEVIA_CORE_SHA=%s\n' "$sha" \
   aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb > "$work/ctx/release-refs"
+printf 'NOEVIA_SHA=%s\nNOEVIA_LAYOUT=monorepo\n' "$sha" > "$work/mono/release-refs"
 log="$work/calls"
 cat > "$work/bin/docker" <<SHIM
 #!/usr/bin/env bash
@@ -42,6 +46,11 @@ check "no read token fails clearly without building" \
 printf 'qa-file-token\n' > "$work/token"; : > "$log"
 NOEVIA_READ_TOKEN= NOEVIA_READ_TOKEN_FILE="$work/token" bash "$script" "$sha" "$work/ctx" >/dev/null 2>&1; rc=$?
 check "a host token file is passed by path" '[ $rc -eq 0 ] && grep -q -- "--secret id=gh_read,src=$work/token" "$log" && ! grep -q qa-file-token "$log"'
+
+: > "$log"
+NOEVIA_READ_TOKEN= NOEVIA_READ_TOKEN_FILE="$work/no-such-token" bash "$script" "$sha" "$work/mono" >/dev/null 2>"$work/err"; rc=$?
+check "a monorepo tree builds with no read token and no secret" \
+  '[ $rc -eq 0 ] && grep -q -- "-f $work/mono/noevia/build/web.Dockerfile" "$log" && ! grep -q -- "--secret" "$log"'
 
 printf '{"version":"0.2.0+abc"}\n' > "$work/versionjson"
 bash "$script" "$sha" "$work/ctx" >/dev/null 2>&1; rc=$?

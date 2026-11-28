@@ -1,0 +1,260 @@
+'use strict';
+// #1665: the reranker's on/off and model as an admin runtime setting over the deployment's RERANK_* environment
+// (saved like the decision settings, audited, resettable, admin-only for reading and writing, no address sent).
+// #1666: the decision model chosen next to the decision URL (kev-0.8b, laya or automatic), stored with the decision
+// settings; automatic keeps the deployment's COWORK_DECISION_MODEL rule. #1667: the Creative role is saved,
+// validated and cleared like the other optional roles.
+// Synthetic fakes only: no reranker, no decision service, no model runs.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { Readable } = require('node:stream');
+// Preserve the original policy assertions against the existing frozen differential oracle.
+// The production owner is native; no Node policy implementation is restored here.
+const { createRerankSettings } = require('../../server/fixtures/rerank-settings-reference.cjs');
+const { rerankTarget } = require('../../server/rerank-target.cjs');
+const { createDecisionSettings, describeDecision } = require('../../server/decision-settings.cjs');
+const { rustSavesDecision, rustResetsDecision } = require('./rust-decision-row.cjs');
+const { createModelRoutes } = require('../../server/routes/models.cjs');
+const { createModelService } = require('../../server/models.cjs');
+
+// The live shape (#1665 core#121): the TEI gte sidecar, on.
+const TEI_ENV = { NOEVIA_FEATURE_RAG_RERANK: 'true', RERANK_BACKEND: 'tei', RERANK_BASE_URL: 'http://rerank:8080', RERANK_MODEL: 'gte-multilingual-reranker-base' };
+const INSTALLED = [
+  { name: 'synthetic-chat', labels: [] },
+  { name: 'synthetic-reranker-q8', labels: ['reranking'] },
+  { name: 'synthetic-gone-reranker', labels: ['reranking'], missingFile: true },
+];
+const memStore = () => { const map = new Map(); return { map, get: (k) => map.get(k), set: (k, v) => map.set(k, v), delete: (k) => map.delete(k) }; };
+const noAddress = (value) => assert.doesNotMatch(JSON.stringify(value), /https?:\/\/|rerank:8080|10\.0\.0\./, 'no address reaches the browser');
+
+function rerankFixture(env = TEI_ENV) {
+  const store = memStore(), audits = [];
+  let changes = 0;
+  const settings = createRerankSettings({ store, env, audit: (a, actor, d) => audits.push([a, actor, d]), onChange: () => { changes += 1; } });
+  return { store, audits, settings, changes: () => changes };
+}
+
+// ── #1665 ───────────────────────────────────────────────────────────────────────────────────────
+
+test('#1665 nothing saved: the deployment environment applies unchanged, and the reply names no address', () => {
+  const f = rerankFixture();
+  assert.equal(f.settings.effectiveEnv(), TEI_ENV, 'the very same environment object: nothing changes on deploy');
+  const got = f.settings.get(INSTALLED);
+  assert.deepEqual(got, { enabled: true, choice: 'tei', source: 'deployment', options: [{ id: 'tei', backend: 'tei', model: 'gte-multilingual-reranker-base' }] });
+  noAddress(got);
+});
+
+test('#1665 turning reranking off and on again is saved, applied at once, audited and survives a restart', () => {
+  const f = rerankFixture();
+  const off = f.settings.save({ enabled: false }, 'admin-1', INSTALLED);
+  assert.deepEqual([off.enabled, off.choice, off.source], [false, 'tei', 'admin']);
+  assert.equal(rerankTarget(f.settings.effectiveEnv()).enabled, false, 'retrieval stops reranking');
+  assert.deepEqual(f.audits.at(-1), ['rerank.configure', 'admin-1', { enabled: false, backend: 'tei', model: 'gte-multilingual-reranker-base' }]);
+  assert.equal(f.changes(), 1, 'retrieval is reconfigured');
+  const restarted = createRerankSettings({ store: f.store, env: TEI_ENV });
+  assert.equal(restarted.get(INSTALLED).enabled, false);
+  f.settings.save({ enabled: true, choice: 'tei' }, 'admin-1', INSTALLED);
+  const target = rerankTarget(f.settings.effectiveEnv());
+  assert.deepEqual([target.enabled, target.backend, target.baseUrl, target.model], [true, 'tei', 'http://rerank:8080', 'gte-multilingual-reranker-base']);
+});
+
+test('#1665 a llama.cpp reranker preset is offered only with a llama.cpp rerank address, and switching to it maps the address server-side', () => {
+  assert.deepEqual(rerankFixture().settings.options(INSTALLED).map((o) => o.id), ['tei'], 'no llama.cpp address: no presets offered');
+  const env = { ...TEI_ENV, RERANK_LLAMACPP_BASE_URL: 'http://10.0.0.7:8091' };
+  const f = rerankFixture(env);
+  assert.deepEqual(f.settings.options(INSTALLED).map((o) => o.id), ['tei', 'llamacpp:synthetic-reranker-q8'], 'a preset whose file is gone is never offered');
+  const saved = f.settings.save({ enabled: true, choice: 'llamacpp:synthetic-reranker-q8' }, 'admin-1', INSTALLED);
+  noAddress(saved);
+  const target = rerankTarget(f.settings.effectiveEnv());
+  assert.deepEqual([target.enabled, target.backend, target.baseUrl, target.model], [true, 'llamacpp', 'http://10.0.0.7:8091', 'synthetic-reranker-q8']);
+  assert.deepEqual(f.audits.at(-1)[2], { enabled: true, backend: 'llamacpp', model: 'synthetic-reranker-q8' });
+  // A llama.cpp deployment (RERANK_BACKEND=llamacpp) offers its own installed presets at its RERANK_BASE_URL.
+  const llama = rerankFixture({ NOEVIA_FEATURE_RAG_RERANK: 'false', RERANK_BACKEND: 'llamacpp', RERANK_BASE_URL: 'http://10.0.0.8:8090', RERANK_MODEL: 'synthetic-reranker-q8' });
+  assert.deepEqual(llama.settings.get(INSTALLED), { enabled: false, choice: 'llamacpp:synthetic-reranker-q8', source: 'deployment', options: [{ id: 'llamacpp:synthetic-reranker-q8', backend: 'llamacpp', model: 'synthetic-reranker-q8' }] });
+});
+
+test('#1665 the shared-engine guard still applies to a saved choice (#697)', () => {
+  const env = { ...TEI_ENV, RERANK_LLAMACPP_BASE_URL: 'http://engine:8080', INFERENCE_BASE_URL: 'http://engine:8080' };
+  const f = rerankFixture(env);
+  f.settings.save({ enabled: true, choice: 'llamacpp:synthetic-reranker-q8' }, 'admin-1', INSTALLED);
+  const target = rerankTarget(f.settings.effectiveEnv());
+  assert.equal(target.enabled, false);
+  assert.equal(target.shared, true);
+});
+
+test('#1665 refusals: unknown reranker, on without a reranker, an unreadable catalogue, a malformed body; nothing is saved', () => {
+  const f = rerankFixture({ ...TEI_ENV, RERANK_LLAMACPP_BASE_URL: 'http://10.0.0.7:8091' });
+  const refuse = (body, installed, id, status = 400) => assert.throws(() => f.settings.save(body, 'admin-1', installed), (e) => e.status === status && e.messageId === id);
+  refuse({ enabled: true, choice: 'llamacpp:synthetic-gone-reranker' }, INSTALLED, 'unknownReranker');
+  refuse({ enabled: true, choice: 'llamacpp:not-installed' }, INSTALLED, 'unknownReranker');
+  refuse({ enabled: true, choice: 'llamacpp:synthetic-reranker-q8' }, null, 'catalogueUnavailable', 503);
+  refuse({ enabled: true, choice: null }, INSTALLED, 'noReranker');
+  refuse({ enabled: 'yes' }, INSTALLED, 'invalidInput');
+  refuse(null, INSTALLED, 'invalidInput');
+  assert.equal(f.store.map.size, 0);
+  assert.equal(f.audits.length, 0);
+  // Off with no reranker at all is allowed (nothing to rerank with is a valid "off").
+  assert.equal(f.settings.save({ enabled: false, choice: null }, 'admin-1', INSTALLED).enabled, false);
+});
+
+test('#1665 a saved choice whose address left the deployment turns reranking off instead of guessing', () => {
+  const store = memStore();
+  createRerankSettings({ store, env: { ...TEI_ENV, RERANK_LLAMACPP_BASE_URL: 'http://10.0.0.7:8091' } }).save({ enabled: true, choice: 'llamacpp:synthetic-reranker-q8' }, 'a', INSTALLED);
+  const later = createRerankSettings({ store, env: TEI_ENV });
+  assert.equal(rerankTarget(later.effectiveEnv()).enabled, false);
+});
+
+test('#1665 reset ("use deployment default") forgets the saved switch, audited even with nothing saved', () => {
+  const f = rerankFixture();
+  assert.equal(f.settings.reset('admin-1', INSTALLED).source, 'deployment');
+  assert.deepEqual(f.audits.at(-1), ['rerank.reset', 'admin-1', { hadSaved: false }]);
+  f.settings.save({ enabled: false }, 'admin-1', INSTALLED);
+  const back = f.settings.reset('admin-1', INSTALLED);
+  assert.deepEqual([back.enabled, back.source], [true, 'deployment']);
+  assert.equal(f.store.map.has('rerank:configuration'), false);
+  assert.deepEqual(f.audits.at(-1), ['rerank.reset', 'admin-1', { hadSaved: true }]);
+  assert.equal(f.settings.effectiveEnv(), TEI_ENV);
+});
+
+function routesFixture({ env = TEI_ENV, rerankSettings = rerankFixture(env).settings, decisionSettings = null, installed = async () => INSTALLED, roles = { current: null } } = {}) {
+  const sent = [];
+  const handle = createModelRoutes({
+    servedEmbeddingModels: async () => [], json: (res, status, body) => sent.push({ status, body }),
+    readBody: async (req) => req.raw ?? JSON.stringify(req.body ?? {}), readJson: async (req) => { if (req.raw !== undefined) return JSON.parse(req.raw); return req.body; },
+    fetchJson: async () => ({ ok: false, status: 404, body: {} }),
+    env, modelManager: { enabled: true, kind: 'other', capabilities: {} },
+    getProvider: () => ({}), providerHeaders: () => ({}), DEFAULT_PROVIDER_ID: 'default', createVisionProbe: () => async () => ({}),
+    missingRoles: () => [], currentWorkspace: () => ({ userId: 'u1' }),
+    service: { modelScanCache: { clear() {} }, modelsInstalled: installed, servedCatalogue: installed, autoRoles: () => roles.current, setAutoRoles: (next) => { roles.current = next; }, ensureRolesLoaded() {} },
+    decisionSettings, rerankSettings,
+  });
+  const call = async (method, path, { body, raw, role = 'admin' } = {}) => {
+    const req = Object.assign(Readable.from([]), { method, body, raw });
+    const handled = await handle(req, { setHeader() {} }, { path, authn: { user: { id: `${role}-1`, role } }, url: new URL(`http://localhost${path}`) });
+    return handled === false ? null : sent.pop();
+  };
+  return { call, sent, roles };
+}
+
+// Public 401/403/200/400/405, durable writes and audits now run against the
+// actual Rust front in tests/reranker_settings.rs::original_public_*.
+// Direct Node requests must remain retired; these are not external API expectations.
+test('#1665 direct Node reranker methods refuse instead of serving a second owner', async () => {
+  const f = rerankFixture();
+  const r = routesFixture({ rerankSettings: f.settings });
+  for (const method of ['GET', 'PUT', 'DELETE', 'POST']) {
+    const got = await r.call(method, '/api/models/reranker', { body: { enabled: false } });
+    assert.deepEqual(got, { status: 503, body: {
+      error: 'Reranker settings are owned by the Rust front.', code: 'RUST_RERANKER_SETTINGS_OWNED',
+    } }, method);
+    noAddress(got.body);
+  }
+  assert.equal(f.store.map.size, 0);
+  assert.equal(f.audits.length, 0);
+  assert.equal(f.changes(), 0);
+});
+
+test('#1665 direct Node retirement never validates or mutates reranker settings', async () => {
+  const forbidden = new Proxy({}, { get() { assert.fail('Node must never invoke retired settings authority'); } });
+  const r = routesFixture({ rerankSettings: forbidden, installed: async () => assert.fail('no catalogue needed for retirement') });
+  for (const [method, input] of [
+    ['PUT', { body: { enabled: false } }],
+    ['PUT', { body: { enabled: true, choice: 'llamacpp:x' } }],
+    ['PUT', { raw: '{' }],
+    ['PUT', { body: { reset: true } }],
+    ['DELETE', {}],
+  ]) {
+    const got = await r.call(method, '/api/models/reranker', input);
+    assert.equal(got.status, 503);
+    assert.equal(got.body.code, 'RUST_RERANKER_SETTINGS_OWNED');
+  }
+});
+
+test('#1665 retrieval follows the saved switch (rag.configureRerank / reloadRerank), fail-open path unchanged', () => {
+  const rag = require('../../server/rag.cjs');
+  const f = rerankFixture();
+  try {
+    rag.configureRerank(() => f.settings.effectiveEnv());
+    assert.equal(rag._test.rerankState()?.backend, 'tei');
+    f.settings.save({ enabled: false }, 'admin-1', INSTALLED);
+    rag.reloadRerank();
+    assert.equal(rag._test.rerankState(), null, 'off: retrieval keeps cosine ranking');
+    f.settings.reset('admin-1', INSTALLED);
+    rag.reloadRerank();
+    assert.equal(rag._test.rerankState()?.backend, 'tei');
+  } finally { rag.configureRerank(() => ({})); }
+  assert.equal(rag._test.rerankState(), null);
+});
+
+// ── #1666 ───────────────────────────────────────────────────────────────────────────────────────
+
+const KEV_ENV = { COWORK_DECISION_URL: 'http://kev:11435', COWORK_DECISION_MODEL: 'kev-0.8b', COWORK_DECISION_API_KEY: 'synthetic-key' };
+function decisionFixture(env = KEV_ENV) {
+  const store = memStore();
+  // #2190: the routes (validation, the unknown-model and member refusals, audit) are the Rust front's,
+  // tested in noevia-rs tests/decision_settings.rs; Node re-reads what it saves on the next use.
+  const settings = createDecisionSettings({ store, env, fetchImpl: async () => Response.json({ ready: true }) });
+  return { store, settings, save: (value) => rustSavesDecision(store, value), reset: () => rustResetsDecision(store) };
+}
+
+test('#1666 nothing chosen: the deployment model applies, the view keeps its recorded shape', async () => {
+  const f = decisionFixture();
+  assert.deepEqual(f.settings.get(), { url: 'http://kev:11435', timeoutMs: 1500, source: 'deployment' }, 'unchanged (the HTTP contract corpus)');
+  assert.deepEqual([f.settings.backend().model, f.settings.backend().wording], ['kev-0.8b', 'compact']);
+});
+
+test('#1666 a model saved next to the URL: requests and wording follow it on the next decision', async () => {
+  const f = decisionFixture();
+  // Laya on the deployment's own Kev URL: Laya format and wording, even though COWORK_DECISION_MODEL says Kev.
+  f.save({ url: 'http://kev:11435', timeoutMs: 1500, model: 'laya' });
+  assert.deepEqual([f.settings.get().model, f.settings.get().source], ['laya', 'admin']);
+  assert.deepEqual([f.settings.backend().model, f.settings.backend().wording], ['laya', 'standard']);
+  assert.deepEqual(describeDecision(KEV_ENV, f.settings.get()).decision, { model: 'laya', state: 'active', source: 'admin', modelSource: 'admin' });
+  // Kev on another URL (before #1666 that URL always got Laya).
+  f.save({ url: 'http://192.168.1.20:11435', timeoutMs: 900, model: 'kev-0.8b' });
+  assert.deepEqual([f.settings.backend().model, f.settings.backend().wording], ['kev-0.8b', 'compact']);
+  assert.equal(f.settings.describe().decision.model, 'kev-0.8b');
+  assert.equal(f.settings.describe().sensitivity.model, 'kev-0.8b', 'a shared sensitivity check follows the chosen model');
+  // Automatic (no model stored) goes back to the #1639 rule: another URL gets Laya, the deployment URL its model.
+  f.save({ url: 'http://192.168.1.20:11435', timeoutMs: 900 });
+  assert.equal(f.settings.backend().model, 'laya');
+  f.save({ url: 'http://kev:11435', timeoutMs: 900 });
+  assert.equal(f.settings.backend().model, 'kev-0.8b');
+  // An unknown COWORK_DECISION_MODEL still falls back to Laya wording, as before.
+  const typo = decisionFixture({ COWORK_DECISION_URL: 'http://laya:8040', COWORK_DECISION_MODEL: 'kev-typo' });
+  assert.equal(typo.settings.backend().wording, 'standard');
+});
+
+test('#1666 reset forgets the chosen model with the URL; a saved record from before #1666 reads as automatic', async () => {
+  const f = decisionFixture();
+  f.save({ url: 'http://kev:11435', timeoutMs: 1500, model: 'laya' });
+  f.reset();
+  assert.deepEqual([f.settings.get().model, f.settings.get().source], [undefined, 'deployment']);
+  assert.equal(f.settings.backend().model, 'kev-0.8b');
+  const store = memStore();
+  store.set('decision:configuration', JSON.stringify({ url: 'http://kev:11435', timeoutMs: 1200 }));
+  const old = createDecisionSettings({ store, env: KEV_ENV });
+  assert.deepEqual([old.get().model, old.backend().model], [undefined, 'kev-0.8b']);
+});
+
+// ── #1667 ───────────────────────────────────────────────────────────────────────────────────────
+
+test('#1667 auto-roles PUT is refused in Core; validation and Creative retention are native', async () => {
+  const r = routesFixture();
+  assert.deepEqual(await r.call('PUT','/api/auto-roles',{body:{fast:'a',smart:'b',creative:'c'}}), {status:503,body:require('../../server/rust-auto-roles-write.cjs').ROUTE_REFUSAL});
+  assert.equal(r.roles.current,null);
+});
+
+test('#1817 turning reranking off with a saved choice that is no longer offered succeeds, and keeps the choice', () => {
+  const env = { ...TEI_ENV, RERANK_LLAMACPP_BASE_URL: 'http://10.0.0.7:8091' };
+  const store = memStore();
+  createRerankSettings({ store, env }).save({ enabled: true, choice: 'llamacpp:synthetic-reranker-q8' }, 'a', INSTALLED);
+  const later = createRerankSettings({ store, env });
+  const gone = INSTALLED.map((m) => (m.name === 'synthetic-reranker-q8' ? { ...m, missingFile: true } : m));
+  const off = later.save({ enabled: false, choice: 'llamacpp:synthetic-reranker-q8' }, 'a', gone);
+  assert.equal(off.enabled, false);
+  assert.equal(off.choice, 'llamacpp:synthetic-reranker-q8');
+  assert.equal(later.save({ enabled: false, choice: 'llamacpp:synthetic-reranker-q8' }, 'a', null).enabled, false, 'even with the catalogue unreadable');
+  assert.throws(() => later.save({ enabled: true, choice: 'llamacpp:synthetic-reranker-q8' }, 'a', gone), { messageId: 'unknownReranker' });
+  assert.throws(() => later.save({ enabled: false, choice: 'llamacpp:other-gone' }, 'a', gone), { messageId: 'unknownReranker' });
+});

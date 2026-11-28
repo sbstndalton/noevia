@@ -1,0 +1,1025 @@
+/* Phone behaviour that belongs to no single component (user review of `ab2720a`,
+   2026-09-18). Loads after overlays.css, before materials.css. */
+
+/* ── No zoom on focus ──────────────────────────────────────────────────────
+   Safari on iOS zooms the page whenever a focused field's text is under 16px,
+   and then leaves the viewport scaled. Every field on a touch device gets the
+   input size; nothing else about the type scale changes, and the desktop
+   sizes are untouched. */
+@media (pointer: coarse) {
+  /* !important because this is a platform rule, not a style: component rules that set a
+     smaller size on a select or a named field are more specific, and each one of them
+     brought the zoom back (found live: Security, Data, Appearance, Diary & storage). */
+  input, textarea, select,
+  .modal-input, .settings-search input, .composer-input,
+  .settings-detail :is(input, textarea, select) {
+    font-size: var(--text-input) !important;
+  }
+  /* A field that is only ever read (a code display, a copy box) keeps its size:
+     it is not focusable for editing, so it cannot trigger the zoom. */
+  input[readonly]:not([type='text']), input[type='range'], input[type='checkbox'], input[type='radio'], input[type='color'] {
+    font-size: inherit !important;
+  }
+}
+
+/* ── The inference strip under the composer ────────────────────────────────
+   A phone gets one line — status, model, speed — and taps to see the rest. A
+   desktop has the width, so the strip is one row that reads across the composer.
+   #1527/#1548: the row never wraps and never grows. It reserves one line whatever the
+   metrics say, so the composer above it holds still while a reply streams. The model
+   name and the speed pair keep their values whole (#1527 QA: a 790px strip cut the model
+   name to "Synthetic-Ch…"); the routing pill is the element that gives way, with its own
+   ellipsis, when the row is short of width. Where the row cannot fit every pair (measured
+   on the strip's own width, not the window's), the low-priority pairs sit behind a compact
+   toggle and open as a popover above the strip; the popover is out of flow, so it never
+   pushes the chat up. */
+.stats-disclosure.is-wide {
+  container-type: inline-size;
+  position: relative;
+  display: flex; flex-direction: row; flex-wrap: nowrap; align-items: center;
+  gap: var(--space-1) var(--space-4);
+  box-sizing: border-box; min-width: 0; min-height: 36px;
+  margin: 0 clamp(12px, 2vw, 24px) max(8px, env(safe-area-inset-bottom));
+  padding: var(--space-1) var(--space-3);
+}
+.stats-disclosure.is-wide .stats-bar-static {
+  margin: 0; min-height: 0; padding: 0; border: 0; background: none; cursor: default;
+  display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; min-width: 4em; max-width: 40%;
+  overflow: hidden; white-space: nowrap;
+}
+.stats-disclosure.is-wide .stats-bar-static .stats-live-dot { flex: none; }
+.stats-disclosure.is-wide .stats-bar-static .stats-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stats-disclosure.is-wide .stats-bar-static .stats-value { flex: none; white-space: nowrap; }
+.stats-disclosure.is-wide .stats-details {
+  display: flex; flex: 1 0 auto; flex-wrap: nowrap; align-items: baseline; gap: var(--space-1) var(--space-4);
+  width: auto; min-width: 0; overflow: hidden;
+  margin: 0; padding: 0; border: 0; background: none; border-radius: 0;
+}
+.stats-disclosure.is-wide .stats-details > div {
+  display: inline-flex; flex: 0 1 auto; align-items: baseline; gap: 6px; min-width: 0; position: relative; white-space: nowrap;
+}
+.stats-disclosure.is-wide .stats-details dt { margin: 0; flex: none; }
+.stats-disclosure.is-wide .stats-details > div[data-priority='high'] { flex: none; }
+.stats-disclosure.is-wide .stats-details dt::after { content: ''; }
+.stats-disclosure.is-wide .stats-details dd { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stats-disclosure.is-wide .stats-details .stats-mtp { display: inline-flex; flex-direction: row; align-items: baseline; gap: 6px; max-width: none; }
+.stats-disclosure.is-wide .stats-details .stats-mtp dd { overflow: visible; }
+.stats-disclosure.is-wide .stats-details .stats-mtp progress { display: inline-block; width: 60px; height: 5px; margin: 0 0 0 6px; }
+/* A separator between the pairs costs no height and stops the row reading as one sentence.
+   It sits in the gap to each pair's left; the list's own edge clips the one on the first pair. */
+.stats-disclosure.is-wide > * + * { position: relative; }
+.stats-disclosure.is-wide .stats-details > div::before {
+  content: '·'; position: absolute; left: calc(var(--space-4) / -2); transform: translateX(-50%);
+  color: var(--md-outline);
+}
+.stats-disclosure.is-wide > .routing-details:not([open]) { flex: 0 1 auto; min-width: 0; max-width: 240px; }
+.stats-disclosure.is-wide > .routing-details summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (pointer: fine) {
+  .stats-disclosure.is-wide > .routing-details summary { min-height: 0; padding-block: 2px; }
+}
+/* The toggle exists only where the row is too narrow for every pair. */
+.stats-disclosure.is-wide .stats-more { display: none; }
+@container (max-width: 1479px) {
+  .stats-disclosure.is-wide .stats-more {
+    display: inline-flex; flex: none; align-items: center; justify-content: center; box-sizing: border-box;
+    width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--radius-control);
+    background: transparent; color: var(--text-secondary); cursor: pointer;
+  }
+  .stats-disclosure.is-wide .stats-more > svg { transition: transform var(--motion-quick) var(--ease-considered); }
+  .stats-disclosure.is-wide .stats-more[aria-expanded='true'] > svg { transform: rotate(-90deg); }
+  .stats-disclosure.is-wide .stats-more:hover { color: var(--text-primary); background: var(--nav-hover); }
+  .stats-disclosure.is-wide .stats-more:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .stats-disclosure.is-wide .stats-details > div[data-priority='low'] { display: none; }
+  .stats-disclosure.is-wide.is-more-open .stats-details {
+    /* #1628: StatsBar measures the composer and sets these, so the panel ends above the composer block
+       and scrolls within the room above it. Without them (no composer on screen) it opens just above the strip. */
+    position: absolute; right: var(--space-3); bottom: var(--stats-more-bottom, calc(100% + var(--space-2))); z-index: 15;
+    /* #1610: the labels share the width with the values (no max-content label column), so a long label cannot squeeze a value into a sliver. */
+    display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--space-2) var(--space-4);
+    width: min(360px, calc(100% - var(--space-6))); box-sizing: border-box;
+    max-height: var(--stats-more-max, none); overflow-x: hidden; overflow-y: auto;
+    padding: var(--space-3) var(--space-4); border: 1px solid var(--border-subtle); border-radius: var(--radius-card);
+    background: var(--bg-surface); box-shadow: var(--shadow-pop);
+  }
+  .stats-disclosure.is-wide.is-more-open .stats-details > div[data-stat] { display: contents; }
+  .stats-disclosure.is-wide.is-more-open .stats-details > div[data-stat]::before { content: none; }
+  /* #1610: a value wraps at its spaces. `anywhere` only breaks a word that cannot fit the column at all, so a long
+     unbroken token wraps instead of running out of the panel; a word that fits is never split. */
+  .stats-disclosure.is-wide.is-more-open .stats-details dd { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+  /* #1610: a label wraps inside its column too; the wide row's nowrap is inherited through display: contents. */
+  .stats-disclosure.is-wide.is-more-open .stats-details dt { white-space: normal; }
+  .stats-disclosure.is-wide.is-more-open .stats-details .stats-mtp { display: contents; }
+  .stats-disclosure.is-wide.is-more-open .stats-details .stats-mtp progress { display: block; width: 100%; margin: 4px 0 0; }
+}
+@media (pointer: coarse) {
+  .stats-disclosure.is-wide .stats-more { width: 44px; height: 44px; }
+}
+
+@media (max-width: 700px) {
+  /* The collapsed line is the whole strip: one row, hugging the composer. */
+  .stats-disclosure { align-items: stretch; margin: 0 12px max(6px, env(safe-area-inset-bottom)); gap: 4px; }
+  .stats-disclosure .stats-bar { justify-content: flex-start; min-height: 40px; }
+  .stats-disclosure .stats-bar > svg { margin-left: auto; }
+  .stats-disclosure .stats-details { width: 100%; }
+}
+
+/* ── The phone chat surface ────────────────────────────────────────────────
+   The composer sits on the bottom edge and the transcript scrolls behind it,
+   instead of the whole column being centred with the prompt stranded in the
+   middle of the screen. #510: from phone-sized space (tier 2 in space-tiers.css), which
+   includes 701–767px portrait tablets and short windows, not only under 700px. */
+@media (max-width: 767px), (max-height: 599px) {
+  .app .chat-workspace { display: flex; flex-direction: column; min-height: 0; }
+  .app .chat-workspace > .transcript { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: var(--space-4); }
+  .app .chat-workspace > .composer { flex: none; padding: 6px 10px 0; }
+  .app .chat-workspace .composer-hint { display: none; }
+  /* An empty chat greets you at the top of the column, not in the middle of it. */
+  .app .chat-workspace.is-empty > .transcript { flex: 1; margin-top: 0; justify-content: flex-start; padding-top: var(--space-6); }
+  .app .chat-workspace.is-empty .empty-state { flex-grow: 0; padding: var(--space-6) 0 0; }
+  .app .chat-workspace.is-empty .empty-state h1 { font-size: var(--text-title1); }
+  .app .chat-workspace.is-empty > .composer { margin-bottom: 0; padding-top: 6px; }
+  .app .chat-workspace .composer-inner.pane { padding: 10px 10px 8px; }
+}
+
+/* ── The sidebar is one scrolling plane, like ChatGPT's (user review, 2026-09-18) ──
+   Top destinations (New chat, Projects, Diary, Plugins), then Projects, Pinned and
+   Recent chats as flat labelled lists, all in one surface that scrolls together. The
+   account row sits outside the scroller, so rows never paint behind it. No nested scrollers, no tree lines. */
+.app .sidebar.pane { overflow: hidden; }
+.app .sidebar.pane .sidebar-scroll { display: flex; flex-direction: column; gap: var(--space-1); flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: thin; scroll-padding-block: calc(var(--side-new-h, 54px) + var(--space-2)) var(--space-2); }
+/* #1721: the top padding reserves the sticky New chat strip (its measured height, --side-new-h from
+   Sidebar.tsx), so a row focused by Shift+Tab or a search result reached with ArrowUp scrolls in
+   below the strip instead of under it, focus ring included. */
+.app .sidebar.pane .sidebar-scroll > * { flex-shrink: 0; }
+.app .sidebar.pane > * { flex-shrink: 0; }
+.app .sidebar.pane .sidebar-history { display: flex; flex-direction: column; gap: 0; flex: none; overflow: visible; margin-bottom: var(--space-3); }
+.app .sidebar.pane .sidebar-history .side-scroll { overflow: visible; max-height: none; }
+/* The gap above a list heading belongs to its row, so a heading's options button lines up
+   with its label (it sat 6px high when the margin was on the label alone). */
+.app .sidebar.pane .sidebar-history .side-scroll > .section-label:first-child { margin-top: var(--space-4); }
+.app .sidebar.pane .sidebar-history .side-scroll > .sidebar-section-head:first-child { margin-top: var(--space-4); display: flex; align-items: center; }
+.app .sidebar.pane .sidebar-history .side-scroll > .sidebar-section-head:first-child .section-label { margin-top: 0; margin-bottom: 0; }
+/* Recent chats are a flat list like the others: no indent, no tree line. */
+.app .sidebar.pane .recent-children { margin-left: 0; padding-left: 0; border-left: 0; }
+/* The account row holds the bottom edge; short content leaves it at the bottom too. */
+.app .sidebar.pane .side-footer {
+  position: relative; z-index: 1; margin-top: auto;
+  min-height: 60px; padding-bottom: env(safe-area-inset-bottom);
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
+}
+/* The footer owns the rail's bottom inset. */
+.app .sidebar.pane:not(.coding-sidebar):not(.is-collapsed) { padding-bottom: 0; }
+.app .sidebar.pane:not(.coding-sidebar):not(.is-collapsed) .side-footer { padding-bottom: calc(var(--space-2) + env(safe-area-inset-bottom)); }
+.app .sidebar.pane.is-expanded .side-footer { padding-bottom: calc(var(--space-3) + env(safe-area-inset-bottom)); }
+
+/* ── The accent palettes (Settings → General) ───────────────────────────
+   Each tile carries its own `data-palette`, so the swatch is drawn by the very
+   tokens that palette would apply — a preview, not an approximation. */
+.accent-choice { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.accent-tile {
+  display: flex; flex-direction: column; gap: 6px; width: 84px; padding: 0;
+  border: 0; background: none; color: var(--text-secondary);
+  font: inherit; font-size: var(--text-footnote); text-align: left; cursor: pointer;
+}
+.accent-tile.is-active { color: var(--text-primary); font-weight: 500; }
+.accent-swatch {
+  display: grid; grid-template-columns: repeat(3, 1fr); height: 40px; overflow: hidden;
+  border-radius: var(--radius-md); outline: 1px solid var(--border-strong);
+}
+.accent-tile.is-active .accent-swatch { outline: 2px solid var(--md-primary); outline-offset: 2px; }
+.accent-swatch i:nth-child(1) { background: var(--md-primary); }
+.accent-swatch i:nth-child(2) { background: var(--md-tertiary); }
+.accent-swatch i:nth-child(3) { background: var(--md-surface-container-highest); }
+.accent-tile:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; border-radius: var(--radius-sm); }
+@media (pointer: coarse) { .accent-tile { width: auto; flex: 1 1 84px; } .accent-swatch { height: 44px; } }
+
+/* A short screen has no room to reserve two rows at the bottom: the sticky panes would
+   sit on top of the list they are meant to sit below. There, everything scrolls. */
+@media (max-height: 600px) {
+  .app .sidebar.pane { overflow-y: auto; }
+  .app .sidebar.pane .sidebar-scroll { display: contents; }
+  .app .sidebar.pane .side-footer { position: static; }
+}
+[data-short-viewport] .app .sidebar.pane { overflow-y: auto; }
+/* #1721: there the pane is the scroller under the sticky New chat strip, so it reserves the strip,
+   which sticks below the pane's own top padding (var(--space-3), shell-v2.css). */
+@media (max-height: 600px) { .app .sidebar.pane { scroll-padding-top: calc(var(--space-3) + var(--side-new-h, 54px) + var(--space-2)); } }
+[data-short-viewport] .app .sidebar.pane { scroll-padding-top: calc(var(--space-3) + var(--side-new-h, 54px) + var(--space-2)); }
+[data-short-viewport] .app .sidebar.pane .sidebar-scroll { display: contents; }
+[data-short-viewport] .app .sidebar.pane .side-footer { position: static; }
+
+/* ── Collapsed rail, like ChatGPT's (user review, 2026-09-18) ───────────────
+   One column of equal icon buttons: expand, the Chat/Code switch, New chat, Search,
+   Projects, Diary, Plugins, Pinned — and the avatar at the bottom. No lists, headings
+   or status text; the plane rules above must not bring them back. */
+@media (min-width: 520px) {
+  .app .sidebar.pane.is-collapsed .sidebar-scroll { display: contents; }
+  .app .sidebar.pane.is-collapsed { width: 60px; min-width: 60px; padding: var(--space-3) 0; align-items: center; overflow: hidden; gap: 4px; }
+  .app .sidebar.pane.is-collapsed :is(.sidebar-history, .section-label, .side-hint, .mcp-row, .side-logo, .shell-search) { display: none; }
+  .app .sidebar.pane.is-collapsed .shell-sidebar-head { padding: 0 0 var(--space-2); justify-content: center; }
+  .app .sidebar.pane.is-collapsed .side-head-actions { display: flex; }
+  .app .sidebar.pane.is-collapsed .side-head-actions > :not(.side-expand) { display: none; }
+  .app .sidebar.pane.is-collapsed :is(.side-nav, .rail-tools) { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 100%; }
+  .app .sidebar.pane.is-collapsed .rail-tools { order: 3; }
+  .app .sidebar.pane.is-collapsed .side-nav { order: 4; }
+  .app .sidebar.pane.is-collapsed .side-footer { order: 10; }
+  .app .sidebar.pane.is-collapsed .shell-sidebar-head { order: 0; }
+  .app .sidebar.pane.is-collapsed .app-mode-switch { order: 1; }
+  .app .sidebar.pane.is-collapsed .side-new { order: 2; }
+  /* Every icon button is the same 40px square, centred. */
+  .app .sidebar.pane.is-collapsed :is(.side-expand, .rail-tools .shell-icon-button, .side-nav .nav-item, .new-chat-btn.glass) {
+    width: 40px; height: 40px; min-height: 40px; padding: 0; margin: 0; justify-content: center; border-radius: var(--radius-md);
+  }
+  /* Chat/Code in the rail: two stacked icon buttons like the rest, the chosen one tinted —
+     no track, whose raised pill was wider than the rail and spilled over its edge. */
+  .app .sidebar.pane.is-collapsed .app-mode-switch { display: flex; flex-direction: column; gap: 4px; width: 40px; padding: 0; margin: 0; border: 0; border-radius: 0; background: none; box-shadow: none; overflow: visible; }
+  .app .sidebar.pane.is-collapsed .app-mode-switch button { width: 40px; height: 40px; min-height: 40px; padding: 0; justify-content: center; border: 0; border-radius: var(--radius-md); background: transparent; box-shadow: none; }
+  .app .sidebar.pane.is-collapsed .app-mode-switch button.is-selected { background: var(--nav-active); color: var(--text-primary); }
+  .app .sidebar.pane.is-collapsed .app-mode-switch .glass-thumb { display: none; }
+  .app .sidebar.pane.is-collapsed .side-footer { position: static; margin-top: auto; min-height: 0; width: 100%; border-top: 0; padding: var(--space-2) 0 0; background: none; backdrop-filter: none; -webkit-backdrop-filter: none; display: flex; justify-content: center; }
+  .app .sidebar.pane.is-collapsed .account-trigger { width: 40px; height: 40px; padding: 0; justify-content: center; }
+}
+/* The empty rail expands on click (Sidebar.tsx); the cursor says so, as in ChatGPT. */
+@media (min-width: 520px) { .app .sidebar.pane.is-collapsed { cursor: e-resize; } .app .sidebar.pane.is-collapsed :is(button, a) { cursor: pointer; } }
+
+/* ── Account row with Search beside it, as in Claude (user review, 2026-09-18) ── */
+.app .sidebar.pane .side-footer-row { display: flex; align-items: center; gap: var(--space-1); width: 100%; }
+.app .sidebar.pane .side-footer-row .account-area { flex: 1; min-width: 0; }
+.app .sidebar.pane .side-footer-row .side-footer-search { flex: none; width: 36px; height: 36px; border-radius: var(--radius-sm); color: var(--text-secondary); background: transparent; }
+.app .sidebar.pane .side-footer-row .side-footer-search:hover { background: var(--nav-hover); color: var(--text-primary); }
+@media (pointer: coarse) { .app .sidebar.pane .side-footer-row .side-footer-search { width: 44px; height: 44px; } }
+/* The collapsed rail keeps its own Search at the top; the footer holds only the avatar. */
+@media (min-width: 520px) { .app .sidebar.pane.is-collapsed .side-footer-search { display: none; } .app .sidebar.pane.is-collapsed .side-footer-row { justify-content: center; } .app .sidebar.pane.is-collapsed .side-footer-row .account-area { flex: none; } }
+
+/* ── Composer controls (user review with Claude open, 2026-09-18) ────────────
+   Clickable things are liquid glass (the + joins the send button); the menus they open are
+   small aero overlays (.overlay). Icon-only controls are square with the SVG centred on a
+   grid, never a text glyph sitting on a baseline. */
+.composer-add.glass { display: inline-grid; place-items: center; width: 36px; height: 36px; min-width: 36px; padding: 0; border-radius: 50%; line-height: 0; color: var(--text-secondary); }
+.composer-add.glass > svg { display: block; }
+@media (pointer: coarse) { .composer-add.glass { width: 44px; height: 44px; min-width: 44px; } }
+.composer-actions-panel { padding: 6px; }
+.composer-actions-panel .composer-menu-row {
+  display: grid; grid-template-columns: 18px minmax(0, 1fr) 18px; align-items: center; column-gap: 10px;
+  width: 100%; min-height: 36px; padding: 6px 10px; border: 0; border-radius: var(--radius-sm);
+  background: none; color: var(--text-primary); font: inherit; font-size: var(--text-callout); text-align: left; cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+.composer-actions-panel .composer-menu-row > svg { color: var(--text-secondary); }
+/* #1583: the subtitle wraps onto a second line rather than being cut mid-phrase. */
+.composer-actions-panel .composer-menu-row small { display: block; margin-top: 1px; font-size: var(--text-caption); color: var(--text-secondary); line-height: 1.35; overflow-wrap: anywhere; }
+.composer-actions-panel .composer-menu-row:hover:not(:disabled), .composer-actions-panel .composer-menu-row:focus-visible { background: var(--nav-hover); outline: none; }
+.composer-actions-panel .composer-menu-row:disabled { opacity: .45; cursor: default; }
+/* #1583: a connected connector (Google Drive) is ticked because the account connected it. It cannot be
+   switched off here, but it is on, so it reads as enabled rather than dimmed like an unavailable item. */
+.composer-actions-panel .composer-tool-connected:disabled { opacity: 1; }
+.composer-actions-panel .composer-menu-check { display: grid; place-items: center; color: var(--md-primary); }
+.composer-actions-panel .composer-menu-divider { height: 1px; margin: 6px 10px; background: var(--border-subtle); }
+.composer-actions-panel .composer-menu-label { padding: 6px 10px 2px; font-size: var(--text-caption); font-weight: 500; color: var(--text-secondary); }
+.composer-actions-panel .composer-menu-note { margin: 4px 10px 6px; font-size: var(--text-caption); color: var(--text-secondary); line-height: 1.45; }
+@media (pointer: coarse) { .composer-actions-panel .composer-menu-row { min-height: 44px; } }
+/* Thinking: a glass pill matching the model pill beside it — the setting, then its level muted. */
+.reasoning-control.is-menu { flex-direction: row; align-items: center; }
+.app .reasoning-pill.glass {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 4px 10px 4px 12px;
+  border-radius: var(--radius-control); color: var(--text-primary); font: inherit; font-size: var(--text-footnote); white-space: nowrap; line-height: 1;
+}
+.app .reasoning-pill .reasoning-pill-value { color: var(--text-secondary); }
+.app .reasoning-pill > svg { display: block; color: var(--text-secondary); transition: transform var(--duration-fast) var(--ease-standard); }
+.app .reasoning-pill[aria-expanded='true'] > svg { transform: rotate(180deg); }
+@media (pointer: coarse) { .app .reasoning-pill.glass { min-height: 44px; } }
+/* Two-line menu rows (label + what it is for), a check on the right: Claude's model menu. */
+.ctx-menu.has-descriptions { min-width: 260px; max-width: 300px; }
+.ctx-menu.has-descriptions .ctx-item { display: grid; grid-template-columns: minmax(0, 1fr) 18px; align-items: center; column-gap: 12px; min-height: 48px; padding: 7px 10px; }
+.ctx-menu.has-descriptions .ctx-item-text { display: block; font-size: var(--text-callout); color: var(--text-primary); }
+.ctx-menu.has-descriptions .ctx-item-text small { display: block; margin-top: 2px; font-size: var(--text-caption); color: var(--text-secondary); line-height: 1.35; }
+.ctx-menu.has-descriptions .ctx-item-check { display: grid; place-items: center; color: var(--md-primary); }
+.ctx-menu.has-descriptions .ctx-item[aria-checked='true'] { background: var(--nav-hover); }
+
+/* Code workspace sidebar: the same collapse as chat's, sharing its remembered state. */
+.coding-sidebar .shell-sidebar-head { display: flex; align-items: center; gap: var(--space-2); }
+.coding-sidebar .shell-sidebar-head .side-expand { margin-left: auto; flex: none; }
+@media (min-width: 520px) {
+  .coding-sidebar.is-collapsed { width: 60px; min-width: 60px; padding: var(--space-3) 0; align-items: center; overflow: hidden; gap: 4px; cursor: e-resize; }
+  .coding-sidebar.is-collapsed :is(button, a) { cursor: pointer; }
+  .coding-sidebar.is-collapsed :is(.shell-sidebar-head strong, .preview-badge, .coding-projects, .coding-recents, .nav-item > span, .account-name, .account-trigger > svg) { display: none; }
+  .coding-sidebar.is-collapsed .shell-sidebar-head { justify-content: center; padding: 0 0 var(--space-2); }
+  .coding-sidebar.is-collapsed .shell-sidebar-head .side-expand { margin: 0; }
+  .coding-sidebar.is-collapsed nav { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 100%; }
+  .coding-sidebar.is-collapsed :is(.side-expand, .nav-item) { width: 40px; height: 40px; min-height: 40px; padding: 0; justify-content: center; border-radius: var(--radius-md); }
+  .coding-sidebar.is-collapsed .app-mode-switch { display: flex; flex-direction: column; gap: 4px; width: 40px; padding: 0; margin: 0; border: 0; background: none; box-shadow: none; }
+  .coding-sidebar.is-collapsed .app-mode-switch button { width: 40px; height: 40px; min-height: 40px; padding: 0; justify-content: center; border: 0; border-radius: var(--radius-md); background: transparent; box-shadow: none; font-size: 0; }
+  .coding-sidebar.is-collapsed .app-mode-switch button.is-selected { background: var(--nav-active); }
+  .coding-sidebar.is-collapsed .account-area { margin-top: auto; display: flex; justify-content: center; }
+  .coding-sidebar.is-collapsed .account-trigger { width: 40px; height: 40px; padding: 0; justify-content: center; }
+}
+
+/* ── Icons in controls (user review, 2026-09-18: "some of them aren't centred") ──────
+   An inline SVG sits on the text baseline and gains descender space below it, which put
+   icon-only buttons 1–2px high and icons beside text off their line. Icon-only buttons
+   centre a block SVG with no line box; icons beside text centre on it. Flex and grid
+   controls, which already centre their children, are unaffected. */
+/* Only true icon-only buttons are centred: CSS cannot see text nodes, so "the SVG is the
+   only child element" also matched icon + text buttons and pushed their icon to the middle
+   (user review, 2026-09-18). Icon-only buttons carry an aria-label; icon + text buttons keep
+   their icon at the start and only centre it vertically on the text. */
+:is(button, summary, [role='button']) > svg { flex-shrink: 0; vertical-align: middle; }
+:is(button, [role='button'])[aria-label]:has(> svg:only-child) { line-height: 0; }
+:is(button, [role='button'])[aria-label] > svg:only-child { display: block; margin: auto; }
+.coding-composer-footer button { display: inline-flex; align-items: center; gap: 6px; }
+
+/* ── Row options on hover, like ChatGPT's (user review, 2026-09-18) ────────────
+   The options were laid over the end of the title on a transparent background, so the
+   title showed through them. They are now in the row's own flow: hidden until the row is
+   hovered or focused, then the title makes room and ends in an ellipsis. Touch screens,
+   which have no hover, always show them (noevia.css).
+   #418: `display:none` removes the buttons from the page's focus order entirely (Chrome's
+   native Tab walk skips them and drops to <body> for one stop, the same class of bug #416
+   found for programmatic .focus() calls into this container) — a keyboard user could never
+   reach "Options"/"New chat in project" by tabbing forward. Collapsed to zero-width and
+   `overflow:hidden` instead of `display:none`, so the buttons stay real Tab stops (and
+   `:focus-within` reveals the row as soon as any part of it — not just a hidden button that
+   already has focus-visible — takes focus, so the reveal happens a step ahead of Tab
+   reaching them, not after). */
+@media (hover: hover) {
+  .app .sidebar.pane :is(.proj-row, .chat-row) .row-actions { position: static; display: flex; width: 0; overflow: hidden; opacity: 0; background: none; pointer-events: none; flex: none; }
+  .app .sidebar.pane :is(.proj-row, .chat-row):is(:hover, :has(:focus-visible), :has([aria-expanded='true']), :focus-within) .row-actions { width: auto; overflow: visible; opacity: 1; pointer-events: auto; }
+  .app .sidebar.pane :is(.proj-row, .chat-row) > :is(button, .nav-item, .project-disclosure, .nested-chat-title):not(.row-action):not(.project-expand) { min-width: 0; flex: 1 1 auto; }
+  .app .sidebar.pane .proj-row > .project-expand { flex: none; }
+}
+/* One hover highlight per row (the row's), not a second, darker one on the title alone. */
+.app .sidebar.pane :is(.proj-row, .chat-row) :is(.nav-item, .project-disclosure, .nested-chat-title):hover { background: transparent; }
+
+/* Code sidebar on a phone: an icon rail whose toggle opens it as a drawer over the page. */
+@media (max-width: 519px) {
+  .coding-sidebar.is-open {
+    position: fixed; z-index: 40; inset: calc(8px + env(safe-area-inset-top)) auto calc(8px + env(safe-area-inset-bottom)) 8px;
+    width: min(84vw, 320px); padding: var(--space-3); border-radius: var(--radius-2xl); box-shadow: var(--shadow-4);
+    background: var(--bg-chrome); backdrop-filter: none; -webkit-backdrop-filter: none;
+    overflow-y: auto; --enter-from: translateX(calc(-100% - 16px)); --enter-opacity: 1; animation: motion-enter var(--motion-considered) var(--ease-considered) both;
+  }
+  .coding-sidebar.is-open :is(.shell-sidebar-head > strong, .shell-sidebar-head > .preview-badge, .coding-projects, .coding-recents, .account-name) { display: revert; }
+  .coding-sidebar.is-open .nav-item > span { display: inline; }
+  .coding-sidebar.is-open .nav-item { justify-content: flex-start; padding: 10px 12px; min-height: 44px; }
+  .coding-sidebar.is-open .app-mode-switch { flex-direction: row; }
+  .coding-sidebar.is-open .app-mode-switch button { font-size: var(--text-caption); }
+}
+/* The chat drawer's toggle clears the notch/status bar: the page uses viewport-fit=cover. */
+@media (max-width: 519px) { .nav-drawer-toggle { top: calc(8px + env(safe-area-inset-top)); left: calc(8px + env(safe-area-inset-left)); } }
+
+/* Diary in the bottom bar, beside Search (user review, 2026-09-18): the same quiet 36px icon
+   button, tinted while the Diary is open. On the collapsed rail it sits above the avatar. */
+.app .sidebar.pane .side-footer-row .side-footer-diary { flex: none; width: 36px; height: 36px; border-radius: var(--radius-sm); color: var(--text-secondary); background: transparent; }
+.app .sidebar.pane .side-footer-row .side-footer-diary:hover { background: var(--nav-hover); color: var(--text-primary); }
+.app .sidebar.pane .side-footer-row .side-footer-diary.is-active { background: var(--nav-active); color: var(--text-primary); }
+@media (pointer: coarse) { .app .sidebar.pane .side-footer-row .side-footer-diary { width: 44px; height: 44px; } }
+@media (min-width: 520px) {
+  .app .sidebar.pane.is-collapsed .side-footer-row { flex-direction: column-reverse; gap: 6px; }
+  .app .sidebar.pane.is-collapsed .side-footer-diary { width: 40px; height: 40px; border-radius: var(--radius-md); }
+}
+
+/* ── Chat ⇄ Code: the liquid-glass thumb (ModeSwitch.tsx) ──────────────────────
+   The same thumb as the segmented controls (materials.css .glass-seg): it slides on the
+   spring curve and refracts (the SVG lens) while it travels. The selected button no longer
+   draws its own pill; the thumb is the pill. */
+.app-mode-switch.has-thumb { position: relative; isolation: isolate; }
+.app-mode-switch.has-thumb > .glass-thumb {
+  position: absolute; z-index: 0; left: 0; top: 0; width: var(--thumb-w, 0); height: var(--thumb-h, 0);
+  transform: translate(var(--thumb-x, 0), var(--thumb-y, 0)); border-radius: var(--radius-pill); pointer-events: none;
+  --glass-fill: color-mix(in srgb, var(--md-surface-container-lowest) 55%, transparent); --glass-tint: transparent;
+  backdrop-filter: saturate(1.5) brightness(1.06); -webkit-backdrop-filter: saturate(1.5) brightness(1.06);
+  transition: transform var(--duration-slow) var(--ease-spring), scale var(--duration-fast) var(--ease-spring);
+}
+.app-mode-switch.has-thumb.is-settling > .glass-thumb { transition: none; }
+.app-mode-switch.has-thumb:active > .glass-thumb { scale: 1.06 1.12; }
+.app-mode-switch.has-thumb > button { position: relative; z-index: 1; }
+.app-mode-switch.has-thumb > button.is-selected { background: transparent; box-shadow: none; }
+/* M3 segmented buttons do not slide: the tonal fill stays on the selected segment. */
+@media (prefers-reduced-motion: reduce) { .app-mode-switch.has-thumb > .glass-thumb { transition: none; } }
+html[data-motion='reduced'] .app-mode-switch.has-thumb > .glass-thumb { transition: none; }
+@media (min-width: 520px) { .coding-sidebar.is-collapsed .app-mode-switch .glass-thumb { display: none; } }
+/* A project's own icon and colour wherever it is named (user review, 2026-09-18). */
+.crumb-back .project-icon { flex: none; }
+.chat-workspace :is(h1, h2) .project-icon { display: inline-block; vertical-align: -0.12em; margin: 0 .22em 0 .12em; }
+
+/* ── Header row like Claude's (user review, 2026-09-18) ─────────────────────────
+   [collapse or close] logo ········ [Chat|Code]. The mode switch is a small icon-only track
+   (30px, 2px inset, 34×26 segments) at the end of the row, keeping the liquid-glass thumb. */
+:is(.app .sidebar.pane, .coding-sidebar) .shell-sidebar-head { display: flex; align-items: center; gap: var(--space-2); }
+:is(.app .sidebar.pane, .coding-sidebar) .shell-sidebar-head .side-head-actions { order: -1; margin: 0; }
+.coding-sidebar .shell-sidebar-head .side-expand { order: -1; margin: 0; }
+.shell-sidebar-head > .app-mode-switch.is-compact { margin: 0 0 0 auto; }
+.app-mode-switch.is-compact {
+  display: inline-flex; flex-direction: row; flex: none; gap: 0; height: 30px; padding: 2px; margin: 0;
+  border: 0; border-radius: var(--radius-control); background: color-mix(in srgb, var(--text-primary) 6%, transparent); box-shadow: none;
+}
+.app-mode-switch.is-compact > button {
+  display: grid; place-items: center; width: 34px; height: 26px; min-height: 26px; padding: 0; border: 0; border-radius: var(--radius-button);
+  background: transparent; box-shadow: none; color: var(--text-secondary); font-size: 0;
+}
+.app-mode-switch.is-compact > button.is-selected { color: var(--text-primary); }
+.app-mode-switch.is-compact > .glass-thumb { border-radius: var(--radius-button-inset); }
+@media (pointer: coarse) { .app-mode-switch.is-compact { height: 48px; } .app-mode-switch.is-compact > button { width: 44px; height: 44px; min-height: 44px; } }
+/* Collapsed rail: the header stacks, and the switch runs down under the expand button. */
+@media (min-width: 520px) {
+  :is(.app .sidebar.pane, .coding-sidebar).is-collapsed .shell-sidebar-head { flex-direction: column; gap: 6px; }
+  :is(.app .sidebar.pane, .coding-sidebar).is-collapsed .shell-sidebar-head > .app-mode-switch.is-compact { margin: 0; flex-direction: column; align-items: center; height: auto; width: 38px; }
+  :is(.app .sidebar.pane, .coding-sidebar).is-collapsed .app-mode-switch.is-compact > button { width: 34px; height: 30px; min-height: 30px; }
+}
+/* Stacking the rail must not undo the touch targets above. */
+@media (min-width: 520px) and (pointer: coarse) {
+  :is(.app .sidebar.pane, .coding-sidebar).is-collapsed .shell-sidebar-head > .app-mode-switch.is-compact { width: 48px; }
+  :is(.app .sidebar.pane, .coding-sidebar).is-collapsed .app-mode-switch.is-compact > button { width: 44px; height: 44px; min-height: 44px; }
+}
+/* Phone: the drawer is the full width of the screen, as Claude's is, with the search field
+   under the header instead of the Search icon in the bottom bar. */
+@media (max-width: 519px) {
+  .app .sidebar.pane:not(.coding-sidebar).is-expanded, .coding-sidebar.is-open {
+    inset: 0 auto 0 0; width: 100vw; height: var(--drawer-height, 100dvh); border-radius: 0; border: 0;
+    padding: calc(env(safe-area-inset-top) + var(--space-2)) calc(env(safe-area-inset-right) + var(--space-3)) 0 calc(env(safe-area-inset-left) + var(--space-3));
+  }
+  .app .sidebar.pane .side-footer-search { display: none; }
+  .app .sidebar.pane.is-expanded .shell-search { width: 100%; min-height: 44px; margin: var(--space-2) 0; }
+}
+@media (min-width: 520px) { :is(.app .sidebar.pane, .coding-sidebar).is-collapsed .shell-sidebar-head .app-mode-switch.is-compact > button { display: grid; } }
+
+/* Composer row at phone width (visual pass, 2026-09-18): the end columns were a fixed 32px
+   while touch sizing makes the + and send buttons 44px, so send spilled past the edge at 375px.
+   Columns size to their buttons; on a narrow phone Thinking shows only its level. */
+.composer-inner.chat-composer-inner { grid-template-columns: auto minmax(0, 1fr) auto; }
+/* #1533: the model label keeps its own width (its first word and tier), and the Thinking control gives
+   way first when the row is tight (its label ellipsises; see noevia.css). */
+.chat-composer-inner:has(> .reasoning-control) { grid-template-columns: auto minmax(max-content, 1fr) minmax(80px, auto) auto; }
+.chat-composer-inner > .composer-model { min-width: 0; max-width: 100%; }
+@media (max-width: 430px) {
+  .composer-inner.chat-composer-inner { column-gap: 6px; }
+  .app .reasoning-pill > .reasoning-pill-label { display: none; }
+  .app .reasoning-pill.glass { padding-inline: 10px 8px; }
+}
+/* The forced Phone preview caps #root at 430px without narrowing the browser viewport. */
+:root[data-layout='mobile'][data-device='desktop'] .composer-inner.chat-composer-inner { column-gap: 6px; }
+:root[data-layout='mobile'][data-device='desktop'] .app .reasoning-pill > .reasoning-pill-label { display: none; }
+:root[data-layout='mobile'][data-device='desktop'] .app .reasoning-pill.glass { padding-inline: 10px 8px; }
+
+/* ── One row geometry for projects and chats (visual pass, 2026-09-18) ─────────
+   Project rows put their icon in its own button, chat rows inside the title button; each had
+   its own padding, so names started 3–11px apart. Both now use the same inset, an 18px icon
+   and the same gap, so every title in the sidebar starts on one line. */
+.app .sidebar.pane { --row-inset: 10px; --row-gap: 10px; }
+.app .sidebar.pane .chat-row > .nav-item { padding-left: var(--row-inset); gap: var(--row-gap); }
+.app .sidebar.pane :is(.chat-row, .proj-row) svg:first-child:not(.row-action svg) { width: 18px; height: 18px; }
+.app .sidebar.pane .proj-row > .project-expand { margin: 0; padding: 0 0 0 var(--row-inset); width: calc(var(--row-inset) + 18px); min-width: 0; justify-content: flex-start; background: none; }
+.app .sidebar.pane .proj-row > .project-disclosure { padding-left: var(--row-gap); }
+
+/* On touch the project icon button keeps a full 44px target; chat rows add the same extra space
+   after their icon, so every title still starts on one line. */
+@media (pointer: coarse) {
+  .app .sidebar.pane .proj-row > .project-expand { width: 44px; min-width: 44px; }
+  .app .sidebar.pane .chat-row > .nav-item { gap: calc(44px - var(--row-inset) - 18px + var(--row-gap)); }
+}
+.app .sidebar.pane .proj-row > .project-expand > svg { margin: 0; }
+
+/* ── The composer shows focus, not the text area inside it (user review, 2026-09-18) ──
+   Text fields always match :focus-visible, so the global focus outline drew a square ring
+   inside the rounded composer. The composer itself takes a soft accent ring instead. */
+/* !important: noevia.css sets the global :focus-visible ring with !important. */
+.app :is(.composer-inner, .coding-composer) :is(.composer-input, textarea):is(:focus, :focus-visible) { outline: none !important; box-shadow: none; }
+.composer-inner.pane:has(:is(.composer-input, textarea):focus-visible) { box-shadow: 0 0 0 2px color-mix(in srgb, var(--md-primary) 45%, transparent), var(--shadow-2); }
+.coding-composer:has(textarea:focus-visible) { box-shadow: 0 0 0 2px color-mix(in srgb, var(--md-primary) 45%, transparent); }
+
+/* ── Software keyboard (user review, 2026-09-18) ────────────────────────────────
+   When a field is focused iOS shrinks the visible viewport and also scrolls the page up by
+   visualViewport.offsetTop. The app already shrank to the visible height; it now also moves
+   down by that offset (viewport.js), so it covers exactly what is visible instead of sliding
+   half off the top and leaving a blank band where the keyboard is. */
+/* The shell is fixed to the visible viewport and the document itself cannot scroll, so iOS
+   has nothing to push up when the keyboard opens (the approach reported to hold on current
+   iOS; see stackoverflow.com/q/38619762). viewport.js keeps the height and offset in step.
+   Only on phones and tablets: a desktop's phone-layout preview frames the app in the page. */
+:root:not([data-device='desktop']), :root:not([data-device='desktop']) body { overflow: hidden; overscroll-behavior: none; }
+:root:not([data-device='desktop']) .app { position: fixed; left: 0; right: 0; top: var(--visible-viewport-top, 0px); height: var(--visible-viewport-height, 100dvh); }
+
+/* Keep New chat available while scrolling. The strip paints the sidebar's own opaque surface, so
+   list rows that scroll beneath it are clipped there instead of printing through the label (#1529).
+   #1716: Glass's sidebar is frosted and shows the page behind it, so no fill can match it; a solid
+   menu fill made a full-bleed white (or charcoal) slab around the rounded button. There the strip
+   stays see-through (the sidebar's own material) and each block after it clips its top edge at the
+   strip's bottom as it scrolls under (a view() scroll timeline, inset by the strip's measured
+   height, --side-new-h from Sidebar.tsx), so rows still never print through the label. A browser
+   without scroll timelines keeps the opaque menu fill. */
+.app .sidebar.pane .side-new {
+  position: sticky; top: 0; z-index: 2;
+  margin-top: calc(-1 * var(--space-1)); padding-top: var(--space-1);
+  background: var(--bg-sidebar);
+}
+[data-family='glass'] .app .sidebar.pane .side-new { background: var(--glass-menu); }
+@supports (animation-timeline: view()) {
+  [data-family='glass'] .app .sidebar.pane:not(.is-collapsed) .side-new { background: transparent; }
+  [data-family='glass'] .app .sidebar.pane:not(.is-collapsed) .side-new ~ * {
+    animation: side-new-underlap linear forwards;
+    animation-timeline: view(block var(--side-new-h, 54px) 0px);
+    animation-range: exit-crossing 0% exit-crossing 100%;
+  }
+}
+.app .sidebar.pane .side-new .new-chat-btn.glass { width: 100%; }
+.app .sidebar.pane.is-collapsed .side-new { position: static; margin: 0; padding: 0; background: none; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; display: flex; justify-content: center; width: 100%; }
+.app .sidebar.pane.is-collapsed .side-new .new-chat-btn.glass { width: 40px; }
+/* #1565: the empty-state text starts on the section heading's own left edge (the labels sit 10px in), not 8px to its left. */
+.app .sidebar.pane .coding-history .side-hint { margin: 0 10px; padding: 2px 0 0; color: var(--text-secondary); font-size: var(--text-footnote); line-height: 1.4; }
+
+/* Collapsed rail: the name of whatever is under the pointer, beside it (ChatGPT). */
+.rail-tip {
+  position: fixed; z-index: 60; transform: translateY(-50%); pointer-events: none;
+  padding: 5px 9px; border-radius: var(--radius-sm); max-width: 260px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  background: var(--text-primary); color: var(--bg-app);
+  font-size: var(--text-footnote); font-weight: 500; line-height: 1.3;
+  box-shadow: var(--shadow-pop); --enter-from: translate(-3px, -50%); animation: motion-enter var(--motion-quick) var(--ease-quick) both;
+}
+
+/* Chat ⇄ Code: the page eases in rather than cutting in one frame (Claude does this).
+   Reduced motion collapses it to an instant change (motion.css); animationend still fires. */
+.app-stack:not(.has-settings) > .app-main.mode-enter { --enter-from: translateY(4px); animation: motion-enter var(--motion-considered) var(--ease-considered) both; }
+/* Moving from one rail item to the next swaps the name instantly, as native tooltips do. */
+.rail-tip.is-warm { animation: none; }
+
+/* The Code page now sits in the shared shell, beside the shared sidebar. */
+.app-main > .code-mount .coding-workspace, .app-main .coding-workspace { flex: 1; min-height: 0; height: auto; }
+
+/* ── Plugins ── */
+.plugins-view { overflow-y: auto; }
+.plugins-page { width: min(760px, 100%); margin: 0 auto; padding: var(--space-10) var(--space-4) var(--space-8); display: flex; flex-direction: column; gap: var(--space-4); box-sizing: border-box; }
+.plugins-head h1 { margin: 0 0 var(--space-1); font-size: var(--text-title1); }
+.plugins-head p { margin: 0 0 var(--space-4); color: var(--text-secondary); }
+.plugins-note { margin: 0; color: var(--text-secondary); font-size: var(--text-footnote); line-height: 1.45; }
+.plugins-search { margin: 0; }
+.plugin-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: var(--space-3); }
+.plugin-card { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-radius: var(--radius-lg); min-width: 0; }
+.plugin-card-icon { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: var(--radius-md); background: var(--nav-hover); color: var(--text-secondary); }
+.plugin-card-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.plugin-card-text b { font-weight: 600; overflow-wrap: anywhere; }
+.plugin-card-text small { color: var(--text-secondary); font-size: var(--text-footnote); line-height: 1.4; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.plugin-card-text .plugin-publisher { -webkit-line-clamp: 1; }
+.plugin-card-text .plugin-why { color: var(--text-primary); -webkit-line-clamp: 2; }
+/* #377: Customise groups follow the Settings rhythm: 40px between groups, a heading 8px over what it
+   heads. Both tabs lay their groups out in the same flex column, so the steps match. */
+.plugins-connected { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.plugins-subhead { margin: calc(var(--settings-group-gap) - var(--space-4)) 0 calc(var(--space-2) - var(--space-4)); font-size: var(--text-headline); font-weight: 600; }
+.plugins-connected > .plugins-subhead:first-child { margin-top: var(--space-2); }
+.plugins-directory, .plugins-starters { display: flex; flex-direction: column; gap: var(--space-3); }
+.plugin-card-link { flex: none; align-self: center; }
+@media (pointer: coarse) { .plugin-card-link { min-height: 44px; display: inline-flex; align-items: center; } }
+.coding-content .plugins-page { padding-top: 0; }
+/* #1563: Code's Plugins page is the Customise page: it starts at the top and scrolls, like Customise in Chat, instead of sitting centred in the free height. */
+.app .coding-content.is-customise { justify-content: flex-start; overflow-y: auto; }
+.app .coding-content.is-customise .plugins-page { padding-top: var(--space-6); }
+/* Phone: the drawer toggle floats over each page's first row; Code and Plugins leave it room. */
+@media (max-width: 519px) {
+  .app .coding-header { padding-left: 64px; padding-right: 12px; height: 60px; }
+  .app .coding-header .preview-badge { display: none; }
+  .app .coding-content { padding: 16px 16px 20px; }
+  .main.plugins-view .plugins-page { padding-top: 64px; }
+}
+/* #651: the same, in the Layout setting's Phone preview on a wide window (#650): the max-width query above
+   never matches there, so the title sat under the floating toggle ("w task"). */
+:root[data-layout="mobile"] .app .coding-header { padding-left: 64px; padding-right: 12px; height: 60px; }
+:root[data-layout="mobile"] .app .coding-header .preview-badge { display: none; }
+:root[data-layout="mobile"] .app .coding-content { padding: 16px 16px 20px; }
+:root[data-layout="mobile"] .coding-welcome h1 { font-size: var(--text-title1); }
+:root[data-layout="mobile"] .coding-context-chips, :root[data-layout="mobile"] .coding-composer-footer { flex-wrap: wrap; }
+:root[data-layout="mobile"] .main.plugins-view .plugins-page { padding-top: 64px; }
+
+/* Tall phone screens (a zoomed-out phone, a tablet in portrait): the empty chat's greeting sits
+   in the middle of the free height rather than leaving a band of nothing under it. */
+@media (min-height: 760px) {
+  :root:not([data-device='desktop']) .app .chat-workspace.is-empty > .transcript { justify-content: center; padding-top: 0; }
+  :root:not([data-device='desktop']) .app .chat-workspace.is-empty .empty-state { flex-grow: 0; }
+}
+/* #377: Customise stays top-aligned like every other page: centred, its header jumped up and down as
+   tabs of different heights were chosen. */
+@media (min-height: 760px) { .app .coding-content { justify-content: safe center; } }
+/* "Using: Drive, Tasks": which toolboxes the router offered for this reply. */
+.tool-scope { display: block; margin: 0 0 4px; color: var(--text-faint); font-size: var(--text-caption, 12px); }
+
+/* Long model names keep their start and their size/quantization ending; the middle gives way. */
+.mid-trunc { display: inline-flex; min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; }
+/* #620: a flex item drops a space at its edge; `pre` keeps the one at the cut ("Compagnon| de journal"). */
+.mid-trunc-head { flex: 0 1 auto; min-width: 1.5em; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.mid-trunc-tail { flex: none; white-space: pre; }
+.model-pill .mid-trunc.model-pill-label { overflow: hidden; }
+.model-name.mid-trunc { display: inline-flex; }
+.mp-model-search { margin: 0 0 var(--space-2); }
+.mp-model-search input { width: 100%; }
+/* Calibration start/cancel are consequential actions: keep them 44px, not the generic 30px tab. */
+.native-calibration .popup-tab { min-height: 44px; }
+.mp-model .model-quant, .mp-model .model-role { white-space: nowrap; flex: none; }
+.mp-model-search input { border: 0; outline: none; background: transparent; box-shadow: none; padding: 0; min-height: 0; }
+.mp-model-search:focus-within { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.mp-model-search input:focus, .mp-model-search input:focus-visible { outline: none !important; box-shadow: none !important; }
+.plugin-card-actions { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; align-self: center; }
+.plugin-add { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; max-width: 260px; }
+.plugin-add select { min-width: 0; max-width: 100%; flex: 1 1 140px; }
+.plugin-add small { flex-basis: 100%; text-align: right; color: var(--text-secondary); }
+.plugin-add .plugin-add-error { color: var(--status-danger); }
+@media (max-width: 519px) { .plugin-card { flex-wrap: wrap; } .plugin-card-actions { flex-basis: 100%; align-items: stretch; } .plugin-add { max-width: none; justify-content: stretch; } }
+.plugin-key-form { flex-basis: 100%; display: flex; flex-direction: column; gap: 8px; text-align: left; }
+.plugin-key-form label { display: flex; flex-direction: column; gap: 3px; }
+.plugin-key-form label > span { font-weight: 600; font-size: var(--text-footnote); }
+.plugin-key-form label > small, .plugin-key-note { color: var(--text-secondary); font-size: var(--text-caption, 12px); text-align: left !important; }
+.plugin-key-form input { min-height: 36px; padding: 6px 10px; border: 1px solid var(--control-border); border-radius: var(--radius-control); background: var(--bg-surface); color: var(--text-primary); font: inherit; }
+.plugin-key-actions { display: flex; gap: 6px; justify-content: flex-end; }
+@media (pointer: coarse) { .plugin-key-form input { min-height: 44px; font-size: 16px; } }
+.plugin-card:has(.plugin-key-form) { flex-wrap: wrap; }
+.plugin-card:has(.plugin-key-form) .plugin-card-actions { flex-basis: 100%; align-items: stretch; }
+.plugin-card:has(.plugin-key-form) .plugin-add { max-width: none; }
+/* A card's name keeps room: its actions and notes shrink and wrap instead of crushing the text. */
+.plugin-grid { align-items: start; }
+.plugin-card { flex-wrap: wrap; }
+.plugin-card-text { flex: 1 1 180px; }
+.plugin-card-actions { flex: 0 1 auto; max-width: 100%; }
+.plugin-card-actions .plugin-add small { max-width: 220px; }
+.plugin-card-actions .plugin-key-form small { max-width: none; }
+.sign-in-servers { margin-top: var(--space-6); display: flex; flex-direction: column; gap: var(--space-2); }
+.sign-in-servers h2 { margin: 0; font-size: var(--text-title3, 18px); }
+.plugin-copy { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.plugin-copy code { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 6px 8px; border-radius: var(--radius-sm); background: var(--nav-hover); font-size: var(--text-footnote); }
+.plugin-card-actions .plugin-add small[role] { text-align: left; }
+/* #1557: a Discover card's actions sit on the title's own left edge, in one row under the text, instead of
+   stacking on three different left edges (the title, the View chip and Add to project). The icon column is
+   the 36px of .plugin-card-icon. A card with a key form keeps its full-width form (the rules above). */
+.plugin-card:has(> .plugin-card-actions):not(:has(.plugin-key-form)) { display: grid; grid-template-columns: 36px minmax(0, 1fr); column-gap: var(--space-3); row-gap: var(--space-2); align-items: start; }
+.plugin-card:has(> .plugin-card-actions):not(:has(.plugin-key-form)) > .plugin-card-icon { grid-column: 1; grid-row: 1; }
+.plugin-card:has(> .plugin-card-actions):not(:has(.plugin-key-form)) > .plugin-card-text { grid-column: 2; grid-row: 1; }
+.plugin-card:has(> .plugin-card-actions):not(:has(.plugin-key-form)) > .plugin-card-actions { grid-column: 2; grid-row: 2; flex: none; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-start; align-self: start; max-width: none; }
+.plugin-card:has(> .plugin-card-actions):not(:has(.plugin-key-form)) .plugin-add { max-width: none; justify-content: flex-start; }
+.plugin-key-mode { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.plugin-key-mode legend { font-weight: 600; font-size: var(--text-footnote); margin-bottom: 2px; }
+.plugin-key-mode label { flex-direction: row !important; align-items: baseline; gap: 6px !important; font-size: var(--text-footnote); }
+.plugin-key-mode small { color: var(--text-secondary); }
+
+/* ── Model and tools panel (user review, 2026-09-19: "clunky", "all vertical") ──
+   One column on a phone; on wider screens the model and its tools sit side by side, each
+   scrolling on its own, so the panel uses the width instead of growing tall. */
+.mp-panel { width: min(560px, 100%); display: flex; flex-direction: column; max-height: calc(var(--visible-viewport-height, 100dvh) - 48px); }
+.mp-head { flex: none; padding: 14px 16px; }
+.mp-head h2 { display: flex; flex-direction: column; gap: 1px; font-size: var(--text-headline, 17px); }
+.mp-head h2 small { font-size: var(--text-caption, 12px); font-weight: 500; color: var(--text-secondary); letter-spacing: .01em; }
+.mp-head .mp-settings { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.mp-body { padding: 0; flex: 1; min-height: 0; overflow: hidden; }
+.mp-grid { display: grid; grid-template-columns: 1fr; min-height: 0; height: 100%; overflow-y: auto; }
+.mp-col { display: flex; flex-direction: column; gap: 10px; padding: 16px; min-width: 0; }
+/* #316: with no active project (Home/a free chat), ModelChooser returns a bare .rail-empty
+   line instead of the .mp-col grid — .mp-col supplies the panel's only horizontal inset, so
+   that line sat flush against .mp-body's left edge, and with zero padding + this panel's own
+   overflow:hidden, the round "O" of "Open a project…" rendered clipped in every theme family.
+   Same inset as .mp-col, in every theme family and at every width. */
+.mp-body > .rail-empty { padding: 16px; }
+.mp-col-title { margin: 0; font-size: var(--text-footnote); font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--text-secondary); }
+/* #1006: the panel is the model only (tools have their own control), so one column at every width. */
+@media (min-width: 720px) {
+  .mp-col { overflow-y: auto; max-height: min(640px, calc(var(--visible-viewport-height, 100dvh) - 140px)); }
+}
+
+/* Auto | Manual as one segmented switch, the hint under the chosen side. */
+.mp-mode { display: grid; grid-template-columns: 1fr 1fr; gap: 0; padding: 3px; border-radius: var(--radius-control); background: var(--nav-hover); }
+.mp-mode-btn { border: 0 !important; border-radius: var(--radius-control) !important; background: transparent; box-shadow: none !important; align-items: center !important; text-align: center; padding: 8px 10px; }
+.mp-mode-btn[aria-pressed="true"] { background: var(--bg-surface, var(--bg)) !important; box-shadow: var(--shadow-1) !important; }
+.mp-mode-btn span { font-size: var(--text-caption2, 11px); }
+
+/* Model rows: one line each, the choice marked with a check, Tune as an icon. */
+.mp-model-area { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.mp-models { max-height: none; gap: 4px; }
+.mp-model-item { align-items: center; gap: 4px; }
+.mp-model.model-row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; border-radius: var(--radius-control); border: 1px solid transparent; background: transparent; }
+.mp-model.model-row:hover:not(:disabled) { background: var(--nav-hover); }
+.mp-model.model-row[aria-pressed="true"] { background: var(--accent-2-soft, var(--nav-active)); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.mp-model .model-name-group { align-items: baseline; gap: 8px; }
+.mp-model .model-role { display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-caption, 12px); color: var(--text-secondary); }
+.mp-model[aria-pressed="true"] .model-role { color: var(--accent-ink, var(--accent)); font-weight: 600; }
+.mp-model-item .mp-tune { width: 44px; height: 44px; min-height: 44px; flex: none; border-radius: var(--radius-control); color: var(--text-secondary); }
+
+/* Tools: compact rows and a budget meter. */
+.mp-budget { height: 6px; border-radius: var(--radius-pill); background: var(--nav-hover); overflow: hidden; }
+.mp-budget > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: none; }
+.mp-budget.is-over > span { background: var(--danger, #c0392b); }
+.mp-tool-list { display: flex; flex-direction: column; gap: 2px; }
+.mp-tool { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border-radius: var(--radius-control); cursor: pointer; }
+/* Nine tool rows should leave room for the cost hint inside the 640px picker column. */
+.mp-col-tools .mp-tool { padding-block: 7px; }
+.mp-tool:hover { background: var(--nav-hover); }
+.mp-tool input[type="checkbox"] { flex: none; width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--accent); }
+.mp-tool-desc { display: block; margin-top: 2px; color: var(--text-secondary); font-size: var(--text-caption, 12px); line-height: 1.4; }
+@media (pointer: coarse) { .mp-tool { min-height: 44px; } }
+/* Legibility first: the model panel is nearly opaque, with the page only hinted through blur. */
+.mp-panel.aero, .app .mp-panel.aero { background: color-mix(in srgb, var(--bg-app) 96%, transparent) !important; backdrop-filter: blur(24px) saturate(1.2); -webkit-backdrop-filter: blur(24px) saturate(1.2); }
+.mp-head { background: transparent; }
+@media (prefers-reduced-transparency: reduce) { .mp-panel.aero, .app .mp-panel.aero { background: var(--bg-app) !important; backdrop-filter: none; -webkit-backdrop-filter: none; } }
+/* No toolboxes: one column, and a narrower panel. */
+.mp-panel:not(:has(.mp-col-tools)) { width: min(560px, 100%); }
+@media (min-width: 720px) { .mp-grid:not(:has(.mp-col-tools)) { grid-template-columns: minmax(0, 1fr); } }
+/* The chosen mode reads clearly in both themes: same accent tint as the chosen model. */
+.mp-mode-btn[aria-pressed="true"] { background: var(--accent-2-soft, var(--nav-active)) !important; color: var(--text-primary); }
+.mp-mode-btn[aria-pressed="true"] strong { color: var(--accent-ink, var(--text-primary)); }
+
+/* ── Models page: cards side by side (user review, 2026-09-19) ──
+   Up to three per row, two when narrower, one on a phone; a card with its details open takes
+   the whole row so its facts have room. */
+.model-grid { display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fill, minmax(max(280px, calc((100% - 2 * var(--space-3)) / 3)), 1fr)); align-items: start; }
+/* #1663: a card is as tall as its content (no stretching to the row's tallest card), and opening
+   details or a delete confirm grows that card only; it never spans the row and reflows the grid. */
+.model-grid > .model-card { min-width: 0; box-sizing: border-box; }
+.model-card-head { align-items: center; }
+.model-card-name { min-width: 0; flex: 1; font-size: var(--text-callout); }
+.model-card-name .mid-trunc { max-width: 100%; }
+.model-card-meta { gap: 2px 10px; }
+.model-card-actions { gap: 6px; }
+.model-card-actions > button { min-height: 36px; padding: 6px 12px; }
+.model-card-actions > button:first-child { background: var(--accent-2-soft, var(--nav-active)); border-color: transparent; font-weight: 600; }
+.model-card-actions > .model-card-danger { margin-left: auto; border-color: transparent; background: transparent; color: var(--danger, #c0392b); }
+@media (pointer: coarse) { .model-card-actions > button { min-height: 44px; } }
+.model-card .mtp-control, .model-card > .mm-row { font-size: var(--text-footnote); }
+/* The page's summary line and its one action share a row. */
+.mm-library-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; margin-bottom: var(--space-3); }
+.mm-library-bar .mm-note { margin: 0; }
+.mm-scanning { color: var(--text-faint); }
+/* Models page toolbar: tabs, search and filters on one line, wrapping cleanly when narrow. */
+.mm-toolbar-one { display: flex !important; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding-bottom: var(--space-3); border-bottom: 1px solid var(--border-subtle); margin-bottom: var(--space-3); }
+.mm-toolbar-one .mm-tabs-row { display: flex !important; flex: none; border-bottom: 0 !important; padding: 3px !important; border-radius: var(--radius-control); background: var(--nav-hover); gap: 2px; }
+.mm-toolbar-one .mm-tabs-row button { min-height: 34px; padding: 6px 14px; border-radius: var(--radius-button); }
+.mm-toolbar-one .mm-tabs-row button.is-active { background: var(--bg-app); box-shadow: var(--shadow-1); }
+.mm-toolbar-one .mm-tabs-select { display: none !important; }
+.mm-search-inline { flex: 1 1 220px; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 0 12px; min-height: 40px; border: 1px solid var(--control-border); border-radius: var(--radius-input); background: var(--bg-app); color: var(--text-secondary); }
+.mm-search-inline input { flex: 1; min-width: 0; border: 0 !important; outline: none; background: transparent; box-shadow: none !important; padding: 0 !important; min-height: 38px; font: inherit; color: var(--text-primary); }
+.mm-search-inline:focus-within { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.mm-search-inline input:focus-visible { outline: none !important; }
+.mm-toolbar-one .mm-tabs-controls { display: flex; gap: 6px; flex: none; }
+.mm-toolbar-one .mm-select select { min-height: 40px; width: auto !important; padding: 6px 30px 6px 12px; font-size: var(--text-footnote); }
+@media (max-width: 719px) {
+  .mm-toolbar-one .mm-search-inline { flex-basis: 100%; order: -1; }
+  .mm-toolbar-one .mm-tabs-controls { flex: 1; justify-content: flex-end; }
+  .mm-toolbar-one .mm-select { min-width: 0; }
+  .mm-toolbar-one .mm-select select { max-width: 100%; }
+}
+@media (pointer: coarse) { .mm-search-inline, .mm-toolbar-one .mm-select select, .mm-toolbar-one .mm-tabs-row button { min-height: 44px; } .mm-search-inline input { font-size: 16px; } }
+/* Six tabs: they stay one row and scroll sideways rather than wrapping into a block. */
+.mm-toolbar-one .mm-tabs-row { flex: 0 1 auto; max-width: 100%; flex-wrap: nowrap !important; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; }
+.mm-toolbar-one .mm-tabs-row::-webkit-scrollbar { display: none; }
+.mm-toolbar-one .mm-tabs-row button { flex: none; scroll-snap-align: start; white-space: nowrap; }
+@media (max-width: 519px) {
+  .mm-toolbar-one .mm-tabs-row { flex: 1 1 100%; display: flex !important; }
+  .mm-toolbar-one .mm-tabs-controls { flex: 1 1 100%; display: grid; grid-template-columns: 1fr 1fr; }
+  .mm-toolbar-one .mm-select, .mm-toolbar-one .mm-select select { width: 100% !important; }
+}
+/* #2459: at phone widths the four tabs sit closer so they fit; a longer translation still scrolls, with a fade on the clipped side. */
+@media (max-width: 519px) { .mm-toolbar-one .mm-tabs-row button { padding-inline: 10px; } }
+.mm-toolbar-one .mm-tabs-row[data-fade-end="true"] { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
+.mm-toolbar-one .mm-tabs-row[data-fade-start="true"] { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent); }
+.mm-toolbar-one .mm-tabs-row[data-fade-start="true"][data-fade-end="true"] { -webkit-mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); }
+/* Every control on the models page is at least 40px tall (44px on touch). */
+.mm-toolbar-one .mm-tabs-row button, .model-card-actions > button, .mm-library-bar .btn { min-height: 40px; }
+
+/* ── Routing panel (user review, 2026-09-20: wasted width, cramped spacing) ──
+   The four roles sit two to a row while there is room, and each block below is
+   separated the same way instead of running together under the save button. */
+.route-roles { display: grid !important; grid-template-columns: 1fr; gap: var(--space-3) var(--space-4); align-items: start; }
+/* Two to a row: Fast beside Smart, then the two optional roles. */
+@media (min-width: 720px) { .route-roles { grid-template-columns: 1fr 1fr; } }
+.route-roles > label { min-width: 0; }
+.route-roles select { width: 100%; }
+.mm-panel .mm-actions { margin-top: var(--space-1); }
+/* "Default thinking effort" is its own setting, not part of the save row. */
+.mm-subsection { margin-top: var(--space-2); padding-top: var(--space-4); border-top: 1px solid var(--border-subtle); }
+.mm-subsection .reasoning-control { display: block; max-width: 520px; }
+.mm-subsection .reasoning-control label { display: flex; flex-direction: column; gap: 4px; }
+.mm-subsection .reasoning-control label > span { font-weight: 600; font-size: var(--text-footnote); }
+.mm-subsection .reasoning-control select { width: 100%; }
+.mm-subsection + .mm-disclosure { border-top: 0; }
+/* The disclosure rows read as one list: equal height, equal padding, one divider each. */
+.mm-panel > .mm-disclosure { margin-top: 0; padding: var(--space-3) 0 0; }
+.mm-panel > .mm-disclosure > summary { min-height: 44px; }
+.mm-panel > .mm-disclosure[open] { padding-bottom: var(--space-2); }
+/* Panels and folds down the page are spaced alike. */
+.mm-root { gap: var(--space-3); }
+.mm-root > .mm-fold > summary { min-height: 56px; padding: var(--space-1) 0; }
+.plugin-url-form { max-width: 560px; margin: 0 0 var(--space-3); padding: var(--space-4); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--bg-surface); }
+.plugin-url-form input { min-height: 40px; padding: 6px 10px; border: 1px solid var(--control-border); border-radius: var(--radius-control); background: var(--bg-app); color: var(--text-primary); font: inherit; }
+@media (pointer: coarse) { .plugin-url-form input { min-height: 44px; font-size: 16px; } }
+
+/* Connector pages moved out of Settings onto the Plugins page, where the Settings-scoped row
+   rules do not reach — labels and values were running together (user review, 2026-09-21). */
+.plugins-page .connector-page :is(.set-row-text, .row-text) { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.plugins-page .connector-page .row { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); }
+.plugins-page .connector-page .row + .row { border-top: 1px solid var(--border-subtle); }
+.plugins-page .connector-page .row-label { font-weight: 600; }
+.plugins-page .connector-page .row-desc { color: var(--text-secondary); font-size: var(--text-footnote); overflow-wrap: anywhere; }
+.plugins-page .connector-page .group.surface { border-radius: var(--radius-lg); overflow: hidden; }
+
+/* Project instruction inventory stays compact; long file names and instructions wrap on phones. */
+.plugins-project-picker { display: flex; align-items: center; gap: var(--space-2); color: var(--text-secondary); font-size: var(--text-footnote); }
+/* A project name can be 120 characters with no space (#2233): the select shrinks to its column and cuts the name with an ellipsis; its chevron is drawn
+   as a background so it stays in the box (a native select keeps the chevron at the end of the full-length text). */
+.plugins-project-picker select { max-width: min(100%, 28rem); min-width: 0; min-height: 44px; overflow: hidden; text-overflow: ellipsis; appearance: none; -webkit-appearance: none;
+  padding: 6px 34px 6px 12px; border-radius: var(--radius-input); border: 1px solid var(--border-strong); color: var(--text-primary); cursor: pointer;
+  background: var(--bg-surface) no-repeat right 12px center / 14px 14px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); }
+.plugin-grid-installed { grid-template-columns: 1fr; }
+.plugin-grid-installed .plugin-card { align-items: center; }
+.plugin-grid-installed details { margin-top: var(--space-2); max-width: 100%; }
+.plugin-grid-installed summary { cursor: pointer; color: var(--text-primary); }
+.plugin-grid-installed pre { overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.plugin-url-review { display: grid; gap: var(--space-2); padding: var(--space-3); border-radius: var(--radius-md); background: var(--nav-hover); color: var(--text-primary); overflow-wrap: anywhere; }
+.plugin-url-review p { margin: 0; line-height: var(--leading-body); }
+.plugin-url-address { overflow-wrap: anywhere; }
+
+.plugin-tool-detail { margin-top: var(--space-2); overflow-wrap: anywhere; }
+.plugin-tool-detail summary { cursor: pointer; color: var(--text-primary); }
+.plugin-tool-detail ul { margin: var(--space-2) 0; padding-left: 1.25rem; }
+.plugin-tool-detail li { margin-bottom: var(--space-2); }
+.plugin-tool-detail li b, .plugin-tool-detail li span { display: block; }
+.plugin-tool-detail p { margin: var(--space-2) 0 0; }
+
+.plugin-preview-tools { margin: 0; padding-left: 1.25rem; max-height: 18rem; overflow-y: auto; }
+.plugin-preview-tools li { margin-bottom: var(--space-2); }
+.plugin-preview-tools li strong, .plugin-preview-tools li span { display: block; }
+
+.plugin-url-fields { border: 0; padding: 0; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+
+/* Integration review (#260): the Yours/Discover switch sizes to its options like the Skills/Connectors/Plugins
+   switch above it, and disclosure summaries read at the card's footnote size. */
+.plugins-directory > .glass-seg { align-self: flex-start; width: max-content; }
+.plugin-grid-installed summary, .plugin-tool-detail summary { font-size: var(--text-footnote); }
+
+/* Touch targets (#380; PRODUCT.md: 44px on phones). The Chat/Cowork toggle, segmented controls, message actions, the
+   code block's Copy and a project chat's delete stay visually compact; on a touch screen an
+   invisible hit area centred on each grows it to 44px without moving anything around it. */
+@media (pointer: coarse) {
+  :is(.glass-seg > button, .composer-mode-toggle button, .md-code-bar button, .msg-action-btn, .recents-del) { position: relative; }
+  :is(.glass-seg > button, .composer-mode-toggle button, .md-code-bar button, .msg-action-btn, .recents-del)::after {
+    content: ''; position: absolute; left: 0; right: 0; top: 50%; height: max(100%, var(--target-min)); transform: translateY(-50%);
+  }
+  .recents-del::after { left: 50%; right: auto; width: max(100%, var(--target-min)); transform: translate(-50%, -50%); }
+}
+
+/* #1663: status pills follow the owner's Settings mockup (Settings.dc.html status pill): a 999px
+   capsule, small bold caption, toned fill; neutral states are the mockup's "off" pill (muted text,
+   off fill, hairline border). Dark tones mix the status colour into the surface (claude.ai dark
+   success/danger 900-on-text pairing) instead of hard-coding vendor colours. */
+.mm-state { display: inline-flex; align-items: center; flex: none; padding: 3px 9px; border-radius: 999px; font-size: var(--text-caption); font-weight: 700; line-height: 1.35; white-space: nowrap; border: 1px solid transparent; }
+.mm-state[data-tone="good"] { color: var(--accent-text); background: color-mix(in srgb, var(--accent-text) 12%, var(--bg-surface)); }
+.mm-state[data-tone="warn"] { color: var(--status-warn); background: color-mix(in srgb, var(--status-warn) 14%, var(--bg-surface)); }
+.mm-state[data-tone="bad"] { color: var(--status-danger, var(--danger)); background: color-mix(in srgb, var(--status-danger, var(--danger)) 12%, var(--bg-surface)); }
+.mm-state[data-tone="muted"] { padding: 2px 8px; color: var(--text-secondary); background: var(--bg-off); border-color: var(--border-subtle, var(--control-border)); }
+.model-card-note { margin: 0; font-size: var(--text-footnote); }
+.model-card-actions > button.model-card-danger, .model-card-actions > button.model-card-danger:first-child { margin-left: auto; background: transparent; border-color: transparent; color: var(--danger, #c0392b); font-weight: 500; }
+.model-card-actions > button.model-card-danger[aria-expanded="true"] { background: color-mix(in srgb, var(--danger, #c0392b) 8%, transparent); }
+.model-card[data-state="loaded"] { border-color: color-mix(in srgb, var(--accent, var(--control-border)) 55%, var(--control-border)); }
+
+/* The delete confirm is its own block under the buttons, inside the card. */
+.model-card .model-card-confirm { display: grid; gap: 10px; padding: 12px; border-radius: calc(var(--radius-card) - 4px); background: color-mix(in srgb, var(--danger, #c0392b) 6%, var(--bg-surface, var(--bg))); border: 1px solid color-mix(in srgb, var(--danger, #c0392b) 22%, transparent); }
+.model-card .model-card-confirm p { margin: 0; font-size: var(--text-footnote); line-height: 1.45; }
+.model-card-confirm-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.model-card-confirm-actions > button { min-height: 36px; padding: 6px 14px; }
+.model-card-confirm .model-card-danger.is-solid, .model-card-confirm .model-card-danger.is-solid:hover:not(:disabled) { background: var(--danger, #c0392b); border-color: transparent; color: var(--bg); font-weight: 600; }
+.model-card-confirm-pick { display: grid; gap: 4px; font-size: var(--text-footnote); color: var(--text-secondary); }
+.model-card-confirm-pick select { width: 100%; }
+@media (pointer: coarse) { .model-card-confirm-actions > button { min-height: 44px; } }
+
+/* Details: label over value in a two-column grid; the file path is one middle-truncated line. */
+.model-card .mm-detail { border-top: 1px solid var(--control-border); padding-top: 10px; display: grid; gap: 10px; min-width: 0; }
+.model-card .mm-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px 16px; margin: 0; }
+.model-card .mm-facts > div { min-width: 0; display: grid; gap: 1px; }
+.model-card .mm-facts dt { font-size: var(--text-caption); color: var(--text-secondary); }
+.model-card .mm-facts dd { margin: 0; font-size: var(--text-footnote); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-card .mm-facts .mm-fact-wide { grid-column: 1 / -1; }
+.model-card .mm-facts .mm-mono .mid-trunc { max-width: 100%; }
+
+/* A mouse click leaves no ring; the keyboard still gets :focus-visible. */
+.model-card button:focus:not(:focus-visible), .mm-assign button:focus:not(:focus-visible) { outline: none; box-shadow: none; }
+.model-card button:focus-visible, .mm-assign :is(button, select):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+/* #1662: what each service uses. Structure follows the owner's Settings mockup (Settings.dc.html
+   grouped list): an uppercase section label, a faint helper line, then ONE bordered 12px card whose
+   rows are 12px × 16px with hairline dividers (last row none). All rows share one subgrid, so
+   label | model or select | status pill | control line up down the whole card. */
+.mm-assign.mm-panel { background: none; border: 0; box-shadow: none; padding: 0; }
+.mm-assign .mm-panel-head h2 { margin: 0 2px 4px; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-secondary); }
+.mm-assign > .mm-note { margin: 0 2px 10px; font-size: var(--text-footnote); color: var(--text-secondary); }
+.mm-assign-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(96px, 150px) minmax(0, 420px) 120px minmax(0, 1fr);
+  border: 1px solid var(--control-border); border-radius: var(--radius-dialog); background: var(--bg-surface); overflow: hidden; }
+.mm-assign-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; column-gap: 20px; padding: 10px 16px; border-bottom: 1px solid var(--control-border); min-height: 44px; box-sizing: border-box;
+  transition: background-color var(--dur-instant, 60ms) var(--ease-out-quart, ease-out); }
+.mm-assign-row:last-child { border-bottom: 0; }
+.mm-assign-row:hover { background: var(--bg-surface-hover); }
+.mm-assign-label { font-weight: 700; font-size: var(--text-footnote); }
+.mm-assign-model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-footnote); color: var(--text-secondary); }
+.mm-assign-model .mm-select, .mm-assign-model select { width: 100%; max-width: 100%; color: var(--text); }
+.mm-assign-model small { color: var(--text-secondary); }
+.mm-assign-row > .mm-state { justify-self: start; }
+.mm-assign-control { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.mm-assign-control select { max-width: 260px; }
+/* #1665: the reranker's runtime switch on its row: the switch with its label, the reranker picker and the reset in one
+   wrapping line, the source caption under them. The picker never wraps its text (long model ids are cut with an ellipsis, #2114). */
+.mm-assign-reranker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-width: 0; }
+.mm-assign-toggle { display: inline-flex; align-items: center; gap: 8px; font-size: var(--text-footnote); color: var(--text); cursor: pointer; }
+.mm-assign-toggle .noevia-switch { margin: 0; flex: none; }
+.mm-assign-reranker .mm-select { min-width: 0; max-width: 100%; }
+.mm-assign-reranker .mm-select select { max-width: min(360px, 100%); white-space: nowrap; }
+/* #2114: a long reranker name is cut inside the picker with an ellipsis (the full name is its title and the open list), never
+   painted past the picker's border into the card edge. The customizable select (appearance: base-select) lays its text out
+   as flex content that text-overflow cannot cut, so this picker keeps the browser's own select, which can. */
+.mm-assign-reranker .mm-select select { appearance: auto; overflow: hidden; text-overflow: ellipsis; }
+.mm-assign-reranker .mm-assign-fixed { flex-basis: 100%; }
+/* Read-only: the mockup's faint helper caption with a hollow marker; never an empty control slot. */
+.mm-assign-fixed { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-caption); color: var(--text-secondary); }
+.mm-assign-fixed::before { content: ""; width: 7px; height: 7px; flex: none; border: 1.5px solid currentColor; border-radius: 50%; opacity: .6; }
+.mm-assign-status { margin: 8px 2px 0; }
+@media (pointer: fine) { .mm-assign-row select { height: 34px; min-height: 34px; padding-block: 0; } .mm-assign-row { min-height: 52px; } }
+@media (prefers-reduced-motion: reduce) { .mm-assign-row { transition: none; } }
+/* #2121: the four-column layout needs about 780 px for the card itself. The card's width is the window less the sidebar and
+   page margins, so a window-width query switched to the stacked layout far too late (a 768 px window leaves a 440 px card and
+   the controls column collapsed outside it). The container is the card's parent, so the layout follows the room it has. */
+:has(> .mm-assign-list) { container: mm-assign / inline-size; }
+@container mm-assign (max-width: 900px) {
+  .mm-assign-list { grid-template-columns: minmax(0, 1fr) auto; }
+  .mm-assign-row { row-gap: 4px; padding: 10px 14px; }
+  .mm-assign-label { grid-column: 1; grid-row: 1; }
+  .mm-assign-row > .mm-state { grid-column: 2; grid-row: 1; justify-self: end; }
+  .mm-assign-model { grid-column: 1 / -1; grid-row: 2; }
+  .mm-assign-control { grid-column: 1 / -1; grid-row: 3; }
+  .mm-assign-control:empty { display: none; }
+  .mm-assign-reranker .mm-select, .mm-assign-reranker .mm-select select { width: 100%; max-width: 100%; }
+}
+
+/* Cards follow the mockup's 12px hairline card (no shadow) with claude.ai's card press (.99). The
+   delete confirm uses claude.ai's soft danger fill (danger at ~10% fill, ~30% border) and its
+   danger focus ring; buttons press to .97 on the instant/snap timing from motion-tokens.css. */
+.model-grid > .model-card.surface { border-radius: var(--radius-dialog); box-shadow: none; }
+.model-card .popup-tab { transition: transform var(--dur-instant, 60ms) var(--ease-snap, ease-out), background-color var(--dur-instant, 60ms) var(--ease-out-quart, ease-out); }
+.model-card .popup-tab:active:not(:disabled) { transform: scale(.97); }
+.model-card .model-card-confirm { background: color-mix(in srgb, var(--danger, #c0392b) 10%, var(--bg-surface)); border-color: color-mix(in srgb, var(--danger, #c0392b) 30%, transparent); }
+.model-card-confirm .model-card-danger.is-solid:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--bg), 0 0 0 1px var(--danger, #c0392b), 0 0 6px 1px color-mix(in srgb, var(--danger, #c0392b) 60%, transparent); }
+@media (prefers-reduced-motion: reduce) { .model-card .popup-tab { transition: none; } .model-card .popup-tab:active:not(:disabled) { transform: none; } }
+
+/* ── Everything fits the viewport (#530) ─────────────────────────────────────
+   On a phone nothing may be wider than the screen: content wraps, truncates, or scrolls inside
+   its own box (code blocks and tables), never the page or a panel. qa/mobile-overflow-530.cjs
+   walks every surface at 320–430px and fails on anything that sticks out. These are the shared
+   causes it found; they apply at every size because the same bugs exist on a desktop, where
+   there is usually enough room to hide them (the drawer scrolled 10px sideways there too).
+
+   A word longer than its line breaks instead of pushing past its box: long URLs, file names,
+   project names in a heading or a description. break-word rather than anywhere, because it acts
+   only on a word that would overflow and leaves min-content alone, so nothing that fits today
+   moves. Zero specificity, so a component that wants one line and an ellipsis still gets it. */
+:where(h1, h2, h3, h4, h5, h6, p, li, dt, dd, blockquote, figcaption, label, legend, small, summary) { overflow-wrap: break-word; }
+
+/* Recent chats' header is a flex-column child with 10px side margins; width: 100% (noevia.css)
+   made it 20px wider than its column, so the drawer scrolled sideways. It stretches instead. */
+.app .sidebar .spaces > .section-toggle { width: auto; align-self: stretch; }
+
+/* Sidebar titles end in "…". The title text is an inline-block so it can slide when a long title
+   is hovered or focused (noevia.css), but an atomic inline is cut, not ellipsised: a long title
+   stopped mid-letter and its box ran far past the row. At rest it is capped at the row; the
+   marquee lifts the cap while it runs. SidebarLabel still measures the full width (scrollWidth). */
+.sidebar .sidebar-label-text { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: top; }
+.sidebar :is(.proj-row, .chat-row):is(:hover, :has(:focus-visible)) .sidebar-label.is-overflowing .sidebar-label-text { max-width: none; overflow: visible; }
+
+/* Grids whose tracks must not grow past their container for one long item: 1fr alone has a
+   min-content floor, minmax(0, 1fr) does not. */
+.tool-catalogue-main { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.identity-colors { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+.identity-icons { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.identity-colors button, .identity-icons button { min-width: 0; padding-inline: 0; }
+/* A connector's account line is often one long address. */
+.connector-text { overflow-wrap: anywhere; }
+/* A status badge never runs past its container: it wraps at its spaces ("Connected as
+   <account>" was wider than the card), and only an account name with no space to break at gives way
+   mid-word. min-width: 0 lets a badge in a flex row shrink to the row instead of keeping its
+   unwrapped width (#1613). */
+.badge { max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
+.badge > svg { flex: none; }
+.connector-text .badge { white-space: normal; }
+@media (max-width: 767px), (max-height: 599px) { .badge { white-space: normal; } }
+/* The row-end delete keeps its 44px touch area (above) inside its row. The rule that centres that
+   area on the 28px button lost to the shared :is() rule's higher specificity, so the area hung
+   16px past the button, beyond the row's end, and the project page scrolled sideways. Centred
+   (element-qualified so it wins), it reaches 8px either side, which the end margin makes room for. */
+@media (pointer: coarse) {
+  button.recents-del::after { left: 50%; right: auto; width: max(100%, var(--target-min)); transform: translate(-50%, -50%); }
+  .recents-del { margin-inline-end: calc((var(--target-min) - 28px) / 2); }
+}
+
+/* #1466: phone tap targets. At phone width the touch controls reach the 44px platform minimum
+   (--target-min; WCAG 2.5.5 AAA, well above the 2.5.8 AA floor of 24px). Applied whatever the
+   pointer: the measured controls were the phone's own, and a narrow desktop window is the same layout. */
+@media (max-width: 519px) {
+  .composer-add.glass { min-width: var(--target-min); min-height: var(--target-min); }
+  .app .sidebar.pane .proj-row > .project-expand { min-width: var(--target-min); }
+  .app .sidebar.pane .app-mode-switch.is-compact button { min-height: var(--target-min); }
+  /* #2461: the track grows with its taller segments, or the thumb and segments spill out of the 30px track over the header. */
+  .app .sidebar.pane:not(.is-collapsed) .shell-sidebar-head > .app-mode-switch.is-compact { height: calc(var(--target-min) + 4px); }
+  .app .sidebar.pane:not(.is-collapsed) .shell-sidebar-head > .app-mode-switch.is-compact > button { width: var(--target-min); height: var(--target-min); }
+  .diary-view-toggle .popup-tab { min-width: var(--target-min); min-height: var(--target-min); }
+  .diary-file-list button { min-height: var(--target-min); }
+}
