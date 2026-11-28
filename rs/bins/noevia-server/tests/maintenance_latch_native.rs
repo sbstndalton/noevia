@@ -432,7 +432,7 @@ const TICKETS: [&str; 4] = [
 
 /// Random schedules against the production hold and barrier (`over_authority`):
 /// - never two latches at once;
-/// - no latch but a recovery's is granted while an inference this front admitted runs;
+/// - no latch, a recovery's included, is granted while an inference this front admitted runs;
 /// - an id is granted once; a generation only grows; a latch that ended (released, given back by its ticket, or
 ///   expired) is never renewed again;
 /// - a ticket given back is never granted again;
@@ -489,10 +489,8 @@ async fn the_fences_hold_over_random_schedules() {
                             grants += 1;
                             assert!(live.is_none(), "{at}: a second latch beside one held");
                             assert!(seen.insert(id.clone()), "{at}: an id granted twice");
-                            assert!(
-                                recovery || running.is_empty(),
-                                "{at}: granted beside an inference"
-                            );
+                            // noevia#3288: a recovery's latch too.
+                            assert!(running.is_empty(), "{at}: granted beside an inference");
                             assert!(recovery || !owed, "{at}: granted while a recovery is owed");
                             let g = body["generation"].as_u64().unwrap();
                             assert!(g > generation, "{at}: generation {g} after {generation}");
