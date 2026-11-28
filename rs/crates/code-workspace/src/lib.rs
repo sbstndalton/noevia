@@ -1170,12 +1170,34 @@ impl Workspaces {
         let tree = join(&self.trees, id);
         let home = join(&self.trees, &format!(".harness-home/{id}"));
         self.make_dirs(&home).map_err(|e| os(&e))?;
-        match self.mode {
+        // Before git 2.42 (the web image ships 2.39.5), `git worktree add -B` refuses an unborn
+        // HEAD (a repository with no commits yet). Claim an unborn source in clone mode (`clone
+        // --shared` + `checkout -B`), which works on git 2.39+ and keeps Node/Rust parity (#3126).
+        let claim_mode = match self.mode {
+            Mode::Clone => Mode::Clone,
+            Mode::Worktree => {
+                let unborn = self
+                    .run(
+                        &hostile(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
+                        Some(&repo),
+                    )
+                    .is_err();
+                if unborn {
+                    Mode::Clone
+                } else {
+                    Mode::Worktree
+                }
+            }
+        };
+        match claim_mode {
             Mode::Clone => {
                 self.run(&args(&["clone", "--quiet", "--shared", &repo, &tree]), None)
                     .map_err(raw)?;
-                self.run(&args(&["checkout", "--quiet", "-B", &name]), Some(&tree))
-                    .map_err(raw)?;
+                if let Err(e) = self.run(&args(&["checkout", "--quiet", "-B", &name]), Some(&tree))
+                {
+                    let _ = remove_all(&tree);
+                    return Err(raw(e));
+                }
             }
             Mode::Worktree => {
                 self.run(&args(&["worktree", "add", "-B", &name, &tree]), Some(&repo))
@@ -1193,7 +1215,7 @@ impl Workspaces {
             )
             .ok()
             .filter(|s| !s.is_empty());
-        let pins = self.prepare_tree(&repo, &tree, &home, claim.pinned)?;
+        let pins = self.prepare_tree(claim_mode, &repo, &tree, &home, claim.pinned)?;
         let path = realpath(&tree).ok_or_else(|| {
             Error::new(
                 None,
@@ -1208,7 +1230,7 @@ impl Workspaces {
             ("path", s(&path)),
             ("home", s(&home)),
             ("status", s("held")),
-            ("mode", s(self.mode.name())),
+            ("mode", s(claim_mode.name())),
             ("baseSha", opt_str(base_sha)),
         ];
         if let Some(b) = base_branch.filter(|b| branch_name_ok(b)) {
@@ -1244,8 +1266,8 @@ impl Workspaces {
     }
 
     /// Takes a half-made workspace away again.
-    fn undo(&self, repo: &str, tree: &str, home: &str) {
-        match self.mode {
+    fn undo(&self, mode: Mode, repo: &str, tree: &str, home: &str) {
+        match mode {
             Mode::Clone => {
                 let _ = remove_all(tree);
             }
@@ -1269,6 +1291,7 @@ impl Workspaces {
     /// repository tracks one, the harness's leavings excluded from git, the hand-over.
     fn prepare_tree(
         &self,
+        mode: Mode,
         repo: &str,
         tree: &str,
         home: &str,
@@ -1281,13 +1304,13 @@ impl Workspaces {
             let tracked = match self.run(&list, Some(tree)) {
                 Ok(t) => t,
                 Err(e) => {
-                    self.undo(repo, tree, home);
+                    self.undo(mode, repo, tree, home);
                     return Err(Error::new(Some(400), git_reason(&e)));
                 }
             };
             let names: Vec<&str> = tracked.split('\0').filter(|n| !n.is_empty()).collect();
             if !names.is_empty() {
-                self.undo(repo, tree, home);
+                self.undo(mode, repo, tree, home);
                 let shown: Vec<&str> = names.iter().take(3).copied().collect();
                 return Err(Error::new(
                     Some(409),
@@ -1299,7 +1322,7 @@ impl Workspaces {
             }
         }
         if let Err(why) = self.exclude(tree, &pins) {
-            self.undo(repo, tree, home);
+            self.undo(mode, repo, tree, home);
             return Err(Error::new(
                 Some(500),
                 format!(
@@ -1312,7 +1335,7 @@ impl Workspaces {
             let handed = (self.chown)(Path::new(tree), owner)
                 .and_then(|()| (self.chown)(Path::new(home), owner));
             if let Err(e) = handed {
-                self.undo(repo, tree, home);
+                self.undo(mode, repo, tree, home);
                 return Err(Error::new(
                     Some(500),
                     format!("Could not hand the workspace to the harness user: {e}"),

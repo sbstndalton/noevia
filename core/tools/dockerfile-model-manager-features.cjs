@@ -32,6 +32,7 @@ const NONPRODUCING = new Set(['fetch', 'metadata', 'fmt', 'check', 'c', 'clippy'
 const LAUNCHERS = new Set(['sh', 'bash', 'dash', 'zsh', 'ash', 'eval', 'exec', 'source', '.', 'make', 'just', 'xargs', 'rustup', 'python', 'python3', 'node', 'perl', 'ruby', 'sudo', 'su', 'nohup', 'find', 'time', 'nice', 'timeout', 'command', 'busybox']);
 const RESERVED = new Set(['if', 'then', 'else', 'elif', 'fi', 'while', 'until', 'do', 'done', 'for', 'case', 'esac', '{', '}', '!', 'function', 'select']);
 const POST_BUILD_OK = new Set(['printf', 'echo', 'grep', 'true', 'test', '[', '{', '}']);
+const MOUNT_TYPES = new Set(['bind', 'cache', 'tmpfs', 'secret', 'ssh']);
 const fail = (m) => { throw new Error(`Dockerfile: ${m}`); };
 
 // ---- instructions ------------------------------------------------------------------------------
@@ -245,6 +246,71 @@ function noHeredoc(ins) {
   if (['RUN', 'COPY', 'ADD'].includes(ins.kw) && ins.args.includes('<<')) fail(`${ins.kw} with a heredoc (<<) cannot be checked: its body would be read as instructions`);
 }
 
+function pathsOverlap(a, b) {
+  const na = a.replace(/\/+$/, '') || '/';
+  const nb = b.replace(/\/+$/, '') || '/';
+  if (na === nb) return true;
+  return na.startsWith(nb === '/' ? '/' : nb + '/') || nb.startsWith(na === '/' ? '/' : na + '/');
+}
+
+// Strip leading BuildKit `--mount=...` flags from a RUN instruction in the build stage chain.
+// Any other flag, quoted/expanded flag, unknown mount type, mount targeting the cargo build output,
+// or exec form (before or after `--mount=...`) is refused fail-closed.
+function stripRunMounts(args, workdir, builtDir) {
+  let rest = args.trimStart();
+  const targetRoot = path.posix.join(workdir, 'target');
+  const builtBin = builtDir ? path.posix.join(builtDir, 'target/release', PKG) : null;
+  while (rest.startsWith('--')) {
+    const m = /^(\S+)(?:\s+([\s\S]*))?$/.exec(rest);
+    const flag = m[1];
+    rest = (m[2] || '').trimStart();
+    if (/[$"'`\\]/.test(flag)) fail(`a RUN flag (${flag}) contains quotes or an expansion and cannot be checked`);
+    if (!flag.startsWith('--mount=')) fail(`a RUN with unsupported flag (${flag}) in the build stage chain cannot be checked`);
+    const spec = flag.slice('--mount='.length);
+    if (!spec) fail('a RUN --mount flag has an empty specification');
+    let type = null;
+    let target = null;
+    let id = null;
+    for (const part of spec.split(',')) {
+      if (!part) fail(`a RUN --mount flag (${flag}) has an empty option`);
+      const eq = part.indexOf('=');
+      if (eq < 0) continue;
+      const k = part.slice(0, eq);
+      const v = part.slice(eq + 1);
+      if (!k || !v) fail(`a RUN --mount flag (${flag}) has an unreadable option (${part})`);
+      if (k === 'type') {
+        if (type !== null) fail(`a RUN --mount flag (${flag}) sets type more than once`);
+        type = v;
+      } else if (k === 'target' || k === 'dst' || k === 'destination') {
+        if (target !== null) fail(`a RUN --mount flag (${flag}) sets target more than once`);
+        target = v;
+      } else if (k === 'id') {
+        if (id !== null) fail(`a RUN --mount flag (${flag}) sets id more than once`);
+        id = v;
+      }
+    }
+    const mountType = type || 'bind';
+    if (!MOUNT_TYPES.has(mountType)) fail(`a RUN --mount uses unsupported type "${mountType}"`);
+    let mountTarget = null;
+    if (target !== null) {
+      mountTarget = resolveDir(workdir, target, 'RUN --mount target');
+    } else if (mountType === 'secret') {
+      if (id === null || id.includes('/') || id === '..' || id === '.') fail(`a RUN --mount secret requires a plain id or target`);
+      mountTarget = path.posix.join('/run/secrets', id);
+    } else if (mountType !== 'ssh') {
+      fail(`a RUN --mount of type "${mountType}" requires a target`);
+    }
+    if (mountTarget !== null) {
+      if (pathsOverlap(mountTarget, targetRoot) || (builtBin && pathsOverlap(mountTarget, builtBin))) {
+        fail(`a RUN --mount target (${mountTarget}) overlaps the cargo build output`);
+      }
+    }
+  }
+  if (!rest) fail('a RUN instruction in the build stage chain has no command');
+  if (rest.startsWith('[')) fail('a RUN in exec form in the build stage chain cannot be checked');
+  return rest;
+}
+
 // ---- the build stage ---------------------------------------------------------------------------
 
 function proveBuild(all, stage) {
@@ -260,8 +326,8 @@ function proveBuild(all, stage) {
         continue;
       }
       if (ins.kw !== 'RUN') continue;
-      if (/^\s*(--|\[)/.test(ins.args)) fail('a RUN with flags or exec form in the build stage chain cannot be checked');
-      const segs = shell(ins.args);
+      const cmdArgs = stripRunMounts(ins.args, workdir, builtDir);
+      const segs = shell(cmdArgs);
       const afterBuildAtStart = afterBuild;
       let seenBuild = false;
       segs.forEach((seg, si) => {
@@ -302,7 +368,7 @@ function proveBuild(all, stage) {
           for (const r of seg.redirs) if (!(r.target === null || r.target === '/dev/null')) fail('a redirection after the build writes a file');
         }
       });
-      if (afterBuildAtStart && /target|noevia-model-manager/.test(ins.args)) fail('a RUN after the build mentions the target directory or the binary');
+      if (afterBuildAtStart && /target|noevia-model-manager/.test(cmdArgs)) fail('a RUN after the build mentions the target directory or the binary');
       if (found && !afterBuild && seenBuild) afterBuild = true;
     }
   }

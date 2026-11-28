@@ -281,11 +281,26 @@ function createCodeWorkspaces({ dir, treeRoot = null, owner = null, run = defaul
     // a nested git repo onto the task's branch.
     const home = path.join(trees, '.harness-home', id);
     makeDirs(home);
-    if (mode === 'clone') {
+    // Before git 2.42 (the web image ships 2.39.5), `git worktree add -B` refuses an unborn
+    // HEAD (a repository with no commits yet). Claim an unborn source in clone mode (`clone
+    // --shared` + `checkout -B`), which works on git 2.39+ and keeps Node/Rust parity (#3126).
+    let claimMode = mode;
+    if (claimMode === 'worktree') {
+      let unborn = false;
+      try { run([...HOSTILE_OFF, 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], repo, gitEnv()); }
+      catch { unborn = true; }
+      if (unborn) claimMode = 'clone';
+    }
+    if (claimMode === 'clone') {
       // --shared: the clone reads the source's objects instead of copying them, so this costs
       // kilobytes. The source must therefore outlive the task, which it does.
       run(['clone', '--quiet', '--shared', repo, tree], undefined, gitEnv());
-      run(['checkout', '--quiet', '-B', name], tree, gitEnv());
+      try {
+        run(['checkout', '--quiet', '-B', name], tree, gitEnv());
+      } catch (error) {
+        try { rm(tree); } catch { /* best effort */ }
+        throw error;
+      }
     } else {
       // -B so a branch left behind by an earlier, released task does not block a new one; the
       // worktree path itself must be new, which `git worktree add` enforces.
@@ -300,8 +315,8 @@ function createCodeWorkspaces({ dir, treeRoot = null, owner = null, run = defaul
     // from the SOURCE repository, which is noevia's own; a detached HEAD records `null`.
     let baseBranch = null;
     try { baseBranch = run([...HOSTILE_OFF, 'symbolic-ref', '--quiet', '--short', 'HEAD'], repo, gitEnv()) || null; } catch { /* detached */ }
-    const pins = prepareTree({ repo, tree, home, pinned });
-    return write({ taskId: id, repo, branch: name, path: fs.realpathSync(tree), home, status: 'held', mode, baseSha,
+    const pins = prepareTree({ repo, tree, home, pinned, treeMode: claimMode });
+    return write({ taskId: id, repo, branch: name, path: fs.realpathSync(tree), home, status: 'held', mode: claimMode, baseSha,
       ...(baseBranch && BRANCH_NAME_OK(baseBranch) ? { baseBranch } : {}),
       // Who to hand the clone BACK to before reading from it: git refuses to read a repository
       // owned by someone else ("dubious ownership"), and that check ignores `-c` and the
@@ -329,9 +344,9 @@ function createCodeWorkspaces({ dir, treeRoot = null, owner = null, run = defaul
    * repository tracks them, the harness's leavings excluded from git, and the tree handed to the
    * harness user. Anything that fails takes the half-made workspace with it. Returns the pins.
    */
-  function prepareTree({ repo, tree, home, pinned }) {
+  function prepareTree({ repo, tree, home, pinned, treeMode = mode }) {
     const undo = () => {
-      if (mode === 'clone') { try { rm(tree); } catch { /* the refusal is what matters */ } }
+      if (treeMode === 'clone') { try { rm(tree); } catch { /* the refusal is what matters */ } }
       else {
         try { run([...HOSTILE_OFF, 'worktree', 'remove', '--force', tree], repo, gitEnv()); } catch { try { rm(tree); } catch { /* likewise */ } }
         try { run([...HOSTILE_OFF, 'worktree', 'prune'], repo, gitEnv()); } catch { /* best effort */ }
@@ -686,7 +701,8 @@ function createCodeWorkspaces({ dir, treeRoot = null, owner = null, run = defaul
       // No -B: the branch exists and carries the earlier rounds' work; resetting it would lose it.
       run(['worktree', 'add', tree, record.branch], record.repo, gitEnv());
     }
-    const pins = prepareTree({ repo: record.repo, tree, home, pinned });
+    const reclaimMode = (record.mode || 'worktree') === 'clone' ? 'clone' : 'worktree';
+    const pins = prepareTree({ repo: record.repo, tree, home, pinned, treeMode: reclaimMode });
     const { releasedAt: _r, headSha: _h, error: _e, ...kept } = record;
     return write({ ...kept, path: fs.realpathSync(tree), home, status: 'held', pinned: pins, epoch, claimedAt: now(),
       rounds: (Number.isInteger(record.rounds) ? record.rounds : 1) + 1 });

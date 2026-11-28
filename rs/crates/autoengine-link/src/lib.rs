@@ -121,8 +121,11 @@ impl PlanCommand {
 /// Why a planner run gave no plan. Messages are fixed text: no paths, no planner output.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunError {
-    /// The executable is missing or not runnable.
+    /// The executable is missing (`ENOENT`).
     NotInstalled,
+    /// Starting the executable failed for another reason (e.g. permission denied, busy text file,
+    /// resource limits, or an unreadable binary).
+    SpawnFailed,
     /// The model name is not a plain `.gguf` path under the models root.
     BadModel,
     /// An image name or context is out of bounds.
@@ -143,6 +146,7 @@ impl RunError {
     pub fn message(&self) -> &'static str {
         match self {
             RunError::NotInstalled => "The tuning engine is not installed on this server.",
+            RunError::SpawnFailed => "The tuning engine could not be started.",
             RunError::BadModel => "That model cannot be tuned.",
             RunError::BadArgument => "The tuning request is out of range.",
             RunError::Timeout => "The tuning engine did not answer in time.",
@@ -179,12 +183,15 @@ pub fn run_plan(
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
-        .map_err(|_| RunError::NotInstalled)?;
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => RunError::NotInstalled,
+            _ => RunError::SpawnFailed,
+        })?;
     let pid = rustix::process::Pid::from_child(&child);
     let Some(mut out) = child.stdout.take() else {
         kill_group(pid);
         let _ = child.wait();
-        return Err(RunError::NotInstalled);
+        return Err(RunError::SpawnFailed);
     };
     let overflow = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let over = std::sync::Arc::clone(&overflow);
