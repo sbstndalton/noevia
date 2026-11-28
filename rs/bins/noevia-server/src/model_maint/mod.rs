@@ -551,6 +551,12 @@ impl Maint {
                     if !self.node.recovery_barrier(true, &ticket).await {
                         return Err(HoldRefusal::NodeUnavailable);
                     }
+                    // noevia#3288: the recovery's settle unloads models, so it waits for what this
+                    // front admitted to end; the barrier above admits nothing new, so it drains.
+                    // Still running at the bound: busy, which every recovery caller retries.
+                    if !self.authority.inferences_drained(lease::MAX_WAIT).await {
+                        return Err(HoldRefusal::Busy);
+                    }
                 }
                 let grant = if recovery {
                     self.authority.try_recovery(lease_for, reason)

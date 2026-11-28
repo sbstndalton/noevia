@@ -34,6 +34,14 @@
 //! while the hold is being taken (the grant is then given back, 410). This hold is synchronous and the
 //! whole take is one step under the table's mutex, so there is no such window.
 //!
+//! Latches end on time, not only when the table is next asked (noevia#3288): [`Latch::spawn_reaper`]
+//! (started by [`production`]) sweeps at the earliest deadline, so a latch that was not renewed ends,
+//! owes its recovery and closes admission at its TTL even while nothing else calls in.
+//!
+//! An id this table granted names itself (noevia#3288): its second half is a keyed hash of its first
+//! half under a key only this table has, so [`Latch::issued`] knows every id it ever granted, for the
+//! life of the process, with no table of ended ids to fill up and forget.
+//!
 //! Every table operation is synchronous under a std mutex that is never held across an await, and no
 //! hold is given back while it is locked. The hold and the barrier are called while it is locked (the
 //! check and the take are one step, as on Node's one thread): they must not call back into the latch.
@@ -41,9 +49,11 @@
 use super::lease;
 use engine_admission::latch::Leave;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::hash_map::RandomState;
+use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -56,8 +66,8 @@ pub const PREFIX: &str = "/internal/model-maintenance/lease";
 pub const BODY_LIMIT: usize = 4096;
 /// `TICKET_TOMBSTONES`.
 pub const TICKET_TOMBSTONES: usize = 1024;
-/// How many ended latch ids are remembered as this latch's own ([`Latch::issued`]).
-const ISSUED: usize = 4096;
+/// How long the reaper sleeps when no latch is held before it looks again (it is woken by a grant).
+const REAP_IDLE: Duration = Duration::from_secs(60);
 /// inference-maintenance.cjs `busy()`.
 pub const BUSY: &str =
     "Inference is busy. Wait for requests to finish before changing native presets.";
@@ -151,8 +161,6 @@ struct State {
     overflow: bool,
     generation: u64,
     seq: u64,
-    issued: VecDeque<String>,
-    issued_set: HashSet<String>,
 }
 
 struct Inner {
@@ -160,6 +168,10 @@ struct Inner {
     hold: Hold,
     barrier: Option<Barrier>,
     limits: Limits,
+    /// The key of this table's id tags ([`Latch::issued`]): random per table, never shown.
+    tag_key: RandomState,
+    /// Wakes the reaper at a grant, whose deadline may be sooner than the one it sleeps to.
+    wake: Arc<tokio::sync::Notify>,
 }
 
 enum Refused {
@@ -193,6 +205,11 @@ fn random_hex() -> String {
     let mut b = [0u8; 16];
     rand_core::OsRng.fill_bytes(&mut b);
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// The tag of an id's first half under `key`: 16 lowercase hex digits.
+fn tag(key: &RandomState, head: &str) -> String {
+    format!("{:016x}", key.hash_one(head))
 }
 
 fn millis(d: Duration) -> u64 {
@@ -310,8 +327,18 @@ impl Latch {
                 hold,
                 barrier,
                 limits,
+                tag_key: RandomState::new(),
+                wake: Arc::new(tokio::sync::Notify::new()),
             }),
         }
+    }
+
+    /// A fresh id that names this table: 16 random hex digits, then their tag (still 32 hex, as
+    /// Node's ids are, so every caller reads it the same).
+    fn fresh_id(&self) -> String {
+        let head = random_hex()[..16].to_owned();
+        let tail = tag(&self.inner.tag_key, &head);
+        head + &tail
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -379,23 +406,11 @@ impl Latch {
         }
     }
 
-    fn remember(state: &mut State, id: &str) {
-        if state.issued_set.insert(id.to_owned()) {
-            state.issued.push_back(id.to_owned());
-            while state.issued.len() > ISSUED {
-                if let Some(old) = state.issued.pop_front() {
-                    state.issued_set.remove(&old);
-                }
-            }
-        }
-    }
-
     /// `end(id, why)`. `why`: it ended by itself, which owes a recovery under its ticket.
     fn end(&self, state: &mut State, id: &str, why: Option<&str>, out: &mut Vec<Leave>) -> bool {
         let Some(entry) = state.leases.remove(id) else {
             return false;
         };
-        Self::remember(state, id);
         if let Some(why) = why {
             let key = entry.ticket.clone().unwrap_or_else(|| id.to_owned());
             self.require_recovery(state, &key);
@@ -449,7 +464,7 @@ impl Latch {
             HoldFault::Busy { chat_active } => Refused::Busy { chat_active },
             HoldFault::Failed => Refused::Unavailable,
         })?;
-        let id = random_hex();
+        let id = self.fresh_id();
         state.generation += 1;
         state.seq += 1;
         let hard_at = now
@@ -468,8 +483,9 @@ impl Latch {
         };
         self.arm(&mut entry, now);
         let grant = self.grant_of(&id, &entry);
-        Self::remember(state, &id);
         state.leases.insert(id, entry);
+        // Its deadline may be sooner than the one the reaper sleeps to.
+        self.inner.wake.notify_one();
         Ok(grant)
     }
 
@@ -655,10 +671,52 @@ impl Latch {
         }
     }
 
-    /// Whether `id` names a latch this table granted (held now, or ended and still remembered):
-    /// calls about it are answered here, never by Node.
+    /// Whether `id` names a latch this table granted (held now, or ended at any time since): calls
+    /// about it are answered here, never by Node. Read from the id itself, so it is never forgotten.
     pub fn issued(&self, id: &str) -> bool {
-        self.lock().issued_set.contains(id)
+        is_hex32(id) && {
+            let (head, tail) = id.split_at(16);
+            tag(&self.inner.tag_key, head) == tail
+        }
+    }
+
+    /// Ends every latch whose time has come, as the next call would, and says when the next one
+    /// is due (`None`: none is held). Holds are given back after the table is unlocked.
+    pub fn reap(&self) -> Option<Instant> {
+        let now = Instant::now();
+        let mut out = Vec::new();
+        let next = {
+            let mut state = self.lock();
+            self.sweep(&mut state, now, &mut out);
+            state.leases.values().map(|e| e.until).min()
+        };
+        drop(out);
+        next
+    }
+
+    /// Ends latches on time (noevia#3288): a task that sleeps to the earliest deadline and reaps,
+    /// woken early by a grant. It keeps no table alive: it stops once every clone is dropped. Needs
+    /// a tokio runtime; without one nothing is started and latches end at the next call, as before.
+    pub fn spawn_reaper(&self) -> bool {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return false;
+        };
+        let (weak, wake): (Weak<Inner>, _) =
+            (Arc::downgrade(&self.inner), Arc::clone(&self.inner.wake));
+        runtime.spawn(async move {
+            loop {
+                let next = match weak.upgrade() {
+                    Some(inner) => Latch { inner }.reap(),
+                    None => return,
+                };
+                let until = next.unwrap_or_else(|| Instant::now() + REAP_IDLE);
+                tokio::select! {
+                    () = tokio::time::sleep_until(until) => {}
+                    () = wake.notified() => {}
+                }
+            }
+        });
+        true
     }
 
     /// Whether `ticket` was asked for and latched (or given back) here: its give-back is this
@@ -729,34 +787,38 @@ struct FrontGate {
 
 impl FrontGate {
     /// `holdLocal(message, {recovery})`: 409 while a latch is held, while a recovery is owed (unless
-    /// this is the recovery), or while an inference this front admitted runs. A recovery is not kept
-    /// waiting by a running inference: the authority admits nothing new while one is owed, and what
-    /// runs is ending ([`lease::Authority::try_recovery`]); Node's own count, which this replaces,
-    /// never saw the front's inferences either.
+    /// this is the recovery), or while an inference this front admitted runs, also for a recovery
+    /// (noevia#3288): the recovery's settle unloads models, so it waits until what runs has ended.
+    /// Nothing new is admitted meanwhile (the authority's recovery flag closes admission), so what
+    /// runs drains, and every caller of a recovery retries a busy refusal.
     ///
-    /// The check for a running inference and the take are one step (noevia#3287): the hold is set
-    /// under the authority's own lock, where an inference is counted, so none is counted between
-    /// the two. What keeps inferences out afterwards is the authority's lease, as before.
+    /// Every check and the take are one step (noevia#3287): all are made under the authority's own
+    /// lock, where an inference is counted ([`lease::Authority::if_no_inference`]), so none is
+    /// counted, and no other hold is taken, between a check and the take. What keeps inferences out
+    /// afterwards is the authority's lease, as before.
     fn hold(self: &Arc<Self>, recovery: bool) -> Result<Leave, HoldFault> {
-        if self.held.load(Ordering::Acquire)
-            || (self.barriers.load(Ordering::Acquire) > 0 && !recovery)
-        {
-            return Err(HoldFault::Busy { chat_active: false });
-        }
-        let take = || {
+        let busy = HoldFault::Busy { chat_active: false };
+        let decided = self.authority.if_no_inference(|| {
+            if self.held.load(Ordering::Acquire)
+                || (self.barriers.load(Ordering::Acquire) > 0 && !recovery)
+            {
+                return Err(busy);
+            }
             self.held
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-        };
-        let taken = if recovery {
-            take()
-        } else {
-            self.authority
-                .if_no_inference(take)
-                .ok_or(HoldFault::Busy { chat_active: true })?
-        };
-        if !taken {
-            return Err(HoldFault::Busy { chat_active: false });
+                .map_err(|_| busy)
+        });
+        match decided {
+            Some(Ok(_)) => {}
+            Some(Err(fault)) => return Err(fault),
+            // A refusal that holds anyway comes first, as before: a running inference is named only
+            // when it is the one reason.
+            None if self.held.load(Ordering::Acquire)
+                || (self.barriers.load(Ordering::Acquire) > 0 && !recovery) =>
+            {
+                return Err(busy)
+            }
+            None => return Err(HoldFault::Busy { chat_active: true }),
         }
         let me = Arc::clone(self);
         Ok(Leave::new(move || me.held.store(false, Ordering::Release)))
@@ -807,9 +869,13 @@ pub fn production(authority: &lease::Authority, front_only: bool) -> Native {
     } else {
         eprintln!("[models] {SWITCH}=1 changes nothing beside Node: this server was not started without Node, so maintenance holds keep asking Node's latch");
     }
-    over_authority(authority, move || {
+    let native = over_authority(authority, move || {
         front_only && engine_admission::latch::installed().is_some()
-    })
+    });
+    if !native.latch.spawn_reaper() {
+        eprintln!("[models] {SWITCH}=1: no runtime to end maintenance latches on time; each ends at the next call about latches");
+    }
+    native
 }
 
 #[cfg(test)]

@@ -333,12 +333,17 @@ fn the_production_hold_and_barrier_close_what_nodes_did() {
         (busy.status, busy.body.unwrap()),
         (409, json!({"error": BUSY, "chatActive": true}))
     );
-    // A recovery is not kept waiting by an inference that is ending (lease.rs try_recovery).
+    // noevia#3288: a recovery waits for a running inference too (its settle unloads models).
+    let early = ask(r#"{"recovery":true}"#);
+    assert_eq!(
+        (early.status, early.body.unwrap()),
+        (409, json!({"error": BUSY, "chatActive": true}))
+    );
+    drop(running);
     let repair = ask(r#"{"recovery":true}"#);
     assert_eq!(repair.status, 201);
     let held = ask("{}");
     assert_eq!(held.body.unwrap()["chatActive"], json!(false));
-    drop(running);
     let id = repair.body.unwrap()["lease"].as_str().unwrap().to_owned();
     assert_eq!(
         native
@@ -366,4 +371,191 @@ fn the_production_hold_and_barrier_close_what_nodes_did() {
     assert!((native.eligible)());
     authority.node_session("synthetic-boot", 1).unwrap();
     assert!(!(native.eligible)());
+}
+
+fn short() -> Limits {
+    Limits {
+        ttl: Duration::from_millis(300),
+        hard: Duration::from_millis(900),
+        max: Duration::from_millis(2000),
+        tombstones: 1024,
+    }
+}
+
+fn grant(latch: &Latch, body: &str) -> String {
+    let a = latch.handle("POST", PREFIX, Some(body)).unwrap();
+    assert_eq!(a.status, 201, "{:?}", a.body);
+    a.body.unwrap()["lease"].as_str().unwrap().to_owned()
+}
+
+/// noevia#3287: every check of the front's hold and its take are one step under the authority's
+/// lock. A refusal names the reason that holds: a held latch or a barrier before a running inference.
+#[test]
+fn the_front_hold_refuses_in_the_old_order_and_takes_nothing_when_refused() {
+    let authority = lease::Authority::new();
+    let native = over_authority(&authority, || true);
+    let ask = |body: &str| native.latch.handle("POST", PREFIX, Some(body)).unwrap();
+    let first = grant(&native.latch, "{}");
+    let running = authority.enter_inference().unwrap();
+    // Held and an inference runs: the held latch is the reason.
+    assert_eq!(ask("{}").body.unwrap()["chatActive"], json!(false));
+    assert_eq!(
+        ask(r#"{"recovery":true}"#).body.unwrap()["chatActive"],
+        json!(false)
+    );
+    native
+        .latch
+        .handle("DELETE", &format!("{PREFIX}/{first}"), None)
+        .unwrap();
+    // Not held, an inference runs: refused, and nothing was taken (the next ask, once it ended, is
+    // granted, which it would not be beside a stuck take).
+    for body in ["{}", r#"{"recovery":true}"#] {
+        assert_eq!(ask(body).body.unwrap()["chatActive"], json!(true), "{body}");
+    }
+    assert_eq!(native.latch.size(), 0);
+    drop(running);
+    grant(&native.latch, "{}");
+}
+
+/// noevia#3287: threads that count inferences while the hold is asked for over and over. A hold is
+/// granted only in a step where none is counted: within it the workers' own `live` count is zero.
+#[test]
+fn the_front_hold_is_never_taken_beside_an_inference_counted_meanwhile() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    let authority = lease::Authority::new();
+    let gate = Arc::new(FrontGate {
+        authority: authority.clone(),
+        held: AtomicBool::new(false),
+        barriers: AtomicUsize::new(0),
+    });
+    let (live, stop) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let workers: Vec<_> = (0..4)
+        .map(|_| {
+            let (a, live, stop) = (authority.clone(), Arc::clone(&live), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Acquire) {
+                    if let Ok(counted) = a.enter_inference() {
+                        live.fetch_add(1, Ordering::AcqRel);
+                        std::hint::spin_loop();
+                        live.fetch_sub(1, Ordering::AcqRel);
+                        drop(counted);
+                    }
+                }
+            })
+        })
+        .collect();
+    let (mut taken, mut tries) = (0u32, 0u32);
+    while taken < 500 && tries < 2_000_000 {
+        tries += 1;
+        // The take itself observes the workers: the authority's lock is held across it.
+        let seen = authority.if_no_inference(|| live.load(Ordering::Acquire));
+        if let Some(n) = seen {
+            assert_eq!(n, 0, "an inference was counted beside the check");
+        }
+        if let Ok(leave) = gate.hold(false) {
+            taken += 1;
+            drop(leave);
+        }
+    }
+    stop.store(true, Ordering::Release);
+    for w in workers {
+        w.join().unwrap();
+    }
+    assert!(taken > 0, "never idle in {tries} tries");
+    // Mutation guard: with one counted, the hold is refused and stays free for the next ask.
+    let running = authority.enter_inference().unwrap();
+    assert_eq!(
+        gate.hold(false).err(),
+        Some(HoldFault::Busy { chat_active: true })
+    );
+    assert!(!gate.held.load(Ordering::Acquire));
+    drop(running);
+    assert!(gate.hold(true).is_ok());
+}
+
+/// noevia#3288 (4096-entry release lookup): an id this table granted is its own however many
+/// were granted since; an id it did not grant (Node's, another table's) never is.
+#[test]
+fn every_id_this_table_granted_stays_its_own() {
+    let authority = lease::Authority::new();
+    let native = over_authority(&authority, || true);
+    let other = over_authority(&lease::Authority::new(), || true);
+    let first = grant(&native.latch, "{}");
+    native
+        .latch
+        .handle("DELETE", &format!("{PREFIX}/{first}"), None)
+        .unwrap();
+    let mut last = String::new();
+    for _ in 0..5000 {
+        last = grant(&native.latch, "{}");
+        assert!(is_hex32(&last), "{last}");
+        native
+            .latch
+            .handle("DELETE", &format!("{PREFIX}/{last}"), None)
+            .unwrap();
+    }
+    assert!(native.latch.issued(&first), "forgotten after 5000 grants");
+    assert!(native.latch.issued(&last));
+    assert!(!other.latch.issued(&first), "another table's id");
+    assert!(!native.latch.issued(NODE_LEASE));
+    assert!(!native.latch.issued(&"f".repeat(32)));
+    assert!(!native.latch.issued(&first.to_uppercase()));
+    assert!(!native.latch.issued(&first[..31]));
+    // Released and forgotten by the table, still answered here: a renewal is a 404, not Node's.
+    let renew = native
+        .latch
+        .handle("POST", &format!("{PREFIX}/{first}/renew"), None)
+        .unwrap();
+    assert_eq!(renew.status, 404);
+}
+
+/// noevia#3288 (lazy expiry): with the reaper running, a latch that is not renewed ends at its
+/// TTL, owes its recovery and closes admission, while nothing calls the table at all.
+#[tokio::test(start_paused = true)]
+async fn the_reaper_ends_an_unrenewed_latch_on_time_with_no_call() {
+    let authority = lease::Authority::new();
+    let latch = over_authority(&authority, || true)
+        .latch
+        .with_limits(short());
+    assert!(latch.spawn_reaper());
+    let id = grant(&latch, r#"{"ticket":"11111111111111111111111111111111"}"#);
+    tokio::time::sleep(Duration::from_millis(299)).await;
+    assert!(!latch.recovery_owed() && !authority.recovery_pending());
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    // `recovery_owed` and `issued` do not sweep: only the reaper ended it.
+    assert!(latch.recovery_owed(), "the latch did not end at its TTL");
+    assert!(authority.recovery_pending() && authority.enter_inference().is_err());
+    assert!(latch.issued(&id));
+    // Renewed, a latch lives to its hard cap and ends there, also with no other call.
+    let latch = over_authority(&lease::Authority::new(), || true)
+        .latch
+        .with_limits(short());
+    assert!(latch.spawn_reaper());
+    let id = grant(&latch, "{}");
+    for _ in 0..4 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let _ = latch.handle("POST", &format!("{PREFIX}/{id}/renew"), None);
+    }
+    tokio::time::sleep(Duration::from_millis(101)).await;
+    assert!(latch.recovery_owed(), "the latch passed its hard cap");
+    // The reaper keeps no table alive.
+    drop(latch);
+    tokio::time::sleep(Duration::from_secs(120)).await;
+}
+
+/// Without a runtime nothing is spawned, and a latch still ends at the next call, as before.
+#[test]
+fn without_a_runtime_latches_end_at_the_next_call() {
+    let latch = over_authority(&lease::Authority::new(), || true)
+        .latch
+        .with_limits(short());
+    assert!(!latch.spawn_reaper());
+    grant(&latch, "{}");
+    std::thread::sleep(Duration::from_millis(320));
+    assert!(!latch.recovery_owed());
+    assert_eq!(latch.reap(), None);
+    assert!(latch.recovery_owed());
 }

@@ -385,6 +385,24 @@ impl Authority {
         Some(taken)
     }
 
+    /// Waits up to `wait` until no inference this front admitted is running. True when none is.
+    /// Cancel-safe; it takes nothing.
+    pub(crate) async fn inferences_drained(&self, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        loop {
+            let notified = self.inner.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.inferences() == 0 {
+                return true;
+            }
+            tokio::select! {
+                () = notified => {}
+                () = tokio::time::sleep_until(deadline) => return self.inferences() == 0,
+            }
+        }
+    }
+
     /// Takes the lease now, or refuses with [`Refusal::Busy`]. Check and set in one step.
     pub fn try_acquire(
         &self,
@@ -455,11 +473,10 @@ impl Authority {
             }
         }
         Self::expire(&mut state, now);
-        // #2972: an inference this front admitted itself is running; a recovery is not kept waiting
-        // by one (nothing new is admitted while it is owed, and what runs is ending).
-        if state.holder.is_some()
-            || (state.recovery_required && !recovery)
-            || (state.inferences > 0 && !recovery)
+        // #2972: an inference this front admitted itself is running. A recovery waits for it too
+        // (noevia#3288: its settle unloads models); nothing new is admitted while one is owed, so
+        // what runs drains ([`Authority::inferences_drained`]).
+        if state.holder.is_some() || (state.recovery_required && !recovery) || state.inferences > 0
         {
             return Err(Refusal::Busy);
         }
@@ -877,6 +894,31 @@ mod tests {
         assert!(!called);
         drop(running);
         assert_eq!(a.if_no_inference(|| 7), Some(7));
+    }
+
+    /// noevia#3288: a recovery waits for a running inference this front admitted; a recovery owed
+    /// admits nothing new, so it drains, and the wait is bounded.
+    #[tokio::test(start_paused = true)]
+    async fn a_recovery_waits_for_running_inferences_to_drain() {
+        let a = Authority::new();
+        let running = a.enter_inference().unwrap();
+        a.require_recovery();
+        assert!(
+            a.enter_inference().is_err(),
+            "a recovery owed admits nothing new"
+        );
+        assert!(matches!(a.try_recovery(None, "repair"), Err(Refusal::Busy)));
+        assert!(!a.inferences_drained(Duration::from_secs(1)).await);
+        let b = a.clone();
+        let ender = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            drop(running);
+        });
+        let t0 = Instant::now();
+        assert!(b.inferences_drained(Duration::from_secs(30)).await);
+        assert_eq!(t0.elapsed(), Duration::from_millis(500));
+        ender.await.unwrap();
+        assert!(a.try_recovery(None, "repair").is_ok());
     }
 
     /// Registers Node start `boot` at `started` and returns its origin.
