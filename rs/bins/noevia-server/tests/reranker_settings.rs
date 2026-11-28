@@ -696,7 +696,11 @@ async fn replay_recorded_node_rerank_target_oracle() {
         let name = &case["name"];
         // The native owner always names RERANK_API_KEY (empty, so an engine never inherits another
         // process key); the reference settings omit it, and rerankTarget never reads it.
-        let mut native_env = first.env.clone();
+        let mut native_env: std::collections::BTreeMap<String, String> = first
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), String::from_utf16(v).unwrap()))
+            .collect();
         assert_eq!(
             native_env.remove("RERANK_API_KEY").as_deref(),
             Some(""),

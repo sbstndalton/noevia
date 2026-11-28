@@ -131,6 +131,8 @@ pub struct Engine {
     reload_hold: Mutex<Option<Arc<ReloadBarrier>>>,
     /// Other models live besides the two the profile names (`extra-<n>`, loaded).
     pub extra_live: AtomicU64,
+    /// Additional unloaded models (`extra-unloaded-<n>`, unloaded) for bulk tune tests.
+    pub extra_unloaded: AtomicU64,
     /// The model rows carry no `--model` argument (an engine that does not report args).
     pub no_args: AtomicBool,
     pub seen: Mutex<Vec<String>>,
@@ -240,6 +242,9 @@ pub async fn engine(ini: PathBuf) -> Arc<Engine> {
                     rows.extend((0..e.extra_live.load(Ordering::Acquire)).map(
                         |n| json!({"id": format!("extra-{n}"), "status": {"value": "loaded"}}),
                     ));
+                    rows.extend((0..e.extra_unloaded.load(Ordering::Acquire)).map(|n| {
+                        json!({"id": format!("extra-unloaded-{n}"), "status": {"value": "unloaded"}})
+                    }));
                     reply(200, json!({ "data": rows }))
                 }
                 ("POST", "/models/unload") => {

@@ -75,19 +75,19 @@ fn checked(target: serde_json::Value) -> Result<JValue, ()> {
     wtf16::parse(&target.to_string()).map_err(|_| ())
 }
 
-/// The account's roles file, `null` when it does not read (core's `readJson(file, null)`).
-async fn roles(app: &Arc<App>, user: &str) -> JValue {
+/// The account's roles file, `Some(Null)` when it does not read (core's `readJson(file, null)`),
+/// or `None` when the shared `bounded_read` pool is full or timed out (a 503).
+async fn roles(app: &Arc<App>, user: &str) -> Option<JValue> {
     let Some(data_dir) = app.config.data_dir.clone() else {
-        return JValue::Null;
+        return Some(JValue::Null);
     };
     let user = user.to_string();
-    tokio::task::spawn_blocking(move || {
+    crate::task_routes::bounded_read(move || {
         server_projects::store::user_dir(&data_dir, &user)
             .map(|dir| auto_roles_routes::read_roles(&dir))
             .unwrap_or(JValue::Null)
     })
     .await
-    .unwrap_or(JValue::Null)
 }
 
 /// `codeTargetFrom(chatMachines, autoRoles)` for `user` now: the Code role's machine target, else the
@@ -95,7 +95,7 @@ async fn roles(app: &Arc<App>, user: &str) -> JValue {
 /// not read (the relay then refuses). Used by the Code engine relay (code_relay.rs).
 pub async fn machine_target(app: &Arc<App>, user: &str) -> Option<JValue> {
     let machines = machine_service::read(app).await.ok()?;
-    let roles = roles(app, user).await;
+    let roles = roles(app, user).await?;
     code::code_target(|r| checked(registry::target(&machines, r)), || Some(roles))
         .ok()
         .filter(JValue::truthy)
@@ -122,7 +122,7 @@ async fn read(app: &Arc<App>, user: &str) -> Option<Read> {
     };
     Some(Read {
         machines: machine_service::read(app).await.ok(),
-        roles: roles(app, user).await,
+        roles: roles(app, user).await?,
         last_loaded: app
             .config
             .maint
@@ -216,6 +216,7 @@ where
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -245,5 +246,57 @@ mod tests {
         ] {
             assert_eq!(checked(broken), Err(()));
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn roles_read_is_capped_by_bounded_read_when_pool_is_full() {
+        let _serial = crate::task_routes::BOUNDED_READ_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_string_lossy().into_owned();
+        let config = crate::config::Config::from_lookup(|k| match k {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(data.clone()),
+            _ => None,
+        })
+        .unwrap();
+        let app = App::new(config);
+        assert_eq!(roles(&app, "qa-user").await, Some(JValue::Null));
+
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let rx = Arc::new(std::sync::Mutex::new(rx));
+        let mut held = Vec::new();
+        for _ in 0..crate::task_routes::SETTING_READS {
+            let rx = Arc::clone(&rx);
+            held.push(tokio::spawn(crate::task_routes::bounded_read(move || {
+                let _ = rx
+                    .lock()
+                    .map(|r| r.recv_timeout(std::time::Duration::from_secs(5)));
+            })));
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while crate::task_routes::bounded_read_in_flight() < crate::task_routes::SETTING_READS {
+            assert!(std::time::Instant::now() < deadline, "permits not acquired");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        let started = std::time::Instant::now();
+        assert_eq!(
+            roles(&app, "qa-user").await,
+            None,
+            "roles read must refuse immediately when bounded_read is full"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(
+            crate::task_routes::bounded_read_in_flight(),
+            crate::task_routes::SETTING_READS
+        );
+
+        for _ in 0..crate::task_routes::SETTING_READS {
+            let _ = tx.send(());
+        }
+        for h in held {
+            let _ = h.await;
+        }
+        assert_eq!(roles(&app, "qa-user").await, Some(JValue::Null));
     }
 }

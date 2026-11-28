@@ -66,9 +66,9 @@ fn read_registry(r: &Reader<'_>) -> Result<Value, StoreError> {
 }
 pub async fn read(app: &Arc<App>) -> Result<Value, registry::Refusal> {
     let app = app.clone();
-    tokio::task::spawn_blocking(move || app.identity.store_blocking()?.read(read_registry))
+    crate::task_routes::bounded_read(move || app.identity.store_blocking()?.read(read_registry))
         .await
-        .map_err(|_| unavailable())?
+        .ok_or_else(unavailable)?
         .map_err(|_| unavailable())
 }
 struct Mutation {
@@ -1822,5 +1822,101 @@ mod cancellation_tests {
         .unwrap_err();
         assert_eq!(after.0, 503);
         assert_eq!(after.1["code"], "machinesUnavailable");
+    }
+}
+
+#[cfg(test)]
+mod read_bound_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn test_app() -> (tempfile::TempDir, Arc<App>) {
+        let dir = tempfile::tempdir().unwrap();
+        let db =
+            server_store::rusqlite::Connection::open(server_store::db_path(dir.path())).unwrap();
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))
+        .unwrap();
+        drop(db);
+        let data = dir.path().to_string_lossy().into_owned();
+        let config = crate::config::Config::from_lookup(|k| match k {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(data.clone()),
+            _ => None,
+        })
+        .unwrap();
+        (dir, App::new(config))
+    }
+
+    /// #3117: holding the shared store lock must cap live `machine_service::read` blocking tasks at
+    /// `task_routes::SETTING_READS` even when callers time out and drop their futures across waves.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wedged_store_lock_caps_live_registry_reads() {
+        let _serial = crate::task_routes::BOUNDED_READ_TEST_LOCK.lock().await;
+        let (_dir, app) = test_app();
+        // Warm the store open before acquiring its lock.
+        assert!(read(&app).await.is_ok());
+
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder_app = Arc::clone(&app);
+        let holder = std::thread::spawn(move || {
+            let store = holder_app.identity.store_blocking().unwrap();
+            let _ = store.read(|_| {
+                let _ = locked_tx.send(());
+                let _ = release_rx.recv_timeout(Duration::from_secs(10));
+                Ok(())
+            });
+        });
+        locked_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        // Wave 1 & Wave 2: 16 timed-out starts each -> fills all 32 bounded_read permits.
+        for _wave in 0..2 {
+            let mut tasks = Vec::new();
+            for _ in 0..crate::code_routes::STARTS {
+                let a = Arc::clone(&app);
+                tasks.push(tokio::spawn(async move {
+                    let _ = tokio::time::timeout(Duration::from_millis(80), read(&a)).await;
+                }));
+            }
+            for t in tasks {
+                let _ = t.await;
+            }
+            assert!(
+                crate::task_routes::bounded_read_in_flight() <= crate::task_routes::SETTING_READS,
+                "live reads exceeded cap"
+            );
+        }
+        assert_eq!(
+            crate::task_routes::bounded_read_in_flight(),
+            crate::task_routes::SETTING_READS,
+            "detached timed-out reads hold their permits until the blocking closure exits"
+        );
+
+        // Wave 3: every further read is immediately refused 503 without spawning another blocking task.
+        let started = Instant::now();
+        for _ in 0..crate::code_routes::STARTS {
+            let err = read(&app).await.unwrap_err();
+            assert_eq!(err.0, 503);
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "full pool must fail fast with 503, not wait for the deadline"
+        );
+        assert_eq!(
+            crate::task_routes::bounded_read_in_flight(),
+            crate::task_routes::SETTING_READS
+        );
+
+        // Release the store lock: detached reads drain and permits return to zero.
+        let _ = release_tx.send(());
+        let _ = holder.join();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while crate::task_routes::bounded_read_in_flight() > 0 {
+            assert!(Instant::now() < deadline, "permits did not drain");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(read(&app).await.is_ok(), "reads recover once lock clears");
     }
 }

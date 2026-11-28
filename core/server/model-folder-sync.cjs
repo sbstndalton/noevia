@@ -16,7 +16,7 @@ function createFolderSync({ listUnregistered, register, reloadPresets, writePres
   intervalMs = 15 * 60 * 1000, firstDelayMs = 20000, now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout }) {
   let timer = null, running = false;
   let skip = new Set();
-  const isBusy = () => { try { return !!busy(); } catch { return true; } };
+  const isBusy = async () => { try { return !!(await busy()); } catch { return true; } };
   try { if (stateFile) skip = new Set(JSON.parse(fs.readFileSync(stateFile, 'utf8')).skip || []); } catch { /* first run */ }
   const remember = (stem) => {
     skip.add(stem);
@@ -26,11 +26,11 @@ function createFolderSync({ listUnregistered, register, reloadPresets, writePres
 
   async function run() {
     if (running) return { added: [], skipped: [] };
-    // #872: calibration and auto-tune restore models.ini by revision; a safe-defaults write
-    // in the middle of one breaks that restore. Wait for the next tick instead.
-    if (isBusy()) return { added: [], deferred: true, at: now() };
     running = true;
     try {
+      // #872: calibration and auto-tune restore models.ini by revision; a safe-defaults write
+      // in the middle of one breaks that restore. Wait for the next tick instead.
+      if (await isBusy()) return { added: [], deferred: true, at: now() };
       const stems = await listUnregistered();
       const fresh = (stems || []).filter((s) => !skip.has(s));
       const added = [], failed = [];
@@ -39,7 +39,7 @@ function createFolderSync({ listUnregistered, register, reloadPresets, writePres
         for (const stem of fresh) {
           // A held batch excludes new chat/tune admissions itself. Without it keep the old
           // per-file check, so a tune starting during the scan stops remaining writes.
-          if (!writePresets && isBusy()) { deferred = true; break; }
+          if (!writePresets && await isBusy()) { deferred = true; break; }
           try { await register(stem); added.push(stem); }
           catch (e) {
             if (RETRY_NEVER.has(e?.status)) { remember(stem); continue; }

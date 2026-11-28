@@ -546,6 +546,13 @@ impl Tuner {
                         .collect(),
                 ),
             ),
+            (
+                "queueProgress",
+                obj(vec![
+                    ("done", JValue::Num(0.0)),
+                    ("total", JValue::Num(queue.len() as f64)),
+                ]),
+            ),
         ]);
         self.cancel.store(false, Ordering::SeqCst);
         {
@@ -563,21 +570,13 @@ impl Tuner {
     async fn run(self: Arc<Self>, queue: Vec<(String, String)>) {
         let mut failed = None;
         let mut saved_after_cancel = false;
-        for (i, (model, path)) in queue.iter().enumerate() {
+        for (model, path) in &queue {
             if self.cancel.load(Ordering::SeqCst) {
                 break;
             }
             self.update(|job| {
                 set(job, "model", JValue::from(model.as_str()));
                 set(job, "phase", JValue::from("plan"));
-                set(
-                    job,
-                    "queueProgress",
-                    obj(vec![
-                        ("done", JValue::Num(i as f64)),
-                        ("total", JValue::Num(queue.len() as f64)),
-                    ]),
-                );
             });
             match self.tune_one(model, path).await {
                 Ok(entry) => {
@@ -630,24 +629,7 @@ impl Tuner {
                 list.truncate(HISTORY);
             }
         }
-        self.update(|job| {
-            let mut models = match job.get("models") {
-                JValue::Arr(a) => a.clone(),
-                _ => Vec::new(),
-            };
-            for m in &mut models {
-                if m.get("model").as_str() == Some(model) {
-                    set(m, "status", JValue::from(status));
-                    if let Some(e) = &entry {
-                        set(m, "result", public_entry(e));
-                    }
-                }
-            }
-            set(job, "models", JValue::Arr(models));
-            if let Some(e) = &entry {
-                set(job, "result", public_entry(e));
-            }
-        });
+        self.update(|job| apply_model_status(job, model, status, entry.as_ref()));
     }
 
     /// Reads the model's card files, if the download stored them (bounded, no symlinks).
@@ -941,5 +923,99 @@ impl Tuner {
             }
             _ => (404, error_body("Not found")),
         }
+    }
+}
+
+fn apply_model_status(job: &mut JValue, model: &str, status: &str, entry: Option<&JValue>) {
+    let mut models = match job.get("models") {
+        JValue::Arr(a) => a.clone(),
+        _ => Vec::new(),
+    };
+    for m in &mut models {
+        if m.get("model").as_str() == Some(model) {
+            set(m, "status", JValue::from(status));
+            if let Some(e) = entry {
+                set(m, "result", public_entry(e));
+            }
+        }
+    }
+    let done = models
+        .iter()
+        .filter(|m| m.get("status").as_str() == Some("passed"))
+        .count();
+    let total = models.len();
+    set(job, "models", JValue::Arr(models));
+    set(
+        job,
+        "queueProgress",
+        obj(vec![
+            ("done", JValue::Num(done as f64)),
+            ("total", JValue::Num(total as f64)),
+        ]),
+    );
+    if let Some(e) = entry {
+        set(job, "result", public_entry(e));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queued_job(models: &[&str]) -> JValue {
+        obj(vec![
+            (
+                "models",
+                JValue::Arr(
+                    models
+                        .iter()
+                        .map(|m| {
+                            obj(vec![
+                                ("model", JValue::from(*m)),
+                                ("status", JValue::from("queued")),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            (
+                "queueProgress",
+                obj(vec![
+                    ("done", JValue::Num(0.0)),
+                    ("total", JValue::Num(models.len() as f64)),
+                ]),
+            ),
+        ])
+    }
+
+    fn progress(job: &JValue) -> (Option<f64>, Option<f64>) {
+        let p = job.get("queueProgress");
+        (p.get("done").as_num(), p.get("total").as_num())
+    }
+
+    #[test]
+    fn single_model_job_counts_only_a_passed_result() {
+        let mut passed = queued_job(&["alpha"]);
+        assert_eq!(progress(&passed), (Some(0.0), Some(1.0)));
+        let entry = obj(vec![("plan", JValue::from("autoengine:test"))]);
+        apply_model_status(&mut passed, "alpha", "passed", Some(&entry));
+        assert_eq!(progress(&passed), (Some(1.0), Some(1.0)));
+
+        let mut failed = queued_job(&["alpha"]);
+        apply_model_status(&mut failed, "alpha", "failed", None);
+        assert_eq!(progress(&failed), (Some(0.0), Some(1.0)));
+    }
+
+    #[test]
+    fn bulk_job_counts_passed_models_and_never_counts_failures() {
+        let mut job = queued_job(&["first", "second", "third"]);
+        let entry = obj(vec![("plan", JValue::from("autoengine:test"))]);
+        assert_eq!(progress(&job), (Some(0.0), Some(3.0)));
+        apply_model_status(&mut job, "first", "failed", None);
+        assert_eq!(progress(&job), (Some(0.0), Some(3.0)));
+        apply_model_status(&mut job, "second", "passed", Some(&entry));
+        assert_eq!(progress(&job), (Some(1.0), Some(3.0)));
+        apply_model_status(&mut job, "third", "failed", None);
+        assert_eq!(progress(&job), (Some(1.0), Some(3.0)));
     }
 }

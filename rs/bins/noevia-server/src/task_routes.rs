@@ -173,17 +173,27 @@ pub(crate) const SETTING_READS: usize = 32;
 /// A stored-setting read that has not answered by then is answered 503 (it finishes on its own).
 pub(crate) const SETTING_READ_DEADLINE: Duration = Duration::from_secs(5);
 
+fn setting_read_limit() -> Arc<tokio::sync::Semaphore> {
+    static LIMIT: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+    Arc::clone(LIMIT.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(SETTING_READS))))
+}
+
+#[cfg(test)]
+pub(crate) static BOUNDED_READ_TEST_LOCK: tokio::sync::Mutex<()> =
+    tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
+pub(crate) fn bounded_read_in_flight() -> usize {
+    SETTING_READS.saturating_sub(setting_read_limit().available_permits())
+}
+
 /// Runs a stored-setting read (SQLite behind the shared store's lock) on the blocking pool, bounded:
 /// `None` when [`SETTING_READS`] are already running, when it has not answered within
 /// [`SETTING_READ_DEADLINE`], or when it panicked. The caller answers that 503.
 pub(crate) async fn bounded_read<T: Send + 'static>(
     read: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
-    static LIMIT: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
-    let permit =
-        Arc::clone(LIMIT.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(SETTING_READS))))
-            .try_acquire_owned()
-            .ok()?;
+    let permit = setting_read_limit().try_acquire_owned().ok()?;
     let work = tokio::task::spawn_blocking(move || {
         let _held = permit;
         read()
@@ -459,6 +469,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn setting_reads_are_bounded_and_a_full_pool_is_refused_not_queued() {
+        let _serial = BOUNDED_READ_TEST_LOCK.lock().await;
         assert_eq!(bounded_read(|| 7).await, Some(7));
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         let rx = Arc::new(std::sync::Mutex::new(rx));

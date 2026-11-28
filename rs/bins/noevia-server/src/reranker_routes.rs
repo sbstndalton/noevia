@@ -113,23 +113,37 @@ fn enabled_from(value: Option<&str>) -> bool {
 #[derive(Clone)]
 pub struct Snapshot {
     pub revision: String,
-    pub env: Environment,
+    pub env: reranker_settings::EffectiveEnvironment,
     pub view: reranker_settings::View,
 }
 impl Snapshot {
+    /// The effective environment serialized losslessly as JavaScript JSON (identical to `/v1/reranker/settings`).
+    pub fn effective_env_json(&self) -> String {
+        reranker_settings::effective_env_json(&self.env)
+    }
     /// rerank-settings.cjs's fingerprint: the revision, environment, choice and source. Each read
     /// re-reads the store; a changed fingerprint is a change (its onChange).
     pub fn fingerprint(&self) -> String {
-        let choice = self.view.choice.as_deref().map(String::from_utf16_lossy);
-        let json = json!([self.revision, self.env, choice, self.view.source]);
-        sha2::Sha256::digest(json.to_string())
+        let choice = self
+            .view
+            .choice
+            .as_deref()
+            .map(quote)
+            .unwrap_or_else(|| "null".into());
+        let json = format!(
+            "[{},{},{choice},{}]",
+            quote(&units(&self.revision)),
+            self.effective_env_json(),
+            quote(&units(self.view.source))
+        );
+        sha2::Sha256::digest(json)
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect()
     }
     /// rerankTarget(effectiveEnv()) over this read.
     pub fn rerank_target(&self) -> reranker_settings::RerankTarget {
-        reranker_settings::rerank_target(&self.env)
+        reranker_settings::rerank_target_effective(&self.env)
     }
 }
 /// The reranker configuration, read in process. Blocking: run it on the blocking pool.
@@ -143,11 +157,7 @@ pub fn read(app: &App, installed: Option<&[InstalledModel]>) -> Result<Snapshot,
             .map_err(|_| StoreError::NotOwned("invalid reranker revision".into()))?;
         Ok(Snapshot {
             revision: format!("00000000000000000000000000000000:{generation}"),
-            env: settings
-                .effective_env()
-                .into_iter()
-                .map(|(k, v)| (k, String::from_utf16_lossy(&v)))
-                .collect(),
+            env: settings.effective_env(),
             view: settings.view(installed),
         })
     })
@@ -353,5 +363,104 @@ mod tests {
             parsed,
             Some((units("http://synthetic-host:9000"), "llamacpp".into()))
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn snapshot_preserves_lone_surrogate_model_name_and_matches_http_response(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let db = server_store::rusqlite::Connection::open(server_store::db_path(dir.path()))?;
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))?;
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES(?1,?2)",
+            [
+                reranker_settings::KEY,
+                r#"{"enabled":true,"choice":"llamacpp:\ud800","unused":1e999}"#,
+            ],
+        )?;
+        let data = dir.path().to_string_lossy().into_owned();
+        let config = crate::config::Config::from_lookup(|k| match k {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(data.clone()),
+            "RERANK_BACKEND" => Some("llamacpp".into()),
+            "RERANK_BASE_URL" => Some("http://synthetic-engine".into()),
+            _ => None,
+        })?;
+        let app = App::new(config);
+
+        // HTTP /v1/reranker/settings response
+        let resp = internal(Arc::clone(&app), None).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let http_bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await?;
+        let http_text = String::from_utf8(http_bytes.to_vec())?;
+        assert!(
+            http_text.contains(r#""RERANK_MODEL":"\ud800""#),
+            "HTTP env must preserve lone surrogate: {http_text}"
+        );
+        let http_doc = v8_json::parse(&units(&http_text)).map_err(|_| "parse http")?;
+        let http_model = match http_doc.get("env").get("RERANK_MODEL") {
+            W::Str(u) => u.clone(),
+            _ => return Err("missing HTTP RERANK_MODEL".into()),
+        };
+        assert_eq!(http_model, vec![0xd800]);
+
+        // In-process snapshot read
+        let app_read = Arc::clone(&app);
+        let snap = tokio::task::spawn_blocking(move || read(&app_read, None)).await??;
+        assert_eq!(snap.env.get("RERANK_MODEL"), Some(&http_model));
+        assert!(
+            snap.effective_env_json()
+                .contains(r#""RERANK_MODEL":"\ud800""#),
+            "snapshot env json: {}",
+            snap.effective_env_json()
+        );
+        let target = snap.rerank_target();
+        assert_eq!(target.model.as_deref(), Some(http_model.as_slice()));
+        let target_json = target.json_text();
+        assert!(
+            target_json.contains(r#""model":"\ud800""#),
+            "serialized target model must match HTTP response: {target_json}"
+        );
+        assert!(
+            !target_json.contains("\u{fffd}") && !target_json.contains(r"\ufffd"),
+            "must not replace lone surrogate with U+FFFD: {target_json}"
+        );
+        let target_doc = v8_json::parse(&units(&target_json)).map_err(|_| "parse target")?;
+        let target_model = match target_doc.get("model") {
+            W::Str(u) => u.clone(),
+            _ => return Err("missing serialized target model".into()),
+        };
+        assert_eq!(target_model, http_model);
+
+        // Change detection must distinguish distinct lone surrogates and U+FFFD.
+        let fp_d800 = snap.fingerprint();
+        db.execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES(?1,?2)",
+            [
+                reranker_settings::KEY,
+                r#"{"enabled":true,"choice":"llamacpp:\ud801"}"#,
+            ],
+        )?;
+        let app_read2 = Arc::clone(&app);
+        let snap_d801 = tokio::task::spawn_blocking(move || read(&app_read2, None)).await??;
+        assert_ne!(
+            fp_d800,
+            snap_d801.fingerprint(),
+            "distinct lone surrogates must produce distinct fingerprints"
+        );
+        db.execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES(?1,?2)",
+            [
+                reranker_settings::KEY,
+                r#"{"enabled":true,"choice":"llamacpp:\ufffd"}"#,
+            ],
+        )?;
+        let app_read3 = Arc::clone(&app);
+        let snap_fffd = tokio::task::spawn_blocking(move || read(&app_read3, None)).await??;
+        assert_ne!(fp_d800, snap_fffd.fingerprint());
+        assert_ne!(snap_d801.fingerprint(), snap_fffd.fingerprint());
+        Ok(())
     }
 }

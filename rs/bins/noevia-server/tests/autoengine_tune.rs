@@ -137,8 +137,14 @@ async fn a_tune_plans_applies_and_is_listed_without_node() {
     assert_eq!(s, 202, "{v}");
     assert_eq!(v["status"], "running");
     assert_eq!(v["mode"], "autoengine");
+    assert_eq!(v["queueProgress"], json!({"done": 0, "total": 1}), "{v}");
     let v = settled(&f).await;
     assert_eq!(v["job"]["status"], "passed", "{v}");
+    assert_eq!(
+        v["job"]["queueProgress"],
+        json!({"done": 1, "total": 1}),
+        "{v}"
+    );
     let entry = &v["history"][0];
     assert_eq!(entry["plan"], "autoengine:prod/tensor+mtp", "{v}");
     assert_eq!(entry["spec"], "draft-mtp");
@@ -181,6 +187,11 @@ async fn a_failing_planner_fails_the_job_with_fixed_text() {
     assert_eq!(s, 202);
     let v = settled(&f).await;
     assert_eq!(v["job"]["status"], "failed", "{v}");
+    assert_eq!(
+        v["job"]["queueProgress"],
+        json!({"done": 0, "total": 1}),
+        "{v}"
+    );
     assert_eq!(
         v["job"]["error"],
         "The tuning engine could not plan this model."
@@ -409,5 +420,62 @@ async fn a_symlinked_model_file_is_never_handed_to_the_planner() {
     assert_eq!(v["job"]["status"], "failed", "{v}");
     assert_eq!(v["job"]["error"], "That model cannot be tuned.");
     assert!(!d.path().join("ran").exists(), "the planner ran");
+    no_bridge(&up);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bulk_job_queue_progress_counts_only_passed_models() {
+    // 3 untuned models: first fails, second passes, third fails -> done must be 1/3 (never 2/3).
+    let (d, f, up, e) = rig(
+        Some("case \"$2\" in extra-unloaded-0.gguf) cat '$PLAN';; *) exit 4;; esac"),
+        &[],
+    )
+    .await;
+    e.extra_unloaded
+        .store(2, std::sync::atomic::Ordering::Release);
+    let models_dir = d.path().join("models");
+    let synth_bytes = std::fs::read(models_dir.join(cal::FILE)).unwrap();
+    for name in ["extra-unloaded-0.gguf", "extra-unloaded-1.gguf"] {
+        std::fs::write(models_dir.join(name), &synth_bytes).unwrap();
+    }
+    let ini_path = d.path().join("models.ini");
+    let mut ini = std::fs::read_to_string(&ini_path).unwrap();
+    ini.push_str(
+        "\n[extra-unloaded-0]\nmodel = /models/extra-unloaded-0.gguf\nctx-size = 4096\n\n[extra-unloaded-1]\nmodel = /models/extra-unloaded-1.gguf\nctx-size = 4096\n",
+    );
+    std::fs::write(&ini_path, ini).unwrap();
+
+    let (s, v) = write(
+        f.addr,
+        "POST",
+        PATH,
+        ADMIN,
+        &json!({"untuned": true, "confirmPause": true}).to_string(),
+    )
+    .await;
+    assert_eq!(s, 202, "{v}");
+    assert_eq!(v["queueProgress"], json!({"done": 0, "total": 3}), "{v}");
+
+    let v = settled(&f).await;
+    assert_eq!(v["job"]["status"], "passed", "{v}");
+    assert_eq!(
+        v["job"]["queueProgress"],
+        json!({"done": 1, "total": 3}),
+        "{v}"
+    );
+    let statuses: Vec<(&str, &str)> = v["job"]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["model"].as_str().unwrap(), m["status"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        statuses,
+        vec![
+            (cal::MODEL, "failed"),
+            ("extra-unloaded-0", "passed"),
+            ("extra-unloaded-1", "failed"),
+        ]
+    );
     no_bridge(&up);
 }

@@ -256,16 +256,11 @@ pub(crate) async fn facts(app: &Arc<App>, admin: bool) -> Option<JValue> {
             crate::reranker_routes::read(&app_clone, reranker_installed.as_deref()).ok();
         let (reranker_model, reranker_tei, reranker_enabled, reranker_choice) = match rerank_snap {
             Some(snap) => {
-                let model = trimmed_non_empty(snap.env.get("RERANK_MODEL").map(String::as_str));
-                let tei = snap
-                    .env
-                    .get("RERANK_BACKEND")
-                    .is_some_and(|s| s.trim().eq_ignore_ascii_case("tei"));
-                let enabled = configured_flag(
-                    snap.env
-                        .get("NOEVIA_FEATURE_RAG_RERANK")
-                        .map(String::as_str),
-                );
+                let env_str = |key: &str| snap.env.get(key).map(|v| String::from_utf16_lossy(v));
+                let model = trimmed_non_empty(env_str("RERANK_MODEL").as_deref());
+                let tei =
+                    env_str("RERANK_BACKEND").is_some_and(|s| s.trim().eq_ignore_ascii_case("tei"));
+                let enabled = configured_flag(env_str("NOEVIA_FEATURE_RAG_RERANK").as_deref());
                 let choice = if admin {
                     wtf16::parse(&snap.view.json()).ok()
                 } else {
