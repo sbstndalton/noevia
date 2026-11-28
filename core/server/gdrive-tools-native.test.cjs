@@ -5,6 +5,8 @@
 // says it runs no Drive tools (404). Fakes only; no network.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+// noevia#3114: every send to the front carries a lease (tool-write-fence.cjs), a send outside any fence included.
+const leased = (p) => { assert.match(p.writeFence, /^[0-9a-f]{32}$/); const { writeFence, ...rest } = p; return rest; };
 const { createDriveTools } = require('./gdrive-tools.cjs');
 
 function build({ clock = { now: 1_000_000 }, enabled = true, tool = () => ({ status: 200, body: { text: 'qa from the front' } }), target = () => ({ status: 200, body: { target: { target: 'QA f1.txt (id f1)', kind: 'drive' } } }) } = {}) {
@@ -35,10 +37,10 @@ test('switched off, the tools are this process own and the front is never asked'
 test('switched on, a call is the front own, with the account, the scope and the cap', async () => {
   const b = build();
   assert.equal(await b.tools.execute(member, 'drive_read_file', { fileId: 'f1' }, { chatKey: 'chat-1', exchangeKey: 'ex-1' }), 'qa from the front');
-  assert.deepEqual(b.asked[0].p, { user: 'user-1', admin: false, name: 'drive_read_file', arguments: { fileId: 'f1' }, chatKey: 'chat-1', exchangeKey: 'ex-1', cap: 8000 });
+  assert.deepEqual(leased(b.asked[0].p), { user: 'user-1', admin: false, name: 'drive_read_file', arguments: { fileId: 'f1' }, chatKey: 'chat-1', exchangeKey: 'ex-1', cap: 8000 });
   assert.equal(b.own.length, 0, 'nothing from this process');
   await b.tools.execute({ id: 'admin-1', role: 'admin' }, 'drive_list_recent', undefined);
-  assert.deepEqual(b.asked[1].p, { user: 'admin-1', admin: true, name: 'drive_list_recent', arguments: {}, chatKey: null, exchangeKey: null, cap: 8000 });
+  assert.deepEqual(leased(b.asked[1].p), { user: 'admin-1', admin: true, name: 'drive_list_recent', arguments: {}, chatKey: null, exchangeKey: null, cap: 8000 });
   await b.tools.execute(null, 'drive_list_recent', {});
   assert.equal(b.asked[2].p.user, null, 'no account: the front says to sign in');
 });

@@ -4,6 +4,8 @@
 // conversation's ids. The grants and limits are the front's (noevia-rs server-specialists tools.rs).
 const test = require('node:test');
 const assert = require('node:assert/strict');
+// noevia#3114: every send to the front carries a lease (tool-write-fence.cjs), a send outside any fence included.
+const leased = (p) => { assert.match(p.writeFence, /^[0-9a-f]{32}$/); const { writeFence, ...rest } = p; return rest; };
 const { createToolboxes } = require('./toolboxes.cjs');
 const { createPageSave, NAME, appliesTo, neverStanding } = require('./specialist-page-save.cjs');
 const { createApprovals } = require('../tests/server/approvals-reference.cjs');
@@ -52,7 +54,7 @@ test('the call carries the conversation\'s ids and the account, and returns the 
   const s = store();
   const page = createPageSave({ store: s });
   const out = await page.execute(COWORKER, { title: 'T', content: 'C', spaceId: 's1', user: 'evil', projectId: 'x' }, { user: { id: 'u-1' }, chatKey: 'specialist-chat-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' });
-  assert.deepEqual(s.calls, [{ user: 'u-1', projectId: COWORKER.id, chatId: 'specialist-chat-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', spaceId: 's1', title: 'T', content: 'C' }]);
+  assert.deepEqual(s.calls.map(leased), [{ user: 'u-1', projectId: COWORKER.id, chatId: 'specialist-chat-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', spaceId: 's1', title: 'T', content: 'C' }]);
   assert.deepEqual(JSON.parse(out), { pageId: 'p1', spaceId: 's1', title: 'T', link: '/spaces/s1/p1' });
 });
 

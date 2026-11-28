@@ -588,6 +588,13 @@ pub async fn internal_op(app: Option<Arc<App>>, op: &str, raw: &[u8]) -> Respons
             Ok(fence) => fence,
             Err(why) => return internal(400, &JValue::obj([("error", s(why))])),
         };
+        // noevia#3114: a Drive write tool from core always carries its lease; without one it is refused, not run.
+        if op == "tool" && fence.is_none() && crate::gdrive_tools::is_write_request(&body) {
+            return internal(
+                crate::write_fence::FENCED_STATUS,
+                &crate::write_fence::missing_answer(),
+            );
+        }
         return match crate::gdrive_tools::op(drive, fence, op, user, &body).await {
             Ok(answer) => internal_text(200, answer),
             // noevia-rs#566: a request refused at the call's closed write fence; core reads it as not run.

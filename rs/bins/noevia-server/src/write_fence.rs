@@ -6,6 +6,13 @@
 //! (`POST /internal/chat/tools/fence {id}` -> `{open}`) right before every effect it performs, each retry
 //! included, and performs it only on `open: true`. A write refused that way answers 409 `{fenced: true}`
 //! ([`FENCED_STATUS`]), which core reads as the fence's refusal: not run.
+//!
+//! noevia#3114: fail closed. core takes a lease for every send to this front (tool-write-fence.cjs `send`, a
+//! send outside any approval fence included), so a write-class request on an internal route without `writeFence`
+//! (a Drive write tool, the coworker page save, an MCP call core marked `write`) is not one core sent: it is
+//! refused with [`FENCED_STATUS`] `{fenced: true, error: "missing writeFence"}` ([`missing_answer`]), never run
+//! unfenced. Reads may still come without one ([`open`] of `None`), and this front's own executor
+//! (tool_runner.rs) composes its fence itself.
 
 use js_json::JValue;
 use std::future::Future;
@@ -20,6 +27,8 @@ pub const FENCE_PATH: &str = "/internal/chat/tools/fence";
 pub const FENCED_STATUS: u16 = 409;
 /// What a Drive or MCP route answers instead of a reply once a send was refused at a closed fence.
 pub const FENCED: &str = "fenced";
+/// noevia#3114: the error of a write-class internal request that came without `writeFence`.
+pub const MISSING: &str = "missing writeFence";
 /// A fence check that does not answer within this is a closed fence.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -57,6 +66,12 @@ impl WriteFence {
             JValue::Str(id) if is_lease(id) => Ok(Some(id.clone())),
             _ => Err("invalid writeFence"),
         }
+    }
+
+    /// noevia#3114: the lease of a write-class request: `Err(`[`MISSING`]`)` when the body has none, `Err` for a
+    /// malformed one. A write-class internal request never runs unfenced.
+    pub fn required_lease(body: &JValue) -> Result<String, &'static str> {
+        Self::lease(body)?.ok_or(MISSING)
     }
 
     /// Lease `id`, asked of core's fence bridge. A front without core (no `app`) has every check closed.
@@ -113,7 +128,17 @@ pub fn is_lease(id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// [`WriteFence::open`] for an optional fence (none: nothing to check).
+/// noevia#3114: the answer to a write-class internal request without `writeFence`: [`FENCED_STATUS`] with this
+/// body, which core reads as not run (`refusedByFront`).
+pub fn missing_answer() -> JValue {
+    JValue::obj([
+        ("fenced", JValue::Bool(true)),
+        ("error", JValue::Str(MISSING.into())),
+    ])
+}
+
+/// [`WriteFence::open`] for an optional fence (none: nothing to check). Only for reads and this front's own
+/// executor: a write-class internal request has a fence ([`WriteFence::required_lease`], noevia#3114).
 pub async fn open(fence: Option<&WriteFence>) -> bool {
     match fence {
         Some(f) => f.open().await,
@@ -144,6 +169,28 @@ mod tests {
         ] {
             assert!(WriteFence::lease(&body(&format!(r#"{{"writeFence":{bad}}}"#))).is_err());
         }
+    }
+
+    #[test]
+    fn a_write_class_request_without_a_lease_is_refused() {
+        let body = |v: &str| js_json::parse(v).unwrap();
+        assert_eq!(WriteFence::required_lease(&body("{}")), Err(MISSING));
+        assert_eq!(
+            WriteFence::required_lease(&body(r#"{"writeFence":null}"#)),
+            Err(MISSING)
+        );
+        assert_eq!(
+            WriteFence::required_lease(&body(r#"{"writeFence":"abc"}"#)),
+            Err("invalid writeFence")
+        );
+        let id = "0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            WriteFence::required_lease(&body(&format!(r#"{{"writeFence":"{id}"}}"#))),
+            Ok(id.to_string())
+        );
+        let answer = missing_answer();
+        assert_eq!(answer.get("fenced").as_bool(), Some(true));
+        assert_eq!(answer.get("error").as_str(), Some(MISSING));
     }
 
     #[tokio::test]

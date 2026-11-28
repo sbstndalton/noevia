@@ -118,7 +118,16 @@ async fn both_operations_are_404s_while_the_switch_is_off() {
 #[tokio::test]
 async fn a_tool_reaches_drive_with_the_accounts_token_and_an_update_needs_a_full_read_in_this_exchange(
 ) {
-    let (_d, up, f) = connected_front(true).await;
+    // noevia#3114: a write carries core's lease (answered open here).
+    let core = fence_core().await;
+    let (_d, up, f) = connected_front_with(
+        true,
+        &[
+            ("NOEVIA_LEGACY_UPSTREAM", core.base()),
+            ("NOEVIA_PROJECT_STORE_TOKEN", "qa-bridge-token".to_string()),
+        ],
+    )
+    .await;
     let (st, body) = store(
         f.store,
         "gdrive/tool",
@@ -142,11 +151,11 @@ async fn a_tool_reaches_drive_with_the_accounts_token_and_an_update_needs_a_full
         list.headers
     );
     // An update before a read is refused; after a full read in the same exchange it runs.
-    let update = tool(
+    let update = fenced(tool(
         "drive_update_file",
         r#"{"fileId":"f1","content":"qa new"}"#,
         "ex-1",
-    );
+    ));
     let (_, body) = store(f.store, "gdrive/tool", STORE_TOKEN, &update).await;
     assert!(
         body["text"]
@@ -171,11 +180,11 @@ async fn a_tool_reaches_drive_with_the_accounts_token_and_an_update_needs_a_full
         .headers
         .contains("content-type: text/plain; charset=utf-8"));
     // Another exchange has read nothing.
-    let other = tool(
+    let other = fenced(tool(
         "drive_update_file",
         r#"{"fileId":"f1","content":"x"}"#,
         "ex-2",
-    );
+    ));
     let (_, body) = store(f.store, "gdrive/tool", STORE_TOKEN, &other).await;
     assert!(body["text"]
         .as_str()
@@ -184,6 +193,58 @@ async fn a_tool_reaches_drive_with_the_accounts_token_and_an_update_needs_a_full
 }
 
 const LEASE: &str = "0123456789abcdef0123456789abcdef";
+
+/// `body` with core's lease [`LEASE`].
+fn fenced(body: String) -> String {
+    format!(r#"{},"writeFence":"{LEASE}"}}"#, &body[..body.len() - 1])
+}
+
+/// A synthetic core whose fence bridge answers [`LEASE`] open.
+async fn fence_core() -> Upstream {
+    let core = upstream().await;
+    core.set(|s| match (s.method.as_str(), s.path.as_str()) {
+        ("POST", "/internal/chat/tools/fence") if s.body.contains(LEASE) => {
+            reply("200 OK", r#"{"open":true}"#)
+        }
+        _ => reply("404 Not Found", "{}"),
+    });
+    core
+}
+
+/// noevia#3114: a Drive write tool that comes without core's `writeFence` is refused (409 `{fenced, error}`) before
+/// any request to Google; a read still needs none.
+#[tokio::test]
+async fn a_drive_write_without_core_s_lease_is_refused_and_never_sent() {
+    let (_d, up, f) = connected_front(true).await;
+    for name in ["drive_update_file", "drive_create_file", "drive_trash_file"] {
+        let unfenced = tool(
+            name,
+            r#"{"fileId":"f1","name":"QA","content":"qa"}"#,
+            "ex-m",
+        );
+        let null = format!(r#"{},"writeFence":null}}"#, &unfenced[..unfenced.len() - 1]);
+        for body in [unfenced, null] {
+            let (st, answer) = store(f.store, "gdrive/tool", STORE_TOKEN, &body).await;
+            assert_eq!(
+                (st, answer.clone()),
+                (409, j(r#"{"fenced":true,"error":"missing writeFence"}"#)),
+                "{name}: {answer}"
+            );
+        }
+    }
+    assert!(up.seen().is_empty(), "nothing was sent to Google");
+    let (st, body) = store(
+        f.store,
+        "gdrive/tool",
+        STORE_TOKEN,
+        &tool("drive_read_file", r#"{"fileId":"f1"}"#, "ex-m"),
+    )
+    .await;
+    assert_eq!(
+        (st, body["text"].as_str()),
+        (200, Some("QA f1.txt:\nqa ok"))
+    );
+}
 
 /// noevia-rs#566: a write carrying core's `writeFence` lease reaches Drive only while core answers the lease open,
 /// asked after the token await right before the PATCH. Closed (a revoke, an expiry, a newer turn in core), nothing

@@ -16,10 +16,13 @@ const FENCED_STATUS = 409;
 const LEASE = /^[0-9a-f]{32}$/;
 const leases = new Map();
 const closed = () => Object.assign(Error('The permission changed before the write was sent; tool was not run. Ask again.'), { code: CODE });
+// noevia#3114: a send outside any fence still takes a lease, open exactly while that send is outstanding, so every
+// request to the front carries `writeFence` (the front refuses a write-class request without one) and a late retry
+// the front makes after core stopped waiting is refused.
+const OUTSTANDING = Object.freeze({ open: () => true });
 function send(outbound) {
-  const fence = scope.getStore();
-  if (fence && !fence.open()) throw closed();
-  if (!fence) return outbound(null);
+  const fence = scope.getStore() || OUTSTANDING;
+  if (!fence.open()) throw closed();
   const id = crypto.randomBytes(16).toString('hex');
   leases.set(id, fence);
   let out;

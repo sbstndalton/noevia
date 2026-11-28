@@ -552,15 +552,43 @@ async fn known_toolboxes(_app: &Arc<App>) -> Option<Vec<String>> {
 ///
 /// noevia-rs#566: a save carrying `writeFence` (core's lease for the call's write fence, write_fence.rs) is
 /// written only if core still holds that fence open when asked right before the write; else 409 `{fenced: true}`.
+/// noevia#3114: a save is a write, and core sends every one with its lease: one without `writeFence` is refused
+/// (409 `{fenced: true, error: "missing writeFence"}`), nothing written.
 pub async fn page_save_internal(
     app: Option<Arc<App>>,
     data_dir: std::path::PathBuf,
     raw: &[u8],
 ) -> Response<Body> {
-    page_save_fenced(data_dir, raw, |lease| {
-        crate::write_fence::WriteFence::of_core(app.clone(), lease)
-    })
+    page_save_with(
+        page_saves(),
+        data_dir,
+        raw,
+        |lease| crate::write_fence::WriteFence::of_core(app.clone(), lease),
+        Lease::Required,
+    )
     .await
+}
+
+/// Whether a page save must carry `writeFence` (noevia#3114).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lease {
+    /// The internal route (core's sends): a save without one is refused.
+    Required,
+    /// This front's own executor (tool_runner.rs), which composes the call's fence itself, and the tests.
+    Optional,
+}
+
+/// noevia#3114: the answer to a save without `writeFence` on the internal route (core reads it as not run).
+fn missing_lease() -> Response<Body> {
+    let mut res = Response::new(Body::from(
+        serde_json::json!({"fenced": true, "error": crate::write_fence::MISSING}).to_string(),
+    ));
+    *res.status_mut() = StatusCode::CONFLICT;
+    res.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    res
 }
 
 /// The longest a page save waits under the writer lock for core's fence answer (its own check gives up at 5 s).
@@ -657,6 +685,16 @@ pub async fn page_save_admitted(
     raw: &[u8],
     fence_of: impl FnOnce(String) -> crate::write_fence::WriteFence,
 ) -> Response<Body> {
+    page_save_with(admission, data_dir, raw, fence_of, Lease::Optional).await
+}
+
+async fn page_save_with(
+    admission: &Arc<PageSaveAdmission>,
+    data_dir: std::path::PathBuf,
+    raw: &[u8],
+    fence_of: impl FnOnce(String) -> crate::write_fence::WriteFence,
+    need: Lease,
+) -> Response<Body> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Call {
@@ -682,6 +720,9 @@ pub async fn page_save_admitted(
     let Ok(dir) = server_projects::store::user_dir(&data_dir, &call.user) else {
         return invalid("invalid user");
     };
+    if need == Lease::Required && lease.is_none() {
+        return missing_lease();
+    }
     // Before the blocking pool and before the fence is made: no place, no work.
     let Some(place) = admission.admit(&dir) else {
         return answer(&Error::Busy);
