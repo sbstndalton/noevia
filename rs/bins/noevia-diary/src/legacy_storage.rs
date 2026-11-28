@@ -1,15 +1,15 @@
-//! Diary S5a (`DIARY_RUST_LEGACY_STORAGE=1`): native async-pooled local, WebDAV, and S3 storage
-//! backends and route handlers for non-managed tenants.
+//! Diary S5a/S5b (`DIARY_RUST_LEGACY_STORAGE=1`): native async-pooled local, WebDAV, and S3
+//! storage backends, route handlers for non-managed tenants, and `POST /api/storage-import`.
 //!
 //! Switch convention (strict):
-//! - unset / `""` / `"0"` => OFF (default: byte-identical to pre-S5a; non-managed tenants and
-//!   `POST /api/local-exchange` decline/proxy to Python unchanged).
+//! - unset / `""` / `"0"` => OFF (default: byte-identical to pre-S5a/S5b; non-managed tenants,
+//!   `POST /api/local-exchange`, and `POST /api/storage-import` decline/proxy to Python unchanged).
 //! - `"1"` => ON.
 //! - any other value (including non-UTF-8 `OsStr`) => refuse startup with exit code 2 without
 //!   echoing the invalid value.
 //!
-//! `POST /api/storage-import` explicitly stays declined to Python in S5a (S5b will reuse these
-//! exact backends). Managed tenants are never intercepted here.
+//! Managed tenants are never intercepted here except `POST /api/storage-import`, which answers
+//! Python's exact `409` already-active / `503` backup-pending / `400` / `401` / `410` contract.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -82,6 +82,19 @@ const BODY_TIMEOUT: &[u8] = br#"{"detail":"The request body did not arrive in ti
 const EDIT_QUEUED: &str =
     "Correction is queued but could not be saved yet. It will retry when storage is available.";
 const MALFORMED: &str = "The entry cannot be edited safely: malformed or missing block";
+const MANAGED_DEBOUNCE_S: f64 = 3.0;
+const IMPORT_INVALID_REQUEST: &str = "Invalid import request";
+const IMPORT_ALREADY_ACTIVE: &str = "The app diary is already active. Reload to see it.";
+const IMPORT_PENDING_WRITES: &str = "Finish pending diary writes before importing.";
+const IMPORT_SOURCE_CHANGED: &str = "Source files changed. Review a fresh import preview.";
+const IMPORT_VERIFY_CHANGED: &str =
+    "Source files changed during verification. Try a fresh preview.";
+const IMPORT_MISSING_OR_WRONG_IDENTITY: &str =
+    "App Diary storage is missing or has the wrong identity. Restore its backup before continuing.";
+const IMPORT_TENANT_MISMATCH: &str = "App Diary tenant identity mismatch.";
+const IMPORT_INCOMPLETE_ACTIVATION: &str =
+    "App Diary activation is incomplete. Restore or review the staged database.";
+const IMPORT_ALREADY_EXISTS: &str = "App diary already exists; automatic merge is refused";
 
 const BACKOFF_LOGIN_PREFIX: &str = "noevia:storage_backoff:login:";
 const BACKOFF_THROTTLE_PREFIX: &str = "noevia:storage_backoff:throttle:";
@@ -131,6 +144,7 @@ pub enum LegacyRoute {
     Edit,
     ExternalImport,
     ChatCompletions,
+    StorageImport,
 }
 
 impl LegacyRoute {
@@ -144,13 +158,19 @@ impl LegacyRoute {
                 | Self::Edit
                 | Self::ExternalImport
                 | Self::ChatCompletions
+                | Self::StorageImport
         )
     }
 
     pub fn is_write(self) -> bool {
         matches!(
             self,
-            Self::PutFile | Self::Directory | Self::Append | Self::Edit | Self::ExternalImport
+            Self::PutFile
+                | Self::Directory
+                | Self::Append
+                | Self::Edit
+                | Self::ExternalImport
+                | Self::StorageImport
         )
     }
 
@@ -164,12 +184,12 @@ impl LegacyRoute {
                 | Self::WorkspaceExport
                 | Self::PutFile
                 | Self::Directory
+                | Self::StorageImport
         )
     }
 }
 
-/// Match `(method, decoded_path)` against the S5a non-managed routes.
-/// Explicitly excludes `POST /api/storage-import` (S5b).
+/// Match `(method, decoded_path)` against the S5a/S5b legacy storage & import routes.
 pub fn match_route(method: &Method, path: &str) -> Option<LegacyRoute> {
     match (method.as_str(), path) {
         ("GET", "/api/months") => Some(LegacyRoute::Months),
@@ -185,6 +205,7 @@ pub fn match_route(method: &Method, path: &str) -> Option<LegacyRoute> {
         ("POST", "/api/entries/edit") => Some(LegacyRoute::Edit),
         ("POST", "/api/external-sources/import") => Some(LegacyRoute::ExternalImport),
         ("POST", "/v1/chat/completions") => Some(LegacyRoute::ChatCompletions),
+        ("POST", "/api/storage-import") => Some(LegacyRoute::StorageImport),
         _ => None,
     }
 }
@@ -1102,6 +1123,8 @@ pub struct LegacyTenantState {
     pub backend: Arc<LegacyBackend>,
     pub layout: LegacyLayout,
     pub settings: Map<String, Value>,
+    /// Exact Python `corpus_settings(st.cfg)` map stored in `managed-diary.db` `meta.settings` on activation.
+    pub activation_settings: Map<String, Value>,
     pub write_lock: Mutex<()>,
     pub recover_lock: Mutex<()>,
     pub recovered: AtomicBool,
@@ -1429,11 +1452,17 @@ fn s3_region(raw: Option<&Value>) -> String {
     }
 }
 
+struct BuiltLegacyLayout {
+    layout: LegacyLayout,
+    settings: Map<String, Value>,
+    activation_settings: Map<String, Value>,
+}
+
 fn build_legacy_layout(
     app: &App,
     remote_root: String,
     force_empty_monthly_prefix: bool,
-) -> Option<(LegacyLayout, Map<String, Value>)> {
+) -> Option<BuiltLegacyLayout> {
     let mut base = app.corpus.clone();
     if force_empty_monthly_prefix {
         base.monthly_prefix = Value::String(String::new());
@@ -1462,13 +1491,30 @@ fn build_legacy_layout(
         Value::String(layout.month_file_template.clone()),
     );
     settings.insert("index_enabled".into(), Value::Bool(layout.index_enabled));
-    Some((
-        LegacyLayout {
+    let activation_settings = if !app.export.settings.is_empty() {
+        let mut act = Map::new();
+        for key in diary_corpus_backend::snapshot::SETTING_KEYS {
+            if let Some(val) = app.export.settings.get(key) {
+                if !val.is_null() {
+                    act.insert(key.to_owned(), val.clone());
+                }
+            }
+        }
+        if force_empty_monthly_prefix {
+            act.insert("monthly_prefix".into(), Value::String(String::new()));
+        }
+        act
+    } else {
+        settings.clone()
+    };
+    Some(BuiltLegacyLayout {
+        layout: LegacyLayout {
             remote_root: remote_root.trim_matches('/').to_owned(),
             layout,
         },
         settings,
-    ))
+        activation_settings,
+    })
 }
 
 enum ResolveResult {
@@ -1503,7 +1549,7 @@ fn resolve_tenant(
         return ResolveResult::Decline;
     }
     let uid = raw_uid.to_ascii_lowercase();
-    if app.writers.is_fenced(&uid) {
+    if app.writers.is_fenced(&uid) && !app.writers.is_deleted_natively(&uid) {
         return ResolveResult::Decline;
     }
     // Check managed status BEFORE touching legacy paths so managed tenants remain untouched.
@@ -1719,8 +1765,11 @@ fn resolve_tenant(
                 (RawLegacyBackend::Local(Arc::new(lb)), String::new(), false)
             };
 
-            let Some((layout, settings)) =
-                build_legacy_layout(app, remote_root, force_empty_monthly)
+            let Some(BuiltLegacyLayout {
+                layout,
+                settings,
+                activation_settings,
+            }) = build_legacy_layout(app, remote_root, force_empty_monthly)
             else {
                 return ResolveResult::Decline;
             };
@@ -1735,6 +1784,7 @@ fn resolve_tenant(
                 backend: Arc::new(backend),
                 layout,
                 settings,
+                activation_settings,
                 write_lock: Mutex::new(()),
                 recover_lock: Mutex::new(()),
                 recovered: AtomicBool::new(false),
@@ -2269,6 +2319,9 @@ fn handle_workspace_export(app: &App, state: &LegacyTenantState) -> Response<Bod
         return server::decline();
     }
     let _write = state.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+    if state.closed.load(Ordering::SeqCst) {
+        return server::detail(503, STORE_CLOSED);
+    }
     let locked_snap = state.backend.migration_locked(|| {
         if state.backend.managed_active()? {
             return Err(BackendError::Value(MOVED_TRANSACTION.into()));
@@ -2728,7 +2781,12 @@ fn recover_state(app: &App, state: &LegacyTenantState) {
     if state.recovered.load(Ordering::SeqCst) {
         return;
     }
-    let _ = state.serialized(|| apply_pending_txn(state));
+    if matches!(
+        state.serialized(|| apply_pending_txn(state)),
+        Err(TxnError::Closed)
+    ) {
+        return;
+    }
     reindex_dirty_legacy(app, state);
     state.recovered.store(true, Ordering::SeqCst);
 }
@@ -3887,7 +3945,589 @@ fn dispatch_blocking(
             },
             None => server::decline(),
         },
-        LegacyRoute::ChatCompletions => server::decline(),
+        LegacyRoute::ChatCompletions | LegacyRoute::StorageImport => server::decline(),
+    }
+}
+
+// ------------------------------------------------------------------------------- S5b: POST /api/storage-import
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ManagedCheck {
+    Inactive,
+    Active,
+    Unavailable(&'static str),
+}
+
+/// Inspect `users/<uid>` for managed activation state and marker/identity consistency, matching
+/// Python `ManagedCorpusBackend.__init__` and `ManagedCorpusBackend.active()`. Read-only; never
+/// creates files.
+fn check_managed_state(tenant_root: &Path, uid: &str) -> ManagedCheck {
+    let marker = tenant_root.join("managed-diary.active");
+    let db_path = tenant_root.join("managed-diary.db");
+    let marker_exists = marker.exists();
+    if marker_exists {
+        let Ok(identity) = std::fs::read(&marker) else {
+            return ManagedCheck::Unavailable(IMPORT_MISSING_OR_WRONG_IDENTITY);
+        };
+        if !db_path.is_file() || identity != uid.as_bytes() {
+            return ManagedCheck::Unavailable(IMPORT_MISSING_OR_WRONG_IDENTITY);
+        }
+    }
+    if db_path.is_file() {
+        let Ok(conn) = crate::managed::open_ro(&db_path) else {
+            return if marker_exists {
+                ManagedCheck::Unavailable(IMPORT_INCOMPLETE_ACTIVATION)
+            } else {
+                ManagedCheck::Inactive
+            };
+        };
+        let has_meta = conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'",
+                [],
+                |_| Ok(()),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .is_some();
+        if has_meta {
+            let tenant: Option<String> = conn
+                .query_row("SELECT value FROM meta WHERE key='tenant'", [], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .ok()
+                .flatten();
+            if let Some(ref existing) = tenant {
+                if existing != uid {
+                    return ManagedCheck::Unavailable(IMPORT_TENANT_MISMATCH);
+                }
+            }
+            let active: Option<String> = conn
+                .query_row("SELECT value FROM meta WHERE key='active'", [], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .ok()
+                .flatten();
+            if active.as_deref() == Some("1") {
+                return ManagedCheck::Active;
+            }
+            if marker_exists {
+                return ManagedCheck::Unavailable(IMPORT_INCOMPLETE_ACTIVATION);
+            }
+        } else if marker_exists {
+            return ManagedCheck::Unavailable(IMPORT_INCOMPLETE_ACTIVATION);
+        }
+    }
+    ManagedCheck::Inactive
+}
+
+/// Validate `POST /api/storage-import` JSON body, matching Python `api_storage_import`:
+/// - must be a JSON object
+/// - if `"fingerprint"` is present, `str(body["fingerprint"])` must match `^[0-9a-f]{64}$`.
+fn parse_storage_import_request(val: &Value) -> Result<Option<String>, Box<Response<Body>>> {
+    let Some(map) = val.as_object() else {
+        return Err(Box::new(server::detail(400, IMPORT_INVALID_REQUEST)));
+    };
+    match map.get("fingerprint") {
+        None => Ok(None),
+        Some(Value::String(s))
+            if s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+        {
+            Ok(Some(s.clone()))
+        }
+        Some(_) => Err(Box::new(server::detail(400, IMPORT_INVALID_REQUEST))),
+    }
+}
+
+enum ActivateError {
+    BackupUncertain,
+    Conflict(String),
+    Unavailable(&'static str),
+    Internal,
+}
+
+fn remove_sqlite_files(db_path: &Path) {
+    let _ = std::fs::remove_file(db_path);
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let mut p = db_path.as_os_str().to_os_string();
+        p.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(p));
+    }
+}
+
+/// Atomically populate `managed-diary.db` with `files`, `directories`, and `meta` (`active = 1`)
+/// and write/fsync `managed-diary.active`. Rolls back and cleans up on any error so a half-activated
+/// managed DB is never left behind. Caller holds the tenant writer slot and `FileMigrationGate`.
+fn activate_managed(
+    tenant_root: &Path,
+    uid: &str,
+    files: &BTreeMap<String, Vec<u8>>,
+    settings: &Map<String, Value>,
+    directories: &[String],
+) -> Result<(), ActivateError> {
+    for path in files.keys() {
+        if !crate::managed::safe_key(path) {
+            return Err(ActivateError::Conflict("Invalid corpus path".into()));
+        }
+    }
+    for dir in directories {
+        if !crate::managed::safe_key(dir) {
+            return Err(ActivateError::Conflict("Invalid corpus path".into()));
+        }
+    }
+    std::fs::create_dir_all(tenant_root).map_err(|_| ActivateError::Internal)?;
+    let marker = tenant_root.join("managed-diary.active");
+    let db_path = tenant_root.join("managed-diary.db");
+    if marker.exists() {
+        let ok_marker = db_path.is_file()
+            && std::fs::read(&marker)
+                .ok()
+                .is_some_and(|b| b == uid.as_bytes());
+        if !ok_marker {
+            return Err(ActivateError::Unavailable(IMPORT_MISSING_OR_WRONG_IDENTITY));
+        }
+    }
+    let db_existed = db_path.exists();
+    let mut conn = Connection::open(&db_path).map_err(|_| ActivateError::Internal)?;
+    let mut marker_created = false;
+    let res: Result<(), ActivateError> = (|| {
+        conn.busy_timeout(Duration::from_secs(30))
+            .map_err(|_| ActivateError::Internal)?;
+        conn.execute_batch("PRAGMA synchronous=FULL;")
+            .map_err(|_| ActivateError::Internal)?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| ActivateError::Internal)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, data BLOB NOT NULL, version TEXT NOT NULL, updated REAL NOT NULL);
+             CREATE TABLE IF NOT EXISTS directories(path TEXT PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS workspace_imports(fingerprint TEXT PRIMARY KEY, destination TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS workspace_index_outbox(path TEXT PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS backups(destination TEXT PRIMARY KEY, generation INTEGER NOT NULL DEFAULT -1,
+                 last_success REAL, retry_at REAL NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0, error TEXT);",
+        )
+        .map_err(|_| ActivateError::Internal)?;
+        let backup_pending: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM meta WHERE key='backup_effect_pending')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(true);
+        if backup_pending {
+            return Err(ActivateError::BackupUncertain);
+        }
+        let existing_tenant: Option<String> = tx
+            .query_row("SELECT value FROM meta WHERE key='tenant'", [], |r| {
+                r.get(0)
+            })
+            .optional()
+            .unwrap_or(None);
+        if let Some(ref existing) = existing_tenant {
+            if existing != uid {
+                return Err(ActivateError::Unavailable(IMPORT_TENANT_MISMATCH));
+            }
+        }
+        let existing_active: Option<String> = tx
+            .query_row("SELECT value FROM meta WHERE key='active'", [], |r| {
+                r.get(0)
+            })
+            .optional()
+            .unwrap_or(None);
+        if existing_active.as_deref() == Some("1") {
+            return Err(ActivateError::Conflict(IMPORT_ALREADY_ACTIVE.into()));
+        }
+        if marker.exists() {
+            return Err(ActivateError::Unavailable(IMPORT_INCOMPLETE_ACTIVATION));
+        }
+        let has_files: bool = tx
+            .query_row("SELECT EXISTS(SELECT 1 FROM files LIMIT 1)", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(true);
+        if has_files {
+            return Err(ActivateError::Conflict(IMPORT_ALREADY_EXISTS.into()));
+        }
+
+        let now = write::now_epoch();
+        let now_str = write::py_float(now).unwrap_or_else(|| now.to_string());
+        let due_str = write::py_float(now + MANAGED_DEBOUNCE_S)
+            .unwrap_or_else(|| (now + MANAGED_DEBOUNCE_S).to_string());
+        let settings_json =
+            diary_corpus_backend::py::dumps_sorted(&Value::Object(settings.clone()));
+
+        tx.execute(
+            "INSERT OR REPLACE INTO meta VALUES (?1, ?2)",
+            params!["tenant", uid],
+        )
+        .map_err(|_| ActivateError::Internal)?;
+        for (path, data) in files {
+            let version = sha256_hex(data);
+            tx.execute(
+                "INSERT INTO files VALUES (?1, ?2, ?3, ?4)",
+                params![path, data.as_slice(), version, now],
+            )
+            .map_err(|_| ActivateError::Internal)?;
+        }
+        for directory in directories {
+            tx.execute("INSERT INTO directories VALUES (?1)", params![directory])
+                .map_err(|_| ActivateError::Internal)?;
+        }
+        for (k, v) in [
+            ("snapshot_time", now_str.as_str()),
+            ("settings", settings_json.as_str()),
+            ("generation", "1"),
+            ("due", due_str.as_str()),
+            ("active", "1"),
+        ] {
+            tx.execute("INSERT OR REPLACE INTO meta VALUES (?1, ?2)", params![k, v])
+                .map_err(|_| ActivateError::Internal)?;
+        }
+
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&marker)
+                .map_err(|_| ActivateError::Internal)?;
+            marker_created = true;
+            f.write_all(uid.as_bytes())
+                .and_then(|()| f.flush())
+                .and_then(|()| f.sync_all())
+                .map_err(|_| ActivateError::Internal)?;
+            if let Ok(dir) = std::fs::File::open(tenant_root) {
+                let _ = dir.sync_all();
+            }
+        }
+
+        tx.commit().map_err(|_| ActivateError::Internal)?;
+        Ok(())
+    })();
+    if res.is_err() {
+        drop(conn);
+        if marker_created {
+            let _ = std::fs::remove_file(&marker);
+        }
+        if !db_existed {
+            remove_sqlite_files(&db_path);
+        }
+    }
+    res
+}
+
+/// If `managed-index.db` already exists (rare on fresh cutover; Python normally creates it on
+/// first managed open with `dirty_on_recover=True`), drain any outbox entries and mark all
+/// imported `.md` documents dirty in a single batched transaction.
+fn sync_existing_managed_index(
+    tenant_root: &Path,
+    files: &BTreeMap<String, Vec<u8>>,
+    held: &write::WriteGuard<'_>,
+) {
+    let managed_idx = tenant_root.join("managed-index.db");
+    if !managed_idx.is_file() {
+        return;
+    }
+    let Ok(journal) = write::Journal::open(&managed_idx, held) else {
+        return;
+    };
+    let managed_db = tenant_root.join("managed-diary.db");
+    if let Ok(conn) = Connection::open(&managed_db) {
+        let _ = conn.busy_timeout(Duration::from_secs(5));
+        let outbox: Vec<String> = conn
+            .prepare("SELECT path FROM workspace_index_outbox")
+            .and_then(|mut s| {
+                s.query_map([], |r| r.get::<_, String>(0))
+                    .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+            })
+            .unwrap_or_default();
+        for path in outbox {
+            if journal.mark_dirty(&path).is_ok() {
+                let _ = conn.execute(
+                    "DELETE FROM workspace_index_outbox WHERE path = ?1",
+                    [&path],
+                );
+            }
+        }
+    }
+    let docs: Vec<String> = files
+        .keys()
+        .filter(|p| p.to_ascii_lowercase().ends_with(".md"))
+        .cloned()
+        .collect();
+    if !docs.is_empty() {
+        let _ = journal.mark_dirty_batch(&docs);
+    }
+}
+
+fn handle_storage_import_already_active(
+    app: &App,
+    tenant_root: &Path,
+    uid: &str,
+) -> Response<Body> {
+    match app
+        .writers
+        .with_lock_as(uid, None, app.write_wait, |_held| {
+            let gate = FileMigrationGate::new(tenant_root.to_path_buf());
+            let mut result = None;
+            let lock_res = gate.locked(&mut || {
+                if crate::backup::pending(tenant_root) {
+                    result = Some(crate::backup::uncertain());
+                    return Ok(());
+                }
+                result = Some(match check_managed_state(tenant_root, uid) {
+                    ManagedCheck::Active => server::detail(409, IMPORT_ALREADY_ACTIVE),
+                    ManagedCheck::Unavailable(msg) => server::detail(503, msg),
+                    ManagedCheck::Inactive => server::decline(),
+                });
+                Ok(())
+            });
+            match lock_res {
+                Ok(()) => result.unwrap_or_else(server::internal_error),
+                Err(_) => server::internal_error(),
+            }
+        }) {
+        Ok(resp) => resp,
+        Err(write::Refused::Busy) => server::reply(workspace::Reply::Busy),
+        Err(write::Refused::Fenced) => {
+            if app.writers.is_deleted_natively(uid) {
+                server::detail(410, "tenant deleted")
+            } else {
+                server::decline()
+            }
+        }
+    }
+}
+
+enum StorageImportStep {
+    Respond(Response<Body>),
+    Activated { file_count: usize },
+}
+
+fn perform_storage_import(
+    app: &App,
+    state: &LegacyTenantState,
+    fingerprint: Option<&str>,
+) -> (Response<Body>, bool) {
+    let locked_result = app
+        .writers
+        .with_lock_as(&state.uid, None, app.write_wait, |held| {
+            let write_guard = state.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let step = state.backend.migration_locked(|| {
+                if crate::backup::pending(&state.tenant_root) {
+                    return Ok(StorageImportStep::Respond(crate::backup::uncertain()));
+                }
+                match check_managed_state(&state.tenant_root, &state.uid) {
+                    ManagedCheck::Unavailable(msg) => {
+                        return Ok(StorageImportStep::Respond(server::detail(503, msg)));
+                    }
+                    ManagedCheck::Active => {
+                        return Ok(StorageImportStep::Respond(server::detail(
+                            409,
+                            IMPORT_ALREADY_ACTIVE,
+                        )));
+                    }
+                    ManagedCheck::Inactive => {}
+                }
+                if state.closed.load(Ordering::SeqCst) {
+                    return Ok(StorageImportStep::Respond(server::detail(
+                        503,
+                        STORE_CLOSED,
+                    )));
+                }
+                let journal = LegacyJournal::open(state.index_db_path.clone())
+                    .map_err(BackendError::Runtime)?;
+                if journal.pending_count().unwrap_or(1) != 0 {
+                    return Ok(StorageImportStep::Respond(server::detail(
+                        409,
+                        IMPORT_PENDING_WRITES,
+                    )));
+                }
+                let (files, report) = diary_corpus_backend::snapshot::snapshot(
+                    state.backend.as_corpus_backend(),
+                    &state.layout.remote_root,
+                    false,
+                )?;
+                let Some(expected_fp) = fingerprint else {
+                    return Ok(StorageImportStep::Respond(server::json_response(
+                        200,
+                        &report.to_json(),
+                    )));
+                };
+                if expected_fp != report.fingerprint {
+                    return Ok(StorageImportStep::Respond(server::detail(
+                        409,
+                        IMPORT_SOURCE_CHANGED,
+                    )));
+                }
+                let (verified, second) = diary_corpus_backend::snapshot::snapshot(
+                    state.backend.as_corpus_backend(),
+                    &state.layout.remote_root,
+                    false,
+                )?;
+                if second.fingerprint != report.fingerprint {
+                    return Ok(StorageImportStep::Respond(server::detail(
+                        409,
+                        IMPORT_VERIFY_CHANGED,
+                    )));
+                }
+                match activate_managed(
+                    &state.tenant_root,
+                    &state.uid,
+                    &verified,
+                    &state.activation_settings,
+                    &second.directories,
+                ) {
+                    Ok(()) => {
+                        sync_existing_managed_index(&state.tenant_root, &verified, held);
+                        state.closed.store(true, Ordering::SeqCst);
+                        state.backend.close();
+                        Ok(StorageImportStep::Activated {
+                            file_count: files.len(),
+                        })
+                    }
+                    Err(ActivateError::BackupUncertain) => {
+                        Ok(StorageImportStep::Respond(crate::backup::uncertain()))
+                    }
+                    Err(ActivateError::Conflict(msg)) => {
+                        Ok(StorageImportStep::Respond(server::detail(409, &msg)))
+                    }
+                    Err(ActivateError::Unavailable(msg)) => {
+                        Ok(StorageImportStep::Respond(server::detail(503, msg)))
+                    }
+                    Err(ActivateError::Internal) => {
+                        Ok(StorageImportStep::Respond(server::internal_error()))
+                    }
+                }
+            });
+            drop(write_guard);
+            match step {
+                Ok(StorageImportStep::Respond(resp)) => (resp, false),
+                Ok(StorageImportStep::Activated { file_count }) => {
+                    app.legacy_tenants.evict_tenant(&state.uid);
+                    crate::recovery::unserve(app, &state.uid);
+                    app.writers.note_native_write(&state.uid);
+                    (
+                        server::json_response(
+                            200,
+                            &json!({
+                                "imported": true,
+                                "fileCount": file_count,
+                            }),
+                        ),
+                        true,
+                    )
+                }
+                Err(BackendError::Value(msg)) => (server::detail(409, &msg), false),
+                Err(err) => {
+                    if let Some(f) = state.backend.classify(&err) {
+                        (f.into_response(), false)
+                    } else {
+                        (server::internal_error(), false)
+                    }
+                }
+            }
+        });
+    match locked_result {
+        Ok(res) => res,
+        Err(write::Refused::Busy) => (server::reply(workspace::Reply::Busy), false),
+        Err(write::Refused::Fenced) => (
+            if app.writers.is_deleted_natively(&state.uid) {
+                server::detail(410, "tenant deleted")
+            } else {
+                server::decline()
+            },
+            false,
+        ),
+    }
+}
+
+async fn handle_storage_import_request(
+    front: Option<&Arc<Front>>,
+    app: &Arc<App>,
+    headers: &HeaderMap,
+    asserted: bool,
+    uid: &str,
+    body_bytes: &[u8],
+) -> Option<Response<Body>> {
+    let val = match serde_json::from_slice::<Value>(body_bytes) {
+        Ok(v) => v,
+        Err(_) => return None,
+    };
+    let fingerprint = match parse_storage_import_request(&val) {
+        Ok(fp) => fp,
+        Err(resp) => return Some(*resp),
+    };
+    let handle = tokio::runtime::Handle::current();
+    let app_b = app.clone();
+    let headers_b = headers.clone();
+    let uid_b = uid.to_owned();
+    let outcome = tokio::task::spawn_blocking(move || -> Option<(Response<Body>, bool)> {
+        let storage_header = server::header(&headers_b, "x-cowork-storage");
+        if storage_header.len() > MAX_STORAGE_HEADER_LEN {
+            return Some((
+                server::detail(413, "X-Cowork-Storage header too large"),
+                false,
+            ));
+        }
+        let descriptor = match server::strict_descriptor(&storage_header) {
+            Ok(d) => d,
+            Err(()) => return None,
+        };
+        if let Err(resp) = storage_credential(&app_b, descriptor.as_ref(), &uid_b) {
+            return Some((*resp, false));
+        }
+        let tenant_root = app_b.data_root.join("users").join(&uid_b);
+        if crate::backup::pending(&tenant_root) {
+            return Some((crate::backup::uncertain(), false));
+        }
+        match check_managed_state(&tenant_root, &uid_b) {
+            ManagedCheck::Unavailable(msg) => return Some((server::detail(503, msg), false)),
+            ManagedCheck::Active => {
+                let resp = handle_storage_import_already_active(&app_b, &tenant_root, &uid_b);
+                return Some((resp, false));
+            }
+            ManagedCheck::Inactive => {}
+        }
+        match resolve_tenant(
+            &app_b,
+            LegacyRoute::StorageImport,
+            &headers_b,
+            asserted,
+            true,
+            handle,
+        ) {
+            ResolveResult::Managed => {
+                let resp = handle_storage_import_already_active(&app_b, &tenant_root, &uid_b);
+                Some((resp, false))
+            }
+            ResolveResult::Decline => None,
+            ResolveResult::Respond(resp) => Some((resp, false)),
+            ResolveResult::Ready { state, .. } => Some(perform_storage_import(
+                &app_b,
+                &state,
+                fingerprint.as_deref(),
+            )),
+        }
+    })
+    .await
+    .ok()??;
+    let (resp, activated) = outcome;
+    if activated {
+        if let Some(f) = front {
+            f.forget(uid);
+        }
+    }
+    if resp.status().as_u16() == 421 && resp.headers().contains_key(server::DECLINE_HEADER) {
+        None
+    } else {
+        Some(resp)
     }
 }
 
@@ -3904,7 +4544,7 @@ fn raw_json(status: u16, body: &'static [u8]) -> Response<Body> {
 /// intact for downstream managed routes or child forwarding).
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_front(
-    _front: &Arc<Front>,
+    front: &Arc<Front>,
     app: &Arc<App>,
     route: LegacyRoute,
     query: &[u8],
@@ -3913,7 +4553,7 @@ pub async fn handle_front(
     buffered: &mut Option<Bytes>,
     stream: &mut Option<Body>,
 ) -> Option<Response<Body>> {
-    // Fast-path check: only take non-managed UUID tenants.
+    // Fast-path check: only take UUID tenants (and non-managed tenants for non-import routes).
     let header_uid = server::header(headers, "x-cowork-user-id");
     let raw_uid = if header_uid.is_empty() {
         app.legacy_user_id.clone()
@@ -3924,7 +4564,11 @@ pub async fn handle_front(
         return None;
     }
     let uid = raw_uid.to_ascii_lowercase();
-    if app.writers.is_fenced(&uid) || is_managed_tenant(&app.data_root, &uid) {
+    let deleted_natively = app.writers.is_deleted_natively(&uid);
+    if app.writers.is_fenced(&uid) && !deleted_natively {
+        return None;
+    }
+    if route != LegacyRoute::StorageImport && is_managed_tenant(&app.data_root, &uid) {
         return None;
     }
 
@@ -3949,6 +4593,9 @@ pub async fn handle_front(
         if !app.tenant_key.is_empty() && !asserted {
             return Some(server::detail(401, "tenant assertion required"));
         }
+        if deleted_natively {
+            return Some(server::detail(410, "tenant deleted"));
+        }
         let bytes = match (buffered.take(), stream.take()) {
             (Some(b), _) => b,
             (None, Some(s)) => {
@@ -3967,6 +4614,18 @@ pub async fn handle_front(
     } else {
         None
     };
+
+    if route == LegacyRoute::StorageImport {
+        return handle_storage_import_request(
+            Some(front),
+            app,
+            headers,
+            asserted,
+            &uid,
+            body_bytes.as_deref().unwrap_or_default(),
+        )
+        .await;
+    }
 
     let parsed_json: Option<Map<String, Value>> =
         if route.reads_body() && route != LegacyRoute::ChatCompletions {
@@ -4041,7 +4700,33 @@ pub async fn handle_server(
         return None;
     }
     let uid = raw_uid.to_ascii_lowercase();
-    if app.writers.is_fenced(&uid) || is_managed_tenant(&app.data_root, &uid) {
+    let deleted_natively = app.writers.is_deleted_natively(&uid);
+    if app.writers.is_fenced(&uid) && !deleted_natively {
+        return None;
+    }
+    if route == LegacyRoute::StorageImport {
+        match server::check_auth(app, headers) {
+            Err(()) => return Some(server::internal_error()),
+            Ok(false) => return Some(server::detail(401, "unauthorized")),
+            Ok(true) => {}
+        }
+        if !app.tenant_key.is_empty() && !asserted {
+            return Some(server::detail(401, "tenant assertion required"));
+        }
+        if deleted_natively {
+            return Some(server::detail(410, "tenant deleted"));
+        }
+        return handle_storage_import_request(
+            None,
+            app,
+            headers,
+            asserted,
+            &uid,
+            bytes.as_deref().unwrap_or_default(),
+        )
+        .await;
+    }
+    if is_managed_tenant(&app.data_root, &uid) {
         return None;
     }
     let parsed_json: Option<Map<String, Value>> =
@@ -4198,12 +4883,14 @@ mod tests {
     }
 
     #[test]
-    fn storage_import_stays_unmatched_for_s5b() {
+    fn storage_import_route_matched_in_s5b() {
         assert_eq!(
             match_route(&Method::POST, "/api/storage-import"),
-            None,
-            "POST /api/storage-import belongs to S5b"
+            Some(LegacyRoute::StorageImport)
         );
+        assert!(LegacyRoute::StorageImport.reads_body());
+        assert!(LegacyRoute::StorageImport.is_write());
+        assert!(LegacyRoute::StorageImport.uses_detail_401());
         assert_eq!(
             match_route(&Method::GET, "/api/months"),
             Some(LegacyRoute::Months)
@@ -4809,7 +5496,12 @@ mod tests {
                 .body(Body::empty())
                 .unwrap();
         }
-        let key = path.strip_prefix("/diary-bucket/").unwrap_or("").to_owned();
+        let key = url_decode_query(
+            &path
+                .strip_prefix("/diary-bucket/")
+                .unwrap_or("")
+                .replace('+', "%2B"),
+        );
 
         match method.as_str() {
             "GET" if query.contains("list-type=2") => {
@@ -5140,6 +5832,7 @@ mod tests {
             backend: Arc::new(backend),
             layout,
             settings: Map::new(),
+            activation_settings: Map::new(),
             write_lock: Mutex::new(()),
             recover_lock: Mutex::new(()),
             recovered: AtomicBool::new(false),
@@ -5918,5 +6611,891 @@ mod tests {
         desc.insert("secret".into(), json!(12345));
         let err = storage_credential(&app, Some(&desc), legacy_uid).unwrap_err();
         assert_eq!(err.status().as_u16(), 400);
+    }
+
+    // ------------------------------------------------------------------------------- S5b: POST /api/storage-import tests
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn s5b_local_storage_import_parity_eviction_and_guard_refusal() {
+        let tmp = TempDir::new().unwrap();
+        let uid = "b1111111-1111-4111-8111-111111111101";
+        let tenant_root = tmp.path().join("users").join(uid);
+        let corpus_dir = tenant_root.join("corpus");
+        std::fs::create_dir_all(corpus_dir.join("Entries/2026/January")).unwrap();
+        std::fs::create_dir_all(corpus_dir.join("noevia-backups/objects")).unwrap();
+        std::fs::write(
+            corpus_dir.join("Entries/2026/January/January 4, 2026.md"),
+            "## Sunday, January 4, 2026\n\n### 09:00\n\n**Me:** Local entry\n",
+        )
+        .unwrap();
+        std::fs::write(corpus_dir.join("welcome.md"), "# Welcome\n").unwrap();
+        std::fs::write(corpus_dir.join(".hidden-note"), "hidden-bytes").unwrap();
+        std::fs::write(
+            corpus_dir.join("noevia-backups/objects/skip.bin"),
+            "skip-me",
+        )
+        .unwrap();
+
+        let app = test_app(tmp.path(), "daily");
+        let headers = make_headers(uid, Some(&json!({"kind": "local"})));
+
+        // Prime legacy cache and keep an Arc to simulate an in-flight legacy writer.
+        let (st, status_before) = read_json(
+            handle_server(&app, LegacyRoute::StorageStatus, b"", &headers, false, None)
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert_eq!(status_before["mode"], "legacy");
+
+        let cached_key = {
+            let g = app.legacy_tenants.inner.lock().unwrap();
+            g.entries
+                .keys()
+                .find(|k| k.starts_with(uid))
+                .unwrap()
+                .clone()
+        };
+        let held_legacy = app.legacy_tenants.get(&cached_key).unwrap();
+        assert!(!held_legacy.closed.load(Ordering::SeqCst));
+
+        // 1. Preview (no fingerprint)
+        let (st, preview) = read_json(
+            handle_server(
+                &app,
+                LegacyRoute::StorageImport,
+                b"",
+                &headers,
+                false,
+                Some(Bytes::from_static(b"{}")),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert_eq!(preview["fileCount"], 3);
+        let fp1 = preview["fingerprint"].as_str().unwrap().to_owned();
+        assert_eq!(fp1.len(), 64);
+        let paths: Vec<&str> = preview["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["path"].as_str().unwrap())
+            .collect();
+        assert!(paths.contains(&"Entries/2026/January/January 4, 2026.md"));
+        assert!(paths.contains(&"welcome.md"));
+        assert!(paths.contains(&".hidden-note"));
+        assert!(!paths.iter().any(|p| p.contains("noevia-backups")));
+        assert!(!is_managed_tenant(tmp.path(), uid));
+
+        // 2. Source changed between preview and apply -> 409, NOT activated
+        std::fs::write(corpus_dir.join("welcome.md"), "# Welcome v2\n").unwrap();
+        let (st, changed) = read_json(
+            handle_server(
+                &app,
+                LegacyRoute::StorageImport,
+                b"",
+                &headers,
+                false,
+                Some(Bytes::from(json!({"fingerprint": fp1}).to_string())),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 409);
+        assert_eq!(changed["detail"], IMPORT_SOURCE_CHANGED);
+        assert!(!is_managed_tenant(tmp.path(), uid));
+
+        // 3. Fresh preview + apply -> 200 {imported: true, fileCount: 3}
+        let (st, preview2) = read_json(
+            handle_server(
+                &app,
+                LegacyRoute::StorageImport,
+                b"",
+                &headers,
+                false,
+                Some(Bytes::from_static(b"{}")),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 200);
+        let fp2 = preview2["fingerprint"].as_str().unwrap().to_owned();
+        let (st, applied) = read_json(
+            handle_server(
+                &app,
+                LegacyRoute::StorageImport,
+                b"",
+                &headers,
+                false,
+                Some(Bytes::from(json!({"fingerprint": fp2}).to_string())),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert_eq!(applied, json!({"imported": true, "fileCount": 3}));
+
+        // 4. Verify activation marker, managed-diary.db contents/meta, and original files intact
+        assert_eq!(
+            std::fs::read(tenant_root.join("managed-diary.active")).unwrap(),
+            uid.as_bytes()
+        );
+        let db = crate::managed::open_ro(&tenant_root.join("managed-diary.db")).unwrap();
+        let active: String = db
+            .query_row("SELECT value FROM meta WHERE key='active'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(active, "1");
+        let tenant_meta: String = db
+            .query_row("SELECT value FROM meta WHERE key='tenant'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(tenant_meta, uid);
+        let gen: String = db
+            .query_row("SELECT value FROM meta WHERE key='generation'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(gen, "1");
+        let file_count: i64 = db
+            .query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(file_count, 3);
+        let (managed, _settings) = crate::managed::ready(&tenant_root, uid)
+            .unwrap()
+            .expect("managed::ready after activation");
+        assert_eq!(
+            managed.get_text("welcome.md").unwrap().as_deref(),
+            Some("# Welcome v2\n")
+        );
+        assert_eq!(
+            std::fs::read_to_string(corpus_dir.join("welcome.md")).unwrap(),
+            "# Welcome v2\n"
+        );
+
+        // 5. Cached legacy state closed & evicted; subsequent legacy writes refused
+        assert!(held_legacy.closed.load(Ordering::SeqCst));
+        assert!(app.legacy_tenants.get(&cached_key).is_none());
+        let put_err = held_legacy
+            .backend
+            .put("welcome.md", b"late", &Put::default())
+            .unwrap_err();
+        assert_eq!(
+            put_err.message(),
+            Some(diary_corpus_backend::guard::MOVED_PUT)
+        );
+        let txn_err = held_legacy
+            .backend
+            .write_transaction(&mut || Ok(()))
+            .unwrap_err();
+        assert_eq!(txn_err.message(), Some(MOVED_TRANSACTION));
+        assert!(matches!(
+            held_legacy.serialized(|| ()),
+            Err(TxnError::Closed)
+        ));
+
+        // 6. Repeat POST /api/storage-import -> 409 already active (even with blocked header or missing secret)
+        let mut blocked_headers = make_headers(
+            uid,
+            Some(&json!({
+                "kind": "webdav",
+                "baseUrl": "http://127.0.0.1:9/dav",
+                "username": "u",
+                "secretRef": "0123456789abcdef0123456789abcdef",
+                "corpusRoot": ""
+            })),
+        );
+        blocked_headers.insert("x-cowork-storage-blocked", HeaderValue::from_static("1"));
+        let (st, again) = read_json(
+            handle_server(
+                &app,
+                LegacyRoute::StorageImport,
+                b"",
+                &blocked_headers,
+                false,
+                Some(Bytes::from(json!({"fingerprint": fp2}).to_string())),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 409);
+        assert_eq!(again["detail"], IMPORT_ALREADY_ACTIVE);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn s5b_mock_webdav_storage_import_parity() {
+        let tmp = TempDir::new().unwrap();
+        let uid = "b2222222-2222-4222-8222-222222222202";
+        let files: MockFileStore = Arc::new(Mutex::new(BTreeMap::from([
+            (
+                "Entries/2026/March/March 7, 2026.md".into(),
+                (
+                    b"## Saturday, March 7, 2026\n\nDAV note\n".to_vec(),
+                    "\"e1\"".into(),
+                ),
+            ),
+            (
+                "welcome.md".into(),
+                (b"# WebDAV Welcome\n".to_vec(), "\"e2\"".into()),
+            ),
+            (
+                "noevia-backups/manifests/old.json".into(),
+                (b"{}".to_vec(), "\"e3\"".into()),
+            ),
+        ])));
+        let dirs = Arc::new(Mutex::new(HashSet::from([
+            "Entries".to_owned(),
+            "Entries/2026".to_owned(),
+            "Entries/2026/March".to_owned(),
+            "noevia-backups".to_owned(),
+            "noevia-backups/manifests".to_owned(),
+        ])));
+        let dav_state = MockDavState {
+            files,
+            dirs,
+            force_status: Arc::new(Mutex::new(None)),
+            propfind_delay_ms: 0,
+            propfind_count: Arc::new(AtomicUsize::new(0)),
+            in_flight_propfind: Arc::new(AtomicUsize::new(0)),
+            max_in_flight_propfind: Arc::new(AtomicUsize::new(0)),
+        };
+        let router = Router::new()
+            .fallback(mock_dav_handler)
+            .with_state(dav_state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let app = test_app(tmp.path(), "daily");
+        let headers = make_headers(
+            uid,
+            Some(&json!({
+                "kind": "webdav",
+                "baseUrl": format!("http://127.0.0.1:{port}/dav"),
+                "username": "alice",
+                "secret": "pass",
+                "corpusRoot": ""
+            })),
+        );
+
+        let (st, preview) = read_json(
+            handle_server(
+                &app,
+                LegacyRoute::StorageImport,
+                b"",
+                &headers,
+                false,
+                Some(Bytes::from_static(b"{}")),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert_eq!(preview["fileCount"], 2);
+        let fp = preview["fingerprint"].as_str().unwrap().to_owned();
+
+        let (st, applied) = read_json(
+            handle_server(
+                &app,
+                LegacyRoute::StorageImport,
+                b"",
+                &headers,
+                false,
+                Some(Bytes::from(json!({"fingerprint": fp}).to_string())),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert_eq!(applied, json!({"imported": true, "fileCount": 2}));
+
+        let tenant_root = tmp.path().join("users").join(uid);
+        let (managed, _) = crate::managed::ready(&tenant_root, uid).unwrap().unwrap();
+        assert_eq!(
+            managed.get_text("welcome.md").unwrap().as_deref(),
+            Some("# WebDAV Welcome\n")
+        );
+        assert!(managed
+            .get_text("noevia-backups/manifests/old.json")
+            .unwrap()
+            .is_none());
+
+        srv.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn s5b_mock_s3_storage_import_parity() {
+        let tmp = TempDir::new().unwrap();
+        let uid = "b3333333-3333-4333-8333-333333333303";
+        let objects: MockFileStore = Arc::new(Mutex::new(BTreeMap::from([
+            (
+                "Entries/2026/March/March 7, 2026.md".into(),
+                (b"## S3 Entry\n".to_vec(), "\"s1\"".into()),
+            ),
+            (
+                "notes.md".into(),
+                (b"# S3 Notes\n".to_vec(), "\"s2\"".into()),
+            ),
+            (
+                "noevia-backups/skip.json".into(),
+                (b"{}".to_vec(), "\"s3\"".into()),
+            ),
+        ])));
+        let saw_sigv4 = Arc::new(AtomicBool::new(false));
+        let s3_state = MockS3State {
+            objects,
+            saw_sigv4: saw_sigv4.clone(),
+            force_status: Arc::new(Mutex::new(None)),
+        };
+        let router = Router::new().fallback(mock_s3_handler).with_state(s3_state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let app = test_app(tmp.path(), "daily");
+        let headers = make_headers(
+            uid,
+            Some(&json!({
+                "kind": "s3",
+                "baseUrl": format!("http://127.0.0.1:{port}"),
+                "bucket": "diary-bucket",
+                "username": "AKIA_TEST",
+                "secret": "s3-secret-synthetic",
+                "region": "us-east-1",
+                "corpusRoot": ""
+            })),
+        );
+
+        let (st, preview) = read_json(
+            handle_server(
+                &app,
+                LegacyRoute::StorageImport,
+                b"",
+                &headers,
+                false,
+                Some(Bytes::from_static(b"{}")),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert_eq!(preview["fileCount"], 2);
+        assert!(saw_sigv4.load(Ordering::SeqCst));
+        let fp = preview["fingerprint"].as_str().unwrap().to_owned();
+
+        let (st, applied) = read_json(
+            handle_server(
+                &app,
+                LegacyRoute::StorageImport,
+                b"",
+                &headers,
+                false,
+                Some(Bytes::from(json!({"fingerprint": fp}).to_string())),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert_eq!(applied, json!({"imported": true, "fileCount": 2}));
+
+        let tenant_root = tmp.path().join("users").join(uid);
+        let (managed, settings) = crate::managed::ready(&tenant_root, uid).unwrap().unwrap();
+        assert_eq!(
+            settings.get("monthly_prefix").and_then(Value::as_str),
+            Some("")
+        );
+        assert_eq!(
+            managed.get_text("notes.md").unwrap().as_deref(),
+            Some("# S3 Notes\n")
+        );
+
+        srv.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn s5b_mid_import_failure_rolls_back_and_leaves_legacy_usable() {
+        #[derive(Clone)]
+        struct FailOnNthGetDav {
+            base: MockDavState,
+            get_count: Arc<AtomicUsize>,
+            fail_on_get: Arc<AtomicUsize>,
+            mutate_on_get: Arc<AtomicUsize>,
+        }
+        async fn flaky_dav(
+            State(st): State<FailOnNthGetDav>,
+            req: axum::http::Request<Body>,
+        ) -> Response<Body> {
+            if req.method().as_str() == "GET" {
+                let n = st.get_count.fetch_add(1, Ordering::SeqCst) + 1;
+                let fail_at = st.fail_on_get.load(Ordering::SeqCst);
+                if fail_at > 0 && n == fail_at {
+                    return Response::builder()
+                        .status(StatusCode::BAD_GATEWAY)
+                        .body(Body::empty())
+                        .unwrap();
+                }
+                let mut_at = st.mutate_on_get.load(Ordering::SeqCst);
+                if mut_at > 0 && n == mut_at {
+                    st.base.files.lock().unwrap().insert(
+                        "welcome.md".into(),
+                        (b"# Mutated mid-verify\n".to_vec(), "\"e99\"".into()),
+                    );
+                }
+            }
+            mock_dav_handler(State(st.base), req).await
+        }
+
+        let tmp = TempDir::new().unwrap();
+        let uid = "b4444444-4444-4444-8444-444444444404";
+        let base = MockDavState {
+            files: Arc::new(Mutex::new(BTreeMap::from([(
+                "welcome.md".into(),
+                (b"# Stable\n".to_vec(), "\"e1\"".into()),
+            )]))),
+            dirs: Arc::new(Mutex::new(HashSet::new())),
+            force_status: Arc::new(Mutex::new(None)),
+            propfind_delay_ms: 0,
+            propfind_count: Arc::new(AtomicUsize::new(0)),
+            in_flight_propfind: Arc::new(AtomicUsize::new(0)),
+            max_in_flight_propfind: Arc::new(AtomicUsize::new(0)),
+        };
+        let get_count = Arc::new(AtomicUsize::new(0));
+        let fail_on_get = Arc::new(AtomicUsize::new(3));
+        let mutate_on_get = Arc::new(AtomicUsize::new(0));
+        let router = Router::new()
+            .fallback(flaky_dav)
+            .with_state(FailOnNthGetDav {
+                base: base.clone(),
+                get_count: get_count.clone(),
+                fail_on_get: fail_on_get.clone(),
+                mutate_on_get: mutate_on_get.clone(),
+            });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let app = test_app(tmp.path(), "daily");
+        let headers = make_headers(
+            uid,
+            Some(&json!({
+                "kind": "webdav",
+                "baseUrl": format!("http://127.0.0.1:{port}/dav"),
+                "username": "alice",
+                "secret": "pass",
+                "corpusRoot": ""
+            })),
+        );
+
+        let (st, preview) = read_json(
+            handle_server(
+                &app,
+                LegacyRoute::StorageImport,
+                b"",
+                &headers,
+                false,
+                Some(Bytes::from_static(b"{}")),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 200);
+        let fp = preview["fingerprint"].as_str().unwrap().to_owned();
+
+        // Apply fails mid-verification with 502 storageUpstream -> NOT activated, legacy still usable
+        let (st, err) = read_json(
+            handle_server(
+                &app,
+                LegacyRoute::StorageImport,
+                b"",
+                &headers,
+                false,
+                Some(Bytes::from(json!({"fingerprint": fp}).to_string())),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 502);
+        assert_eq!(err["code"], "storageUpstream");
+        let tenant_root = tmp.path().join("users").join(uid);
+        assert!(!tenant_root.join("managed-diary.active").exists());
+        assert!(!tenant_root.join("managed-diary.db").exists());
+        assert!(!is_managed_tenant(tmp.path(), uid));
+
+        // Legacy storage is still 100% usable
+        let (st, files_resp) = read_json(
+            handle_server(&app, LegacyRoute::Files, b"", &headers, false, None)
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert_eq!(files_resp["files"][0]["name"], "welcome.md");
+
+        // Now test mutation between snapshot 1 and verification snapshot 2 -> 409 IMPORT_VERIFY_CHANGED
+        fail_on_get.store(0, Ordering::SeqCst);
+        get_count.store(0, Ordering::SeqCst);
+        mutate_on_get.store(2, Ordering::SeqCst);
+        let (st, v_err) = read_json(
+            handle_server(
+                &app,
+                LegacyRoute::StorageImport,
+                b"",
+                &headers,
+                false,
+                Some(Bytes::from(json!({"fingerprint": fp}).to_string())),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 409);
+        assert_eq!(v_err["detail"], IMPORT_VERIFY_CHANGED);
+        assert!(!tenant_root.join("managed-diary.active").exists());
+        assert!(!is_managed_tenant(tmp.path(), uid));
+
+        // Direct activate_managed rollback check: invalid key leaves no DB and no marker
+        let mut bad_files = BTreeMap::new();
+        bad_files.insert("../escape.md".to_owned(), b"nope".to_vec());
+        let res = activate_managed(&tenant_root, uid, &bad_files, &Map::new(), &[]);
+        assert!(matches!(res, Err(ActivateError::Conflict(_))));
+        assert!(!tenant_root.join("managed-diary.active").exists());
+        assert!(!tenant_root.join("managed-diary.db").exists());
+
+        srv.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn s5b_guards_pending_journal_backup_auth_tombstone_428_bad_body_and_off_decline() {
+        let tmp = TempDir::new().unwrap();
+        let uid = "b5555555-5555-4555-8555-555555555505";
+        let tenant_root = tmp.path().join("users").join(uid);
+        let corpus_dir = tenant_root.join("corpus");
+        std::fs::create_dir_all(&corpus_dir).unwrap();
+        std::fs::write(corpus_dir.join("seed.md"), "# Seed\n").unwrap();
+
+        let app_keyed = test_app_cfg(tmp.path(), "s5b-tenant-key", "", "http://127.0.0.1:9/v1");
+        let front = Arc::new(crate::front::Front::new("ctl".into(), "sec".into(), 9));
+
+        // 1. Auth 401 BEFORE body buffering
+        let mut no_auth = HeaderMap::new();
+        no_auth.insert("x-cowork-user-id", uid.parse().unwrap());
+        let mut buffered: Option<Bytes> = None;
+        let mut stream: Option<Body> = Some(Body::from("never-read"));
+        let resp = handle_front(
+            &front,
+            &app_keyed,
+            LegacyRoute::StorageImport,
+            b"",
+            &no_auth,
+            true,
+            &mut buffered,
+            &mut stream,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status().as_u16(), 401);
+        assert!(buffered.is_none());
+        assert!(stream.is_some());
+
+        // 2. Missing X-Cowork-Tenant-Assertion 401 BEFORE body buffering
+        let headers_keyed = make_headers(uid, Some(&json!({"kind": "local"})));
+        let mut buffered: Option<Bytes> = None;
+        let mut stream: Option<Body> = Some(Body::from("never-read"));
+        let resp = handle_front(
+            &front,
+            &app_keyed,
+            LegacyRoute::StorageImport,
+            b"",
+            &headers_keyed,
+            false,
+            &mut buffered,
+            &mut stream,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status().as_u16(), 401);
+        assert!(buffered.is_none());
+        assert!(stream.is_some());
+
+        // 3. Invalid request body -> 400 Invalid import request
+        let app = test_app(tmp.path(), "daily");
+        let headers = make_headers(uid, Some(&json!({"kind": "local"})));
+        for bad in [
+            b"[]" as &[u8],
+            b"null",
+            br#"{"fingerprint":null}"#,
+            br#"{"fingerprint":""}"#,
+            br#"{"fingerprint":"not-hex"}"#,
+            br#"{"fingerprint":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#,
+        ] {
+            let (st, val) = read_json(
+                handle_server(
+                    &app,
+                    LegacyRoute::StorageImport,
+                    b"",
+                    &headers,
+                    false,
+                    Some(Bytes::copy_from_slice(bad)),
+                )
+                .await
+                .unwrap(),
+            )
+            .await;
+            assert_eq!(st, 400, "body={:?}", String::from_utf8_lossy(bad));
+            assert_eq!(val["detail"], IMPORT_INVALID_REQUEST);
+        }
+
+        // 4. 428 storage_credential_required when secretRef has no secret and not cached
+        let uid_428 = "b5555555-5555-4555-8555-555555555506";
+        let headers_428 = make_headers(
+            uid_428,
+            Some(&json!({
+                "kind": "webdav",
+                "baseUrl": "http://127.0.0.1:9/dav",
+                "username": "bob",
+                "secretRef": "0123456789abcdef0123456789abcdef",
+                "corpusRoot": ""
+            })),
+        );
+        let (st, val) = read_json(
+            handle_server(
+                &app,
+                LegacyRoute::StorageImport,
+                b"",
+                &headers_428,
+                false,
+                Some(Bytes::from_static(b"{}")),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 428);
+        assert_eq!(val["detail"]["code"], STORAGE_CREDENTIAL_REQUIRED);
+
+        // 5. Pending journal -> 409 Finish pending diary writes before importing.
+        let (st, _) = read_json(
+            handle_server(&app, LegacyRoute::Files, b"", &headers, false, None)
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 200);
+        let journal = LegacyJournal::open(tenant_root.join("index.db")).unwrap();
+        let jid = journal
+            .enqueue(
+                "exchange",
+                &json!({"xid": "x-pend", "day": "2026-11-28", "user": "hi", "assistant": "ok"})
+                    .to_string(),
+            )
+            .unwrap();
+        let (st, val) = read_json(
+            handle_server(
+                &app,
+                LegacyRoute::StorageImport,
+                b"",
+                &headers,
+                false,
+                Some(Bytes::from_static(b"{}")),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 409);
+        assert_eq!(val["detail"], IMPORT_PENDING_WRITES);
+        journal.mark_applied(&jid).unwrap();
+
+        // 6. Backup-pending -> 503 crate::backup::uncertain()
+        {
+            let conn = Connection::open(tenant_root.join("managed-diary.db")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT OR REPLACE INTO meta VALUES ('backup_effect_pending', '{}');",
+            )
+            .unwrap();
+        }
+        let (st, val) = read_json(
+            handle_server(
+                &app,
+                LegacyRoute::StorageImport,
+                b"",
+                &headers,
+                false,
+                Some(Bytes::from_static(b"{}")),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 503);
+        assert_eq!(
+            val["detail"],
+            "Diary backup settlement is uncertain. Saving and deletion remain paused."
+        );
+        std::fs::remove_file(tenant_root.join("managed-diary.db")).unwrap();
+
+        // 7. S2b tombstone -> 410 tenant deleted (when authenticated; 401 when unauthenticated)
+        let uid_del = "b5555555-5555-4555-8555-555555555507";
+        app.writers.mark_deleted_natively(uid_del).unwrap();
+        let headers_del = make_headers(uid_del, Some(&json!({"kind": "local"})));
+        let (st, val) = read_json(
+            handle_server(
+                &app,
+                LegacyRoute::StorageImport,
+                b"",
+                &headers_del,
+                false,
+                Some(Bytes::from_static(b"{}")),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 410);
+        assert_eq!(val["detail"], "tenant deleted");
+        let mut unauth_del = HeaderMap::new();
+        unauth_del.insert("x-cowork-user-id", uid_del.parse().unwrap());
+        let (st, _) = read_json(
+            handle_server(
+                &app,
+                LegacyRoute::StorageImport,
+                b"",
+                &unauth_del,
+                false,
+                Some(Bytes::from_static(b"{}")),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(st, 401);
+
+        // 8. OFF-path (DIARY_RUST_LEGACY_STORAGE=0) -> 421 decline untouched
+        let cfg_off = config::parse(
+            &json!({
+                "port": 0,
+                "control_token": "ctl",
+                "forward_secret": "sec",
+                "auth_token": "tok",
+                "tenant_key": "",
+                "data_root": tmp.path().to_str().unwrap(),
+                "legacy_user_id": "",
+                "corpus": {
+                    "monthly_prefix": "",
+                    "entry_layout": "daily",
+                    "entries_prefix": "Entries",
+                    "index_file": "INDEX.md",
+                    "month_file_template": "{year}-{month02}.md",
+                    "index_enabled": true
+                },
+                "llm": {
+                    "main": {"base_url": "http://127.0.0.1:9/v1", "chat_model": "stub", "setting_key": "LLM_CHAT_MODEL", "fallback_setting_key": ""},
+                    "aux": {"base_url": "http://127.0.0.1:9/v1", "chat_model": "stub", "setting_key": "LLM_AUX_MODEL", "fallback_setting_key": ""}
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let app_off = Arc::new(App::new(cfg_off));
+        let req = axum::http::Request::builder()
+            .method(Method::POST)
+            .uri("/api/storage-import")
+            .header(server::FORWARD_HEADER, "sec")
+            .header("authorization", "Bearer tok")
+            .header("x-cowork-user-id", uid)
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        let resp = server::handle(app_off, req).await;
+        assert_eq!(resp.status().as_u16(), 421);
+        assert_eq!(
+            resp.headers()
+                .get(server::DECLINE_HEADER)
+                .map(|v| v.as_bytes()),
+            Some(b"1".as_slice())
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn s5b_closes_748_residuals_workspace_export_and_recover_state_closed() {
+        let tmp = TempDir::new().unwrap();
+        let uid = "b6666666-6666-4666-8666-666666666606";
+        let tenant_root = tmp.path().join("users").join(uid);
+        let corpus_dir = tenant_root.join("corpus");
+        std::fs::create_dir_all(&corpus_dir).unwrap();
+        std::fs::write(corpus_dir.join("seed.md"), "# Seed\n").unwrap();
+
+        let cfg = config::parse(
+            &json!({
+                "port": 0,
+                "control_token": "ctl",
+                "forward_secret": "sec",
+                "auth_token": "tok",
+                "tenant_key": "",
+                "data_root": tmp.path().to_str().unwrap(),
+                "legacy_user_id": "",
+                "workspace_export": {"impl": "rust", "binary": "", "settings": {}},
+                "corpus": {
+                    "monthly_prefix": "",
+                    "entry_layout": "daily",
+                    "entries_prefix": "Entries",
+                    "index_file": "INDEX.md",
+                    "month_file_template": "{year}-{month02}.md",
+                    "index_enabled": true
+                },
+                "llm": {
+                    "main": {"base_url": "http://127.0.0.1:9/v1", "chat_model": "stub", "setting_key": "LLM_CHAT_MODEL", "fallback_setting_key": ""},
+                    "aux": {"base_url": "http://127.0.0.1:9/v1", "chat_model": "stub", "setting_key": "LLM_AUX_MODEL", "fallback_setting_key": ""}
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let app = Arc::new(App::new(cfg).with_legacy_storage(true));
+        let headers = make_headers(uid, Some(&json!({"kind": "local"})));
+        let handle = tokio::runtime::Handle::current();
+        let state =
+            match resolve_tenant(&app, LegacyRoute::Files, &headers, false, false, handle) {
+                ResolveResult::Ready { state, .. } => Some(state),
+                _ => None,
+            }
+            .expect("expected Ready");
+
+        // Mark a dirty doc, close the state, then verify both residuals.
+        let journal = LegacyJournal::open(state.index_db_path.clone()).unwrap();
+        journal.mark_dirty("seed.md").unwrap();
+        close_tenant_state(&state);
+
+        // Residual 1: handle_workspace_export refuses closed store with 503 STORE_CLOSED.
+        let (st, val) = read_json(handle_workspace_export(&app, &state)).await;
+        assert_eq!(st, 503);
+        assert_eq!(val["detail"], STORE_CLOSED);
+
+        // Residual 2: recover_state skips reindex_dirty_legacy and leaves recovered=false when closed.
+        recover_state(&app, &state);
+        assert!(!state.recovered.load(Ordering::SeqCst));
+        assert!(journal.is_dirty("seed.md").unwrap());
     }
 }

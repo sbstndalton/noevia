@@ -571,9 +571,9 @@ pub async fn public(front: Arc<Front>, req: Request<Body>) -> Response<Body> {
             }
         }
     }
-    // Diary S5a (`DIARY_RUST_LEGACY_STORAGE=1`): native `POST /api/local-exchange` and
-    // non-managed (local/WebDAV/S3) routes. Managed tenants and `POST /api/storage-import` (S5b)
-    // are untouched and fall through with buffered bytes preserved.
+    // Diary S5a/S5b (`DIARY_RUST_LEGACY_STORAGE=1`): native `POST /api/local-exchange`,
+    // non-managed (local/WebDAV/S3) routes, and `POST /api/storage-import`. Managed tenants on
+    // non-import routes are untouched and fall through with buffered bytes preserved.
     if front.legacy_storage {
         if parts.method == Method::POST && path == "/api/local-exchange" {
             if let Some(resp) = crate::local_exchange::handle_front(
