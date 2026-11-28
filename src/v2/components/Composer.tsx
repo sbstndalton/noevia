@@ -1,9 +1,11 @@
 import { useState, type ReactNode } from 'react';
-import { ArrowUp, FileText, FolderOpen, Paperclip, Plus, Wrench } from 'lucide-react';
+import { ArrowUp, FileText, FolderOpen, Globe, Paperclip, Plug, Plus, Wrench } from 'lucide-react';
+import { usePref } from '../lib/persist';
+import { go } from '../shell/routes';
 import { cn } from '../lib/utils';
 import { Button } from './ui/button';
 import { Textarea } from './ui/textarea';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './ui/dropdown-menu';
 import { ModelPicker } from './ModelPicker';
 
 interface Props {
@@ -16,12 +18,15 @@ interface Props {
   /** Inline content above the text box (Agents: first-message harness chooser). */
   inline?: ReactNode;
   showModel?: boolean;
+  /** Web search chip (legacy composer parity); per device, SearXNG-backed in Phase 2. */
+  showWebSearch?: boolean;
   className?: string;
 }
 
 /** C2 composer: 14px box, chip row underneath, quiet model text, G4 round send. No stub voice button (NEON §2 cut list). */
-export function Composer({ placeholder = 'Reply to Noevia…', onSend, topBar, chips, inline, showModel = true, className }: Props) {
+export function Composer({ placeholder = 'Reply to Noevia…', onSend, topBar, chips, inline, showModel = true, showWebSearch = true, className }: Props) {
   const [text, setText] = useState('');
+  const [web, setWeb] = usePref('webSearch', false);
   const send = () => {
     const t = text.trim();
     if (!t) return;
@@ -61,8 +66,22 @@ export function Composer({ placeholder = 'Reply to Noevia…', onSend, topBar, c
               <DropdownMenuItem><FolderOpen /> Project context</DropdownMenuItem>
               <DropdownMenuItem><FileText /> From the vault</DropdownMenuItem>
               <DropdownMenuItem><Wrench /> Tools</DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => go('agents', 'access')}><Plug /> Connectors (MCP)…</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+          {showWebSearch && (
+            <button
+              type="button"
+              aria-pressed={web}
+              aria-label={web ? 'Web search on' : 'Web search off'}
+              onClick={() => setWeb(!web)}
+              className={cn('inline-flex h-8 items-center gap-1 rounded-md px-2 text-sm text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg', web && 'bg-selected text-fg')}
+            >
+              <Globe className="size-4" strokeWidth={1.75} />
+              <span className="hidden sm:inline">Web</span>
+            </button>
+          )}
           {chips}
           <div className="flex-1" />
           {showModel && <ModelPicker />}

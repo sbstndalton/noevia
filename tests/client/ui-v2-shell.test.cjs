@@ -221,3 +221,63 @@ test('layout modules are wired: rail order, switcher placement, suggestions, pil
   assert.match(read('shell', 'SurfaceLayout.tsx'), /layout\.quickPills === 'show' && <QuickToggles \/>/);
   assert.match(read('shell', 'AppShell.tsx'), /layout\.inspector === 'pinned'\) setInspectorOpen\(true\)/);
 });
+
+// Agents hub + parity pass (2026-11-28).
+test('Daily brief opens Agents → Feed and nothing in the rail links to Diary except the Diary surface', () => {
+  const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
+  const actions = rail.slice(rail.indexOf('const TOP_ACTIONS'), rail.indexOf('];', rail.indexOf('const TOP_ACTIONS')));
+  assert.match(actions, /id: 'brief', label: 'Daily brief', icon: Sun, to: 'agents', sub: 'feed'/);
+  assert.match(actions, /id: 'scheduled', label: 'Scheduled', icon: Clock, to: 'agents', sub: 'tasks'/);
+  assert.doesNotMatch(actions, /'diary'/);
+  assert.doesNotMatch(rail.replace(/diary: \{ label: 'Diary'[^}]*\}/, ''), /nav\('diary'|go\('diary'|to: 'diary'/);
+  const diary = fs.readFileSync(path.join(V2, 'surfaces', 'Diary.tsx'), 'utf8');
+  assert.doesNotMatch(diary, /brief/i, 'Diary stays a personal journal');
+  const routes = fs.readFileSync(path.join(V2, 'shell', 'routes.ts'), 'utf8');
+  assert.match(routes, /export function go\(surface: Surface, sub\?: string\)/);
+  assert.match(routes, /export function useSubroute\(\)/);
+});
+
+test('Agents is a hub with Feed (default), Tasks, Outputs and Access sub-tabs', () => {
+  const agents = fs.readFileSync(path.join(V2, 'surfaces', 'Agents.tsx'), 'utf8');
+  assert.match(agents, /export const AGENT_TABS = \['feed', 'tasks', 'outputs', 'access'\] as const/);
+  assert.match(agents, /: 'feed';/, 'Feed is the default tab');
+  for (const tab of ['feed', 'tasks', 'outputs', 'access']) assert.match(agents, new RegExp(`<TabsContent value="${tab}"`));
+  // Feed: channel pills, proactive cards, AG-UI approvals, inline harness chooser kept.
+  assert.match(agents, /'Everything'/);
+  assert.match(agents, /New channel/);
+  assert.match(agents, /Open in Remote Browser/);
+  assert.match(agents, />Approve<\/Button>[\s\S]*>Deny<\/Button>/);
+  assert.match(agents, /<HarnessChooser/);
+  // Tasks: filters, statuses with the amber half-dot, quick add.
+  for (const f of ['Today', 'All', 'Resolved', 'Archived']) assert.match(agents, new RegExp(`label: '${f}'`));
+  assert.match(agents, /running: 'Running', 'needs-input': 'Needs input', queued: 'Queued', done: 'Done'/);
+  assert.match(agents, /border-warning">\s*<span className="absolute inset-y-0 left-0 w-1\/2 bg-warning"/);
+  assert.match(agents, /placeholder="Add a task\.\.\."/);
+  // Outputs open in the inspector; Access lists the vault as never in model context.
+  assert.match(agents, /openInspector\('output'\)/);
+  assert.match(agents, /Never in model context/);
+  assert.match(agents, /Suggested connectors \(MCP\)/);
+  assert.match(agents, /<TabsTrigger value="desktop">Remote browser<\/TabsTrigger>/);
+  assert.match(agents, /You have control/);
+  assert.match(agents, /Snapshot/);
+  const mock = fs.readFileSync(path.join(V2, 'data', 'mock.ts'), 'utf8');
+  assert.match(mock, /CHANNELS = \['server-management', 'school', 'small-business'\]/);
+  for (const g of ['Files & docs', 'Mail', 'Calendar', 'Server \/ SSH', 'Encrypted credentials vault', 'Remote browser container']) {
+    assert.match(mock, new RegExp(`title: '${g}'`), g);
+  }
+  assert.match(mock, /Morning briefing/);
+});
+
+test('legacy parity: chat search, pin, rename, move, export, archive and delete; web search and connectors in the composer', () => {
+  const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
+  for (const label of ["'Unpin' : 'Pin'", 'Rename', 'Export as Markdown', 'Move to project', "'Unarchive' : 'Archive'", 'Delete', 'Archived chats', 'Search chats']) {
+    assert.ok(rail.includes(label), label);
+  }
+  assert.match(rail, /<AlertDialogAction[\s\S]*?\}\}>Delete<\/AlertDialogAction>/, 'delete asks first');
+  const composer = fs.readFileSync(path.join(V2, 'components', 'Composer.tsx'), 'utf8');
+  assert.match(composer, /usePref\('webSearch', false\)/);
+  assert.match(composer, /Connectors \(MCP\)/);
+  assert.match(composer, /Add files/);
+  const chat = fs.readFileSync(path.join(V2, 'surfaces', 'Chat.tsx'), 'utf8');
+  for (const label of ['Copy chat', 'Export chat as Markdown', "'Unpin chat' : 'Pin chat'"]) assert.ok(chat.includes(label), label);
+});

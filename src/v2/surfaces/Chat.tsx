@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Check, ChevronRight, Copy, GitBranch, RotateCcw, Server, UtensilsCrossed, Wifi, type LucideIcon } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronRight, Copy, Download, GitBranch, Pin, PinOff, RotateCcw, Server, UtensilsCrossed, Wifi, type LucideIcon } from 'lucide-react';
+import { downloadText } from '../lib/download';
 import { cn } from '../lib/utils';
 import { Composer } from '../components/Composer';
 import { NoeviaMark } from '../components/NoeviaMark';
@@ -29,7 +30,7 @@ function ModeSegment() {
   return (
     <div role="tablist" aria-label="Mode" className="inline-flex rounded-full bg-surface p-1 text-sm shadow-raised">
       <button type="button" role="tab" aria-selected className="h-7 rounded-full bg-selected px-4 font-medium">Chat</button>
-      <button type="button" role="tab" aria-selected={false} onClick={() => go('agents')} className="h-7 rounded-full px-4 text-fg-muted hover:text-fg">Agent</button>
+      <button type="button" role="tab" aria-selected={false} onClick={() => go('agents', 'feed')} className="h-7 rounded-full px-4 text-fg-muted hover:text-fg">Agent</button>
     </div>
   );
 }
@@ -92,9 +93,30 @@ export function ChatSurface() {
   };
 
   const empty = messages.length === 0;
+  const [pinned, setPinned] = useState(false);
+  const [copiedChat, setCopiedChat] = useState(false);
+  const transcript = () => messages.map((m) => `**${m.role === 'user' ? 'You' : `Noevia (${m.model})`}**\n\n${m.text}`).join('\n\n');
+  const chatActions = empty ? null : (
+    <>
+      <Button variant="ghost" size="icon-sm" aria-label={pinned ? 'Unpin chat' : 'Pin chat'} aria-pressed={pinned} onClick={() => setPinned(!pinned)}>
+        {pinned ? <PinOff strokeWidth={1.75} /> : <Pin strokeWidth={1.75} />}
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label={copiedChat ? 'Copied chat' : 'Copy chat'}
+        onClick={() => { navigator.clipboard?.writeText(transcript()).catch(() => {}); setCopiedChat(true); window.setTimeout(() => setCopiedChat(false), 1500); }}
+      >
+        {copiedChat ? <Check className="text-success" /> : <Copy strokeWidth={1.75} />}
+      </Button>
+      <Button variant="ghost" size="icon-sm" aria-label="Export chat as Markdown" onClick={() => downloadText('preview-chat.md', `# Preview chat\n\n${transcript()}\n`)}>
+        <Download strokeWidth={1.75} />
+      </Button>
+    </>
+  );
 
   return (
-    <SurfaceLayout title={empty ? 'New chat' : 'Preview chat'} center={segmentInTopbar ? <ModeSegment /> : undefined} bare>
+    <SurfaceLayout title={empty ? 'New chat' : 'Preview chat'} actions={chatActions} center={segmentInTopbar ? <ModeSegment /> : undefined} bare>
       {empty ? (
         <ScrollArea className="flex-1">
           <div className="relative flex flex-col items-center px-4 pt-greeting pb-8">
