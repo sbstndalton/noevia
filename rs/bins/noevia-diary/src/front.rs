@@ -520,6 +520,16 @@ pub async fn public(front: Arc<Front>, req: Request<Body>) -> Response<Body> {
             return resp;
         }
     }
+    // Diary S5a with native delete OFF: Python serves the DELETE, but cached legacy-storage states
+    // for the tenant must still be closed so they cannot commit into the deleted corpus.
+    if !front.tenant_delete
+        && front.legacy_storage
+        && parts.method == Method::DELETE
+        && path == "/api/internal/tenant"
+    {
+        crate::tenant_delete::evict_legacy_before_forward(&app, &parts.headers, asserted).await;
+    }
+
     // Enforce 24h tombstone for any tenant deleted natively by this process (only when
     // DIARY_RUST_TENANT_DELETE=1; never intercepts service-wide /api/internal/embedding, which
     // returns Python's 400 service-wide response when X-Cowork-User-ID is supplied): authenticate
