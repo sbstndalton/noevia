@@ -708,6 +708,7 @@ impl ExchangeJournal for SlotJournal<'_> {
         let app = self.app;
         let uid = self.uid;
         let root = app.data_root.join("users").join(uid);
+        let mut recovered_mutated = false;
         let saved = app
             .writers
             .with_lock_as(uid, None, app.write_wait, |held| {
@@ -742,7 +743,15 @@ impl ExchangeJournal for SlotJournal<'_> {
                 if !crate::recovery::supported(&ctx) {
                     return Err(Failed);
                 }
-                crate::recovery::recover(&ctx).map_err(|_| Failed)?;
+                let had_pending = ctx
+                    .journal
+                    .unapplied(1)
+                    .map_or(true, |rows| !rows.is_empty());
+                let recovery_res = crate::recovery::recover(&ctx);
+                if had_pending {
+                    recovered_mutated = true;
+                }
+                recovery_res.map_err(|_| Failed)?;
                 crate::index_support::update_standing_sections(
                     &ctx,
                     &Value::Array(oq),
@@ -752,7 +761,7 @@ impl ExchangeJournal for SlotJournal<'_> {
                 .map_err(|_| Failed)
             })
             .unwrap_or(Err(Failed));
-        if matches!(saved, Ok(Some(_))) {
+        if matches!(saved, Ok(Some(_))) || recovered_mutated {
             app.writers.note_native_write(uid);
         }
         saved
@@ -1307,6 +1316,79 @@ mod tests {
             "expected py_json separators in index_update payload, got: {}",
             rows[1].2
         );
+    }
+
+    #[test]
+    fn slot_journal_update_standing_sections_notes_native_write_when_recovery_mutated_before_decline(
+    ) {
+        let dir = TempDir::new().unwrap();
+        let uid = "33333333-3333-4333-8333-333333333397";
+        seed_index_tenant(dir.path(), uid, &[]);
+        let root = dir.path().join("users").join(uid);
+
+        // Pre-existing pending index_month row that recovery::recover will replay.
+        {
+            let idx = Connection::open(root.join("managed-index.db")).unwrap();
+            idx.execute(
+                "INSERT INTO journal(id, created_at, kind, payload, applied) VALUES ('pending-m2', '2026-11-28T00:00:00Z', 'index_month', ?, 0)",
+                [r#"{"month": "2026-11.md", "label": "November 2026"}"#],
+            )
+            .unwrap();
+        }
+
+        let app = make_app(dir.path(), uid);
+        let (store, settings) = managed::ready_for_write(&root, uid, false)
+            .unwrap()
+            .unwrap();
+        let layout = corpus::layout_for(&app.corpus, &settings, true).unwrap();
+        let ready = Ready {
+            store,
+            layout,
+            memory: String::new(),
+            standing_sections: String::new(),
+        };
+        let mut slot = SlotJournal {
+            app: &app,
+            uid,
+            tenant: &ready,
+            now: chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
+        };
+        assert_eq!(app.writers.native_writes(uid), (0, false));
+
+        // Non-string `date` causes update_standing_sections to decline AFTER recovery replayed.
+        let res = slot.update_standing_sections(
+            &json!([]),
+            &json!([{"action": "add", "text": "Bad date", "date": 20261128}]),
+            "2026-11-28",
+        );
+        assert!(res.is_err(), "non-string date must decline");
+        assert_eq!(
+            app.writers.native_writes(uid),
+            (1, true),
+            "note_native_write must still be recorded when recovery mutated DB before decline"
+        );
+
+        let idx = Connection::open(root.join("managed-index.db")).unwrap();
+        let applied: i64 = idx
+            .query_row(
+                "SELECT applied FROM journal WHERE id = 'pending-m2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            applied, 1,
+            "pending index_month row must have been replayed"
+        );
+
+        // Second decline with NO pending rows must not spuriously bump native_writes.
+        let res2 = slot.update_standing_sections(
+            &json!([]),
+            &json!([{"action": "add", "text": "Bad date again", "date": 20261128}]),
+            "2026-11-28",
+        );
+        assert!(res2.is_err());
+        assert_eq!(app.writers.native_writes(uid), (1, true));
     }
 
     #[test]

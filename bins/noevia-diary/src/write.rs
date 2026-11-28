@@ -687,7 +687,8 @@ fn json_str(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
 }
 
-/// `json.dumps(value, ensure_ascii=False)` with Python default separators (`", "`, `": "`).
+/// `json.dumps(value, ensure_ascii=False)` with Python default separators (`", "`, `": "`),
+/// preserving object key insertion order via `serde_json/preserve_order`.
 pub fn py_json_value(v: &serde_json::Value) -> String {
     match v {
         serde_json::Value::Null => "null".into(),
@@ -1340,6 +1341,27 @@ mod tests {
             ("xid", PyVal::Str("a\"b\n\u{1}é")),
         ]);
         assert_eq!(s, "{\"scaffold\": false, \"xid\": \"a\\\"b\\n\\u0001é\"}");
+    }
+
+    #[test]
+    fn py_json_value_preserves_nested_key_order_like_python() {
+        let oq: serde_json::Value = serde_json::from_str(
+            r#"[{"text": "Q1", "action": "add"}, {"action": "edit", "text": "Old", "replacement": "New"}]"#,
+        )
+        .unwrap_or_default();
+        let tl: serde_json::Value = serde_json::from_str(
+            r#"[{"action": "add", "text": "Milestone", "date": "2026-11-28"}]"#,
+        )
+        .unwrap_or_default();
+        let rendered = py_json(&[
+            ("open_questions", PyVal::Json(&oq)),
+            ("timeline", PyVal::Json(&tl)),
+            ("today", PyVal::Str("2026-11-28")),
+        ]);
+        assert_eq!(
+            rendered,
+            r#"{"open_questions": [{"text": "Q1", "action": "add"}, {"action": "edit", "text": "Old", "replacement": "New"}], "timeline": [{"action": "add", "text": "Milestone", "date": "2026-11-28"}], "today": "2026-11-28"}"#
+        );
     }
 
     #[test]

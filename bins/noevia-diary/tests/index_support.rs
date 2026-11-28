@@ -1148,3 +1148,319 @@ fn mark_dirty_batch_is_single_transaction_and_rolls_back_on_error() {
         "mark_dirty_batch must roll back all earlier inserts in the single transaction"
     );
 }
+
+#[test]
+fn recovery_supported_declines_unsafe_index_path_and_mid_batch_parse_cap_crossing() {
+    // 1. Unsafe index_path declines before reading/simulating.
+    let dir1 = TempDir::new().unwrap();
+    seed_managed_tenant(
+        dir1.path(),
+        UID,
+        json!({"index_enabled": true, "entry_layout": "monthly"}),
+        &[],
+    );
+    let root1 = tenant_root(dir1.path(), UID);
+    {
+        let idx = Connection::open(root1.join("managed-index.db")).unwrap();
+        idx.execute(
+            "INSERT INTO journal(id, created_at, kind, payload, applied) VALUES ('unsafe-m', '2026-11-28T00:00:00Z', 'index_month', ?, 0)",
+            [r#"{"month": "2026-11.md", "label": "November 2026"}"#],
+        )
+        .unwrap();
+    }
+    let (reader1, settings1) = managed::ready_for_write(&root1, UID, false)
+        .unwrap()
+        .unwrap();
+    let base = BaseCorpus {
+        index_enabled: json!(true),
+        ..Default::default()
+    };
+    let mut unsafe_layout = corpus::layout_for(&base, &settings1, true).unwrap();
+    unsafe_layout.index_file = "../escape.md".into();
+    Writers::default()
+        .with_lock(UID, |held| {
+            let journal = Journal::open(&root1.join("managed-index.db"), held).unwrap();
+            let recovery_state = Mutex::new(State::default());
+            let ctx = Ctx {
+                recovery: &recovery_state,
+                reader: &reader1,
+                store: Store::new(&root1.join("managed-diary.db")),
+                journal,
+                layout: &unsafe_layout,
+                batch_dirty: true,
+            };
+            assert!(
+                !recovery::supported(&ctx),
+                "unsafe index_path must decline in recovery::supported"
+            );
+        })
+        .unwrap();
+
+    // 2. Multi-row batch crossing the asymmetric 1 MiB parse cap (still well under 2 MiB render cap).
+    let dir2 = TempDir::new().unwrap();
+    // Build a valid INDEX.md just below MAX_INPUT_BYTES (1 MiB = 1_048_576 bytes).
+    let mut index_md = String::from(
+        "# Diary Index\n\n## Months\n\n- [October 2026](2026-10.md)\n\n## Open Questions\n\n",
+    );
+    let line = format!("- [ ] {}\n", "a".repeat(900));
+    while index_md.len() + line.len() < 1_048_450 {
+        index_md.push_str(&line);
+    }
+    assert!(
+        index_md.len() < 1_048_576,
+        "initial INDEX.md must parse within 1 MiB"
+    );
+    seed_managed_tenant(
+        dir2.path(),
+        UID,
+        json!({"index_enabled": true, "entry_layout": "monthly"}),
+        &[("INDEX.md", &index_md)],
+    );
+    let root2 = tenant_root(dir2.path(), UID);
+    {
+        let idx = Connection::open(root2.join("managed-index.db")).unwrap();
+        // Row 1 pushes rendered INDEX.md past 1 MiB (but under 2 MiB render cap).
+        let push_over = json!({
+            "open_questions": [{"action": "add", "text": "b".repeat(2000)}],
+            "timeline": [],
+            "today": "2026-11-28"
+        })
+        .to_string();
+        idx.execute(
+            "INSERT INTO journal(id, created_at, kind, payload, applied) VALUES ('row-1', '2026-11-28T00:00:00Z', 'index_update', ?, 0)",
+            [push_over],
+        )
+        .unwrap();
+        idx.execute(
+            "INSERT INTO journal(id, created_at, kind, payload, applied) VALUES ('row-2', '2026-11-28T00:00:01Z', 'index_month', ?, 0)",
+            [r#"{"month": "2026-11.md", "label": "November 2026"}"#],
+        )
+        .unwrap();
+    }
+    let (reader2, settings2) = managed::ready_for_write(&root2, UID, false)
+        .unwrap()
+        .unwrap();
+    let layout2 = corpus::layout_for(&base, &settings2, true).unwrap();
+    Writers::default()
+        .with_lock(UID, |held| {
+            let journal = Journal::open(&root2.join("managed-index.db"), held).unwrap();
+            let recovery_state = Mutex::new(State::default());
+            let ctx = Ctx {
+                recovery: &recovery_state,
+                reader: &reader2,
+                store: Store::new(&root2.join("managed-diary.db")),
+                journal,
+                layout: &layout2,
+                batch_dirty: true,
+            };
+            assert!(
+                !recovery::supported(&ctx),
+                "multi-row batch crossing 1 MiB parse cap mid-batch must decline"
+            );
+        })
+        .unwrap();
+
+    // Neither row may be applied or quarantined.
+    let idx = Connection::open(root2.join("managed-index.db")).unwrap();
+    let pending: i64 = idx
+        .query_row(
+            "SELECT COUNT(*) FROM journal WHERE applied = 0 AND last_error IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        pending, 2,
+        "declined rows must remain pending and unquarantined"
+    );
+}
+
+#[test]
+fn recovery_apply_maps_ix_error_to_infra_and_quarantines_malformed_payload() {
+    // 1. Over-capacity INDEX.md: ix::Error maps to Infra (row stays pending, never quarantined).
+    let dir1 = TempDir::new().unwrap();
+    let huge_index = "x".repeat(1_200_000);
+    seed_managed_tenant(
+        dir1.path(),
+        UID,
+        json!({"index_enabled": true, "entry_layout": "monthly"}),
+        &[("INDEX.md", &huge_index)],
+    );
+    let root1 = tenant_root(dir1.path(), UID);
+    {
+        let idx = Connection::open(root1.join("managed-index.db")).unwrap();
+        idx.execute(
+            "INSERT INTO journal(id, created_at, kind, payload, applied) VALUES ('overcap-m', '2026-11-28T00:00:00Z', 'index_month', ?, 0)",
+            [r#"{"month": "2026-11.md", "label": "November 2026"}"#],
+        )
+        .unwrap();
+        idx.execute(
+            "INSERT INTO journal(id, created_at, kind, payload, applied) VALUES ('overcap-u', '2026-11-28T00:00:01Z', 'index_update', ?, 0)",
+            [r#"{"open_questions": [{"action": "add", "text": "Q"}], "timeline": [], "today": "2026-11-28"}"#],
+        )
+        .unwrap();
+    }
+    let (reader1, settings1) = managed::ready_for_write(&root1, UID, false)
+        .unwrap()
+        .unwrap();
+    let base = BaseCorpus {
+        index_enabled: json!(true),
+        ..Default::default()
+    };
+    let layout1 = corpus::layout_for(&base, &settings1, true).unwrap();
+    Writers::default()
+        .with_lock(UID, |held| {
+            let journal = Journal::open(&root1.join("managed-index.db"), held).unwrap();
+            let recovery_state = Mutex::new(State::default());
+            let ctx = Ctx {
+                recovery: &recovery_state,
+                reader: &reader1,
+                store: Store::new(&root1.join("managed-diary.db")),
+                journal,
+                layout: &layout1,
+                batch_dirty: true,
+            };
+            let applied = recovery::apply_pending(&ctx, 100).unwrap();
+            assert_eq!(applied, 0);
+        })
+        .unwrap();
+
+    let idx1 = Connection::open(root1.join("managed-index.db")).unwrap();
+    let (applied, attempts, last_error): (i64, i64, Option<String>) = idx1
+        .query_row(
+            "SELECT applied, attempts, last_error FROM journal WHERE id = 'overcap-m'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(applied, 0, "over-capacity index_month must stay pending");
+    assert_eq!(
+        attempts, 1,
+        "over-capacity index_month must increment attempts"
+    );
+    assert!(
+        !last_error
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("quarantined:"),
+        "over-capacity ix::Error must not be quarantined: {last_error:?}"
+    );
+
+    // 2. Genuinely malformed journal payload fields still map to Permanent (quarantined).
+    let dir2 = TempDir::new().unwrap();
+    seed_managed_tenant(
+        dir2.path(),
+        UID,
+        json!({"index_enabled": true, "entry_layout": "monthly"}),
+        &[],
+    );
+    let root2 = tenant_root(dir2.path(), UID);
+    {
+        let idx = Connection::open(root2.join("managed-index.db")).unwrap();
+        idx.execute(
+            "INSERT INTO journal(id, created_at, kind, payload, applied) VALUES ('bad-m', '2026-11-28T00:00:00Z', 'index_month', ?, 0)",
+            [r#"{"month": "2026-11.md"}"#],
+        )
+        .unwrap();
+        idx.execute(
+            "INSERT INTO journal(id, created_at, kind, payload, applied) VALUES ('bad-u', '2026-11-28T00:00:01Z', 'index_update', ?, 0)",
+            [r#"{"open_questions": "not-an-array", "timeline": [], "today": "2026-11-28"}"#],
+        )
+        .unwrap();
+    }
+    let (reader2, settings2) = managed::ready_for_write(&root2, UID, false)
+        .unwrap()
+        .unwrap();
+    let layout2 = corpus::layout_for(&base, &settings2, true).unwrap();
+    Writers::default()
+        .with_lock(UID, |held| {
+            let journal = Journal::open(&root2.join("managed-index.db"), held).unwrap();
+            let recovery_state = Mutex::new(State::default());
+            let ctx = Ctx {
+                recovery: &recovery_state,
+                reader: &reader2,
+                store: Store::new(&root2.join("managed-diary.db")),
+                journal,
+                layout: &layout2,
+                batch_dirty: true,
+            };
+            let applied = recovery::apply_pending(&ctx, 100).unwrap();
+            assert_eq!(applied, 0);
+        })
+        .unwrap();
+
+    let idx2 = Connection::open(root2.join("managed-index.db")).unwrap();
+    for id in ["bad-m", "bad-u"] {
+        let (applied, last_error): (i64, Option<String>) = idx2
+            .query_row(
+                "SELECT applied, last_error FROM journal WHERE id = ?",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(applied, 1, "malformed {id} must be quarantined");
+        assert!(
+            last_error
+                .as_deref()
+                .unwrap_or("")
+                .starts_with("quarantined:"),
+            "malformed {id} must record quarantined error: {last_error:?}"
+        );
+    }
+}
+
+#[test]
+fn index_update_journal_payload_matches_python_key_order_verbatim() {
+    let dir = TempDir::new().unwrap();
+    seed_managed_tenant(
+        dir.path(),
+        UID,
+        json!({"index_enabled": true, "entry_layout": "monthly"}),
+        &[],
+    );
+    let root = tenant_root(dir.path(), UID);
+    let (reader, settings) = managed::ready_for_write(&root, UID, true).unwrap().unwrap();
+    let base = BaseCorpus {
+        index_enabled: json!(true),
+        ..Default::default()
+    };
+    let layout = corpus::layout_for(&base, &settings, true).unwrap();
+
+    let oq: Value = serde_json::from_str(
+        r#"[{"text": "First", "action": "add"}, {"action": "edit", "text": "Old", "replacement": "New"}]"#,
+    )
+    .unwrap();
+    let tl: Value =
+        serde_json::from_str(r#"[{"action": "add", "text": "Event", "date": "2026-11-28"}]"#)
+            .unwrap();
+
+    let jid = Writers::default()
+        .with_lock(UID, |held| {
+            let journal = Journal::open(&root.join("managed-index.db"), held).unwrap();
+            let recovery_state = Mutex::new(State::default());
+            let ctx = Ctx {
+                recovery: &recovery_state,
+                reader: &reader,
+                store: Store::new(&root.join("managed-diary.db")),
+                journal,
+                layout: &layout,
+                batch_dirty: true,
+            };
+            noevia_diary::index_support::update_standing_sections(&ctx, &oq, &tl, "2026-11-28")
+                .unwrap()
+                .unwrap()
+        })
+        .unwrap();
+
+    let idx = Connection::open(root.join("managed-index.db")).unwrap();
+    let payload: String = idx
+        .query_row("SELECT payload FROM journal WHERE id = ?", [&jid], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let expected_python = r#"{"open_questions": [{"text": "First", "action": "add"}, {"action": "edit", "text": "Old", "replacement": "New"}], "timeline": [{"action": "add", "text": "Event", "date": "2026-11-28"}], "today": "2026-11-28"}"#;
+    assert_eq!(
+        payload, expected_python,
+        "index_update journal payload must match Python json.dumps(payload, ensure_ascii=False) verbatim"
+    );
+}

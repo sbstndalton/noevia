@@ -272,25 +272,29 @@ fn apply(c: &Ctx<'_>, e: &Entry, p: &Value) -> Result<(), WriteFailure> {
         "index_month" | "index_update" => {
             let path = crate::corpus::join(&[&c.layout.monthly_prefix, &c.layout.index_file]);
             c.journal.mark_dirty(&path).map_err(WriteFailure::Infra)?;
-            c.store.guarded_write(&path, |current| {
-                let mut idx = ix::parse_index(current).map_err(|e| e.to_string())?;
+            c.store.guarded_write_fallible(&path, |current| {
+                let mut idx = ix::parse_index(current)
+                    .map_err(|e| WriteFailure::Infra(write::Error::other(e.to_string())))?;
                 let changed = if e.kind == "index_month" {
-                    let label = field(p, "label").map_err(message)?;
-                    let month = field(p, "month").map_err(message)?;
+                    let label = field(p, "label")?;
+                    let month = field(p, "month")?;
                     ix::register_month(&mut idx, label, month)
                 } else {
+                    let oq = edits(p, "open_questions")?;
+                    let tl = edits(p, "timeline")?;
                     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
                     ix::apply_index_edits(
                         &mut idx,
-                        &edits(p, "open_questions").map_err(message)?,
-                        &edits(p, "timeline").map_err(message)?,
+                        &oq,
+                        &tl,
                         p.get("today").and_then(Value::as_str).unwrap_or(&today),
                     )
                 }
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| WriteFailure::Infra(write::Error::other(e.to_string())))?;
                 Ok((
                     if changed {
-                        idx.render().map_err(|e| e.to_string())?
+                        idx.render()
+                            .map_err(|e| WriteFailure::Infra(write::Error::other(e.to_string())))?
                     } else {
                         current.unwrap_or("").into()
                     },
@@ -462,6 +466,9 @@ pub fn supported(c: &Ctx<'_>) -> bool {
         if matches!(e.kind.as_str(), "index_month" | "index_update") {
             if index.is_none() {
                 let path = crate::corpus::join(&[&c.layout.monthly_prefix, &c.layout.index_file]);
+                if !crate::managed::safe_key(&path) {
+                    return false;
+                }
                 let Ok(current) = c.store.get(&path) else {
                     return false;
                 };
@@ -497,7 +504,15 @@ pub fn supported(c: &Ctx<'_>) -> bool {
                 };
                 // Capacity bounds belong to the leaf, not to the persisted Python format.
                 // Leave an out-of-range document with the reference path, never quarantine it.
-                if result.is_err() || idx.render().is_err() {
+                // Also re-parse the rendered output: parse_index caps (1 MiB / 20k lines) are
+                // tighter than render caps (2 MiB / 24k lines), so a multi-row replay must not
+                // cross the parse cap mid-batch.
+                if result.is_err()
+                    || idx
+                        .render()
+                        .and_then(|s| ix::parse_index(Some(&s)))
+                        .is_err()
+                {
                     return false;
                 }
             }

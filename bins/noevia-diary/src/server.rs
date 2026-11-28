@@ -406,7 +406,7 @@ fn health_tenant(app: &App, headers: &HeaderMap) -> Option<String> {
 enum Plan {
     Decline,
     /// Serve; `Some` when the request resolves to a ready managed tenant.
-    Serve(Option<Tenant>),
+    Serve(Option<Box<Tenant>>),
 }
 
 fn plan(app: &App, r: Route, headers: &HeaderMap, recovered: bool) -> Plan {
@@ -505,12 +505,12 @@ fn plan(app: &App, r: Route, headers: &HeaderMap, recovered: bool) -> Plan {
                 }
                 Ok(Some((store, settings))) => {
                     match corpus::layout_for(&app.corpus, &settings, app.index_support) {
-                        Some(layout) => Plan::Serve(Some(Tenant {
+                        Some(layout) => Plan::Serve(Some(Box::new(Tenant {
                             store,
                             layout,
                             descriptor,
                             settings,
-                        })),
+                        }))),
                         None => Plan::Decline,
                     }
                 }
@@ -777,7 +777,7 @@ async fn serve(
     }
     let tenant = match plan(&app, r, &headers, recovered) {
         Plan::Decline => return decline(),
-        Plan::Serve(t) => t,
+        Plan::Serve(t) => t.map(|t| *t),
     };
     let header_uid = header(&headers, "x-cowork-user-id");
     // With a key set, Python forwards a request naming a tenant only after verifying it.
