@@ -414,7 +414,33 @@ pub fn generate(source: &Path, output: &Path) -> Result<(), Error> {
                     pages: Option<&str>,
                     data: &[u8]|
      -> Result<(), Error> {
-        let expected = exchange_pages(server.port, method, path, length, name, pages, data)?;
+        let mut expected = exchange_pages(server.port, method, path, length, name, pages, data)?;
+        // #3097: the retired Python server echoed arbitrary suffixes in 415 replies; the native
+        // contract only echoes an ASCII alphanumeric extension of at most 16 characters.
+        if expected.get("status").as_num() == Some(415.0) {
+            if let Some(err) = expected.get("body").get("error").as_str() {
+                if let Some(rest) = err
+                    .strip_prefix("This worker cannot read .")
+                    .and_then(|s| s.strip_suffix('.'))
+                {
+                    let safe = (1..=16).contains(&rest.len())
+                        && rest.bytes().all(|b| b.is_ascii_alphanumeric());
+                    if !safe {
+                        expected = JValue::obj([
+                            ("status", JValue::Num(415.0)),
+                            ("type", string("application/json")),
+                            (
+                                "body",
+                                JValue::obj([(
+                                    "error",
+                                    string("This worker cannot read this file format."),
+                                )]),
+                            ),
+                        ]);
+                    }
+                }
+            }
+        }
         rows.push(JValue::obj([
             ("method", string(method)),
             ("path", string(path)),

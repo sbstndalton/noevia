@@ -277,3 +277,15 @@ test('refused reads cannot rescue an old-epoch register ACK', async t => {
   await assert.rejects(registration, { status: 503 });
   assert.throws(() => f.runtime.read(() => true), { status: 503 });
 });
+
+test('#3099: ready() immediately renews after decision settings change without waiting for the 5 s timer', async t => {
+  const f = fixture(t); await f.runtime.ready();
+  f.rustDecision(JSON.stringify({ url: 'http://192.168.1.20:8040', timeoutMs: 1500 }));
+  // Ordinary read without ready() still refuses until renewal.
+  assert.throws(() => f.runtime.read(() => true), { status: 503 });
+  // Calling ready() (as index.cjs readyFeatures() does per request) immediately renews in place.
+  assert.equal(await f.runtime.ready(), true);
+  assert.equal(f.runtime.read(() => true), true);
+  assert.equal(f.calls.at(-1).payload.op, 'renew');
+  assert.equal(f.calls.at(-1).payload.snapshot.availability.chatFraming, null);
+});

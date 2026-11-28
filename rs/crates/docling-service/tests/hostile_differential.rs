@@ -570,7 +570,19 @@ fn hostile_generated_corpus_matches_retired_python_http() {
             if matches!(&expected, Outcome::Reply { status: 200, .. }) {
                 converted += 1;
             }
-            if expected != actual {
+            // #3097: the retired Python server echoed arbitrary non-alphanumeric or overlong
+            // suffixes verbatim in 415 replies; the native server replaces unsafe suffixes with
+            // a fixed message.
+            let expected_415_sanitized = matches!(
+                (&expected, &actual),
+                (
+                    Outcome::Reply { status: 415, kind: ek, body: eb },
+                    Outcome::Reply { status: 415, kind: ak, body: ab },
+                ) if ek == ak
+                    && eb["error"].as_str().is_some_and(|e| e.starts_with("This worker cannot read "))
+                    && ab == &serde_json::json!({"error": "This worker cannot read this file format."})
+            );
+            if expected != actual && !expected_415_sanitized {
                 differences.push(format!(
                     "case {index}: {}\n  python: {expected:?}\n  native: {actual:?}",
                     printable(&built.raw)

@@ -23,7 +23,10 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     if !cfg!(feature = "native-laya") {
         return Err("native-laya feature required".into());
     }
-    let config = sensitivity_service::Config::production();
+    let mut config = sensitivity_service::Config::production();
+    config.api_key = sensitivity_service::parse_api_key(std::env::var_os("LAYA_API_KEY"))?;
+    config.allowed_hosts =
+        sensitivity_service::parse_allowed_hosts(std::env::var_os("LAYA_ALLOWED_HOSTS"))?;
     // Install shutdown handlers before the90-second engine startup.
     // Cancelling Pool::start drops its owned process-group guards.
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;

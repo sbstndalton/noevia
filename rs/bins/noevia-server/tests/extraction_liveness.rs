@@ -168,3 +168,82 @@ async fn a_reply_that_arrives_during_the_last_ask_is_kept() {
     std::env::remove_var("DOCLING_BASE_URL");
     assert_eq!(outcome, Ok(()), "a reply that came in is not thrown away");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn docling_bearer_key_is_sent_to_deployment_host() {
+    let _guard = ENV.lock().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen_srv = std::sync::Arc::clone(&seen);
+    let srv = tokio::spawn(async move {
+        for _ in 0..2 {
+            let Ok((mut s, _)) = listener.accept().await else {
+                return;
+            };
+            let seen_req = std::sync::Arc::clone(&seen_srv);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 8192];
+                let head = loop {
+                    let Ok(n) = s.read(&mut chunk).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break String::from_utf8_lossy(&buf[..i]).to_string();
+                    }
+                };
+                seen_req.lock().unwrap().push(head.clone());
+                let body = if head.starts_with("GET /health ") {
+                    r#"{"service":"docling","ranges":true,"rangedMaxBytes":100663296}"#
+                } else {
+                    PAGES
+                };
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+
+    let prev_url = std::env::var_os("DOCLING_BASE_URL");
+    let prev_key = std::env::var_os("DOCLING_API_KEY");
+    std::env::set_var("DOCLING_BASE_URL", &url);
+    std::env::set_var("DOCLING_API_KEY", "synthetic-rust-docling-key");
+    let handle = tokio::runtime::Handle::current();
+    let result = tokio::task::spawn_blocking(move || {
+        let engine = HttpEngine::new(handle, None).unwrap();
+        let ranges = engine.docling_ranges(1024);
+        let extracted = engine.docling("sample.pdf", b"%PDF-1.4", false, None);
+        (ranges, extracted)
+    })
+    .await
+    .unwrap();
+    match prev_url {
+        Some(v) => std::env::set_var("DOCLING_BASE_URL", v),
+        None => std::env::remove_var("DOCLING_BASE_URL"),
+    }
+    match prev_key {
+        Some(v) => std::env::set_var("DOCLING_API_KEY", v),
+        None => std::env::remove_var("DOCLING_API_KEY"),
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(2), srv).await;
+
+    assert_eq!(result.0, Some(true));
+    assert!(result.1.is_ok(), "{:?}", result.1);
+    let headers = seen.lock().unwrap().clone();
+    assert_eq!(headers.len(), 2, "{headers:?}");
+    for head in &headers {
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("authorization: bearer synthetic-rust-docling-key"),
+            "missing bearer header: {head}"
+        );
+    }
+}

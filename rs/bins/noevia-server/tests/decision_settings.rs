@@ -463,3 +463,126 @@ async fn decision_connection_test_policy() {
     );
     f.stop().await;
 }
+
+#[tokio::test]
+async fn saving_decision_settings_refreshes_feature_context_without_503() {
+    use server_account::feature_context::{
+        source_fingerprint, startup, BootFacts, BrowserFact, Cancellation, ChoiceReason,
+        ContextSource, Control, Registration, Reply, Snapshot, Uuid,
+    };
+    use std::time::{Duration, Instant};
+
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed(d.path());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let start_id = "11111111111111111111111111111111";
+    let env = HashMap::from([
+        ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
+        ("UI_DATA_DIR", d.path().display().to_string()),
+        ("PUBLIC_ORIGIN", format!("http://{addr}")),
+        ("NOEVIA_START_ID", start_id.to_string()),
+    ]);
+    let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    // Register an active feature runtime context before any decision URL is configured.
+    let layer = app.feature_context.clone().unwrap();
+    let controller = layer.controller();
+    let writer = app.writes.writer().unwrap();
+    let initial_snapshot = writer
+        .read(|r| {
+            Ok(Snapshot {
+                decision: source_fingerprint(r, ContextSource::Decision)?,
+                machines: source_fingerprint(r, ContextSource::InferenceMachines)?,
+                choice: Some(ChoiceReason::Unconfigured),
+                system_one_unconfigured: true,
+            })
+        })
+        .unwrap();
+    let facts = BootFacts {
+        env: [None; 23],
+        restart: [false, false],
+        browser: BrowserFact::Available,
+        code: false,
+        trust_proxy: false,
+    };
+    let cancel = Cancellation::default();
+    let control = Control {
+        request: Uuid::new_v4(),
+        deadline: Instant::now() + Duration::from_secs(5),
+        cancelled: cancel.signal(),
+    };
+    let reg = Registration {
+        boot: Uuid::new_v4(),
+        session: Uuid::new_v4(),
+        facts: facts.clone(),
+        snapshot: initial_snapshot,
+    };
+    assert!(matches!(
+        controller
+            .register(&writer, &control, reg, |tx| {
+                startup::initialize(tx, &facts, 1_700_000_000_000)
+            })
+            .unwrap(),
+        Reply::Ready(_)
+    ));
+
+    let (tx, rx) = oneshot::channel();
+    let task = tokio::spawn(serve(listener, app.clone(), Limits::default(), async {
+        let _ = rx.await;
+    }));
+    let csrf = format!("Origin: http://{addr}\r\nX-CSRF-Token: csrf\r\n");
+
+    // Before saving decision settings: GET /api/features works (200).
+    let (status, _) = call(addr, "GET", "/api/features", ADMIN, "", b"").await;
+    assert_eq!(status, 200);
+
+    // Save decision settings via PUT /api/admin/decision-settings (#3099).
+    let (status, _) = call(
+        addr,
+        "PUT",
+        P,
+        ADMIN,
+        &csrf,
+        br#"{"url":"http://192.168.1.20:8040","timeoutMs":1500}"#,
+    )
+    .await;
+    assert_eq!(status, 200);
+
+    // Immediately after save (with no renewal RPC): feature reads, admin feature toggles, and
+    // nativeClientAuth lookup must all succeed (never 503 FEATURE_RUNTIME_CONTEXT_UNAVAILABLE).
+    let (status, body) = call(addr, "GET", "/api/features", ADMIN, "", b"").await;
+    assert_eq!(status, 200, "GET /api/features after save: {body}");
+    let (status, body) = call(
+        addr,
+        "PUT",
+        "/api/admin/features/stepSupervision",
+        ADMIN,
+        &csrf,
+        br#"{"enabled":true}"#,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "PUT /api/admin/features/stepSupervision after save: {body}"
+    );
+    assert!(body.contains("\"enabled\":true"), "{body}");
+    let native_auth = writer
+        .read(|r| {
+            server_account::features::enabled(
+                &controller,
+                r,
+                server_features::Feature::NativeClientAuth,
+            )
+        })
+        .unwrap();
+    assert!(!native_auth);
+
+    // Resetting decision settings via DELETE also keeps feature reads alive immediately.
+    let (status, _) = call(addr, "DELETE", P, ADMIN, &csrf, b"").await;
+    assert_eq!(status, 200);
+    let (status, body) = call(addr, "GET", "/api/features", ADMIN, "", b"").await;
+    assert_eq!(status, 200, "GET /api/features after reset: {body}");
+
+    let _ = tx.send(());
+    let _ = task.await;
+}

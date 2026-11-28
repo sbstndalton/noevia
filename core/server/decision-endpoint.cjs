@@ -137,7 +137,9 @@ function createDecisionEndpoint({ env=process.env, linkLocal=true, fetchImpl=lin
   const chosen=normalizeWording(wording||profile.wording)||STANDARD;
   const words=SUPERVISION_WORDING[chosen];
   const typesafe=profile.protocol==='typesafe';
-  const key=typesafe && typeof env.COWORK_DECISION_API_KEY==='string' && KEY_RE.test(env.COWORK_DECISION_API_KEY.trim()) ? env.COWORK_DECISION_API_KEY.trim() : null;
+  // #3096: TypeSafe services use COWORK_DECISION_API_KEY; Laya uses LAYA_API_KEY (never sharing keys across protocols).
+  const rawKey=typesafe ? env.COWORK_DECISION_API_KEY : env.LAYA_API_KEY;
+  const key=typeof rawKey==='string' && KEY_RE.test(rawKey.trim()) ? rawKey.trim() : null;
   const headers=key ? {'Content-Type':'application/json',Authorization:`Bearer ${key}`} : {'Content-Type':'application/json'};
   return {
     model:profile.id, wording:chosen,

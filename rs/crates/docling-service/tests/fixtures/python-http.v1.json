@@ -240,7 +240,7 @@
         "status": 415,
         "type": "application/json",
         "body": {
-          "error": "This worker cannot read .md ."
+          "error": "This worker cannot read this file format."
         }
       }
     },

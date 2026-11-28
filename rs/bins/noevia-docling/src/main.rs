@@ -51,6 +51,9 @@ async fn server() -> Result<(), Box<dyn std::error::Error>> {
         .parse::<u16>()?;
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
     let mut config = docling_service::Config::production(std::env::current_dir()?);
+    config.api_key = docling_service::parse_api_key(std::env::var_os("DOCLING_API_KEY"))?;
+    config.allowed_hosts =
+        docling_service::parse_allowed_hosts(std::env::var_os("DOCLING_ALLOWED_HOSTS"))?;
     for (key, target) in [
         ("DOCLING_DOCUMENT_TIMEOUT_SECONDS", &mut config.long_timeout),
         ("DOCLING_OTHER_TIMEOUT_SECONDS", &mut config.short_timeout),

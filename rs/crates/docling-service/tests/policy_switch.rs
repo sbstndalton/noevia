@@ -22,13 +22,21 @@ def vis(t):return sum(1 for c in t if not c.isspace())
 target=sys.argv[2]
 log=open(os.path.join(os.path.dirname(sys.argv[0]),'calls.log'),'a')
 send({'ready':True})
-mode=b'';texts={};native={};pics=[]
+pid_log=open(os.path.join(os.path.dirname(sys.argv[0]),'pids.log'),'a')
+pid_log.write(f'{os.getpid()}\n');pid_log.flush()
+cache_log=open(os.path.join(os.path.dirname(sys.argv[0]),'cache.log'),'a')
+mode=b'';texts={};native={};pics=[];cached=False
 for line in sys.stdin:
  r=json.loads(line);log.write(line);log.flush()
  if 'path' not in r:
-  if r=={'release':True}:send({'ok':None})
+  if r=={'release':True}:
+   if mode==b'badrelease':send({'error':True})
+   elif mode==b'badreleaseval':send({'ok':{'still':'cached'}})
+   else:
+    texts={};native={};pics=[];cached=False
+    send({'ok':None})
   elif 'text' in r:
-   if mode==b'texterror':send({'error':True})
+   if mode in (b'texterror',b'badrelease',b'badreleaseval'):send({'error':True})
    else:send({'ok':{'text':texts[r['text']][:r['chars']]}})
   elif 'native' in r:
    t=native[r['native']];o=r['from'];c=r['chars'];send({'ok':{'text':t[o:o+c],'whole':o+c>=len(t)}})
@@ -42,8 +50,10 @@ for line in sys.stdin:
    else:send({'ok':{'png':'AQID'}})
   else:send({'error':True})
   continue
+ cache_log.write(f'{os.getpid()}:{int(cached)}\n');cache_log.flush()
  d=open(r['path'],'rb').read();mode=d
  if target!='engine:raw':send({'ok':{'target':target,'request':r}});continue
+ cached=True
  if d==b'notraw':send({'ok':{'page_count':1,'grouped':{'1':['x']}}});continue
  if d==b'badpng':
   texts={1:'x'};native={1:'word '*60};pics=[(1,True,'','')]*10
@@ -196,8 +206,24 @@ async fn rust_applies_the_policy_and_asks_only_for_the_pictures_it_returns() {
     worker.stop().await;
 }
 
+fn pids(directory: &tempfile::TempDir) -> Vec<String> {
+    std::fs::read_to_string(directory.path().join("pids.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn cache_states(directory: &tempfile::TempDir) -> Vec<String> {
+    std::fs::read_to_string(directory.path().join("cache.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
 #[tokio::test]
-async fn a_picture_reply_that_is_not_base64_fails_the_conversion() {
+async fn a_picture_reply_that_is_not_base64_fails_and_releases_cached_document() {
     let (directory, config) = fixture(Policy::Rust);
     let path = directory.path().join("input.pdf");
     std::fs::write(&path, "badpng").unwrap();
@@ -207,14 +233,27 @@ async fn a_picture_reply_that_is_not_base64_fails_the_conversion() {
         worker.convert_with(&path, "a.pdf", true, deadline()).await,
         Err(Failure::Conversion)
     );
-    // Png 9 answered garbage: nothing after it was asked for (no release either), and no figures were
-    // returned.
-    assert_eq!(follow_requests(&directory).last(), Some(&json!({"png": 9})));
+    // #3103: Png 9 answered garbage; nothing further is read from the document, and the worker
+    // confirms release before the request returns.
+    let follows = follow_requests(&directory);
+    assert_eq!(
+        follows.get(follows.len() - 2..),
+        Some(&[json!({"png": 9}), json!({"release": true})][..]),
+        "{follows:?}"
+    );
+    // Before the next conversion arrives, the worker cache is empty (0).
+    std::fs::write(&path, "x").unwrap();
+    assert!(worker.convert(&path, "a.pdf", deadline()).await.is_ok());
+    assert!(
+        cache_states(&directory).iter().all(|s| s.ends_with(":0")),
+        "worker still held cached data before next conversion: {:?}",
+        cache_states(&directory)
+    );
     worker.stop().await;
 }
 
 #[tokio::test]
-async fn an_error_to_a_text_request_fails_the_conversion_and_keeps_the_worker() {
+async fn an_error_to_a_text_request_releases_cache_and_keeps_the_warm_worker() {
     let (directory, config) = fixture(Policy::Rust);
     let path = directory.path().join("input.pdf");
     std::fs::write(&path, "texterror").unwrap();
@@ -226,10 +265,96 @@ async fn an_error_to_a_text_request_fails_the_conversion_and_keeps_the_worker() 
     );
     assert_eq!(
         follow_requests(&directory),
-        [json!({"text": 1, "chars": 11})]
+        [json!({"text": 1, "chars": 11}), json!({"release": true})]
     );
-    // The same warm worker answers the next document.
+    // The same warm worker answers the next document with an empty cache.
     std::fs::write(&path, "x").unwrap();
     assert!(worker.convert(&path, "a.pdf", deadline()).await.is_ok());
+    assert_eq!(
+        pids(&directory).len(),
+        1,
+        "warm worker was unexpectedly restarted"
+    );
+    assert!(
+        cache_states(&directory).iter().all(|s| s.ends_with(":0")),
+        "worker still held cached data: {:?}",
+        cache_states(&directory)
+    );
     worker.stop().await;
+}
+
+#[tokio::test]
+async fn failed_policy_initialization_releases_cached_document_before_next_conversion() {
+    let (directory, config) = fixture(Policy::Rust);
+    let path = directory.path().join("input.pdf");
+    std::fs::write(&path, "x").unwrap();
+    let mut worker = Worker::new(config);
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    // Plan::new refuses a page range on a non-PDF after the worker already cached the raw document.
+    assert_eq!(
+        worker
+            .convert_range(&path, "a.docx", false, Some((1, 1)), deadline())
+            .await,
+        Err(Failure::Conversion)
+    );
+    assert_eq!(follow_requests(&directory), [json!({"release": true})]);
+    // RawConversion parse failure (`notraw`) also releases before returning.
+    std::fs::write(directory.path().join("calls.log"), "").unwrap();
+    std::fs::write(&path, "notraw").unwrap();
+    assert_eq!(
+        worker.convert(&path, "a.pdf", deadline()).await,
+        Err(Failure::Conversion)
+    );
+    assert_eq!(follow_requests(&directory), [json!({"release": true})]);
+    // Next conversion starts with empty cache in the same worker.
+    std::fs::write(&path, "x").unwrap();
+    assert!(worker.convert(&path, "a.pdf", deadline()).await.is_ok());
+    assert_eq!(pids(&directory).len(), 1);
+    assert!(
+        cache_states(&directory).iter().all(|s| s.ends_with(":0")),
+        "worker still held cached data: {:?}",
+        cache_states(&directory)
+    );
+    worker.stop().await;
+}
+
+#[tokio::test]
+async fn unconfirmed_release_after_policy_failure_stops_the_worker() {
+    for mode in ["badrelease", "badreleaseval"] {
+        let (directory, config) = fixture(Policy::Rust);
+        let path = directory.path().join("input.pdf");
+        std::fs::write(&path, mode).unwrap();
+        let mut worker = Worker::new(config);
+        let deadline = || Instant::now() + Duration::from_secs(5);
+        assert_eq!(
+            worker.convert(&path, "a.pdf", deadline()).await,
+            Err(Failure::Conversion),
+            "{mode}"
+        );
+        assert_eq!(
+            follow_requests(&directory),
+            [json!({"text": 1, "chars": 11}), json!({"release": true})],
+            "{mode}"
+        );
+        // Because release was not confirmed, the worker was stopped; the next conversion spawns a
+        // fresh worker process with an empty cache.
+        std::fs::write(&path, "x").unwrap();
+        assert!(
+            worker.convert(&path, "a.pdf", deadline()).await.is_ok(),
+            "{mode}"
+        );
+        let started = pids(&directory);
+        assert_eq!(
+            started.len(),
+            2,
+            "{mode}: expected fresh worker after failed release, got {started:?}"
+        );
+        assert_ne!(started[0], started[1], "{mode}");
+        assert!(
+            cache_states(&directory).iter().all(|s| s.ends_with(":0")),
+            "{mode}: {:?}",
+            cache_states(&directory)
+        );
+        worker.stop().await;
+    }
 }

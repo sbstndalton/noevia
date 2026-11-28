@@ -142,3 +142,29 @@ test('a Settings-saved URL other than the deployment URL gets Laya wording while
     assert.deepEqual(Object.keys(calls[0].body), ['state', 'question', 'options'], 'the Laya contract');
   }
 });
+
+test('#3096: LAYA_API_KEY is host-gated on sensitivity URLs and never overrides COWORK_SENSITIVITY_DECISION_API_KEY', async () => {
+  const layaKey = 'synthetic-local-laya-key';
+  const sensKey = 'synthetic-remote-sens-key';
+  const base = { COWORK_DECISION_URL: KEV, COWORK_DECISION_MODEL: 'kev-0.8b', LAYA_API_KEY: layaKey };
+
+  // Separate sensitivity host (not laya and not COWORK_DECISION_URL's host) never gets LAYA_API_KEY.
+  const foreign = await sensitivityAuth({ ...base, COWORK_SENSITIVITY_DECISION_URL: 'http://192.168.1.30:8040' });
+  assert.equal(foreign.auth, undefined, 'foreign sensitivity host must not receive LAYA_API_KEY');
+
+  // Explicit COWORK_SENSITIVITY_DECISION_API_KEY is preserved on Laya sensitivity hosts (never overridden by LAYA_API_KEY).
+  const explicit = await sensitivityAuth({ ...base, COWORK_SENSITIVITY_DECISION_URL: 'http://192.168.1.30:8040', COWORK_SENSITIVITY_DECISION_API_KEY: sensKey });
+  assert.equal(explicit.auth, `Bearer ${sensKey}`, 'explicit sensitivity key must win over LAYA_API_KEY');
+
+  // Local Compose laya host gets LAYA_API_KEY when no explicit sensitivity key is set.
+  const localLaya = await sensitivityAuth({ ...base, COWORK_SENSITIVITY_DECISION_URL: LAYA });
+  assert.equal(localLaya.auth, `Bearer ${layaKey}`, 'local laya host receives LAYA_API_KEY');
+
+  // Explicit sensitivity key still wins even on the laya host.
+  const localExplicit = await sensitivityAuth({ ...base, COWORK_SENSITIVITY_DECISION_URL: LAYA, COWORK_SENSITIVITY_DECISION_API_KEY: sensKey });
+  assert.equal(localExplicit.auth, `Bearer ${sensKey}`, 'explicit sensitivity key wins on laya host too');
+
+  // Same host as COWORK_DECISION_URL gets LAYA_API_KEY when sensitivity runs Laya.
+  const sameHost = await sensitivityAuth({ COWORK_DECISION_URL: 'http://10.69.0.133:11435', COWORK_DECISION_MODEL: 'kev-0.8b', COWORK_SENSITIVITY_DECISION_URL: 'http://10.69.0.133:18040', LAYA_API_KEY: layaKey });
+  assert.equal(sameHost.auth, `Bearer ${layaKey}`, 'same host as COWORK_DECISION_URL receives LAYA_API_KEY');
+});

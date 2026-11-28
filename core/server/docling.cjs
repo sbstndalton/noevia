@@ -61,6 +61,26 @@ function headerSafeName(name) {
 // read range by range; the reply's `total` is still the whole document's page count. A reply holding a
 // page outside the range came from a worker that ignores the header (an image from before #1864): that
 // is an error with `code: 'no-ranges'`, never a result. Without `pages` the request is exactly as before.
+const KEY_RE = /^[\x21-\x7e]{1,256}$/;
+
+function hostOf(url) {
+  try { return new URL(String(url || '').trim()).hostname.toLowerCase(); } catch { return ''; }
+}
+
+/** #3096: send DOCLING_API_KEY only to the deployment's own DOCLING_BASE_URL host (or explicit options.apiKey), never to another assigned machine. */
+function authHeadersFor(url, target, options) {
+  const explicit = options && options.apiKey !== undefined;
+  const raw = explicit ? options.apiKey : process.env.DOCLING_API_KEY;
+  if (typeof raw !== 'string') return {};
+  const key = raw.trim();
+  if (!KEY_RE.test(key)) return {};
+  if (!explicit) {
+    if (target.machine && hostOf(url) !== hostOf(process.env.DOCLING_BASE_URL)) return {};
+    if (options && options.url !== undefined && hostOf(url) !== hostOf(process.env.DOCLING_BASE_URL)) return {};
+  }
+  return { Authorization: `Bearer ${key}` };
+}
+
 async function extractDocument(name, bytes, options = {}) {
   const { figures = false } = options;
   const range = rangeOf(options.pages);
@@ -68,6 +88,7 @@ async function extractDocument(name, bytes, options = {}) {
   const url = options.url === undefined ? target.url : options.url;
   const fetchImpl = options.fetchImpl || (options.url === undefined ? target.fetch : fetch);
   if (!url) throw new Error('Document extraction is not configured.');
+  const auth = authHeadersFor(url, target, options);
   const response = await fetchImpl(`${url.replace(/\/+$/, '')}/extract`, uploadInit(bytes, {
     method: 'POST',
     redirect: 'error',
@@ -76,7 +97,7 @@ async function extractDocument(name, bytes, options = {}) {
     // ("Documents/Tax Return 2024/W-2.pdf"), so send the last segment. Sending the whole path
     // made every document in a folder fail with HTTP 400 while a bare filename worked, which
     // is why a synthetic test did not catch it (2026-09-21).
-    headers: { 'Content-Type': 'application/octet-stream', 'X-Document-Name': headerSafeName(documentName(name)), ...(figures ? { 'X-Document-Figures': '1' } : {}),
+    headers: { 'Content-Type': 'application/octet-stream', 'X-Document-Name': headerSafeName(documentName(name)), ...auth, ...(figures ? { 'X-Document-Figures': '1' } : {}),
       ...(range ? { 'X-Document-Pages': `${range[0]}-${range[1]}` } : {}) },
     // #1885: a SAB-backed read goes as a sized stream (upload-body.cjs).
     // Measured on DaServer (2 CPUs, CPU-only torch), not assumed:
@@ -139,7 +160,8 @@ async function rangesHealth(options) {
   if (!options.fresh && rangesCache.url === url && rangesCache.value !== undefined && now - rangesCache.at < CAPABILITY_TTL_MS) return rangesCache.value;
   let value = null;
   try {
-    const response = await fetchImpl(`${url.replace(/\/+$/, '')}/health`, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(10_000) });
+    const auth = authHeadersFor(url, target, options);
+    const response = await fetchImpl(`${url.replace(/\/+$/, '')}/health`, { method: 'GET', redirect: 'error', ...(Object.keys(auth).length ? { headers: auth } : {}), signal: AbortSignal.timeout(10_000) });
     if (response.ok) {
       const body = await readCappedJson(response, 64 * 1024);
       value = { ranges: body?.ranges === true,

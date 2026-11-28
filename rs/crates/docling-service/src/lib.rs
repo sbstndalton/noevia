@@ -53,7 +53,195 @@ impl Policy {
     }
 }
 
-#[derive(Clone, Debug)]
+/// Shared bearer key material (#3096). Redacted in `Debug` and compared in constant time.
+#[derive(Clone)]
+pub struct Secret(String);
+
+impl Secret {
+    /// Validate a bearer key: 1 to 256 printable ASCII bytes without whitespace.
+    pub fn new(raw: &str) -> Result<Self, &'static str> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > 256
+            || !trimmed.bytes().all(|b| (0x21..=0x7e).contains(&b))
+        {
+            return Err(
+                "DOCLING_API_KEY must be 1 to 256 printable ASCII characters without spaces",
+            );
+        }
+        Ok(Self(trimmed.to_owned()))
+    }
+
+    /// Constant-time comparison against a caller-supplied bearer token.
+    pub fn matches(&self, candidate: &str) -> bool {
+        constant_time_eq(self.0.as_bytes(), candidate.as_bytes())
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let max = a.len().max(b.len());
+    let mut diff = a.len() ^ b.len();
+    for i in 0..max {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= usize::from(std::hint::black_box(x ^ y));
+    }
+    std::hint::black_box(diff) == 0
+}
+
+/// Default Host allow-list for the internal Docling container and local health probes (#3096).
+pub fn default_allowed_hosts() -> Vec<String> {
+    vec![
+        "docling".into(),
+        "localhost".into(),
+        "127.0.0.1".into(),
+        "[::1]".into(),
+    ]
+}
+
+/// Parse an optional `DOCLING_API_KEY` environment value. Unset or blank disables bearer auth
+/// (for local/dev/rolling-upgrade compatibility); non-UTF-8 or malformed values fail closed
+/// without echoing the value.
+pub fn parse_api_key(raw: Option<std::ffi::OsString>) -> Result<Option<Secret>, &'static str> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let text = raw
+        .into_string()
+        .map_err(|_| "DOCLING_API_KEY must be valid UTF-8")?;
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    Secret::new(&text).map(Some)
+}
+
+/// Normalize a host-only allow-list entry (lowercase, no port, no whitespace/controls/path/userinfo).
+fn normalize_allowed_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 255
+        || !trimmed.bytes().all(|b| (0x21..=0x7e).contains(&b))
+        || trimmed.contains(['/', '\\', '@', '?', '#'])
+    {
+        return None;
+    }
+    if trimmed.starts_with('[') {
+        if !trimmed.ends_with(']') || trimmed.len() <= 2 {
+            return None;
+        }
+        let inner = trimmed.get(1..trimmed.len() - 1)?;
+        if inner.contains(['[', ']'])
+            || !inner
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+        {
+            return None;
+        }
+        return Some(trimmed.to_ascii_lowercase());
+    }
+    if trimmed.contains(['[', ']']) {
+        return None;
+    }
+    if trimmed.contains(':') {
+        return trimmed
+            .parse::<std::net::Ipv6Addr>()
+            .ok()
+            .map(|_| format!("[{}]", trimmed.to_ascii_lowercase()));
+    }
+    Some(trimmed.to_ascii_lowercase())
+}
+
+/// Parse an optional comma-separated `DOCLING_ALLOWED_HOSTS` allow-list (#3096).
+/// Unset or blank leaves host allow-list enforcement off (for rolling upgrades across multi-host
+/// deployments; missing, empty, duplicate, and malformed `Host` headers are still rejected).
+/// Non-empty values are enforced strictly on every route including `/health`.
+pub fn parse_allowed_hosts(
+    raw: Option<std::ffi::OsString>,
+) -> Result<Option<Vec<String>>, &'static str> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let text = raw
+        .into_string()
+        .map_err(|_| "DOCLING_ALLOWED_HOSTS must be valid UTF-8")?;
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut hosts = Vec::new();
+    for entry in text.split(',') {
+        if entry.trim().is_empty() {
+            continue;
+        }
+        let host = normalize_allowed_host(entry)
+            .ok_or("DOCLING_ALLOWED_HOSTS contains an invalid host entry")?;
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    if hosts.is_empty() {
+        return Err("DOCLING_ALLOWED_HOSTS contains an invalid host entry");
+    }
+    Ok(Some(hosts))
+}
+
+/// Extract the lowercase host (without optional `:port`) from an HTTP `Host` header value.
+fn parse_host_header(raw: &str) -> Option<String> {
+    let trimmed = raw.trim_matches([' ', '\t']);
+    if trimmed.is_empty()
+        || trimmed.len() > 261
+        || !trimmed.bytes().all(|b| (0x21..=0x7e).contains(&b))
+        || trimmed.contains(['/', '\\', '@', '?', '#'])
+    {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        let (addr, after) = rest.split_once(']')?;
+        if addr.is_empty()
+            || !addr
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+        {
+            return None;
+        }
+        if !after.is_empty() {
+            let port = after.strip_prefix(':')?;
+            if port.is_empty()
+                || port.len() > 5
+                || !port.bytes().all(|b| b.is_ascii_digit())
+                || port.parse::<u16>().ok().filter(|p| *p > 0).is_none()
+            {
+                return None;
+            }
+        }
+        return Some(format!("[{}]", addr.to_ascii_lowercase()));
+    }
+    if trimmed.contains(['[', ']']) {
+        return None;
+    }
+    let host = match trimmed.split_once(':') {
+        Some((host, port)) => {
+            if host.is_empty()
+                || port.is_empty()
+                || port.len() > 5
+                || !port.bytes().all(|b| b.is_ascii_digit())
+                || port.parse::<u16>().ok().filter(|p| *p > 0).is_none()
+            {
+                return None;
+            }
+            host
+        }
+        None => trimmed,
+    };
+    Some(host.to_ascii_lowercase())
+}
+
+#[derive(Clone)]
 pub struct Config {
     pub python: PathBuf,
     pub directory: PathBuf,
@@ -69,7 +257,33 @@ pub struct Config {
     /// The two values the policy reads from the environment (DOCLING_NATIVE_FALLBACK_MIN_CHARS,
     /// DOCLING_RANGED_MAX_BYTES), as extract.py read them.
     pub extract_settings: docling_extract::Settings,
+    /// #3096: optional shared bearer key checked on non-health requests in constant time.
+    pub api_key: Option<Secret>,
+    /// #3096: optional lowercase hostnames/IPs accepted in the HTTP `Host` header
+    /// (DNS-rebinding defense). `None` skips allow-list matching while still requiring a single
+    /// syntactically valid `Host` header.
+    pub allowed_hosts: Option<Vec<String>>,
 }
+
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("python", &self.python)
+            .field("directory", &self.directory)
+            .field("long_timeout", &self.long_timeout)
+            .field("short_timeout", &self.short_timeout)
+            .field("ready_timeout", &self.ready_timeout)
+            .field("body_timeout", &self.body_timeout)
+            .field("header_timeout", &self.header_timeout)
+            .field("ranged_body_cap", &self.ranged_body_cap)
+            .field("policy", &self.policy)
+            .field("extract_settings", &self.extract_settings)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("allowed_hosts", &self.allowed_hosts)
+            .finish()
+    }
+}
+
 impl Config {
     pub fn production(directory: PathBuf) -> Self {
         Self {
@@ -87,6 +301,8 @@ impl Config {
                 .unwrap_or(RANGED_BODY_CAP),
             policy: Policy::Rust,
             extract_settings: docling_extract::Settings::from_env(),
+            api_key: None,
+            allowed_hosts: None,
         }
     }
 }
@@ -253,14 +469,15 @@ impl Worker {
         match self.config.policy {
             Policy::Python => Ok(value),
             Policy::Rust => {
+                let mut released = false;
                 let result = self
-                    .apply_policy(value, name, figures, pages, deadline)
+                    .apply_policy(value, name, figures, pages, deadline, &mut released)
                     .await;
-                // A plan that failed after the raw reply may leave that document cached in the worker
-                // (no release was sent): stop it, so nothing of a failed document outlives the request
-                // (noevia#3103). The next request starts a fresh worker.
-                if result.is_err() {
-                    self.stop().await;
+                // #3103: after the worker returns a raw conversion, its in-memory cache holds page
+                // text, native layers and pictures. Every terminal failure path must either confirm
+                // `{"release": true}` within the request deadline or stop the worker before returning.
+                if result.is_err() && !released {
+                    self.release_or_stop(deadline).await;
                 }
                 result
             }
@@ -320,13 +537,29 @@ enum Reply {
 }
 
 impl Worker {
+    /// Confirm that the worker dropped its cached document within `deadline`, or stop it so no
+    /// cached document data outlives a failed conversion (#3103).
+    async fn release_or_stop(&mut self, deadline: Instant) {
+        if self.process.is_none() {
+            return;
+        }
+        let confirmed = matches!(
+            self.exchange(&json!({"release": true}), deadline).await,
+            Ok(Reply::Ok(Value::Null))
+        );
+        if !confirmed {
+            self.stop().await;
+        }
+    }
+
     /// The engine's raw results through docling-extract, giving the value extract.py's `extract` would
     /// have answered. The raw reply holds sizes only; the text comes in slices, one request line and one
     /// reply frame each, in the order the policy ([`docling_extract::raw::Plan`]) asks for them: at most
     /// one page cap of a page, then the pictures the figure caps still allow (`{"picture": i}` and, for
     /// those it would encode, `{"png": i}`), and last `{"release": true}`, which drops the conversion's
     /// cache in the worker. Every step is under the request's deadline. A reply that is not the shape
-    /// asked for is a conversion failure (the warm worker is kept, as for `{"error": true}`), except that
+    /// asked for is a conversion failure (the caller confirms `{"release": true}` within the deadline
+    /// or stops the worker so cached document data never outlives the request, #3103), except that
     /// `{"error": true}` to a `png` request only skips that picture, as extract.py does.
     async fn apply_policy(
         &mut self,
@@ -335,6 +568,7 @@ impl Worker {
         figures: bool,
         pages: Option<(u64, u64)>,
         deadline: Instant,
+        released: &mut bool,
     ) -> Result<Value, Failure> {
         use docling_extract::raw::{Ask, Plan, RawConversion, Step};
         let raw: RawConversion = serde_json::from_value(value).map_err(|_| Failure::Conversion)?;
@@ -362,8 +596,12 @@ impl Worker {
                 if ask == Ask::Release {
                     // The worker did not acknowledge the drop: its cache state is unknown.
                     self.stop().await;
+                    *released = true;
                 }
                 return Err(Failure::Conversion);
+            }
+            if ask == Ask::Release {
+                *released = true;
             }
         }
     }
@@ -445,6 +683,10 @@ pub async fn serve_with_shutdown(
     let connections = Arc::new(tokio::sync::Semaphore::new(CONNECTION_CAP));
     let header_timeout = config.header_timeout;
     let ranged_cap = config.ranged_body_cap;
+    let security = Arc::new(Security {
+        api_key: config.api_key.clone(),
+        allowed_hosts: config.allowed_hosts.clone(),
+    });
     let worker = Arc::new(tokio::sync::Mutex::new(Worker::new(config)));
     let mut tasks = tokio::task::JoinSet::new();
     tokio::pin!(shutdown);
@@ -460,9 +702,10 @@ pub async fn serve_with_shutdown(
             continue;
         };
         let worker = worker.clone();
+        let security = security.clone();
         tasks.spawn(async move {
             let _permit = permit;
-            let _ = connection(socket, worker, header_timeout, ranged_cap).await;
+            let _ = connection(socket, worker, header_timeout, ranged_cap, security).await;
         });
     }
     tasks.abort_all();
@@ -479,9 +722,18 @@ const TIMEOUT: &str =
 const CONVERSION: &str =
     "This document could not be read within its processing limits; the original is retained.";
 
+struct Security {
+    api_key: Option<Secret>,
+    allowed_hosts: Option<Vec<String>>,
+}
+
 struct Headers {
     method: String,
     path: String,
+    host: Option<String>,
+    duplicate_host: bool,
+    authorization: Option<String>,
+    duplicate_authorization: bool,
     length: Option<String>,
     name: Option<String>,
     /// #1726: `X-Document-Figures: 1`.
@@ -541,6 +793,10 @@ fn parse_headers(bytes: Vec<u8>) -> Result<Headers, ()> {
     let mut result = Headers {
         method,
         path,
+        host: None,
+        duplicate_host: false,
+        authorization: None,
+        duplicate_authorization: false,
         length: None,
         name: None,
         figures: false,
@@ -571,6 +827,20 @@ fn parse_headers(bytes: Vec<u8>) -> Result<Headers, ()> {
         // exact `1` after the leading spaces and tabs (what the Python server read) asks for figures.
         if key.eq_ignore_ascii_case("x-document-figures") && figures.is_none() {
             figures = Some(value.trim_start_matches([' ', '\t']) == "1");
+        }
+        if key.eq_ignore_ascii_case("host") {
+            if result.host.is_some() {
+                result.duplicate_host = true;
+            } else {
+                result.host = Some(value.to_owned());
+            }
+        }
+        if key.eq_ignore_ascii_case("authorization") {
+            if result.authorization.is_some() {
+                result.duplicate_authorization = true;
+            } else {
+                result.authorization = Some(value.to_owned());
+            }
         }
         if key.eq_ignore_ascii_case("transfer-encoding") {
             return Err(());
@@ -667,6 +937,8 @@ async fn reply_bytes(
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         415 => "Unsupported Media Type",
         422 => "Unprocessable Entity",
@@ -674,7 +946,12 @@ async fn reply_bytes(
         501 => "Not Implemented",
         _ => "Error",
     };
-    let header = format!("HTTP/1.0 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len());
+    let auth_challenge = if status == 401 {
+        "WWW-Authenticate: Bearer\r\n"
+    } else {
+        ""
+    };
+    let header = format!("HTTP/1.0 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{auth_challenge}Connection: close\r\n\r\n", bytes.len());
     let mut response = Vec::new();
     response
         .try_reserve_exact(
@@ -737,11 +1014,62 @@ async fn receive(
     }
     file.flush().await.map_err(|_| Received::Storage)
 }
+fn host_allowed(headers: &Headers, allowed_hosts: Option<&[String]>) -> bool {
+    if headers.duplicate_host {
+        return false;
+    }
+    let Some(raw) = headers.host.as_deref() else {
+        return false;
+    };
+    let Some(host) = parse_host_header(raw) else {
+        return false;
+    };
+    match allowed_hosts {
+        None => true,
+        Some(allowed) => allowed.iter().any(|entry| entry == &host),
+    }
+}
+
+fn bearer_authorized(headers: &Headers, expected: &Secret) -> bool {
+    if headers.duplicate_authorization {
+        return false;
+    }
+    let Some(raw) = headers.authorization.as_deref() else {
+        return false;
+    };
+    let trimmed = raw.trim_matches([' ', '\t']);
+    let Some((scheme, token)) = trimmed.split_once(' ') else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("bearer")
+        || token.is_empty()
+        || !token.bytes().all(|b| (0x21..=0x7e).contains(&b))
+    {
+        return false;
+    }
+    expected.matches(token)
+}
+
+/// #3097: never echo arbitrary caller-supplied suffixes in a 415 reply; echo only an ASCII
+/// alphanumeric extension of at most 16 characters, otherwise return a fixed message.
+fn unsupported_format_error(suffix: &str) -> String {
+    if suffix.is_empty() {
+        return "This worker cannot read files without an extension.".into();
+    }
+    if let Some(ext) = suffix.strip_prefix('.') {
+        if (1..=16).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return format!("This worker cannot read .{ext}.");
+        }
+    }
+    "This worker cannot read this file format.".into()
+}
+
 async fn connection(
     mut socket: tokio::net::TcpStream,
     worker: std::sync::Arc<tokio::sync::Mutex<Worker>>,
     header_timeout: Duration,
     ranged_cap: usize,
+    security: std::sync::Arc<Security>,
 ) -> std::io::Result<()> {
     let parsed = tokio::time::timeout(header_timeout, headers(&mut socket)).await;
     let headers = match parsed {
@@ -752,6 +1080,34 @@ async fn connection(
         }
         Err(_) => return reply(&mut socket, 400, json!({"error":INVALID})).await,
     };
+    let is_head = headers.method == "HEAD";
+    // #3096: Host header validation and opt-in allow-list check on every request before any work.
+    if !host_allowed(&headers, security.allowed_hosts.as_deref()) {
+        return reply_bytes(
+            &mut socket,
+            403,
+            "application/json",
+            br#"{"error":"Forbidden"}"#,
+            is_head,
+        )
+        .await;
+    }
+    // #3096: shared bearer secret check before any work (GET /health stays open for the local
+    // container HEALTHCHECK probe, still protected by the Host allow-list above).
+    if !(headers.method == "GET" && headers.path == "/health") {
+        if let Some(expected) = security.api_key.as_ref() {
+            if !bearer_authorized(&headers, expected) {
+                return reply_bytes(
+                    &mut socket,
+                    401,
+                    "application/json",
+                    br#"{"error":"Unauthorized"}"#,
+                    is_head,
+                )
+                .await;
+            }
+        }
+    }
     if headers.method == "GET" {
         return reply(
             &mut socket,
@@ -832,7 +1188,12 @@ async fn connection(
     if !FORMATS.contains(&suffix.as_str()) {
         drop(directory);
         drop(worker);
-        return reply(&mut socket, 415, json!({"error":format!("This worker cannot read {}.", if suffix.is_empty() {"files without an extension"} else {&suffix})})).await;
+        return reply(
+            &mut socket,
+            415,
+            json!({"error": unsupported_format_error(&suffix)}),
+        )
+        .await;
     }
     let duration = if matches!(suffix.as_str(), ".pdf" | ".tif" | ".tiff") {
         worker.config.long_timeout
@@ -1014,6 +1375,10 @@ mod tests {
         let headers = |length: &str, name: &str, pages: Option<&str>| Headers {
             method: "POST".into(),
             path: "/extract".into(),
+            host: Some("localhost".into()),
+            duplicate_host: false,
+            authorization: None,
+            duplicate_authorization: false,
             length: Some(length.into()),
             name: Some(name.into()),
             figures: false,
@@ -1037,12 +1402,328 @@ mod tests {
     proptest::proptest! {
         #[test]
         fn arbitrary_names_never_escape_input_bounds(name in ".{0,512}", length in 0usize..BODY_CAP+2) {
-            let headers=Headers{method:"POST".into(),path:"/extract".into(),length:Some(length.to_string()),name:Some(name),figures:false,pages:None};
+            let headers=Headers{method:"POST".into(),path:"/extract".into(),host:Some("localhost".into()),duplicate_host:false,authorization:None,duplicate_authorization:false,length:Some(length.to_string()),name:Some(name),figures:false,pages:None};
             if let Some((size,name,suffix,_))=selection(&headers, RANGED_BODY_CAP) {
                 proptest::prop_assert!((1..=BODY_CAP).contains(&size));
                 proptest::prop_assert!(!name.is_empty() && name.chars().count()<=200 && !name.contains(['/', '\\']));
                 proptest::prop_assert!(suffix.is_empty() || suffix.starts_with('.'));
             }
         }
+    }
+
+    #[test]
+    fn unsupported_format_error_sanitizes_suffix() {
+        assert_eq!(
+            unsupported_format_error(""),
+            "This worker cannot read files without an extension."
+        );
+        assert_eq!(
+            unsupported_format_error(".zip"),
+            "This worker cannot read .zip."
+        );
+        assert_eq!(
+            unsupported_format_error(".a123456789012345"),
+            "This worker cannot read .a123456789012345."
+        );
+        for unsafe_suffix in [
+            ".",
+            ".md ",
+            ".a1234567890123456",
+            ".<script>alert(1)</script>",
+            ".foo bar",
+            ".a\"b",
+            ".a\tb",
+            ".café",
+            ".tar.gz",
+            ".pdf%00",
+            "zip",
+        ] {
+            let msg = unsupported_format_error(unsafe_suffix);
+            assert_eq!(
+                msg, "This worker cannot read this file format.",
+                "suffix {unsafe_suffix:?} should not be echoed"
+            );
+            if unsafe_suffix != "." {
+                assert!(!msg.contains(unsafe_suffix));
+            }
+        }
+    }
+
+    #[test]
+    fn host_and_bearer_validation_and_secret_redaction() {
+        let secret =
+            Secret::new("synthetic-docling-secret-42").unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(!format!("{secret:?}").contains("synthetic-docling-secret-42"));
+        assert!(secret.matches("synthetic-docling-secret-42"));
+        assert!(!secret.matches("synthetic-docling-secret-43"));
+        assert!(!secret.matches("synthetic-docling-secret-4"));
+        assert!(!secret.matches(""));
+
+        let mut cfg = Config::production(std::env::temp_dir());
+        cfg.api_key = Some(secret.clone());
+        assert!(!format!("{cfg:?}").contains("synthetic-docling-secret-42"));
+
+        for bad in ["bad key", "a\rb", "a\nb", &"x".repeat(257)] {
+            let Err(err) = Secret::new(bad) else {
+                unreachable!("expected invalid key")
+            };
+            assert!(!err.contains(bad), "error leaked key material: {err}");
+        }
+        assert!(parse_api_key(None)
+            .unwrap_or_else(|e| unreachable!("{e}"))
+            .is_none());
+        assert!(parse_api_key(Some("  \t ".into()))
+            .unwrap_or_else(|e| unreachable!("{e}"))
+            .is_none());
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let raw = std::ffi::OsString::from_vec(vec![0xff, b's', b'e', b'c', b'r', b'e', b't']);
+            let Err(err) = parse_api_key(Some(raw)) else {
+                unreachable!("expected invalid utf-8 key")
+            };
+            assert!(!err.contains("secret"));
+        }
+
+        assert!(parse_allowed_hosts(None)
+            .unwrap_or_else(|e| unreachable!("{e}"))
+            .is_none());
+        assert!(parse_allowed_hosts(Some("  \t ".into()))
+            .unwrap_or_else(|e| unreachable!("{e}"))
+            .is_none());
+        assert!(parse_allowed_hosts(Some(",".into())).is_err());
+        assert!(parse_allowed_hosts(Some("docling:8031".into())).is_err());
+
+        // When allow-list is unset (rolling-upgrade opt-in), valid external Host headers pass,
+        // while missing, empty, duplicate, and malformed Host headers are still rejected.
+        let ext = parsed("GET /health HTTP/1.1\r\nHost: 10.69.0.133:18031\r\n\r\n")
+            .unwrap_or_else(|()| unreachable!("valid headers"));
+        assert!(host_allowed(&ext, None));
+        for bad_syntax in [
+            "",
+            "docling:0",
+            "docling:99999",
+            "docling:abc",
+            "user@docling:8031",
+            "docling/foo",
+        ] {
+            let h = parsed(&format!(
+                "GET /health HTTP/1.1\r\nHost: {bad_syntax}\r\n\r\n"
+            ))
+            .unwrap_or_else(|()| unreachable!("valid headers"));
+            assert!(
+                !host_allowed(&h, None),
+                "expected syntax reject when unset: {bad_syntax}"
+            );
+        }
+        let missing = parsed("GET /health HTTP/1.0\r\n\r\n")
+            .unwrap_or_else(|()| unreachable!("valid headers"));
+        assert!(!host_allowed(&missing, None));
+        let dup = parsed("GET /health HTTP/1.1\r\nHost: docling\r\nHost: evil.example\r\n\r\n")
+            .unwrap_or_else(|()| unreachable!("valid headers"));
+        assert!(!host_allowed(&dup, None));
+
+        // When configured, enforce the parsed allow-list strictly (including bare IPv6 `::1`).
+        let hosts = parse_allowed_hosts(Some(
+            "docling,localhost,127.0.0.1,::1, pi5.lan, 192.168.1.50 , [fd00::1]".into(),
+        ))
+        .unwrap_or_else(|e| unreachable!("{e}"))
+        .unwrap_or_else(|| unreachable!("expected Some hosts"));
+        for ok in [
+            "docling",
+            "DOCLING:8031",
+            "localhost",
+            "localhost:8031",
+            "127.0.0.1:8031",
+            "[::1]",
+            "[::1]:8031",
+            "pi5.lan:8031",
+            "192.168.1.50:8031",
+            "[fd00::1]:8031",
+        ] {
+            let h = parsed(&format!("GET /health HTTP/1.1\r\nHost: {ok}\r\n\r\n"))
+                .unwrap_or_else(|()| unreachable!("valid headers"));
+            assert!(host_allowed(&h, Some(&hosts)), "expected allowed: {ok}");
+        }
+        for bad in [
+            "evil.example",
+            "evil.example:8031",
+            "10.69.0.133:18031",
+            "docling.evil.example:8031",
+            "127.0.0.1.nip.io:8031",
+            "docling:0",
+            "docling:99999",
+            "docling:abc",
+            "user@docling:8031",
+            "docling/foo",
+            "",
+        ] {
+            let h = parsed(&format!("GET /health HTTP/1.1\r\nHost: {bad}\r\n\r\n"))
+                .unwrap_or_else(|()| unreachable!("valid headers"));
+            assert!(!host_allowed(&h, Some(&hosts)), "expected rejected: {bad}");
+        }
+        assert!(!host_allowed(&missing, Some(&hosts)));
+        assert!(!host_allowed(&dup, Some(&hosts)));
+
+        let dup_auth = parsed("POST /extract HTTP/1.1\r\nHost: docling\r\nAuthorization: Bearer synthetic-docling-secret-42\r\nAuthorization: Bearer other\r\n\r\n")
+            .unwrap_or_else(|()| unreachable!("valid headers"));
+        assert!(!bearer_authorized(&dup_auth, &secret));
+        let good_auth = parsed("POST /extract HTTP/1.1\r\nHost: docling\r\nAuthorization: Bearer synthetic-docling-secret-42\r\n\r\n")
+            .unwrap_or_else(|()| unreachable!("valid headers"));
+        assert!(bearer_authorized(&good_auth, &secret));
+        let wrong_scheme = parsed("POST /extract HTTP/1.1\r\nHost: docling\r\nAuthorization: Basic synthetic-docling-secret-42\r\n\r\n")
+            .unwrap_or_else(|()| unreachable!("valid headers"));
+        assert!(!bearer_authorized(&wrong_scheme, &secret));
+    }
+
+    #[tokio::test]
+    async fn http_enforces_host_allowlist_bearer_auth_and_sanitized_415() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        let port = listener
+            .local_addr()
+            .unwrap_or_else(|e| unreachable!("{e}"))
+            .port();
+        let mut config = Config::production(std::env::temp_dir());
+        config.api_key =
+            Some(Secret::new("synthetic-secret-token-99").unwrap_or_else(|e| unreachable!("{e}")));
+        config.allowed_hosts = parse_allowed_hosts(Some("docling,localhost,127.0.0.1,::1".into()))
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        let server = tokio::spawn(serve(listener, config));
+
+        let send = |raw: String| async move {
+            let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            socket
+                .write_all(raw.as_bytes())
+                .await
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            let mut reply = Vec::new();
+            let _ = socket.read_to_end(&mut reply).await;
+            String::from_utf8_lossy(&reply).into_owned()
+        };
+
+        let bad_host_health =
+            send("GET /health HTTP/1.1\r\nHost: evil.example:8031\r\n\r\n".into()).await;
+        assert!(
+            bad_host_health.starts_with("HTTP/1.0 403 Forbidden\r\n"),
+            "{bad_host_health}"
+        );
+        assert!(!bad_host_health.contains("evil.example"));
+
+        let missing_host = send(
+            "POST /extract HTTP/1.0\r\nAuthorization: Bearer synthetic-secret-token-99\r\n\r\n"
+                .into(),
+        )
+        .await;
+        assert!(
+            missing_host.starts_with("HTTP/1.0 403 Forbidden\r\n"),
+            "{missing_host}"
+        );
+
+        let health_ok = send("GET /health HTTP/1.1\r\nHost: 127.0.0.1:8031\r\n\r\n".into()).await;
+        assert!(health_ok.starts_with("HTTP/1.0 200 OK\r\n"), "{health_ok}");
+
+        let ipv6_ok = send("GET /health HTTP/1.1\r\nHost: [::1]:8031\r\n\r\n".into()).await;
+        assert!(ipv6_ok.starts_with("HTTP/1.0 200 OK\r\n"), "{ipv6_ok}");
+
+        let no_auth = send("POST /extract HTTP/1.1\r\nHost: docling:8031\r\nX-Document-Name: a.zip\r\nContent-Length: 1\r\n\r\nx".into()).await;
+        assert!(
+            no_auth.starts_with("HTTP/1.0 401 Unauthorized\r\n"),
+            "{no_auth}"
+        );
+        assert!(
+            no_auth.contains("WWW-Authenticate: Bearer\r\n"),
+            "{no_auth}"
+        );
+        assert!(!no_auth.contains("synthetic-secret-token-99"));
+
+        let bad_auth = send("POST /extract HTTP/1.1\r\nHost: docling:8031\r\nAuthorization: Bearer wrong-token\r\nX-Document-Name: a.zip\r\nContent-Length: 1\r\n\r\nx".into()).await;
+        assert!(
+            bad_auth.starts_with("HTTP/1.0 401 Unauthorized\r\n"),
+            "{bad_auth}"
+        );
+        assert!(!bad_auth.contains("wrong-token"));
+        assert!(!bad_auth.contains("synthetic-secret-token-99"));
+
+        let bad_ext = send("POST /extract HTTP/1.1\r\nHost: docling:8031\r\nAuthorization: Bearer synthetic-secret-token-99\r\nX-Document-Name: a.<script>alert(1)<script>\r\nContent-Length: 1\r\n\r\nx".into()).await;
+        assert!(
+            bad_ext.starts_with("HTTP/1.0 415 Unsupported Media Type\r\n"),
+            "{bad_ext}"
+        );
+        assert!(
+            bad_ext.ends_with(r#"{"error":"This worker cannot read this file format."}"#),
+            "{bad_ext}"
+        );
+        assert!(!bad_ext.contains("<script>"));
+
+        let overlong_ext = send(format!("POST /extract HTTP/1.1\r\nHost: docling:8031\r\nAuthorization: Bearer synthetic-secret-token-99\r\nX-Document-Name: a.{}\r\nContent-Length: 1\r\n\r\nx", "z".repeat(17))).await;
+        assert!(
+            overlong_ext.starts_with("HTTP/1.0 415 Unsupported Media Type\r\n"),
+            "{overlong_ext}"
+        );
+        assert!(
+            overlong_ext.ends_with(r#"{"error":"This worker cannot read this file format."}"#),
+            "{overlong_ext}"
+        );
+
+        let clean_ext = send("POST /extract HTTP/1.1\r\nHost: docling:8031\r\nAuthorization: Bearer synthetic-secret-token-99\r\nX-Document-Name: a.zip\r\nContent-Length: 1\r\n\r\nx".into()).await;
+        assert!(
+            clean_ext.starts_with("HTTP/1.0 415 Unsupported Media Type\r\n"),
+            "{clean_ext}"
+        );
+        assert!(
+            clean_ext.ends_with(r#"{"error":"This worker cannot read .zip."}"#),
+            "{clean_ext}"
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn http_allows_valid_external_host_when_allowlist_unset_and_rejects_bad_host() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        let port = listener
+            .local_addr()
+            .unwrap_or_else(|e| unreachable!("{e}"))
+            .port();
+        let config = Config::production(std::env::temp_dir());
+        assert!(config.allowed_hosts.is_none());
+        let server = tokio::spawn(serve(listener, config));
+
+        let send = |raw: String| async move {
+            let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            socket
+                .write_all(raw.as_bytes())
+                .await
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            let mut reply = Vec::new();
+            let _ = socket.read_to_end(&mut reply).await;
+            String::from_utf8_lossy(&reply).into_owned()
+        };
+
+        let remote_ok =
+            send("GET /health HTTP/1.1\r\nHost: 10.69.0.133:18031\r\n\r\n".into()).await;
+        assert!(remote_ok.starts_with("HTTP/1.0 200 OK\r\n"), "{remote_ok}");
+
+        for bad in [
+            "GET /health HTTP/1.0\r\n\r\n",
+            "GET /health HTTP/1.1\r\nHost: \r\n\r\n",
+            "GET /health HTTP/1.1\r\nHost: 10.69.0.133:18031\r\nHost: 127.0.0.1:8031\r\n\r\n",
+            "GET /health HTTP/1.1\r\nHost: bad/host:18031\r\n\r\n",
+        ] {
+            let reply = send(bad.into()).await;
+            assert!(
+                reply.starts_with("HTTP/1.0 403 Forbidden\r\n"),
+                "case {bad:?}: {reply}"
+            );
+        }
+
+        server.abort();
     }
 }

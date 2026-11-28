@@ -87,15 +87,16 @@ function createDecisionSettings({store,env=process.env,fetchImpl=decisionService
   const cache=new Map();
   /** One backend per (url, model, key source), so its lane and the callers' decision layers survive between chats.
    *  `apiKey` is the bearer key for this URL only (#1745); none: no key is sent. */
-  function backendFor(url,model,apiKey=env.COWORK_DECISION_API_KEY,keySource='shared',linkLocal=true) {
+  function backendFor(url,model,apiKey=env.COWORK_DECISION_API_KEY,keySource='shared',linkLocal=true,layaKey=null) {
     const config=configuration({COWORK_DECISION_URL:url},{linkLocal});
     if(config.reason) return null;
-    const key=JSON.stringify([config.baseUrl,model||'',apiKey?keySource:'',linkLocal]);
+    const key=JSON.stringify([config.baseUrl,model||'',apiKey?keySource:'',linkLocal,Boolean(layaKey)]);
     if(cache.has(key)) return cache.get(key);
     if(cache.size>=8) cache.clear(); // an administrator trying URLs in Settings does not grow this without bound
     const endpoint=createDecisionEndpoint({env:{COWORK_DECISION_URL:config.baseUrl,
       ...(model?{COWORK_DECISION_MODEL:model}:{}),
-      ...(apiKey?{COWORK_DECISION_API_KEY:apiKey}:{})},linkLocal,fetchImpl:linkLocal?fetchImpl:sensitivityFetchImpl});
+      ...(apiKey?{COWORK_DECISION_API_KEY:apiKey}:{}),
+      ...(layaKey?{LAYA_API_KEY:layaKey}:{})},linkLocal,fetchImpl:linkLocal?fetchImpl:sensitivityFetchImpl});
     const made={id:'decision-service',healthHeaders:endpoint.healthHeaders,baseUrl:endpoint.baseUrl,supports:kind=>kinds.includes(kind),locality:'local',limits:SERVICE_LIMITS,
       model:endpoint.model,wording:endpoint.wording,
       async decide(request,opts) {
@@ -122,7 +123,7 @@ function createDecisionSettings({store,env=process.env,fetchImpl=decisionService
     if(config.reason) return null;
     const sameHost=!!hostOf(config.baseUrl) && hostOf(config.baseUrl)===hostOf(env.COWORK_DECISION_URL);
     // #1666: a model chosen in Settings wins; automatic keeps the #1639 rule (modelFor).
-    return backendFor(config.baseUrl,current.model||modelFor(config.baseUrl),sameHost?env.COWORK_DECISION_API_KEY:null,'shared',current.source!=='machine');
+    return backendFor(config.baseUrl,current.model||modelFor(config.baseUrl),sameHost?env.COWORK_DECISION_API_KEY:null,'shared',current.source!=='machine',sameHost?env.LAYA_API_KEY:null);
   }
   // #1639: the sensitivity check's backend. COWORK_SENSITIVITY_DECISION_URL unset or empty: backend(),
   // as before. Set: that service only (its model COWORK_SENSITIVITY_DECISION_MODEL, unset: Laya), so it
@@ -142,16 +143,19 @@ function createDecisionSettings({store,env=process.env,fetchImpl=decisionService
       const host=hostOf(config.baseUrl);
       const ownUrl=typeof env.COWORK_SENSITIVITY_DECISION_URL==='string' ? env.COWORK_SENSITIVITY_DECISION_URL.trim() : '';
       const own=typeof env.COWORK_SENSITIVITY_DECISION_API_KEY==='string' ? env.COWORK_SENSITIVITY_DECISION_API_KEY.trim() : '';
-      if(own && ownUrl && host===hostOf(ownUrl)) return backendFor(config.baseUrl,env.COWORK_SENSITIVITY_DECISION_MODEL||undefined,own,'sensitivity',false);
+      if(own && ownUrl && host===hostOf(ownUrl)) return backendFor(config.baseUrl,env.COWORK_SENSITIVITY_DECISION_MODEL||undefined,own,'sensitivity',false,own);
       const sameHost=!!host && host===hostOf(env.COWORK_DECISION_URL);
-      return backendFor(config.baseUrl,env.COWORK_SENSITIVITY_DECISION_MODEL||undefined,sameHost?env.COWORK_DECISION_API_KEY:null,'shared',false);
+      const layaAllowed=!!host && (host==='laya' || sameHost);
+      return backendFor(config.baseUrl,env.COWORK_SENSITIVITY_DECISION_MODEL||undefined,sameHost?env.COWORK_DECISION_API_KEY:null,'shared',false,layaAllowed?env.LAYA_API_KEY:null);
     }
     const url=typeof env.COWORK_SENSITIVITY_DECISION_URL==='string' ? env.COWORK_SENSITIVITY_DECISION_URL.trim() : '';
     if(!url) return backend();
     const own=typeof env.COWORK_SENSITIVITY_DECISION_API_KEY==='string' ? env.COWORK_SENSITIVITY_DECISION_API_KEY.trim() : '';
-    if(own) return backendFor(url,env.COWORK_SENSITIVITY_DECISION_MODEL||undefined,own,'sensitivity',false);
-    const sameHost=!!hostOf(url) && hostOf(url)===hostOf(env.COWORK_DECISION_URL);
-    return backendFor(url,env.COWORK_SENSITIVITY_DECISION_MODEL||undefined,sameHost?env.COWORK_DECISION_API_KEY:null,'shared',false);
+    if(own) return backendFor(url,env.COWORK_SENSITIVITY_DECISION_MODEL||undefined,own,'sensitivity',false,own);
+    const host=hostOf(url);
+    const sameHost=!!host && host===hostOf(env.COWORK_DECISION_URL);
+    const layaAllowed=!!host && (host==='laya' || sameHost);
+    return backendFor(url,env.COWORK_SENSITIVITY_DECISION_MODEL||undefined,sameHost?env.COWORK_DECISION_API_KEY:null,'shared',false,layaAllowed?env.LAYA_API_KEY:null);
   }
   return {
     get, backend, sensitivityBackend,

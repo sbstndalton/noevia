@@ -123,3 +123,75 @@ fn the_switch_is_one_and_the_choosable_models_are_laya_and_kev() {
     assert!(!enabled(None) && !enabled(Some("true")) && !enabled(Some("")));
     assert_eq!(DECISION_MODELS, ["laya", "kev-0.8b"]);
 }
+
+#[test]
+fn laya_api_key_is_host_gated_and_preserves_explicit_sensitivity_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Connection::open(dir.path().join("cowork.db")).unwrap();
+    db.execute_batch(include_str!(
+        "../../../crates/server-store/tests/fixtures/node-schema.sql"
+    ))
+    .unwrap();
+    let store = Store::open(dir.path()).unwrap();
+
+    let auth_header = |env: DecisionEnv| {
+        let state = DecisionState::new(env);
+        store
+            .read(|r| state.sensitivity_backend(r))
+            .unwrap()
+            .unwrap()
+            .health_headers()
+            .iter()
+            .find(|(k, _)| k == "Authorization")
+            .map(|(_, v)| v.clone())
+    };
+
+    // Foreign sensitivity host does not receive LAYA_API_KEY.
+    assert_eq!(
+        auth_header(DecisionEnv {
+            url: Some("http://kev:11435".into()),
+            model: Some("kev-0.8b".into()),
+            sensitivity_url: Some("http://192.168.1.30:8040".into()),
+            laya_api_key: Some("synthetic-local-laya-key".into()),
+            ..Default::default()
+        }),
+        None
+    );
+
+    // Explicit COWORK_SENSITIVITY_DECISION_API_KEY is preserved and not overridden by LAYA_API_KEY.
+    assert_eq!(
+        auth_header(DecisionEnv {
+            url: Some("http://kev:11435".into()),
+            model: Some("kev-0.8b".into()),
+            sensitivity_url: Some("http://192.168.1.30:8040".into()),
+            sensitivity_api_key: Some("synthetic-remote-sens-key".into()),
+            laya_api_key: Some("synthetic-local-laya-key".into()),
+            ..Default::default()
+        }),
+        Some("Bearer synthetic-remote-sens-key".into())
+    );
+
+    // Own laya host receives LAYA_API_KEY when no explicit sensitivity key is set.
+    assert_eq!(
+        auth_header(DecisionEnv {
+            url: Some("http://kev:11435".into()),
+            model: Some("kev-0.8b".into()),
+            sensitivity_url: Some("http://laya:8040".into()),
+            laya_api_key: Some("synthetic-local-laya-key".into()),
+            ..Default::default()
+        }),
+        Some("Bearer synthetic-local-laya-key".into())
+    );
+
+    // Same host as COWORK_DECISION_URL receives LAYA_API_KEY.
+    assert_eq!(
+        auth_header(DecisionEnv {
+            url: Some("http://10.69.0.133:11435".into()),
+            model: Some("kev-0.8b".into()),
+            sensitivity_url: Some("http://10.69.0.133:18040".into()),
+            laya_api_key: Some("synthetic-local-laya-key".into()),
+            ..Default::default()
+        }),
+        Some("Bearer synthetic-local-laya-key".into())
+    );
+}
