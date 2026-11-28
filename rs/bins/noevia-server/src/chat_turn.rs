@@ -88,10 +88,10 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         Err(answer) => return *answer,
     };
     // The edge (chat_edge.rs), in routes/chat.cjs's order, the gate held: the budget before the body.
-    let Some(limited) = chat_edge::charge(app, &authn.user.id) else {
+    let Some(charged) = chat_edge::charge_counted(app, &authn.user.id) else {
         return unavailable();
     };
-    if limited {
+    if charged.limited {
         return reply::error(
             StatusCode::TOO_MANY_REQUESTS,
             chat_edge::CHAT_TOO_MANY,
@@ -156,8 +156,21 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     // native Cowork or native chat prepare runs.
     if app.config.front_only {
         if let Some(data_dir) = app.config.data_dir.as_deref() {
-            let missing = server_projects::store::user_dir(data_dir, &authn.user.id)
-                .is_ok_and(|d| !d.is_dir());
+            // sbstndalton/noevia#3311: avoid blocking `Path::is_dir()` on the Tokio async worker.
+            let missing = match server_projects::store::user_dir(data_dir, &authn.user.id) {
+                Ok(dir) => {
+                    let checking = async move {
+                        tokio::fs::metadata(&dir)
+                            .await
+                            .is_ok_and(|meta| meta.is_dir())
+                    };
+                    let Some(exists) = chat_admission::until_lost(&lease, checking).await else {
+                        return chat_admission::lost_answer(chat_admission::Gate::Chat);
+                    };
+                    !exists
+                }
+                Err(_) => false,
+            };
             if missing {
                 let ensuring = crate::project_routes::ensure_account(
                     app,
@@ -227,6 +240,8 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     // Node-free boot without needing `NOEVIA_PROJECT_STORE_TOKEN`, while still failing closed 502
     // whenever a turn defers to Node.
     if app.config.front_only {
+        // sbstndalton/noevia#3310: do not burn the user's chat allowance when the turn 502s.
+        chat_edge::refund(app, &authn.user.id, charged.window);
         return unavailable();
     }
     let token = app.config.research.front_token().and_then(sensitive);
@@ -235,6 +250,8 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         sensitive(&authn.user.id),
         chat_admission::header_value(&lease),
     ) else {
+        // sbstndalton/noevia#3310: do not burn the user's chat allowance when the relay cannot run.
+        chat_edge::refund(app, &authn.user.id, charged.window);
         return unavailable();
     };
     // Track R8 P7a: the request body again (shared, not copied), for the native preparation in

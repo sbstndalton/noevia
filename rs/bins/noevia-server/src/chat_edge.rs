@@ -164,16 +164,32 @@ pub fn charge_at(
     rate.limited(&llm_key(user), limit, LLM_WINDOW_MS, now)
 }
 
+/// Counts one call Core's gate let in for `user` on the shared `llm:` budget, returning the
+/// [`server_account::rate::Charge`] (including its window for [`refund`]); `None` when the limiter
+/// cannot be used.
+pub fn charge_counted(app: &App, user: &str) -> Option<server_account::rate::Charge> {
+    let mut rate = app.llm_rate.lock().ok()?;
+    Some(rate.charge(
+        &llm_key(user),
+        app.config.chat_edge.llm_limit,
+        LLM_WINDOW_MS,
+        identity::now_ms(),
+    ))
+}
+
 /// Counts one call Core's gate let in for `user` on the shared `llm:` budget; `None` when the
 /// limiter cannot be used.
 pub fn charge(app: &App, user: &str) -> Option<bool> {
-    let mut rate = app.llm_rate.lock().ok()?;
-    Some(charge_at(
-        &mut rate,
-        user,
-        app.config.chat_edge.llm_limit,
-        identity::now_ms(),
-    ))
+    charge_counted(app, user).map(|c| c.limited)
+}
+
+/// Gives back one call counted in `window` for `user` (sbstndalton/noevia#3310: a turn answered
+/// 502 because the relay is unavailable or missing its project store token must not burn the
+/// user's chat allowance).
+pub fn refund(app: &App, user: &str, window: i64) {
+    if let Ok(mut rate) = app.llm_rate.lock() {
+        rate.release(&llm_key(user), window, identity::now_ms());
+    }
 }
 
 /// The account facts the checks read.

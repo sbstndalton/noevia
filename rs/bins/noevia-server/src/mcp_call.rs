@@ -102,12 +102,18 @@ impl Deref for ZeroizingHeaders {
     }
 }
 
-impl Drop for ZeroizingHeaders {
-    fn drop(&mut self) {
+impl ZeroizingHeaders {
+    fn wipe(&mut self) {
         for (k, v) in &mut self.0 {
             k.zeroize();
             v.zeroize();
         }
+    }
+}
+
+impl Drop for ZeroizingHeaders {
+    fn drop(&mut self) {
+        self.wipe();
     }
 }
 
@@ -1350,5 +1356,40 @@ mod tests {
                 "expected non-secret fields: {rendered}"
             );
         }
+    }
+
+    /// sbstndalton/noevia#3324: outbound Basic auth headers are wiped on drop and `Request` `Debug`
+    /// never prints Basic auth credentials (and formats cleanly when `nextcloud` is `None`).
+    #[test]
+    fn basic_auth_headers_are_zeroized_and_request_debug_redacts_them() {
+        let mut headers = ZeroizingHeaders(vec![
+            (
+                "Authorization".into(),
+                "Basic cWEtdXNlcjpxYS1zZWNyZXQtMzMyNA==".into(),
+            ),
+            ("X-Cowork-User-ID".into(), "u-3324".into()),
+        ]);
+        headers.wipe();
+        for (k, v) in headers.iter() {
+            assert!(k.is_empty(), "header name was not zeroized");
+            assert!(v.is_empty(), "header value was not zeroized");
+        }
+
+        let none_req = Request {
+            user: "u-3324".into(),
+            workspace_user: None,
+            server: "nextcloud".into(),
+            name: "nc_read".into(),
+            arguments: JValue::Obj(Vec::new()),
+            project: None,
+            edit_target: None,
+            write: false,
+            nextcloud: None,
+            write_fence: None,
+        };
+        let shown = format!("{none_req:?}");
+        assert!(shown.contains("nextcloud: None"), "{shown}");
+        assert!(shown.contains("write_fence: None"), "{shown}");
+        assert!(!shown.contains("Basic "), "{shown}");
     }
 }

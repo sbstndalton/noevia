@@ -376,14 +376,15 @@ fn llamacpp_pull_entered(
     checkpoint: &JValue,
     host: &mut impl Host,
 ) -> Result<Reply, Exit> {
-    // `/…/.test(checkpoint || '')` reads `String(checkpoint)`.
+    // sbstndalton/noevia#3304: validate the llama.cpp checkpoint (`owner/repo[:quant]`) locally
+    // before recording a download or calling the router, and return a local 400 instead of mapping
+    // the refusal to 502. `/…/.test(checkpoint || '')` reads `String(checkpoint)`.
     let text = js::to_string(checkpoint).ok_or_else(|| Thrown::internal(js::NO_PRIMITIVE))?;
     if !manager::is_llamacpp_checkpoint(&text) {
-        return Ok(Reply {
-            ok: false,
+        return Err(Exit::Answered(Answered {
             status: 400,
-            body: JValue::obj([("error", JValue::from(manager::LLAMACPP_CHECKPOINT))]),
-        });
+            message: manager::LLAMACPP_CHECKPOINT.into(),
+        }));
     }
     host.downloads_requested(checkpoint)
         .map_err(Exit::Answered)?;
