@@ -39,5 +39,16 @@ const vite = spawnSync(process.execPath, [
 ], { stdio: 'inherit', env: childEnv });
 if (vite.status !== 0) process.exit(vite.status || 1);
 
+// UI v2 (src/v2) beside the legacy client: ui-v2.html and v2-assets/ only, into the same outDir
+// and without emptying it, so every legacy file stays byte-for-byte what the build above wrote.
+if (process.env.NOEVIA_SKIP_V2 !== '1') {
+  const v2 = spawnSync(process.execPath, [
+    path.join(__dirname, '..', 'node_modules', 'vite', 'bin', 'vite.js'),
+    'build', '--configLoader', 'runner', '--config', path.join(__dirname, '..', 'vite.v2.config.ts'),
+    '--outDir', outDir, '--emptyOutDir', 'false',
+  ], { stdio: 'inherit', env: childEnv });
+  if (v2.status !== 0) process.exit(v2.status || 1);
+}
+
 const stamp = spawnSync(process.execPath, [path.join(__dirname, 'stamp-icons.cjs'), outDir], { stdio: 'inherit', env: childEnv });
 process.exit(stamp.status || 0);

@@ -1,0 +1,515 @@
+/*
+ * Noevia UI v2: the ONE locked token file (OPUS-DESIGN-SPEC §2).
+ *
+ * Every colour, radius, shadow, font size, duration and stacking value used by the v2 shell lives
+ * here. Component code uses only the Tailwind utilities generated from these tokens; scripts/
+ * lint-v2.cjs rejects colour literals, arbitrary values, z-index and !important anywhere else.
+ * Curated presets (Settings → Appearance, 2026-11-28) live below as [data-preset] palettes; each has a
+ * dark and a light variant and only changes the canvas, surface, border, text and accent roles. The
+ * Theme Studio sets --bg/--surface/--text/--accent inline on :root and :root[data-custom] derives the
+ * rest. Font, radius, ambient and density choices are [data-font-*], [data-radius], [data-ambient]
+ * and [data-density] on :root. No blur, glass or WebGL.
+ */
+@import "tailwindcss" source("./");
+@import "tw-animate-css";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #151515;
+  --surface: #1b1b1a;
+  --elevated: #222221;
+  --hover: #ffffff13;
+  --selected: #ffffff1f;
+  --border: #2c2c2a;
+  --border-strong: #66655f; /* spec said #5C5B56, which is 2.68:1 on --bg and fails its own 3:1 floor */
+  --text: #f0efec;
+  --text-muted: #c3c2b7;
+  --text-subtle: #8f8d86;
+  --accent: #d97a8b;
+  --accent-fg: #151515;
+  --success: #6cc08b;
+  --warning: #e0b25c;
+  --danger: #f07b6e;
+  --overlay: #00000080;
+  --ambient-pct: 16%;
+  --ambient: color-mix(in oklab, var(--accent) var(--ambient-pct), transparent);
+  --shadow-raised: 0 0 0 1px var(--border), 0 2px 8px #0000001f;
+  --shadow-overlay: 0 0 0 0.5px #ffffff14, 0 4px 12px #00000066, 0 16px 40px #00000080;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #faf9f5;
+  --surface: #f3f2ec;
+  --elevated: #ffffff;
+  --hover: #0000000d;
+  --selected: #00000014;
+  --border: #e4e2d9;
+  --border-strong: #8f8c82;
+  --text: #1f1e1b;
+  --text-muted: #55534c;
+  --text-subtle: #6b6962;
+  --accent: #8a2a3b;
+  --accent-fg: #ffffff;
+  --success: #1f7a45;
+  --warning: #8a5a00;
+  --danger: #b3261e;
+  --overlay: #0000004d;
+  --ambient-pct: 9%;
+  --ambient: color-mix(in oklab, var(--accent) var(--ambient-pct), transparent);
+  --shadow-raised: 0 0 0 1px var(--border), 0 1px 4px #0000000f;
+  --shadow-overlay: 0 0 0 0.5px #0000001f, 0 4px 12px #0000001a, 0 16px 40px #0000001f;
+}
+
+/* Curated presets. "burgundy" (the default) is the two blocks above. Contrast floors for every block
+   are checked in tests/client/ui-v2-shell.test.cjs. */
+[data-theme="dark"][data-preset="cobalt"] {
+  --bg: #0e1320;
+  --surface: #131a2b;
+  --elevated: #1a2236;
+  --border: #263049;
+  --border-strong: #5f6c8c;
+  --text: #eef1f8;
+  --text-muted: #b9c1d6;
+  --text-subtle: #8d97b0;
+  --accent: #7aa2ff;
+  --accent-fg: #0e1320;
+}
+[data-theme="light"][data-preset="cobalt"] {
+  --bg: #f6f8fc;
+  --surface: #edf1f8;
+  --elevated: #ffffff;
+  --border: #dbe2ee;
+  --border-strong: #7d88a1;
+  --text: #141a2a;
+  --text-muted: #48526a;
+  --text-subtle: #5c6680;
+  --accent: #2f5bd3;
+  --accent-fg: #ffffff;
+}
+[data-theme="dark"][data-preset="terracotta"] {
+  --bg: #1a1714;
+  --surface: #211d19;
+  --elevated: #29241f;
+  --border: #36302a;
+  --border-strong: #70675d;
+  --text: #f3eee7;
+  --text-muted: #c9bfb2;
+  --text-subtle: #998f83;
+  --accent: #e08a63;
+  --accent-fg: #1a1714;
+}
+[data-theme="light"][data-preset="terracotta"] {
+  --bg: #faf6f0;
+  --surface: #f2ece3;
+  --elevated: #fffdf9;
+  --border: #e5dccf;
+  --border-strong: #8c8273;
+  --text: #2a211b;
+  --text-muted: #5c5045;
+  --text-subtle: #6e6357;
+  --accent: #b4532e;
+  --accent-fg: #ffffff;
+}
+[data-theme="dark"][data-preset="pine"] {
+  --bg: #101814;
+  --surface: #15201a;
+  --elevated: #1b2821;
+  --border: #26362d;
+  --border-strong: #5b7064;
+  --text: #ecf3ee;
+  --text-muted: #b6c6bb;
+  --text-subtle: #879a8d;
+  --accent: #6fc29a;
+  --accent-fg: #101814;
+}
+[data-theme="light"][data-preset="pine"] {
+  --bg: #f5f8f4;
+  --surface: #ecf1ea;
+  --elevated: #ffffff;
+  --border: #d9e2d6;
+  --border-strong: #78877a;
+  --text: #18231c;
+  --text-muted: #47554a;
+  --text-subtle: #5a685d;
+  --accent: #2d7a52;
+  --accent-fg: #ffffff;
+}
+[data-theme="dark"][data-preset="slate"] {
+  --bg: #161a1f;
+  --surface: #1c2128;
+  --elevated: #232931;
+  --border: #2f363f;
+  --border-strong: #656e79;
+  --text: #eceff3;
+  --text-muted: #bcc3cc;
+  --text-subtle: #8e96a0;
+  --accent: #88c0d0;
+  --accent-fg: #161a1f;
+}
+[data-theme="light"][data-preset="slate"] {
+  --bg: #f4f6f8;
+  --surface: #eaeef2;
+  --elevated: #ffffff;
+  --border: #d8dee5;
+  --border-strong: #7a8490;
+  --text: #1c232b;
+  --text-muted: #4a5560;
+  --text-subtle: #5c6773;
+  --accent: #3b6e8f;
+  --accent-fg: #ffffff;
+}
+[data-theme="dark"][data-preset="violet"] {
+  --bg: #121016;
+  --surface: #18151d;
+  --elevated: #1f1b26;
+  --border: #2c2734;
+  --border-strong: #685f74;
+  --text: #f0edf5;
+  --text-muted: #c4bcd0;
+  --text-subtle: #958ca3;
+  --accent: #b493f5;
+  --accent-fg: #121016;
+}
+[data-theme="light"][data-preset="violet"] {
+  --bg: #f8f6fb;
+  --surface: #f0edf6;
+  --elevated: #ffffff;
+  --border: #e0dbea;
+  --border-strong: #847c93;
+  --text: #1e1828;
+  --text-muted: #514862;
+  --text-subtle: #645b75;
+  --accent: #6a3fc4;
+  --accent-fg: #ffffff;
+}
+[data-theme="dark"][data-preset="espresso"] {
+  --bg: #17120e;
+  --surface: #1e1813;
+  --elevated: #261f19;
+  --border: #342a22;
+  --border-strong: #6e6053;
+  --text: #f4ede4;
+  --text-muted: #cbbfb0;
+  --text-subtle: #9c8f80;
+  --accent: #e6a94e;
+  --accent-fg: #17120e;
+}
+[data-theme="light"][data-preset="espresso"] {
+  --bg: #faf6ef;
+  --surface: #f3ece1;
+  --elevated: #fffcf6;
+  --border: #e6dccb;
+  --border-strong: #8b7f6d;
+  --text: #2a1f14;
+  --text-muted: #5c4e3e;
+  --text-subtle: #6e604f;
+  --accent: #8f5a12;
+  --accent-fg: #ffffff;
+}
+[data-theme="dark"][data-preset="rose"] {
+  --bg: #1a1517;
+  --surface: #211a1d;
+  --elevated: #292125;
+  --border: #372d32;
+  --border-strong: #706269;
+  --text: #f6eef1;
+  --text-muted: #cdbfc5;
+  --text-subtle: #9e8f96;
+  --accent: #f0a3bc;
+  --accent-fg: #1a1517;
+}
+[data-theme="light"][data-preset="rose"] {
+  --bg: #fbf6f7;
+  --surface: #f5ecef;
+  --elevated: #ffffff;
+  --border: #ebdde2;
+  --border-strong: #8f7e85;
+  --text: #2a1c21;
+  --text-muted: #5e4a52;
+  --text-subtle: #705c64;
+  --accent: #b03a65;
+  --accent-fg: #ffffff;
+}
+[data-theme="dark"][data-preset="graphite"] {
+  --bg: #111111;
+  --surface: #181818;
+  --elevated: #202020;
+  --border: #2c2c2c;
+  --border-strong: #676767;
+  --text: #f2f2f2;
+  --text-muted: #c2c2c2;
+  --text-subtle: #919191;
+  --accent: #e6e6e6;
+  --accent-fg: #111111;
+}
+[data-theme="light"][data-preset="graphite"] {
+  --bg: #fafafa;
+  --surface: #f1f1f1;
+  --elevated: #ffffff;
+  --border: #e0e0e0;
+  --border-strong: #838383;
+  --text: #161616;
+  --text-muted: #4d4d4d;
+  --text-subtle: #606060;
+  --accent: #262626;
+  --accent-fg: #ffffff;
+}
+[data-theme="dark"][data-preset="matcha"] {
+  --bg: #141712;
+  --surface: #1a1e17;
+  --elevated: #21261d;
+  --border: #2d3328;
+  --border-strong: #64715b;
+  --text: #eef1e8;
+  --text-muted: #c0c7b5;
+  --text-subtle: #909986;
+  --accent: #a9c97a;
+  --accent-fg: #141712;
+}
+[data-theme="light"][data-preset="matcha"] {
+  --bg: #f7f6ee;
+  --surface: #efeee2;
+  --elevated: #fffef8;
+  --border: #dfddcc;
+  --border-strong: #82826d;
+  --text: #22251b;
+  --text-muted: #50543f;
+  --text-subtle: #63674f;
+  --accent: #55732a;
+  --accent-fg: #ffffff;
+}
+
+/* Theme Studio: four picked colours (inline on :root), everything else derived so text stays legible. */
+:root[data-custom] {
+  --elevated: color-mix(in oklab, var(--surface) 90%, var(--text));
+  --hover: color-mix(in oklab, var(--text) 8%, transparent);
+  --selected: color-mix(in oklab, var(--text) 13%, transparent);
+  --border: color-mix(in oklab, var(--bg) 84%, var(--text));
+  --border-strong: color-mix(in oklab, var(--bg) 52%, var(--text));
+  --text-muted: color-mix(in oklab, var(--text) 78%, var(--bg));
+  --text-subtle: color-mix(in oklab, var(--text) 64%, var(--bg));
+  --accent-fg: #ffffff;
+}
+:root[data-custom][data-accent-fg="dark"] { --accent-fg: #111111; }
+
+/* Ambient glow strength (the empty-home radial). */
+:root[data-ambient="off"] { --ambient-pct: 0%; }
+:root[data-ambient="vivid"] { --ambient-pct: 30%; }
+:root[data-ambient="vivid"][data-theme="light"] { --ambient-pct: 18%; }
+
+:root {
+  /* Radius (§2.2) */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 14px;
+  --radius-xl: 16px;
+  --radius-full: 999px;
+  --radius: var(--radius-md);
+
+  /* Font roles (Settings → Appearance). Faces are used when installed; each stack falls back cleanly. */
+  --ui-font: "Inter Variable", Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --display-font: "Fraunces Variable", Fraunces, "Iowan Old Style", Georgia, serif;
+  --mono-font: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Layout measures (§2.4) */
+  --prose-max: 720px;
+  --composer-max: 760px;
+  --diary-max: 640px;
+  --page-max: 1040px;
+  --rail-w: 260px;
+  --rail-collapsed: 56px;
+  --inspector-w: 360px;
+  --inspector-min: 320px;
+  --inspector-max: 520px;
+  --topbar-h: 48px;
+  --tabbar-h: 56px;
+  --row-h: 32px;
+  --control-h: 36px;
+  --canvas-split: 420px;
+
+  /* Motion (§2.6) */
+  --dur-instant: 60ms;
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --dur-sheet: 300ms;
+  --ease-out: cubic-bezier(0.165, 0.84, 0.44, 1);
+  --ease-snap: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-enter: cubic-bezier(0.23, 1, 0.32, 1);
+
+  /* Stacking (§3.4): the only z values that exist */
+  --z-base: 0;
+  --z-sticky: 10;
+  --z-overlay: 50;
+}
+
+/* Corner radius choice. */
+:root[data-radius="sharp"] { --radius-sm: 2px; --radius-md: 3px; --radius-lg: 6px; --radius-xl: 8px; }
+:root[data-radius="soft"] { --radius-sm: 9px; --radius-md: 12px; --radius-lg: 20px; --radius-xl: 24px; }
+/* Settings → Layout → Interface density: tighter rows, topbar and controls. */
+:root[data-density="compact"] { --row-h: 28px; --topbar-h: 42px; --control-h: 32px; --tabbar-h: 52px; }
+
+/* Font choices. */
+:root[data-font-ui="system"] { --ui-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+:root[data-font-ui="geometric"] { --ui-font: "Plus Jakarta Sans", "Avenir Next", Avenir, "Century Gothic", system-ui, sans-serif; }
+:root[data-font-ui="technical"] { --ui-font: "IBM Plex Sans", "Helvetica Neue", Arial, system-ui, sans-serif; }
+:root[data-font-display="editorial"] { --display-font: "Iowan Old Style", Charter, "Palatino Linotype", Palatino, Georgia, serif; }
+:root[data-font-display="sans"] { --display-font: var(--ui-font); }
+:root[data-font-mono="system"] { --mono-font: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+@media (pointer: coarse) {
+  :root { --control-h: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-instant: 0ms;
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+    --dur-sheet: 0ms;
+  }
+  *, *::before, *::after { animation-duration: 0ms !important; transition-duration: 0ms !important; }
+}
+
+@theme inline {
+  /* Noevia names */
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-elevated: var(--elevated);
+  --color-hover: var(--hover);
+  --color-selected: var(--selected);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-fg: var(--text);
+  --color-fg-muted: var(--text-muted);
+  --color-fg-subtle: var(--text-subtle);
+  --color-brand: var(--accent);
+  --color-brand-fg: var(--accent-fg);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-overlay: var(--overlay);
+
+  /* shadcn aliases, so generated primitives work unchanged */
+  --color-background: var(--bg);
+  --color-foreground: var(--text);
+  --color-card: var(--elevated);
+  --color-card-foreground: var(--text);
+  --color-popover: var(--elevated);
+  --color-popover-foreground: var(--text);
+  --color-primary: var(--text);
+  --color-primary-foreground: var(--bg);
+  --color-muted: var(--surface);
+  --color-muted-foreground: var(--text-muted);
+  --color-accent: var(--hover);
+  --color-accent-foreground: var(--text);
+  --color-destructive: var(--danger);
+  --color-input: var(--border);
+  --color-ring: var(--accent);
+  --color-sidebar: var(--surface);
+
+  --radius-sm: var(--radius-sm);
+  --radius-md: var(--radius-md);
+  --radius-lg: var(--radius-lg);
+  --radius-xl: var(--radius-xl);
+  --radius-full: var(--radius-full);
+
+  --font-ui: var(--ui-font);
+  --font-display: var(--display-font);
+  --font-mono: var(--mono-font);
+
+  /* Type scale (§2.3): size / line-height */
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 13px;
+  --text-sm--line-height: 20px;
+  --text-base: 15px;
+  --text-base--line-height: 24px;
+  --text-prose: 16px;
+  --text-prose--line-height: 28px;
+  --text-lg: 18px;
+  --text-lg--line-height: 26px;
+  --text-xl: 22px;
+  --text-xl--line-height: 28px;
+  --text-display: 32px;
+  --text-display--line-height: 40px;
+
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-heading: 580;
+
+  --shadow-raised: var(--shadow-raised);
+  --shadow-overlay: var(--shadow-overlay);
+
+  --container-chat: var(--prose-max);
+  --container-composer: var(--composer-max);
+  --container-diary: var(--diary-max);
+  --container-page: var(--page-max);
+  --spacing-rail: var(--rail-w);
+  --spacing-rail-collapsed: var(--rail-collapsed);
+  --spacing-topbar: var(--topbar-h);
+  --spacing-tabbar: var(--tabbar-h);
+  --spacing-row: var(--row-h);
+  --spacing-control: var(--control-h);
+  --spacing-canvas-split: var(--canvas-split);
+  --spacing-inspector: var(--inspector-w);
+
+  --ease-out: var(--ease-out);
+  --ease-snap: var(--ease-snap);
+  --ease-enter: var(--ease-enter);
+
+  --animate-message-in: message-in 450ms var(--ease-enter);
+  @keyframes message-in {
+    from { opacity: 0; scale: 0.92; translate: 0 6px; }
+    to { opacity: 1; scale: 1; translate: 0 0; }
+  }
+}
+
+/* Duration and stacking utilities, so components never write a literal. */
+@utility duration-instant { transition-duration: var(--dur-instant); }
+@utility duration-fast { transition-duration: var(--dur-fast); }
+@utility duration-base { transition-duration: var(--dur-base); }
+@utility duration-sheet { transition-duration: var(--dur-sheet); }
+@utility transition-width { transition-property: width; transition-timing-function: var(--ease-snap); }
+@utility z-sticky { z-index: var(--z-sticky); }
+@utility z-overlay { z-index: var(--z-overlay); }
+@utility h-dvh-shell { height: 100dvh; }
+/* Chat/Diary empty state: greeting centred at about 38% of the viewport (§4.1). */
+@utility pt-greeting { padding-top: max(24px, calc(38dvh - 120px)); }
+/* Empty-home ambient glow behind the composer (Gemini home, 2026-11-28): a plain radial gradient,
+   token-coloured, no blur filter. */
+@utility bg-ambient { background: radial-gradient(ellipse 60% 42% at 50% 46%, var(--ambient) 0%, color-mix(in oklab, var(--ambient) 38%, transparent) 42%, transparent 72%); }
+@utility max-h-sheet { max-height: 85dvh; }
+@utility rounded-inherit { border-radius: inherit; }
+@utility pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+@utility pt-safe { padding-top: env(safe-area-inset-top); }
+/* design-lint: allow font-weight — spec C1: the display greeting is weight 300 at opsz 48 */
+@utility font-display-greeting { font-variation-settings: "opsz" 48; font-weight: 300; }
+@utility font-display-body { font-variation-settings: "opsz" 14; }
+
+@layer base {
+  * { border-color: var(--border); }
+  html, body { height: 100%; }
+  /* The body never scrolls (§6 rule 7); panels own their ScrollArea. */
+  body {
+    margin: 0;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--ui-font);
+    font-size: var(--text-base);
+    line-height: 24px;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  a { color: var(--accent); }
+  ::selection { background: var(--selected); }
+  /* Radix ScrollArea wraps content in an inline `display: table`, which lets nowrap/truncated text
+     widen panes past their viewport (the rail filter icon was clipped). Panes scroll vertically
+     only, so the wrapper is a plain block; wide content (tables, heatmaps) owns its own overflow-x. */
+  [data-slot="scroll-area-viewport"] > div { display: block !important; }
+}

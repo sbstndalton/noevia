@@ -1,0 +1,58 @@
+/*
+ * Markdown in chat replies and in the Thinking panel. The renderer is the legacy MarkdownPreview
+ * (src/components/DiaryModal.tsx), so it emits the same class names; these rules restyle them from
+ * the v2 tokens only (no literals).
+ */
+@layer components {
+  .markdown-preview { overflow-wrap: anywhere; font-size: inherit; line-height: inherit; }
+  .markdown-preview > :first-child { margin-top: 0; }
+  .markdown-preview > :last-child { margin-bottom: 0; }
+  .markdown-preview p { white-space: pre-wrap; margin: 0.5em 0; }
+  .markdown-preview h2, .markdown-preview h3, .markdown-preview h4, .markdown-preview h5, .markdown-preview h6 {
+    font-weight: var(--font-weight-heading); color: var(--text); line-height: 1.3; margin: 1.1em 0 0.4em;
+  }
+  .markdown-preview h2 { font-size: var(--text-xl); }
+  .markdown-preview h3 { font-size: var(--text-lg); }
+  .markdown-preview h4 { font-size: var(--text-prose); }
+  .markdown-preview h5, .markdown-preview h6 { font-size: var(--text-base); color: var(--text-muted); }
+  .markdown-preview strong { font-weight: var(--font-weight-heading); color: var(--text); }
+  .markdown-preview :not(pre) > code {
+    font-family: var(--font-mono); font-size: 0.88em; padding: 0.1em 0.35em; border-radius: var(--radius-sm);
+    background: var(--surface); box-shadow: 0 0 0 1px var(--border);
+  }
+  .markdown-preview a { color: var(--accent); text-underline-offset: 2px; }
+  .markdown-preview hr { border: 0; border-top: 1px solid var(--border); margin: 1.2em 0; }
+  .markdown-preview blockquote { margin: 0.8em 0; padding-inline-start: 1em; border-inline-start: 3px solid var(--border-strong); color: var(--text-muted); }
+  .markdown-preview .md-space { height: 0.4em; }
+  .markdown-preview .md-list { margin: 0.5em 0; padding-inline-start: 1.5em; }
+  .markdown-preview .md-list .md-list { margin: 0.2em 0; }
+  .markdown-preview .md-list li { margin: 0.25em 0; white-space: pre-wrap; }
+  .markdown-preview ul.md-list { list-style: disc; }
+  .markdown-preview ol.md-list { list-style: decimal; }
+  .markdown-preview .md-list li::marker { color: var(--text-subtle); }
+  .markdown-preview .md-list li.md-task { list-style: none; margin-inline-start: -1.2em; }
+  .markdown-preview .md-task-label { display: inline-flex; align-items: baseline; gap: 0.5em; }
+  .markdown-preview .md-task-box { accent-color: var(--accent); }
+  .markdown-preview .md-task-done .md-task-label { color: var(--text-subtle); }
+
+  .md-code { margin: 0.8em 0; overflow: hidden; border-radius: var(--radius-md); background: var(--surface); box-shadow: 0 0 0 1px var(--border); }
+  .md-code-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px 4px 12px; border-bottom: 1px solid var(--border); }
+  .md-code-bar span { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-subtle); }
+  .md-code-bar button {
+    min-height: 28px; padding: 0 8px; border: 0; border-radius: var(--radius-sm); background: none; cursor: pointer;
+    font: inherit; font-size: var(--text-xs); color: var(--text-muted);
+  }
+  .md-code-bar button:hover { background: var(--hover); color: var(--text); }
+  .md-code pre { margin: 0; padding: 12px; overflow-x: auto; white-space: pre; }
+  .md-code code { font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.6; }
+
+  .md-table-frame { margin: 0.8em 0; border-radius: var(--radius-md); }
+  .md-table-wrap { overflow-x: auto; border-radius: var(--radius-md); box-shadow: 0 0 0 1px var(--border); }
+  .md-table-wrap:focus { outline: none; }
+  .md-table-frame:has(> .md-table-wrap:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .md-table { border-collapse: collapse; width: 100%; font-size: var(--text-sm); line-height: 20px; }
+  .md-table th, .md-table td { text-align: start; padding: 8px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  .md-table th { background: var(--surface); color: var(--text-muted); font-weight: var(--font-weight-medium); }
+  .md-table tr:last-child td { border-bottom: 0; }
+  .md-math-display { display: block; overflow-x: auto; margin: 0.6em 0; }
+}
