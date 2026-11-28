@@ -50,25 +50,111 @@ const INVALID_BODY_422: &[u8] = br#"{"detail":[{"type":"dict_type","loc":["body"
 
 // ------------------------------------------------------------------------------- MemoryBackend
 
+/// Ordered key-value pairs extracted directly from a JSON object without `serde_json/preserve_order`.
+struct OrderedEntries(Vec<(String, Value)>);
+
+impl<'de> serde::Deserialize<'de> for OrderedEntries {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = OrderedEntries;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut entries: Vec<(String, Value)> = Vec::new();
+                let mut seen: std::collections::HashMap<String, usize> =
+                    std::collections::HashMap::new();
+                while let Some((k, v)) = map.next_entry::<String, Value>()? {
+                    // Python `json.loads` dict semantics: a duplicate key keeps its first position
+                    // and takes the last value.
+                    if let Some(slot) = seen.get(&k).and_then(|&i| entries.get_mut(i)) {
+                        slot.1 = v;
+                    } else {
+                        seen.insert(k.clone(), entries.len());
+                        entries.push((k, v));
+                    }
+                }
+
+                Ok(OrderedEntries(entries))
+            }
+        }
+        deserializer.deserialize_map(V)
+    }
+}
+
+/// Extract the `"files"` object entries in exact client wire order from raw JSON body bytes.
+fn extract_ordered_files(bytes: &[u8]) -> Option<Vec<(String, Value)>> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum MaybeObj {
+        Obj(OrderedEntries),
+        Other(serde::de::IgnoredAny),
+    }
+    struct TopFiles(Option<Vec<(String, Value)>>);
+    impl<'de> serde::Deserialize<'de> for TopFiles {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            struct V;
+            impl<'de> serde::de::Visitor<'de> for V {
+                type Value = TopFiles;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a JSON object")
+                }
+                fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+                where
+                    A: serde::de::MapAccess<'de>,
+                {
+                    let mut found = None;
+                    while let Some(k) = map.next_key::<String>()? {
+                        if k == "files" {
+                            // JSON last-wins: a later non-object (or null) `"files"` replaces an
+                            // earlier object, exactly as Python's `json.loads` dict does.
+                            found = match map.next_value::<MaybeObj>()? {
+                                MaybeObj::Obj(OrderedEntries(entries)) => Some(entries),
+                                MaybeObj::Other(_) => None,
+                            };
+                        } else {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                    Ok(TopFiles(found))
+                }
+            }
+            deserializer.deserialize_map(V)
+        }
+    }
+    serde_json::from_slice::<TopFiles>(bytes)
+        .ok()
+        .and_then(|t| t.0)
+}
+
 /// In-memory corpus backend matching Python `workspace_files.MemoryBackend`.
 #[derive(Debug, Clone)]
 pub struct MemoryBackend {
     pub original: BTreeMap<String, String>,
     pub files: BTreeMap<String, String>,
+    pub order: Vec<String>,
 }
 
 impl MemoryBackend {
-    /// Validate and construct from the request body's `"files"` field.
-    pub fn from_value(raw: Option<&Value>) -> Result<Self, (u16, &'static str)> {
-        let Some(Value::Object(map)) = raw else {
-            return Err((413, "Choose a diary folder with at most 500 Markdown files"));
-        };
-        if map.len() > MAX_FILES {
+    /// Validate and construct from an ordered list of `(path, value)` entries (preserving client order).
+    pub fn from_ordered(entries: &[(String, Value)]) -> Result<Self, (u16, &'static str)> {
+        if entries.len() > MAX_FILES {
             return Err((413, "Choose a diary folder with at most 500 Markdown files"));
         }
         let mut total: usize = 0;
         let mut files = BTreeMap::new();
-        for (path, val) in map {
+        let mut order = Vec::with_capacity(entries.len());
+        for (path, val) in entries {
             if let Err(msg) = workspace::safe_path(path, false) {
                 return Err((400, msg));
             }
@@ -79,8 +165,12 @@ impl MemoryBackend {
             if len > MAX_FILE {
                 return Err((413, "Markdown file exceeds 512 KiB"));
             }
+            if let Some(prev) = files.insert(path.clone(), text.to_owned()) {
+                total = total.saturating_sub(prev.len());
+            } else {
+                order.push(path.clone());
+            }
             total = total.saturating_add(len);
-            files.insert(path.clone(), text.to_owned());
         }
         if total > MAX_TOTAL {
             return Err((413, "Local diary exceeds 12 MiB; choose a smaller folder"));
@@ -88,7 +178,25 @@ impl MemoryBackend {
         Ok(Self {
             original: files.clone(),
             files,
+            order,
         })
+    }
+
+    /// Validate and construct from the request body's `"files"` field.
+    pub fn from_value(raw: Option<&Value>) -> Result<Self, (u16, &'static str)> {
+        let Some(Value::Object(map)) = raw else {
+            return Err((413, "Choose a diary folder with at most 500 Markdown files"));
+        };
+        let entries: Vec<(String, Value)> =
+            map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        Self::from_ordered(&entries)
+    }
+
+    pub fn ordered_items(&self) -> Vec<(String, String)> {
+        self.order
+            .iter()
+            .filter_map(|p| self.files.get(p).map(|t| (p.clone(), t.clone())))
+            .collect()
     }
 
     pub fn get_text(&self, path: &str) -> Option<&str> {
@@ -97,6 +205,9 @@ impl MemoryBackend {
 
     pub fn put_text(&mut self, path: &str, text: String) -> Result<(), &'static str> {
         workspace::safe_path(path, false)?;
+        if !self.files.contains_key(path) {
+            self.order.push(path.to_owned());
+        }
         self.files.insert(path.to_owned(), text);
         Ok(())
     }
@@ -104,15 +215,17 @@ impl MemoryBackend {
     /// Files that were created or modified during the exchange.
     pub fn changed_files(&self) -> Map<String, Value> {
         let mut out = Map::new();
-        for (path, text) in &self.files {
-            if self.original.get(path) != Some(text) {
-                out.insert(path.clone(), Value::String(text.clone()));
+        for path in &self.order {
+            if let Some(text) = self.files.get(path) {
+                if self.original.get(path) != Some(text) {
+                    out.insert(path.clone(), Value::String(text.clone()));
+                }
             }
         }
         out
     }
 
-    /// Direct children of `dir` ("" is root), matching `MemoryBackend.list_dir`.
+    /// Direct children of `dir` ("" is root), matching `MemoryBackend.list_dir` and preserving client order.
     pub fn list_dir(&self, dir: &str) -> Vec<(String, String, bool)> {
         let trimmed = dir.trim_matches('/');
         let prefix = if trimmed.is_empty() {
@@ -120,8 +233,9 @@ impl MemoryBackend {
         } else {
             format!("{trimmed}/")
         };
-        let mut children: BTreeMap<String, (String, bool)> = BTreeMap::new();
-        for key in self.files.keys() {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut children: Vec<(String, String, bool)> = Vec::new();
+        for key in &self.order {
             if let Some(rest) = key.strip_prefix(&prefix) {
                 if rest.is_empty() {
                     continue;
@@ -131,13 +245,12 @@ impl MemoryBackend {
                     continue;
                 }
                 let is_dir = rest.contains('/');
-                children.insert(name.to_owned(), (format!("{prefix}{name}"), is_dir));
+                if seen.insert(name.to_owned()) {
+                    children.push((name.to_owned(), format!("{prefix}{name}"), is_dir));
+                }
             }
         }
         children
-            .into_iter()
-            .map(|(name, (path, is_dir))| (name, path, is_dir))
-            .collect()
     }
 
     /// True if any diary month already exists in this in-memory corpus.
@@ -178,8 +291,8 @@ impl MemoryBackend {
     }
 }
 
-/// Port of `workspace_files.reference_text(files, query="")`.
-pub fn reference_text(files: &BTreeMap<String, String>, query: &str) -> String {
+/// Port of `workspace_files.reference_text(files, query="")`, preserving caller order on ties.
+pub fn reference_text_ordered(files: &[(String, String)], query: &str) -> String {
     let words: HashSet<String> = match regex::Regex::new(r"\w{3,}") {
         Ok(rx) => rx
             .find_iter(&query.to_lowercase())
@@ -187,12 +300,12 @@ pub fn reference_text(files: &BTreeMap<String, String>, query: &str) -> String {
             .collect(),
         Err(_) => HashSet::new(),
     };
-    let mut items: Vec<(&String, &String, usize)> = files
+    let mut items: Vec<(&str, &str, usize)> = files
         .iter()
         .map(|(p, t)| {
             let low = t.to_lowercase();
             let hits = words.iter().filter(|w| low.contains(w.as_str())).count();
-            (p, t, hits)
+            (p.as_str(), t.as_str(), hits)
         })
         .collect();
     items.sort_by_key(|a| std::cmp::Reverse(a.2));
@@ -208,13 +321,29 @@ pub fn reference_text(files: &BTreeMap<String, String>, query: &str) -> String {
     diary_core::pyconv::slice(&joined, None, Some(16_000))
 }
 
+/// Port of `workspace_files.reference_text(files, query="")`.
+pub fn reference_text(files: &BTreeMap<String, String>, query: &str) -> String {
+    let ordered: Vec<(String, String)> =
+        files.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    reference_text_ordered(&ordered, query)
+}
+
 /// Port of `workspace_files.memory_text(store)` over an in-memory backend.
+/// Filters non-Markdown and hidden files BEFORE taking the first 40 entries (matching
+/// `workspace_files.file_list` + `memory_text`) and preserves client file order.
 pub fn memory_text(backend: &MemoryBackend) -> String {
-    let mut texts: BTreeMap<String, String> = BTreeMap::new();
+    let mut texts: Vec<(String, String)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for folder in ["", "AI Memory", "memory", "Memory", "context", "Context"] {
         let entries = backend.list_dir(folder);
-        for (name, rel, is_dir) in entries.into_iter().take(40) {
-            if is_dir || name.starts_with('.') || !name.to_ascii_lowercase().ends_with(".md") {
+        let visible = entries.into_iter().filter(|(name, _, is_dir)| {
+            !name.is_empty()
+                && !name.contains('/')
+                && !name.starts_with('.')
+                && (*is_dir || name.to_ascii_lowercase().ends_with(".md"))
+        });
+        for (name, rel, is_dir) in visible.take(40) {
+            if is_dir {
                 continue;
             }
             if folder.is_empty()
@@ -227,15 +356,20 @@ pub fn memory_text(backend: &MemoryBackend) -> String {
             }
             if let Some(content) = backend.get_text(&rel) {
                 if !content.is_empty() && content.len() <= MAX_FILE {
-                    texts.insert(rel, diary_core::pyconv::slice(content, None, Some(4000)));
+                    let head = diary_core::pyconv::slice(content, None, Some(4000));
+                    if seen.insert(rel.clone()) {
+                        texts.push((rel, head));
+                    } else if let Some(slot) = texts.iter_mut().find(|(k, _)| k == &rel) {
+                        slot.1 = head;
+                    }
                 }
             }
             if texts.len() >= 8 {
-                return reference_text(&texts, "");
+                return reference_text_ordered(&texts, "");
             }
         }
     }
-    reference_text(&texts, "")
+    reference_text_ordered(&texts, "")
 }
 
 // ------------------------------------------------------------------------------- Store & Journal
@@ -442,11 +576,15 @@ struct ParsedLocal {
     day: NaiveDate,
 }
 
-fn parse_body(body: &Map<String, Value>) -> Result<Option<ParsedLocal>, Box<Response<Body>>> {
-    let backend = match MemoryBackend::from_value(body.get("files")) {
-        Ok(b) => b,
-        Err((status, msg)) => return Err(Box::new(server::detail(status, msg))),
-    };
+fn parse_body(
+    body: &Map<String, Value>,
+    ordered_files: Option<&[(String, Value)]>,
+) -> Result<Option<ParsedLocal>, Box<Response<Body>>> {
+    let backend = match ordered_files {
+        Some(entries) => MemoryBackend::from_ordered(entries),
+        None => MemoryBackend::from_value(body.get("files")),
+    }
+    .map_err(|(status, msg)| Box::new(server::detail(status, msg)))?;
     let message = match body.get("message") {
         Some(Value::String(s))
             if !py::strip(s).is_empty() && s.chars().count() <= MAX_MESSAGE_CHARS =>
@@ -546,12 +684,20 @@ fn local_error_response(e: &ExchangeError) -> Response<Body> {
         ExchangeError::Model(LlmError::EmptyAnswer) => {
             model_failed_response("empty_answer", EMPTY_ANSWER_TEXT)
         }
+        ExchangeError::Context(_) => server::json_response(
+            503,
+            &json!({
+                "error": "Failed to assemble diary context.",
+                "detail": "Failed to assemble diary context.",
+                "code": "contextUnavailable",
+                "saved": false,
+            }),
+        ),
         ExchangeError::Timeout {
             nothing_saved: false,
             ..
         }
-        | ExchangeError::Model(_)
-        | ExchangeError::Context(_) => server::internal_error(),
+        | ExchangeError::Model(_) => server::internal_error(),
     }
 }
 
@@ -581,7 +727,7 @@ async fn execute_local_exchange(
         json!({"type": "status", "text": "Reading diary entries and memory…"}),
         &mut emit,
     );
-    let local_reference = reference_text(&backend.files, message);
+    let local_reference = reference_text_ordered(&backend.ordered_items(), message);
     let mem_text = memory_text(&backend);
     let pipeline = Pipeline {
         templates: setup.templates.clone(),
@@ -897,7 +1043,8 @@ pub async fn handle_front(
         Ok(map) => map,
         Err(resp) => return Some(*resp),
     };
-    let parsed = match parse_body(&body) {
+    let ordered_files = extract_ordered_files(&bytes);
+    let parsed = match parse_body(&body, ordered_files.as_deref()) {
         Ok(Some(p)) => p,
         Ok(None) => return None,
         Err(resp) => return Some(*resp),
@@ -931,11 +1078,13 @@ pub async fn handle_server(
     if app.writers.is_fenced(&uid) {
         return server::decline();
     }
-    let body = match parse_json_object(bytes.as_deref().unwrap_or_default()) {
+    let raw_bytes = bytes.as_deref().unwrap_or_default();
+    let body = match parse_json_object(raw_bytes) {
         Ok(map) => map,
         Err(resp) => return *resp,
     };
-    let parsed = match parse_body(&body) {
+    let ordered_files = extract_ordered_files(raw_bytes);
+    let parsed = match parse_body(&body, ordered_files.as_deref()) {
         Ok(Some(p)) => p,
         Ok(None) => return server::decline(),
         Err(resp) => return *resp,
@@ -1354,5 +1503,99 @@ mod tests {
         assert!(text.contains("\"type\":\"diary\""));
         assert!(text.contains("\"2026-11.md\""));
         assert!(text.contains("\"type\":\"done\""));
+    }
+
+    #[tokio::test]
+    async fn context_error_returns_503_context_unavailable() {
+        let resp = local_error_response(&ExchangeError::Context(
+            diary_core::assembler::ContextError::Store,
+        ));
+        assert_eq!(resp.status().as_u16(), 503);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], "contextUnavailable");
+        assert_eq!(body["saved"], false);
+    }
+
+    #[test]
+    fn memory_text_filters_hidden_and_non_md_before_taking_40() {
+        let mut files = BTreeMap::new();
+        let mut order = Vec::new();
+        for i in 0..45 {
+            let h = format!("AI Memory/.hidden-{i:02}.md");
+            order.push(h.clone());
+            files.insert(h, "secret".into());
+            let t = format!("AI Memory/note-{i:02}.txt");
+            order.push(t.clone());
+            files.insert(t, "ignored".into());
+        }
+        let real = "AI Memory/real-note.md".to_owned();
+        order.push(real.clone());
+        files.insert(real, "important memory".into());
+        let backend = MemoryBackend {
+            original: files.clone(),
+            files,
+            order,
+        };
+        let text = memory_text(&backend);
+        assert!(
+            text.contains("AI Memory/real-note.md") && text.contains("important memory"),
+            "expected real-note.md after filtering >40 hidden/non-md files, got: {text}"
+        );
+        assert!(!text.contains(".hidden-"));
+        assert!(!text.contains(".txt"));
+    }
+
+    #[test]
+    fn client_file_order_preserved_in_reference_and_memory_text() {
+        let raw = br#"{"files":{"AI Memory/z-first.md":"alpha","AI Memory/a-second.md":"beta","z-ref.md":"first ref","a-ref.md":"second ref"},"message":"hello"}"#;
+        let ordered = extract_ordered_files(raw).expect("ordered files");
+        let backend = MemoryBackend::from_ordered(&ordered).unwrap();
+        assert_eq!(
+            backend.order,
+            vec![
+                "AI Memory/z-first.md",
+                "AI Memory/a-second.md",
+                "z-ref.md",
+                "a-ref.md",
+            ]
+        );
+        let mem = memory_text(&backend);
+        let z_pos = mem.find("AI Memory/z-first.md").expect("z-first");
+        let a_pos = mem.find("AI Memory/a-second.md").expect("a-second");
+        assert!(
+            z_pos < a_pos,
+            "expected z-first before a-second in memory_text: {mem}"
+        );
+
+        let ref_txt = reference_text_ordered(&backend.ordered_items(), "unmatchedxyz");
+        let zr_pos = ref_txt.find("z-ref.md").expect("z-ref");
+        let ar_pos = ref_txt.find("a-ref.md").expect("a-ref");
+        assert!(
+            zr_pos < ar_pos,
+            "expected z-ref before a-ref on tie: {ref_txt}"
+        );
+    }
+
+    #[test]
+    fn duplicate_files_keys_follow_python_last_wins() {
+        // A later non-object / null "files" replaces an earlier object.
+        assert!(extract_ordered_files(br#"{"files":{"a.md":"x"},"files":null}"#).is_none());
+        assert!(extract_ordered_files(br#"{"files":{"a.md":"x"},"files":"nope"}"#).is_none());
+        // A later object wins over an earlier non-object.
+        let later = extract_ordered_files(br#"{"files":7,"files":{"b.md":"y"}}"#).expect("later");
+        assert_eq!(later, vec![("b.md".to_owned(), json!("y"))]);
+        // A duplicate path keeps its first position and takes the last value.
+        let dup =
+            extract_ordered_files(br#"{"files":{"z.md":"1","a.md":"2","z.md":"3"}}"#).expect("dup");
+        assert_eq!(
+            dup,
+            vec![
+                ("z.md".to_owned(), json!("3")),
+                ("a.md".to_owned(), json!("2")),
+            ]
+        );
     }
 }
