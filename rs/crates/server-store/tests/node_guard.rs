@@ -69,6 +69,86 @@ fn node_refuses_exactly_what_rust_owns() {
     );
 }
 
+/// sbstndalton/noevia#3163: the switched keys are run through the pinned core guard itself, installed on a
+/// real SQLite connection (node:sqlite, with its TEMP triggers), for every single-key write shape Node uses,
+/// outside and inside exempt(). Every refusal path counts, OWNED_SETTING_KEYS, FRONT_SETTING_KEYS (its own
+/// codes) and the triggers, so a later core that refuses a switched key through any of them fails here.
+/// Controls prove the harness sees a refusal: an always-owned key and a front key are refused.
+#[test]
+fn the_pinned_guard_lets_node_write_every_switched_key() {
+    let Ok(core) = std::env::var("NOEVIA_CORE_CHECKOUT") else {
+        eprintln!("NOEVIA_CORE_CHECKOUT not set: skipped");
+        return;
+    };
+    let module = std::path::Path::new(&core).join("server/rust-auth.cjs");
+    let script = r#"
+      const { DatabaseSync } = require('node:sqlite');
+      const { createRustAuthGuard } = require(process.argv[1]);
+      const keys = JSON.parse(process.argv[2]);
+      const db = new DatabaseSync(':memory:');
+      db.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)');
+      const guard = createRustAuthGuard();
+      guard.install(db);
+      const shapes = [
+        ['insert', (k) => db.prepare('INSERT INTO settings(key, value) VALUES(?, ?)').run(k, '"QA"')],
+        ['replace', (k) => db.prepare('INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)').run(k, '"QA2"')],
+        ['literal', (k) => db.prepare(`REPLACE INTO settings(key, value) VALUES('${k}', ?)`).run('"QA3"')],
+        ['exec', (k) => db.exec(`DELETE FROM settings WHERE key='${k}'`)],
+        ['delete', (k) => db.prepare(`DELETE FROM settings WHERE key='${k}'`).run()],
+      ];
+      const attempt = (k) => {
+        const refused = [];
+        for (const exempt of [false, true]) for (const [how, write] of shapes) {
+          try { exempt ? guard.exempt(() => write(k)) : write(k); }
+          catch (e) { refused.push(`${exempt ? 'exempt ' : ''}${how}: ${e.code || e.message}`); }
+        }
+        return refused;
+      };
+      const out = { switched: {}, owned: attempt('setup_code_hash'), front: attempt('routing_modes_allowed') };
+      for (const k of keys) out.switched[k] = attempt(k);
+      process.stdout.write(JSON.stringify(out));
+    "#;
+    let keys = serde_json::to_string(server_store::SWITCHED_SETTING_KEYS).unwrap();
+    let out = std::process::Command::new("node")
+        .arg("--no-warnings")
+        .arg("-e")
+        .arg(script)
+        .arg(&module)
+        .arg(&keys)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("node runs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).expect("one JSON report");
+    // Controls: an always-owned key is refused outside exempt() only; a front key everywhere.
+    let owned: Vec<&str> = seen["owned"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(owned.len(), 5, "the always-owned control: {owned:?}");
+    assert!(owned.iter().all(|r| !r.starts_with("exempt ")), "{owned:?}");
+    assert_eq!(
+        seen["front"].as_array().unwrap().len(),
+        10,
+        "the front-key control: {}",
+        seen["front"]
+    );
+    for key in server_store::SWITCHED_SETTING_KEYS {
+        let refused = &seen["switched"][key];
+        assert_eq!(
+            refused,
+            &serde_json::json!([]),
+            "core refuses switched settings key {key} ({refused}) while Node still owns the switch-off path"
+        );
+    }
+}
+
 /// Every statement shape that writes an owned table must be recognised by Node's guard, not just
 /// the plain `INSERT INTO t`: WITH ... writes, schema-qualified and quoted names, REPLACE/UPSERT.
 #[test]
