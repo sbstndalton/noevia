@@ -52,7 +52,7 @@ else
     DIARY_MAIN) case "$R:$OLD/$NEW" in 0:-/rust) ;; *) refuse ;; esac ;;
     DIARY_RUST_CONFIG | DIARY_RUST_ANSWER | DIARY_RUST_INDEX) case "$R:$OLD/$NEW" in 0:-/shadow | 0:shadow/on | 1:on/shadow) ;; *) refuse ;; esac ;;
     DIARY_RUST_EMBEDDING | DIARY_RUST_RECOVERY | DIARY_RUST_EXCHANGE) case "$R:$OLD/$NEW" in 0:-/on) ;; *) refuse ;; esac ;;
-    DIARY_RUST_INDEX_SUPPORT | DIARY_RUST_WORKSPACE_OPS | DIARY_RUST_LEGACY_STORAGE | DIARY_RUST_STANDALONE) case "$R:$OLD/$NEW" in 0:-/1 | 1:1/-) ;; *) refuse ;; esac ;;
+    DIARY_RUST_INDEX_SUPPORT | DIARY_RUST_WORKSPACE_OPS | DIARY_RUST_LEGACY_STORAGE | DIARY_RUST_STANDALONE) case "$R:$OLD/$NEW" in 0:-/1) ;; *) refuse ;; esac ;;
     DIARY_RUST_ROUTES) [ "$R" = 0 ] && [ "$OLD" = - ] && routes_ok "$NEW" || refuse ;;
     DIARY_RUST_WRITES)
       if [ "$R" = 0 ]; then
@@ -77,7 +77,7 @@ cval() { docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$DI" | a
 want_rust() { local a i; a=$(cval DIARY_RUST_ANSWER); i=$(cval DIARY_RUST_INDEX)
   { [ "$(cval DIARY_MAIN)" = rust ] || [ "$(cval DIARY_RUST_STANDALONE)" = 1 ] || [ "$a" != - ] || [ "$i" != - ] || [ "$(cval DIARY_RUST_ROUTES)" != - ] || [ "$(cval DIARY_RUST_WRITES)" != - ]; } && echo 1 || echo 0; }
 # The same, judged on the live .env (forward dependency checks of the S3-S5 native switches).
-env_rust() { { [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] || [ "$(env_get "$ENV" DIARY_RUST_ANSWER)" != - ] || [ "$(env_get "$ENV" DIARY_RUST_INDEX)" != - ] \
+env_rust() { { [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] || [ "$(env_get "$ENV" DIARY_RUST_STANDALONE)" = 1 ] || [ "$(env_get "$ENV" DIARY_RUST_ANSWER)" != - ] || [ "$(env_get "$ENV" DIARY_RUST_INDEX)" != - ] \
   || [ "$(env_get "$ENV" DIARY_RUST_ROUTES)" != - ] || [ "$(env_get "$ENV" DIARY_RUST_WRITES)" != - ]; }; }
 rust_procs() { docker top "$DI" -eo pid,args 2>/dev/null | grep -c '[n]oevia-diary' || true; }
 echo "diary switch $KEY: [$OLD] -> [$NEW] dry=${DRY:-0} rollback=$R start $(kit_now)"

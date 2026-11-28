@@ -96,7 +96,7 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
   `NOEVIA_RUST_USAGE_WRITES=1`; `CODE_ENGINE_RELAY_PORT` needs `NOEVIA_RUST_CODE_RELAY=1`; `NOEVIA_RUST_ADMISSION_AUTHORITY` needs
   `NOEVIA_RUST_ADMISSION_LATCH=rust` (a third column names a required value other than `1`): flip the latch first, roll the authority back first;
   `NOEVIA_RUST_CHAT_FENCE` needs `NOEVIA_RUST_TURN_FENCE=1`). A forward `switch.sh` refuses a flip that would leave the
-  dependent on without the required key exactly `1` (`env_dependency_missing:<dependent>><required>`, judged on the `.env` as the full single or
+  dependent on without the required key set to its required value (`env_dependency_missing:<dependent>><required>`, judged on the `.env` as the full single or
   paired flip leaves it), and `check-env-values.sh` refuses such a `.env` for a cutover or host check (`env_values=REFUSED dependencies=[...]`).
   Rollbacks are never blocked (a single-key rollback that leaves a dependent key set prints a `WARN remaining_dependency_gap:` line).
 - **Paired multi-key flips (PB24).** `switch.sh KEY1 NEW1 OLD1 --pair KEY2 NEW2 OLD2 [...]` edits all `.env` and `override.yml` lines, validates the

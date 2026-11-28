@@ -13,5 +13,5 @@ bad=$(kit_env_bad_values "$E" "${KIT_WEB_SWITCHES:-$HERE/web-switches.txt}") || 
 if [ -n "$bad" ]; then echo "env_values=REFUSED keys=[$bad] (a switch value other than the one its row allows or empty; remove the line with rollback-switch.sh, or fix it by hand with the owner)"; exit 1; fi
 # PB23: a switch that is ON needs the switch it depends on (lib.sh kit_switch_requires): names only.
 dep=$(kit_env_dep_gaps "$E") || { echo "env_values_error=env_unreadable"; exit 64; }
-if [ -n "$dep" ]; then echo "env_values=REFUSED dependencies=[$dep] (the first key is on without the second one set to 1; set the required switch first, or remove the dependent line with rollback-switch.sh)"; exit 1; fi
+if [ -n "$dep" ]; then echo "env_values=REFUSED dependencies=[$dep] (the first key is on without the second one set to its required value; set the required switch first, or remove the dependent line with rollback-switch.sh)"; exit 1; fi
 echo "env_values=ok"
