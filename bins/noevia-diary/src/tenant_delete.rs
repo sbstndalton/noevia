@@ -441,6 +441,10 @@ pub async fn handle(
     }
     let uid = raw_uid.to_ascii_lowercase();
     if !front.is_writer(&uid) && !app.writers.is_deleted_natively(&uid) {
+        let app_ev = app.clone();
+        let uid_ev = uid.clone();
+        let _ = tokio::task::spawn_blocking(move || app_ev.legacy_tenants.evict_tenant(&uid_ev))
+            .await;
         return None;
     }
     let gate_guard = match DeleteGate::begin_delete(front, &uid, app.write_wait).await {

@@ -190,21 +190,15 @@ pub fn list_months(store: &Managed, l: &Layout) -> Result<Vec<MonthItem>, ListEr
     if l.daily {
         return Ok(list_daily_months(store, l));
     }
-    let _ = list_monthly_from_entries(std::iter::empty(), l)?;
+    let rx = compile_month_regex(l)?;
     let Ok(entries) = store.list_dir(&join(&[&l.monthly_prefix])) else {
         return Ok(Vec::new());
     };
-    list_monthly_from_entries(entries.iter().map(|e| (e.name.as_str(), e.is_dir)), l)
+    list_monthly_with_regex(entries.iter().map(|e| (e.name.as_str(), e.is_dir)), l, &rx)
 }
 
-/// Pure monthly-filename filter shared by managed and non-managed backends.
-pub(crate) fn list_monthly_from_entries<'a, I>(
-    entries: I,
-    l: &Layout,
-) -> Result<Vec<MonthItem>, ListError>
-where
-    I: IntoIterator<Item = (&'a str, bool)>,
-{
+fn compile_month_regex(l: &Layout) -> Result<regex::Regex, ListError> {
+    // Build the regex as Python does: escape, then replace the escaped fields.
     let fields: [(&str, &str); 4] = [
         ("{year}", "(?P<year>[0-9]{4})"),
         ("{month02}", "(?P<month02>[0-9]{2})"),
@@ -245,9 +239,29 @@ where
             }
         }
     }
-    let Ok(rx) = regex::Regex::new(&format!("^{pattern}{END}")) else {
-        return Err(ListError::Template);
-    };
+    regex::Regex::new(&format!("^{pattern}{END}")).map_err(|_| ListError::Template)
+}
+
+/// Pure monthly-filename filter shared by managed and non-managed backends.
+pub(crate) fn list_monthly_from_entries<'a, I>(
+    entries: I,
+    l: &Layout,
+) -> Result<Vec<MonthItem>, ListError>
+where
+    I: IntoIterator<Item = (&'a str, bool)>,
+{
+    let rx = compile_month_regex(l)?;
+    list_monthly_with_regex(entries, l, &rx)
+}
+
+fn list_monthly_with_regex<'a, I>(
+    entries: I,
+    l: &Layout,
+    rx: &regex::Regex,
+) -> Result<Vec<MonthItem>, ListError>
+where
+    I: IntoIterator<Item = (&'a str, bool)>,
+{
     let mut months: Vec<MonthItem> = Vec::new();
     let mut seen: Vec<(u32, u32)> = Vec::new();
     for (entry_name, is_dir) in entries {
