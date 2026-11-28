@@ -242,6 +242,13 @@ pub fn address(v: &Value) -> Result<String, Refusal> {
 pub fn machine<'a>(s: &'a Value, id: &str) -> Option<&'a Value> {
     s["machines"].as_array()?.iter().find(|m| m["id"] == id)
 }
+/// Formats an assignment port as JavaScript template literals `${port}` do (e.g. `8080.0` -> `"8080"`).
+pub fn format_port(v: &Value) -> String {
+    match v.as_f64() {
+        Some(n) if n.is_finite() => js_json::number_to_string(n),
+        _ => text(v),
+    }
+}
 pub fn assignment(s: &Value, service: &str) -> Value {
     s["assignments"]
         .get(service)
@@ -261,7 +268,7 @@ pub fn target(s: &Value, role: &str) -> Value {
     let Some(m) = a["machine"].as_str().and_then(|id| machine(s, id)) else {
         return Value::Null;
     };
-    let mut t = json!({"role":role,"service":service,"machine":{"id":m["id"],"name":m["name"],"address":m["address"]},"port":a["port"],"model":a["model"],"baseUrl":format!("{}:{}",m["address"].as_str().unwrap_or_default(),a["port"])});
+    let mut t = json!({"role":role,"service":service,"machine":{"id":m["id"],"name":m["name"],"address":m["address"]},"port":a["port"],"model":a["model"],"baseUrl":format!("{}:{}",m["address"].as_str().unwrap_or_default(),format_port(&a["port"]))});
     if a["needsConfirm"] == true {
         t["needsConfirm"] = true.into()
     }

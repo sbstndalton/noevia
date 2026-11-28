@@ -152,6 +152,10 @@ fn native_plan(
 /// `NOEVIA_RUST_TASK_FACTS=1`: the flag as features.cjs answers it (the stored setting is read here; Browser
 /// mode's Playwright check is Node's, so only with `NOEVIA_RUST_BROWSER=1` and an external engine does the
 /// engine stand for it; otherwise Node is asked), and ownership as the front's own switches say. `None`: ask Node.
+///
+/// Flip gate: ownership is read from this process's own `NOEVIA_RUST_BROWSER` (and always-native Code),
+/// not Node's `frontOwns()`. When enabling `NOEVIA_RUST_TASK_FACTS=1`, both the Rust front and Node
+/// must agree on `NOEVIA_RUST_BROWSER` so neither process answers under a split env.
 fn native_facts(app: &App, surface: Surface, admin: bool) -> Option<Facts> {
     // Area cw: the Code flag is always the front's own (Node runs no Code task and is never asked
     // for it); Browser's stays behind `NOEVIA_RUST_TASK_FACTS=1`.
@@ -575,5 +579,108 @@ mod tests {
             native_plan(Surface::Browser, false, true, true).map(|p| (p.0, p.1)),
             Some((Feature::BrowserExecutor, true))
         );
+    }
+
+    fn test_app(
+        data_dir: &std::path::Path,
+        task_facts: bool,
+        rust_browser: bool,
+        browser_engine: Option<&str>,
+        browser_feature: Option<&str>,
+    ) -> Arc<App> {
+        let data = data_dir.to_string_lossy().into_owned();
+        let config = crate::config::Config::from_lookup(|k| match k {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(data.clone()),
+            "NOEVIA_RUST_TASK_FACTS" if task_facts => Some("1".into()),
+            "NOEVIA_RUST_BROWSER" if rust_browser => Some("1".into()),
+            "NOEVIA_BROWSER_ENGINE" => browser_engine.map(str::to_owned),
+            "NOEVIA_FEATURE_BROWSER_EXECUTOR" => browser_feature.map(str::to_owned),
+            "NOEVIA_FEATURE_CODE_HARNESS" => Some("true".into()),
+            _ => None,
+        })
+        .unwrap();
+        App::new(config)
+    }
+
+    #[test]
+    fn native_facts_gates_browser_on_task_facts_rust_browser_and_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let db =
+            server_store::rusqlite::Connection::open(server_store::db_path(dir.path())).unwrap();
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))
+        .unwrap();
+
+        // Switch off: Browser always asks Node even when NOEVIA_RUST_BROWSER=1 + engine are set.
+        // Code is always native (area cw).
+        let off = test_app(
+            dir.path(),
+            false,
+            true,
+            Some("http://127.0.0.1:9222"),
+            Some("true"),
+        );
+        assert!(native_facts(&off, Surface::Browser, false).is_none());
+        assert!(native_facts(&off, Surface::Browser, true).is_none());
+        assert!(matches!(
+            native_facts(&off, Surface::Code, false),
+            Some(Facts::Member)
+        ));
+        assert!(matches!(
+            native_facts(&off, Surface::Code, true),
+            Some(Facts::Front)
+        ));
+
+        // Engine set without NOEVIA_RUST_BROWSER=1: Node owns Browser -> must ask Node (None).
+        let engine_only = test_app(
+            dir.path(),
+            true,
+            false,
+            Some("http://127.0.0.1:9222"),
+            Some("true"),
+        );
+        assert!(native_facts(&engine_only, Surface::Browser, false).is_none());
+        assert!(native_facts(&engine_only, Surface::Browser, true).is_none());
+
+        // NOEVIA_RUST_BROWSER=1 without engine: must ask Node (None).
+        let no_engine = test_app(dir.path(), true, true, None, Some("true"));
+        assert!(native_facts(&no_engine, Surface::Browser, false).is_none());
+        assert!(native_facts(&no_engine, Surface::Browser, true).is_none());
+
+        // All three set, feature enabled: member -> Member, admin -> Front.
+        let browser_on = test_app(
+            dir.path(),
+            true,
+            true,
+            Some("http://127.0.0.1:9222"),
+            Some("true"),
+        );
+        assert!(matches!(
+            native_facts(&browser_on, Surface::Browser, false),
+            Some(Facts::Member)
+        ));
+        assert!(matches!(
+            native_facts(&browser_on, Surface::Browser, true),
+            Some(Facts::Front)
+        ));
+
+        // All three set, feature disabled: Off for both member and admin.
+        let browser_off = test_app(
+            dir.path(),
+            true,
+            true,
+            Some("http://127.0.0.1:9222"),
+            Some("false"),
+        );
+        assert!(matches!(
+            native_facts(&browser_off, Surface::Browser, false),
+            Some(Facts::Off)
+        ));
+        assert!(matches!(
+            native_facts(&browser_off, Surface::Browser, true),
+            Some(Facts::Off)
+        ));
     }
 }

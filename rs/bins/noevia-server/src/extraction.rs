@@ -42,6 +42,8 @@ pub struct HttpEngine {
     rt: tokio::runtime::Handle,
     client: reqwest::Client,
     data_dir: Option<PathBuf>,
+    identity: Option<Arc<crate::identity::IdentityLayer>>,
+    store: Arc<Mutex<Option<Arc<server_store::Store>>>>,
     ranges: Mutex<Option<Cached<Ranges>>>,
     caps: Mutex<Option<Cached<Option<OcrCaps>>>>,
     waits: Vec<Duration>,
@@ -82,6 +84,22 @@ fn liveness_from_env() -> (Duration, u32) {
 
 impl HttpEngine {
     pub fn new(rt: tokio::runtime::Handle, data_dir: Option<PathBuf>) -> Option<Arc<Self>> {
+        Self::build(rt, data_dir, None)
+    }
+
+    pub(crate) fn new_with_identity(
+        rt: tokio::runtime::Handle,
+        data_dir: Option<PathBuf>,
+        identity: Arc<crate::identity::IdentityLayer>,
+    ) -> Option<Arc<Self>> {
+        Self::build(rt, data_dir, Some(identity))
+    }
+
+    fn build(
+        rt: tokio::runtime::Handle,
+        data_dir: Option<PathBuf>,
+        identity: Option<Arc<crate::identity::IdentityLayer>>,
+    ) -> Option<Arc<Self>> {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
@@ -91,6 +109,8 @@ impl HttpEngine {
             rt,
             client,
             data_dir,
+            identity,
+            store: Arc::new(Mutex::new(None)),
             ranges: Mutex::new(None),
             caps: Mutex::new(None),
             waits: vec![Duration::from_secs(5), Duration::from_secs(15)],
@@ -104,6 +124,8 @@ impl HttpEngine {
             rt: self.rt.clone(),
             client: self.client.clone(),
             data_dir: self.data_dir.clone(),
+            identity: self.identity.clone(),
+            store: Arc::clone(&self.store),
             ranges: Mutex::new(None),
             caps: Mutex::new(None),
             waits: self.waits.clone(),
@@ -144,7 +166,7 @@ impl HttpEngine {
     /// to the environment's worker, noevia#2614).
     fn route(&self, kind: &str) -> Result<Option<(String, bool)>, ()> {
         if let Some(url) = match self.data_dir.as_deref() {
-            Some(d) => machine_url(d, kind)?,
+            Some(d) => self.machine_url(d, kind)?,
             None => None,
         } {
             return Ok(Some((url, true)));
@@ -377,28 +399,52 @@ fn machines_error() -> EngineError {
     }
 }
 
-/// inference-machines.cjs `urlFor(service)` from the saved state.
-/// `Ok(None)`: nothing assigned (or no `cowork.db` yet); `Err`: the store cannot be read.
-fn machine_url(data_dir: &Path, kind: &str) -> Result<Option<String>, ()> {
-    match std::fs::metadata(data_dir.join(server_store::DB_FILE)) {
-        Ok(m) if m.is_file() => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        // A store that cannot be looked at is unreadable (the native registry core asks fails closed too).
-        _ => return Err(()),
+impl HttpEngine {
+    /// inference-machines.cjs `urlFor(service)` from the saved state, reusing the shared store
+    /// handle instead of re-opening `cowork.db` on every extraction.
+    /// `Ok(None)`: nothing assigned (or no `cowork.db` yet); `Err`: the store cannot be read.
+    fn machine_url(&self, data_dir: &Path, kind: &str) -> Result<Option<String>, ()> {
+        let store = match &self.identity {
+            Some(identity) => match identity.store_blocking() {
+                Ok(s) => s,
+                Err(server_store::StoreError::Missing) => {
+                    return match std::fs::metadata(data_dir.join(server_store::DB_FILE)) {
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                        _ => Err(()),
+                    };
+                }
+                Err(_) => return Err(()),
+            },
+            None => {
+                let mut slot = self.store.lock().map_err(|_| ())?;
+                if let Some(s) = slot.as_ref() {
+                    Arc::clone(s)
+                } else {
+                    match std::fs::metadata(data_dir.join(server_store::DB_FILE)) {
+                        Ok(m) if m.is_file() => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                        // A store that cannot be looked at is unreadable (the native registry core asks fails closed too).
+                        _ => return Err(()),
+                    }
+                    let opened = Arc::new(server_store::Store::open(data_dir).map_err(|_| ())?);
+                    *slot = Some(Arc::clone(&opened));
+                    opened
+                }
+            }
+        };
+        let raw: Option<String> = store
+            .read(|r| {
+                r.row(
+                    // As the registry core asks reads it (machine_service.rs read_row): a value stored
+                    // as another type is its text, not an unreadable store.
+                    "SELECT CAST(value AS TEXT) FROM settings WHERE key='inference:machines'",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .map_err(|_| ())?;
+        Ok(raw.and_then(|raw| assigned_url(&raw, kind)))
     }
-    let store = server_store::Store::open(data_dir).map_err(|_| ())?;
-    let raw: Option<String> = store
-        .read(|r| {
-            r.row(
-                // As the registry core asks reads it (machine_service.rs read_row): a value stored
-                // as another type is its text, not an unreadable store.
-                "SELECT CAST(value AS TEXT) FROM settings WHERE key='inference:machines'",
-                [],
-                |row| row.get(0),
-            )
-        })
-        .map_err(|_| ())?;
-    Ok(raw.and_then(|raw| assigned_url(&raw, kind)))
 }
 
 /// The saved state's address for `kind`, if one is assigned.

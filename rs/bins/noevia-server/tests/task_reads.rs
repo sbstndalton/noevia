@@ -100,6 +100,10 @@ struct Front {
 }
 
 async fn front(with_node: bool) -> Front {
+    front_with_env(with_node, &[]).await
+}
+
+async fn front_with_env(with_node: bool, extra: &[(&str, &str)]) -> Front {
     let node = node().await;
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().to_path_buf();
@@ -127,6 +131,9 @@ async fn front(with_node: bool) -> Front {
     env.insert("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into());
     // Area cw: the Code flag is the front's own (features.codeHarness, read here); Node is not asked.
     env.insert("NOEVIA_FEATURE_CODE_HARNESS", "true".into());
+    for (k, v) in extra {
+        env.insert(*k, (*v).into());
+    }
     let mut app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     Arc::get_mut(&mut app).unwrap().storage_child =
         Some(env!("CARGO_BIN_EXE_noevia-server").into());
@@ -434,4 +441,55 @@ async fn the_browser_writes_stay_with_node_and_the_code_actions_are_the_front_s(
     ] {
         assert_ne!(f.call(m, &p).await.0, 502, "{m} {p}: the front's");
     }
+}
+
+#[tokio::test]
+async fn browser_native_facts_requires_rust_browser_switch_alongside_engine() {
+    // NOEVIA_RUST_TASK_FACTS=1 + NOEVIA_BROWSER_ENGINE set, but NOEVIA_RUST_BROWSER unset:
+    // Node still runs Browser, so a member must get Node's enabled:false (404), NOT native Member (403).
+    let node_browser = front_with_env(
+        true,
+        &[
+            ("NOEVIA_RUST_TASK_FACTS", "1"),
+            ("NOEVIA_BROWSER_ENGINE", "http://127.0.0.1:9222"),
+            ("NOEVIA_FEATURE_BROWSER_EXECUTOR", "true"),
+        ],
+    )
+    .await;
+    node_browser.set_role("member");
+    node_browser.set_node(200, json!({"enabled": false}));
+    let (s, v) = node_browser.call("GET", "/api/projects/p1/browser").await;
+    assert_eq!(
+        s, 404,
+        "Node's enabled:false must win when NOEVIA_RUST_BROWSER is unset: {v}"
+    );
+    assert_eq!(
+        node_browser.node.seen.lock().unwrap().len(),
+        1,
+        "must ask Node when NOEVIA_RUST_BROWSER is unset"
+    );
+
+    // With NOEVIA_RUST_BROWSER=1 as well: native facts answer directly without asking Node.
+    let rust_browser = front_with_env(
+        true,
+        &[
+            ("NOEVIA_RUST_TASK_FACTS", "1"),
+            ("NOEVIA_RUST_BROWSER", "1"),
+            ("NOEVIA_BROWSER_ENGINE", "http://127.0.0.1:9222"),
+            ("NOEVIA_FEATURE_BROWSER_EXECUTOR", "true"),
+        ],
+    )
+    .await;
+    rust_browser.set_role("member");
+    rust_browser.set_node(500, json!({"error": "Node should not be asked"}));
+    let (s, v) = rust_browser.call("GET", "/api/projects/p1/browser").await;
+    assert_eq!(
+        s, 403,
+        "native Browser facts answer Member (403) when both switches and engine are set: {v}"
+    );
+    assert_eq!(
+        rust_browser.node.seen.lock().unwrap().len(),
+        0,
+        "must not ask Node when NOEVIA_RUST_TASK_FACTS=1, NOEVIA_RUST_BROWSER=1 and engine are set"
+    );
 }

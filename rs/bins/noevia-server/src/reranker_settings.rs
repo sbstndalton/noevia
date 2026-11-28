@@ -773,4 +773,58 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn engine_origins_treats_default_ports_and_ipv6_as_node_does() {
+        let shared = |rerank: &str, engine_key: &str, engine_url: &str| {
+            let env: Environment = [
+                ("NOEVIA_FEATURE_RAG_RERANK".into(), "1".into()),
+                ("RERANK_BACKEND".into(), "llamacpp".into()),
+                ("RERANK_BASE_URL".into(), rerank.into()),
+                (engine_key.into(), engine_url.into()),
+            ]
+            .into_iter()
+            .collect();
+            rerank_target(&env)
+        };
+
+        // Default-port equivalence: http://x:80 == http://x and https://x:443 == https://x.
+        let http_80 = shared(
+            "http://synthetic-engine:80/v1",
+            "INFERENCE_BASE_URL",
+            "http://synthetic-engine",
+        );
+        assert!(http_80.shared);
+        assert!(!http_80.enabled);
+        assert_eq!(http_80.reason, Some(SHARED_REASON));
+
+        let https_443 = shared(
+            "https://synthetic-engine:443",
+            "MODEL_MANAGER_BASE_URL",
+            "https://synthetic-engine/models",
+        );
+        assert!(https_443.shared);
+        assert!(!https_443.enabled);
+
+        // Non-default port is a distinct origin.
+        let diff_port = shared(
+            "http://synthetic-engine:8080",
+            "INFERENCE_BASE_URL",
+            "http://synthetic-engine",
+        );
+        assert!(!diff_port.shared);
+        assert!(diff_port.enabled);
+
+        // IPv6 canonicalization, default port stripping, and case-insensitivity in engineOrigins.
+        for (rerank, engine) in [
+            ("http://[0:0:0:0:0:0:0:1]:8000/v1", "http://[::1]:8000"),
+            ("http://[::1]:80", "http://[::1]"),
+            ("http://[FD00::1]:8000", "http://[fd00::1]:8000"),
+        ] {
+            let target = shared(rerank, "LEMONADE_BASE_URL", engine);
+            assert!(target.shared, "{rerank} vs {engine}");
+            assert!(!target.enabled, "{rerank} vs {engine}");
+            assert_eq!(target.reason, Some(SHARED_REASON), "{rerank} vs {engine}");
+        }
+    }
 }

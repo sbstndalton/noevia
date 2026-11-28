@@ -161,7 +161,9 @@ pub struct Config {
     /// Browser tasks in the front (browser_routes.rs, `NOEVIA_RUST_BROWSER=1`).
     pub browser: crate::browser_routes::Settings,
     /// Task facts answered here instead of on Node's loopback bridge (task_routes.rs,
-    /// `NOEVIA_RUST_TASK_FACTS=1`); unset, every facts question goes to Node.
+    /// `NOEVIA_RUST_TASK_FACTS=1`); unset, Browser facts go to Node (Code is always native).
+    /// Flip gate: ownership is read from the front's own `NOEVIA_RUST_BROWSER`, not Node's
+    /// `frontOwns()`, so both processes must agree on `NOEVIA_RUST_BROWSER` when this is enabled.
     pub task_facts: bool,
     /// The Offline Wikipedia tools in the front (kiwix_tools.rs, `NOEVIA_RUST_KIWIX_TOOLS=1`).
     pub kiwix: crate::kiwix_tools::Settings,

@@ -8,7 +8,9 @@
 //! `fixtures/document-workers-node.v1.json`: core `document-workers.cjs` `resolve` / `assigned` /
 //! `configured` over SYNTHETIC `inference:machines` rows and environments, with core's reference registry
 //! as `urlFor` (recorded on the N5 builder by the recorder, from noevia-core origin/main df93c62).
-use noevia_server::document_workers::{native, read, Kind, Unavailable, Workers, SWITCH};
+use noevia_server::document_workers::{
+    native, read, read_app, read_from_reader, read_from_store, Kind, Unavailable, Workers, SWITCH,
+};
 use serde_json::Value;
 
 fn fixture() -> Value {
@@ -107,4 +109,116 @@ fn the_switch_is_off_unless_set_to_one() {
     if std::env::var(SWITCH).as_deref() != Ok("1") {
         assert!(native(None).is_none(), "unset: core answers, as today");
     }
+}
+
+const NODE_SCHEMA: &str =
+    include_str!("../../../crates/server-store/tests/fixtures/node-schema.sql");
+
+#[test]
+fn read_over_real_cowork_db_settings_row_and_reused_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = server_store::rusqlite::Connection::open(server_store::db_path(dir.path())).unwrap();
+    db.execute_batch(NODE_SCHEMA).unwrap();
+
+    // Valid cowork.db with no inference:machines row yet -> nothing assigned, env fallback applies.
+    let empty = read(Some(dir.path())).expect("valid cowork.db with no machines row");
+    assert_eq!(empty.assigned(Kind::Ocr), None);
+    assert_eq!(empty.assigned(Kind::Documents), None);
+    let fallback = empty.resolve_with(Kind::Ocr, |k| {
+        (k == "OCR_BASE_URL").then(|| "http://env-ocr:9999".into())
+    });
+    assert_eq!(fallback.url.as_deref(), Some("http://env-ocr:9999"));
+    assert!(!fallback.machine);
+
+    // Real inference:machines row with integer and float-formatted ports.
+    db.execute(
+        "INSERT INTO settings(key, value) VALUES('inference:machines', ?1)",
+        [r#"{"version":1,"machines":[{"id":"m1","name":"Worker","address":"http://192.168.1.20"}],"assignments":{"ocr":{"machine":"m1","port":8081},"documents":{"machine":"m1","port":8080.0}}}"#],
+    )
+    .unwrap();
+
+    let from_path = read(Some(dir.path())).expect("read from real settings row");
+    assert_eq!(
+        from_path.assigned(Kind::Ocr).as_deref(),
+        Some("http://192.168.1.20:8081")
+    );
+    assert_eq!(
+        from_path.assigned(Kind::Documents).as_deref(),
+        Some("http://192.168.1.20:8080")
+    );
+    let resolved = from_path.resolve_with(Kind::Documents, |_| Some("http://ignored".into()));
+    assert_eq!(resolved.url.as_deref(), Some("http://192.168.1.20:8080"));
+    assert!(resolved.machine);
+    assert!(resolved.configured());
+
+    // Reusing an open Store handle / Reader / App sees the row and live updates without re-opening.
+    let store = server_store::Store::open(dir.path()).unwrap();
+    let from_store = read_from_store(&store).unwrap();
+    assert_eq!(
+        from_store.assigned(Kind::Documents).as_deref(),
+        Some("http://192.168.1.20:8080")
+    );
+    let from_reader = store.read(|r| Ok(read_from_reader(r).unwrap())).unwrap();
+    assert_eq!(
+        from_reader.assigned(Kind::Ocr).as_deref(),
+        Some("http://192.168.1.20:8081")
+    );
+
+    let data = dir.path().to_string_lossy().into_owned();
+    let config = noevia_server::config::Config::from_lookup(|k| match k {
+        "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+        "UI_DATA_DIR" => Some(data.clone()),
+        _ => None,
+    })
+    .unwrap();
+    let app = noevia_server::App::new(config);
+    assert_eq!(
+        read_app(&app).unwrap().assigned(Kind::Documents).as_deref(),
+        Some("http://192.168.1.20:8080")
+    );
+
+    // Update the row; reused handles observe the change without re-opening the database.
+    db.execute(
+        "UPDATE settings SET value = ?1 WHERE key = 'inference:machines'",
+        [r#"{"version":1,"machines":[{"id":"m1","name":"Worker","address":"http://192.168.1.20"}],"assignments":{"ocr":{"machine":"m1","port":8090}}}"#],
+    )
+    .unwrap();
+    assert_eq!(
+        read_from_store(&store)
+            .unwrap()
+            .assigned(Kind::Ocr)
+            .as_deref(),
+        Some("http://192.168.1.20:8090")
+    );
+    assert_eq!(
+        read_from_store(&store).unwrap().assigned(Kind::Documents),
+        None
+    );
+    assert_eq!(
+        read_app(&app).unwrap().assigned(Kind::Ocr).as_deref(),
+        Some("http://192.168.1.20:8090")
+    );
+}
+
+#[test]
+fn cowork_db_without_settings_table_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    // Valid SQLite database file with no settings table yet -> fail closed (Unavailable),
+    // never silently fall back to local environment URLs.
+    let db = server_store::rusqlite::Connection::open(server_store::db_path(dir.path())).unwrap();
+    db.execute("CREATE TABLE unrelated(id INTEGER PRIMARY KEY)", [])
+        .unwrap();
+    drop(db);
+
+    assert_eq!(read(Some(dir.path())).err(), Some(Unavailable));
+
+    let data = dir.path().to_string_lossy().into_owned();
+    let config = noevia_server::config::Config::from_lookup(|k| match k {
+        "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+        "UI_DATA_DIR" => Some(data.clone()),
+        _ => None,
+    })
+    .unwrap();
+    let app = noevia_server::App::new(config);
+    assert_eq!(read_app(&app).err(), Some(Unavailable));
 }

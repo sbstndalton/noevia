@@ -702,31 +702,34 @@ pub(crate) async fn public_view(
             .identity
             .store_blocking()
             .map_err(|_| unavailable())?;
-        let (registry_state, dec_backend, sens_backend, sens_machine, tune_results) = store
-            .read(|r| {
-                let raw_machines = r.row(
-                    "SELECT CAST(value AS TEXT) FROM settings WHERE key=?1",
-                    [registry::KEY],
-                    |row| row.get::<_, String>(0),
-                )?;
-                let state = registry::state(raw_machines.as_deref());
-                let ds = DecisionState::new(DecisionEnv::from_lookup(&env));
-                let dec_b = ds.backend(r)?;
-                let sens_b = ds.sensitivity_backend(r)?;
-                let sens_m = crate::decision_settings_routes::machine_url_for(r, "sensitivity")?;
-                let tune_raw = r.row(
-                    "SELECT CAST(value AS TEXT) FROM settings WHERE key=?1",
-                    ["inference:machineTune"],
-                    |row| row.get::<_, String>(0),
-                )?;
-                let tune_list = tune_raw
-                    .as_deref()
-                    .and_then(registry::parse_json)
-                    .and_then(|v| v.get("results").and_then(Value::as_array).cloned())
-                    .unwrap_or_default();
-                Ok((state, dec_b, sens_b, sens_m, tune_list))
-            })
-            .map_err(|_| unavailable())?;
+        let (registry_state, workers, dec_backend, sens_backend, sens_machine, tune_results) =
+            store
+                .read(|r| {
+                    let raw_machines = r.row(
+                        "SELECT CAST(value AS TEXT) FROM settings WHERE key=?1",
+                        [registry::KEY],
+                        |row| row.get::<_, String>(0),
+                    )?;
+                    let state = registry::state(raw_machines.as_deref());
+                    let workers = document_workers::Workers::from_raw(raw_machines.as_deref());
+                    let ds = DecisionState::new(DecisionEnv::from_lookup(&env));
+                    let dec_b = ds.backend(r)?;
+                    let sens_b = ds.sensitivity_backend(r)?;
+                    let sens_m =
+                        crate::decision_settings_routes::machine_url_for(r, "sensitivity")?;
+                    let tune_raw = r.row(
+                        "SELECT CAST(value AS TEXT) FROM settings WHERE key=?1",
+                        ["inference:machineTune"],
+                        |row| row.get::<_, String>(0),
+                    )?;
+                    let tune_list = tune_raw
+                        .as_deref()
+                        .and_then(registry::parse_json)
+                        .and_then(|v| v.get("results").and_then(Value::as_array).cloned())
+                        .unwrap_or_default();
+                    Ok((state, workers, dec_b, sens_b, sens_m, tune_list))
+                })
+                .map_err(|_| unavailable())?;
 
         let mut effective: HashMap<String, Option<String>> = HashMap::new();
         let mut auth_headers: HashMap<String, Vec<(String, String)>> = HashMap::new();
@@ -754,9 +757,7 @@ pub(crate) async fn public_view(
         }
         effective.insert("sensitivity".into(), sens_url);
 
-        // ocr & documents
-        let workers = document_workers::read(app_clone.config.data_dir.as_deref())
-            .map_err(|_| unavailable())?;
+        // ocr & documents (reused from the store snapshot above)
         effective.insert(
             "ocr".into(),
             workers

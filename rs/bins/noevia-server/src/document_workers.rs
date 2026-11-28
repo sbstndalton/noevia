@@ -89,8 +89,64 @@ pub fn native(data_dir: Option<&Path>) -> Option<Result<Workers, Unavailable>> {
     enabled().then(|| read(data_dir))
 }
 
+/// Reads the machines row from an open SQLite [`server_store::Reader`].
+///
+/// Fails closed with [`Unavailable`] if the query fails (for example, a missing `settings` table
+/// or a NULL value), matching `machine_service::read_row` so callers never fall back to local
+/// environment URLs on an unreadable or partially migrated database.
+pub fn read_from_reader(reader: &server_store::Reader<'_>) -> Result<Workers, Unavailable> {
+    let raw: Option<String> = reader
+        .row(
+            "SELECT CAST(value AS TEXT) FROM settings WHERE key=?1",
+            [registry::KEY],
+            |row| row.get(0),
+        )
+        .map_err(|_| Unavailable)?;
+    Ok(Workers::from_raw(raw.as_deref()))
+}
+
+/// Reads the machines row through an already-open [`server_store::Store`] handle.
+pub fn read_from_store(store: &server_store::Store) -> Result<Workers, Unavailable> {
+    store
+        .read(|r| {
+            r.row(
+                "SELECT CAST(value AS TEXT) FROM settings WHERE key=?1",
+                [registry::KEY],
+                |row| row.get::<_, String>(0),
+            )
+        })
+        .map(|raw| Workers::from_raw(raw.as_deref()))
+        .map_err(|_| Unavailable)
+}
+
+/// Reads the machines row through `app`'s shared read-only store handle (`app.identity`), avoiding
+/// re-opening `cowork.db` on every call.
+///
+/// No `data_dir` or no `cowork.db` file yet reads as nothing assigned; an existing database without
+/// a `settings` table or otherwise unreadable fails closed with [`Unavailable`].
+pub fn read_app(app: &crate::App) -> Result<Workers, Unavailable> {
+    let Some(dir) = app.config.data_dir.as_deref() else {
+        return Ok(Workers::from_raw(None));
+    };
+    match app.identity.store_blocking() {
+        Ok(store) => read_from_store(&store),
+        Err(server_store::StoreError::Missing) => {
+            match std::fs::metadata(dir.join(server_store::DB_FILE)) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Workers::from_raw(None)),
+                _ => Err(Unavailable),
+            }
+        }
+        Err(_) => Err(Unavailable),
+    }
+}
+
 /// Reads the machines row from the store under `data_dir` (no store, or no `cowork.db` yet: nothing
-/// assigned). `Err` when the store exists but cannot be read.
+/// assigned). `Err(Unavailable)` when `cowork.db` exists but cannot be read or lacks the expected
+/// schema (`settings` table) or stores a NULL value — intentionally fail closed so callers never
+/// silently fall back to local environment URLs.
+///
+/// Prefer [`read_app`], [`read_from_store`], or [`read_from_reader`] when a shared store handle is
+/// already available.
 pub fn read(data_dir: Option<&Path>) -> Result<Workers, Unavailable> {
     let Some(dir) = data_dir else {
         return Ok(Workers::from_raw(None));
@@ -101,16 +157,7 @@ pub fn read(data_dir: Option<&Path>) -> Result<Workers, Unavailable> {
         _ => return Err(Unavailable),
     }
     let store = server_store::Store::open(dir).map_err(|_| Unavailable)?;
-    let raw: Option<String> = store
-        .read(|r| {
-            r.row(
-                "SELECT CAST(value AS TEXT) FROM settings WHERE key=?1",
-                [registry::KEY],
-                |row| row.get(0),
-            )
-        })
-        .map_err(|_| Unavailable)?;
-    Ok(Workers::from_raw(raw.as_deref()))
+    read_from_store(&store)
 }
 
 impl Workers {
@@ -126,7 +173,11 @@ impl Workers {
     pub fn assigned(&self, kind: Kind) -> Option<String> {
         let a = registry::assignment(&self.state, kind.service());
         let m = registry::machine(&self.state, &registry::text(&a["machine"]))?;
-        Some(format!("{}:{}", registry::text(&m["address"]), a["port"]))
+        Some(format!(
+            "{}:{}",
+            registry::text(&m["address"]),
+            registry::format_port(&a["port"])
+        ))
     }
 
     /// core `resolve(kind)` with the environment read through `env`.
@@ -146,5 +197,41 @@ impl Workers {
     /// [`Self::resolve_with`] over the process environment.
     pub fn resolve(&self, kind: Kind) -> Resolved {
         self.resolve_with(kind, |key| std::env::var(key).ok())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn assigned_formats_float_valued_integer_port_without_dot_zero() {
+        let workers = Workers {
+            state: json!({
+                "version": 1,
+                "machines": [{"id": "m1", "name": "Worker", "address": "http://192.168.1.20"}],
+                "assignments": {
+                    "ocr": {"machine": "m1", "port": 8080.0},
+                    "documents": {"machine": "m1", "port": 5001.0}
+                }
+            }),
+        };
+        assert_eq!(
+            workers.assigned(Kind::Ocr).as_deref(),
+            Some("http://192.168.1.20:8080")
+        );
+        assert_eq!(
+            workers.assigned(Kind::Documents).as_deref(),
+            Some("http://192.168.1.20:5001")
+        );
+
+        let from_raw = Workers::from_raw(Some(
+            r#"{"version":1,"machines":[{"id":"m1","name":"Worker","address":"http://192.168.1.20"}],"assignments":{"ocr":{"machine":"m1","port":8080.0}}}"#,
+        ));
+        assert_eq!(
+            from_raw.assigned(Kind::Ocr).as_deref(),
+            Some("http://192.168.1.20:8080")
+        );
     }
 }

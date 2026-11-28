@@ -191,6 +191,11 @@ fn inapp_body_fits(name: &str, arguments: &JValue) -> bool {
 /// capability token's claims), or `None` to leave the call to core's server: another tool, an account
 /// core's `runAs` would refuse or that is disabled, a project read that fails, or an answer the port
 /// does not word as core does ([`server_projects::file_read::inapp_result`]).
+/// Whether `name` is one of the in-app project file read tools [`inapp_answer`] handles.
+pub fn is_inapp_tool(name: &str) -> bool {
+    matches!(name, "project_list_files" | "project_read_file")
+}
+
 pub fn inapp_answer(
     data_dir: &Path,
     uid: &str,
@@ -201,7 +206,7 @@ pub fn inapp_answer(
 ) -> Option<JValue> {
     // core's verifyToken refuses a token over 4 096 characters (a 401): a long id is core's. The
     // token carries the id JSON-escaped, so the escaped length is what counts.
-    if !matches!(name, "project_list_files" | "project_read_file")
+    if !is_inapp_tool(name)
         || uid.is_empty()
         || uid.len() > 200
         || pid.is_some_and(|p| json_len(p) > 2048)

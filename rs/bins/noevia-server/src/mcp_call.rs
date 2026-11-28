@@ -285,6 +285,12 @@ pub trait Backend: Send + Sync {
     ) -> Option<String>;
     /// Whether a directory server's address is still a public host.
     fn url_public(&self, url: &str) -> impl Future<Output = bool> + Send;
+    /// Whether this backend's in-app storage tool hook is enabled for `name` (sbstndalton/noevia#3034).
+    /// When false, a storage-named call during an active server cooldown returns the cooldown
+    /// response immediately without entering the in-app hooks.
+    fn claims_storage_tool(&self, name: &str) -> bool {
+        own_storage_tool(name)
+    }
     /// Track R14: the in-app server's result for one of its project write tools, answered by this
     /// front (inapp_writes.rs, behind NOEVIA_RUST_INAPP_WRITES), or `None`: then [`Backend::inapp_read`]
     /// is asked, and the server as before. `uid`/`pid`/`target` are what the call's token carries.
@@ -517,10 +523,12 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
             ""
         }
     );
-    // noevia#3003: the server-wide back-off of the in-process server does not hold its storage
-    // tools; the front's storage hook claims them first, and only another tool is refused.
+    // noevia#3003 / noevia#3034: the server-wide back-off of the in-process server does not hold
+    // its storage tools when the front's storage hook is active; when disabled, return the cooldown
+    // immediately without entering any in-app hook.
+    let claims_storage = inapp.is_some() && b.claims_storage_tool(name);
     let cooling = limited(limits, |l| l.remaining(&rate_key, b.now_ms()));
-    if cooling > 0.0 && !(inapp.is_some() && own_storage_tool(name)) {
+    if cooling > 0.0 && !claims_storage {
         return Answer::plain(tool_rate_limit::cooling_down_text(name, cooling));
     }
     let native = match &inapp {
@@ -536,6 +544,9 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
             .await
         {
             Some(answer) => Some(answer),
+            // During cooldown only a claimed storage tool may proceed; never schedule a project read
+            // when the storage hook declined the call (noevia#3034).
+            None if cooling > 0.0 => None,
             None => {
                 b.inapp_read(uid, pid.as_deref(), name, &req.arguments)
                     .await
@@ -546,7 +557,7 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
     // noevia#2858: an answer the front made for one of its storage tools is never read as the
     // server's rate limit. Its error texts repeat the person's file names (a "Rate limit notes.md"
     // that already exists), and the back-off key of the in-process server is server-wide.
-    let own_storage = native.is_some() && own_storage_tool(name);
+    let own_storage = native.is_some() && claims_storage;
     if cooling > 0.0 && !own_storage {
         return Answer::plain(tool_rate_limit::cooling_down_text(name, cooling));
     }
@@ -753,6 +764,18 @@ impl Backend for AppBackend {
         crate::identity::now_ms() as f64
     }
 
+    fn claims_storage_tool(&self, name: &str) -> bool {
+        #[cfg(feature = "rust-storage-browse")]
+        {
+            crate::storage_tools_call::enabled() && crate::storage_tools_call::is_tool(name)
+        }
+        #[cfg(not(feature = "rust-storage-browse"))]
+        {
+            let _ = name;
+            false
+        }
+    }
+
     async fn inapp_write(
         &self,
         uid: &str,
@@ -838,7 +861,9 @@ impl Backend for AppBackend {
         name: &str,
         arguments: &JValue,
     ) -> Option<JValue> {
-        if !crate::project_file_read::inapp_enabled() {
+        if !crate::project_file_read::inapp_enabled()
+            || !crate::project_file_read::is_inapp_tool(name)
+        {
             return None;
         }
         let data = self.app.config.data_dir.clone()?;

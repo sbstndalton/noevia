@@ -949,6 +949,13 @@ impl App {
             ),
             #[cfg(feature = "rust-storage-browse")]
             storage_writes: server_storage_reads::admission::Admission::default(),
+            extraction: tokio::runtime::Handle::try_current().ok().and_then(|rt| {
+                extraction::HttpEngine::new_with_identity(
+                    rt,
+                    config.data_dir.clone(),
+                    Arc::clone(&identity),
+                )
+            }),
             identity,
             writes,
             accounts,
@@ -975,9 +982,6 @@ impl App {
                 .as_ref()
                 .map(|engine| Arc::new(stats_routes::StatsLayer::new(Arc::clone(engine)))),
             routing_files,
-            extraction: tokio::runtime::Handle::try_current()
-                .ok()
-                .and_then(|rt| extraction::HttpEngine::new(rt, config.data_dir.clone())),
             plugin_directory: plugin_directory_routes::Directory::new(
                 config.plugin_directory.clone(),
             ),

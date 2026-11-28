@@ -277,13 +277,19 @@ pub(crate) async fn facts(app: &Arc<App>, admin: bool) -> Option<JValue> {
             }
         };
 
-        // 3. Decision + sensitivity settings (SQLite + env; fail-closed if store unreadable)
+        // 3. Decision + sensitivity + document workers in one shared-store read snapshot
         let decision_state = DecisionState::new(DecisionEnv::from_lookup(&env));
-        let described = app_clone
+        let (described, workers) = app_clone
             .identity
             .store_blocking()
             .ok()?
-            .read(|r| decision_state.describe(r))
+            .read(|r| {
+                let described = decision_state.describe(r)?;
+                let workers = document_workers::read_from_reader(r).map_err(|_| {
+                    server_store::StoreError::NotReady("machines store unavailable".into())
+                })?;
+                Ok((described, workers))
+            })
             .ok()?;
 
         let dec = described.get("decision");
@@ -320,8 +326,7 @@ pub(crate) async fn facts(app: &Arc<App>, admin: bool) -> Option<JValue> {
             ),
         ]);
 
-        // 4. Document workers (OCR + Docling; fail-closed if machines store unreadable)
-        let workers = document_workers::read(app_clone.config.data_dir.as_deref()).ok()?;
+        // 4. Document workers (OCR + Docling; read from the shared store snapshot above)
         let ocr = trimmed_non_empty(env("OCR_BASE_URL").as_deref()).is_some()
             || workers.assigned(WorkerKind::Ocr).is_some();
         let documents = trimmed_non_empty(env("DOCLING_BASE_URL").as_deref()).is_some()

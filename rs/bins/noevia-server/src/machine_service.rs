@@ -628,12 +628,29 @@ async fn operation(app: &Arc<App>, body: Value) -> Result<Value, registry::Refus
             }
             let a = registry::assignment(&s, &registry::text(&body["service"]));
             registry::machine(&s, &registry::text(&a["machine"]))
-                .map(|m| Value::from(format!("{}:{}", registry::text(&m["address"]), a["port"])))
+                .map(|m| {
+                    Value::from(format!(
+                        "{}:{}",
+                        registry::text(&m["address"]),
+                        registry::format_port(&a["port"])
+                    ))
+                })
                 .unwrap_or(Value::Null)
         }
         "rerankTarget" => {
             let a = registry::assignment(&s, "reranker");
-            registry::machine(&s,&registry::text(&a["machine"])).map(|m|json!({"url":format!("{}:{}",registry::text(&m["address"]),a["port"]),"protocol":a["protocol"]})).unwrap_or(Value::Null)
+            registry::machine(&s, &registry::text(&a["machine"]))
+                .map(|m| {
+                    json!({
+                        "url": format!(
+                            "{}:{}",
+                            registry::text(&m["address"]),
+                            registry::format_port(&a["port"])
+                        ),
+                        "protocol": a["protocol"]
+                    })
+                })
+                .unwrap_or(Value::Null)
         }
         "rerankProtocol" => s["assignments"]["reranker"]["protocol"].clone(),
         _ => {
@@ -1918,5 +1935,69 @@ mod read_bound_tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(read(&app).await.is_ok(), "reads recover once lock clears");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn url_for_and_targets_drop_trailing_dot_zero_on_float_ports() {
+        assert_eq!(registry::format_port(&json!(8080.0)), "8080");
+        assert_eq!(registry::format_port(&json!(8080)), "8080");
+        assert_eq!(registry::format_port(&json!(-0.0)), "0");
+        assert_eq!(registry::format_port(&json!(1e21)), "1e+21");
+
+        // Direct float-valued port inside a serde_json::Value state (not normalized by machine_json).
+        let float_state = json!({
+            "version": 1,
+            "machines": [{"id": "m1", "name": "Worker", "address": "http://192.168.1.20"}],
+            "assignments": {
+                "chatFast": {"machine": "m1", "port": 8080.0, "model": "qwen"}
+            }
+        });
+        assert_eq!(
+            registry::target(&float_state, "fast")["baseUrl"],
+            json!("http://192.168.1.20:8080")
+        );
+
+        // End-to-end through query() over a real cowork.db row containing float-formatted ports.
+        let dir = tempfile::tempdir().unwrap();
+        let db =
+            server_store::rusqlite::Connection::open(server_store::db_path(dir.path())).unwrap();
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))
+        .unwrap();
+        db.execute(
+            "INSERT INTO settings(key, value) VALUES(?1, ?2)",
+            [
+                registry::KEY,
+                r#"{"version":1,"machines":[{"id":"m1","name":"Worker","address":"http://192.168.1.20"}],"assignments":{"ocr":{"machine":"m1","port":8080.0},"documents":{"machine":"m1","port":5001.0},"reranker":{"machine":"m1","port":9000.0,"protocol":"tei"}}}"#,
+            ],
+        )
+        .unwrap();
+        let data = dir.path().to_string_lossy().into_owned();
+        let config = crate::config::Config::from_lookup(|k| match k {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(data.clone()),
+            _ => None,
+        })
+        .unwrap();
+        let app = App::new(config);
+        assert_eq!(
+            operation(&app, json!({"op": "urlFor", "service": "ocr"}))
+                .await
+                .unwrap(),
+            json!("http://192.168.1.20:8080")
+        );
+        assert_eq!(
+            operation(&app, json!({"op": "urlFor", "service": "documents"}))
+                .await
+                .unwrap(),
+            json!("http://192.168.1.20:5001")
+        );
+        assert_eq!(
+            operation(&app, json!({"op": "rerankTarget"}))
+                .await
+                .unwrap(),
+            json!({"url": "http://192.168.1.20:9000", "protocol": "tei"})
+        );
     }
 }

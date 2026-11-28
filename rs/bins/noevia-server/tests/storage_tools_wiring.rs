@@ -298,6 +298,123 @@ mod rate_limit {
         assert!(other.text.contains("rate limiting"), "{}", other.text);
     }
 
+    /// A backend with the storage hook disabled or declining: any call to `inapp_read` or `call`
+    /// panics, proving the cooldown returns immediately without scheduling a project read or
+    /// calling the downstream tool server (sbstndalton/noevia#3034).
+    struct UnclaimedStorage {
+        claims: bool,
+    }
+
+    impl Backend for UnclaimedStorage {
+        fn now_ms(&self) -> f64 {
+            1_700_000_000_000.0
+        }
+        async fn servers(&self) -> Vec<ServerSpec> {
+            Fake(DONE).servers().await
+        }
+        async fn key_headers(&self, _: &str, _: &str) -> Credential<Vec<(String, String)>> {
+            Credential::Absent
+        }
+        async fn oauth_session(&self, _: &str, _: &str, _: Option<&str>) -> Credential<Session> {
+            Credential::Absent
+        }
+        async fn reject(&self, _: &str, _: &str, _: &str) {}
+        async fn directory_headers(&self, _: &str) -> Vec<(String, String)> {
+            Vec::new()
+        }
+        fn static_token(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn internal_token(
+            &self,
+            _: Option<&str>,
+            _: Option<&str>,
+            _: bool,
+            _: Option<&str>,
+        ) -> Option<String> {
+            Some("qa-synthetic-token".into())
+        }
+        async fn url_public(&self, _: &str) -> bool {
+            true
+        }
+        fn claims_storage_tool(&self, name: &str) -> bool {
+            self.claims && noevia_server::storage_tools_call::is_tool(name)
+        }
+        async fn inapp_write(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: &str,
+            _: &JValue,
+            _: Option<&str>,
+            _: bool,
+        ) -> Option<JValue> {
+            assert!(
+                self.claims,
+                "disabled storage hook must return cooldown before entering inapp_write"
+            );
+            None
+        }
+        async fn inapp_read(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: &str,
+            _: &JValue,
+        ) -> Option<JValue> {
+            panic!("unclaimed storage call during cooldown must not schedule a project read");
+        }
+        async fn call(
+            &self,
+            _: &ServerSpec,
+            _: &[(String, String)],
+            _: &str,
+            _: &JValue,
+        ) -> Result<JValue, Failed> {
+            panic!("unclaimed storage call during cooldown must not call the downstream server");
+        }
+    }
+
+    #[tokio::test]
+    async fn disabled_or_unclaimed_storage_call_returns_cooldown_immediately() {
+        // sbstndalton/noevia#3034: when the storage hook is disabled (or declines), an active
+        // shared cooldown returns immediately without scheduling a project read or calling downstream.
+        let limits = Mutex::new(RateLimit::default());
+        let first = execute(
+            &Fake(EXISTS),
+            &limits,
+            &request(QA_A, "project_create_file"),
+        )
+        .await;
+        assert!(
+            first.text.contains("rate limited by its provider"),
+            "{}",
+            first.text
+        );
+
+        // 1. Storage hook disabled (`NOEVIA_RUST_STORAGE_TOOLS` off): returns before inapp_write,
+        //    inapp_read, or downstream call.
+        for tool in ["storage_read_file", "storage_write_file"] {
+            let resp = execute(
+                &UnclaimedStorage { claims: false },
+                &limits,
+                &request(QA_B, tool),
+            )
+            .await;
+            assert!(resp.text.contains("rate limiting"), "{tool}: {}", resp.text);
+        }
+
+        // 2. Storage hook enabled but declines (`inapp_write` returns None): returns cooldown
+        //    before scheduling `inapp_read` or calling the downstream server.
+        let resp = execute(
+            &UnclaimedStorage { claims: true },
+            &limits,
+            &request(QA_B, "storage_read_file"),
+        )
+        .await;
+        assert!(resp.text.contains("rate limiting"), "{}", resp.text);
+    }
+
     #[tokio::test]
     async fn a_storage_answer_ends_no_back_off_other_tools_earned() {
         // A back-off that has run out but still counts its strikes (the next 429 waits longer).

@@ -121,8 +121,23 @@ impl Snapshot {
     pub fn effective_env_json(&self) -> String {
         reranker_settings::effective_env_json(&self.env)
     }
-    /// rerank-settings.cjs's fingerprint: the revision, environment, choice and source. Each read
-    /// re-reads the store; a changed fingerprint is a change (its onChange).
+    /// The `/v1/reranker/settings` JSON payload for this snapshot (`env`, `view`, `revision`).
+    pub fn internal_json(&self) -> String {
+        format!(
+            "{{\"env\":{},\"view\":{},\"revision\":{}}}",
+            self.effective_env_json(),
+            self.view.json(),
+            quote(&units(&self.revision))
+        )
+    }
+    /// SHA-256 change-detection fingerprint over `[revision, env, view.choice, view.source]`.
+    ///
+    /// `env` is serialized via [`Self::effective_env_json`] in sorted `BTreeMap` key order
+    /// (including `RERANK_API_KEY` and preserving lone UTF-16 surrogates via `v8_json::quote`).
+    /// Because `/v1/reranker/settings` emits that same `env` JSON via [`Self::internal_json`],
+    /// this hash is byte-equal to Node `rerank-settings.cjs`'s `JSON.stringify([revision, env,
+    /// view.choice, view.source])` fingerprint for standard string env keys (including across a
+    /// `NOEVIA_RUST_RERANK_READ` flip).
     pub fn fingerprint(&self) -> String {
         let choice = self
             .view
@@ -150,11 +165,12 @@ impl Snapshot {
 pub fn read(app: &App, installed: Option<&[InstalledModel]>) -> Result<Snapshot, StoreError> {
     app.identity.store_blocking()?.read(|r| {
         let settings = load(r, app.config.reranker.0.clone())?;
-        // As `internal`: the revision and the settings come from one reader snapshot.
+        // The reader transaction pins configuration and generation to one SQLite snapshot.
         let generation = setting(r, "rerank:revision")?.unwrap_or_else(|| "0".into());
         let generation = generation
             .parse::<u64>()
             .map_err(|_| StoreError::NotOwned("invalid reranker revision".into()))?;
+        // Retain the private client protocol shape; the generation is shared, never App-local.
         Ok(Snapshot {
             revision: format!("00000000000000000000000000000000:{generation}"),
             env: settings.effective_env(),
@@ -172,22 +188,7 @@ pub fn read_if_enabled(
 
 pub async fn internal(app: Arc<App>, installed: Option<Vec<InstalledModel>>) -> Response<Body> {
     let result = tokio::task::spawn_blocking(move || {
-        app.identity.store_blocking()?.read(|r| {
-            let settings = load(r, app.config.reranker.0.clone())?;
-            // The reader transaction pins configuration and generation to one SQLite snapshot.
-            let generation = setting(r, "rerank:revision")?.unwrap_or_else(|| "0".into());
-            let generation = generation
-                .parse::<u64>()
-                .map_err(|_| StoreError::NotOwned("invalid reranker revision".into()))?;
-            // Retain the private client protocol shape; the generation is shared, never App-local.
-            let revision = format!("00000000000000000000000000000000:{generation}");
-            Ok(format!(
-                "{{\"env\":{},\"view\":{},\"revision\":{}}}",
-                settings.effective_env_json(),
-                settings.view_json(installed.as_deref()),
-                quote(&units(&revision))
-            ))
-        })
+        read(&app, installed.as_deref()).map(|snapshot| snapshot.internal_json())
     })
     .await;
     match result {
@@ -461,6 +462,65 @@ mod tests {
         let snap_fffd = tokio::task::spawn_blocking(move || read(&app_read3, None)).await??;
         assert_ne!(fp_d800, snap_fffd.fingerprint());
         assert_ne!(snap_d801.fingerprint(), snap_fffd.fingerprint());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn internal_response_shares_snapshot_and_matches_node_fingerprint_order(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let db = server_store::rusqlite::Connection::open(server_store::db_path(dir.path()))?;
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))?;
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES('rerank:revision','7')",
+            [],
+        )?;
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES(?1,?2)",
+            [reranker_settings::KEY, r#"{"enabled":true,"choice":"tei"}"#],
+        )?;
+        let data = dir.path().to_string_lossy().into_owned();
+        let config = crate::config::Config::from_lookup(|k| match k {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(data.clone()),
+            "RERANK_BACKEND" => Some("tei".into()),
+            "RERANK_BASE_URL" => Some("http://synthetic-rerank:8080".into()),
+            "RERANK_API_KEY" => Some("synthetic-key".into()),
+            _ => None,
+        })?;
+        let app = App::new(config);
+
+        let resp = internal(Arc::clone(&app), None).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let http_text = String::from_utf8(
+            axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+                .await?
+                .to_vec(),
+        )?;
+
+        let app_read = Arc::clone(&app);
+        let snap = tokio::task::spawn_blocking(move || read(&app_read, None)).await??;
+        assert_eq!(snap.revision, "00000000000000000000000000000000:7");
+        assert_eq!(http_text, snap.internal_json());
+
+        // Emulate Node rerank-settings.cjs: parse internal JSON (preserving object key order),
+        // then sha256(JSON.stringify([value.revision, value.env, value.view.choice, value.view.source])).
+        let parsed: Value = serde_json::from_str(&http_text)?;
+        let view = parsed.get("view").ok_or("missing view")?;
+        let node_tuple = format!(
+            "[{},{},{},{}]",
+            parsed.get("revision").ok_or("missing revision")?,
+            parsed.get("env").ok_or("missing env")?,
+            view.get("choice").ok_or("missing choice")?,
+            view.get("source").ok_or("missing source")?,
+        );
+        let node_fp: String = sha2::Sha256::digest(node_tuple)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(snap.fingerprint(), node_fp);
         Ok(())
     }
 }
