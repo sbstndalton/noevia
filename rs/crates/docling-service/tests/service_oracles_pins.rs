@@ -1,38 +1,35 @@
-//! tools/service-oracles.sh provisions the oracle sources on build hosts (noevia#3104); it must
-//! fetch exactly the archives the CI workflow fetches, so a pin moved in one place fails here.
+//! tools/service-oracles.sh provisions the oracle sources on build hosts (noevia#3104). Since the
+//! monorepo consolidation it exports them from this repo's own history (the former noevia-services
+//! commits are ancestors of main), so it must pin exactly these commits and subdirectory trees, and
+//! never fetch them: a pin moved in one place fails here. tools/test-service-oracles.sh checks the
+//! trees against the history itself (a checkout synced without .git cannot).
 #![allow(clippy::panic, clippy::indexing_slicing)]
 use std::collections::BTreeSet;
 
 const SCRIPT: &str = include_str!("../../../tools/service-oracles.sh");
-const WORKFLOW: &str = include_str!("../../../.github/workflows/ci.yml");
-const ARCHIVE: &str = "https://codeload.github.com/sbstndalton/noevia-services/tar.gz/";
 
-/// (commit, archive sha256) for every services archive the workflow downloads.
-fn workflow_pins(workflow: &str) -> BTreeSet<(String, String)> {
-    let lines: Vec<&str> = workflow.lines().collect();
-    let mut pins = BTreeSet::new();
-    for (at, line) in lines.iter().enumerate() {
-        let Some((_, rest)) = line.split_once(ARCHIVE) else {
-            continue;
-        };
-        let commit: String = rest.chars().take_while(char::is_ascii_hexdigit).collect();
-        let check = lines.get(at + 1).copied().unwrap_or("");
-        let sha = check
-            .trim_start()
-            .strip_prefix("echo '")
-            .map(|s| {
-                s.chars()
-                    .take_while(char::is_ascii_hexdigit)
-                    .collect::<String>()
-            })
-            .unwrap_or_else(|| panic!("no sha256 check after the {commit} download"));
-        pins.insert((commit, sha));
-    }
-    pins
-}
+/// (name, commit, subdirectory tree, subdirectory, variable): the docling and laya oracles.
+const PINS: [(&str, &str, &str, &str, &str); 2] = [
+    (
+        "docling",
+        "bbed9b8a5af9f66ea3133fd8ee5495013d11d6c7",
+        "2d8248aeed521bab5b607ebbe0b8f187dcd6d12a",
+        "docling",
+        "NOEVIA_DOCLING_REFERENCE",
+    ),
+    (
+        "laya",
+        "920d57d82d8f4c817760255cff602e15ccc64448",
+        "db6f860df278e7d1eb2e45dd1a98872a756794fd",
+        "laya",
+        "NOEVIA_LAYA_REFERENCE",
+    ),
+];
 
-/// (commit, archive sha256) for every entry of the script's ORACLES list.
-fn script_pins(script: &str) -> BTreeSet<(String, String)> {
+type Pin = (String, String, String, String, String);
+
+/// Every entry of the script's ORACLES list.
+fn script_pins(script: &str) -> BTreeSet<Pin> {
     let (_, list) = script
         .split_once("ORACLES=(\n")
         .unwrap_or_else(|| panic!("ORACLES list missing"));
@@ -41,55 +38,74 @@ fn script_pins(script: &str) -> BTreeSet<(String, String)> {
         .unwrap_or_else(|| panic!("ORACLES list unterminated"));
     list.lines()
         .map(|line| {
-            let fields: Vec<&str> = line.trim().trim_matches('"').split_whitespace().collect();
-            assert_eq!(fields.len(), 5, "bad ORACLES entry: {line}");
-            (fields[1].to_owned(), fields[2].to_owned())
+            let f: Vec<&str> = line.trim().trim_matches('"').split_whitespace().collect();
+            assert_eq!(f.len(), 5, "bad ORACLES entry: {line}");
+            (
+                f[0].to_owned(),
+                f[1].to_owned(),
+                f[2].to_owned(),
+                f[3].to_owned(),
+                f[4].to_owned(),
+            )
         })
         .collect()
 }
 
-/// Archives only the CI docling job reads (the retired extraction policy and the engine half,
-/// DOCLING_EXTRACT_ORACLE / DOCLING_ENGINE_DIR); build hosts do not provision them.
-const CI_ONLY: [(&str, &str); 2] = [
-    (
-        "53b30a6a30a81690f3508b4b8dbe02ed616e4f34",
-        "9e128f2204b1b1e9d3a1ad06916c6bd93b8e2a83b64104b0b42b0e4c5ebe9f06",
-    ),
-    (
-        "35b90f04b4964d550c21dd4fab80c06c50513fcf",
-        "39e63210788c75f5fdc5e8630000215f94fc56124b8065e127bc59ed54f6bce4",
-    ),
-];
+fn expected() -> BTreeSet<Pin> {
+    PINS.iter()
+        .map(|&(n, c, t, d, v)| {
+            (
+                n.to_owned(),
+                c.to_owned(),
+                t.to_owned(),
+                d.to_owned(),
+                v.to_owned(),
+            )
+        })
+        .collect()
+}
 
 #[test]
-fn host_provisioning_fetches_exactly_the_ci_pins() {
-    let workflow = workflow_pins(WORKFLOW);
-    assert_eq!(
-        workflow.len(),
-        4,
-        "expected the docling, laya, retired policy and engine archives: {workflow:?}"
-    );
-    for (commit, sha) in &workflow {
-        assert_eq!(commit.len(), 40, "{commit}");
-        assert_eq!(sha.len(), 64, "{sha}");
+fn host_provisioning_pins_exactly_these_commits_and_trees() {
+    for (_, commit, tree, _, _) in PINS {
+        for id in [commit, tree] {
+            assert!(
+                id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{id}"
+            );
+        }
     }
-    let mut expected = script_pins(SCRIPT);
-    assert_eq!(expected.len(), 2, "the script provisions docling and laya");
-    for (commit, sha) in CI_ONLY {
-        assert!(
-            expected.insert((commit.to_owned(), sha.to_owned())),
-            "{commit} is both CI-only and provisioned"
-        );
+    assert_eq!(script_pins(SCRIPT), expected());
+}
+
+#[test]
+fn the_sources_come_from_local_history_not_the_network() {
+    for word in [
+        "codeload",
+        "noevia-services",
+        "curl",
+        "wget",
+        "NOEVIA_READ_TOKEN",
+        "Authorization",
+    ] {
+        assert!(!SCRIPT.contains(word), "service-oracles.sh mentions {word}");
     }
-    assert_eq!(expected, workflow);
+    for needle in [
+        "merge-base --is-ancestor \"$commit\" HEAD",
+        "rev-parse --verify --quiet \"$commit:$dir\"",
+        "[ \"$got\" = \"$tree\" ]",
+        "git -C \"$repo\" archive --format=tar --prefix=\"$dir/\" \"$tree\"",
+    ] {
+        assert!(SCRIPT.contains(needle), "service-oracles.sh lost: {needle}");
+    }
 }
 
 #[test]
 fn a_moved_pin_is_caught() {
-    let moved = WORKFLOW.replacen(
-        "bbed9b8a5af9f66ea3133fd8ee5495013d11d6c7",
-        "0000000000000000000000000000000000000000",
-        1,
-    );
-    assert_ne!(script_pins(SCRIPT), workflow_pins(&moved));
+    for (_, commit, tree, _, _) in PINS {
+        for id in [commit, tree] {
+            let moved = SCRIPT.replacen(id, "0000000000000000000000000000000000000000", 1);
+            assert_ne!(script_pins(&moved), expected(), "{id}");
+        }
+    }
 }

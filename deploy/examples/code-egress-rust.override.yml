@@ -35,7 +35,6 @@ services:
       # Relative to the first compose file (unchanged by the repo split: deploy/ stays in noevia).
       context: ./deploy/egress-proxy
       target: native-control
-      secrets: [gh_read]
     # Tagged separately from the web release (per-service versioning).
     image: cowork-egress-rs:${EGRESS_RS_VERSION:-local}
     command: ["--native-control-v1"]
@@ -84,9 +83,3 @@ services:
         read_only: false
         bind:
           create_host_path: false
-
-# Image builds fetch the private noevia-rs pin through the BuildKit secret gh_read: the host's read-only token file,
-# referenced by path (never an ARG or ENV). Absent, `config` still renders; a build needing it then fails clearly.
-secrets:
-  gh_read:
-    file: ${NOEVIA_READ_TOKEN_FILE:-${HOME}/.config/noevia/github-read-token}

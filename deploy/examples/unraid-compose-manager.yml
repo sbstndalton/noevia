@@ -101,7 +101,6 @@ services:
     build:
       context: ${COWORK_SOURCE_DIR:?Set COWORK_SOURCE_DIR}
       dockerfile: noevia/build/web.Dockerfile
-      secrets: [gh_read]
     image: cowork-web:${COWORK_VERSION:-local}
     restart: unless-stopped
     ports:
@@ -272,12 +271,6 @@ services:
     tmpfs:
       - /tmp:size=536870912,mode=1777
     networks: [ocr]
-
-# Image builds fetch the private noevia-rs pin through the BuildKit secret gh_read: the host's read-only token file,
-# referenced by path (never an ARG or ENV). Absent, `config` still renders; a build needing it then fails clearly.
-secrets:
-  gh_read:
-    file: ${NOEVIA_READ_TOKEN_FILE:-${HOME}/.config/noevia/github-read-token}
 
 networks:
   laya:

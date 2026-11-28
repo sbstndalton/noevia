@@ -59,14 +59,22 @@ Kept on purpose (rollback only): `assemble-release.sh` still downloads the split
 re-assembles a commit from before the consolidation (its lock has no `NOEVIA_LAYOUT`), and a monorepo commit from
 before phase 2 still builds its sidecars with the `gh_read` secret. `deploy/tools/lib/gh-read.sh` stays for those.
 
-## Not yet moved (cutover work)
+## Cutover housekeeping (phase 3)
+
+- The Compose files (`compose.yaml`, `deploy/examples/code-egress-rust.override.yml`,
+  `deploy/examples/unraid-compose-manager.yml`) no longer declare the `gh_read` build secret: no monorepo
+  Dockerfile mounts it, so `docker compose build` needs no token file. A release tree assembled from an older commit
+  carries that commit's own Compose files, secret included.
+- `.github/workflows/assemble-mains.yml`, `deploy/tools/check-mains-assemble.sh` and its test are deleted: there are
+  no split-repo mains to pair. A pre-consolidation rollback branch keeps its own copies.
+- `rs/tools/service-oracles.sh` (the docling and laya oracle sources for the build hosts) exports its pinned former
+  services commits from this repo's history with `git archive`, after checking that each is an ancestor of `HEAD` and
+  that its subdirectory is the pinned git tree; it reads no token and downloads nothing.
+  `rs/tools/test-service-oracles.sh` checks it against a full clone.
+
+## Not yet moved
 
 - The former repositories' workflows are kept, inactive, under `web/.github/`, `core/.github/`,
-  `services/.github/` and `rs/.github/` (GitHub runs only the root `.github/workflows/`; some of them still name
-  codeload). They are ported to root workflows with path filters, then deleted.
-- `.github/workflows/assemble-mains.yml` (four mains) is retired: no schedule, and `check-mains-assemble.sh` exits
-  at once in the monorepo layout. Delete both with the former repositories.
-- `compose.yaml`, `deploy/examples/code-egress-rust.override.yml` and `deploy/examples/unraid-compose-manager.yml` still
-  declare the `gh_read` build secret; no monorepo Dockerfile mounts it any more, but `docker compose build web` /
-  `egress-rs` still checks that the declared secret file exists until those compose declarations are dropped in a
-  compose clean-up.
+  `services/.github/` and `rs/.github/` (GitHub runs only the root `.github/workflows/`; they still check out or
+  download the former repositories with `NOEVIA_READ_TOKEN`). They are ported to root workflows with path filters,
+  then deleted. Until then the Rust workspace's suites run on the build hosts (`cargo test --locked` from `rs/`).
