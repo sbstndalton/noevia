@@ -21,9 +21,9 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
 | `rollback-diary.sh <backup-dir> [--keep-switches] [--restore\|--restore-force]` | `diary-<id>/rollback-diary.sh` | `DRY=1 bash rollback-diary.sh <backup-dir>`, then without `DRY` (a DRY run never restores) |
 | `backup-diary.sh` | (none: the GO asked for it, #2635) | `DRY=1 bash backup-diary.sh`, then `bash backup-diary.sh`; its last line names the backup |
 | `manifest-compare.sh <backup-dir>` | `diary-<id>/manifest-compare.sh` | exit 0: only expected changes, the backup still counts; exit 4: user data changed since it (take a new one with `backup-diary.sh`); exit 3: something unexplained; exit 5: both; exit 1: no conclusion |
-| `check-env-values.sh <env-file>` | (none: #3208) | `bash check-env-values.sh <.env>`; exit 0 when every web and Diary switch in it is empty or a value its `web-switches.txt` / `diary-switches.txt` row allows (#3251) and no switch is on without the one it needs, 1 (names the keys, never a value) otherwise, 64 on unusable input |
+| `check-env-values.sh <env-file> [compose-file ...]` | (none: #3208) | `bash check-env-values.sh <.env>` (#3214: also reads the shell and the Compose files, see below); exit 0 when every web and Diary switch in it is empty or a value its `web-switches.txt` / `diary-switches.txt` row allows (#3251) and no switch is on without the one it needs, 1 (names the keys, never a value) otherwise, 64 on unusable input |
 | `check-switch-rows.sh <release-tree>` | (none: the A3 reviewer's one-liner, #2808) | `bash check-switch-rows.sh <assembled tree>`; CI runs it on the tree of `release/versions.lock` ("Assembled release"). Exit 0: every row is read on its side; 1: a row is refused and named |
-| `check-env-held.sh <env-file>` | (none: #3200) | `bash check-env-held.sh <the .env a cutover or host check is about to deploy>`; exit 0 clean, 1 when it carries a held switch (named, never its value), 64 unusable input. `switch.sh` runs the same check itself |
+| `check-env-held.sh <env-file> [compose-file ...]` | (none: #3200) | `bash check-env-held.sh <the .env a cutover or host check is about to deploy>` (#3214: run it in the shell that runs Compose); exit 0 clean, 1 when it carries a held switch (named, never its value), 64 unusable input. `switch.sh` runs the same check itself |
 | `stamp.sh <file> <KIND> [--append] < body` | hand-written times in GATE/GO/LIVE files | `printf '%s\n' "…" \| bash stamp.sh agents/<name>.GATE GATE`; `bash stamp.sh --check <file>` names a first-line time more than 120 s off the file's write time |
 
 ### What changed against the hand-made scripts
@@ -92,6 +92,16 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
   a quoted `"1"` are refused, never read as off. A forward `switch.sh` refuses to run while another switch in the `.env` holds such a
   value (a `0`, explicit off, is accepted on a `^1$` row except for a held key; `env_switch_value_not_strict:<keys>`; every line of a key counts), `check-env-values.sh` is the same check for a cutover or
   host check, and `rollback-web.sh` names a kept one as a warning (`rollback_warns_non_strict_switch_values`) without blocking.
+- **Every place Compose takes a switch from (#3214).** `check-env-held.sh`, `check-env-values.sh` and the forward checks of `switch.sh` /
+  `diary-switch.sh` read a switch from (a) the `.env` in both forms Compose's dotenv parser reads, `KEY=value` and the YAML-style
+  `KEY: value` (verified on Compose v2.40.3 and v5.6.1; a non-empty value in the `:` form is refused by `check-env-values.sh`, since no
+  kit reader sees it, and the rollback readers remove it), (b) the shell the check runs in (an exported `KEY` wins over the `.env` in
+  `${KEY:-}`: run the check in the shell that runs Compose; `env -u KEY` or `unset KEY` clears it), and (c) `docker-compose.yml` and
+  `docker-compose.override.yml` (`KEY: value` and `- KEY=value` in any service; a pass-through `${KEY:-}`, `${KEY}`, `$KEY`, `- KEY` or an
+  empty `KEY:` adds nothing, `${KEY:-default}` adds its default, any other `$` reference, a flow mapping or a block scalar is refused).
+  The Compose files are the ones named after the `.env`, else `KIT_COMPOSE_DIR`'s, else `kit.conf`'s `COMPOSE_DIR`, else the live project;
+  one that cannot be found or read refuses (exit 64, `compose_unknown` / `compose_unreadable`). `where=[KEY@source ...]` names the source
+  (`env`, `env:`, `shell`, `compose:<file>`), never a value. `env_file:` entries are not followed (the live project has none).
 - **Switch dependencies (PB23/PB24).** `lib.sh kit_switch_requires` lists pairs `<dependent> <required>` (`NOEVIA_RUST_CHAT_BRIDGES` needs
   `NOEVIA_RUST_USAGE_WRITES=1`; `CODE_ENGINE_RELAY_PORT` needs `NOEVIA_RUST_CODE_RELAY=1`; `NOEVIA_RUST_ADMISSION_AUTHORITY` needs
   `NOEVIA_RUST_ADMISSION_LATCH=rust` (a third column names a required value other than `1`): flip the latch first, roll the authority back first;

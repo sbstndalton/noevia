@@ -123,7 +123,7 @@ if [ "$R" != 1 ]; then
     DIARY_RUST_STANDALONE:1) [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] || die standalone_needs_main_rust ;;
   esac
   # #3251: a forward flip refuses a .env whose Diary switch values are not the ones their rows allow (as switch.sh for web): key names only.
-  bad=$(kit_env_bad_values "$ENV" "$HERE/diary-switches.txt") || die diary_switch_table_unreadable
+  bad=$(kit_env_bad_values "$ENV" "$HERE/diary-switches.txt" "$BASE" "$OVR") || die diary_switch_table_unreadable
   [ -z "$bad" ] || die "env_diary_switch_value_not_strict:${bad// /,}"
 fi
 # DIARY_RUST_INDEX=on hands writer tenants' re-index to the Rust process: it needs a DIARY_RUST_WRITES tenant

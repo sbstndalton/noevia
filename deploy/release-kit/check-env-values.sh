@@ -1,5 +1,5 @@
 #!/bin/bash
-# check-env-values.sh <env-file> : the strict switch reading of the release kit (#3208). Every web-switches.txt key the .env
+# check-env-values.sh <env-file> [compose-file ...] : the strict switch reading of the release kit (#3208). Every web-switches.txt key the .env
 # sets must hold a value its row allows (1, or the row's own shadow/on/native...), or be empty/absent; 0 (explicit off) is also accepted on a ^1$ row, except for a held key
 # (held-switches.txt), which refuses any value. true, on, " 1" and
 # a quoted "1" are refused: they are not "off", they are a typo the front would refuse to start on (noevia-rs#717).
@@ -8,14 +8,25 @@
 # (lib.sh diary_switch_requires: `dependencies=[...]`).
 # Read only; prints key names, never a value. Exit 0 clean (`env_values=ok`), 1 refused (`env_values=REFUSED keys=[...]`),
 # 64 unusable input (no or unreadable .env, or a missing or malformed web-switches.txt or diary-switches.txt: a check without its table refuses).
+# #3214: the values are read from every place Compose takes them from: the .env (`KEY=value`; a value in the `KEY: value` form, which
+# Compose also reads, is refused), the shell this runs in (an exported KEY wins over the .env in ${KEY:-}), and docker-compose.yml /
+# docker-compose.override.yml (named after the .env, or found as check-env-held.sh does: lib.sh kit_compose_files; a check that cannot
+# name or read them refuses, exit 64). `where=[KEY@source ...]` names the source (env, env:, shell, compose:<file>), never a value.
 set -euo pipefail
 HERE=$(cd -- "$(dirname -- "$0")" && pwd); . "$HERE/lib.sh"
-E=${1:?env file}
+E=${1:?env file}; shift
 kit_env_readable "$E" || { echo "env_values_error=env_unreadable"; exit 64; }
-bad=$(kit_env_bad_values "$E" "${KIT_WEB_SWITCHES:-$HERE/web-switches.txt}") || { echo "env_values_error=table_or_env_unreadable"; exit 64; }
-dbad=$(kit_env_bad_values "$E" "${KIT_DIARY_SWITCHES:-$HERE/diary-switches.txt}") || { echo "env_values_error=diary_table_or_env_unreadable"; exit 64; }
+cf=$(kit_compose_files "$HERE" "$@") || { echo "env_values_error=$cf"; exit 64; }
+mapfile -t CF <<<"$cf"
+WT=${KIT_WEB_SWITCHES:-$HERE/web-switches.txt}; DT=${KIT_DIARY_SWITCHES:-$HERE/diary-switches.txt}
+bad=$(kit_env_bad_values "$E" "$WT" "${CF[@]}") || { echo "env_values_error=table_or_env_unreadable"; exit 64; }
+dbad=$(kit_env_bad_values "$E" "$DT" "${CF[@]}") || { echo "env_values_error=diary_table_or_env_unreadable"; exit 64; }
 bad="$bad${bad:+${dbad:+ }}$dbad"
-if [ -n "$bad" ]; then echo "env_values=REFUSED keys=[$bad] (a switch value other than the one its row allows or empty; remove the line with rollback-switch.sh or diary-rollback-switch.sh, or fix it by hand with the owner)"; exit 1; fi
+if [ -n "$bad" ]; then
+  where=$(kit_env_bad_values_where "$E" "$WT" "${CF[@]}" || true); dwhere=$(kit_env_bad_values_where "$E" "$DT" "${CF[@]}" || true)
+  where="$where${where:+${dwhere:+ }}$dwhere"
+  echo "env_values=REFUSED keys=[$bad] where=[$where] (a switch value other than the one its row allows or empty; remove the line with rollback-switch.sh or diary-rollback-switch.sh, unset the shell export, or fix it by hand with the owner)"; exit 1
+fi
 # PB23: a switch that is ON needs the switch it depends on (lib.sh kit_switch_requires): names only.
 dep=$(kit_env_dep_gaps "$E") || { echo "env_values_error=env_unreadable"; exit 64; }
 ddep=$(diary_env_dep_gaps "$E") || { echo "env_values_error=env_unreadable"; exit 64; }

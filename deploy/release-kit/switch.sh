@@ -107,8 +107,8 @@ else [ "$WS" = running ] || echo "rollback while web is $WS: allowed for a rollb
 # cope with a missing final newline; and the container may not show what the .env line says (a quoted or blank-padded value).
 if [ "$R" != 1 ]; then [ -z "$(tail -c1 "$ENV")" ] && [ -z "$(tail -c1 "$OVR")" ] || die file_without_final_newline
 else [ -z "$(tail -c1 "$ENV")" ] && [ -z "$(tail -c1 "$OVR")" ] || echo "NOTE a file has no final newline: allowed for a rollback"; fi
-# #3200: no forward flip while the live .env already carries a held switch (it would reach the container at this very recreate).
-if [ "$R" != 1 ]; then held=$(kit_env_held "$ENV" "$HERE/held-switches.txt") || die held_table_unreadable; [ -z "$held" ] || die "env_carries_held_switch:${held% }"; fi
+# #3200: no forward flip while the live .env already carries a held switch (#3214: or the shell, or the Compose files, carry one) (it would reach the container at this very recreate).
+if [ "$R" != 1 ]; then held=$(kit_env_held "$ENV" "$HERE/held-switches.txt" "$BASE" "$OVR") || die held_table_unreadable; [ -z "$held" ] || die "env_carries_held_switch:${held% }"; fi
 [ "$(ovr_block "$OVR" web | grep -cE -- "$ANCHOR_RE" || true)" = 1 ] || die override_anchor
 OCS=()
 for ((i = 0; i < NKEYS; i++)); do
@@ -134,7 +134,7 @@ for ((i = 0; i < NKEYS; i++)); do
 done
 # #3208: no forward flip while another switch in the live .env holds a value its row does not allow (0, true, on, " 1"): the
 # next recreate would hand it to a front that refuses to start on it. KEY's own value is OLD, checked above. Names only.
-if [ "$R" != 1 ]; then bad=$(kit_env_bad_values "$ENV" "$HERE/web-switches.txt") || die switch_table_unreadable; [ -z "$bad" ] || die "env_switch_value_not_strict:$bad"; fi
+if [ "$R" != 1 ]; then bad=$(kit_env_bad_values "$ENV" "$HERE/web-switches.txt" "$BASE" "$OVR") || die switch_table_unreadable; [ -z "$bad" ] || die "env_switch_value_not_strict:$bad"; fi
 # PB23/PB24: no forward flip that leaves a switch on without the one it depends on (lib.sh kit_switch_requires), judged on the .env as the entire flip (single or paired) would leave it. Names only.
 if [ "$R" != 1 ]; then
   dep_args=(); for ((i = 0; i < NKEYS; i++)); do dep_args+=("${KEYS[$i]}" "${NEWS[$i]}"); done
