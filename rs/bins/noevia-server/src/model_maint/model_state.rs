@@ -8,9 +8,11 @@
 use super::Maint;
 use std::sync::Mutex;
 
-/// Strict opt-in switch: `1` skips the loopback `POST /internal/model-state/forget` call to Node
-/// after clearing the front's local `last_loaded` and `identities` cache; unset, empty or `0` keeps
-/// the loopback call byte-identically; any other value refuses startup without echoing the value.
+/// Strict opt-in switch: `1` makes the front the owner of the clear: it clears its local
+/// `last_loaded` and `identities` cache, then tells a Node that is not provably absent over the
+/// loopback `POST /internal/model-state/forget` with a short bound (#3301), never failing when Node
+/// is off; unset, empty or `0` keeps the loopback call byte-identically; any other value refuses
+/// startup without echoing the value.
 pub const FORGET_SWITCH: &str = "NOEVIA_RUST_MODEL_STATE_FORGET";
 
 /// Startup line printed once when `NOEVIA_RUST_MODEL_STATE_FORGET=1` (no secrets).

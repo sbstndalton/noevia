@@ -1046,9 +1046,16 @@ pub async fn clear_role_references(
 /// `POST /v1/model-state/forget` {name}: the one writer of the last-loaded model and the identity
 /// cache (model_maint/model_state.rs). Clears the front's copies, then asks Core to clear its own;
 /// `nodeCleared` is false when Core did not answer (an older Core keeps its copy until restart).
+///
+/// `NOEVIA_RUST_MODEL_STATE_FORGET=1` (#3301): the front owns the clear and never waits long on Node for
+/// it, but a Node that may still be running keeps its own LAST_LOADED_MODEL copy, so it is still told over
+/// the same internal bridge (shared secret, bounded by [`FORGET_NODE_WAIT`]) and `nodeCleared` is true only
+/// when it confirmed. When Node is provably absent (node_presence.rs) no call is made; an unreachable,
+/// failing or unconfigured Node is `nodeCleared: false` and the forget itself still succeeds.
 pub(crate) async fn forget_model(app: &App, name: &str) -> serde_json::Value {
     let cleared = app.config.maint.forget_model_local(name);
-    let node_cleared = if app.config.model_state_forget_native {
+    let native = app.config.model_state_forget_native;
+    let node_cleared = if native && app.config.node_presence.proven_absent().await {
         false
     } else {
         app.config
@@ -1056,13 +1063,20 @@ pub(crate) async fn forget_model(app: &App, name: &str) -> serde_json::Value {
             .node_call(
                 "/internal/model-state/forget",
                 &serde_json::json!({ "name": name }),
-                std::time::Duration::from_secs(5),
+                if native {
+                    FORGET_NODE_WAIT
+                } else {
+                    std::time::Duration::from_secs(5)
+                },
             )
             .await
             .is_some_and(|(status, _)| status == 200)
     };
     serde_json::json!({"lastLoadedCleared": cleared, "nodeCleared": node_cleared})
 }
+/// How long the front waits for Node to confirm its own clear under `NOEVIA_RUST_MODEL_STATE_FORGET=1`:
+/// Node's handler is in-memory only, so a Node that has not answered by then counts as uncleared.
+pub(crate) const FORGET_NODE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 fn input_forget(raw: &[u8]) -> Option<String> {
     let v: serde_json::Value = serde_json::from_slice(raw).ok()?;
     let o = v.as_object()?;
