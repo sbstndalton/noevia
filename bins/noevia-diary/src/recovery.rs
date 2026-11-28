@@ -127,7 +127,8 @@ pub fn recover_for_reads(app: &crate::server::App, uid: &str) -> bool {
             else {
                 return false;
             };
-            let Some(layout) = crate::corpus::layout(&app.corpus, &settings) else {
+            let Some(layout) = crate::corpus::layout_for(&app.corpus, &settings, app.index_support)
+            else {
                 return false;
             };
             let Ok(journal) = write::Journal::open(&root.join("managed-index.db"), held) else {
@@ -140,6 +141,7 @@ pub fn recover_for_reads(app: &crate::server::App, uid: &str) -> bool {
                     store: write::Store::new(reader.db_path()),
                     journal,
                     layout: &layout,
+                    batch_dirty: app.index_support,
                 };
                 if !supported(&ctx) || recover(&ctx).is_err() {
                     return false;
@@ -421,8 +423,12 @@ fn mark_all_documents(c: &Ctx<'_>) -> Result<(), write::Error> {
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         rows.collect::<Result<Vec<_>, _>>()?
     };
-    for path in documents {
-        c.journal.mark_dirty(&path)?;
+    if c.batch_dirty {
+        c.journal.mark_dirty_batch(&documents)?;
+    } else {
+        for path in documents {
+            c.journal.mark_dirty(&path)?;
+        }
     }
     Ok(())
 }

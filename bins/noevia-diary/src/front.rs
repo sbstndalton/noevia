@@ -154,6 +154,8 @@ pub struct Front {
     own_installed: std::sync::atomic::AtomicBool,
     /// Diary S2 (`DIARY_RUST_TENANT_DELETE=1`): serve `DELETE /api/internal/tenant` natively.
     tenant_delete: bool,
+    /// Diary S3 (`DIARY_RUST_INDEX_SUPPORT=1`): native `INDEX.md` support and batched recovery.
+    index_support: bool,
     /// Diary S2: per-tenant forward drain / deletion gate.
     delete_gate: crate::tenant_delete::DeleteGate,
     http: Client<HttpConnector, Body>,
@@ -185,6 +187,7 @@ impl Front {
             exchange_setup: OnceLock::new(),
             own_installed: std::sync::atomic::AtomicBool::new(false),
             tenant_delete: false,
+            index_support: false,
             delete_gate: crate::tenant_delete::DeleteGate::default(),
             http,
         }
@@ -193,6 +196,12 @@ impl Front {
     /// Diary S2 (`DIARY_RUST_TENANT_DELETE=1`): serve `DELETE /api/internal/tenant` natively.
     pub fn with_tenant_delete(mut self, on: bool) -> Self {
         self.tenant_delete = on;
+        self
+    }
+
+    /// Diary S3 (`DIARY_RUST_INDEX_SUPPORT=1`): native `INDEX.md` support and batched recovery.
+    pub fn with_index_support(mut self, on: bool) -> Self {
+        self.index_support = on;
         self
     }
 
@@ -249,7 +258,7 @@ impl Front {
         if embedding.is_some() && self.embedding_epoch.is_empty() {
             return Err("no embedding epoch for the child");
         }
-        let mut app = App::new(cfg);
+        let mut app = App::new(cfg).with_index_support(self.index_support);
         app.write_wait = Some(self.write_wait);
         if self.tenant_delete {
             if let Err(err) = app
@@ -1211,13 +1220,21 @@ pub async fn run(args: Args) -> u8 {
             return 2;
         }
     };
+    let index_support = match crate::index_support::from_env() {
+        Ok(v) => v,
+        Err(msg) => {
+            eprintln!("noevia-diary: {msg}");
+            return 2;
+        }
+    };
     let recovery_here = std::env::var("DIARY_RUST_RECOVERY")
         .map(|v| v.trim().eq_ignore_ascii_case("on"))
         .unwrap_or(false);
     let front = Arc::new(
         Front::new(token, secret, args.child_port)
             .with_recovery_here(recovery_here)
-            .with_tenant_delete(tenant_delete),
+            .with_tenant_delete(tenant_delete)
+            .with_index_support(index_support),
     );
     let public_l = match tokio::net::TcpListener::bind((args.host.as_str(), args.port)).await {
         Ok(l) => l,

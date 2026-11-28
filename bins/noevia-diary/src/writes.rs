@@ -34,6 +34,7 @@ pub struct Ctx<'a> {
     pub store: Store,
     pub journal: Journal<'a>,
     pub layout: &'a Layout,
+    pub batch_dirty: bool,
 }
 
 fn json_reply<T: Serialize>(status: u16, value: &T) -> Reply {
@@ -494,11 +495,35 @@ pub fn append(c: &Ctx<'_>, req: &AppendReq) -> Reply {
             },
         )
     };
-    // A repeated requestId returns the same xid without writing again.
+    let month = corpus::month_filename(l, req.day);
+    let label = format!("{} {}", corpus::month_name(req.day.month()), req.day.year());
+    // A repeated requestId returns the same xid without writing the exchange again, but still
+    // repairs a missing INDEX.md month link if an earlier crash/refusal left it unwritten.
     match has(&document) {
-        Ok(true) => return ok(false),
+        Ok(true) => match crate::index_support::check_month_link(c, &month, &label) {
+            Ok(crate::index_support::MonthLinkCheck::AlreadyPresent) => return ok(false),
+            Ok(crate::index_support::MonthLinkCheck::Declined) => return Reply::Decline,
+            Ok(crate::index_support::MonthLinkCheck::Missing) => {
+                match crate::index_support::enqueue_month_if_enabled(c, &month, &label) {
+                    Ok(Some(mid)) => {
+                        let _ = crate::index_support::apply_month_entry(c, &mid, &month, &label);
+                    }
+                    Ok(None) => {}
+                    Err(e) => return refused_or(&e, ok(false)),
+                }
+                return ok(false);
+            }
+            Err(e) => return refused_or(&e, internal()),
+        },
         Ok(false) => {}
         Err(()) => return internal(),
+    }
+    // Pre-check INDEX.md capacity & path safety BEFORE any mutation/enqueue so over-capacity
+    // documents decline cleanly to Python and are never quarantined.
+    match crate::index_support::can_register_month(c, &month, &label) {
+        Ok(true) => {}
+        Ok(false) => return Reply::Decline,
+        Err(e) => return refused_or(&e, internal()),
     }
     let time = chrono::NaiveTime::from_hms_opt(req.now.hour(), req.now.minute(), 0);
     let Some(time) = time else {
@@ -513,8 +538,6 @@ pub fn append(c: &Ctx<'_>, req: &AppendReq) -> Reply {
         (Ok(has), Ok(months)) => !has && months.is_empty(),
         _ => return internal(),
     };
-    let month = corpus::month_filename(l, req.day);
-    let label = format!("{} {}", corpus::month_name(req.day.month()), req.day.year());
     let day_iso = req.day.format("%Y-%m-%d").to_string();
     let payload = write::py_json(&[
         ("scaffold", PyVal::Bool(scaffold)),
@@ -540,6 +563,12 @@ pub fn append(c: &Ctx<'_>, req: &AppendReq) -> Reply {
         Ok(id) => id,
         Err(e) => return refused_or(&e, internal()),
     };
+    // Enqueue index_month BEFORE applying exchange (matching Python corpus_store.py:446-451) so
+    // a crash or refusal between them still replays the month link on recovery.
+    let index_month_id = match crate::index_support::enqueue_month_if_enabled(c, &month, &label) {
+        Ok(mid) => mid,
+        Err(e) => return refused_or(&e, internal()),
+    };
     let applied = apply_entry(c, &id, || {
         c.store.guarded_write(&document, |current| {
             if let Some(text) = current.filter(|t| cw::has_marker(t, xid)) {
@@ -563,6 +592,11 @@ pub fn append(c: &Ctx<'_>, req: &AppendReq) -> Reply {
         // writer_busy after the same journal commit. The row is not marked failed and replays
         // once after settlement; other failures stay 500.
         Err(e) => return refused_or(&e, internal()),
+    }
+    if let Some(mid) = index_month_id {
+        // The exchange is already committed and index_month is durable in the journal for replay;
+        // a post-commit error here must not turn a committed append into a 500/503 error.
+        let _ = crate::index_support::apply_month_entry(c, &mid, &month, &label);
     }
     match has(&document) {
         Ok(true) => ok(false),
@@ -973,6 +1007,20 @@ pub fn external_import(
     let Some(name) = target.file_name().and_then(|n| n.to_str()) else {
         return (Reply::Decline, None);
     };
+    // Pre-check INDEX.md capacity & path safety before any mutation/enqueue so over-capacity
+    // documents decline cleanly to Python.
+    let month = corpus::month_filename(c.layout, day);
+    let label = format!("{} {}", corpus::month_name(day.month()), day.year());
+    match crate::index_support::can_register_month(c, &month, &label) {
+        Ok(true) => {}
+        Ok(false) => return (Reply::Decline, None),
+        Err(_) => {
+            return (
+                detail(502, "import failed; check the Diary service log"),
+                None,
+            )
+        }
+    }
     // Python saves at noon of the current time (`datetime.now().replace(hour=12, ...)`).
     let noon = chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap_or_default();
     let topic = format!("Imported: {name}");

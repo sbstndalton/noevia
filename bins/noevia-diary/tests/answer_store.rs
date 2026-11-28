@@ -193,6 +193,7 @@ fn with_ctx_after<T>(
                 store: Store::new(&tenant.join("managed-diary.db")),
                 journal,
                 layout: &layout,
+                batch_dirty: false,
             };
             f(&ctx)
         })

@@ -573,6 +573,7 @@ struct ContextStore<'a> {
     store: &'a Managed,
     layout: &'a Layout,
     memory: String,
+    standing_sections: Option<String>,
 }
 
 impl Store for ContextStore<'_> {
@@ -584,9 +585,22 @@ impl Store for ContextStore<'_> {
             max_chars,
         ))
     }
-    fn standing_sections_text(&self, _max_chars: i64) -> Result<String, StoreError> {
-        // A Layout describes no INDEX.md tenant: nothing to show.
-        Ok(String::new())
+    fn standing_sections_text(&self, max_chars: i64) -> Result<String, StoreError> {
+        if !self.layout.index_enabled {
+            return Ok(String::new());
+        }
+        if let Some(cached) = &self.standing_sections {
+            return Ok(answer_store::cap_standing(cached.clone(), max_chars));
+        }
+        // Match Python corpus_store.py:852-857: if reading INDEX.md fails, degrade to
+        // parse_index(None).render() rather than an empty string.
+        Ok(answer_store::standing_sections_text(
+            self.store,
+            self.layout,
+            self.layout.index_enabled,
+            max_chars,
+        )
+        .unwrap_or_else(|_| answer_store::empty_standing_sections_text(max_chars)))
     }
     fn memory_text(&self) -> String {
         self.memory.clone()
@@ -599,6 +613,7 @@ impl Store for ContextStore<'_> {
 struct SlotJournal<'a> {
     app: &'a App,
     uid: &'a str,
+    tenant: &'a Ready,
     /// The entry's local time (the saved subsection's header).
     now: chrono::NaiveTime,
 }
@@ -627,7 +642,8 @@ impl ExchangeJournal for SlotJournal<'_> {
                 else {
                     return Err((false, "the tenant is not a ready managed Diary".to_string()));
                 };
-                let Some(layout) = corpus::layout(&app.corpus, &settings) else {
+                let Some(layout) = corpus::layout_for(&app.corpus, &settings, app.index_support)
+                else {
                     return Err((false, "the tenant's layout is not served here".to_string()));
                 };
                 let journal = write::Journal::open(&root.join("managed-index.db"), held)
@@ -645,6 +661,7 @@ impl ExchangeJournal for SlotJournal<'_> {
                     store: write::Store::new(reader.db_path()),
                     journal,
                     layout: &layout,
+                    batch_dirty: app.index_support,
                 };
                 if !crate::recovery::supported(&ctx) {
                     return Err((false, "a journal row this side does not replay".to_string()));
@@ -661,20 +678,84 @@ impl ExchangeJournal for SlotJournal<'_> {
     }
 
     fn index_enabled(&self) -> bool {
-        false
+        self.tenant.layout.index_enabled
     }
 
-    fn standing_sections_text(&mut self, _max_chars: i64) -> Result<String, Failed> {
-        Ok(String::new())
+    fn standing_sections_text(&mut self, max_chars: i64) -> Result<String, Failed> {
+        answer_store::standing_sections_text(
+            &self.tenant.store,
+            &self.tenant.layout,
+            self.tenant.layout.index_enabled,
+            max_chars,
+        )
+        .map_err(|_| Failed)
     }
 
     fn update_standing_sections(
         &mut self,
-        _open_questions: &Value,
-        _timeline: &Value,
-        _today: &str,
+        open_questions: &Value,
+        timeline: &Value,
+        today: &str,
     ) -> Result<Option<String>, Failed> {
-        Ok(None)
+        if !self.tenant.layout.index_enabled {
+            return Ok(None);
+        }
+        let oq = crate::index_support::sanitize_index_ops(open_questions);
+        let tl = crate::index_support::sanitize_index_ops(timeline);
+        if oq.is_empty() && tl.is_empty() {
+            return Ok(None);
+        }
+        let app = self.app;
+        let uid = self.uid;
+        let root = app.data_root.join("users").join(uid);
+        let saved = app
+            .writers
+            .with_lock_as(uid, None, app.write_wait, |held| {
+                if crate::backup::pending(&root) {
+                    return Err(Failed);
+                }
+                let Ok(Some((reader, settings))) = managed::ready_for_write(&root, uid, false)
+                else {
+                    return Err(Failed);
+                };
+                let Some(layout) = corpus::layout_for(&app.corpus, &settings, app.index_support)
+                else {
+                    return Err(Failed);
+                };
+                let journal = write::Journal::open(&root.join("managed-index.db"), held)
+                    .map_err(|_| Failed)?;
+                let recovery = app
+                    .recovered
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .entry(uid.to_owned())
+                    .or_default()
+                    .clone();
+                let ctx = Ctx {
+                    recovery: &recovery,
+                    reader: &reader,
+                    store: write::Store::new(reader.db_path()),
+                    journal,
+                    layout: &layout,
+                    batch_dirty: app.index_support,
+                };
+                if !crate::recovery::supported(&ctx) {
+                    return Err(Failed);
+                }
+                crate::recovery::recover(&ctx).map_err(|_| Failed)?;
+                crate::index_support::update_standing_sections(
+                    &ctx,
+                    &Value::Array(oq),
+                    &Value::Array(tl),
+                    today,
+                )
+                .map_err(|_| Failed)
+            })
+            .unwrap_or(Err(Failed));
+        if matches!(saved, Ok(Some(_))) {
+            app.writers.note_native_write(uid);
+        }
+        saved
     }
 }
 
@@ -683,6 +764,7 @@ struct Ready {
     store: Managed,
     layout: Layout,
     memory: String,
+    standing_sections: String,
 }
 
 fn ready(app: &App, uid: &str) -> Option<Ready> {
@@ -693,8 +775,10 @@ fn ready(app: &App, uid: &str) -> Option<Ready> {
     let Ok(Some((store, settings))) = managed::ready_for_write(&root, uid, false) else {
         return None;
     };
-    let layout = corpus::layout(&app.corpus, &settings)?;
+    let layout = corpus::layout_for(&app.corpus, &settings, app.index_support)?;
     let memory = answer_store::memory_text(&store).ok()?;
+    let standing_sections =
+        answer_store::standing_sections_text(&store, &layout, layout.index_enabled, 0).ok()?;
     let embedder = app.save_embedder.get()?;
     let index = root.join("managed-index.db");
     let retriever = Retriever::open_existing(
@@ -717,6 +801,7 @@ fn ready(app: &App, uid: &str) -> Option<Ready> {
         store,
         layout,
         memory,
+        standing_sections,
     })
 }
 
@@ -871,6 +956,7 @@ impl Run {
             store: &self.tenant.store,
             layout: &self.tenant.layout,
             memory: self.tenant.memory.clone(),
+            standing_sections: Some(self.tenant.standing_sections.clone()),
         };
         let system_prompt = self.setup.system_prompt.text().ok_or_else(|| {
             ExchangeError::Model(LlmError::Llm("system prompt unreadable".into()))
@@ -895,6 +981,7 @@ impl Run {
         let mut journal = SlotJournal {
             app: &self.app,
             uid: &self.uid,
+            tenant: &self.tenant,
             now: self.now.time(),
         };
         let result = handle.block_on(exchange.run(
@@ -1040,4 +1127,223 @@ pub fn trace_requested(headers: &axum::http::HeaderMap) -> bool {
             .get(TRACE_HEADER)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| crate::py::strip(v) == "1")
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use crate::config;
+    use rusqlite::Connection;
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    fn seed_index_tenant(data_root: &std::path::Path, uid: &str, files: &[(&str, &str)]) {
+        let root = data_root.join("users").join(uid);
+        std::fs::create_dir_all(&root).unwrap();
+        let db = Connection::open(root.join("managed-diary.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE files(path TEXT PRIMARY KEY, data BLOB NOT NULL, version TEXT NOT NULL, updated REAL NOT NULL);
+             CREATE TABLE directories(path TEXT PRIMARY KEY);
+             CREATE TABLE workspace_imports(fingerprint TEXT PRIMARY KEY, destination TEXT NOT NULL);
+             CREATE TABLE workspace_index_outbox(path TEXT PRIMARY KEY);
+             CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE backups(destination TEXT PRIMARY KEY, generation INTEGER NOT NULL DEFAULT -1,
+               last_success REAL, retry_at REAL NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0, error TEXT);",
+        )
+        .unwrap();
+        db.execute("INSERT INTO meta(key, value) VALUES ('tenant', ?)", [uid])
+            .unwrap();
+        db.execute("INSERT INTO meta(key, value) VALUES ('active', '1')", [])
+            .unwrap();
+        db.execute(
+            "INSERT INTO meta(key, value) VALUES ('generation', '1')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO meta(key, value) VALUES ('settings', ?)",
+            [json!({"index_enabled": true, "entry_layout": "monthly"}).to_string()],
+        )
+        .unwrap();
+        for (p, c) in files {
+            db.execute(
+                "INSERT INTO files(path, data, version, updated) VALUES (?, ?, 'v1', 1.0)",
+                rusqlite::params![p, c.as_bytes()],
+            )
+            .unwrap();
+        }
+        std::fs::write(root.join("managed-diary.active"), uid).unwrap();
+
+        let idx = Connection::open(root.join("managed-index.db")).unwrap();
+        idx.execute_batch(
+            "CREATE TABLE dirty_documents (document TEXT PRIMARY KEY);
+             CREATE TABLE journal (
+               id TEXT PRIMARY KEY,
+               created_at TEXT NOT NULL,
+               kind TEXT NOT NULL,
+               payload TEXT NOT NULL,
+               applied INTEGER NOT NULL DEFAULT 0,
+               applied_at TEXT,
+               attempts INTEGER NOT NULL DEFAULT 0,
+               last_error TEXT
+             );",
+        )
+        .unwrap();
+    }
+
+    fn make_app(data_root: &std::path::Path, uid: &str) -> App {
+        let cfg = config::parse(
+            &json!({
+                "port": 0,
+                "control_token": "ctl",
+                "forward_secret": "sec",
+                "auth_token": "tok",
+                "tenant_key": "",
+                "data_root": data_root.to_str().unwrap(),
+                "legacy_user_id": "",
+                "corpus": {
+                    "monthly_prefix": "",
+                    "entry_layout": "monthly",
+                    "entries_prefix": "Entries",
+                    "index_file": "INDEX.md",
+                    "month_file_template": "{year}-{month02}.md",
+                    "index_enabled": true
+                },
+                "llm": {
+                    "main": {"base_url": "http://127.0.0.1:9/v1", "chat_model": "stub", "setting_key": "LLM_CHAT_MODEL", "fallback_setting_key": "LLM_CHAT_FALLBACK_MODEL"},
+                    "aux": {"base_url": "http://127.0.0.1:9/v1", "chat_model": "stub", "setting_key": "LLM_AUX_MODEL", "fallback_setting_key": "LLM_AUX_FALLBACK_MODEL"},
+                    "aux_prefers_main": true,
+                    "configured": "stub"
+                },
+                "corpus_write_impl": "rust",
+                "native_writers": [uid]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        App::new(cfg).with_index_support(true)
+    }
+
+    #[test]
+    fn slot_journal_update_standing_sections_recovers_pending_journal_row() {
+        let dir = TempDir::new().unwrap();
+        let uid = "33333333-3333-4333-8333-333333333399";
+        seed_index_tenant(dir.path(), uid, &[]);
+        let root = dir.path().join("users").join(uid);
+
+        // Insert a pre-existing unapplied index_month row so under_lock=true would have failed
+        // before recovery::recover could run (B2).
+        {
+            let idx = Connection::open(root.join("managed-index.db")).unwrap();
+            idx.execute(
+                "INSERT INTO journal(id, created_at, kind, payload, applied) VALUES ('pending-m', '2026-11-28T00:00:00Z', 'index_month', ?, 0)",
+                [r#"{"month": "2026-11.md", "label": "November 2026"}"#],
+            )
+            .unwrap();
+        }
+
+        let app = make_app(dir.path(), uid);
+        let (store, settings) = managed::ready_for_write(&root, uid, false)
+            .unwrap()
+            .unwrap();
+        let layout = corpus::layout_for(&app.corpus, &settings, true).unwrap();
+        let ready = Ready {
+            store,
+            layout,
+            memory: String::new(),
+            standing_sections: String::new(),
+        };
+        let mut slot = SlotJournal {
+            app: &app,
+            uid,
+            tenant: &ready,
+            now: chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
+        };
+        let jid = slot
+            .update_standing_sections(
+                &json!([{"action": "add", "text": "Does B2 recover pending rows?"}]),
+                &json!([{"action": "add", "text": "B2 verified", "date": "2026-11-28"}]),
+                "2026-11-28",
+            )
+            .expect("SlotJournal::update_standing_sections must recover pending journal rows")
+            .expect("must return journal id");
+        assert!(!jid.is_empty());
+
+        let db = Connection::open(root.join("managed-diary.db")).unwrap();
+        let index_bytes: Vec<u8> = db
+            .query_row("SELECT data FROM files WHERE path = 'INDEX.md'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let index_text = String::from_utf8(index_bytes).unwrap();
+        assert!(
+            index_text.contains("- [November 2026](2026-11.md)"),
+            "pending index_month must be replayed: {index_text}"
+        );
+        assert!(
+            index_text.contains("Does B2 recover pending rows?"),
+            "standing section update must be applied: {index_text}"
+        );
+
+        let idx = Connection::open(root.join("managed-index.db")).unwrap();
+        let rows: Vec<(String, i64, String)> = idx
+            .prepare("SELECT kind, applied, payload FROM journal ORDER BY rowid")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].0, "index_month");
+        assert_eq!(rows[0].1, 1);
+        assert_eq!(rows[1].0, "index_update");
+        assert_eq!(rows[1].1, 1);
+        // R3: index_update payload must use Python json.dumps separators (`": "`, `", "`).
+        assert!(
+            rows[1].2.contains(r#""open_questions": ["#)
+                && rows[1].2.contains(r#"], "timeline": ["#)
+                && rows[1].2.contains(r#"], "today": "2026-11-28""#),
+            "expected py_json separators in index_update payload, got: {}",
+            rows[1].2
+        );
+    }
+
+    #[test]
+    fn context_store_standing_sections_uses_cache_and_degrades_like_python() {
+        let dir = TempDir::new().unwrap();
+        let uid = "33333333-3333-4333-8333-333333333398";
+        let big = "x".repeat(1_200_000);
+        seed_index_tenant(dir.path(), uid, &[("INDEX.md", &big)]);
+        let root = dir.path().join("users").join(uid);
+        let (store, settings) = managed::ready_for_write(&root, uid, false)
+            .unwrap()
+            .unwrap();
+        let app = make_app(dir.path(), uid);
+        let layout = corpus::layout_for(&app.corpus, &settings, true).unwrap();
+
+        // Cached preflight value is returned directly without re-reading the over-capacity file.
+        let cached_ctx = ContextStore {
+            store: &store,
+            layout: &layout,
+            memory: String::new(),
+            standing_sections: Some("## Months\n\n- [November 2026](2026-11.md)\n".into()),
+        };
+        let got = cached_ctx.standing_sections_text(0).unwrap();
+        assert!(got.contains("- [November 2026](2026-11.md)"));
+
+        // Uncached degrade matches Python corpus_store.py:852-857 (parse_index(None).render(),
+        // NOT empty string).
+        let uncached_ctx = ContextStore {
+            store: &store,
+            layout: &layout,
+            memory: String::new(),
+            standing_sections: None,
+        };
+        let degraded = uncached_ctx.standing_sections_text(0).unwrap();
+        assert!(
+            degraded.contains("## Months") && degraded.contains("## Open Questions"),
+            "degraded standing sections must match Python parse_index(None).render(): {degraded:?}"
+        );
+    }
 }
