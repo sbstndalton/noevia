@@ -1,0 +1,8 @@
+{
+  "name": "qa-ci-browser",
+  "private": true,
+  "description": "The pinned browser driver the CI browser QA job uses (.github/workflows/qa-browser.yml). Kept apart from the app's own dependencies.",
+  "dependencies": {
+    "playwright": "1.65.0"
+  }
+}

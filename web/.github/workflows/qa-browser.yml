@@ -1,0 +1,167 @@
+name: Browser QA
+
+# Runs the browser QA scripts in qa/ (Playwright, headless, against the app's own stub server in qa/diary-fixture.cjs and
+# per-script mocked routes) so a pull request can show that an interface fix is proven, and a later change cannot undo it
+# without a red check (noevia #2451). The scripts that need something CI cannot give (the real server, a model, an account)
+# are listed with their reasons in scripts/qa-ci/skip.txt; every other qa/*.cjs runs. One line per script is printed.
+#
+# Manual run (Actions -> Browser QA -> Run workflow), to show "fails on main, passes on the branch" as two runs:
+#   scripts  the qa scripts to run (names, space or comma separated; empty = the default set)
+#   ref      the code to build and test (branch, tag or SHA; empty = the branch the run was started on)
+#   qa_ref   take qa/*.cjs from this ref instead (so a pull request's new script runs against main's code)
+# "Fails on main": scripts=<new script>, ref=main, qa_ref=<the pull request's branch> (red expected).
+# "Passes on the branch": scripts=<new script>, ref=<the pull request's branch> (green expected).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'qa/**'
+      - 'contracts/**'
+      - 'public/**'
+      - 'index.html'
+      - 'vite.config.ts'
+      - 'tsconfig.json'
+      - 'scripts/build.cjs'
+      - 'scripts/stamp-icons.cjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'scripts/qa-ci/**'
+      - '.github/workflows/qa-browser.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'qa/**'
+      - 'contracts/**'
+      - 'public/**'
+      - 'index.html'
+      - 'vite.config.ts'
+      - 'tsconfig.json'
+      - 'scripts/build.cjs'
+      - 'scripts/stamp-icons.cjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'scripts/qa-ci/**'
+      - '.github/workflows/qa-browser.yml'
+  workflow_dispatch:
+    inputs:
+      scripts:
+        description: 'qa scripts to run, e.g. "wizard-steps-2478.cjs approval-elsewhere-2580.cjs" (empty: the default set)'
+        required: false
+        default: ''
+      ref:
+        description: 'Code to build and test: branch, tag or SHA (empty: the branch this run was started on)'
+        required: false
+        default: ''
+      qa_ref:
+        description: 'Take qa/*.cjs from this ref instead of the one above (empty: the same ref)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-browser-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  qa-browser:
+    name: Browser QA scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Pass the manual inputs through the environment, never into a shell line.
+      QA_SCRIPTS: ${{ inputs.scripts }}
+    steps:
+      # The runner, its skip list and the pinned driver come from the commit this workflow runs from; the tree under test
+      # (and its qa/ scripts) is a separate checkout, so an old ref without them can still be tested.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: tools
+          persist-credentials: false
+          sparse-checkout: scripts/qa-ci
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: app
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: inputs.qa_ref != ''
+        with:
+          path: qa-src
+          ref: ${{ inputs.qa_ref }}
+          persist-credentials: false
+          sparse-checkout: qa
+      - name: Take qa/ from the other ref
+        if: inputs.qa_ref != ''
+        run: |
+          cp -R qa-src/qa/. app/qa/
+          echo "qa/ taken from $(git -C qa-src rev-parse HEAD)"
+      # The shell-route table the stub server uses lives in noevia-core (QA_CORE_SERVER, as qa/diary-fixture.cjs reads it).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sbstndalton/noevia-core
+          token: ${{ secrets.NOEVIA_READ_TOKEN }}
+          path: core
+          persist-credentials: false
+          sparse-checkout: |
+            server
+            tests/server/oracles
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            app/package-lock.json
+            tools/scripts/qa-ci/package-lock.json
+      # The driver and the browser come first, and the browser cache is saved before any code of the tree under test has run
+      # (a manual run can build a pull request's code from the default branch, whose cache every later run restores).
+      - run: npm ci --no-fund --no-audit
+        working-directory: tools/scripts/qa-ci
+      - name: Restore the pinned browser
+        id: browser-cache
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browser-${{ runner.os }}-${{ hashFiles('tools/scripts/qa-ci/package-lock.json') }}
+      - name: Install the browser and its system libraries
+        working-directory: tools/scripts/qa-ci
+        run: |
+          node node_modules/playwright/cli.js install-deps chromium
+          node node_modules/playwright/cli.js install --only-shell chromium
+          chrome="$(find "$HOME/.cache/ms-playwright" -type f -name chrome-headless-shell | head -n 1)"
+          test -x "$chrome"
+          echo "QA_CHROME_PATH=$chrome" >> "$GITHUB_ENV"
+      - name: Save the pinned browser
+        if: steps.browser-cache.outputs.cache-hit != 'true' && github.event_name != 'workflow_dispatch'
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browser-${{ runner.os }}-${{ hashFiles('tools/scripts/qa-ci/package-lock.json') }}
+      - run: npm ci --no-fund --no-audit
+        working-directory: app
+      - name: Build the client once
+        working-directory: app
+        run: |
+          STAMP_VERSION="qa-$(git rev-parse --short HEAD)" npm run build -- --outDir "$RUNNER_TEMP/qa-dist"
+          echo "QA_DIST=$RUNNER_TEMP/qa-dist" >> "$GITHUB_ENV"
+      - name: Run the browser QA scripts
+        env:
+          QA_APP_ROOT: ${{ github.workspace }}/app
+          QA_CORE_SERVER: ${{ github.workspace }}/core/server
+          PLAYWRIGHT_MODULE: ${{ github.workspace }}/tools/scripts/qa-ci/node_modules/playwright
+          QA_SHOTS_ROOT: ${{ github.workspace }}/qa-shots-ci
+          QA_DEADLINE_S: '720'
+        run: |
+          echo "app $(git -C app rev-parse HEAD), tools $(git -C tools rev-parse HEAD), noevia-core $(git -C core rev-parse HEAD)"
+          node tools/scripts/qa-ci/run.cjs
+      - name: Upload screenshots of the failed scripts
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: qa-browser-screenshots
+          path: qa-shots-ci
+          if-no-files-found: ignore
+          retention-days: 7
