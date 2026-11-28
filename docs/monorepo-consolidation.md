@@ -66,5 +66,7 @@ before phase 2 still builds its sidecars with the `gh_read` secret. `deploy/tool
   codeload). They are ported to root workflows with path filters, then deleted.
 - `.github/workflows/assemble-mains.yml` (four mains) is retired: no schedule, and `check-mains-assemble.sh` exits
   at once in the monorepo layout. Delete both with the former repositories.
-- `compose.yaml` and the example overrides still declare the `gh_read` build secret; no build mounts it any more, so
-  it is inert and can be dropped in a compose clean-up.
+- `compose.yaml`, `deploy/examples/code-egress-rust.override.yml` and `deploy/examples/unraid-compose-manager.yml` still
+  declare the `gh_read` build secret; no monorepo Dockerfile mounts it any more, but `docker compose build web` /
+  `egress-rs` still checks that the declared secret file exists until those compose declarations are dropped in a
+  compose clean-up.

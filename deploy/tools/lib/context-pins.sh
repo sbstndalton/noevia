@@ -24,6 +24,11 @@ ctx_pins_sha256() {
   else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 
+# ctx_pins_uses_rs_pins <dockerfile>: true iff the Dockerfile has a RUN bind-mount from source=rs-pins (not a comment).
+ctx_pins_uses_rs_pins() {
+  [ -f "$1" ] && grep -Eq '^[[:space:]]*RUN[[:space:]].*--mount=[^[:space:]]*source=rs-pins(,|[[:space:]]|$)' "$1"
+}
+
 # ctx_pins_list <context-dir>: one "<ref> <kind> <want> <repo-name> <declared-by>" line per pin (kind: tar|digest).
 ctx_pins_list() {
   local ctx="$1" df="$1/Dockerfile" var ref want
@@ -60,7 +65,7 @@ print(ref, "tar", want, "noevia-services", "qualification/python-oracle.json")' 
 ctx_pins_stage() {
   local repo="$1" commit="$2" cache="$3" ctx="$4" list ref kind want name what root tar got
   [ -f "$ctx/Dockerfile" ] || { echo "context pins: $ctx has no Dockerfile" >&2; return 1; }
-  grep -q 'rs-pins' "$ctx/Dockerfile" || return 0
+  ctx_pins_uses_rs_pins "$ctx/Dockerfile" || return 0
   list="$(ctx_pins_list "$ctx")" || { echo "context pins: could not read the pins of $ctx" >&2; return 1; }
   [ -n "$list" ] || { echo "context pins: $ctx/Dockerfile builds from rs-pins/ but declares no pin" >&2; return 1; }
   mkdir -p "$cache" "$ctx/rs-pins" || return 1
