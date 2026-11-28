@@ -128,18 +128,20 @@ env_put() {
 # Rollback readers (#3213): a rollback must be able to remove a KEY line in ANY form the loader reads, never only a clean
 # `KEY=value` at column 0. A KEY line is: optional indent, optional `export` and blanks, KEY, optional blanks, `=` (the same
 # reading as kit_env_held). A comment (`# KEY=1`) is never one. env_get/env_put stay the strict forward-flip readers.
+# #3214: Compose's .env parser (compose-go dotenv, checked on v2.40.3 and v5.6.1) also reads the YAML-style `KEY: value`, so a
+# KEY line separates at the FIRST `=` or `:` (KIT_AWK_KV, shared by every reader below and by the guards).
+KIT_AWK_KV='function kv(line,   l, i, j, s) { l = line; sub(/^[ \t]+/, "", l); sub(/^export[ \t]+/, "", l)
+  i = index(l, "="); j = index(l, ":"); s = (i > 0 && (j == 0 || i < j)) ? i : j; if (s < 2) return 0
+  K = substr(l, 1, s - 1); sub(/[ \t]+$/, "", K); V = substr(l, s + 1); SEP = substr(l, s, 1); return 1 }'
 # env_key_count <file|-> <key>: how many KEY lines the file has, in any form.
-env_key_count() { awk -v k="$2" '{ l = $0; sub(/^[ \t]+/, "", l); sub(/^export[ \t]+/, "", l); i = index(l, "="); if (i < 2) next
-  x = substr(l, 1, i - 1); sub(/[ \t]+$/, "", x); if (x == k) n++ } END { print n + 0 }' "$1"; }
+env_key_count() { awk -v k="$2" "$KIT_AWK_KV"'{ if (kv($0) && K == k) n++ } END { print n + 0 }' "$1"; }
 # env_drop <file> <key>: the file without any KEY line, on stdout (every other line byte for byte).
-env_drop() { awk -v k="$2" '{ l = $0; sub(/^[ \t]+/, "", l); sub(/^export[ \t]+/, "", l); i = index(l, "="); if (i >= 2) {
-  x = substr(l, 1, i - 1); sub(/[ \t]+$/, "", x); if (x == k) next } print }' "$1"; }
+env_drop() { awk -v k="$2" "$KIT_AWK_KV"'{ if (kv($0) && K == k) next; print }' "$1"; }
 # env_roll_old <file> <key>: the value of the first KEY line, read as a rollback label: blanks, a CR and one pair of quotes taken
 # off, an empty value as <empty>, a value of "-" as <dash>, anything outside printable ASCII as ?. Returns 1 (prints nothing)
 # when the file has no KEY line.
-env_roll_old() { awk -v k="$2" '{ l = $0; sub(/^[ \t]+/, "", l); sub(/^export[ \t]+/, "", l); i = index(l, "="); if (i < 2) next
-  x = substr(l, 1, i - 1); sub(/[ \t]+$/, "", x); if (x != k) next
-  v = substr(l, i + 1); sub(/\r$/, "", v); sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v); n = length(v); q = substr(v, 1, 1)
+env_roll_old() { awk -v k="$2" "$KIT_AWK_KV"'{ if (!kv($0) || K != k) next
+  v = V; sub(/\r$/, "", v); sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v); n = length(v); q = substr(v, 1, 1)
   if (n >= 2 && (q == "\"" || q == "\x27") && substr(v, n, 1) == q) v = substr(v, 2, n - 2)
   if (v == "") v = "<empty>"; else if (v == "-") v = "<dash>"
   gsub(/[^ -~]/, "?", v); print v; f = 1; exit } END { exit !f }' "$1"; }
@@ -164,19 +166,90 @@ kit_held_keys() {
   done <"$f"
   [ "$n" -gt 0 ]
 }
-# kit_env_held <env-file> [table]: the held keys the .env carries, space separated, key names only (never a value).
-# Carried = a `KEY=value` line (`export ` prefix, spaces around the key and quotes around the value allowed) whose value is
-# not empty after the quotes and spaces are taken off. Prints nothing for a clean file. Returns 1 when the table or the
-# file cannot be read.
-kit_env_held() {
-  local keys; [ -r "$1" ] && keys=$(kit_held_keys "${2:-}" | tr '\n' ' ') && [ -n "$keys" ] || return 1
-  awk -v keys=" $keys" '{
-    l = $0; sub(/^[ \t]+/, "", l); sub(/^export[ \t]+/, "", l); i = index(l, "="); if (i < 2) next
-    k = substr(l, 1, i - 1); sub(/[ \t]+$/, "", k); if (index(keys, " " k " ") == 0) next
-    v = substr(l, i + 1); gsub(/["\x27 \t\r]/, "", v)
-    if (v != "" && !(k in seen)) { seen[k] = 1; printf "%s ", k }
-  }' "$1"
+# #3214: the value a switch reaches the container with comes from three places, and the guards read all three:
+#   the .env (KEY=value, and the `KEY: value` form Compose's dotenv parser also reads),
+#   the operator's shell (Compose's ${KEY:-} interpolation prefers an exported KEY over the .env; this process's environment
+#   is the one the kit's own `up` runs in, so a guard sees what that recreate would see; `printenv`, exported variables only),
+#   the Compose files (docker-compose.yml and docker-compose.override.yml: `KEY: value` / `- KEY=value` in any service).
+# kit_kv_sources <env-file> <keys> [compose-file...]: one "<source>\t<key>\t<value>" line per assignment of one of the keys
+# (space separated); source is env (`=` form), env: (`:` form), shell or compose:<file name>. A Compose line that only passes
+# the key through (`KEY: ${KEY:-}`, `${KEY}`, `$KEY`, `${KEY:?...}`, `- KEY`, `KEY:` with no value) adds nothing: its value is
+# the .env's or the shell's, read above; `${KEY:-default}` adds the default; any other `$` reference, or a key name on a line
+# that is neither form (a flow mapping, a block scalar), adds the line as it is: never a value a row allows, so it is refused.
+# Values never leave the lib: callers print key names only. Returns 1 when the .env or a Compose file cannot be read.
+kit_kv_sources() {
+  local env=$1 keys=$2 k v f; shift 2
+  kit_env_readable "$env" || return 1
+  for f in "$@"; do [ -f "$f" ] && [ -r "$f" ] || return 1; done
+  awk -v keys="$keys" "$KIT_AWK_KV"'BEGIN { n = split(keys, a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
+    { if (kv($0) && (K in want)) printf "%s\t%s\t%s\n", (SEP == ":" ? "env:" : "env"), K, V }' "$env" || return 1
+  for k in $keys; do v=$(printenv "$k") && printf 'shell\t%s\t%s\n' "$k" "$v"; done
+  for f in "$@"; do
+    awk -v keys="$keys" -v src="compose:${f##*/}" '
+      BEGIN { n = split(keys, a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
+      function trim(x) { sub(/^[ \t]+/, "", x); sub(/[ \t\r]+$/, "", x); return x }
+      function unq(x,   q, m) { m = length(x); q = substr(x, 1, 1)
+        if (m >= 2 && (q == "\"" || q == "\x27") && substr(x, m, 1) == q) return substr(x, 2, m - 2)
+        sub(/[ \t]+#.*$/, "", x); return x }
+      function emit(k, v,   r, d) { v = trim(v)
+        if (v == "" || v == "~" || v == "null") return
+        if (v == "$" k || v == "${" k "}") return
+        r = "^\\$\\{" k "(:?[-?])"
+        if (match(v, r) && substr(v, length(v)) == "}") {
+          d = substr(v, RLENGTH + 1, length(v) - RLENGTH - 1); if (substr(v, RLENGTH, 1) == "?" || d == "") return
+          if (index(d, "}") == 0) { printf "%s\t%s\t%s\n", src, k, d; return } }
+        printf "%s\t%s\t%s\n", src, k, v }
+      function word(line, k,   p, c, b, e) { while ((p = index(line, k)) > 0) {
+          b = substr(line, p - 1, 1); e = substr(line, p + length(k), 1)
+          if ((p == 1 || b !~ /[A-Za-z0-9_]/) && e !~ /[A-Za-z0-9_]/) return 1
+          line = substr(line, p + length(k)) } return 0 }
+      { l = $0; t = trim(l); if (t == "" || substr(t, 1, 1) == "#") next
+        if (match(t, /^-[ \t]+/)) { it = unq(trim(substr(t, RLENGTH + 1))); i = index(it, "=")
+          k = (i > 0) ? substr(it, 1, i - 1) : it; k = trim(k)
+          if (k in want) { if (i > 0) emit(k, unq(trim(substr(it, i + 1)))); next } }
+        else if (match(t, /^["\x27]?[A-Za-z_][A-Za-z0-9_]*["\x27]?[ \t]*:([ \t]|$)/)) { h = substr(t, 1, RLENGTH); k = h
+          sub(/[ \t]*:([ \t]|$)$/, "", k); gsub(/["\x27]/, "", k)
+          if (k in want) { emit(k, unq(trim(substr(t, RLENGTH + 1)))); next } }
+        s = t; gsub(/\$\{[^}]*\}/, "", s); gsub(/\$[A-Za-z_][A-Za-z0-9_]*/, "", s)
+        for (k in want) if (word(s, k)) printf "%s\t%s\t%s\n", src, k, "$unparsed:" t }' "$f" || return 1
+  done
+  return 0
 }
+# kit_compose_files <dir-of-the-script> [compose-file...]: the Compose files a guard reads, one per line. Given files are read as
+# they are (each must exist). Otherwise the Compose project of KIT_COMPOSE_DIR, or of kit.conf's COMPOSE_DIR beside the script, or the
+# live default (/boot/config/plugins/compose.manager/projects/Cowork): its docker-compose.yml (required) and, when present, its
+# docker-compose.override.yml. Prints compose_unknown or compose_unreadable and returns 1 when it cannot name them.
+kit_compose_files() {
+  local here=$1 d f; shift
+  if [ $# -gt 0 ]; then for f in "$@"; do [ -f "$f" ] && [ -r "$f" ] || { echo compose_unreadable; return 1; }; echo "$f"; done; return 0; fi
+  if [ -n "${KIT_COMPOSE_DIR:-}" ]; then d=$KIT_COMPOSE_DIR
+  elif [ -f "$here/kit.conf" ]; then kit_conf "$here/kit.conf" >/dev/null || { echo compose_unknown; return 1; }
+    d=${CONF_COMPOSE_DIR:-/boot/config/plugins/compose.manager/projects/Cowork}
+  elif [ -f /boot/config/plugins/compose.manager/projects/Cowork/docker-compose.yml ]; then d=/boot/config/plugins/compose.manager/projects/Cowork
+  else echo compose_unknown; return 1; fi
+  [ -f "$d/docker-compose.yml" ] && [ -r "$d/docker-compose.yml" ] || { echo compose_unreadable; return 1; }
+  [ ! -e "$d/docker-compose.override.yml" ] || { [ -f "$d/docker-compose.override.yml" ] && [ -r "$d/docker-compose.override.yml" ]; } || { echo compose_unreadable; return 1; }
+  echo "$d/docker-compose.yml"
+  [ ! -e "$d/docker-compose.override.yml" ] || echo "$d/docker-compose.override.yml"
+}
+# kit_env_held <env-file> [table] [compose-file...]: the held keys the .env, the shell or the Compose files carry, space separated,
+# key names only (never a value). Carried = an assignment (kit_kv_sources) whose value is not empty after the quotes and spaces are
+# taken off. Prints nothing when clean. Returns 1 when the table, the .env or a Compose file cannot be read.
+kit_env_held() {
+  local env=$1 tbl=${2:-} keys; shift; [ $# -gt 0 ] && shift
+  keys=$(kit_held_keys "$tbl" | tr '\n' ' ') && [ -n "$keys" ] || return 1
+  _kit_held_rows "$env" "$keys" "$@" | awk -F '\t' '!($2 in s) { s[$2] = 1; printf "%s ", $2 }'
+  return "${PIPESTATUS[0]}"
+}
+# kit_env_held_where: as kit_env_held, but "<key>@<source>" for every source that carries it (names only).
+kit_env_held_where() {
+  local env=$1 tbl=${2:-} keys; shift; [ $# -gt 0 ] && shift
+  keys=$(kit_held_keys "$tbl" | tr '\n' ' ') && [ -n "$keys" ] || return 1
+  _kit_held_rows "$env" "$keys" "$@" | awk -F '\t' '!(($2 "@" $1) in s) { s[$2 "@" $1] = 1; o = o $2 "@" $1 " " } END { sub(/ $/, "", o); print o }'
+  return "${PIPESTATUS[0]}"
+}
+_kit_held_rows() { local rows; rows=$(kit_kv_sources "$@") || return 1
+  [ -z "$rows" ] || awk -F '\t' '{ v = $3; for (i = 4; i <= NF; i++) v = v "\t" $i; gsub(/["\x27 \t\r]/, "", v); if (v != "") print }' <<<"$rows"; }
 # kit_is_held <key> [table]: 0 when the key is in the table (a table that cannot be read counts as held).
 kit_is_held() { local keys; keys=$(kit_held_keys "${2:-}") || return 0; [[ $'\n'"$keys"$'\n' == *$'\n'"$1"$'\n'* ]]; }
 
@@ -209,23 +282,31 @@ kit_dry_check() {  # kit_dry_check <state dir> <scope> <digest>: returns 0 when 
 # match the key's row pattern (a `0`, explicit off, is also accepted on a ^1$ row unless the key is held: held keys refuse any
 # value; every line of the key counts, not only the first; `export ` prefix allowed), space separated,
 # key names only, never a value. Returns 1 when the .env or the table cannot be read (callers refuse).
-kit_env_bad_values() {
-  local tbl=${2:-${KIT_WEB_SWITCHES:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/web-switches.txt}} k re side _x v pat out=" " seen=" "
-  local -A rows=()
-  [ -r "$1" ] && [ -f "$tbl" ] && [ -r "$tbl" ] && [ -z "$(tail -c1 "$tbl")" ] || return 1
+kit_env_bad_values() { _kit_bad_values keys "$@"; }
+# kit_env_bad_values_where: as kit_env_bad_values, but "<key>@<source>" (#3214: env, env:, shell, compose:<file>), names only.
+kit_env_bad_values_where() { _kit_bad_values where "$@"; }
+_kit_bad_values() {
+  local mode=$1 env=$2 tbl=${3:-${KIT_WEB_SWITCHES:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/web-switches.txt}} k re side _x v pat src rows out=" "
+  shift 2; [ $# -gt 0 ] && shift
+  local -A pats=()
+  [ -r "$env" ] && [ -f "$tbl" ] && [ -r "$tbl" ] && [ -z "$(tail -c1 "$tbl")" ] || return 1
   while read -r k re side _x; do
     case "$k" in '' | '#'*) continue ;; esac
     [[ "$k" =~ ^[A-Z][A-Z0-9_]*$ && "$re" == ^*$ ]] || return 1
-    rows[$k]=$re
+    pats[$k]=$re
   done <"$tbl"
-  [ "${#rows[@]}" -gt 0 ] || return 1
-  while IFS=$'\t' read -r k v; do
-    pat=${rows[$k]-}; [ -n "$pat" ] || continue
+  [ "${#pats[@]}" -gt 0 ] || return 1
+  rows=$(kit_kv_sources "$env" "${!pats[*]}" "$@") || return 1
+  while IFS=$'\t' read -r src k v; do
+    [ -n "$k" ] || continue
+    pat=${pats[$k]-}; [ -n "$pat" ] || continue
     v=${v%$'\r'}
-    [ -z "$v" ] || [[ "$v" =~ $pat ]] || { [ "$pat" = '^1$' ] && [ "$v" = 0 ] && ! kit_is_held "$k"; } || { [[ "$out" == *" $k "* ]] || out="$out$k "; }
-  done < <(awk -v keys="${!rows[*]}" 'BEGIN { n = split(keys, a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
-    { l = $0; sub(/^[ \t]+/, "", l); sub(/^export[ \t]+/, "", l); i = index(l, "="); if (i < 2) next
-      k = substr(l, 1, i - 1); sub(/[ \t]+$/, "", k); if (k in want) printf "%s\t%s\n", k, substr(l, i + 1) }' "$1")
+    # #3214: the `KEY: value` form is read by Compose but by none of the kit's forward readers: any value in it is refused.
+    if [ "$src" = env: ]; then [[ "$v" =~ ^[[:blank:]]*$ ]] && continue
+    else [ -z "$v" ] || [[ "$v" =~ $pat ]] || { [ "$pat" = '^1$' ] && [ "$v" = 0 ] && ! kit_is_held "$k"; } && continue; fi
+    [ "$mode" = where ] && k="$k@$src"
+    [[ "$out" == *" $k "* ]] || out="$out$k "
+  done <<<"$rows"
   out=${out# }; echo "${out% }"
 }
 
@@ -256,9 +337,8 @@ kit_rollback_pairs() {
 }
 # kit_env_last <env-file> <key>: the value of the key's last assignment (`export ` prefix, spaces and quotes allowed), empty when absent.
 kit_env_last() {
-  awk -v k="$2" '{ l = $0; sub(/^[ \t]+/, "", l); sub(/^export[ \t]+/, "", l); i = index(l, "="); if (i < 2) next
-    n = substr(l, 1, i - 1); sub(/[ \t]+$/, "", n); if (n != k) next
-    v = substr(l, i + 1); gsub(/["\x27 \t\r]/, "", v); last = v } END { print last }' "$1"
+  awk -v k="$2" "$KIT_AWK_KV"'{ if (!kv($0) || K != k) next
+    v = V; gsub(/["\x27 \t\r]/, "", v); last = v } END { print last }' "$1"
 }
 # kit_env_dep_gaps <env-file> [KEY NEW ...]: the dependencies the .env breaks, "<dependent>><required>" space separated, key names only, never a value.
 # With KEY NEW pairs the .env is read as if every KEY were set to its NEW ('-' = absent): the state a single or paired flip would leave. A dependent

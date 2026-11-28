@@ -401,5 +401,21 @@ else
   check "#3255: readable again, the rollback runs" '[ $rc = 0 ] && [ "$(cval DIARY_RUST_ANSWER)" = - ]'
 fi
 
+# ---------------- #3214: Diary switch values are read from the `KEY: value` .env form, the shell and the Compose files too ----------------
+setup e3214; cp "$A/config/.env" "$S/env.keep"; cp "$C/docker-compose.override.yml" "$S/ovr.keep"; DV=qa-3214-diary-value
+run bash "$K/check-env-values.sh" "$A/config/.env"; check "#3214: the Diary fixture (.env, base and override) passes" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+printf '      DIARY_RUST_ANSWER: %s\n' "$DV" >>"$C/docker-compose.override.yml"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "#3214 (c): a Diary switch value in the override is refused by name and source" '[ $rc = 1 ] && grep -qF "keys=[DIARY_RUST_ANSWER] where=[DIARY_RUST_ANSWER@compose:docker-compose.override.yml]" <<<"$out" && ! grep -qF "$DV" <<<"$out"'
+eh=$(envh); run env DRY=1 bash "$K/diary-switch.sh" DIARY_RUST_INDEX shadow -
+check "#3214 (c): a forward Diary flip refuses it, changing nothing" '[ $rc != 0 ] && grep -q "switch_error=env_diary_switch_value_not_strict:DIARY_RUST_ANSWER" <<<"$out" && [ "$(envh)" = "$eh" ] && ! grep -qF "$DV" <<<"$out"'
+cp "$S/ovr.keep" "$C/docker-compose.override.yml"; printf '      DIARY_RUST_ANSWER: ${DIARY_RUST_ANSWER:-}\n' >>"$C/docker-compose.override.yml"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "#3214 (c): a Diary pass-through line passes" '[ $rc = 0 ]'
+cp "$S/ovr.keep" "$C/docker-compose.override.yml"; run env DIARY_MAIN="$DV" bash "$K/check-env-values.sh" "$A/config/.env"
+check "#3214 (b): a Diary switch exported in the shell with a value its row does not allow is refused" '[ $rc = 1 ] && grep -qF "keys=[DIARY_MAIN] where=[DIARY_MAIN@shell]" <<<"$out" && ! grep -qF "$DV" <<<"$out"'
+run env DIARY_MAIN=rust bash "$K/check-env-values.sh" "$A/config/.env"; check "#3214 (b): a shell export its row allows passes" '[ $rc = 0 ]'
+printf 'DIARY_RUST_ANSWER: on\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "#3214 (a): a Diary switch in the \`KEY: value\` .env form is refused" '[ $rc = 1 ] && grep -qF "keys=[DIARY_RUST_ANSWER] where=[DIARY_RUST_ANSWER@env:]" <<<"$out"'
+cp "$S/env.keep" "$A/config/.env"
+
 echo "release-kit diary: $passes passed, $fails failed"
 [ "$fails" = 0 ]

@@ -928,6 +928,14 @@ pub async fn op(
     answer(JValue::obj([("text", JValue::Str(text))]))
 }
 
+/// noevia#3114: whether a `POST /v1/gdrive/tool` body names a tool that writes to Drive (it then needs core's lease).
+pub fn is_write_request(body: &JValue) -> bool {
+    body.get("name")
+        .as_str()
+        .and_then(Tool::from_name)
+        .is_some_and(Tool::is_write)
+}
+
 /// The answer as JSON text, lone surrogates written as `\udxxx` (as `JSON.stringify` writes them).
 fn answer(v: JValue) -> Result<String, &'static str> {
     wtf16::stringify(&v).ok_or("unwritable answer")

@@ -1016,6 +1016,13 @@ pub fn op<'a>(
             Ok(r) => r,
             Err((status, why)) => return internal_error(status, why),
         };
+        // noevia#3114: a call core marked `write` always carries its lease; without one it is refused, not run.
+        if request.write && request.write_fence.is_none() {
+            return internal(
+                crate::write_fence::FENCED_STATUS,
+                &crate::write_fence::missing_answer(),
+            );
+        }
         let Some(calls) = calls_of(app, mcp) else {
             return internal_error(503, "unavailable");
         };

@@ -354,13 +354,17 @@ async fn the_in_process_server_gets_a_capability_token_signed_with_the_derived_k
         r#"{"content":[{"type":"text","text":"edited"}]}"#,
         Duration::ZERO,
     );
+    // noevia#3114: a write carries core's lease, and core answers it open.
+    let core = fence_core(true).await;
     let extra = vec![
         ("MCP_SERVERS", format!("noevia|{}/mcp|internal", up.base())),
         ("NOEVIA_RUST_MCP_CALLS", "1".to_string()),
+        ("NOEVIA_LEGACY_UPSTREAM", core.base()),
+        ("NOEVIA_PROJECT_STORE_TOKEN", "qa-bridge-token".to_string()),
     ];
     let f = front_env(d.path(), true, &extra).await;
     let ask = format!(
-        r#"{{"server":"noevia","name":"project_edit_file","arguments":{{}},"user":"{A}","workspaceUser":"{A}","project":"proj-1","editTarget":"digest-1","write":true}}"#
+        r#"{{"server":"noevia","name":"project_edit_file","arguments":{{}},"user":"{A}","workspaceUser":"{A}","project":"proj-1","editTarget":"digest-1","write":true,"writeFence":"{LEASE}"}}"#
     );
     let started = now();
     let (st, body) = store(f.store, "call", STORE_TOKEN, &ask).await;
@@ -408,6 +412,77 @@ async fn the_in_process_server_gets_a_capability_token_signed_with_the_derived_k
     assert_eq!(claims["t"], "digest-1");
     let exp = claims["exp"].as_i64().unwrap();
     assert!(exp >= started + 30_000 && exp <= now() + 30_000, "{exp}");
+}
+
+const LEASE: &str = "0123456789abcdef0123456789abcdef";
+
+/// A synthetic core whose fence bridge answers [`LEASE`] with `open`.
+async fn fence_core(open: bool) -> Upstream {
+    let core = upstream().await;
+    core.set(move |s: &Seen| match (s.method.as_str(), s.path.as_str()) {
+        ("POST", "/internal/chat/tools/fence") if s.body.contains(LEASE) => {
+            reply("200 OK", &format!(r#"{{"open":{open}}}"#))
+        }
+        _ => reply("404 Not Found", "{}"),
+    });
+    core
+}
+
+/// noevia#3114: a call core marked `write` that comes without `writeFence` is refused (409 `{fenced, error}`) and
+/// never reaches the server; the same call with core's lease runs, and a read still needs none.
+#[tokio::test]
+async fn a_write_call_without_core_s_lease_is_refused_and_never_sent() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let up = upstream().await;
+    serve_tools(
+        &up,
+        r#"{"content":[{"type":"text","text":"qa done"}]}"#,
+        Duration::ZERO,
+    );
+    let core = fence_core(true).await;
+    let mut extra = env(&up, true);
+    extra.push(("NOEVIA_LEGACY_UPSTREAM", core.base()));
+    extra.push(("NOEVIA_PROJECT_STORE_TOKEN", "qa-bridge-token".to_string()));
+    let f = front_env(d.path(), true, &extra).await;
+    let write = CALL.replace(r#""write":false"#, r#""write":true"#);
+    // The call with one more field.
+    let with = |field: &str| format!("{},{field}}}", &write[..write.len() - 1]);
+    for unfenced in [write.clone(), with(r#""writeFence":null"#)] {
+        let (st, body) = store(f.store, "call", STORE_TOKEN, &unfenced).await;
+        assert_eq!(
+            (st, body),
+            (
+                409,
+                serde_json::json!({"fenced": true, "error": "missing writeFence"})
+            )
+        );
+    }
+    let sent = |up: &Upstream| {
+        up.seen()
+            .iter()
+            .filter(|s| body_of(s)["method"] == "tools/call")
+            .count()
+    };
+    assert_eq!(sent(&up), 0, "nothing was sent");
+    assert_eq!(core.count("/internal/chat/tools/fence"), 0);
+    // The same write with core's lease (answered open) runs.
+    let fenced = with(&format!(r#""writeFence":"{LEASE}""#));
+    let (st, body) = store(f.store, "call", STORE_TOKEN, &fenced).await;
+    assert_eq!(
+        (st, body["text"].as_str()),
+        (200, Some("qa done")),
+        "{body}"
+    );
+    assert_eq!(sent(&up), 1);
+    // A read without a lease is still answered.
+    let (st, body) = store(f.store, "call", STORE_TOKEN, CALL).await;
+    assert_eq!(
+        (st, body["text"].as_str()),
+        (200, Some("qa done")),
+        "{body}"
+    );
+    assert_eq!(sent(&up), 2);
 }
 
 /// The core checkout with the native paths (`NOEVIA_R5_CORE`; CI: tests/fixtures/r5-live.core-ref). The live

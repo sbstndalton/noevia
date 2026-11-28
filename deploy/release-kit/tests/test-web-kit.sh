@@ -1254,5 +1254,87 @@ mv "$C/docker-compose.yml.bak3230" "$C/docker-compose.yml"
 run bash "$K/rollback-switch.sh" NOEVIA_RUST_RETRIEVAL
 check "#3230: after removing the exact base-compose line, re-running rollback-switch.sh succeeds"   '[ $rc = 0 ] && [ "$(cenv NOEVIA_RUST_RETRIEVAL)" = - ]'
 
+# ---------------- #3214: the guards read the `KEY: value` .env form, the operator's shell and the Compose files ----------------
+CV=qa-3214-value-never-printed; HK=NOEVIA_RUST_SUPERVISOR_NODE; WK=NOEVIA_RUST_DRIVE_TOOLS
+held() { run bash "$K/check-env-held.sh" "$@"; }
+vals() { run bash "$K/check-env-values.sh" "$@"; }
+refused_held() { [ $rc = 1 ] && grep -q "^env_held=REFUSED keys=\[$HK\] where=\[$1\]" <<<"$out" && ! grep -qF -e "$CV" -e "$SECRET" <<<"$out"; }
+refused_vals() { [ $rc = 1 ] && grep -qF "env_values=REFUSED keys=[$WK] where=[$1]" <<<"$out" && ! grep -qF -e "$CV" -e "$SECRET" <<<"$out"; }
+setup e3214; cp "$A/config/.env" "$S/env.keep"; cp "$C/docker-compose.yml" "$S/base.keep"; cp "$C/docker-compose.override.yml" "$S/ovr.keep"
+fresh() { cp "$S/env.keep" "$A/config/.env"; cp "$S/base.keep" "$C/docker-compose.yml"; cp "$S/ovr.keep" "$C/docker-compose.override.yml"; }
+held "$A/config/.env"; check "#3214: the fixture (.env, base and override) passes check-env-held.sh" '[ $rc = 0 ] && grep -qx env_held=ok <<<"$out"'
+vals "$A/config/.env"; check "#3214: the fixture passes check-env-values.sh" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+# (a) the .env `KEY: value` form, which Compose's dotenv parser reads (checked on Compose v2.40.3 and v5.6.1).
+for line in "$HK: $CV" "  export $HK : $CV" "$HK:$CV" "$HK: \"$CV\""; do
+  fresh; printf '%s\n' "$line" >>"$A/config/.env"; held "$A/config/.env"
+  check "#3214 (a): check-env-held.sh refuses the .env form [${line%%:*}:...], naming env: as the source" 'refused_held "$HK@env:"'
+done
+fresh; printf '%s:\n%s: ""\n# %s: 1\n' "$HK" "$HK" "$HK" >>"$A/config/.env"; held "$A/config/.env"
+check "#3214 (a): an empty or commented-out \`KEY:\` line is not a held key" '[ $rc = 0 ]'
+fresh; printf '%s: 1\n' "$WK" >>"$A/config/.env"; vals "$A/config/.env"
+check "#3214 (a): check-env-values.sh refuses a switch in the \`KEY: value\` form (no kit reader sees it)" 'refused_vals "$WK@env:"'
+fresh; printf '%s:\n' "$WK" >>"$A/config/.env"; vals "$A/config/.env"
+check "#3214 (a): an empty \`KEY:\` switch line passes check-env-values.sh" '[ $rc = 0 ]'
+fresh; printf 'URL_OF_THING=http://qa.test:1\n%s=1\n' "$WK" >>"$A/config/.env"; vals "$A/config/.env"
+check "#3214 (a): a value with a colon after \`=\` is still the \`=\` form" '[ $rc = 0 ]'
+fresh; printf '%s: %s\nOTHER=1\n' "$WK" "$CV" >"$S/colon.env"
+run bash -c ". '$K/lib.sh'; env_key_count '$S/colon.env' $WK; env_drop '$S/colon.env' $WK; env_roll_old '$S/colon.env' $WK"
+check "#3214 (a): the rollback readers count, label and remove a \`KEY: value\` line" '[ "$(sed -n 1p <<<"$out")" = 1 ] && [ "$(sed -n 2p <<<"$out")" = OTHER=1 ] && [ "$(sed -n 3p <<<"$out")" = "$CV" ]'
+# (b) a key exported in the shell the guard (and the kit's own `up`) runs in.
+fresh; run env "$HK=$CV" bash "$K/check-env-held.sh" "$A/config/.env"
+check "#3214 (b): check-env-held.sh refuses a held key exported in the shell, never printing it" 'refused_held "$HK@shell"'
+run env "$HK=" bash "$K/check-env-held.sh" "$A/config/.env"; check "#3214 (b): an empty shell export is not a held key" '[ $rc = 0 ]'
+run env "$WK=$CV" bash "$K/check-env-values.sh" "$A/config/.env"
+check "#3214 (b): check-env-values.sh refuses a shell export its row does not allow" 'refused_vals "$WK@shell"'
+for v in 1 0 ''; do run env "$WK=$v" bash "$K/check-env-values.sh" "$A/config/.env"; check "#3214 (b): a shell export [$v] the row allows passes" '[ $rc = 0 ]'; done
+WKV=$WK; run env "$WKV=true" bash -c "cd '$K' && DRY=1 bash switch.sh NOEVIA_RUST_RETRIEVAL shadow -"
+check "#3214 (b): switch.sh refuses a forward flip while the shell exports a bad switch value" '[ $rc != 0 ] && grep -q "switch_error=env_switch_value_not_strict:$WK" <<<"$out"'
+run env "$HK=1" bash -c "cd '$K' && DRY=1 bash switch.sh NOEVIA_RUST_RETRIEVAL shadow -"
+check "#3214 (b): switch.sh refuses a forward flip while the shell exports a held key" '[ $rc != 0 ] && grep -q "switch_error=env_carries_held_switch:$HK" <<<"$out"'
+# (c) the Compose base and override files.
+fresh; printf '      %s: "%s"\n' "$HK" "$CV" >>"$C/docker-compose.yml"; held "$A/config/.env"
+check "#3214 (c): a held key given a value in docker-compose.yml is refused" 'refused_held "$HK@compose:docker-compose.yml"'
+fresh; printf '      - %s=%s\n' "$HK" "$CV" >>"$C/docker-compose.override.yml"; held "$A/config/.env"
+check "#3214 (c): a held key in the override's list form is refused" 'refused_held "$HK@compose:docker-compose.override.yml"'
+fresh; printf '      - "%s=%s"\n' "$HK" "$CV" >>"$C/docker-compose.yml"; held "$A/config/.env"
+check "#3214 (c): a quoted list item is refused" 'refused_held "$HK@compose:docker-compose.yml"'
+for line in "      $HK: \${$HK:-1}" "      $HK: \${OTHER_QA:-}" "    environment: {$HK: 1}" "      $HK: >" "      $HK: \$OTHER_QA"; do
+  fresh; printf '%s\n' "$line" >>"$C/docker-compose.override.yml"; held "$A/config/.env"
+  check "#3214 (c): a default, another variable, a flow mapping or a block scalar is refused [${line#      }]" 'refused_held "$HK@compose:docker-compose.override.yml"'
+done
+for line in "      $HK: \${$HK:-}" "      $HK: \${$HK}" "      $HK: \$$HK" "      - $HK" "      $HK:" "      $HK: \${$HK:?needed}" "      # $HK: 1" "      OTHER_QA: \${$HK:-1}" "      $HK: '\${$HK-}'"; do
+  fresh; printf '%s\n' "$line" >>"$C/docker-compose.override.yml"; held "$A/config/.env"
+  check "#3214 (c): a pass-through, a comment or a reference from another key is not a held value [${line#      }]" '[ $rc = 0 ] && grep -qx env_held=ok <<<"$out"'
+done
+fresh; printf '      %s: "true"\n' "$WK" >>"$C/docker-compose.yml"; vals "$A/config/.env"
+check "#3214 (c): check-env-values.sh refuses a switch value in docker-compose.yml" 'refused_vals "$WK@compose:docker-compose.yml"'
+fresh; printf '      %s: ${%s:-on}\n' "$WK" "$WK" >>"$C/docker-compose.override.yml"; vals "$A/config/.env"
+check "#3214 (c): check-env-values.sh refuses a default its row does not allow" 'refused_vals "$WK@compose:docker-compose.override.yml"'
+for line in "      $WK: 1" "      $WK: \"1\"" "      $WK: \${$WK:-}" "      - $WK=1" "      $WK: \${$WK:-1}"; do
+  fresh; printf '%s\n' "$line" >>"$C/docker-compose.override.yml"; vals "$A/config/.env"
+  check "#3214 (c): a value or pass-through the row allows passes [${line#      }]" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+done
+fresh; printf '      %s: "true"\n' "$WK" >>"$C/docker-compose.override.yml"; run bash -c "cd '$K' && DRY=1 bash switch.sh NOEVIA_RUST_RETRIEVAL shadow -"
+check "#3214 (c): switch.sh refuses a forward flip while the override gives a switch a bad value" '[ $rc != 0 ] && grep -q "switch_error=env_switch_value_not_strict:$WK" <<<"$out"'
+# Which Compose files: the ones named, else KIT_COMPOSE_DIR, else kit.conf's COMPOSE_DIR; none to be found, or unreadable, refuses.
+fresh; printf '      %s: 1\n' "$HK" >"$S/other.yml"; held "$A/config/.env" "$S/other.yml"
+check "#3214: Compose files named after the .env are the ones read" 'refused_held "$HK@compose:other.yml"'
+held "$A/config/.env" "$S/missing.yml"; check "#3214: a named Compose file that is missing refuses (64)" '[ $rc = 64 ] && grep -qx env_held_error=compose_unreadable <<<"$out"'
+vals "$A/config/.env" "$S/missing.yml"; check "#3214: the same for check-env-values.sh (64)" '[ $rc = 64 ] && grep -qx env_values_error=compose_unreadable <<<"$out"'
+mkdir -p "$S/cdir"; cp "$S/other.yml" "$S/cdir/docker-compose.yml"; run env KIT_COMPOSE_DIR="$S/cdir" bash "$K/check-env-held.sh" "$A/config/.env"
+check "#3214: KIT_COMPOSE_DIR names the Compose project" 'refused_held "$HK@compose:docker-compose.yml"'
+run env KIT_COMPOSE_DIR="$S/nope" bash "$K/check-env-held.sh" "$A/config/.env"
+check "#3214: a KIT_COMPOSE_DIR without docker-compose.yml refuses (64)" '[ $rc = 64 ] && grep -qx env_held_error=compose_unreadable <<<"$out"'
+mv "$K/kit.conf" "$K/kit.conf.off"
+if [ ! -e /boot/config/plugins/compose.manager/projects/Cowork/docker-compose.yml ]; then
+  held "$A/config/.env"; check "#3214: no kit.conf and no Compose project to be found refuses (64), never passes on the .env alone" '[ $rc = 64 ] && grep -qx env_held_error=compose_unknown <<<"$out"'
+  vals "$A/config/.env"; check "#3214: the same for check-env-values.sh (64)" '[ $rc = 64 ] && grep -qx env_values_error=compose_unknown <<<"$out"'
+fi
+mv "$K/kit.conf.off" "$K/kit.conf"; chmod 000 "$C/docker-compose.override.yml"
+if ! cat "$C/docker-compose.override.yml" >/dev/null 2>&1; then
+  held "$A/config/.env"; check "#3214: an unreadable override refuses (64)" '[ $rc = 64 ] && grep -qx env_held_error=compose_unreadable <<<"$out"'
+fi
+chmod 644 "$C/docker-compose.override.yml"; fresh
+
 echo "release-kit web: $passes passed, $fails failed"
 [ "$fails" = 0 ]

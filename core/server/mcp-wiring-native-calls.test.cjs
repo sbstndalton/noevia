@@ -4,6 +4,8 @@
 // back to its own transport only when the front says it runs no calls (404). Fakes only; no network.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+// noevia#3114: every send to the front carries a lease (tool-write-fence.cjs), a send outside any fence included.
+const leased = (p) => { assert.match(p.writeFence, /^[0-9a-f]{32}$/); const { writeFence, ...rest } = p; return rest; };
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { createMcpWiring, createCredentialOriginCheck } = require('./mcp-wiring.cjs');
 
@@ -71,14 +73,14 @@ test('switched on, the front runs the call with the scope facts and Node applies
   const signal = new AbortController().signal;
   assert.equal(await b.run(signedIn(), 'open_tool', 'open', { q: 'qa é' }, signal), '[8000] qa text');
   assert.equal(b.transport.length, 0, 'nothing is sent from this process');
-  assert.deepEqual(b.asked[0].payload, { server: 'open', name: 'open_tool', arguments: { q: 'qa é' }, user: 'user-1', workspaceUser: 'user-1', project: null, editTarget: null, write: false, nextcloud: null });
+  assert.deepEqual(leased(b.asked[0].payload), { server: 'open', name: 'open_tool', arguments: { q: 'qa é' }, user: 'user-1', workspaceUser: 'user-1', project: null, editTarget: null, write: false, nextcloud: null });
   assert.equal(b.asked[0].signal, signal, 'Stop reaches the front');
 });
 
 test('the in-process server: project, approved target and write flag travel; Node mints nothing', async () => {
   const b = await build();
   await b.run(signedIn({ internalCallProject: { id: 'proj-1' }, internalEditTarget: 'digest-1' }), 'project_edit_file', 'noevia');
-  assert.deepEqual(b.asked[0].payload, { server: 'noevia', name: 'project_edit_file', arguments: { q: 'qa' }, user: 'user-1', workspaceUser: 'user-1', project: 'proj-1', editTarget: 'digest-1', write: true, nextcloud: null });
+  assert.deepEqual(leased(b.asked[0].payload), { server: 'noevia', name: 'project_edit_file', arguments: { q: 'qa' }, user: 'user-1', workspaceUser: 'user-1', project: 'proj-1', editTarget: 'digest-1', write: true, nextcloud: null });
 });
 
 test('nextcloud: the pass-through is supplied, except where the edit refusal comes first', async () => {
@@ -93,7 +95,7 @@ test('nextcloud: the pass-through is supplied, except where the edit refusal com
 test('a personal server: only the account id travels, never a key from this process', async () => {
   const b = await build();
   await b.run({ authn: { user: { id: 'user-2' } } }, 'keys_tool', 'dir-keys');
-  assert.deepEqual(b.asked[0].payload, { server: 'dir-keys', name: 'keys_tool', arguments: { q: 'qa' }, user: 'user-2', workspaceUser: null, project: null, editTarget: null, write: false, nextcloud: null });
+  assert.deepEqual(leased(b.asked[0].payload), { server: 'dir-keys', name: 'keys_tool', arguments: { q: 'qa' }, user: 'user-2', workspaceUser: null, project: null, editTarget: null, write: false, nextcloud: null });
   assert.equal(JSON.stringify(b.asked).includes('qa-node-key'), false);
 });
 
@@ -197,7 +199,7 @@ test('a routed in-process project_search carries the wanted versions when asked 
   const b = await build({ searchVersions: (projectId, userId) => { seen.push([projectId, userId]); return { 'qa.md': 'v2', 'qa-gone.md': null }; } });
   const store = signedIn({ internalCallProject: { id: 'proj-1' } });
   assert.equal(await b.run(store, 'project_search', 'noevia', { query: 'qa' }), '[8000] qa text');
-  assert.deepEqual(b.asked[0].payload, { server: 'noevia', name: 'project_search', arguments: { query: 'qa' }, user: 'user-1', workspaceUser: 'user-1', project: 'proj-1', editTarget: null, write: false, nextcloud: null, searchVersions: { 'qa.md': 'v2', 'qa-gone.md': null } });
+  assert.deepEqual(leased(b.asked[0].payload), { server: 'noevia', name: 'project_search', arguments: { query: 'qa' }, user: 'user-1', workspaceUser: 'user-1', project: 'proj-1', editTarget: null, write: false, nextcloud: null, searchVersions: { 'qa.md': 'v2', 'qa-gone.md': null } });
   assert.deepEqual(seen, [['proj-1', 'user-1']]);
   // Another tool of the same server, a call outside a project, another server: nothing added, nothing asked.
   await b.run(store, 'project_read_file', 'noevia', { name: 'qa.md' });
@@ -212,7 +214,7 @@ test('without the dependency, or with no versions object, the payload is unchang
   for (const searchVersions of [undefined, null, () => null, () => 'v1']) {
     const b = await build({ searchVersions });
     await b.run(store, 'project_search', 'noevia', { query: 'qa' });
-    assert.deepEqual(b.asked[0].payload, { server: 'noevia', name: 'project_search', arguments: { query: 'qa' }, user: 'user-1', workspaceUser: 'user-1', project: 'proj-1', editTarget: null, write: false, nextcloud: null });
+    assert.deepEqual(leased(b.asked[0].payload), { server: 'noevia', name: 'project_search', arguments: { query: 'qa' }, user: 'user-1', workspaceUser: 'user-1', project: 'proj-1', editTarget: null, write: false, nextcloud: null });
   }
 });
 

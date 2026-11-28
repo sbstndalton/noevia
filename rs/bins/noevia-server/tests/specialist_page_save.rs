@@ -125,6 +125,43 @@ async fn the_loop_saves_a_page_for_the_conversations_coworker_only() {
     .await;
     assert_eq!(status, 400);
 
+    // noevia#3114: a save is a write, and core sends each one with its lease: one without `writeFence` (or with a
+    // null one) is refused, nothing written. The ones below carry a lease core answers open ([`save`]).
+    for unfenced in [
+        ok.clone(),
+        call(A, &project, &chat, json!({"writeFence": null})),
+    ] {
+        let (status, body) = post(addr, Some(TOKEN), &unfenced).await;
+        assert_eq!(
+            (status, body),
+            (409, json!({"fenced": true, "error": "missing writeFence"}))
+        );
+    }
+    assert_eq!(mine.list_pages(&space, None, None, 0).unwrap().total, 0);
+    let root = dir.path().to_path_buf();
+    let save = |body: &Value| {
+        let mut body = body.clone();
+        body["writeFence"] = json!(lease);
+        let root = root.clone();
+        async move {
+            let res = noevia_server::specialists_routes::page_save_fenced(
+                root,
+                body.to_string().as_bytes(),
+                |_| noevia_server::write_fence::WriteFence::new(|| Box::pin(async { true })),
+            )
+            .await;
+            let status = res.status().as_u16();
+            let bytes = http_body_util::BodyExt::collect(res.into_body())
+                .await
+                .unwrap()
+                .to_bytes();
+            (
+                status,
+                serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+            )
+        }
+    };
+
     // The secret first; the body is never looked at without it.
     assert_eq!(post(addr, None, &ok).await.0, 401);
     assert_eq!(
@@ -141,7 +178,7 @@ async fn the_loop_saves_a_page_for_the_conversations_coworker_only() {
         400
     );
 
-    let (status, saved) = post(addr, Some(TOKEN), &ok).await;
+    let (status, saved) = save(&ok).await;
     assert_eq!(status, 200, "{saved}");
     assert_eq!(saved["spaceId"], space.as_str());
     assert_eq!(saved["title"], "QA plan");
@@ -150,7 +187,7 @@ async fn the_loop_saves_a_page_for_the_conversations_coworker_only() {
     assert_eq!(mine.get_page(&space, &page).unwrap().1, "# QA\nbody");
 
     // The same draft answers with the same page.
-    let (status, again) = post(addr, Some(TOKEN), &ok).await;
+    let (status, again) = save(&ok).await;
     assert_eq!(
         (status, again["pageId"].as_str()),
         (200, Some(page.as_str()))
@@ -159,12 +196,7 @@ async fn the_loop_saves_a_page_for_the_conversations_coworker_only() {
 
     // A Space the coworker was not given, and one that does not exist: refused, nothing written.
     for s in [secret.as_str(), "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"] {
-        let (status, body) = post(
-            addr,
-            Some(TOKEN),
-            &call(A, &project, &chat, json!({"spaceId": s})),
-        )
-        .await;
+        let (status, body) = save(&call(A, &project, &chat, json!({"spaceId": s}))).await;
         assert_eq!(status, 400, "{body}");
         assert!(body["error"]
             .as_str()
@@ -174,50 +206,27 @@ async fn the_loop_saves_a_page_for_the_conversations_coworker_only() {
     assert_eq!(mine.list_pages(&secret, None, None, 0).unwrap().total, 0);
 
     // Another account naming this conversation, or this account naming another's: 404, no page.
-    let (status, _) = post(
-        addr,
-        Some(TOKEN),
-        &call(B, &project, &chat, json!({"spaceId": space})),
-    )
-    .await;
+    let (status, _) = save(&call(B, &project, &chat, json!({"spaceId": space}))).await;
     assert_eq!(status, 404);
     assert!(theirs.list_specialists().unwrap().specialists.is_empty());
     for (p, c) in [
         ("proj-1-aaaaaa", chat.as_str()),
         (project.as_str(), "free-chat-1"),
     ] {
-        assert_eq!(
-            post(addr, Some(TOKEN), &call(A, p, c, json!({}))).await.0,
-            404
-        );
+        assert_eq!(save(&call(A, p, c, json!({}))).await.0, 404);
     }
     assert_eq!(mine.list_pages(&space, None, None, 0).unwrap().total, 1);
 
     // A page of control characters is 6 JSON bytes each: 3 MiB on the wire, still a normal save.
     let heavy = "\u{1}".repeat(server_specialists::MAX_PAGE_BYTES);
-    let (status, body) = post(
-        addr,
-        Some(TOKEN),
-        &call(A, &project, &chat, json!({"content": heavy})),
-    )
-    .await;
+    let (status, body) = save(&call(A, &project, &chat, json!({"content": heavy}))).await;
     assert_eq!(status, 200, "{body}");
 
     // Limits: an empty title and an oversized page.
-    let (status, _) = post(
-        addr,
-        Some(TOKEN),
-        &call(A, &project, &chat, json!({"title": " "})),
-    )
-    .await;
+    let (status, _) = save(&call(A, &project, &chat, json!({"title": " "}))).await;
     assert_eq!(status, 400);
     let big = "x".repeat(server_specialists::MAX_PAGE_BYTES + 1);
-    let (status, body) = post(
-        addr,
-        Some(TOKEN),
-        &call(A, &project, &chat, json!({"content": big})),
-    )
-    .await;
+    let (status, body) = save(&call(A, &project, &chat, json!({"content": big}))).await;
     assert_eq!(
         (status, body["code"].as_str()),
         (413, Some("page_too_large"))
