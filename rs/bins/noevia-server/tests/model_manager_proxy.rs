@@ -696,23 +696,65 @@ async fn no_answer_is_502_and_a_refusal_keeps_its_detail() {
     assert_eq!(seen[1].body, r#"{"x":1}"#);
 }
 
+/// JSON equality that compares numbers by IEEE-754 value (so a whole-second float `1795245592.0`
+/// re-serialized as the JS integer `1795245592` matches).
+fn json_num_eq(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(l, r)| json_num_eq(l, r))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.get(k).is_some_and(|yv| json_num_eq(v, yv)))
+        }
+        _ => a == b,
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_finished_benchmark_run_becomes_throughput_evidence() {
-    let now_s = noevia_server::identity::now_ms() as f64 / 1000.0;
-    let run = json!({
-        "run": {"id": 12, "status": "done", "finished_at": now_s - 30.0},
+    // Exercise both fractional-second and whole-second `finished_at` deterministically (#3172):
+    // a whole-second `f64` serializes with `.0` in serde_json but as an integer in JS-compatible
+    // JSON, which used to flake 1 in 1000 runs when `now_ms() % 1000 == 0`.
+    let now_whole = (noevia_server::identity::now_ms() as u64) / 1000;
+    let frac_at = (now_whole - 30) as f64 + 0.5;
+    let whole_at_u64 = now_whole - 30;
+    let whole_at = whole_at_u64 as f64;
+    let run_frac = json!({
+        "run": {"id": 12, "status": "done", "finished_at": frac_at},
         "variants": [{"alias": "qa-model", "argv_json": "{}"}],
         "results": [
             {"alias": "qa-model", "gen_tps": 10.04, "prompt_tps": 100},
             {"alias": "qa-model", "gen_tps": 12.06, "prompt_tps": 120}
         ]
     });
+    let run_whole = json!({
+        "run": {"id": 13, "status": "done", "finished_at": whole_at},
+        "variants": [{"alias": "qa-model", "argv_json": "{}"}],
+        "results": [
+            {"alias": "qa-model", "gen_tps": 20.04, "prompt_tps": 200},
+            {"alias": "qa-model", "gen_tps": 24.36, "prompt_tps": 240}
+        ]
+    });
+    let run_whole_body = run_whole.to_string();
+    assert!(
+        run_whole_body.contains(&format!("\"finished_at\":{whole_at_u64}.0")),
+        "expected float .0 encoding in fixture: {run_whole_body}"
+    );
     let r = rig(
         true,
-        vec![(
-            "GET /api/v1/benchmark/runs/12",
-            Answer::Reply(200, run.to_string()),
-        )],
+        vec![
+            (
+                "GET /api/v1/benchmark/runs/12",
+                Answer::Reply(200, run_frac.to_string()),
+            ),
+            (
+                "GET /api/v1/benchmark/runs/13",
+                Answer::Reply(200, run_whole_body),
+            ),
+        ],
         true,
     )
     .await;
@@ -725,7 +767,24 @@ async fn a_finished_benchmark_run_becomes_throughput_evidence() {
     )
     .await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(j(&body), run);
+    assert_eq!(j(&body), run_frac);
+
+    let (status, _, body) = call(
+        r.addr,
+        "GET",
+        "/api/model-manager/benchmark/runs/13",
+        Some(ADMIN),
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let got_whole = j(&body);
+    assert!(
+        json_num_eq(&got_whole, &run_whole),
+        "got {got_whole}, expected numeric match with {run_whole}"
+    );
+    assert_eq!(got_whole["run"]["finished_at"].as_u64(), Some(whole_at_u64));
+
     let log = r
         .dir
         .join(format!("evidence-{}", suffix(&r.base)))
@@ -733,14 +792,18 @@ async fn a_finished_benchmark_run_becomes_throughput_evidence() {
     let started = std::time::Instant::now();
     loop {
         if let Ok(text) = std::fs::read_to_string(&log) {
-            if text.contains("model-manager-benchmark") {
+            if text.contains("model-manager-benchmark")
+                && text.contains("\"runId\":12")
+                && text.contains("\"runId\":13")
+            {
                 assert!(text.contains("\"rate\":11.1"), "{text}");
+                assert!(text.contains("\"rate\":22.2"), "{text}");
                 break;
             }
         }
         assert!(
             started.elapsed() < Duration::from_secs(20),
-            "no evidence record in {}",
+            "missing evidence records in {}",
             log.display()
         );
         tokio::time::sleep(Duration::from_millis(100)).await;

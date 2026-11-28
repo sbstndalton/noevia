@@ -38,7 +38,7 @@ fn scratch(tag: &str) -> PathBuf {
 
 /// Writing a fake planner excludes every spawn in this binary. A thread that forks while another
 /// still holds a script open for writing hands that descriptor to its child until the child's
-/// exec, and exec of the script then fails with ETXTBSY (seen as NotInstalled).
+/// exec, and exec of the script then fails with ETXTBSY (seen as SpawnFailed).
 static SPAWN: RwLock<()> = RwLock::new(());
 
 fn fake(dir: &Path, body: &str) -> PathBuf {
@@ -286,4 +286,50 @@ fn a_descendant_that_leaves_the_group_cannot_hold_the_run() {
     assert_eq!(r, Err(RunError::Timeout));
     assert!(t.elapsed() < Duration::from_secs(6), "{:?}", t.elapsed());
     let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn spawn_errors_distinguish_not_installed_from_other_failures() {
+    let d = scratch("spawn-err");
+
+    // Missing executable -> NotInstalled (ENOENT).
+    let missing = d.join("does-not-exist");
+    assert_eq!(
+        run(&cmd(missing), Duration::from_secs(1), &|| false),
+        Err(RunError::NotInstalled)
+    );
+
+    // Non-executable file -> SpawnFailed (PermissionDenied), never NotInstalled.
+    let non_exec = d.join("not-executable");
+    {
+        let _w = SPAWN.write().unwrap_or_else(|e| e.into_inner());
+        std::fs::write(&non_exec, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let err = run(&cmd(non_exec.clone()), Duration::from_secs(1), &|| false).unwrap_err();
+    assert_eq!(err, RunError::SpawnFailed);
+    assert_ne!(err.message(), RunError::NotInstalled.message());
+    assert!(!err.message().contains(&non_exec.display().to_string()));
+    assert!(!err.message().to_ascii_lowercase().contains("permission"));
+
+    // Directory path -> SpawnFailed (EACCES), never NotInstalled.
+    let subdir = d.join("dir-not-bin");
+    std::fs::create_dir(&subdir).unwrap();
+    assert_eq!(
+        run(&cmd(subdir), Duration::from_secs(1), &|| false),
+        Err(RunError::SpawnFailed)
+    );
+
+    // Invalid executable format -> SpawnFailed (ENOEXEC), never NotInstalled.
+    let bad_exec = d.join("bad-format");
+    {
+        let _w = SPAWN.write().unwrap_or_else(|e| e.into_inner());
+        std::fs::write(&bad_exec, b"\x7fBAD").unwrap();
+        std::fs::set_permissions(&bad_exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let err = run(&cmd(bad_exec.clone()), Duration::from_secs(1), &|| false).unwrap_err();
+    assert_eq!(err, RunError::SpawnFailed);
+    assert!(!err.message().contains(&bad_exec.display().to_string()));
+
+    std::fs::remove_dir_all(d).unwrap();
 }

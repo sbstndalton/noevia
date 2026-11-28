@@ -194,3 +194,53 @@ test('shell exports and persistent assignments cannot redirect the counted outpu
   assert.deepEqual(proveFeatures(df({ build: `RUN export CARGO_BUILD_JOBS=2 && ${BUILD}` })).features,
     ['native-routing', 'native-section-writes']);
 });
+
+test('the current services/model-manager/Dockerfile with RUN --mount proves native-routing and native-section-writes (#3171)', () => {
+  const livePath = path.join(__dirname, '..', '..', 'services', 'model-manager', 'Dockerfile');
+  const live = fs.readFileSync(livePath, 'utf8');
+  const proof = proveFeatures(live);
+  assert.equal(proof.buildStage, 'gguf-meta');
+  assert.equal(proof.noDefault, false);
+  assert.ok(proof.features.includes('native-routing') && proof.features.includes('native-section-writes'));
+});
+
+test('RUN --mount flags in the build stage are accepted only when safe; exec form, other flags and overlapping mounts are refused (#3171)', () => {
+  // Single bind mount, secret mount, and multiple mounts are accepted.
+  assert.deepEqual(
+    proveFeatures(df({ build: `RUN --mount=type=bind,source=rs-pins,target=/pins ${BUILD}` })).features,
+    ['native-routing', 'native-section-writes'],
+  );
+  assert.deepEqual(
+    proveFeatures(df({ build: `RUN --mount=type=secret,id=gh_read,required=true ${BUILD}` })).features,
+    ['native-routing', 'native-section-writes'],
+  );
+  assert.deepEqual(
+    proveFeatures(df({ build: `RUN --mount=type=bind,source=rs-pins,target=/pins --mount=type=cache,target=/root/.cargo ${BUILD}` })).features,
+    ['native-routing', 'native-section-writes'],
+  );
+  // Post-build RUN with a mount targeting /pins does not false-positive on the word "target=".
+  assert.deepEqual(
+    proveFeatures(df({ extra: 'RUN --mount=type=bind,source=rs-pins,target=/pins echo ok' })).features,
+    ['native-routing', 'native-section-writes'],
+  );
+  // Exec form is still refused, even after --mount.
+  bad(df({ build: 'RUN --mount=type=bind,source=rs-pins,target=/pins ["cargo", "build", "--release", "-p", "noevia-model-manager"]' }), /exec form/);
+  // Non-mount RUN flags are refused.
+  bad(df({ build: `RUN --network=host ${BUILD}` }), /unsupported flag/);
+  bad(df({ build: `RUN --security=insecure ${BUILD}` }), /unsupported flag/);
+  bad(df({ build: `RUN --mount ${BUILD}` }), /unsupported flag/);
+  bad(df({ build: `RUN -- ${BUILD}` }), /unsupported flag/);
+  // Unknown mount type, expansions/quotes in mount flags, or empty command are refused.
+  bad(df({ build: `RUN --mount=type=weird,target=/pins ${BUILD}` }), /unsupported type/);
+  bad(df({ build: `RUN --mount=type=bind,source=rs-pins,target=$MOUNT_DIR ${BUILD}` }), /expansion/);
+  bad(df({ build: 'RUN --mount=type=bind,source=rs-pins,target=/pins' }), /no command/);
+  // Mount targets overlapping the build output are refused (both during and after the build).
+  bad(df({ build: `RUN --mount=type=cache,target=/src/target ${BUILD}` }), /overlaps the cargo build output/);
+  bad(df({ build: `RUN --mount=type=bind,source=x,target=/src ${BUILD}` }), /overlaps the cargo build output/);
+  bad(df({ build: `RUN --mount=type=bind,source=x,target=/ ${BUILD}` }), /overlaps the cargo build output/);
+  bad(df({ build: `RUN --mount=type=bind,source=x,dst=target/release/noevia-model-manager ${BUILD}` }), /overlaps the cargo build output/);
+  bad(df({ extra: 'RUN --mount=type=bind,source=x,destination=/src/target/release echo ok' }), /overlaps the cargo build output/);
+  // Duplicate target/type keys and missing targets on bind/cache/tmpfs mounts are refused.
+  bad(df({ build: `RUN --mount=type=bind,target=/src/target,target=/pins ${BUILD}` }), /sets target more than once/);
+  bad(df({ build: `RUN --mount=type=bind,source=rs-pins ${BUILD}` }), /requires a target/);
+});

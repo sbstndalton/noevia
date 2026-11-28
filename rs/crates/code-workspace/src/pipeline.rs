@@ -237,8 +237,12 @@ impl Workspaces {
             self.run(&args(&["worktree", "add", &tree, &branch]), Some(&repo))
                 .map_err(crate::raw)?;
         }
-        // As in Node, a failure is undone the way this store makes trees (its own mode).
-        let pins = self.prepare_tree(&repo, &tree, &home, pinned)?;
+        let reclaim_mode = if record.get("mode").as_str() == Some("clone") {
+            crate::Mode::Clone
+        } else {
+            crate::Mode::Worktree
+        };
+        let pins = self.prepare_tree(reclaim_mode, &repo, &tree, &home, pinned)?;
         let path = realpath(&tree).ok_or_else(|| {
             Error::new(
                 None,

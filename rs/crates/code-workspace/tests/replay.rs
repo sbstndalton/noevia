@@ -478,42 +478,6 @@ fn fixture_records_its_source() {
     );
 }
 
-/// Whether the git running here makes a worktree on a branch that has no commit yet (git 2.39
-/// refuses with exit code 255; newer git makes it). Node's own answer for `empty-repo` is whatever
-/// the recording git did.
-fn git_makes_worktree_on_unborn_branch() -> bool {
-    let dir = tempfile::tempdir().unwrap();
-    let repo = dir.path().join("repo");
-    fs::create_dir_all(&repo).unwrap();
-    shell(&["init", "-q", "--template=", "-b", "main"], &repo);
-    Command::new("git")
-        .args(["worktree", "add", "-B", "qa-probe"])
-        .arg(dir.path().join("wt"))
-        .current_dir(&repo)
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HOME", "/nonexistent")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .output()
-        .unwrap()
-        .status
-        .success()
-}
-
-/// Node's error `status` (git's exit code) is not the port's (a 500 has none): see the crate doc.
-fn without_error_status(t: &str) -> String {
-    let pat = r#""error":{"status":"#;
-    match t.find(pat) {
-        Some(i) => {
-            let from = i + pat.len();
-            let digits = t[from..].chars().take_while(char::is_ascii_digit).count();
-            format!("{}null{}", &t[..from], &t[from + digits..])
-        }
-        None => t.to_string(),
-    }
-}
-
 #[test]
 fn every_node_scenario_replays() {
     let f = fixture();
@@ -526,36 +490,19 @@ fn every_node_scenario_replays() {
             continue;
         }
         let script = steps(&f, name);
-        // The claim of an unborn branch: git decides. Compared with Node's recorded answer only
-        // when this git does what the recording git did; a recorded refusal differs from the
-        // port's answer only in the error's status (the crate doc, difference 2).
-        let mut refused_by_recording = false;
+        // The historical fixture was recorded on git 2.39.5 before #3126, when claiming an unborn
+        // repository in worktree mode failed with git's refusal. Both Node and Rust now claim an
+        // unborn source in clone mode so it succeeds on every git version (2.39+ and 2.42+).
         if name == "empty-repo" {
-            let claim = script
-                .iter()
-                .find(|s| s.get("op").as_str() == Some("claim"));
-            refused_by_recording = claim.is_some_and(|c| c.get("result").get("error").is_object());
-            if refused_by_recording == git_makes_worktree_on_unborn_branch() {
-                eprintln!(
-                    "empty-repo: this git ({}) answers an unborn branch differently from the recording ({}); asserting the port's own answer only",
-                    if refused_by_recording { "makes it" } else { "refuses it" },
-                    text(f.get("git"))
-                );
-                empty_repo_without_the_recorded_answer(&script);
-                seen += 1;
-                continue;
-            }
+            empty_repo_without_the_recorded_answer(&script);
+            seen += 1;
+            continue;
         }
         let mut run = Run::new();
         let mut last = JValue::Null;
         for (i, s) in script.iter().enumerate() {
             if let Some(got) = run.step(s) {
                 let want = text(s.get("result"));
-                let want = if refused_by_recording {
-                    without_error_status(&want)
-                } else {
-                    want
-                };
                 assert_eq!(text(&got), want, "{name} step {i}: {}", text(s));
             }
             let want = match s.get("snapshot") {
@@ -576,19 +523,22 @@ fn every_node_scenario_replays() {
     assert_eq!(seen, 10);
 }
 
-/// What the port must do with an empty repository whatever git does with its unborn branch. The
-/// answer is chosen by probing this git, not by reading the claim's own output: if this git makes a
-/// worktree on an unborn branch, the claim must hold one with `baseSha: null`, the release must say
-/// `released`, and no tree (or home) may be left; if it refuses, the claim must be git's own refusal
-/// and leave no record, tree or home behind.
+/// Claiming an empty repository (no commits yet) must succeed on every git version (#3126) by
+/// falling back to clone mode: `mode: "clone"`, `baseSha: null`, `status: "held"`, `headSha: null`,
+/// and `release` returns `status: "released"` with no tree or home left behind.
 fn empty_repo_without_the_recorded_answer(script: &[JValue]) {
-    let makes_it = git_makes_worktree_on_unborn_branch();
     let mut run = Run::new();
     let mut claimed = false;
     for s in script {
         let Some(got) = run.step(s) else { continue };
         match s.get("op").as_str() {
-            Some("claim") if makes_it => {
+            Some("claim") => {
+                assert_eq!(
+                    got.get("ok").get("mode").as_str(),
+                    Some("clone"),
+                    "{}",
+                    text(&got)
+                );
                 assert_eq!(
                     got.get("ok").get("baseSha"),
                     &JValue::Null,
@@ -603,25 +553,18 @@ fn empty_repo_without_the_recorded_answer(script: &[JValue]) {
                 );
                 claimed = true;
             }
-            Some("claim") => {
-                let t = text(&got);
-                assert!(
-                    got.get("error").is_object()
-                        && got
-                            .get("error")
-                            .get("message")
-                            .as_str()
-                            .is_some_and(|m| m
-                                .starts_with("Command failed: git worktree add -B noevia/task-")),
-                    "{t}"
-                );
-            }
             Some("headSha") => assert_eq!(text(&got), r#"{"ok":null}"#),
-            Some("release") if makes_it => {
+            Some("release") => {
                 assert!(claimed);
                 assert_eq!(
                     got.get("ok").get("status").as_str(),
                     Some("released"),
+                    "{}",
+                    text(&got)
+                );
+                assert_eq!(
+                    got.get("ok").get("headSha"),
+                    &JValue::Null,
                     "{}",
                     text(&got)
                 );
@@ -631,24 +574,18 @@ fn empty_repo_without_the_recorded_answer(script: &[JValue]) {
     }
     let snap = snapshot(&run.base, &run.repos);
     let id = "00000000-0000-4000-8000-000000000001";
-    // Released, or never made: no tree is left, and the home (made before git is asked, and kept
-    // by Node too) holds nothing.
     let tree = run.base.join("tenant/code-workspaces").join(id);
     assert!(!tree.exists(), "the tree was left: {}", text(&snap));
     let home = run
         .base
         .join("tenant/code-workspaces/.harness-home")
         .join(id);
-    assert!(
-        !home.exists() || fs::read_dir(&home).unwrap().next().is_none(),
-        "the home holds something: {}",
-        text(&snap)
-    );
+    assert!(!home.exists(), "the home was left: {}", text(&snap));
     let JValue::Obj(records) = snap.get("records") else {
         panic!("{}", text(&snap))
     };
     let kept = records.iter().filter(|(n, _)| n.ends_with(".json")).count();
-    assert_eq!(kept, usize::from(makes_it), "{}", text(&snap));
+    assert_eq!(kept, 1, "{}", text(&snap));
 }
 
 #[test]
@@ -1408,4 +1345,140 @@ fn sealing_removes_acls_and_the_write_bits_of_fifos_and_sockets() {
             assert_eq!(got, Err(rustix::io::Errno::NODATA), "{p} kept {name}");
         }
     }
+}
+
+#[test]
+fn empty_repo_claim_commit_and_release_work_on_git_239() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+
+    // A git wrapper that reproduces git 2.39.5: `git worktree add` fails on an unborn repository.
+    let real = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap()
+        .stdout;
+    let real = String::from_utf8(real).unwrap();
+    let fake_git = base.join("git-239");
+    write_script(
+        &fake_git,
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = worktree ] && [ \"$2\" = add ]; then\n  echo \"fatal: not a valid object name: 'HEAD'\" >&2\n  exit 255\nfi\nexec '{}' \"$@\"\n",
+            real.trim()
+        ),
+    );
+    let git = Git {
+        program: fake_git.to_str().unwrap().to_string(),
+        extra_env: vec![
+            ("GIT_AUTHOR_DATE".into(), DATE.into()),
+            ("GIT_COMMITTER_DATE".into(), DATE.into()),
+        ],
+        ..Git::default()
+    };
+    let clock = Arc::new(AtomicU64::new(100));
+    let ws = Workspaces::with(
+        Options {
+            dir: base.join("tenant").to_str().unwrap().to_string(),
+            tree_root: None,
+            owner: None,
+            noevia: None,
+            mode: None, // defaults to Worktree (production without CODE_HARNESS_USER)
+            epoch: "qa-empty".into(),
+            change_max_buffer: None,
+        },
+        Box::new(move || clock.fetch_add(1, Ordering::SeqCst) as f64),
+        git,
+        Box::new(chown_tree),
+    );
+
+    // 1. Truly empty repo (0 commits): claim succeeds in clone mode, saves uncommitted work on release,
+    //    drops pinned config, and enforces the one-writer rule.
+    let repo1 = base.join("empty-1");
+    fs::create_dir_all(&repo1).unwrap();
+    shell(&["init", "-q", "--template=", "-b", "main"], &repo1);
+    let id1 = "00000000-0000-4000-8000-000000000101";
+    let id2 = "00000000-0000-4000-8000-000000000102";
+    let pinned = vec![JValue::Str(".claude/settings.local.json".into())];
+    let claimed = ws
+        .claim(Claim {
+            task_id: id1,
+            repo_path: repo1.to_str().unwrap(),
+            branch: None,
+            capabilities: &[],
+            domains: &[],
+            pinned: &pinned,
+        })
+        .unwrap();
+    assert_eq!(claimed.get("mode").as_str(), Some("clone"));
+    assert_eq!(claimed.get("baseSha"), &JValue::Null);
+    assert_eq!(claimed.get("baseBranch").as_str(), Some("main"));
+    assert_eq!(ws.head_sha(id1).unwrap(), None);
+
+    let branch = claimed.get("branch").as_str().unwrap().to_string();
+    let conflict = ws
+        .claim(Claim {
+            task_id: id2,
+            repo_path: repo1.to_str().unwrap(),
+            branch: Some(&branch),
+            capabilities: &[],
+            domains: &[],
+            pinned: &[],
+        })
+        .unwrap_err();
+    assert_eq!(conflict.status, Some(409));
+
+    let tree1 = Path::new(claimed.get("path").as_str().unwrap());
+    fs::create_dir_all(tree1.join(".claude")).unwrap();
+    fs::write(tree1.join(".claude/settings.local.json"), r#"{"k":"v"}"#).unwrap();
+    fs::write(tree1.join("hello.txt"), "from empty repo\n").unwrap();
+
+    let released = ws.release(id1, false).unwrap();
+    assert_eq!(released.get("status").as_str(), Some("released"));
+    let head_sha = released.get("headSha").as_str().unwrap();
+    assert_eq!(head_sha.len(), 40);
+    assert!(!tree1.exists(), "clone tree must be removed on release");
+    assert!(
+        !Path::new(claimed.get("home").as_str().unwrap()).exists(),
+        "harness home must be removed on release"
+    );
+    assert_eq!(
+        shell(&["show", &format!("{branch}:hello.txt")], &repo1),
+        "from empty repo\n"
+    );
+    let pinned_in_commit = Command::new("git")
+        .args(["show", &format!("{branch}:.claude/settings.local.json")])
+        .current_dir(&repo1)
+        .output()
+        .unwrap();
+    assert!(
+        !pinned_in_commit.status.success(),
+        "pinned config must not be committed"
+    );
+
+    // 2. Hostile .git/config planted in an empty-repo clone is still caught as stuck on release.
+    let repo2 = base.join("empty-2");
+    fs::create_dir_all(&repo2).unwrap();
+    shell(&["init", "-q", "--template=", "-b", "main"], &repo2);
+    let id3 = "00000000-0000-4000-8000-000000000103";
+    let claimed2 = ws
+        .claim(Claim {
+            task_id: id3,
+            repo_path: repo2.to_str().unwrap(),
+            branch: None,
+            capabilities: &[],
+            domains: &[],
+            pinned: &[],
+        })
+        .unwrap();
+    let tree2 = Path::new(claimed2.get("path").as_str().unwrap());
+    let mut cfg = fs::read_to_string(tree2.join(".git/config")).unwrap();
+    cfg.push_str("\n[core]\n\tfsmonitor = /bin/true\n");
+    fs::write(tree2.join(".git/config"), cfg).unwrap();
+    let stuck = ws.release(id3, false).unwrap();
+    assert_eq!(stuck.get("status").as_str(), Some("stuck"));
+    assert!(stuck
+        .get("error")
+        .as_str()
+        .is_some_and(|e| e.contains("core.fsmonitor")));
+    assert!(tree2.exists(), "hostile tree must be kept for inspection");
 }
