@@ -273,6 +273,43 @@ check "S0: diary-switches.txt matches diary_switch_keys exactly" '
        <(awk "!/^[[:space:]]*(#|$)/ { print \$1 }" "$K/diary-switches.txt" | LC_ALL=C sort)'
 
 
+# ---------------- S3-S6: native Diary switches (index support, workspace ops, legacy storage, standalone) ----------------
+setup s3a; before=$(envh)
+for k in DIARY_RUST_INDEX_SUPPORT DIARY_RUST_WORKSPACE_OPS DIARY_RUST_LEGACY_STORAGE; do
+  run env DRY=1 bash "$K/diary-switch.sh" "$k" 1 -
+  check "S3-S5: $k refuses without a Rust Diary process (main or hybrid), nothing changed" '[ $rc != 0 ] && grep -q native_switch_needs_rust_process <<<"$out" && [ "$(envh)" = "$before" ]'
+done
+run env DRY=1 bash "$K/diary-switch.sh" DIARY_RUST_STANDALONE 1 -
+check "S6: DIARY_RUST_STANDALONE refuses without DIARY_MAIN=rust" '[ $rc != 0 ] && grep -q standalone_needs_main_rust <<<"$out" && [ "$(envh)" = "$before" ]'
+for v in on 0 true; do flip DIARY_RUST_INDEX_SUPPORT "$v" -
+  check "S3: DIARY_RUST_INDEX_SUPPORT refuses [$v] (strict ^1\$)" '[ $rc = 64 ] && grep -q value_refused <<<"$out"'; done
+flip DIARY_MAIN rust -
+check "S3-S6 setup: DIARY_MAIN=rust" '[ $rc = 0 ] && [ "$(cval DIARY_MAIN)" = rust ]'
+for k in DIARY_RUST_INDEX_SUPPORT DIARY_RUST_WORKSPACE_OPS DIARY_RUST_LEGACY_STORAGE DIARY_RUST_STANDALONE; do
+  flip "$k" 1 -
+  check "S3-S6: $k=1 flips under DIARY_MAIN=rust with the Rust process running and one override line" '[ $rc = 0 ] && grep -q "^switch=verified $k=\[1\].*rust_process=1" <<<"$out" && [ "$(cval "$k")" = 1 ] && grep -qxF "      $k: \${$k:-}" "$C/docker-compose.override.yml"'
+done
+run env ROLLBACK=1 bash "$K/diary-switch.sh" DIARY_RUST_STANDALONE 0 1
+check "S6: a rollback to a value other than absent is refused" '[ $rc = 64 ] && grep -q value_refused <<<"$out"'
+for k in DIARY_RUST_STANDALONE DIARY_RUST_LEGACY_STORAGE DIARY_RUST_WORKSPACE_OPS DIARY_RUST_INDEX_SUPPORT DIARY_MAIN; do
+  run bash "$K/diary-rollback-switch.sh" "$k"
+  check "S3-S6: diary-rollback-switch.sh rolls back $k" '[ $rc = 0 ] && [ "$(cval "$k")" = - ]'
+done
+check "S3-S6: rolling back every switch restores .env and override byte for byte" '[ "$(envh)" = "$before" ]'
+setup s3b; flip DIARY_RUST_ANSWER shadow -
+flip DIARY_RUST_WORKSPACE_OPS 1 -
+check "S4: DIARY_RUST_WORKSPACE_OPS=1 flips on the hybrid Rust process (DIARY_RUST_ANSWER=shadow, no DIARY_MAIN)" '[ $rc = 0 ] && [ "$(cval DIARY_RUST_WORKSPACE_OPS)" = 1 ]'
+run env DRY=1 bash "$K/diary-switch.sh" DIARY_RUST_STANDALONE 1 -
+check "S6: the hybrid process is not enough for DIARY_RUST_STANDALONE" '[ $rc != 0 ] && grep -q standalone_needs_main_rust <<<"$out"'
+run env DRY=1 bash "$K/diary-switch.sh" DIARY_RUST_LEGACY_STORAGE 1 -; d=$(dg); tick 75
+printf 'echo "diary: invalid DIARY_RUST_LEGACY_STORAGE value (expected unset, empty, 0, or 1)" >>"%s/c/cowork-diary-1/logs"\n' "$FAKE" >"$FAKE/on_sleep"
+run env CONFIRM_DRY="$d" bash "$K/diary-switch.sh" DIARY_RUST_LEGACY_STORAGE 1 -; rm -f "$FAKE/on_sleep"
+check "S5: a Diary that refuses the native switch value (invalid ... value) fails the forward flip and restores" '[ $rc = 1 ] && grep -q "RESTORE reason=switch_value_refused_by_diary" <<<"$out" && grep -q automatic_restore=complete <<<"$out" && ! grep -q "^DIARY_RUST_LEGACY_STORAGE=" "$A/config/.env"'
+setup s3c; flip DIARY_MAIN rust -; flip DIARY_RUST_INDEX_SUPPORT 1 -; flip DIARY_RUST_STANDALONE 1 -
+mkdir -p "$S/b"; (cd "$A/state/diary" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum) >"$S/b/manifest-stop.sha"; cp -a "$A/state/diary" "$S/b/state-diary"
+run bash "$K/rollback-diary.sh" "$S/b"
+check "S3-S6: a Diary image rollback removes the S3-S6 switch lines with DIARY_VERSION (#2636)" '[ $rc = 0 ] && ! grep -qE "DIARY_RUST_(INDEX_SUPPORT|STANDALONE)|DIARY_MAIN" "$A/config/.env" "$C/docker-compose.override.yml"'
+
 # ---- PB25 SIGPIPE regression: rollback-diary.sh:47 with production-size (>128 KB) override ----
 setup rbd_sigpipe
 flip DIARY_RUST_ANSWER shadow -

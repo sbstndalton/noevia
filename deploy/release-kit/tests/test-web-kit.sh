@@ -409,7 +409,7 @@ check "CHAT_FACTS: and is refused when no code reads it (a pin without the switc
 # PB22: admission latch (front only), sweep guard (both sides, with its two switch-code rows) and the Code relay port (both sides).
 check "PB22: the shipped web-switches.txt carries the three PB22 rows once, exact" '[ "$(grep -c "^NOEVIA_RUST_ADMISSION_LATCH " "$kit/web-switches.txt")" = 1 ] && grep -qx "NOEVIA_RUST_ADMISSION_LATCH ^rust\$ front" "$kit/web-switches.txt" && [ "$(grep -c "^NOEVIA_RUST_SWEEP_GUARD " "$kit/web-switches.txt")" = 1 ] && grep -qx "NOEVIA_RUST_SWEEP_GUARD ^rust\$ both" "$kit/web-switches.txt" && [ "$(grep -c "^CODE_ENGINE_RELAY_PORT " "$kit/web-switches.txt")" = 1 ] && grep -qxF "CODE_ENGINE_RELAY_PORT ^[1-9][0-9]{3,4}\$ both" "$kit/web-switches.txt"'
 check "PB22: the shipped switch-code.txt carries the two SWEEP_GUARD rows (front constant, Core constant)" '[ "$(grep -c "^NOEVIA_RUST_SWEEP_GUARD " "$kit/switch-code.txt")" = 2 ] && grep -qxF "NOEVIA_RUST_SWEEP_GUARD rs/bins/noevia-server/src/sweep_host.rs pub const SWITCH: &str = \"NOEVIA_RUST_SWEEP_GUARD\";" "$kit/switch-code.txt" && grep -qxF "NOEVIA_RUST_SWEEP_GUARD core/server/rust-model-manager-proxy.cjs const SWEEP_SWITCH = '"'"'NOEVIA_RUST_SWEEP_GUARD'"'"';" "$kit/switch-code.txt"'
-check "PB22: none of the new keys is held" '! grep -qE "ADMISSION_LATCH|SWEEP_GUARD|CODE_ENGINE_RELAY_PORT" "$kit/held-switches.txt"'
+check "PB22: none of the new keys is held (key rows only; comments may name them)" '! grep -vE "^[[:space:]]*(#|$)" "$kit/held-switches.txt" | grep -qE "ADMISSION_LATCH|SWEEP_GUARD|CODE_ENGINE_RELAY_PORT"'
 tree k3; grep -E '^NOEVIA_RUST_(ADMISSION_LATCH|SWEEP_GUARD) ' "$kit/web-switches.txt" >"$S/ws.txt"; grep '^NOEVIA_RUST_SWEEP_GUARD ' "$kit/switch-code.txt" >"$S/sc.txt"
 printf 'pub const SWITCH: &str = "NOEVIA_RUST_ADMISSION_LATCH";\n' >>"$R/rs/bins/noevia-server/src/qa.rs"; printf 'pub const SWITCH: &str = "NOEVIA_RUST_SWEEP_GUARD";\n' >"$R/rs/bins/noevia-server/src/sweep_host.rs"; printf "const SWEEP_SWITCH = 'NOEVIA_RUST_SWEEP_GUARD';\n" >"$R/core/server/rust-model-manager-proxy.cjs"; rows
 check "PB22: LATCH (front) and SWEEP_GUARD (both, constants held) pass the shipped rows on a tree that reads them so" '[ $rc = 0 ] && grep -q "^row ok NOEVIA_RUST_ADMISSION_LATCH side=front" <<<"$out" && grep -q "^row ok NOEVIA_RUST_SWEEP_GUARD side=both" <<<"$out"'
@@ -438,7 +438,7 @@ HV=qa-held-value-9
 # PB22: the shipped table releases SUPERVISOR and ACK and keeps NODE held. The mechanism tests below run on the historical three-key
 # table (held3) so they keep proving what a held key does; the shipped table has its own checks (setup h0).
 held3() { printf '%s\n' '# fixture: the three-key table of the #3200 release (tests the mechanism, not the shipped table)' NOEVIA_RUST_SUPERVISOR NOEVIA_RUST_SUPERVISOR_ACK NOEVIA_RUST_SUPERVISOR_NODE >"$K/held-switches.txt"; }
-setup h0; check "PB22/PB24: the shipped held table releases SUPERVISOR, ACK, MAINT_AUTHORITY, TOOL_EXEC, CHAT_GRANTS, MODEL_ASSIGNMENTS_FACTS, MACHINE_PROBES, DOWNLOAD_TRACKER; keeps NODE held plus 3 remaining holds" '[ "$(grep -vE "^#|^$" "$K/held-switches.txt" | sort | tr "\n" " ")" = "NOEVIA_RUST_ADMISSION_AUTHORITY NOEVIA_RUST_CHAT_FENCE NOEVIA_RUST_MODEL_STATE_FORGET NOEVIA_RUST_SUPERVISOR_NODE " ] && ! grep -qx NOEVIA_RUST_SUPERVISOR "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_SUPERVISOR_ACK "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MAINT_AUTHORITY "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_TOOL_EXEC "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_CHAT_GRANTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MACHINE_PROBES "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_DOWNLOAD_TRACKER "$K/held-switches.txt" && [ -x "$kit/check-env-held.sh" ]'
+setup h0; check "PB22/PB24/unhold: the shipped held table releases SUPERVISOR, ACK, MAINT_AUTHORITY, TOOL_EXEC, CHAT_GRANTS, MODEL_ASSIGNMENTS_FACTS, MACHINE_PROBES, DOWNLOAD_TRACKER, CHAT_FENCE, ADMISSION_AUTHORITY, MODEL_STATE_FORGET; keeps only NODE held" '[ "$(grep -vE "^#|^$" "$K/held-switches.txt" | sort | tr "\n" " ")" = "NOEVIA_RUST_SUPERVISOR_NODE " ] && ! grep -qx NOEVIA_RUST_SUPERVISOR "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_SUPERVISOR_ACK "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MAINT_AUTHORITY "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_TOOL_EXEC "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_CHAT_GRANTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MACHINE_PROBES "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_DOWNLOAD_TRACKER "$K/held-switches.txt" && [ -x "$kit/check-env-held.sh" ]'
 for line in "NOEVIA_RUST_SUPERVISOR=1" "NOEVIA_RUST_SUPERVISOR_ACK=1"; do
   cp "$A/config/.env" "$S/env.keep"; printf '%s\n' "$line" >>"$A/config/.env"; run bash "$K/check-env-held.sh" "$A/config/.env"
   check "PB22: with the shipped table [${line%%=*}] is no longer held" '[ $rc = 0 ] && grep -qx env_held=ok <<<"$out"'; run bash "$K/check-env-values.sh" "$A/config/.env"
@@ -555,15 +555,34 @@ printf 'NOEVIA_RUST_USAGE_WRITES=1\n' >>"$A/config/.env"; run env DRY=1 bash "$K
 check "PB23 dep: with USAGE_WRITES=1 live switch.sh plans CHAT_BRIDGES (DRY)" '[ $rc = 0 ] && grep -q "^DRY: compose resolves web NOEVIA_RUST_CHAT_BRIDGES=\[1\]" <<<"$out" && ! grep -q env_dependency_missing <<<"$out"'
 setup d3; printf 'NOEVIA_RUST_CHAT_BRIDGES=1\n' >>"$A/config/.env"; run env ROLLBACK=1 bash "$K/switch.sh" NOEVIA_RUST_CHAT_BRIDGES - 1
 check "PB23 dep: a rollback is never blocked by the dependency check" '! grep -q env_dependency_missing <<<"$out"'
-setup d4; for k in NOEVIA_RUST_CHAT_FENCE NOEVIA_RUST_ADMISSION_AUTHORITY NOEVIA_RUST_MODEL_STATE_FORGET; do run env DRY=1 bash "$K/switch.sh" $k 1 -
-  check "PB24 hold: switch.sh refuses to set [$k] (held until its flip blockers close)" '[ $rc = 64 ] && grep -q switch_error=held_switch_refused <<<"$out"'; done
+setup d4; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_MODEL_STATE_FORGET 1 -
+check "unhold: switch.sh plans [NOEVIA_RUST_MODEL_STATE_FORGET] (DRY; #3301 closed by #3380)" '[ $rc = 0 ] && ! grep -q held_switch_refused <<<"$out"'
+before_d4=$(h "$A/config/.env" "$C/docker-compose.override.yml")
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_ADMISSION_AUTHORITY 1 -
+check "unhold: ADMISSION_AUTHORITY is no longer held but refuses without ADMISSION_LATCH=rust, nothing changed" '[ $rc != 0 ] && ! grep -q held_switch_refused <<<"$out" && grep -qF "env_dependency_missing:NOEVIA_RUST_ADMISSION_AUTHORITY>NOEVIA_RUST_ADMISSION_LATCH" <<<"$out" && [ "$before_d4" = "$(h "$A/config/.env" "$C/docker-compose.override.yml")" ]'
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_CHAT_FENCE 1 -
+check "unhold: CHAT_FENCE is no longer held but refuses without TURN_FENCE=1" '[ $rc != 0 ] && ! grep -q held_switch_refused <<<"$out" && grep -qF "env_dependency_missing:NOEVIA_RUST_CHAT_FENCE>NOEVIA_RUST_TURN_FENCE" <<<"$out"'
+cp "$A/config/.env" "$S/env.d4"; printf 'NOEVIA_RUST_ADMISSION_AUTHORITY=1\nNOEVIA_RUST_ADMISSION_LATCH=1\n' >"$S/dep.env"
+run bash -c '. "$1/lib.sh"; kit_env_dep_gaps "$2"; kit_env_dep_gaps "$2" NOEVIA_RUST_ADMISSION_LATCH rust | sed "s/^$/<none>/"' _ "$K" "$S/dep.env"
+check "unhold: kit_env_dep_gaps judges the latch on the row's required value (rust), not 1" '[ $rc = 0 ] && [ "$(sed -n 1p <<<"$out")" = "NOEVIA_RUST_ADMISSION_AUTHORITY>NOEVIA_RUST_ADMISSION_LATCH" ] && [ "$(sed -n 2p <<<"$out")" = "<none>" ]'
+printf 'NOEVIA_RUST_ADMISSION_LATCH=rust\n' >>"$A/config/.env"
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_ADMISSION_AUTHORITY 1 -
+check "unhold: with ADMISSION_LATCH=rust live, switch.sh plans ADMISSION_AUTHORITY (DRY)" '[ $rc = 0 ] && grep -q "^DRY: compose resolves web NOEVIA_RUST_ADMISSION_AUTHORITY=\[1\]" <<<"$out"'
+printf 'NOEVIA_RUST_ADMISSION_AUTHORITY=1\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "unhold: a .env with LATCH=rust + AUTHORITY=1 passes check-env-values.sh and check-env-held.sh" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out" && bash "$K/check-env-held.sh" "$A/config/.env" >/dev/null'
+cp "$S/env.d4" "$A/config/.env"; printf 'NOEVIA_RUST_TURN_FENCE=1\n' >>"$A/config/.env"
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_CHAT_FENCE 1 -
+check "unhold: with TURN_FENCE=1 live, switch.sh plans CHAT_FENCE (DRY)" '[ $rc = 0 ] && grep -q "^DRY: compose resolves web NOEVIA_RUST_CHAT_FENCE=\[1\]" <<<"$out"'
+cp "$S/env.d4" "$A/config/.env"
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_SUPERVISOR_NODE 1 -
+check "unhold: NOEVIA_RUST_SUPERVISOR_NODE stays held" '[ $rc = 64 ] && grep -q switch_error=held_switch_refused <<<"$out"'
 for k in NOEVIA_RUST_MAINT_AUTHORITY NOEVIA_RUST_CHAT_GRANTS NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS NOEVIA_RUST_MACHINE_PROBES NOEVIA_RUST_DOWNLOAD_TRACKER; do run env DRY=1 bash "$K/switch.sh" $k 1 -
   check "PB24 hold lifted: switch.sh plans [$k] (DRY)" '[ $rc = 0 ] && ! grep -q held_switch_refused <<<"$out"'; done
 run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_TOOL_EXEC drive,page-save,mcp -
 check "PB24 hold lifted: switch.sh plans [NOEVIA_RUST_TOOL_EXEC=drive,page-save,mcp] (DRY)" '[ $rc = 0 ] && ! grep -q held_switch_refused <<<"$out"'
 for k in NOEVIA_RUST_CHAT_FENCE NOEVIA_RUST_ADMISSION_AUTHORITY NOEVIA_RUST_MODEL_STATE_FORGET; do
   cp "$A/config/.env" "$S/env.keep"; printf '%s=1\n' "$k" >>"$A/config/.env"; run bash "$K/check-env-held.sh" "$A/config/.env"
-  check "PB24 hold: a .env carrying [$k] is refused by check-env-held.sh, key named" '[ $rc = 1 ] && grep -qF "keys=['"$k"']" <<<"$out"'
+  check "unhold: a .env carrying [$k] passes check-env-held.sh" '[ $rc = 0 ]'
   cp "$S/env.keep" "$A/config/.env"
 done
 setup d5; cp "$A/config/.env" "$S/env.keep"
@@ -965,6 +984,24 @@ run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_CODE_RELAY 1 - --pair 
 run env ROLLBACK=1 bash "$K/switch.sh" NOEVIA_RUST_CODE_RELAY - 1
 check "#3333: direct ROLLBACK=1 switch.sh leaving CODE_ENGINE_RELAY_PORT warns and exits 3 (verified_with_warnings)" \
   '[ $rc = 3 ] && grep -q "WARN remaining_dependency_gap:CODE_ENGINE_RELAY_PORT>NOEVIA_RUST_CODE_RELAY" <<<"$out" && grep -q "^switch=verified_with_warnings " <<<"$out"'
+# #3364: a single-key rollback of an ABSENT key whose coupled partner is still present removes the partner (the safe direction), exit 0.
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_CODE_RELAY
+check "#3364: rollback-switch.sh of absent NOEVIA_RUST_CODE_RELAY removes the stranded CODE_ENGINE_RELAY_PORT partner, exit 0" \
+  '[ $rc = 0 ] && grep -qF "paired_rollback_adds=CODE_ENGINE_RELAY_PORT" <<<"$out" && grep -q "^switch=verified CODE_ENGINE_RELAY_PORT=\[-\]" <<<"$out" && [ "$(cenv CODE_ENGINE_RELAY_PORT)" = - ] && ! grep -q "^CODE_ENGINE_RELAY_PORT=" "$A/config/.env"'
+
+# #3364: rollback-switch.sh passes switch.sh's exit 3 through: the key IS removed, a dependent key is named in a WARN line.
+setup dg3364; before_dg=$(h "$A/config/.env" "$C/docker-compose.override.yml")
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_USAGE_WRITES 1 -; dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out" | head -1); tick 70
+run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_USAGE_WRITES 1 -
+run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_CHAT_BRIDGES 1 -; dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out" | head -1); tick 70
+run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_CHAT_BRIDGES 1 -
+check "#3364 setup: USAGE_WRITES then CHAT_BRIDGES flipped on" '[ $rc = 0 ] && [ "$(cenv NOEVIA_RUST_USAGE_WRITES)" = 1 ] && [ "$(cenv NOEVIA_RUST_CHAT_BRIDGES)" = 1 ]'
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_USAGE_WRITES
+check "#3364: rollback-switch.sh of a required key exits 3 (verified_with_warnings), the key is removed and the dependent named" \
+  '[ $rc = 3 ] && grep -q "^WARN remaining_dependency_gap:NOEVIA_RUST_CHAT_BRIDGES>NOEVIA_RUST_USAGE_WRITES" <<<"$out" && grep -q "^switch=verified_with_warnings NOEVIA_RUST_USAGE_WRITES=\[-\]" <<<"$out" && [ "$(cenv NOEVIA_RUST_USAGE_WRITES)" = - ] && ! grep -q "^NOEVIA_RUST_USAGE_WRITES=" "$A/config/.env"'
+run bash "$K/rollback-switch.sh" NOEVIA_RUST_CHAT_BRIDGES
+check "#3364: rolling back the named dependent next exits 0 and both files are back to their pre-flip bytes" \
+  '[ $rc = 0 ] && grep -q "^switch=verified NOEVIA_RUST_CHAT_BRIDGES=\[-\]" <<<"$out" && ! grep -q remaining_dependency_gap <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$before_dg" ]'
 
 setup cr3333d
 before_env_d=$(h "$A/config/.env"); before_ovr_d=$(h "$C/docker-compose.override.yml")
@@ -1021,8 +1058,7 @@ DSH
 chmod +x "$wl_bin/docker"
 run env PATH="$wl_bin:$PATH" bash -c 'set -euo pipefail; trap "" HUP PIPE; W=w; docker logs $W 2>&1 | grep -qF "{\"event\":\"egress.control_ready\"}"'
 check "PB25 SIGPIPE (negative): old docker logs | grep -qF FAILS with EPIPE on >128KB logs under pipefail+trap-PIPE" '[ $rc != 0 ]'
-run env PATH="$wl_bin:$PATH" bash -c 'set -euo pipefail; trap "" HUP PIPE; . "$1/lib.sh"; kit_waitlog w "{\"event\":\"egress.control_ready\"}" 5' _ "$kit"
-check "PB25 SIGPIPE: kit_waitlog succeeds on >128KB logs under pipefail+trap-PIPE" '[ $rc = 0 ] && grep -qE "^[0-9]+s$" <<<"$out"'
+check "#3363: lib.sh no longer carries the unused kit_waitlog (the host kit's own waitlog is patched by fix-host-kit-sigpipe.sh)" '! grep -q kit_waitlog "$kit/lib.sh"'
 
 sp_hk="$S/hk_sp"; mkdir -p "$sp_hk"
 for f in qual.sh diag-full.sh; do

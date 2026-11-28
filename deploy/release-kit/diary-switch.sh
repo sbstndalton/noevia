@@ -8,6 +8,10 @@
 #   DIARY_RUST_ROUTES  forward - -> a comma list of the Rust-served GET routes (ROUTESET)      rollback <list> -> -
 #   DIARY_RUST_WRITES  forward - -> exactly ONE tenant UUID (never a list, never all)            rollback <uuid> -> -
 #   leaf *_IMPL keys   forward -|python -> rust                     rollback rust -> -|python (back to what it was)
+#   DIARY_RUST_INDEX_SUPPORT / _WORKSPACE_OPS / _LEGACY_STORAGE (S3/S4/S5)   forward - -> 1 (a Rust Diary process must already run:
+#                      DIARY_MAIN=rust, or the hybrid process of ANSWER/INDEX/ROUTES/WRITES)    rollback 1 -> -
+#   DIARY_RUST_STANDALONE (S6, read by entrypoint.sh: no Python child)   forward - -> 1 (only with DIARY_MAIN=rust, so a rollback lands
+#                      on the Rust main mode, never straight on Python)                          rollback 1 -> -
 # Mechanics: one .env line, plus one line `KEY: ${KEY:-}` in the override's diary environment when the key goes
 # absent<->set (a key the base Compose file maps itself edits .env only); Compose must resolve exactly the new value and
 # nothing else; Diary-only recreate through the release's up.sh call; verify; on a forward run, automatic restore when a
@@ -48,6 +52,7 @@ else
     DIARY_MAIN) case "$R:$OLD/$NEW" in 0:-/rust) ;; *) refuse ;; esac ;;
     DIARY_RUST_CONFIG | DIARY_RUST_ANSWER | DIARY_RUST_INDEX) case "$R:$OLD/$NEW" in 0:-/shadow | 0:shadow/on | 1:on/shadow) ;; *) refuse ;; esac ;;
     DIARY_RUST_EMBEDDING | DIARY_RUST_RECOVERY | DIARY_RUST_EXCHANGE) case "$R:$OLD/$NEW" in 0:-/on) ;; *) refuse ;; esac ;;
+    DIARY_RUST_INDEX_SUPPORT | DIARY_RUST_WORKSPACE_OPS | DIARY_RUST_LEGACY_STORAGE | DIARY_RUST_STANDALONE) case "$R:$OLD/$NEW" in 0:-/1 | 1:1/-) ;; *) refuse ;; esac ;;
     DIARY_RUST_ROUTES) [ "$R" = 0 ] && [ "$OLD" = - ] && routes_ok "$NEW" || refuse ;;
     DIARY_RUST_WRITES)
       if [ "$R" = 0 ]; then
@@ -67,9 +72,13 @@ PROJ=$(timeout 15 docker inspect --format '{{with index .Config.Labels "com.dock
 ids() { { docker ps -aq --filter "label=com.docker.compose.project=$PROJ" | xargs -r docker inspect --format '{{.Name}} {{.Id}} {{.Image}} {{.State.StartedAt}} {{.State.Status}} {{.RestartCount}}' 2>/dev/null || true; } | sort; }
 idcmp() { awk -v d="/$DI" 'NR==FNR{if($1!=d)b[$1]=$2" "$3" "$4" "$5" "$6;next} $1!=d{a[$1]=$2" "$3" "$4" "$5" "$6} END{for(k in b)if(!(k in a))print "removed:"k; else if(a[k]!=b[k])print "changed:"k; for(k in a)if(!(k in b))print "added:"k}' "$1" "$2"; }
 cval() { docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$DI" | awk -v k="$1" 'index($0,k"=")==1{v=substr($0,length(k)+2);f=1} END{if(!f||v=="")print "-"; else print v}'; }
-# The Rust process runs when DIARY_RUST_ANSWER is shadow|on, DIARY_RUST_INDEX is shadow|on, or ROUTES/WRITES is set.
+# The Rust process runs when DIARY_MAIN=rust or DIARY_RUST_STANDALONE=1, DIARY_RUST_ANSWER is shadow|on, DIARY_RUST_INDEX is shadow|on, or
+# ROUTES/WRITES is set.
 want_rust() { local a i; a=$(cval DIARY_RUST_ANSWER); i=$(cval DIARY_RUST_INDEX)
-  { [ "$(cval DIARY_MAIN)" = rust ] || [ "$a" != - ] || [ "$i" != - ] || [ "$(cval DIARY_RUST_ROUTES)" != - ] || [ "$(cval DIARY_RUST_WRITES)" != - ]; } && echo 1 || echo 0; }
+  { [ "$(cval DIARY_MAIN)" = rust ] || [ "$(cval DIARY_RUST_STANDALONE)" = 1 ] || [ "$a" != - ] || [ "$i" != - ] || [ "$(cval DIARY_RUST_ROUTES)" != - ] || [ "$(cval DIARY_RUST_WRITES)" != - ]; } && echo 1 || echo 0; }
+# The same, judged on the live .env (forward dependency checks of the S3-S5 native switches).
+env_rust() { { [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] || [ "$(env_get "$ENV" DIARY_RUST_ANSWER)" != - ] || [ "$(env_get "$ENV" DIARY_RUST_INDEX)" != - ] \
+  || [ "$(env_get "$ENV" DIARY_RUST_ROUTES)" != - ] || [ "$(env_get "$ENV" DIARY_RUST_WRITES)" != - ]; }; }
 rust_procs() { docker top "$DI" -eo pid,args 2>/dev/null | grep -c '[n]oevia-diary' || true; }
 echo "diary switch $KEY: [$OLD] -> [$NEW] dry=${DRY:-0} rollback=$R start $(kit_now)"
 kit_clock "$([ "$R" = 1 ] && echo rollback || echo forward)" || exit 1
@@ -104,6 +113,8 @@ if [ "$R" != 1 ]; then
     DIARY_RUST_EMBEDDING:on) [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] || die embedding_needs_main_rust ;;
     DIARY_RUST_RECOVERY:on) [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] && [ "$(env_get "$ENV" DIARY_RUST_EMBEDDING)" = on ] || die recovery_needs_main_and_embedding ;;
     DIARY_RUST_EXCHANGE:on) [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] && [ "$(env_get "$ENV" DIARY_RUST_RECOVERY)" = on ] || die exchange_needs_main_and_recovery ;;
+    DIARY_RUST_INDEX_SUPPORT:1 | DIARY_RUST_WORKSPACE_OPS:1 | DIARY_RUST_LEGACY_STORAGE:1) env_rust || die native_switch_needs_rust_process ;;
+    DIARY_RUST_STANDALONE:1) [ "$(env_get "$ENV" DIARY_MAIN)" = rust ] || die standalone_needs_main_rust ;;
   esac
 fi
 # DIARY_RUST_INDEX=on hands writer tenants' re-index to the Rust process: it needs a DIARY_RUST_WRITES tenant
@@ -206,7 +217,7 @@ if [ "$IMG0" = "$CAND_ID" ]; then
   [ $ok = 1 ] || fail "rust_process_expected_${wr}_found_${rp}"
 fi
 DL=$(docker logs --since "$(insp "$DI" '{{.State.StartedAt}}')" "$DI" 2>&1) || DL=
-[ "$(grep -cE 'DIARY_RUST_[A-Z]+: .* is not one of' <<<"$DL" || true)" = 0 ] || fail switch_value_refused_by_diary
+[ "$(grep -cE 'DIARY_RUST_[A-Z]+: .* is not one of|invalid DIARY_RUST_[A-Z_]+ value' <<<"$DL" || true)" = 0 ] || fail switch_value_refused_by_diary
 [ "$(grep -c 'Traceback' <<<"$DL" || true)" = 0 ] || fail traceback_in_diary_log
 ids >"$B/identity-after.txt"; ch=$(idcmp "$B/identity-before.txt" "$B/identity-after.txt" | paste -sd, -); [ -z "$ch" ] || warn "other_container_changed:$ch"
 trap - ERR TERM INT

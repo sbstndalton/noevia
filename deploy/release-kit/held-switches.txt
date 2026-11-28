@@ -11,11 +11,12 @@
 NOEVIA_RUST_SUPERVISOR_NODE
 # PB24: MAINT_AUTHORITY (#3285/#3286 evidence complete, admission latch live), TOOL_EXEC / CHAT_GRANTS (#3290/#3291 CLOSED, rs#735/#736 merged),
 # MODEL_ASSIGNMENTS_FACTS / MACHINE_PROBES (#3279-#3281 closed, batch-models-ab gate 61/61) and DOWNLOAD_TRACKER (#3299/#3300 proof, agents/gate/pb24/downloads.md)
-# are lifted for the PB24 all-on batch. Remaining holds stay until their flip blockers close:
-#   CHAT_FENCE: sbstndalton/noevia#3282 (R1: a revoke confirmed while the front owns the fences is lost on a front restart inside the 5-min hold window)
-#               and #3283 (R2: a 200 with the owner header but revoked not true records nothing locally, turn-fence-front.cjs:418-419).
-#   ADMISSION_AUTHORITY (rs#732): R1 #3295 (live stack machine-ask proof).
-#   MODEL_STATE_FORGET (rs#733): #3301 (with Node live, FORGET=1 leaves Node's LAST_LOADED_MODEL set; held until Node is off).
-NOEVIA_RUST_CHAT_FENCE
-NOEVIA_RUST_ADMISSION_AUTHORITY
-NOEVIA_RUST_MODEL_STATE_FORGET
+# are lifted for the PB24 all-on batch.
+# Kit unhold (sbstndalton/noevia#3363/#3364 kit clean-up PR): the last three PB24 holds are released (rows deleted here); their flip blockers are closed:
+#   CHAT_FENCE: #3282 (R1: a revoke confirmed while the front owns the fences was lost on a front restart) and #3283 (R2: a 200 with the owner
+#               header but revoked not true recorded nothing locally) are CLOSED. lib.sh kit_switch_requires: CHAT_FENCE needs NOEVIA_RUST_TURN_FENCE=1.
+#   ADMISSION_AUTHORITY (rs#732): #3295 CLOSED with the live-stack machine-ask proof, 82/82 twice on cowork-web:0479108b
+#               (agents/gate/admission-authority-3295/EVIDENCE.md). ORDER: NOEVIA_RUST_ADMISSION_LATCH=rust must be ON before
+#               NOEVIA_RUST_ADMISSION_AUTHORITY=1 is flipped (kit_switch_requires refuses it otherwise); roll AUTHORITY back before the latch.
+#   MODEL_STATE_FORGET (rs#733): #3301 CLOSED by #3380 (caa932f9: FORGET=1 no longer leaves Node's LAST_LOADED_MODEL set while Node is live).
+# NOEVIA_RUST_SUPERVISOR_NODE (above) stays held: turning Node off remains an explicitly gated step, and the table is never empty.

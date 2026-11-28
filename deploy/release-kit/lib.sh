@@ -229,17 +229,23 @@ kit_env_bad_values() {
   out=${out# }; echo "${out% }"
 }
 
-# Switch dependencies (PB23): a dependent switch that is ON needs its required switch exactly 1 (both are read by Compose, the last
-# assignment of a key wins). One row per pair: "<dependent> <required>"; add rows here, with a test in tests/test-web-kit.sh.
+# Switch dependencies (PB23): a dependent switch that is ON needs its required switch exactly at the required value (1 unless the row names
+# another; both are read by Compose, the last assignment of a key wins). One row per pair: "<dependent> <required> [<value>]"; add rows here,
+# with a test in tests/test-web-kit.sh.
 #   NOEVIA_RUST_CHAT_BRIDGES implies CHAT_SAVES, and its usage half (tool-used, usage) needs core's NOEVIA_RUST_USAGE_WRITES=1 beside it so
 #   usage.json keeps one writer pairing (rs#723, chat_saves.rs): a front with BRIDGES=1 and USAGE_WRITES unset would split the usage records.
 #   CODE_ENGINE_RELAY_PORT starts Core's Node relay listener whenever NOEVIA_RUST_CODE_RELAY is not 1 (core code-machine.cjs:203
 #   startEngineRelayFromEnv); a port-only state lands on "Node relay ON" instead of today's "no relay". Both keys must flip and roll back
 #   together in one recreate via switch.sh --pair / rollback-switch.sh <K1> <K2> (PB24).
+#   NOEVIA_RUST_ADMISSION_AUTHORITY (rs#732, #3295) decides admission on the Rust latch: it is only proven with NOEVIA_RUST_ADMISSION_LATCH=rust
+#   already on (flip the latch first; roll the authority back first).
+#   NOEVIA_RUST_CHAT_FENCE (rs#727 + core#430) moves fence ownership: only with NOEVIA_RUST_TURN_FENCE=1 (web-switches.txt PB23 note).
 kit_switch_requires() {
   printf '%s\n' \
     "NOEVIA_RUST_CHAT_BRIDGES NOEVIA_RUST_USAGE_WRITES" \
-    "CODE_ENGINE_RELAY_PORT NOEVIA_RUST_CODE_RELAY"
+    "CODE_ENGINE_RELAY_PORT NOEVIA_RUST_CODE_RELAY" \
+    "NOEVIA_RUST_ADMISSION_AUTHORITY NOEVIA_RUST_ADMISSION_LATCH rust" \
+    "NOEVIA_RUST_CHAT_FENCE NOEVIA_RUST_TURN_FENCE"
 }
 # Coupled rollback pairs (sbstndalton/noevia#3333): rolling back either key via rollback-switch.sh
 # automatically adds the partner when present in .env or web override so a coupled port-only state
@@ -256,14 +262,15 @@ kit_env_last() {
 }
 # kit_env_dep_gaps <env-file> [KEY NEW ...]: the dependencies the .env breaks, "<dependent>><required>" space separated, key names only, never a value.
 # With KEY NEW pairs the .env is read as if every KEY were set to its NEW ('-' = absent): the state a single or paired flip would leave. A dependent
-# counts as ON for any value but empty and 0 (fail closed: the strict-value check refuses the typos); the required key must be exactly 1. Returns 1 when
+# counts as ON for any value but empty and 0 (fail closed: the strict-value check refuses the typos); the required key must be exactly its row's value
+# (1 by default). Returns 1 when
 # the .env cannot be read or virtual arguments are malformed.
 kit_env_dep_gaps() {
-  local env=$1 d r dv rv out="" i
+  local env=$1 d r want dv rv out="" i
   shift
   [ -r "$env" ] && [ $(( $# % 2 )) = 0 ] || return 1
   local -a vks=("$@")
-  while read -r d r; do
+  while read -r d r want; do
     [ -n "$d" ] || continue
     dv=$(kit_env_last "$env" "$d")
     rv=$(kit_env_last "$env" "$r")
@@ -274,7 +281,7 @@ kit_env_dep_gaps() {
       i=$((i + 2))
     done
     case "$dv" in '' | 0) continue ;; esac
-    [ "$rv" = 1 ] || out="$out$d>$r "
+    [ "$rv" = "${want:-1}" ] || out="$out$d>$r "
   done < <(kit_switch_requires)
   echo "${out% }"
 }
@@ -289,7 +296,9 @@ ovr_drop() { awk -v s="$2:" -v l="$(ovr_line "$3")" '/^  [A-Za-z0-9_-]+:/ { cur 
 # The Diary switches: the four DIARY_RUST_* keys and the native leaf selectors (*_IMPL). diary-switch.sh accepts only
 # these; rollback-diary.sh removes all of them when the image goes back (#2636).
 diary_leaves() { echo DIARY_CORPUS_WRITE_IMPL DIARY_CORPUS_PARSE_IMPL DIARY_CORPUS_BACKEND_IMPL DIARY_SCORE_GAP_IMPL DIARY_TEMPORAL_FOCUS_IMPL DIARY_ENTITY_FOCUS_IMPL DIARY_INDEX_TRANSFORM_IMPL DIARY_STORAGE_BACKOFF_IMPL DIARY_BACKUP_IMPL DIARY_BACKUP_FORMAT_IMPL WORKSPACE_EXPORT_IMPL WORKSPACE_IMPORT_APPLY_IMPL WORKSPACE_RULES_IMPL WORKSPACE_RESTORE_VERIFY_IMPL; }
-diary_switch_keys() { echo DIARY_MAIN DIARY_RUST_CONFIG DIARY_RUST_EMBEDDING DIARY_RUST_RECOVERY DIARY_RUST_EXCHANGE DIARY_RUST_ANSWER DIARY_RUST_INDEX DIARY_RUST_ROUTES DIARY_RUST_WRITES "$(diary_leaves)"; }
+# Diary S3-S6 (noevia-diary index_support / workspace_ops / legacy_storage / standalone): strict ^1$, read by the Rust process (S6: by entrypoint.sh).
+diary_native_keys() { echo DIARY_RUST_INDEX_SUPPORT DIARY_RUST_WORKSPACE_OPS DIARY_RUST_LEGACY_STORAGE DIARY_RUST_STANDALONE; }
+diary_switch_keys() { echo DIARY_MAIN DIARY_RUST_CONFIG DIARY_RUST_EMBEDDING DIARY_RUST_RECOVERY DIARY_RUST_EXCHANGE DIARY_RUST_ANSWER DIARY_RUST_INDEX DIARY_RUST_ROUTES DIARY_RUST_WRITES "$(diary_native_keys)" "$(diary_leaves)"; }
 
 # diary_idle <container>: no write or exchange in the last 3 minutes besides the web's storage-backup posts, and between
 # two of those posts (the web posts about every 2 minutes: the last one 10-80 s ago, or none in 150 s).
@@ -512,19 +521,3 @@ kit_switch_swk() {
   printf '%s\n' "$swk"
 }
 
-# kit_waitlog <container> <fixed-pattern> [timeout-s] (PB25):
-# Wait until container logs contain <fixed-pattern> using count-form grep (never `docker logs | grep -qF`,
-# which triggers SIGPIPE/EPIPE on large logs under pipefail + ignored PIPE).
-kit_waitlog() {
-  local w=$1 p=$2 dl=${3:-60} t0 now
-  t0=$(kit_epoch)
-  while :; do
-    if [ "$(docker logs "$w" 2>&1 | grep -cF -- "$p" || true)" != 0 ]; then
-      echo "$(( $(kit_epoch) - t0 ))s"
-      return 0
-    fi
-    now=$(kit_epoch)
-    [ $((now - t0)) -lt "$dl" ] || { echo TIMEOUT; return 1; }
-    sleep 1
-  done
-}

@@ -287,6 +287,7 @@ read -r _ r0 _ s0 <<<"$EG0"; read -r _ r1 _ s1 <<<"$EG1"
 if [ "$R" = 1 ]; then
   rem_dep=$(kit_env_dep_gaps "$ENV" 2>/dev/null || true)
   if [ -n "$rem_dep" ]; then
+    # #3364: the removal stands (rollbacks are never blocked); the run ends verified_with_warnings, exit 3, and names the dependent key to roll back next.
     echo "WARN remaining_dependency_gap:$rem_dep (dependent key still set in .env; use paired rollback-switch.sh)"
     WARN="${WARN}remaining_dependency_gap:$rem_dep "
   fi

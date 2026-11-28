@@ -58,6 +58,17 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
   switch is in place). The egress RestartCount is a delta, never required to be 0. A forward web flip needs a running
   egress before its edit (a rollback prints a NOTE and goes on). A forward Diary flip needs a running web (its checks go
   through it); a Diary rollback without one skips those two checks with a WARN.
+- **Exit codes of a switch run (#3364).** `switch.sh`, `rollback-switch.sh` (it `exec`s `switch.sh`), `diary-switch.sh` and
+  `diary-rollback-switch.sh`: **0** `switch=verified`; **3** `switch=verified_with_warnings … warnings=[…]`: the change IS in place
+  (a rollback's keys are removed) and the unit is verified, but a `WARN` line needs reading: another container changed, web was
+  not running for a Diary rollback, or (web rollback) `WARN remaining_dependency_gap:<dependent>><required>`, a key that needs the
+  removed one is still set: roll that dependent back next (or roll both back together with `rollback-switch.sh K1 K2`);
+  **1** a failed check or step (`RESTORE …` on a forward run; `rollback=committed` / `rollback=incomplete` on a rollback say what
+  is on disk); **64** refused before any edit, nothing changed. A caller must read 3 as "done, read the WARN lines", never as
+  "nothing changed" and never retry the same rollback on it. Callers today: `agents/bin/flip-run.sh` judges a rollback on its
+  `^switch=verified` line (3 counts as done); `agents/bin/soak.sh` treats any non-zero live rollback as `LIVE_FAILED` (a hand
+  check, the safe reading). A single-key rollback of an absent key whose coupled partner (`kit_rollback_pairs`) is present removes
+  the partner (the safe direction).
 - **Kit rows are checked against the code (#2808).** `web-switches.txt` rows are `KEY ^pattern$ front|core|both|supervisor` (`supervisor`: a key only `noevia/build/web-supervisor.sh` of the tree reads, #3201).
   `check-switch-rows.sh` (CI, "Assembled release") refuses a row whose key the pinned tree's code lines do not read on
   exactly that side (a typo reads as `code_reads=none`), a repeated or unreadable row, and a `switch-code.txt` row that
@@ -68,7 +79,8 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
   every preflight backup file before it commits, and records the commit; run again after a failure past that point,
   it resumes (recreate and checks only) when the committed files are unchanged.
 - **Held switches (#3200).** `held-switches.txt` lists keys that must stay out of the live `.env` until their flip is approved
-  (PB22: only `NOEVIA_RUST_SUPERVISOR_NODE`; `NOEVIA_RUST_SUPERVISOR` and `NOEVIA_RUST_SUPERVISOR_ACK` were released in this kit and may be set together by the flip runner's SUPERVISOR+ACK chain, last in the flip order #3249; the three keys are read by the web container's start
+  (now only `NOEVIA_RUST_SUPERVISOR_NODE`: the PB24 holds `NOEVIA_RUST_CHAT_FENCE` (#3282/#3283 closed), `NOEVIA_RUST_ADMISSION_AUTHORITY`
+  (#3295 closed, live-stack proof) and `NOEVIA_RUST_MODEL_STATE_FORGET` (#3301 closed by #3380) are released, with dependency rows below; PB22: `NOEVIA_RUST_SUPERVISOR` and `NOEVIA_RUST_SUPERVISOR_ACK` were released in this kit and may be set together by the flip runner's SUPERVISOR+ACK chain, last in the flip order #3249; the three keys are read by the web container's start
   script, so a value in `.env` would act at the next recreate with no kit step in between). A forward `switch.sh` refuses to set one
   (`held_switch_refused`) and refuses to run at all while the `.env` carries one (`env_carries_held_switch:<keys>`); removing one
   (`rollback-switch.sh`) always works. A table that is missing or malformed refuses. A cutover or host check calls
@@ -81,7 +93,9 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
   value (a `0`, explicit off, is accepted on a `^1$` row except for a held key; `env_switch_value_not_strict:<keys>`; every line of a key counts), `check-env-values.sh` is the same check for a cutover or
   host check, and `rollback-web.sh` names a kept one as a warning (`rollback_warns_non_strict_switch_values`) without blocking.
 - **Switch dependencies (PB23/PB24).** `lib.sh kit_switch_requires` lists pairs `<dependent> <required>` (`NOEVIA_RUST_CHAT_BRIDGES` needs
-  `NOEVIA_RUST_USAGE_WRITES=1`; `CODE_ENGINE_RELAY_PORT` needs `NOEVIA_RUST_CODE_RELAY=1`). A forward `switch.sh` refuses a flip that would leave the
+  `NOEVIA_RUST_USAGE_WRITES=1`; `CODE_ENGINE_RELAY_PORT` needs `NOEVIA_RUST_CODE_RELAY=1`; `NOEVIA_RUST_ADMISSION_AUTHORITY` needs
+  `NOEVIA_RUST_ADMISSION_LATCH=rust` (a third column names a required value other than `1`): flip the latch first, roll the authority back first;
+  `NOEVIA_RUST_CHAT_FENCE` needs `NOEVIA_RUST_TURN_FENCE=1`). A forward `switch.sh` refuses a flip that would leave the
   dependent on without the required key exactly `1` (`env_dependency_missing:<dependent>><required>`, judged on the `.env` as the full single or
   paired flip leaves it), and `check-env-values.sh` refuses such a `.env` for a cutover or host check (`env_values=REFUSED dependencies=[...]`).
   Rollbacks are never blocked (a single-key rollback that leaves a dependent key set prints a `WARN remaining_dependency_gap:` line).
@@ -99,6 +113,11 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
 - **Diary switch rollbacks work after a Diary image rollback (#2636).** With `ROLLBACK=1` `diary-switch.sh` skips the
   image, `DIARY_VERSION` and Rust-process checks (the image must stay the one that ran before), so a switch line can
   always be removed.
+- **Diary S3-S6 native switches.** `DIARY_RUST_INDEX_SUPPORT` (S3), `DIARY_RUST_WORKSPACE_OPS` (S4) and `DIARY_RUST_LEGACY_STORAGE`
+  (S5) are read by the Rust Diary process (`^1$`, `- -> 1`, rollback `1 -> -`); a forward flip needs that process already running
+  (`DIARY_MAIN=rust`, or the hybrid process of `DIARY_RUST_ANSWER`/`INDEX`/`ROUTES`/`WRITES`: `native_switch_needs_rust_process`).
+  `DIARY_RUST_STANDALONE` (S6) is read by `entrypoint.sh` (no Python child) and needs `DIARY_MAIN=rust` (`standalone_needs_main_rust`), so
+  its rollback lands on the Rust main mode. A Diary log line `invalid DIARY_RUST_<KEY> value` after the recreate fails the flip.
 - **A Diary image rollback leaves no stale switch line (#2636).** `rollback-diary.sh` removes every Diary switch
   (`DIARY_RUST_*` and the native leaf `*_IMPL` keys) from `.env` and from the override's diary environment in the same
   edit as `DIARY_VERSION`, and names them (`--keep-switches` keeps them). Web keys are never touched.

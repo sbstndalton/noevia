@@ -8,6 +8,10 @@ DIARY_RUST_EXCHANGE ^on$ diary-rs
 DIARY_RUST_ANSWER ^(shadow|on)$ diary-py
 DIARY_RUST_INDEX ^(shadow|on)$ diary-py
 DIARY_RUST_ROUTES ^[a-z/,-]{4,200}$ both
+DIARY_RUST_INDEX_SUPPORT ^1$ diary-rs
+DIARY_RUST_WORKSPACE_OPS ^1$ diary-rs
+DIARY_RUST_LEGACY_STORAGE ^1$ diary-rs
+DIARY_RUST_STANDALONE ^1$ entrypoint
 DIARY_RUST_WRITES ^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\*)$ both
 DIARY_CORPUS_WRITE_IMPL ^rust$ diary-py
 DIARY_CORPUS_PARSE_IMPL ^rust$ diary-py
