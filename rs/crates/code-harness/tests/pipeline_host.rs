@@ -440,3 +440,235 @@ fn the_role_engine_adapter_pins_refuses_and_calls() {
     let answer = session.call(&call, &gone).unwrap();
     assert_eq!(answer.get("code").as_str(), Some("aborted"));
 }
+
+/// noevia#3257: through the real `Service` + `PipeHarness` pipeline wiring, a relayed start pinned
+/// to one machine accepts a matching per-turn `machine` (string key or target object) and refuses
+/// mismatched, missing, malformed, or unpinned per-turn machines with `model_mismatch` — releasing
+/// the claimed workspace and never invoking `turn_opener`.
+#[test]
+fn relayed_pipe_harness_enforces_pinned_machine_and_refuses_mismatches() {
+    use code_harness::executor::{Engine, TurnEngine, TurnOpener};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct MachineRoles(JValue);
+    impl driver::Roles for MachineRoles {
+        fn pin_model(&self, _: &JValue, _: &Signal) -> Result<Pin, driver::Fail> {
+            Ok(Pin::Pinned {
+                model: s("qa-code"),
+                machine: self.0.clone(),
+                session: Arc::new(QaSession),
+            })
+        }
+    }
+
+    struct MachineSetup(JValue);
+    impl Setup for MachineSetup {
+        fn enabled(&self) -> bool {
+            true
+        }
+        fn create(&self, parts: Parts, _: &Resolved) -> Option<driver::Deps> {
+            Some(driver::Deps::new(
+                parts.jobs,
+                parts.workspaces,
+                parts.harness,
+                Some(Arc::new(MachineRoles(self.0.clone()))),
+                Some(Arc::new(PipeVerify {
+                    adapter: Arc::new(code_verify::Adapter::new(None)),
+                    workspaces: parts.tree,
+                })),
+                parts.approvals,
+                Arc::new(PipeHost {
+                    flag: Arc::new(|f| f == Flag::Guard),
+                    engine_key: None,
+                    log: Arc::new(|_| {}),
+                    now: Arc::new(|| 5000.0),
+                }),
+            ))
+        }
+    }
+
+    let pinned = "qa-m|http://127.0.0.1:8080|qa-code";
+    let pinned_target = JValue::obj([
+        (
+            "machine",
+            JValue::obj([("id", s("qa-m")), ("name", s("QA"))]),
+        ),
+        ("baseUrl", s("http://127.0.0.1:8080")),
+        ("model", s("qa-code")),
+    ]);
+    let relayed_facts = JValue::obj([
+        ("machine", JValue::Bool(true)),
+        ("role", JValue::obj([("machine", pinned_target.clone())])),
+    ]);
+    let unpinned_relayed_facts = JValue::obj([("machine", JValue::Bool(true))]);
+    let local_facts = JValue::obj([("machine", JValue::Bool(false))]);
+
+    let run_case = |facts: JValue, turn_machine: JValue| -> (Vec<JValue>, String, usize) {
+        let base = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(base.path()).unwrap();
+        let repo = root.join("qa-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "--template=", "-b", "main"]);
+        std::fs::write(repo.join("qa.txt"), "qa\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "QA first"]);
+        let dir = root.join("tenant");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ids = Arc::new(AtomicUsize::new(0));
+        let service = Service::new(Options {
+            repos: vec![Repo {
+                id: "qa-repo".into(),
+                path: repo.to_str().unwrap().into(),
+            }],
+            harnesses: default_harnesses(None, None),
+            sandboxed: true,
+            transport: None,
+            tree_root: None,
+            harness_user: None,
+            egress: None,
+            engine: Arc::new(Engine::default),
+            inference: None,
+            guard: Arc::new(|| false),
+            log: Arc::new(|_| {}),
+            now: Arc::new(|| 5000.0),
+            timeout: Duration::from_secs(60),
+            base_path: std::env::var("PATH").ok(),
+            base_lang: None,
+            new_id: Arc::new(move || {
+                let n = ids.fetch_add(1, Ordering::SeqCst) + 1;
+                format!("00000000-0000-4000-8000-{n:012}")
+            }),
+            epoch: "qa-epoch".into(),
+            pipeline: Some(Arc::new(MachineSetup(turn_machine))),
+        });
+        let f = Fixture {
+            _base: base,
+            dir: dir.to_str().unwrap().into(),
+            service,
+        };
+        let opener_calls = Arc::new(AtomicUsize::new(0));
+        let opener: TurnOpener = {
+            let calls = Arc::clone(&opener_calls);
+            Arc::new(move |_task_id, _model, _machine| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(TurnEngine {
+                    engine: Engine {
+                        base_url: Some("http://127.0.0.1:9/v1".into()),
+                        api_key: Some("ncr_test".into()),
+                        model: Some("qa-code".into()),
+                        context_tokens: None,
+                    },
+                    lease: Box::new(()),
+                    close: None,
+                })
+            })
+        };
+        let record = JValue::obj([("id", s("qa-project"))]);
+        let project = Project {
+            id: "qa-project",
+            record: &record,
+        };
+        let resolve = || {
+            Ok(Resolved {
+                turn_opener: Some(Arc::clone(&opener)),
+                facts: Some(facts.clone()),
+                ..Resolved::default()
+            })
+        };
+        let body = wtf16::parse(
+            r#"{"repository":"qa-repo","prompt":"QA: greet.","promptPreparation":"planner"}"#,
+        )
+        .unwrap();
+        let started = f
+            .service
+            .start(&f.dir, Some("qa-user"), &project, &resolve, &body)
+            .unwrap();
+        let task = started.get("taskId").as_str().unwrap().to_string();
+        let all = wait_end(&f, &task);
+        let ws = workspace_status(&f, &task);
+        (all, ws, opener_calls.load(Ordering::SeqCst))
+    };
+
+    // 1. Mismatched, missing, malformed, unpinned, and local-with-machine cases are all refused
+    //    before `turn_opener` runs and release the claimed workspace.
+    let refused_cases = [
+        (
+            "different machine id",
+            relayed_facts.clone(),
+            s("other-m|http://127.0.0.1:8080|qa-code"),
+        ),
+        (
+            "different host/port",
+            relayed_facts.clone(),
+            s("qa-m|http://10.0.0.99:8080|qa-code"),
+        ),
+        (
+            "different model",
+            relayed_facts.clone(),
+            s("qa-m|http://127.0.0.1:8080|other-model"),
+        ),
+        (
+            "null machine when relayed",
+            relayed_facts.clone(),
+            JValue::Null,
+        ),
+        (
+            "undefined machine when relayed",
+            relayed_facts.clone(),
+            JValue::Undefined,
+        ),
+        (
+            "malformed bool machine",
+            relayed_facts.clone(),
+            JValue::Bool(true),
+        ),
+        (
+            "empty object machine",
+            relayed_facts.clone(),
+            JValue::Obj(Vec::new()),
+        ),
+        (
+            "mismatched target object",
+            relayed_facts.clone(),
+            JValue::obj([
+                ("machine", JValue::obj([("id", s("evil-m"))])),
+                ("baseUrl", s("http://10.0.0.2:8080")),
+                ("model", s("qa-code")),
+            ]),
+        ),
+        (
+            "unpinned relayed start fails closed",
+            unpinned_relayed_facts,
+            s(pinned),
+        ),
+        (
+            "local start refuses truthy per-turn machine",
+            local_facts,
+            s(pinned),
+        ),
+    ];
+    for (label, facts, turn_machine) in refused_cases {
+        let (all, ws, calls) = run_case(facts, turn_machine);
+        assert_eq!(calls, 0, "{label}: turn_opener must never run on mismatch");
+        assert_eq!(ws, "released", "{label}: workspace must be released");
+        let text = wtf16::stringify(&JValue::Arr(all)).unwrap();
+        assert!(
+            text.contains("one task runs on one model"),
+            "{label}: expected model_mismatch message in journal: {text}"
+        );
+    }
+
+    // 2. Matching pinned machine (string key and target object) passes PipeHarness validation and
+    //    reaches `turn_opener`.
+    for (label, good) in [
+        ("matching key", s(pinned)),
+        ("matching object", pinned_target),
+    ] {
+        let (_all, ws, calls) = run_case(relayed_facts.clone(), good);
+        assert_eq!(calls, 1, "{label}: matching machine must reach turn_opener");
+        assert_eq!(
+            ws, "released",
+            "{label}: workspace must be released after turn"
+        );
+    }
+}

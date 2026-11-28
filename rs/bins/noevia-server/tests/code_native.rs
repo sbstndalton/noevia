@@ -596,6 +596,7 @@ struct Rig {
     verified: Seen,
     agent: Arc<Mutex<Agent>>,
     sandbox: Arc<Mutex<Sandbox>>,
+    relay_logs: Arc<Mutex<Vec<Value>>>,
 }
 
 fn seed(data: &Path) {
@@ -726,10 +727,25 @@ async fn rig(o: Opts) -> Rig {
         env.insert("CODE_ENGINE_RELAY_HOST", "localhost".into());
     }
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
-    // As main.rs boots it (the interface list is the loopback the test binds).
-    noevia_server::code_relay::boot(&app, &|k: &str| env.get(k).cloned(), || {
-        vec!["127.0.0.1".to_string()]
-    })
+    // As main.rs boots it (the interface list is the loopback the test binds), also capturing
+    // emitted relay log entries for #3225 verification.
+    let relay_logs: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let log_sink: code_engine_relay::LogFn = {
+        let relay_logs = Arc::clone(&relay_logs);
+        Arc::new(move |entry| {
+            if let Some(raw) = js_json::wtf16::stringify(&entry) {
+                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                    relay_logs.lock().unwrap().push(v);
+                }
+            }
+        })
+    };
+    noevia_server::code_relay::boot_with_log(
+        &app,
+        &|k: &str| env.get(k).cloned(),
+        || vec!["127.0.0.1".to_string()],
+        log_sink,
+    )
     .await;
     tokio::spawn(serve(
         listener,
@@ -749,6 +765,7 @@ async fn rig(o: Opts) -> Rig {
         verified,
         agent,
         sandbox: sandbox_state,
+        relay_logs,
     }
 }
 
@@ -2648,6 +2665,265 @@ async fn with_the_relay_off_the_planner_on_a_machine_is_refused_as_before() {
         assert_eq!(status, 409, "{body}");
         assert!(body.to_string().contains(ON_A_MACHINE_409), "{body}");
         assert!(roles.lock().unwrap().is_empty());
+    })
+    .await;
+}
+
+/// noevia#3225: Code relay log events (`relay.opened`, `relay.closed`) carry the job's real
+/// `taskId` rather than `projectId`, for both direct and Planner tasks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn code_relay_logs_carry_real_task_id_not_project_id() {
+    within(async {
+        // 1. Direct machine task.
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let m = machine(Arc::clone(&seen)).await;
+        let r = rig(Opts {
+            code_machine: true,
+            machine: Some(m),
+            relay: true,
+            relay_port: Some(free_port().await),
+            ..Opts::default()
+        })
+        .await;
+        *r.agent.lock().unwrap() = Agent::Relay;
+        let (status, started) = r
+            .start(json!({"repository": "qa-repo", "prompt": RUN}))
+            .await;
+        assert_eq!(status, 202, "{started}");
+        let direct_task = started["taskId"].as_str().unwrap().to_string();
+        assert_ne!(direct_task, PROJECT);
+        let end = r.ended(&direct_task).await;
+        assert_eq!(end["status"], json!("completed"), "{end}");
+        let logs = r.relay_logs.lock().unwrap().clone();
+        assert!(
+            logs.iter().any(|e| e["event"] == "relay.opened" && e["taskId"] == direct_task),
+            "direct relay.opened must log real taskId {direct_task}: {logs:?}"
+        );
+        assert!(
+            logs.iter().any(|e| e["event"] == "relay.closed" && e["taskId"] == direct_task),
+            "direct relay.closed must log real taskId {direct_task}: {logs:?}"
+        );
+        assert!(
+            logs.iter().all(|e| e["taskId"] != PROJECT),
+            "relay logs must never carry projectId as taskId: {logs:?}"
+        );
+
+        // 2. Planner machine task.
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let roles: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let m = machine_with(Arc::clone(&seen), Some(Arc::clone(&roles))).await;
+        let r = rig(Opts {
+            pipeline: true,
+            code_machine: true,
+            machine: Some(m),
+            relay: true,
+            relay_port: Some(free_port().await),
+            ..Opts::default()
+        })
+        .await;
+        *r.agent.lock().unwrap() = Agent::Relay;
+        let (status, started) = r
+            .start(json!({"repository": "qa-repo", "prompt": GREET, "promptPreparation": "planner", "approvePlan": true}))
+            .await;
+        assert_eq!(status, 202, "{started}");
+        let planner_task = started["taskId"].as_str().unwrap().to_string();
+        assert_ne!(planner_task, PROJECT);
+        let plan = r.card(&planner_task, "approve_plan").await;
+        let (status, ok) = r
+            .call(
+                OWNER,
+                "POST",
+                &r.code(&format!("/{planner_task}/approve")),
+                Some(json!({"decision": "approve", "approvalId": plan["id"]})),
+            )
+            .await;
+        assert_eq!(status, 200, "{ok}");
+        let _review = r.card(&planner_task, "review_change").await;
+        let logs = r.relay_logs.lock().unwrap().clone();
+        assert!(
+            logs.iter().any(|e| e["event"] == "relay.opened" && e["taskId"] == planner_task),
+            "planner relay.opened must log real taskId {planner_task}: {logs:?}"
+        );
+        assert!(
+            logs.iter().any(|e| e["event"] == "relay.closed" && e["taskId"] == planner_task),
+            "planner relay.closed must log real taskId {planner_task}: {logs:?}"
+        );
+        assert!(
+            logs.iter().all(|e| e["taskId"] != PROJECT),
+            "planner relay logs must never carry projectId as taskId: {logs:?}"
+        );
+    })
+    .await;
+}
+
+/// noevia#3257: if the Code role moves to another machine after the Planner pinned its machine and
+/// showed `approve_plan`, approving the plan refuses to open a relay lease for the mismatched
+/// machine and never runs the sandbox agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn planner_role_drift_to_another_machine_is_refused_without_running_agent() {
+    within(async {
+        let seen_a: Arc<Mutex<Vec<String>>> = Arc::default();
+        let roles_a: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let machine_a = machine_with(Arc::clone(&seen_a), Some(Arc::clone(&roles_a))).await;
+        let seen_b: Arc<Mutex<Vec<String>>> = Arc::default();
+        let machine_b = machine(Arc::clone(&seen_b)).await;
+        let r = rig(Opts {
+            pipeline: true,
+            code_machine: true,
+            machine: Some(machine_a),
+            relay: true,
+            relay_port: Some(free_port().await),
+            ..Opts::default()
+        })
+        .await;
+        *r.agent.lock().unwrap() = Agent::Relay;
+        let (status, started) = r
+            .start(json!({"repository": "qa-repo", "prompt": GREET, "promptPreparation": "planner", "approvePlan": true}))
+            .await;
+        assert_eq!(status, 202, "{started}");
+        let task = started["taskId"].as_str().unwrap().to_string();
+        let plan = r.card(&task, "approve_plan").await;
+        assert_eq!(r.relay_active(), 0);
+
+        // Move the Code role in the registry to a different machine while the human decides.
+        Connection::open(server_store::db_path(&r.data))
+            .unwrap()
+            .execute(
+                "INSERT OR REPLACE INTO settings(key,value) VALUES('inference:machines',?1)",
+                [format!(
+                    r#"{{"version":1,"machines":[{{"id":"qa-m-b","name":"QA machine B","address":"http://127.0.0.1"}}],"assignments":{{"chatCode":{{"machine":"qa-m-b","port":{},"model":"qa-code"}}}}}}"#,
+                    machine_b.port()
+                )],
+            )
+            .unwrap();
+
+        let (status, ok) = r
+            .call(
+                OWNER,
+                "POST",
+                &r.code(&format!("/{task}/approve")),
+                Some(json!({"decision": "approve", "approvalId": plan["id"]})),
+            )
+            .await;
+        assert_eq!(status, 200, "{ok}");
+        let end = r.ended(&task).await;
+        assert_ne!(end["status"], json!("completed"), "{end}");
+        assert_eq!(r.sandbox.lock().unwrap().prompts, 0, "agent must never run on drifted machine");
+        assert_eq!(r.relay_active(), 0, "no lease may remain open");
+        assert!(
+            seen_b.lock().unwrap().is_empty(),
+            "drifted machine B must never receive any request: {:?}",
+            seen_b.lock().unwrap()
+        );
+    })
+    .await;
+}
+
+/// noevia#3222: in the full booted server (`code_relay::boot_with_log`), relayed Code completions
+/// are wired to `app.machines` (`machine_service::Service::begin_native_turn`) so active relayed
+/// requests count as native machine turns and release cleanly when finished.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn booted_code_relay_counts_relayed_requests_as_app_machine_turns() {
+    within(async {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::sync::Notify;
+
+        let entered = Arc::new(Notify::new());
+        let finish = Arc::new(Notify::new());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let m_addr = listener.local_addr().unwrap();
+        {
+            let entered = Arc::clone(&entered);
+            let finish = Arc::clone(&finish);
+            tokio::spawn(async move {
+                while let Ok((mut c, _)) = listener.accept().await {
+                    let entered = Arc::clone(&entered);
+                    let finish = Arc::clone(&finish);
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        let Ok(n) = c.read(&mut buf).await else {
+                            return;
+                        };
+                        let head = String::from_utf8_lossy(&buf[..n]);
+                        let line = head.lines().next().unwrap_or("");
+                        if line.starts_with("POST /v1/chat/completions ") {
+                            entered.notify_one();
+                            let headers = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
+                            let _ = c.write_all(headers.as_bytes()).await;
+                            let chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n";
+                            let _ = c
+                                .write_all(format!("{:x}\r\n{chunk}\r\n", chunk.len()).as_bytes())
+                                .await;
+                            finish.notified().await;
+                            let _ = c.write_all(b"0\r\n\r\n").await;
+                            return;
+                        }
+                        let body = if line.starts_with("GET /health ") {
+                            r#"{"status":"ok"}"#
+                        } else if line.starts_with("GET /v1/models ") {
+                            r#"{"object":"list","data":[{"id":"qa-code"}]}"#
+                        } else if line.starts_with("GET /props ") {
+                            r#"{"default_generation_settings":{"n_ctx":32768}}"#
+                        } else {
+                            "{}"
+                        };
+                        let out = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = c.write_all(out.as_bytes()).await;
+                    });
+                }
+            });
+        }
+
+        let r = rig(Opts {
+            code_machine: true,
+            machine: Some(m_addr),
+            relay: true,
+            relay_port: Some(free_port().await),
+            ..Opts::default()
+        })
+        .await;
+        let state = r.app.code_relay.get().expect("relay booted");
+        let lease = state
+            .open_for(OWNER, "task-turn-e2e", None, None)
+            .await
+            .unwrap();
+        assert_eq!(r.app.machines.native_turns("qa-m"), 0);
+
+        let base = lease.base_url.clone();
+        let token = lease.token.clone();
+        let req_task = tokio::spawn(async move {
+            let resp = reqwest::Client::new()
+                .post(format!("{base}/chat/completions"))
+                .bearer_auth(&token)
+                .header("content-type", "application/json")
+                .body(r#"{"messages":[{"role":"user","content":"hi"}]}"#)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status().as_u16(), 200);
+            resp.text().await.unwrap()
+        });
+
+        entered.notified().await;
+        assert_eq!(
+            r.app.machines.native_turns("qa-m"),
+            1,
+            "booted relay must count relayed completion on app.machines"
+        );
+        finish.notify_one();
+        let text = req_task.await.unwrap();
+        assert!(text.contains("ok"), "{text}");
+        for _ in 0..50 {
+            if r.app.machines.native_turns("qa-m") == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(r.app.machines.native_turns("qa-m"), 0);
+        lease.close();
     })
     .await;
 }

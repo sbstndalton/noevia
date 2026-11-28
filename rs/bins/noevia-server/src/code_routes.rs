@@ -884,28 +884,38 @@ async fn resolve(
     // `machine`), where the facts hold none. Asked only when the facts left a `role` slot (a pipeline or
     // review is wanted); a registry that does not read leaves the slot empty and the refusals as before.
     let mut facts = facts;
-    if relay.is_some() && matches!(facts.get("role"), JValue::Null) {
-        if let Some(target) = crate::code_facts::machine_target(&app, &user).await {
-            if let (JValue::Obj(items), Some(base), Some(model)) = (
-                &mut facts,
-                target.get("baseUrl").as_str().map(str::to_owned),
-                target.get("model").as_str().map(str::to_owned),
-            ) {
-                let role = JValue::obj([
-                    (
-                        "baseUrl",
-                        JValue::Str(format!("{}/v1", base.trim_end_matches('/'))),
-                    ),
-                    ("apiKey", JValue::Null),
-                    ("model", JValue::Str(model)),
-                    ("external", JValue::Bool(false)),
-                    ("jsonSchema", JValue::Bool(false)),
-                    ("machine", target),
-                ]);
-                wtf16::set(items, "role", role);
+    let pinned_machine = if relay.is_some() {
+        let target = crate::code_facts::machine_target(&app, &user).await;
+        let key = target
+            .as_ref()
+            .and_then(crate::code_relay::relay_target)
+            .and_then(|(t, _)| code_engine_relay::target_key(Some(&t)));
+        if matches!(facts.get("role"), JValue::Null) {
+            if let Some(target) = target {
+                if let (JValue::Obj(items), Some(base), Some(model)) = (
+                    &mut facts,
+                    target.get("baseUrl").as_str().map(str::to_owned),
+                    target.get("model").as_str().map(str::to_owned),
+                ) {
+                    let role = JValue::obj([
+                        (
+                            "baseUrl",
+                            JValue::Str(format!("{}/v1", base.trim_end_matches('/'))),
+                        ),
+                        ("apiKey", JValue::Null),
+                        ("model", JValue::Str(model)),
+                        ("external", JValue::Bool(false)),
+                        ("jsonSchema", JValue::Bool(false)),
+                        ("machine", target),
+                    ]);
+                    wtf16::set(items, "role", role);
+                }
             }
         }
-    }
+        key
+    } else {
+        None
+    };
     // The front's own answer, used for a start that goes on (code_facts.rs marker).
     native.store(true, std::sync::atomic::Ordering::Relaxed);
     let e = facts.get("engine");
@@ -947,10 +957,11 @@ async fn resolve(
     };
     Ok(Resolved {
         engine: None,
-        turn_opener: Some(crate::code_relay::turn_opener(
+        turn_opener: Some(crate::code_relay::turn_opener_for(
             relay,
             tokio::runtime::Handle::current(),
             user,
+            pinned_machine,
         )),
         inference: Some(Arc::new(gate)),
         context: facts.get("context").as_str().unwrap_or("").to_string(),

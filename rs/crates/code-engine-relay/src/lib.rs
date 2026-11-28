@@ -24,6 +24,9 @@
 //! Named differences from Node (each a refusal or a cleanup, never a different success):
 //! - an [`Opened`] lease that is dropped without [`Opened::close`] is closed (Node's lease outlived
 //!   a caller that forgot to close it);
+//! - every lease carries a time-limit backstop ([`LEASE_TTL`], configurable via [`Options::lease_ttl`],
+//!   noevia#3223) so a stuck run cannot hold a relay token forever: past its deadline the lease is
+//!   revoked, every in-flight request is cut, and `relay.expired` is logged;
 //! - a request whose body does not arrive within `requestTimeout` is dropped without an answer
 //!   (Node's server answers 408 and closes); an idle keep-alive connection lasts up to the head
 //!   timeout (10 s) rather than `keepAliveTimeout` (5 s);
@@ -51,6 +54,8 @@ pub const BODY_CAP: usize = 16 * 1024 * 1024;
 pub const MAX_CONCURRENT_PER_TASK: usize = 4;
 /// `REQUEST_TIMEOUT_MS`: one forwarded request, its streamed answer included.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// Time-limit backstop on one relay lease so a stuck run cannot hold a token forever (noevia#3223).
+pub const LEASE_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 /// The token's prefix (`ncr_` + 24 random bytes, base64url).
 pub const TOKEN_PREFIX: &str = "ncr_";
 
@@ -116,8 +121,13 @@ pub trait Machines: Send + Sync + 'static {
         async { None }
     }
     /// #1880 `beginTurn(machineId)`: the release, called once the answer has been relayed.
-    fn begin_turn(&self, _machine_id: &str) -> Option<Box<dyn FnOnce() + Send>> {
-        None
+    /// `Err(())` when the turn could not be counted (for example a running measurement on that
+    /// machine did not leave in time): the relay refuses with 503 `machinesUnavailable`.
+    fn begin_turn(
+        &self,
+        _machine_id: &str,
+    ) -> impl Future<Output = Result<Option<Box<dyn FnOnce() + Send>>, ()>> + Send {
+        async { Ok(None) }
     }
     /// serviceFetch: no redirects, link-local refused, the on-this-network check at connect time.
     fn fetch(
@@ -146,6 +156,8 @@ pub struct Options<M> {
     pub body_cap: usize,
     pub max_concurrent: usize,
     pub request_timeout: Duration,
+    /// Time-limit backstop on each opened lease (defaults to [`LEASE_TTL`], noevia#3223).
+    pub lease_ttl: Duration,
 }
 
 impl<M> Options<M> {
@@ -158,6 +170,7 @@ impl<M> Options<M> {
             body_cap: BODY_CAP,
             max_concurrent: MAX_CONCURRENT_PER_TASK,
             request_timeout: REQUEST_TIMEOUT,
+            lease_ttl: LEASE_TTL,
         }
     }
 }
@@ -183,8 +196,12 @@ struct Lease {
     target: Target,
     key: Option<String>,
     active: Mutex<usize>,
-    /// Cancelled when the lease closes: every request in flight is cut.
+    /// Cancelled when the lease closes or expires: every request in flight is cut.
     cancel: CancellationToken,
+    /// Hard deadline backstop: past this instant the lease is expired and revoked (noevia#3223).
+    expires_at: Option<Instant>,
+    /// Ensures close/expiry removes the lease and logs once, idempotently.
+    closed: AtomicBool,
 }
 
 struct Table {
@@ -208,6 +225,50 @@ impl Table {
 
     fn get(&self, key: &str) -> Option<Arc<Lease>> {
         self.leases().get(key).cloned()
+    }
+
+    /// Expire one lease past its time-limit backstop (idempotent with [`Opened::close`]).
+    fn expire(&self, key: &str) {
+        let lease = {
+            let mut leases = self.leases();
+            match leases.get(key) {
+                Some(l) if !l.closed.swap(true, Ordering::SeqCst) => leases.remove(key),
+                _ => return,
+            }
+        };
+        if let Some(lease) = lease {
+            lease.cancel.cancel();
+            self.record(JValue::Obj(event("relay.expired", &lease.task_id)));
+        }
+    }
+
+    /// Reap any leases whose backstop deadline has already passed.
+    fn reap_expired(&self) {
+        let now = Instant::now();
+        let expired: Vec<Arc<Lease>> = {
+            let mut leases = self.leases();
+            let keys: Vec<String> = leases
+                .iter()
+                .filter(|(_, l)| l.expires_at.is_some_and(|at| now >= at))
+                .map(|(k, _)| k.clone())
+                .collect();
+            keys.into_iter()
+                .filter_map(|k| {
+                    if leases
+                        .get(&k)
+                        .is_some_and(|l| !l.closed.swap(true, Ordering::SeqCst))
+                    {
+                        leases.remove(&k)
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        for lease in expired {
+            lease.cancel.cancel();
+            self.record(JValue::Obj(event("relay.expired", &lease.task_id)));
+        }
     }
 }
 
@@ -244,7 +305,7 @@ pub struct Opened {
     table: Arc<Table>,
     key: String,
     task_id: String,
-    closed: AtomicBool,
+    lease: Arc<Lease>,
 }
 
 impl std::fmt::Debug for Opened {
@@ -259,15 +320,18 @@ impl std::fmt::Debug for Opened {
 }
 
 impl Opened {
+    /// The deadline after which this lease expires automatically (noevia#3223).
+    pub fn expires_at(&self) -> Option<Instant> {
+        self.lease.expires_at
+    }
+
     /// Revoke the token and cut every request of this run still in flight. Idempotent.
     pub fn close(&self) {
-        if self.closed.swap(true, Ordering::SeqCst) {
+        if self.lease.closed.swap(true, Ordering::SeqCst) {
             return;
         }
-        let lease = self.table.leases().remove(&self.key);
-        if let Some(lease) = lease {
-            lease.cancel.cancel();
-        }
+        self.table.leases().remove(&self.key);
+        self.lease.cancel.cancel();
         self.table
             .record(JValue::Obj(event("relay.closed", &self.task_id)));
     }
@@ -483,6 +547,7 @@ pub struct Relay<M: Machines> {
     body_cap: usize,
     max_concurrent: usize,
     request_timeout: Duration,
+    lease_ttl: Duration,
 }
 
 impl<M: Machines> Relay<M> {
@@ -498,6 +563,7 @@ impl<M: Machines> Relay<M> {
             body_cap: o.body_cap,
             max_concurrent: o.max_concurrent,
             request_timeout: o.request_timeout,
+            lease_ttl: o.lease_ttl,
         }
     }
 
@@ -527,8 +593,9 @@ impl<M: Machines> Relay<M> {
         }
     }
 
-    /// Open leases.
+    /// Open leases (reaping any whose backstop deadline has passed).
     pub fn active(&self) -> usize {
+        self.table.reap_expired();
         self.table.leases().len()
     }
 
@@ -606,6 +673,7 @@ impl<M: Machines> Relay<M> {
             ));
         };
         let hashed = hash(&token);
+        let expires_at = Instant::now().checked_add(self.lease_ttl);
         let lease = Arc::new(Lease {
             task_id: task_id.to_string(),
             owner: owner.to_string(),
@@ -613,8 +681,26 @@ impl<M: Machines> Relay<M> {
             key,
             active: Mutex::new(0),
             cancel: CancellationToken::new(),
+            expires_at,
+            closed: AtomicBool::new(false),
         });
-        self.table.leases().insert(hashed.clone(), lease);
+        self.table
+            .leases()
+            .insert(hashed.clone(), Arc::clone(&lease));
+        if let Some(at) = expires_at {
+            let table = Arc::clone(&self.table);
+            let expire_key = hashed.clone();
+            let cancel = lease.cancel.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => {}
+                    () = tokio::time::sleep_until(at) => {
+                        table.expire(&expire_key);
+                    }
+                }
+            });
+        }
         let mut opened = event("relay.opened", task_id);
         opened.push(("machine".into(), JValue::Str(t.machine_id.clone())));
         self.table.record(JValue::Obj(opened));
@@ -627,13 +713,19 @@ impl<M: Machines> Relay<M> {
             table: Arc::clone(&self.table),
             key: hashed,
             task_id: task_id.to_string(),
-            closed: AtomicBool::new(false),
+            lease,
         })
     }
 
     fn lease_of(&self, authorization: Option<&str>) -> Option<Arc<Lease>> {
         let token = bearer(authorization?)?;
-        self.table.get(&hash(token))
+        let hashed = hash(token);
+        let lease = self.table.get(&hashed)?;
+        if lease.expires_at.is_some_and(|at| Instant::now() >= at) {
+            self.table.expire(&hashed);
+            return None;
+        }
+        Some(lease)
     }
 
     fn refused(&self, lease: &Lease, code: Option<&str>) {
@@ -720,7 +812,17 @@ impl<M: Machines> Relay<M> {
             return error_body(502, ready.error.as_deref(), ready.code.as_deref());
         }
         // #1880: each forwarded request counts as a turn on the machine until its answer has been relayed.
-        slot.turn = self.machines.begin_turn(&t.machine_id);
+        slot.turn = match or_cut!(self.machines.begin_turn(&t.machine_id)) {
+            Ok(turn) => turn,
+            Err(()) => {
+                self.refused(&lease, Some("machinesUnavailable"));
+                return error_reply(
+                    503,
+                    "Inference machines are unavailable.",
+                    Some("machinesUnavailable"),
+                );
+            }
+        };
         // One task, one model: whatever the harness asked for, the machine's model is what is sent.
         wtf16::set(&mut items, "model", JValue::Str(t.model.clone()));
         let accept = match req.accept.as_deref() {
