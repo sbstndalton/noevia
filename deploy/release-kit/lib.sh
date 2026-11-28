@@ -462,6 +462,16 @@ kit_quiet() {
   done
 }
 
+# kit_fw_exit <rc> (patch17 fw_exit, noevia#3312/#3317): the EXIT-trap allow-list reconcile of rendered rollback-web.sh,
+# moved here so the kit tests run the real code, not a copy. Uses the caller's FWX (1 = this run recreated web, reconcile
+# once), PROJ, WEB, FWH, FWL (list command array) and QS (when the interrupted call was stopped). On a failing exit it first
+# waits (kit_quiet, 180 s) until the web service is quiescent, then reconciles anyway; a failed reconcile turns rc 0 into 1.
+# Rendered kits keep their inline fw_exit byte-identical until a render replaces it with: fw_exit() { kit_fw_exit "$@"; }
+kit_fw_exit() { local rc=$1; [ "$FWX" = 1 ] || return $rc; FWX=0; trap '' TERM INT; set +e
+  if [ "$rc" != 0 ]; then echo "allow_list_check rc=$rc: first until the web service is quiescent (a request this run's stopped recreate already sent may still run in the daemon) $(kit_now)"
+    kit_quiet "$PROJ" web "${QS:-$(kit_epoch)}" 180 || echo "allow_list_trust=NO reason=forward_not_quiescent manual_recovery_required=1 (reconciled anyway: check again once the web service has settled)"; fi
+  kit_fwr "$FWH" "$WEB" "${FWL[@]}" || { [ "$rc" != 0 ] || rc=1; }; return $rc; }
+
 # Legacy retired port-switch keys that older qual/diag-full renders still strip under SW=unset.
 _kit_legacy_port_switches() {
   printf '%s\n' AUTOTUNE_RUNNER_IMPL NOEVIA_RUST_KIWIX_TOOLS NOEVIA_RUST_EMBEDDING_ADMIN NOEVIA_RUST_BROWSER NOEVIA_RUST_CURRENT_TIME NOEVIA_RUST_INAPP_WRITES NOEVIA_RUST_COWORK
