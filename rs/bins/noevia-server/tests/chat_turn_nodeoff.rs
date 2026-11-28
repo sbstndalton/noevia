@@ -257,6 +257,7 @@ fn ensure_nodeoff_latch() {
 
 struct TestFront {
     _dir: tempfile::TempDir,
+    data: std::path::PathBuf,
     user_dir: std::path::PathBuf,
     addr: SocketAddr,
     jar: String,
@@ -290,6 +291,8 @@ async fn spawn_front(prepare_on: bool, overrides: &[(&'static str, Option<&str>)
         }
     }
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    // As main.rs does at boot: a no-op unless NOEVIA_RUST_NODE_PRESENCE_EAGER=1 and a reader is on.
+    app.start_node_presence();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(serve(
@@ -331,6 +334,7 @@ async fn spawn_front(prepare_on: bool, overrides: &[(&'static str, Option<&str>)
     node.hits.lock().unwrap().clear();
     TestFront {
         _dir: dir,
+        data,
         user_dir,
         addr,
         jar,
@@ -691,4 +695,107 @@ async fn tokenless_502_and_front_only_defer_do_not_consume_chat_allowance() {
         status, 429,
         "second real turn must hit LLM_RATE_LIMIT=1: {body}"
     );
+}
+
+/// sbstndalton/noevia#3330: a Node that is really stopped (nothing listens on `NOEVIA_LEGACY_UPSTREAM`), the
+/// PB23 Run B revoke switches on (`NOEVIA_RUST_APPROVAL_REVOKE=1` + `NOEVIA_RUST_NODE_PRESENCE_EAGER=1`). A
+/// project's chat turn streams natively, and the first `DELETE /api/projects/<pid>/chats/<cid>` after the
+/// settle time succeeds at once (no 503 "Approval revocation pending").
+#[tokio::test(flavor = "multi_thread")]
+async fn nodeoff_project_chat_turn_and_first_chat_delete_succeed_with_node_stopped() {
+    let dead = {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let a = l.local_addr().unwrap();
+        drop(l);
+        format!("http://{a}")
+    };
+    let f = spawn_front(
+        true,
+        &[
+            ("NOEVIA_LEGACY_UPSTREAM", Some(dead.as_str())),
+            ("NOEVIA_RUST_CHAT_FENCE", Some("1")),
+            ("NOEVIA_RUST_CHAT_SAVES", Some("1")),
+            ("NOEVIA_RUST_CHAT_BRIDGES", Some("1")),
+            ("NOEVIA_RUST_USAGE_WRITES", Some("1")),
+            ("NOEVIA_RUST_MAINT_AUTHORITY", Some("1")),
+            ("NOEVIA_RUST_ADMISSION_AUTHORITY", Some("1")),
+            ("NOEVIA_RUST_APPROVAL_REVOKE", Some("1")),
+            ("NOEVIA_RUST_NODE_PRESENCE_EAGER", Some("1")),
+        ],
+    )
+    .await;
+    // The toolbox catalogue an earlier Node run published (project creates read it; NOEVIA_RUST_PROJECT_CATALOGUE
+    // is not set here).
+    std::fs::write(
+        f.data.join("project-catalogue.json"),
+        r#"{"version":1,"selectable":["core"],"defaults":["core"],"icons":[],"known":["core"]}"#,
+    )
+    .unwrap();
+
+    let (status, _, body) = send_json(
+        f.addr,
+        "POST",
+        "/api/projects",
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"name":"QA nodeoff soak"}"#,
+    )
+    .await;
+    assert_eq!(status, 200, "project create failed: {body}");
+    let project: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let pid = project["id"]
+        .as_str()
+        .or_else(|| project["project"]["id"].as_str())
+        .unwrap_or_else(|| panic!("no project id in {body}"))
+        .to_owned();
+
+    let chat = "6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9650";
+    // As soak-driver.cjs and the web app do: the chat is listed in the project before its turn.
+    let (status, _, body) = send_json(
+        f.addr,
+        "POST",
+        &format!("/api/projects/{pid}/chats"),
+        Some(&f.jar),
+        Some(&f.csrf),
+        &format!(r#"{{"chats":[{{"id":"{chat}","title":"QA soak plain","updatedAt":1}}]}}"#),
+    )
+    .await;
+    assert_eq!(status, 200, "chat list save failed: {body}");
+    let turn = format!(
+        r#"{{"projectId":"{pid}","chatId":"{chat}","message":"QA synthetic: project turn with Node stopped","history":[]}}"#
+    );
+    let (status, head, body) = send_json(
+        f.addr,
+        "POST",
+        "/api/chat",
+        Some(&f.jar),
+        Some(&f.csrf),
+        &turn,
+    )
+    .await;
+    assert_eq!(status, 200, "project chat turn failed: {head}\n{body}");
+    assert!(
+        body.contains(r#""type":"done""#),
+        "expected done frame: {body}"
+    );
+
+    // Past the settle time of the eagerly started sampler (boot + SETTLE): the first delete is proven.
+    tokio::time::sleep(
+        noevia_server::node_presence::SETTLE + std::time::Duration::from_millis(500),
+    )
+    .await;
+    let (status, head, body) = send_json(
+        f.addr,
+        "DELETE",
+        &format!("/api/projects/{pid}/chats/{chat}"),
+        Some(&f.jar),
+        Some(&f.csrf),
+        "",
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "first chat delete with Node stopped must not be pending: {head}\n{body}"
+    );
+    assert!(f.node.hits.lock().unwrap().is_empty());
 }
