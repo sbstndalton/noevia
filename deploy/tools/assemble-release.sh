@@ -317,14 +317,37 @@ sha256_of() {
   else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 
-# Fetch sbstndalton/<repo_name> at a pinned 40-hex ref into <dest> (repo root -> dest).
+# #3157: ceilings on one downloaded release archive, the same numbers as LIMITS in
+# rs/crates/release-assemble/src/tar.rs. At c3780c8b the whole monorepo is 52 MB as tar.gz, 428 MB as tar and
+# 8 797 members (rs/ alone 31 MB, 313 MB, 5 244), so these leave about 5x room in size and 11x in members.
+# The NOEVIA_RELEASE_* variables can only lower a ceiling (the tests use them), never raise it.
+release_limit() { # <env value> <ceiling>
+  if [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -lt "$2" ]; then printf '%s' "$1"; else printf '%s' "$2"; fi
+}
+release_tgz_max="$(release_limit "${NOEVIA_RELEASE_TGZ_MAX_BYTES:-}" $((256 * 1024 * 1024)))"
+release_tar_max="$(release_limit "${NOEVIA_RELEASE_TAR_MAX_BYTES:-}" $((2048 * 1024 * 1024)))"
+release_tar_members="$(release_limit "${NOEVIA_RELEASE_TAR_MAX_MEMBERS:-}" 100000)"
+
+# Fetch sbstndalton/<repo_name> at a pinned 40-hex ref into <dest> (repo root -> dest). The archive is refused
+# before anything reaches <dest> when it is over a ceiling: compressed bytes (curl stops the download, and the
+# file is measured again), then, after the checksum, the expanded tar stream and its member count, each read
+# only up to the ceiling plus one.
 fetch_remote() {
-  local repo_name="$1" ref="$2" want_sum="$3" dest="$4" tgz
+  local repo_name="$1" ref="$2" want_sum="$3" dest="$4" tgz n
   tgz="$work/$repo_name.tar.gz"
-  gh_read_curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$tgz" \
+  gh_read_curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --max-filesize "$release_tgz_max" -o "$tgz" \
     "https://codeload.github.com/sbstndalton/$repo_name/tar.gz/$ref" \
     || die "could not download $repo_name at $ref"
+  n="$(wc -c < "$tgz" | tr -d ' ')"
+  [ "$n" -le "$release_tgz_max" ] \
+    || die "$repo_name tarball at $ref is over the release archive limit of $release_tgz_max compressed bytes"
   [ "$(sha256_of "$tgz")" = "$want_sum" ] || die "$repo_name tarball checksum mismatch at $ref"
+  n="$( { gzip -dc < "$tgz" 2>/dev/null || true; } | head -c "$((release_tar_max + 1))" | wc -c | tr -d ' ')"
+  [ "$n" -le "$release_tar_max" ] \
+    || die "$repo_name tarball at $ref is over the release archive limit of $release_tar_max expanded bytes"
+  n="$( { tar -tzf "$tgz" 2>/dev/null || true; } | head -n "$((release_tar_members + 1))" | wc -l | tr -d ' ')"
+  [ "$n" -le "$release_tar_members" ] \
+    || die "$repo_name tarball at $ref is over the release archive limit of $release_tar_members members"
   tar -xzf "$tgz" --strip-components=1 -C "$dest"
 }
 
@@ -586,11 +609,21 @@ routes_toml() {
       if (line == "" || line ~ /^#/) next
       if (line ~ /^\[/) {
         flush(); hdr = 1
-        if (!match(line, /^\[\[?[ \t]*[A-Za-z0-9_-]+([ \t]*\.[ \t]*[A-Za-z0-9_-]+)*[ \t]*\]\]?/)) die("table header is not a plain bare name, so it cannot be classified: " line)
-        head = substr(line, 1, RLENGTH); tailok(substr(line, RLENGTH + 1))
-        opens = 0; while (substr(head, opens + 1, 1) == "[") opens++
-        closes = 0; while (substr(head, length(head) - closes, 1) == "]") closes++
-        name = head; gsub(/[\[\] \t]/, "", name)
+        # #3139: read the header step by step, not with one regex. mawk 1.3.4 20200120 (the awk of the N5 builder)
+        # never matches a group repeated zero times there, so /^\[\[?...([ \t]*\.[ \t]*...)*.../ refused [[route]].
+        # One or two [, a dot-separated list of bare names (blanks allowed around each), then one or two ].
+        opens = substr(line, 2, 1) == "[" ? 2 : 1
+        hrest = substr(line, opens + 1); e = index(hrest, "]")
+        if (!e) die("table header is not a plain bare name, so it cannot be classified: " line)
+        closes = substr(hrest, e + 1, 1) == "]" ? 2 : 1
+        nparts = split(substr(hrest, 1, e - 1), hparts, "."); if (nparts < 1) die("table header is not a plain bare name, so it cannot be classified: " line)
+        name = ""
+        for (hi = 1; hi <= nparts; hi++) {
+          hparts[hi] = trim(hparts[hi])
+          if (hparts[hi] !~ /^[A-Za-z0-9_-]+$/) die("table header is not a plain bare name, so it cannot be classified: " line)
+          name = name (hi > 1 ? "." : "") hparts[hi]
+        }
+        tailok(substr(hrest, e + closes))
         if (opens != closes) die("unbalanced table header: " line)
         if (name == "route") { if (opens != 2) die("route must be an array of tables, [[route]]: " line); inroute = 1; seen = 1 }
         else if (name ~ /^route\./) die("a sub-table of route is not read: " line)
