@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronRight, Copy, GitBranch, RotateCcw } from 'lucide-react';
+import { ChevronRight, Copy, GitBranch, RotateCcw, Server, UtensilsCrossed, Wifi, type LucideIcon } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Composer } from '../components/Composer';
 import { useLastModel } from '../components/ModelPicker';
@@ -8,11 +8,11 @@ import { ScrollArea } from '../components/ui/scroll-area';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { go } from '../shell/routes';
-import { MODELS } from '../data/mock';
+import { MODELS, SUGGESTIONS } from '../data/mock';
 
 interface Message { id: number; role: 'user' | 'assistant'; text: string; model?: string; thinking?: string }
 
-const STARTERS = ['Summarise my HomeLab notes', 'Plan meals for the week', 'Explain Rust lifetimes simply'];
+const SUGGESTION_ICON: Record<(typeof SUGGESTIONS)[number]['icon'], LucideIcon> = { lab: Server, plan: UtensilsCrossed, fix: Wifi };
 
 function greeting() {
   const h = new Date().getHours();
@@ -22,12 +22,12 @@ function greeting() {
   return 'Good evening, Sebastian.';
 }
 
-/** G1: centred Chat / Agent segment. */
+/** G1 Chat / Agent segment, placed directly under the empty composer (Gemini home, 2026-11-28). */
 function ModeSegment() {
   return (
-    <div role="tablist" aria-label="Mode" className="inline-flex rounded-full bg-surface p-1 text-sm">
-      <button role="tab" aria-selected className="h-7 rounded-full bg-selected px-3 font-medium">Chat</button>
-      <button role="tab" aria-selected={false} onClick={() => go('agents')} className="h-7 rounded-full px-3 text-fg-muted hover:text-fg">Agent</button>
+    <div role="tablist" aria-label="Mode" className="inline-flex rounded-full bg-surface p-1 text-sm shadow-raised">
+      <button type="button" role="tab" aria-selected className="h-7 rounded-full bg-selected px-4 font-medium">Chat</button>
+      <button type="button" role="tab" aria-selected={false} onClick={() => go('agents')} className="h-7 rounded-full px-4 text-fg-muted hover:text-fg">Agent</button>
     </div>
   );
 }
@@ -81,25 +81,37 @@ export function ChatSurface() {
   const empty = messages.length === 0;
 
   return (
-    <SurfaceLayout title={empty ? 'New chat' : 'Preview chat'} center={<ModeSegment />} bare>
+    <SurfaceLayout title={empty ? 'New chat' : 'Preview chat'} bare>
       {empty ? (
         <ScrollArea className="flex-1">
-        <div className="flex flex-col items-center px-4 pt-greeting pb-8">
-          <Column width="composer" className="flex flex-col items-center gap-6 px-0">
-            <h1 className="flex items-center gap-3 text-center font-display font-display-greeting text-display text-fg">
-              <span aria-hidden className="size-5 rounded-sm bg-brand" />
-              {greeting()}
-            </h1>
-            <Composer placeholder="How can I help you today?" onSend={send} />
-            <div className="flex flex-wrap justify-center gap-2">
-              {STARTERS.map((s) => (
-                <button key={s} type="button" onClick={() => send(s)} className="rounded-full border border-border px-3 py-1 text-sm text-fg-muted hover:bg-hover hover:text-fg">
-                  {s}
-                </button>
-              ))}
-            </div>
-          </Column>
-        </div>
+          <div className="relative flex flex-col items-center px-4 pt-greeting pb-8">
+            <div aria-hidden className="pointer-events-none absolute inset-0 bg-ambient" />
+            <Column width="composer" className="relative flex flex-col items-center gap-5 px-0">
+              <h1 className="text-center text-balance font-display font-display-greeting text-display text-fg">
+                <span aria-hidden className="mr-3 inline-block size-5 rounded-sm bg-brand align-baseline" />
+                {greeting()}
+              </h1>
+              <Composer placeholder="How can I help you today?" onSend={send} />
+              <ModeSegment />
+              <ul aria-label="Suggestions" className="flex w-full flex-col gap-0.5 px-1 pt-2">
+                {SUGGESTIONS.map((g) => {
+                  const Icon = SUGGESTION_ICON[g.icon];
+                  return (
+                    <li key={g.id}>
+                      <button
+                        type="button"
+                        onClick={() => send(g.text)}
+                        className="flex min-h-10 w-full items-center gap-3 rounded-md px-3 py-2 text-left text-base text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg"
+                      >
+                        <Icon className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} />
+                        <span className="min-w-0 flex-1">{g.text}</span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </Column>
+          </div>
         </ScrollArea>
       ) : (
         <>

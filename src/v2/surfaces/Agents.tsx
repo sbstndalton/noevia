@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Globe, Hand, Monitor, Plus, Search, Shield, ShieldCheck, ShieldOff } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useIsMobile } from '../lib/use-mobile';
@@ -73,8 +73,12 @@ function ApprovalChip({ value, onChange }: { value: Approval; onChange: (a: Appr
 function HarnessChooser({ value, onChange, onStart, onCancel }: { value: string; onChange: (v: string) => void; onStart: () => void; onCancel: () => void }) {
   const local = HARNESSES.filter((h) => h.group === 'local');
   const subs = PROVIDERS.filter((p) => p.id !== 'local-b50');
+  // The chooser grows the composer upward; on small screens that pushes it above the fold, so
+  // bring it into view when it first appears.
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => { ref.current?.scrollIntoView({ block: 'nearest' }); }, []);
   return (
-    <div className="flex flex-col gap-3 rounded-md border border-border p-3" role="group" aria-label="Run this with">
+    <div ref={ref} className="flex scroll-my-4 flex-col gap-3 rounded-md border border-border p-3" role="group" aria-label="Run this with">
       <div className="flex items-center justify-between gap-2">
         <span className="text-sm font-medium">Run this with…</span>
         <label className="flex items-center gap-2 text-xs text-fg-muted">

@@ -25,19 +25,31 @@ export const EFFORTS: { id: Effort; hint: string }[] = [
 
 export const ENGINE_DEFAULT_MODEL = 'flash-next';
 
-export interface ChatSummary { id: string; title: string; when: string; project?: string }
+/** `active` marks a chat with something new or still running (Gemini-style dot in All). */
+export interface ChatSummary { id: string; title: string; when: string; project?: string; active?: boolean }
 
 export const RECENT_CHATS: ChatSummary[] = [
-  { id: 'c1', title: 'Tune KV offload for the 27B', when: '12 min', project: 'HomeLab' },
+  { id: 'c1', title: 'Tune KV offload for the 27B', when: '12 min', project: 'HomeLab', active: true },
   { id: 'c2', title: 'Weekly grocery plan', when: '2 h' },
-  { id: 'c3', title: 'Unraid share permissions', when: 'Yesterday', project: 'HomeLab' },
+  { id: 'c3', title: 'Unraid share permissions', when: 'Yesterday', project: 'HomeLab', active: true },
   { id: 'c4', title: 'Draft reply to the landlord', when: 'Tue' },
   { id: 'c5', title: 'Rust trait objects vs generics', when: 'Mon' },
+  { id: 'c6', title: 'B50 fan curve under sustained load', when: 'Sun' },
+  { id: 'c7', title: 'Fix home Wi-Fi dropouts', when: 'Nov 20' },
 ];
 
-export const PINNED_PROJECTS = [
-  { id: 'homelab', name: 'HomeLab', chats: ['Unraid share permissions', 'Tune KV offload for the 27B'] },
-  { id: 'noevia', name: 'Noevia', chats: ['UI overhaul notes'] },
+/** Empty-home suggestion rows (Gemini M3, as icon-prefixed rows). `icon` keys map to lucide icons in Chat. */
+export const SUGGESTIONS: { id: string; icon: 'lab' | 'plan' | 'fix'; text: string }[] = [
+  { id: 'g1', icon: 'lab', text: 'Summarise what changed in my HomeLab this week' },
+  { id: 'g2', icon: 'plan', text: 'Plan meals for the week around what I have' },
+  { id: 'g3', icon: 'fix', text: 'Fix home Wi-Fi dropouts on the upstairs mesh' },
+];
+
+/** Rail "Projects / Notebooks" rows. `icon` keys map to lucide icons in the rail. */
+export const PINNED_PROJECTS: { id: string; name: string; icon: 'server' | 'sparkles' | 'utensils' }[] = [
+  { id: 'homelab', name: 'HomeLab', icon: 'server' },
+  { id: 'noevia', name: 'Noevia', icon: 'sparkles' },
+  { id: 'kitchen', name: 'Kitchen', icon: 'utensils' },
 ];
 
 export type AgentStatus = 'idle' | 'running' | 'waiting';

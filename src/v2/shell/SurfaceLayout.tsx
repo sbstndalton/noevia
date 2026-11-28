@@ -6,6 +6,7 @@ import { ScrollArea } from '../components/ui/scroll-area';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '../components/ui/resizable';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '../components/ui/sheet';
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
+import { QuickToggles } from '../components/QuickToggles';
 import { useShell } from './shell-context';
 
 interface Props {
@@ -39,8 +40,9 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
       )}
       <div className="min-w-0 flex-1 truncate text-sm font-medium">{title}</div>
       {center && !isMobile && <div className="flex flex-1 justify-center">{center}</div>}
-      <div className="flex flex-1 items-center justify-end gap-1">
+      <div className="flex shrink-0 items-center justify-end gap-1">
         {actions}
+        <QuickToggles />
         {inspector && (
           <Button
             variant="ghost"

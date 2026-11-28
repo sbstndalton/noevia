@@ -31,6 +31,7 @@
   --warning: #e0b25c;
   --danger: #f07b6e;
   --overlay: #00000080;
+  --ambient: color-mix(in oklab, var(--accent) 16%, transparent);
   --shadow-raised: 0 0 0 1px var(--border), 0 2px 8px #0000001f;
   --shadow-overlay: 0 0 0 0.5px #ffffff14, 0 4px 12px #00000066, 0 16px 40px #00000080;
 }
@@ -53,6 +54,7 @@
   --warning: #8a5a00;
   --danger: #b3261e;
   --overlay: #0000004d;
+  --ambient: color-mix(in oklab, var(--accent) 9%, transparent);
   --shadow-raised: 0 0 0 1px var(--border), 0 1px 4px #0000000f;
   --shadow-overlay: 0 0 0 0.5px #0000001f, 0 4px 12px #0000001a, 0 16px 40px #0000001f;
 }
@@ -216,6 +218,9 @@
 @utility h-dvh-shell { height: 100dvh; }
 /* Chat/Diary empty state: greeting centred at about 38% of the viewport (§4.1). */
 @utility pt-greeting { padding-top: max(24px, calc(38dvh - 120px)); }
+/* Empty-home ambient glow behind the composer (Gemini home, 2026-11-28): a plain radial gradient,
+   token-coloured, no blur filter. */
+@utility bg-ambient { background: radial-gradient(ellipse 55% 45% at 50% 50%, var(--ambient), transparent 72%); }
 @utility max-h-sheet { max-height: 85dvh; }
 @utility rounded-inherit { border-radius: inherit; }
 @utility pb-safe { padding-bottom: env(safe-area-inset-bottom); }
@@ -242,4 +247,8 @@
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   a { color: var(--accent); }
   ::selection { background: var(--selected); }
+  /* Radix ScrollArea wraps content in an inline `display: table`, which lets nowrap/truncated text
+     widen panes past their viewport (the rail filter icon was clipped). Panes scroll vertically
+     only, so the wrapper is a plain block; wide content (tables, heatmaps) owns its own overflow-x. */
+  [data-slot="scroll-area-viewport"] > div { display: block !important; }
 }

@@ -1,13 +1,12 @@
 import { useState, type ReactNode } from 'react';
 import {
-  Bot, BookOpen, ChevronRight, Cpu, FolderKanban, MessageCircle, PanelLeftClose, PanelLeftOpen,
-  Plus, Search, Settings, type LucideIcon,
+  Bot, BookOpen, Clock, Cpu, FolderKanban, ListFilter, MessageCircle, PanelLeftClose, PanelLeftOpen,
+  Plus, Search, Server, Settings, Sparkles, SquarePen, Sun, UtensilsCrossed, type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { ScrollArea } from '../components/ui/scroll-area';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/tooltip';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { NEEDS_YOU, PINNED_PROJECTS, RECENT_CHATS } from '../data/mock';
 import { go, type Surface } from './routes';
 
@@ -49,74 +48,110 @@ function RailRow({
   );
 }
 
+/** Gemini-style compact top actions: start something, see what's scheduled, read today's brief. */
+const TOP_ACTIONS: { id: string; label: string; icon: LucideIcon; to: Surface }[] = [
+  { id: 'new', label: 'New chat', icon: SquarePen, to: 'chat' },
+  { id: 'scheduled', label: 'Scheduled', icon: Clock, to: 'agents' },
+  { id: 'brief', label: 'Daily brief', icon: Sun, to: 'diary' },
+];
+
 export function RailNav({ surface, collapsed, onNavigate }: { surface: Surface; collapsed: boolean; onNavigate?: () => void }) {
   const nav = (s: Surface) => { go(s); onNavigate?.(); };
   return (
-    <div className="flex flex-col gap-0.5">
-      <RailRow icon={Plus} label="New chat" collapsed={collapsed} onClick={() => nav('chat')} />
-      {ORDER.map((s) => (
-        <RailRow
-          key={s}
-          icon={SURFACE_META[s].icon}
-          label={SURFACE_META[s].label}
-          collapsed={collapsed}
-          active={surface === s}
-          onClick={() => nav(s)}
-          trailing={
-            s === 'agents' ? <span className="rounded-sm bg-selected px-1.5 text-xs text-fg">{NEEDS_YOU.length}</span>
-            : s === 'engine' ? <span aria-label="GPU busy" className="size-1.5 rounded-full bg-success" />
-            : null
-          }
-        />
-      ))}
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-0.5">
+        {TOP_ACTIONS.map((a) => (
+          <RailRow key={a.id} icon={a.icon} label={a.label} collapsed={collapsed} onClick={() => nav(a.to)} />
+        ))}
+      </div>
+      <div className="flex flex-col gap-0.5">
+        {ORDER.map((s) => (
+          <RailRow
+            key={s}
+            icon={SURFACE_META[s].icon}
+            label={SURFACE_META[s].label}
+            collapsed={collapsed}
+            active={surface === s}
+            onClick={() => nav(s)}
+            trailing={
+              s === 'agents' ? <span className="rounded-sm bg-selected px-1.5 text-xs text-fg">{NEEDS_YOU.length}</span>
+              : s === 'engine' ? <span aria-label="GPU busy" className="size-1.5 rounded-full bg-success" />
+              : null
+            }
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const PROJECT_ICON: Record<(typeof PINNED_PROJECTS)[number]['icon'], LucideIcon> = {
+  server: Server,
+  sparkles: Sparkles,
+  utensils: UtensilsCrossed,
+};
+
+function SectionLabel({ children, trailing }: { children: ReactNode; trailing?: ReactNode }) {
+  return (
+    <div className="flex h-7 items-center justify-between pr-1 pl-2 text-xs text-fg-subtle">
+      <span>{children}</span>
+      {trailing}
     </div>
   );
 }
 
 export function RailLists({ onNavigate }: { onNavigate?: () => void }) {
-  const [recentsOpen, setRecentsOpen] = useState(true);
+  const [activeOnly, setActiveOnly] = useState(false);
+  const chats = activeOnly ? RECENT_CHATS.filter((c) => c.active) : RECENT_CHATS;
+  const listRow = 'group flex h-row w-full min-w-0 items-center gap-2 rounded-md px-2 text-sm transition-colors duration-instant hover:bg-hover hover:text-fg';
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-0.5">
-        <div className="px-2 pb-1 text-xs text-fg-subtle">Pinned</div>
-        {PINNED_PROJECTS.map((p) => (
-          <div key={p.id} className="flex flex-col">
-            <button
-              type="button"
-              onClick={() => { go('projects'); onNavigate?.(); }}
-              className="group flex h-row items-center gap-2 rounded-md px-2 text-sm text-fg hover:bg-hover"
-            >
-              <span aria-hidden className="size-2 rounded-sm bg-brand" />
+    <div className="flex flex-col gap-4 pb-3">
+      <section aria-label="Projects" className="flex flex-col gap-0.5">
+        <SectionLabel>Projects</SectionLabel>
+        <button type="button" onClick={() => { go('projects'); onNavigate?.(); }} className={cn(listRow, 'text-fg-muted')}>
+          <Plus className="size-4 shrink-0" strokeWidth={1.75} />
+          <span className="flex-1 truncate text-left">New project</span>
+        </button>
+        {PINNED_PROJECTS.map((p) => {
+          const Icon = PROJECT_ICON[p.icon];
+          return (
+            <button key={p.id} type="button" onClick={() => { go('projects'); onNavigate?.(); }} className={cn(listRow, 'text-fg')}>
+              <Icon className="size-4 shrink-0 text-brand" strokeWidth={1.75} />
               <span className="flex-1 truncate text-left">{p.name}</span>
-              <Plus className="size-3.5 text-fg-subtle opacity-0 transition-opacity duration-fast group-hover:opacity-100" />
             </button>
-            {p.chats.map((c) => (
-              <button key={c} type="button" className="flex h-row items-center rounded-md pr-2 pl-6 text-sm text-fg-muted hover:bg-hover hover:text-fg">
-                <span className="truncate">{c}</span>
-              </button>
-            ))}
-          </div>
+          );
+        })}
+      </section>
+      <section aria-label="All chats" className="flex flex-col gap-0.5">
+        <SectionLabel
+          trailing={
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={activeOnly ? 'Show all chats' : 'Show only chats with activity'}
+                  aria-pressed={activeOnly}
+                  onClick={() => setActiveOnly(!activeOnly)}
+                  className={cn('flex size-6 items-center justify-center rounded-sm text-fg-subtle hover:bg-hover hover:text-fg', activeOnly && 'bg-selected text-fg')}
+                >
+                  <ListFilter className="size-3.5" strokeWidth={1.75} />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="right">{activeOnly ? 'Show all' : 'Only active'}</TooltipContent>
+            </Tooltip>
+          }
+        >
+          All
+        </SectionLabel>
+        {chats.map((c) => (
+          <button key={c.id} type="button" onClick={() => { go('chat'); onNavigate?.(); }} className={cn(listRow, 'text-fg-muted')}>
+            <span className="flex-1 truncate text-left">{c.title}</span>
+            {c.active
+              ? <span role="img" aria-label="New activity" className="size-1.5 shrink-0 rounded-full bg-brand" />
+              : <span className="shrink-0 text-xs text-fg-subtle opacity-0 transition-opacity duration-fast group-hover:opacity-100">{c.when}</span>}
+          </button>
         ))}
-      </div>
-      <Collapsible open={recentsOpen} onOpenChange={setRecentsOpen}>
-        <CollapsibleTrigger className="flex items-center gap-1 px-2 pb-1 text-xs text-fg-subtle hover:text-fg">
-          Recents
-          <ChevronRight className={cn('size-3 transition-transform duration-fast', recentsOpen && 'rotate-90')} />
-        </CollapsibleTrigger>
-        <CollapsibleContent className="flex flex-col gap-0.5">
-          {RECENT_CHATS.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              onClick={() => { go('chat'); onNavigate?.(); }}
-              className="group flex h-row items-center gap-2 rounded-md px-2 text-sm text-fg-muted hover:bg-hover hover:text-fg"
-            >
-              <span className="flex-1 truncate text-left">{c.title}</span>
-              <span className="text-xs text-fg-subtle">{c.when}</span>
-            </button>
-          ))}
-        </CollapsibleContent>
-      </Collapsible>
+      </section>
     </div>
   );
 }
