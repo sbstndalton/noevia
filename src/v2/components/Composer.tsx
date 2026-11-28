@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { ArrowUp, FileText, FolderOpen, Globe, Paperclip, Plug, Plus, Wrench } from 'lucide-react';
+import { ArrowUp, FileText, Square, FolderOpen, Globe, Paperclip, Plug, Plus, Wrench } from 'lucide-react';
 import { usePref } from '../lib/persist';
 import { go } from '../shell/routes';
 import { cn } from '../lib/utils';
@@ -20,16 +20,19 @@ interface Props {
   showModel?: boolean;
   /** Web search chip (legacy composer parity); per device, SearXNG-backed in Phase 2. */
   showWebSearch?: boolean;
+  /** While a reply streams, Send becomes Stop (legacy ChatView parity). */
+  streaming?: boolean;
+  onStop?: () => void;
   className?: string;
 }
 
 /** C2 composer: 14px box, chip row underneath, quiet model text, G4 round send. No stub voice button (NEON §2 cut list). */
-export function Composer({ placeholder = 'Reply to Noevia…', onSend, topBar, chips, inline, showModel = true, showWebSearch = true, className }: Props) {
+export function Composer({ placeholder = 'Reply to Noevia…', onSend, topBar, chips, inline, showModel = true, showWebSearch = true, streaming = false, onStop, className }: Props) {
   const [text, setText] = useState('');
   const [web, setWeb] = usePref('webSearch', false);
   const send = () => {
     const t = text.trim();
-    if (!t) return;
+    if (!t || streaming) return;
     onSend?.(t);
     setText('');
   };
@@ -85,9 +88,15 @@ export function Composer({ placeholder = 'Reply to Noevia…', onSend, topBar, c
           {chips}
           <div className="flex-1" />
           {showModel && <ModelPicker />}
-          <Button variant="brand" size="round" aria-label="Send" onClick={send} disabled={!text.trim()}>
-            <ArrowUp strokeWidth={2} />
-          </Button>
+          {streaming ? (
+            <Button variant="secondary" size="round" aria-label="Stop generating" onClick={onStop}>
+              <Square className="fill-current" strokeWidth={2} />
+            </Button>
+          ) : (
+            <Button variant="brand" size="round" aria-label="Send" onClick={send} disabled={!text.trim()}>
+              <ArrowUp strokeWidth={2} />
+            </Button>
+          )}
         </div>
       </div>
     </div>

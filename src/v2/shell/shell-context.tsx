@@ -10,6 +10,7 @@ export interface ShellState {
   openSettings: () => void;
   /** Settings → Layout (modular rail order, workspace modules, density). */
   layout: Layout;
+  setLayout: (l: Layout) => void;
 }
 
 export const ShellContext = createContext<ShellState | null>(null);

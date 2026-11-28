@@ -249,20 +249,6 @@ function RecentsList({ nav }: { nav: (s: Surface) => void }) {
               <TooltipTrigger asChild>
                 <button
                   type="button"
-                  aria-label="Search chats"
-                  aria-pressed={query !== null}
-                  onClick={() => { setQuery(query === null ? '' : null); window.setTimeout(() => searchRef.current?.focus(), 0); }}
-                  className={cn('flex size-6 items-center justify-center rounded-sm text-fg-subtle hover:bg-hover hover:text-fg', query !== null && 'bg-selected text-fg')}
-                >
-                  <Search className="size-3.5" strokeWidth={1.75} />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="right">Search chats</TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
                   aria-label={activeOnly ? 'Show all chats' : 'Show only chats with activity'}
                   aria-pressed={activeOnly}
                   onClick={() => setActiveOnly(!activeOnly)}
@@ -370,7 +356,7 @@ export function Rail({
           <>
             <NoeviaMark className="text-fg" />
             <span className="flex-1 text-base font-medium tracking-tight">Noevia</span>
-            <Button variant="ghost" size="icon-sm" aria-label="Search chats" onClick={() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT))}><Search strokeWidth={1.75} /></Button>
+            <Button variant="ghost" size="icon-sm" aria-label="Search chats" title="Search chats (⌘K)" onClick={() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT))}><Search strokeWidth={1.75} /></Button>
           </>
         )}
         <Button variant="ghost" size="icon-sm" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={onToggle}>

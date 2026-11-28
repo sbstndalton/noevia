@@ -77,19 +77,31 @@ export function ChatSurface() {
 
   useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [messages]);
 
+  // Mock streaming so Stop (legacy parity) has something to stop: words reveal on a timer.
+  const timer = useRef<number | null>(null);
+  const [streaming, setStreaming] = useState(false);
+  const stop = () => {
+    if (timer.current !== null) window.clearInterval(timer.current);
+    timer.current = null;
+    setStreaming(false);
+  };
+  useEffect(() => stop, []);
   const send = (text: string) => {
+    stop();
     const id = Date.now();
+    const full = 'This is the Phase 1 preview shell, so no model is called yet. In Phase 2 this reply streams from your last-used model.'.split(' ');
     setMessages((prev) => [
       ...prev,
       { id, role: 'user', text },
-      {
-        id: id + 1,
-        role: 'assistant',
-        model: modelName,
-        thinking: 'The user wants a short answer. This preview shell does not call a model yet.',
-        text: 'This is the Phase 1 preview shell, so no model is called yet. In Phase 2 this reply streams from your last-used model.',
-      },
+      { id: id + 1, role: 'assistant', model: modelName, thinking: 'The user wants a short answer. This preview shell does not call a model yet.', text: '' },
     ]);
+    let n = 0;
+    setStreaming(true);
+    timer.current = window.setInterval(() => {
+      n += 1;
+      setMessages((prev) => prev.map((m) => (m.id === id + 1 ? { ...m, text: full.slice(0, n).join(' ') } : m)));
+      if (n >= full.length) stop();
+    }, 60);
   };
 
   const empty = messages.length === 0;
@@ -159,7 +171,7 @@ export function ChatSurface() {
               <div ref={endRef} />
             </Column>
           </ScrollArea>
-          <Column width="composer" className="pb-4"><Composer onSend={send} /></Column>
+          <Column width="composer" className="pb-4"><Composer onSend={send} streaming={streaming} onStop={stop} /></Column>
         </>
       )}
     </SurfaceLayout>

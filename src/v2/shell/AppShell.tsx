@@ -8,7 +8,7 @@ import { TooltipProvider } from '../components/ui/tooltip';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '../components/ui/sheet';
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
 import { ScrollArea } from '../components/ui/scroll-area';
-import { AccountRow, Rail, RailSections, SURFACE_META } from './Rail';
+import { AccountRow, RAIL_SEARCH_EVENT, Rail, RailSections, SURFACE_META } from './Rail';
 import { go, useSurface, type Surface } from './routes';
 import { ShellContext, type ShellState } from './shell-context';
 import { SettingsDialog } from './SettingsDialog';
@@ -52,6 +52,28 @@ export function AppShell() {
     else if (layout.inspector === 'collapsed') setInspectorOpen(false);
   }, [layout.inspector, setInspectorOpen]);
 
+  // Global shortcuts (legacy parity): ⌘K search chats, ⌘, settings, ⌘⇧O new chat.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === 'k' && !e.shiftKey) {
+        e.preventDefault();
+        if (isMobile) setHistoryOpen(true);
+        if (railCollapsed) setRailCollapsed(false);
+        window.setTimeout(() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT)), 0);
+      } else if (k === ',') {
+        e.preventDefault();
+        setSettingsOpen(true);
+      } else if (k === 'o' && e.shiftKey) {
+        e.preventDefault();
+        go('chat');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isMobile, railCollapsed, setRailCollapsed]);
+
   /** "Reset UI to default": stock theme, appearance, layout, rail and inspector, live and in storage. */
   const resetUi = () => {
     themeState.setTheme('system');
@@ -76,7 +98,8 @@ export function AppShell() {
     openHistory: () => setHistoryOpen(true),
     openSettings: () => setSettingsOpen(true),
     layout,
-  }), [isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout]);
+    setLayout: layoutState.setLayout,
+  }), [isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout]);
 
   return (
     <TooltipProvider delayDuration={300}>
