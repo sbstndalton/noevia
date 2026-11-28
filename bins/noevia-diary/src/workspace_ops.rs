@@ -1,8 +1,7 @@
 //! Diary S4 (`DIARY_RUST_WORKSPACE_OPS=1`): native managed workspace mutations and reads:
 //! - `GET /api/workspace-trash`
 //! - `POST /api/workspace-trash`
-//! - `POST /api/workspace-ops` (`stat`, `delete`, `move`, `copy`, `preserve`, plus optional
-//!   `diary-workspace-transaction` receipt mode when `operationId` and receipt schema are present)
+//! - `POST /api/workspace-ops` (`stat`, `delete`, `move`, `copy`, `preserve`)
 //! - `POST /api/workspace-import` (`action=preview|apply`, 32 MiB streaming body cap)
 //!
 //! Switch convention (strict):
@@ -26,7 +25,6 @@ use diary_workspace_import_apply::{self as import_apply, Error as ImportError};
 use diary_workspace_rules::{
     self as rules, NewCapsule, ProtectionConfig, TrashState, TRASH_PREFIX,
 };
-use diary_workspace_transaction::{self as dwt, Condition, Fault, ProtectionConfigDto};
 use http_body_util::BodyExt;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Map, Value};
@@ -55,7 +53,7 @@ const DEBOUNCE_S: f64 = 3.0;
 const BODY_DEADLINE: Duration = Duration::from_secs(30);
 
 const TOO_LARGE: &[u8] = br#"{"detail":"request body too large"}"#;
-const BODY_TIMEOUT: &[u8] = br#"{"detail":"request body timed out"}"#;
+const BODY_TIMEOUT: &[u8] = br#"{"detail":"The request body did not arrive in time."}"#;
 
 /// Strict parser for `DIARY_RUST_WORKSPACE_OPS`.
 pub fn parse_switch(raw: Option<&str>) -> Result<bool, &'static str> {
@@ -110,14 +108,6 @@ fn json_no_store(status: u16, body: Vec<u8>) -> Response<Body> {
         .status(status)
         .header("content-type", "application/json")
         .header("cache-control", "no-store")
-        .body(Body::from(body))
-        .unwrap_or_default()
-}
-
-fn json_raw(status: u16, body: Vec<u8>) -> Response<Body> {
-    Response::builder()
-        .status(status)
-        .header("content-type", "application/json")
         .body(Body::from(body))
         .unwrap_or_default()
 }
@@ -281,17 +271,6 @@ fn protection_for(layout: &Layout) -> ProtectionConfig {
     }
 }
 
-fn protection_dto_for(layout: &Layout) -> ProtectionConfigDto {
-    ProtectionConfigDto {
-        remote_root: String::new(),
-        entries_prefix: layout.entries_prefix.clone(),
-        monthly_prefix: layout.monthly_prefix.clone(),
-        month_file_template: layout.month_file_template.clone(),
-        index_file: layout.index_file.clone(),
-        month_names: corpus::MONTHS.iter().map(|s| (*s).to_string()).collect(),
-    }
-}
-
 // ------------------------------------------------------------------ front & server entry points
 
 /// Entry point from `front::public` (`--main` mode) when `front.workspace_ops == true`.
@@ -385,6 +364,27 @@ async fn handle_common(
             Some(resp)
         }
         WorkspaceRoute::TrashChange | WorkspaceRoute::Ops => {
+            // Authenticate before buffering up to MAX_BODY so unauthenticated callers cannot force
+            // a 64 MiB allocation when DIARY_TENANT_KEY is unset.
+            match server::check_auth(app, headers) {
+                Ok(true) => {}
+                Ok(false) => return Some(detail_resp(401, "unauthorized")),
+                Err(()) => return Some(server::internal_error()),
+            }
+            if !app.tenant_key.is_empty() && !asserted {
+                let header_uid = server::header(headers, "x-cowork-user-id");
+                if header_uid.is_empty() {
+                    return if app.legacy_user_id.is_empty() {
+                        Some(detail_resp(400, "missing or invalid X-Cowork-User-ID"))
+                    } else {
+                        None
+                    };
+                }
+                if !server::is_uuid(&header_uid) {
+                    return Some(detail_resp(400, "missing or invalid X-Cowork-User-ID"));
+                }
+                return Some(detail_resp(401, "tenant assertion required"));
+            }
             if !json_media(headers)
                 || declared_length(headers).is_some_and(|n| n > server::MAX_BODY as u64)
             {
@@ -405,15 +405,8 @@ async fn handle_common(
                     }
                 }
             };
-            // FastAPI parses `body: dict` before calling `check_auth` (422 -> decline to Python).
             let content_type = headers.get("content-type").map(|v| v.as_bytes());
             let json = workspace::file_body(content_type, &bytes)?;
-
-            match server::check_auth(app, headers) {
-                Ok(true) => {}
-                Ok(false) => return Some(detail_resp(401, "unauthorized")),
-                Err(()) => return Some(server::internal_error()),
-            }
 
             if route == WorkspaceRoute::Ops
                 && json.get("op").and_then(Value::as_str) == Some("stat")
@@ -572,7 +565,7 @@ async fn handle_common(
                 let out = app2
                     .writers
                     .with_lock_as(&uid, None, app2.write_wait, |held| {
-                        if crate::backup::pending(&root) {
+                        if is_apply && crate::backup::pending(&root) {
                             return Some(crate::backup::uncertain());
                         }
                         let Ok(Some(_)) = managed::ready_for_workspace_ops(&root, &uid, true)
@@ -754,6 +747,78 @@ enum MutationOutcome {
     Decline,
 }
 
+enum PrimaryErr {
+    Deleted,
+    Decline,
+    BackupUncertain,
+    Internal,
+}
+
+impl PrimaryErr {
+    fn refused(app: &App, uid: &str) -> Self {
+        if app.writers.is_deleted_natively(uid) {
+            Self::Deleted
+        } else {
+            Self::Decline
+        }
+    }
+
+    fn into_outcome(self) -> MutationOutcome {
+        match self {
+            Self::Deleted => MutationOutcome::Error(detail_resp(410, "tenant deleted")),
+            Self::Decline => MutationOutcome::Decline,
+            Self::BackupUncertain => MutationOutcome::Error(crate::backup::uncertain()),
+            Self::Internal => MutationOutcome::Error(server::internal_error()),
+        }
+    }
+}
+
+fn open_bound_primary(
+    app: &App,
+    uid: &str,
+    db_path: &Path,
+) -> Result<(write::Bound, Connection), PrimaryErr> {
+    let Ok(bound) = write::Bound::open(db_path) else {
+        return Err(PrimaryErr::refused(app, uid));
+    };
+    let conn = open_rw_full(db_path).map_err(|_| PrimaryErr::Internal)?;
+    Ok((bound, conn))
+}
+
+fn begin_bound_tx<'a>(
+    app: &App,
+    uid: &str,
+    bound: &write::Bound,
+    conn: &'a mut Connection,
+) -> Result<Transaction<'a>, PrimaryErr> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| PrimaryErr::Internal)?;
+    // Verify bound primary identity before checking backup intent so a replaced/fenced primary
+    // is never answered as backup-uncertain.
+    if tx.is_autocommit() || !bound.current() || app.writers.is_fenced(uid) {
+        return Err(PrimaryErr::refused(app, uid));
+    }
+    match diary_backup_run::pending_effect(&tx) {
+        Ok(true) => return Err(PrimaryErr::BackupUncertain),
+        Ok(false) => {}
+        Err(_) => return Err(PrimaryErr::Internal),
+    }
+    Ok(tx)
+}
+
+fn verify_bound_before_commit(
+    app: &App,
+    uid: &str,
+    bound: &write::Bound,
+    tx: &Transaction<'_>,
+) -> Result<(), PrimaryErr> {
+    if tx.is_autocommit() || !bound.current() || app.writers.is_fenced(uid) {
+        return Err(PrimaryErr::refused(app, uid));
+    }
+    Ok(())
+}
+
 fn change_trash(
     app: &App,
     uid: &str,
@@ -779,27 +844,16 @@ fn change_trash(
         _ => return MutationOutcome::Error(detail_resp(409, "Choose trash or restore")),
     };
 
-    // If caller supplied an operationId and the DB has the diary-workspace-transaction receipt
-    // schema, run through diary-workspace-transaction to preserve exact SHA-256 receipt parity.
-    if body.contains_key("operationId") && has_receipt_schema(managed.db_path()) {
-        return run_dwt_trash(app, uid, managed, layout, body, &operation, action);
-    }
-
     let protection = protection_for(layout);
     let capsule = format!("{TRASH_PREFIX}{operation}.json");
-    let mut conn = match open_rw_full(managed.db_path()) {
-        Ok(c) => c,
-        Err(_) => return MutationOutcome::Error(server::internal_error()),
+    let (bound, mut conn) = match open_bound_primary(app, uid, managed.db_path()) {
+        Ok(v) => v,
+        Err(err) => return err.into_outcome(),
     };
-    let tx = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
+    let tx = match begin_bound_tx(app, uid, &bound, &mut conn) {
         Ok(t) => t,
-        Err(_) => return MutationOutcome::Error(server::internal_error()),
+        Err(err) => return err.into_outcome(),
     };
-    match diary_backup_run::pending_effect(&tx) {
-        Ok(true) => return MutationOutcome::Error(busy_resp()),
-        Ok(false) => {}
-        Err(_) => return MutationOutcome::Error(server::internal_error()),
-    }
     let existing: Option<Vec<u8>> = match tx
         .query_row("SELECT data FROM files WHERE path = ?", [&capsule], |r| {
             r.get(0)
@@ -984,16 +1038,7 @@ fn change_trash(
             {
                 return MutationOutcome::Error(server::internal_error());
             }
-            let encoded = match encode_restored_capsule(
-                &decoded.record,
-                &operation,
-                rec_path,
-                &decoded.raw,
-                now,
-            ) {
-                Ok(b) => b,
-                Err(_) => return MutationOutcome::Error(server::internal_error()),
-            };
+            let encoded = encode_restored_capsule(&decoded.record, now);
             let enc_hash = rules::sha256(&encoded);
             if tx
                 .execute(
@@ -1027,6 +1072,9 @@ fn change_trash(
         }
         if write::bump(&tx, now).is_err() {
             return MutationOutcome::Error(server::internal_error());
+        }
+        if let Err(err) = verify_bound_before_commit(app, uid, &bound, &tx) {
+            return err.into_outcome();
         }
         if tx.commit().is_err() {
             return MutationOutcome::Error(server::internal_error());
@@ -1096,31 +1144,11 @@ fn restore_path_occupied(tx: &Transaction<'_>, full: &str) -> bool {
     false
 }
 
-fn encode_restored_capsule(
-    record: &Map<String, Value>,
-    operation: &str,
-    path: &str,
-    raw: &[u8],
-    now: f64,
-) -> Result<Vec<u8>, ()> {
-    if record.len() == 7 {
-        if let Some(trashed_at) = record.get("trashedAt").and_then(Value::as_f64) {
-            if let Ok(encoded) = rules::encode_writer(&NewCapsule {
-                id: operation,
-                path,
-                raw,
-                state: TrashState::Restored,
-                trashed_at,
-                restored_at: Some(now),
-            }) {
-                return Ok(encoded);
-            }
-        }
-    }
+fn encode_restored_capsule(record: &Map<String, Value>, now: f64) -> Vec<u8> {
     let mut updated = record.clone();
     updated.insert("state".into(), Value::String("restored".into()));
     updated.insert("restoredAt".into(), json!(now));
-    Ok(write::py_json_value(&Value::Object(updated)).into_bytes())
+    write::py_json_value(&Value::Object(updated)).into_bytes()
 }
 
 // ------------------------------------------------------------------ POST /api/workspace-ops
@@ -1246,19 +1274,12 @@ fn ops_mutate(
         ));
     }
 
-    // If caller supplied an operationId and the DB has the diary-workspace-transaction receipt
-    // schema, run through diary-workspace-transaction directly to preserve exact SHA-256 receipt
-    // fingerprint & replay semantics.
-    if body.contains_key("operationId") && has_receipt_schema(managed.db_path()) {
-        return run_dwt_ops(app, uid, managed, layout, body, op);
-    }
-
     let protection = protection_for(layout);
     match op {
-        "delete" => ops_delete(managed, &protection, body),
-        "move" => ops_transfer(managed, &protection, body, false),
-        "copy" => ops_transfer(managed, &protection, body, true),
-        "preserve" => ops_preserve(managed, &protection, body),
+        "delete" => ops_delete(app, uid, managed, &protection, body),
+        "move" => ops_transfer(app, uid, managed, &protection, body, false),
+        "copy" => ops_transfer(app, uid, managed, &protection, body, true),
+        "preserve" => ops_preserve(app, uid, managed, &protection, body),
         _ => MutationOutcome::Error(detail_resp(
             400,
             "Choose stat, delete, move, copy or preserve",
@@ -1440,6 +1461,45 @@ fn keep_parent(tx: &Transaction<'_>, full: &str) -> Result<(), rusqlite::Error> 
     Ok(())
 }
 
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk.first().copied().unwrap_or(0));
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(char::from(
+            TABLE
+                .get(((n >> 18) & 0x3f) as usize)
+                .copied()
+                .unwrap_or(b'='),
+        ));
+        out.push(char::from(
+            TABLE
+                .get(((n >> 12) & 0x3f) as usize)
+                .copied()
+                .unwrap_or(b'='),
+        ));
+        out.push(if chunk.len() > 1 {
+            char::from(
+                TABLE
+                    .get(((n >> 6) & 0x3f) as usize)
+                    .copied()
+                    .unwrap_or(b'='),
+            )
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            char::from(TABLE.get((n & 0x3f) as usize).copied().unwrap_or(b'='))
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 fn insert_capsule(
     tx: &Transaction<'_>,
     full: &str,
@@ -1455,20 +1515,17 @@ fn insert_capsule(
     }
     let operation = write::uuid4().map_err(|_| (500, "Internal Server Error"))?;
     let relative = restore_as.unwrap_or(full);
-    let encoded = rules::encode_writer(&NewCapsule {
-        id: &operation,
-        path: relative,
-        raw: &row.data,
-        state: TrashState::Trashed,
-        trashed_at: now,
-        restored_at: None,
-    })
-    .map_err(|_| {
-        (
-            403,
-            "Capture records or files over 512 KiB cannot be moved to Trash",
-        )
-    })?;
+    // Match Python workspace_ops._capsule directly: do not apply safe_file_path to child paths
+    // inside a folder being deleted/replaced (dot-prefixed or >500-char children must succeed).
+    let mut record = Map::new();
+    record.insert("data".into(), Value::String(encode_base64(&row.data)));
+    record.insert("format".into(), Value::String("noevia-trash-v1".into()));
+    record.insert("id".into(), Value::String(operation.clone()));
+    record.insert("path".into(), Value::String(relative.to_string()));
+    record.insert("state".into(), Value::String("trashed".into()));
+    record.insert("trashedAt".into(), json!(now));
+    record.insert("version".into(), Value::String(row.version.clone()));
+    let encoded = write::py_json_value(&Value::Object(record)).into_bytes();
     let key = format!("{TRASH_PREFIX}{operation}.json");
     let enc_hash = rules::sha256(&encoded);
     tx.execute(
@@ -1479,19 +1536,29 @@ fn insert_capsule(
     Ok(operation)
 }
 
-fn commit_ops(tx: Transaction<'_>, touched: &[String], now: f64) -> Result<(), ()> {
+fn commit_ops(
+    app: &App,
+    uid: &str,
+    bound: &write::Bound,
+    tx: Transaction<'_>,
+    touched: &[String],
+    now: f64,
+) -> Result<(), PrimaryErr> {
     for path in touched {
         tx.execute(
             "INSERT OR IGNORE INTO workspace_index_outbox VALUES (?)",
             [path],
         )
-        .map_err(|_| ())?;
+        .map_err(|_| PrimaryErr::Internal)?;
     }
-    write::bump(&tx, now).map_err(|_| ())?;
-    tx.commit().map_err(|_| ())
+    write::bump(&tx, now).map_err(|_| PrimaryErr::Internal)?;
+    verify_bound_before_commit(app, uid, bound, &tx)?;
+    tx.commit().map_err(|_| PrimaryErr::Internal)
 }
 
 fn ops_delete(
+    app: &App,
+    uid: &str,
     managed: &Managed,
     protection: &ProtectionConfig,
     body: &Map<String, Value>,
@@ -1501,19 +1568,14 @@ fn ops_delete(
         Err((s, m)) => return MutationOutcome::Error(detail_resp(s, m)),
     };
     let full = rules::join("", &[&relative]);
-    let mut conn = match open_rw_full(managed.db_path()) {
-        Ok(c) => c,
-        Err(_) => return MutationOutcome::Error(server::internal_error()),
+    let (bound, mut conn) = match open_bound_primary(app, uid, managed.db_path()) {
+        Ok(v) => v,
+        Err(err) => return err.into_outcome(),
     };
-    let tx = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
+    let tx = match begin_bound_tx(app, uid, &bound, &mut conn) {
         Ok(t) => t,
-        Err(_) => return MutationOutcome::Error(server::internal_error()),
+        Err(err) => return err.into_outcome(),
     };
-    match diary_backup_run::pending_effect(&tx) {
-        Ok(true) => return MutationOutcome::Error(busy_resp()),
-        Ok(false) => {}
-        Err(_) => return MutationOutcome::Error(server::internal_error()),
-    }
     let Ok((files, dirs)) = load_tree(&tx, &full) else {
         return MutationOutcome::Error(server::internal_error());
     };
@@ -1572,8 +1634,8 @@ fn ops_delete(
         return MutationOutcome::Error(server::internal_error());
     }
     let touched: Vec<String> = files.keys().cloned().collect();
-    if commit_ops(tx, &touched, now).is_err() {
-        return MutationOutcome::Error(server::internal_error());
+    if let Err(err) = commit_ops(app, uid, &bound, tx, &touched, now) {
+        return err.into_outcome();
     }
     MutationOutcome::Success(no_store_value(
         200,
@@ -1582,6 +1644,8 @@ fn ops_delete(
 }
 
 fn ops_preserve(
+    app: &App,
+    uid: &str,
     managed: &Managed,
     protection: &ProtectionConfig,
     body: &Map<String, Value>,
@@ -1591,19 +1655,14 @@ fn ops_preserve(
         Err((s, m)) => return MutationOutcome::Error(detail_resp(s, m)),
     };
     let full = rules::join("", &[&relative]);
-    let mut conn = match open_rw_full(managed.db_path()) {
-        Ok(c) => c,
-        Err(_) => return MutationOutcome::Error(server::internal_error()),
+    let (bound, mut conn) = match open_bound_primary(app, uid, managed.db_path()) {
+        Ok(v) => v,
+        Err(err) => return err.into_outcome(),
     };
-    let tx = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
+    let tx = match begin_bound_tx(app, uid, &bound, &mut conn) {
         Ok(t) => t,
-        Err(_) => return MutationOutcome::Error(server::internal_error()),
+        Err(err) => return err.into_outcome(),
     };
-    match diary_backup_run::pending_effect(&tx) {
-        Ok(true) => return MutationOutcome::Error(busy_resp()),
-        Ok(false) => {}
-        Err(_) => return MutationOutcome::Error(server::internal_error()),
-    }
     let Ok((files, dirs)) = load_tree(&tx, &full) else {
         return MutationOutcome::Error(server::internal_error());
     };
@@ -1642,8 +1701,8 @@ fn ops_preserve(
         Err((500, _)) => return MutationOutcome::Error(server::internal_error()),
         Err((s, m)) => return MutationOutcome::Error(detail_resp(s, m)),
     };
-    if commit_ops(tx, &[], now).is_err() {
-        return MutationOutcome::Error(server::internal_error());
+    if let Err(err) = commit_ops(app, uid, &bound, tx, &[], now) {
+        return err.into_outcome();
     }
     MutationOutcome::Success(no_store_value(
         200,
@@ -1652,6 +1711,8 @@ fn ops_preserve(
 }
 
 fn ops_transfer(
+    app: &App,
+    uid: &str,
     managed: &Managed,
     protection: &ProtectionConfig,
     body: &Map<String, Value>,
@@ -1679,19 +1740,14 @@ fn ops_transfer(
     }
     let overwrite = body.get("overwrite") == Some(&Value::Bool(true));
 
-    let mut conn = match open_rw_full(managed.db_path()) {
-        Ok(c) => c,
-        Err(_) => return MutationOutcome::Error(server::internal_error()),
+    let (bound, mut conn) = match open_bound_primary(app, uid, managed.db_path()) {
+        Ok(v) => v,
+        Err(err) => return err.into_outcome(),
     };
-    let tx = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
+    let tx = match begin_bound_tx(app, uid, &bound, &mut conn) {
         Ok(t) => t,
-        Err(_) => return MutationOutcome::Error(server::internal_error()),
+        Err(err) => return err.into_outcome(),
     };
-    match diary_backup_run::pending_effect(&tx) {
-        Ok(true) => return MutationOutcome::Error(busy_resp()),
-        Ok(false) => {}
-        Err(_) => return MutationOutcome::Error(server::internal_error()),
-    }
     let Ok((files, dirs)) = load_tree(&tx, &source) else {
         return MutationOutcome::Error(server::internal_error());
     };
@@ -1875,8 +1931,8 @@ fn ops_transfer(
     if !keep_source && keep_parent(&tx, &source).is_err() {
         return MutationOutcome::Error(server::internal_error());
     }
-    if commit_ops(tx, &touched, now).is_err() {
-        return MutationOutcome::Error(server::internal_error());
+    if let Err(err) = commit_ops(app, uid, &bound, tx, &touched, now) {
+        return err.into_outcome();
     }
     MutationOutcome::Success(no_store_value(
         200,
@@ -1886,200 +1942,6 @@ fn ops_transfer(
             "replaced": replaced,
         }),
     ))
-}
-
-// ------------------------------------------------------------------ diary-workspace-transaction bridge
-
-fn has_receipt_schema(db_path: &Path) -> bool {
-    let Ok(conn) = open_ro(db_path) else {
-        return false;
-    };
-    let has_table: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_operation_receipts')",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(false);
-    if !has_table {
-        return false;
-    }
-    conn.query_row(
-        "SELECT value FROM meta WHERE key='workspace_operation_namespace'",
-        [],
-        |r| r.get::<_, String>(0),
-    )
-    .optional()
-    .ok()
-    .flatten()
-    .is_some()
-}
-
-fn read_namespace(db_path: &Path) -> Option<String> {
-    let conn = open_ro(db_path).ok()?;
-    conn.query_row(
-        "SELECT value FROM meta WHERE key='workspace_operation_namespace'",
-        [],
-        |r| r.get::<_, String>(0),
-    )
-    .optional()
-    .ok()
-    .flatten()
-}
-
-fn parse_string_condition(body: &Map<String, Value>, key: &str) -> Result<Condition<String>, ()> {
-    match body.get(key) {
-        None => Ok(Condition::Absent),
-        Some(Value::Null) => Ok(Condition::Null),
-        Some(Value::String(s)) => Ok(Condition::Value(s.clone())),
-        Some(_) => Err(()),
-    }
-}
-
-fn parse_bool_condition(body: &Map<String, Value>, key: &str) -> Result<Condition<bool>, ()> {
-    match body.get(key) {
-        None => Ok(Condition::Absent),
-        Some(Value::Null) => Ok(Condition::Null),
-        Some(Value::Bool(b)) => Ok(Condition::Value(*b)),
-        Some(_) => Err(()),
-    }
-}
-
-fn run_dwt_ops(
-    app: &App,
-    uid: &str,
-    managed: &Managed,
-    layout: &Layout,
-    body: &Map<String, Value>,
-    op: &str,
-) -> MutationOutcome {
-    let Some(db_path_str) = abs_db_path(managed.db_path()) else {
-        return MutationOutcome::Decline;
-    };
-    let Some(op_id) = body.get("operationId").and_then(Value::as_str) else {
-        return MutationOutcome::Error(detail_resp(400, "Invalid operationId"));
-    };
-    let ns = match body.get("operationNamespace") {
-        Some(Value::String(s)) => Some(s.clone()),
-        Some(_) => return MutationOutcome::Error(detail_resp(400, "Invalid operationNamespace")),
-        None => read_namespace(managed.db_path()),
-    };
-    let Ok(source_version) = parse_string_condition(body, "version") else {
-        return MutationOutcome::Error(detail_resp(400, "Invalid version"));
-    };
-    let Ok(destination_version) = parse_string_condition(body, "destinationVersion") else {
-        return MutationOutcome::Error(detail_resp(400, "Invalid destinationVersion"));
-    };
-    let Ok(overwrite) = parse_bool_condition(body, "overwrite") else {
-        return MutationOutcome::Error(detail_resp(400, "Invalid overwrite"));
-    };
-    let req = dwt::Request {
-        version: 1,
-        db_path: db_path_str,
-        expected_tenant: uid.to_string(),
-        operation_namespace: ns,
-        op: op.to_string(),
-        operation_id: Some(op_id.to_string()),
-        capsule_id: body
-            .get("capsuleId")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        source: body.get("path").and_then(Value::as_str).map(str::to_owned),
-        destination: body
-            .get("destination")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        source_version,
-        destination_version,
-        overwrite,
-        now: Some(write::now_epoch()),
-        debounce: Some(DEBOUNCE_S),
-        config: Some(protection_dto_for(layout)),
-        limit: None,
-        cursor: None,
-    };
-    execute_dwt(app, uid, &req, false)
-}
-
-fn run_dwt_trash(
-    app: &App,
-    uid: &str,
-    managed: &Managed,
-    layout: &Layout,
-    body: &Map<String, Value>,
-    operation: &str,
-    action: &str,
-) -> MutationOutcome {
-    let Some(db_path_str) = abs_db_path(managed.db_path()) else {
-        return MutationOutcome::Decline;
-    };
-    let Some(op_id) = body.get("operationId").and_then(Value::as_str) else {
-        return MutationOutcome::Error(detail_resp(400, "Invalid operationId"));
-    };
-    let ns = match body.get("operationNamespace") {
-        Some(Value::String(s)) => Some(s.clone()),
-        Some(_) => return MutationOutcome::Error(detail_resp(400, "Invalid operationNamespace")),
-        None => read_namespace(managed.db_path()),
-    };
-    let Ok(source_version) = parse_string_condition(body, "version") else {
-        return MutationOutcome::Error(detail_resp(409, "Invalid version"));
-    };
-    let req = dwt::Request {
-        version: 1,
-        db_path: db_path_str,
-        expected_tenant: uid.to_string(),
-        operation_namespace: ns,
-        op: action.to_string(),
-        operation_id: Some(op_id.to_string()),
-        capsule_id: Some(operation.to_string()),
-        source: body.get("path").and_then(Value::as_str).map(str::to_owned),
-        destination: None,
-        source_version,
-        destination_version: Condition::Absent,
-        overwrite: Condition::Absent,
-        now: Some(write::now_epoch()),
-        debounce: Some(DEBOUNCE_S),
-        config: Some(protection_dto_for(layout)),
-        limit: None,
-        cursor: None,
-    };
-    execute_dwt(app, uid, &req, true)
-}
-
-fn execute_dwt(
-    app: &App,
-    uid: &str,
-    req: &dwt::Request,
-    add_index_pending: bool,
-) -> MutationOutcome {
-    match dwt::execute_guarded(req, |_tx| {
-        if app.writers.is_fenced(uid) {
-            Err(Fault::Database)
-        } else {
-            Ok(())
-        }
-    }) {
-        Ok(rep) => {
-            let Ok(mut val) = rep.body().to_value() else {
-                return MutationOutcome::Error(server::internal_error());
-            };
-            if rep.status() == 200 {
-                if add_index_pending {
-                    if let Value::Object(ref mut map) = val {
-                        map.insert("indexPending".into(), Value::Bool(true));
-                    }
-                }
-                MutationOutcome::Success(no_store_value(200, &val))
-            } else {
-                let encoded = serde_json::to_vec(&val).unwrap_or_default();
-                MutationOutcome::Error(json_raw(rep.status(), encoded))
-            }
-        }
-        Err(fault) => MutationOutcome::Error(detail_resp(
-            fault.status(),
-            &format!("workspace transaction refused ({})", fault.code()),
-        )),
-    }
 }
 
 // ------------------------------------------------------------------ POST /api/workspace-import
@@ -2243,9 +2105,17 @@ fn import_apply_op(
     name: &str,
     reviewed: &str,
 ) -> MutationOutcome {
+    // Match Python workspace_import.prepare: verify the archive before validating the folder name
+    // so 409 error precedence matches when both are invalid.
+    if let Err(reason) = wrv::verify_archive(body) {
+        return MutationOutcome::Error(detail_resp(409, reject_message(reason)));
+    }
     let destination = match destination_path(name) {
         Ok(d) => d,
         Err(msg) => return MutationOutcome::Error(detail_resp(409, msg)),
+    };
+    let Ok(bound) = write::Bound::open(managed.db_path()) else {
+        return PrimaryErr::refused(app, uid).into_outcome();
     };
     let Some(db_path_str) = abs_db_path(managed.db_path()) else {
         return MutationOutcome::Decline;
@@ -2270,7 +2140,7 @@ fn import_apply_op(
             }
         },
         || {
-            if app.writers.is_fenced(uid) {
+            if app.writers.is_fenced(uid) || !bound.current() {
                 Err(ImportError::Database)
             } else {
                 Ok(())
