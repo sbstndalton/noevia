@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ArrowLeft, Calendar, FileText, Folder, Lock, MoreHorizontal, Pencil, Plus, Search } from 'lucide-react';
+import { ArrowLeft, Calendar, FileText, Folder, Link2, Lock, MoreHorizontal, Pencil, Plus, Search, Server, Sparkles, UtensilsCrossed, type LucideIcon } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useIsMobile } from '../lib/use-mobile';
 import { Composer } from '../components/Composer';
@@ -17,7 +17,18 @@ import { PROJECTS, RECENT_CHATS, ROUTINES, VAULT, VAULT_DIFF, type VaultFile } f
 
 type Project = (typeof PROJECTS)[number];
 
+const PROJECT_ICON: Record<string, LucideIcon> = {
+  homelab: Server,
+  noevia: Sparkles,
+  kitchen: UtensilsCrossed,
+};
+
 function Library({ onOpen }: { onOpen: (p: Project) => void }) {
+  const [query, setQuery] = useState('');
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return q ? PROJECTS.filter((p) => p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q)) : PROJECTS;
+  }, [query]);
   return (
     <Column width="page" className="flex flex-col gap-6 py-10">
       <h1 className="font-display text-display">Projects</h1>
@@ -25,33 +36,42 @@ function Library({ onOpen }: { onOpen: (p: Project) => void }) {
       <div className="flex flex-wrap items-center gap-2">
         <label className="flex h-control flex-1 items-center gap-2 rounded-md border border-border px-3 focus-within:border-brand">
           <Search className="size-4 shrink-0 text-fg-subtle" />
-          <Input placeholder="Search projects" className="h-auto border-0 px-0" aria-label="Search projects" />
+          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search projects" className="h-auto border-0 px-0" aria-label="Search projects" />
         </label>
         <Button><Plus /> New project</Button>
       </div>
       <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-        {PROJECTS.map((p) => (
-          <Card key={p.id} className="cursor-pointer transition-colors duration-instant hover:bg-hover" onClick={() => onOpen(p)}>
-            <CardHeader>
-              <span className="flex items-center gap-2">
-                <span aria-hidden className="size-3 rounded-sm bg-brand" />
-                <CardTitle>{p.name}</CardTitle>
-              </span>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
-                  <Button variant="ghost" size="icon-sm" aria-label={`${p.name} actions`}><MoreHorizontal /></Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
-                  <DropdownMenuItem>Pin</DropdownMenuItem>
-                  <DropdownMenuItem>Edit project</DropdownMenuItem>
-                  <DropdownMenuItem>Archive</DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </CardHeader>
-            <p className="text-sm text-fg-muted">{p.description}</p>
-            <p className="text-xs text-fg-subtle">{p.last}</p>
-          </Card>
-        ))}
+        {filtered.map((p) => {
+          const Icon = PROJECT_ICON[p.id] ?? Folder;
+          return (
+            <Card key={p.id} className="cursor-pointer transition-colors duration-instant hover:bg-hover" onClick={() => onOpen(p)}>
+              <CardHeader>
+                <span className="flex items-center gap-2">
+                  <Icon className="size-4 shrink-0 text-brand" strokeWidth={1.75} />
+                  <CardTitle>{p.name}</CardTitle>
+                </span>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
+                    <Button variant="ghost" size="icon-sm" aria-label={`${p.name} actions`}><MoreHorizontal /></Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
+                    <DropdownMenuItem>Pin</DropdownMenuItem>
+                    <DropdownMenuItem>Edit project</DropdownMenuItem>
+                    <DropdownMenuItem>Archive</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </CardHeader>
+              <p className="text-sm text-fg-muted">{p.description}</p>
+              <div className="flex items-center justify-between gap-2 pt-1 text-xs text-fg-subtle">
+                <span>{p.last}</span>
+                {p.id === 'homelab' && <Badge variant="outline">1 diff</Badge>}
+              </div>
+            </Card>
+          );
+        })}
+        {filtered.length === 0 && (
+          <p className="col-span-full py-6 text-center text-sm text-fg-subtle">No projects match “{query}”.</p>
+        )}
       </div>
     </Column>
   );
@@ -158,65 +178,101 @@ function FileTree({ current, onPick }: { current: string; onPick: (f: VaultFile)
   );
 }
 
-function Editor({ file }: { file: VaultFile }) {
+function Editor({ file, onPick }: { file: VaultFile; onPick: (f: VaultFile) => void }) {
   const { props, text } = properties(file.body);
   const [value, setValue] = useState(text);
+  const linkedFiles = file.links.map((title) => VAULT.find((f) => f.title === title)).filter((f): f is VaultFile => !!f);
   return (
     <Column className="flex flex-col gap-4 py-8">
       <h1 className="font-display text-display">{file.title}</h1>
       {props.length > 0 && (
-        <dl className="grid grid-cols-3 gap-x-4 gap-y-1 rounded-md border border-border p-3 text-sm">
+        <dl className="grid grid-cols-3 gap-x-4 gap-y-1 rounded-md border border-border bg-surface p-3 text-sm">
           {props.map(([k, v]) => (
             <div key={k} className="contents">
-              <dt className="text-fg-subtle">{k}</dt>
+              <dt className="font-mono text-xs text-fg-subtle">{k}</dt>
               <dd className="col-span-2 text-fg-muted">{v}</dd>
             </div>
           ))}
         </dl>
       )}
-      <Textarea key={file.path} value={value} onChange={(e) => setValue(e.target.value)} aria-label={`${file.title} contents`} className="font-mono text-sm" />
+      <Textarea key={file.path} value={value} onChange={(e) => setValue(e.target.value)} aria-label={`${file.title} contents`} className="min-h-40 font-mono text-sm" />
+      {linkedFiles.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+          <span className="flex items-center gap-1 text-xs text-fg-subtle"><Link2 className="size-3.5" /> Links</span>
+          {linkedFiles.map((lf) => (
+            <button key={lf.path} type="button" onClick={() => onPick(lf)} className="rounded-full border border-border px-2.5 py-0.5 text-xs text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg">
+              [[{lf.title}]]
+            </button>
+          ))}
+        </div>
+      )}
       <p className="text-xs text-fg-subtle">Plain Markdown in {file.path}. Opens in Logseq or Obsidian too.</p>
     </Column>
   );
 }
 
-function Graph({ current }: { current: VaultFile }) {
+function Graph({ current, onPick }: { current: VaultFile; onPick: (f: VaultFile) => void }) {
   const nodes = [current.title, ...current.links];
   const cx = 140; const cy = 90;
   return (
-    <svg viewBox="0 0 280 180" role="img" aria-label={`Graph around ${current.title}`} className="w-full rounded-md border border-border bg-bg">
-      {nodes.slice(1).map((n, i) => {
-        const a = (i / Math.max(1, nodes.length - 1)) * Math.PI * 2;
-        const x = cx + Math.cos(a) * 80; const y = cy + Math.sin(a) * 55;
-        return (
-          <g key={n}>
-            <line x1={cx} y1={cy} x2={x} y2={y} className="stroke-border-strong" />
-            <circle cx={x} cy={y} r={5} className="fill-fg-subtle" />
-            <text x={x} y={y - 9} textAnchor="middle" className="fill-fg-muted text-xs">{n}</text>
-          </g>
-        );
-      })}
-      <circle cx={cx} cy={cy} r={7} className="fill-brand" />
-      <text x={cx} y={cy + 20} textAnchor="middle" className="fill-fg text-xs">{current.title}</text>
-    </svg>
+    <div className="flex flex-col gap-2">
+      <svg viewBox="0 0 280 180" role="img" aria-label={`Graph around ${current.title}`} className="w-full rounded-md border border-border bg-bg">
+        {nodes.slice(1).map((n, i) => {
+          const a = (i / Math.max(1, nodes.length - 1)) * Math.PI * 2;
+          const x = cx + Math.cos(a) * 80; const y = cy + Math.sin(a) * 55;
+          const target = VAULT.find((f) => f.title === n);
+          return (
+            <g key={n} className={target ? 'cursor-pointer' : undefined} onClick={() => target && onPick(target)}>
+              <line x1={cx} y1={cy} x2={x} y2={y} className="stroke-border-strong" />
+              <circle cx={x} cy={y} r={5} className="fill-fg-subtle transition-colors duration-instant hover:fill-brand" />
+              <text x={x} y={y - 9} textAnchor="middle" className="fill-fg-muted text-xs">{n}</text>
+            </g>
+          );
+        })}
+        <circle cx={cx} cy={cy} r={7} className="fill-brand" />
+        <text x={cx} y={cy + 20} textAnchor="middle" className="fill-fg text-xs font-medium">{current.title}</text>
+      </svg>
+      <span className="text-xs text-fg-subtle">Click a linked node to open its page.</span>
+    </div>
   );
 }
 
 function DiffInbox() {
   const [decided, setDecided] = useState<null | 'approved' | 'rejected'>(null);
+  const adds = VAULT_DIFF.lines.filter((l) => l.kind === 'add').length;
+  const dels = VAULT_DIFF.lines.filter((l) => l.kind === 'del').length;
   return (
     <Card>
-      <CardHeader><CardTitle>{VAULT_DIFF.agent} proposes {VAULT_DIFF.lines.filter((l) => l.kind !== 'same').length} changes</CardTitle></CardHeader>
-      <span className="font-mono text-xs text-fg-subtle">{VAULT_DIFF.file}</span>
-      <pre className="overflow-x-auto rounded-md bg-bg p-2 font-mono text-xs">
-        {VAULT_DIFF.lines.map((l, i) => (
-          <div key={i} className={cn(l.kind === 'add' && 'text-success', l.kind === 'del' && 'text-danger line-through', l.kind === 'same' && 'text-fg-subtle')}>
-            {l.kind === 'add' ? '+ ' : l.kind === 'del' ? '- ' : '  '}{l.text}
-          </div>
-        ))}
-      </pre>
+      <CardHeader>
+        <CardTitle>{VAULT_DIFF.agent} proposes {adds + dels} changes</CardTitle>
+        <span className="flex items-center gap-1 font-mono text-xs tabular-nums">
+          <span className="text-success">+{adds}</span>
+          <span className="text-danger">−{dels}</span>
+        </span>
+      </CardHeader>
+      <div className="overflow-hidden rounded-md border border-border bg-bg">
+        <div className="border-b border-border bg-surface px-2.5 py-1 font-mono text-xs text-fg-subtle">{VAULT_DIFF.file}</div>
+        <pre className="overflow-x-auto py-1 font-mono text-xs">
+          {VAULT_DIFF.lines.map((l, i) => (
+            <div
+              key={i}
+              className={cn(
+                'px-2.5 py-0.5',
+                l.kind === 'add' && 'bg-success/10 text-success',
+                l.kind === 'del' && 'bg-danger/10 text-danger line-through',
+                l.kind === 'same' && 'text-fg-subtle',
+              )}
+            >
+              {l.kind === 'add' ? '+ ' : l.kind === 'del' ? '- ' : '  '}{l.text}
+            </div>
+          ))}
+        </pre>
+      </div>
       {decided ? (
-        <span className="text-sm text-fg-muted">Change {decided}.</span>
+        <div className="flex items-center justify-between text-sm">
+          <span className="text-fg-muted">Change {decided}.</span>
+          <Button size="sm" variant="ghost" onClick={() => setDecided(null)}>Undo</Button>
+        </div>
       ) : (
         <div className="flex gap-2">
           <Button size="sm" onClick={() => setDecided('approved')}>Approve</Button>
@@ -245,7 +301,7 @@ function VaultSide({ file, onPick }: { file: VaultFile; onPick: (f: VaultFile) =
           </button>
         ))}
       </TabsContent>
-      <TabsContent value="graph"><Graph current={file} /></TabsContent>
+      <TabsContent value="graph"><Graph current={file} onPick={onPick} /></TabsContent>
       <TabsContent value="inbox"><DiffInbox /></TabsContent>
     </Tabs>
   );
@@ -292,7 +348,7 @@ export function ProjectsSurface() {
       {isMobile ? (
         <ScrollArea className="flex-1">
           <div className="border-b border-border"><FileTree current={file.path} onPick={setFile} /></div>
-          <Editor key={file.path} file={file} />
+          <Editor key={file.path} file={file} onPick={setFile} />
         </ScrollArea>
       ) : (
         <ResizablePanelGroup orientation="horizontal" id="noevia-vault">
@@ -301,7 +357,7 @@ export function ProjectsSurface() {
           </ResizablePanel>
           <ResizableHandle />
           <ResizablePanel id="editor">
-            <ScrollArea className="size-full"><Editor key={file.path} file={file} /></ScrollArea>
+            <ScrollArea className="size-full"><Editor key={file.path} file={file} onPick={setFile} /></ScrollArea>
           </ResizablePanel>
         </ResizablePanelGroup>
       )}

@@ -220,7 +220,7 @@
 @utility pt-greeting { padding-top: max(24px, calc(38dvh - 120px)); }
 /* Empty-home ambient glow behind the composer (Gemini home, 2026-11-28): a plain radial gradient,
    token-coloured, no blur filter. */
-@utility bg-ambient { background: radial-gradient(ellipse 55% 45% at 50% 50%, var(--ambient), transparent 72%); }
+@utility bg-ambient { background: radial-gradient(ellipse 60% 42% at 50% 46%, var(--ambient) 0%, color-mix(in oklab, var(--ambient) 38%, transparent) 42%, transparent 72%); }
 @utility max-h-sheet { max-height: 85dvh; }
 @utility rounded-inherit { border-radius: inherit; }
 @utility pb-safe { padding-bottom: env(safe-area-inset-bottom); }

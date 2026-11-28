@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronRight, Copy, GitBranch, RotateCcw, Server, UtensilsCrossed, Wifi, type LucideIcon } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronRight, Copy, GitBranch, RotateCcw, Server, UtensilsCrossed, Wifi, type LucideIcon } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Composer } from '../components/Composer';
 import { NoeviaMark } from '../components/NoeviaMark';
@@ -34,6 +34,12 @@ function ModeSegment() {
 }
 
 function AssistantMessage({ m }: { m: Message }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    navigator.clipboard?.writeText(m.text).catch(() => {});
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  };
   return (
     <div className="group flex flex-col gap-2">
       {m.thinking && (
@@ -47,7 +53,9 @@ function AssistantMessage({ m }: { m: Message }) {
       )}
       <p className="text-prose text-fg">{m.text}</p>
       <div className="flex items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100">
-        <Button variant="ghost" size="icon-sm" aria-label="Copy"><Copy /></Button>
+        <Button variant="ghost" size="icon-sm" aria-label={copied ? 'Copied' : 'Copy'} onClick={copy}>
+          {copied ? <Check className="text-success" /> : <Copy />}
+        </Button>
         <Button variant="ghost" size="icon-sm" aria-label="Retry"><RotateCcw /></Button>
         <Button variant="ghost" size="icon-sm" aria-label="Branch"><GitBranch /></Button>
         <span className="ml-1 text-xs text-fg-subtle">{m.model}</span>
@@ -100,10 +108,11 @@ export function ChatSurface() {
                       <button
                         type="button"
                         onClick={() => send(g.text)}
-                        className="flex min-h-10 w-full items-center gap-3 rounded-md px-3 py-2 text-left text-base text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg"
+                        className="group flex min-h-10 w-full items-center gap-3 rounded-md px-3 py-2 text-left text-base text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg"
                       >
-                        <Icon className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} />
+                        <Icon className="size-4 shrink-0 text-fg-subtle transition-colors duration-instant group-hover:text-fg-muted" strokeWidth={1.75} />
                         <span className="min-w-0 flex-1">{g.text}</span>
+                        <ArrowUpRight className="size-3.5 shrink-0 text-fg-subtle opacity-0 transition-opacity duration-fast group-hover:opacity-100" strokeWidth={1.75} />
                       </button>
                     </li>
                   );

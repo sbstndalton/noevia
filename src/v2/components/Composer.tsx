@@ -35,7 +35,7 @@ export function Composer({ placeholder = 'Reply to Noevia…', onSend, topBar, c
           {topBar}
         </div>
       )}
-      <div className="flex flex-col gap-2 rounded-lg bg-elevated p-3 shadow-raised">
+      <div className="flex flex-col gap-2.5 rounded-xl bg-elevated px-4 py-3 shadow-raised transition-shadow duration-fast focus-within:ring-1 focus-within:ring-border-strong">
         {inline}
         <Textarea
           value={text}
@@ -49,9 +49,9 @@ export function Composer({ placeholder = 'Reply to Noevia…', onSend, topBar, c
           placeholder={placeholder}
           aria-label="Message"
           rows={1}
-          className="max-h-96 px-1"
+          className="max-h-96 px-0.5"
         />
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="icon-sm" aria-label="Add"><Plus strokeWidth={1.75} /></Button>
