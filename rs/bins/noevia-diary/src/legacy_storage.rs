@@ -1458,6 +1458,21 @@ struct BuiltLegacyLayout {
     activation_settings: Map<String, Value>,
 }
 
+fn base_activation_settings(base: &corpus::BaseCorpus) -> Map<String, Value> {
+    [
+        ("monthly_prefix", &base.monthly_prefix),
+        ("entry_layout", &base.entry_layout),
+        ("entries_prefix", &base.entries_prefix),
+        ("index_file", &base.index_file),
+        ("month_file_template", &base.month_file_template),
+        ("index_enabled", &base.index_enabled),
+    ]
+    .into_iter()
+    .filter(|(_, v)| !v.is_null())
+    .map(|(k, v)| (k.to_owned(), v.clone()))
+    .collect()
+}
+
 fn build_legacy_layout(
     app: &App,
     remote_root: String,
@@ -1505,7 +1520,9 @@ fn build_legacy_layout(
         }
         act
     } else {
-        settings.clone()
+        // `diary_migration.corpus_settings(cfg)`: only the configured (non-None) raw values,
+        // never the resolved layout defaults; S3 has already forced `monthly_prefix` to "".
+        base_activation_settings(&base)
     };
     Some(BuiltLegacyLayout {
         layout: LegacyLayout {
@@ -3974,43 +3991,19 @@ fn check_managed_state(tenant_root: &Path, uid: &str) -> ManagedCheck {
         }
     }
     if db_path.is_file() {
-        let Ok(conn) = crate::managed::open_ro(&db_path) else {
+        let Ok((has_meta, tenant, active)) = probe_managed_db(&db_path) else {
             return if marker_exists {
                 ManagedCheck::Unavailable(IMPORT_INCOMPLETE_ACTIVATION)
             } else {
                 ManagedCheck::Inactive
             };
         };
-        let has_meta = conn
-            .query_row(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'",
-                [],
-                |_| Ok(()),
-            )
-            .optional()
-            .ok()
-            .flatten()
-            .is_some();
         if has_meta {
-            let tenant: Option<String> = conn
-                .query_row("SELECT value FROM meta WHERE key='tenant'", [], |r| {
-                    r.get(0)
-                })
-                .optional()
-                .ok()
-                .flatten();
             if let Some(ref existing) = tenant {
                 if existing != uid {
                     return ManagedCheck::Unavailable(IMPORT_TENANT_MISMATCH);
                 }
             }
-            let active: Option<String> = conn
-                .query_row("SELECT value FROM meta WHERE key='active'", [], |r| {
-                    r.get(0)
-                })
-                .optional()
-                .ok()
-                .flatten();
             if active.as_deref() == Some("1") {
                 return ManagedCheck::Active;
             }
@@ -4024,23 +4017,96 @@ fn check_managed_state(tenant_root: &Path, uid: &str) -> ManagedCheck {
     ManagedCheck::Inactive
 }
 
+type ManagedProbe = (bool, Option<String>, Option<String>);
+
+/// Read `meta` presence, `meta.tenant` and `meta.active` of an existing `managed-diary.db`.
+/// Read-only first; a hot rollback journal left by a writer that died mid-transaction (which a
+/// read-only handle may not roll back) is recovered through one read-write open of the existing
+/// file, never created here (`managed_storage.py` `db()` mode=rw, `backup::pending`).
+fn probe_managed_db(db_path: &Path) -> rusqlite::Result<ManagedProbe> {
+    let probe = |conn: &Connection| -> rusqlite::Result<ManagedProbe> {
+        let has_meta = conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'",
+                [],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if !has_meta {
+            return Ok((false, None, None));
+        }
+        let meta = |key: &str| -> rusqlite::Result<Option<String>> {
+            conn.query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0))
+                .optional()
+        };
+        Ok((true, meta("tenant")?, meta("active")?))
+    };
+    let read = |flags: rusqlite::OpenFlags| -> rusqlite::Result<ManagedProbe> {
+        let conn = Connection::open_with_flags(
+            db_path,
+            flags | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(Duration::from_secs(30))?;
+        probe(&conn)
+    };
+    match read(rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Err(rusqlite::Error::SqliteFailure(e, _))
+            if e.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK =>
+        {
+            read(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+        }
+        other => other,
+    }
+}
+
+/// A validated `fingerprint` of `POST /api/storage-import`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ImportFingerprint {
+    /// A JSON string; compared with the snapshot fingerprint.
+    Text(String),
+    /// A JSON integer whose `str()` matches the pattern: Python compares the `int` with the
+    /// snapshot's `str` fingerprint, which never matches (409 "Source files changed").
+    NonText,
+}
+
+fn is_fingerprint_text(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// Validate `POST /api/storage-import` JSON body, matching Python `api_storage_import`:
 /// - must be a JSON object
 /// - if `"fingerprint"` is present, `str(body["fingerprint"])` must match `^[0-9a-f]{64}$`.
-fn parse_storage_import_request(val: &Value) -> Result<Option<String>, Box<Response<Body>>> {
+///
+/// Only a 64-digit JSON integer literal can coerce to a match (`str()` of a float, a bool or
+/// `None` never does), and such a number does not fit `f64` exactly, so the literal text is
+/// re-read from `raw` (the last duplicate key wins, as in `json.loads`).
+fn parse_storage_import_request(
+    val: &Value,
+    raw: &[u8],
+) -> Result<Option<ImportFingerprint>, Box<Response<Body>>> {
+    let invalid = || Box::new(server::detail(400, IMPORT_INVALID_REQUEST));
     let Some(map) = val.as_object() else {
-        return Err(Box::new(server::detail(400, IMPORT_INVALID_REQUEST)));
+        return Err(invalid());
     };
     match map.get("fingerprint") {
         None => Ok(None),
-        Some(Value::String(s))
-            if s.len() == 64
-                && s.bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
-        {
-            Ok(Some(s.clone()))
+        Some(Value::String(s)) if is_fingerprint_text(s) => {
+            Ok(Some(ImportFingerprint::Text(s.clone())))
         }
-        Some(_) => Err(Box::new(server::detail(400, IMPORT_INVALID_REQUEST))),
+        Some(Value::Number(_)) => {
+            let literal =
+                serde_json::from_slice::<BTreeMap<String, Box<serde_json::value::RawValue>>>(raw)
+                    .ok()
+                    .and_then(|m| m.get("fingerprint").map(|v| v.get().trim().to_owned()));
+            match literal {
+                Some(text) if is_fingerprint_text(&text) => Ok(Some(ImportFingerprint::NonText)),
+                _ => Err(invalid()),
+            }
+        }
+        Some(_) => Err(invalid()),
     }
 }
 
@@ -4095,6 +4161,7 @@ fn activate_managed(
     let db_existed = db_path.exists();
     let mut conn = Connection::open(&db_path).map_err(|_| ActivateError::Internal)?;
     let mut marker_created = false;
+    let mut commit_attempted = false;
     let res: Result<(), ActivateError> = (|| {
         conn.busy_timeout(Duration::from_secs(30))
             .map_err(|_| ActivateError::Internal)?;
@@ -4207,19 +4274,64 @@ fn activate_managed(
             }
         }
 
+        commit_attempted = true;
         tx.commit().map_err(|_| ActivateError::Internal)?;
         Ok(())
     })();
     if res.is_err() {
         drop(conn);
-        if marker_created {
-            let _ = std::fs::remove_file(&marker);
-        }
-        if !db_existed {
-            remove_sqlite_files(&db_path);
+        if undo_failed_activation(
+            tenant_root,
+            uid,
+            marker_created,
+            db_existed,
+            commit_attempted,
+        ) {
+            return Ok(());
         }
     }
     res
+}
+
+/// Clean up after `activate_managed` failed; returns `true` when the activation is durable after
+/// all. A failed COMMIT may still have made `active = 1` durable, so before undoing anything the
+/// database is read back: an active database never loses its marker. When that read fails the
+/// outcome is unknown and both are kept, which reads as an incomplete activation (503, review the
+/// staged database) instead of a guess. A removed marker is made durable by an fsync of the
+/// tenant directory.
+fn undo_failed_activation(
+    tenant_root: &Path,
+    uid: &str,
+    marker_created: bool,
+    db_existed: bool,
+    commit_attempted: bool,
+) -> bool {
+    let marker = tenant_root.join("managed-diary.active");
+    let db_path = tenant_root.join("managed-diary.db");
+    if commit_attempted {
+        match probe_managed_db(&db_path) {
+            Ok((true, Some(tenant), Some(active))) if tenant == uid && active == "1" => {
+                return true;
+            }
+            Ok(_) => {}
+            Err(_) => {
+                eprintln!(
+                    "noevia-diary: storage import commit outcome unknown; activation left for review"
+                );
+                return false;
+            }
+        }
+    }
+    if marker_created {
+        let _ = std::fs::remove_file(&marker);
+        if let Ok(dir) = std::fs::File::open(tenant_root) {
+            let _ = dir.sync_all();
+        }
+    }
+    if !db_existed {
+        remove_sqlite_files(&db_path);
+    }
+    false
 }
 
 /// If `managed-index.db` already exists (rare on fresh cutover; Python normally creates it on
@@ -4229,32 +4341,36 @@ fn sync_existing_managed_index(
     tenant_root: &Path,
     files: &BTreeMap<String, Vec<u8>>,
     held: &write::WriteGuard<'_>,
-) {
+) -> Result<(), &'static str> {
     let managed_idx = tenant_root.join("managed-index.db");
     if !managed_idx.is_file() {
-        return;
+        return Ok(());
     }
-    let Ok(journal) = write::Journal::open(&managed_idx, held) else {
-        return;
-    };
+    let journal = write::Journal::open(&managed_idx, held).map_err(|_| "index journal open")?;
     let managed_db = tenant_root.join("managed-diary.db");
-    if let Ok(conn) = Connection::open(&managed_db) {
-        let _ = conn.busy_timeout(Duration::from_secs(5));
-        let outbox: Vec<String> = conn
-            .prepare("SELECT path FROM workspace_index_outbox")
-            .and_then(|mut s| {
-                s.query_map([], |r| r.get::<_, String>(0))
-                    .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
-            })
-            .unwrap_or_default();
-        for path in outbox {
-            if journal.mark_dirty(&path).is_ok() {
-                let _ = conn.execute(
-                    "DELETE FROM workspace_index_outbox WHERE path = ?1",
-                    [&path],
-                );
-            }
-        }
+    let conn = Connection::open_with_flags(
+        &managed_db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|_| "managed database open")?;
+    conn.busy_timeout(Duration::from_secs(5))
+        .map_err(|_| "managed database open")?;
+    let outbox: Vec<String> = conn
+        .prepare("SELECT path FROM workspace_index_outbox")
+        .and_then(|mut s| {
+            s.query_map([], |r| r.get::<_, String>(0))
+                .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+        })
+        .map_err(|_| "index outbox read")?;
+    for path in outbox {
+        // An outbox row is removed only once its document is marked dirty, so a failure leaves
+        // it for the next managed open to drain.
+        journal.mark_dirty(&path).map_err(|_| "index outbox mark")?;
+        conn.execute(
+            "DELETE FROM workspace_index_outbox WHERE path = ?1",
+            [&path],
+        )
+        .map_err(|_| "index outbox clear")?;
     }
     let docs: Vec<String> = files
         .keys()
@@ -4262,8 +4378,11 @@ fn sync_existing_managed_index(
         .cloned()
         .collect();
     if !docs.is_empty() {
-        let _ = journal.mark_dirty_batch(&docs);
+        journal
+            .mark_dirty_batch(&docs)
+            .map_err(|_| "index mark imported")?;
     }
+    Ok(())
 }
 
 fn handle_storage_import_already_active(
@@ -4277,11 +4396,18 @@ fn handle_storage_import_already_active(
             let gate = FileMigrationGate::new(tenant_root.to_path_buf());
             let mut result = None;
             let lock_res = gate.locked(&mut || {
+                // Python order: managed construction (marker, identity, activation) before the
+                // backup intent, so a schema-less database never reads as backup-uncertain.
+                let managed = check_managed_state(tenant_root, uid);
+                if let ManagedCheck::Unavailable(msg) = managed {
+                    result = Some(server::detail(503, msg));
+                    return Ok(());
+                }
                 if crate::backup::pending(tenant_root) {
                     result = Some(crate::backup::uncertain());
                     return Ok(());
                 }
-                result = Some(match check_managed_state(tenant_root, uid) {
+                result = Some(match managed {
                     ManagedCheck::Active => server::detail(409, IMPORT_ALREADY_ACTIVE),
                     ManagedCheck::Unavailable(msg) => server::detail(503, msg),
                     ManagedCheck::Inactive => server::decline(),
@@ -4313,17 +4439,21 @@ enum StorageImportStep {
 fn perform_storage_import(
     app: &App,
     state: &LegacyTenantState,
-    fingerprint: Option<&str>,
+    fingerprint: Option<&ImportFingerprint>,
 ) -> (Response<Body>, bool) {
     let locked_result = app
         .writers
         .with_lock_as(&state.uid, None, app.write_wait, |held| {
             let write_guard = state.write_lock.lock().unwrap_or_else(|e| e.into_inner());
             let step = state.backend.migration_locked(|| {
+                let managed = check_managed_state(&state.tenant_root, &state.uid);
+                if let ManagedCheck::Unavailable(msg) = managed {
+                    return Ok(StorageImportStep::Respond(server::detail(503, msg)));
+                }
                 if crate::backup::pending(&state.tenant_root) {
                     return Ok(StorageImportStep::Respond(crate::backup::uncertain()));
                 }
-                match check_managed_state(&state.tenant_root, &state.uid) {
+                match managed {
                     ManagedCheck::Unavailable(msg) => {
                         return Ok(StorageImportStep::Respond(server::detail(503, msg)));
                     }
@@ -4360,7 +4490,8 @@ fn perform_storage_import(
                         &report.to_json(),
                     )));
                 };
-                if expected_fp != report.fingerprint {
+                if !matches!(expected_fp, ImportFingerprint::Text(fp) if *fp == report.fingerprint)
+                {
                     return Ok(StorageImportStep::Respond(server::detail(
                         409,
                         IMPORT_SOURCE_CHANGED,
@@ -4385,7 +4516,13 @@ fn perform_storage_import(
                     &second.directories,
                 ) {
                     Ok(()) => {
-                        sync_existing_managed_index(&state.tenant_root, &verified, held);
+                        // Activation is already durable, so the import still succeeds; an index
+                        // step that failed is reported by a static code only (no paths).
+                        if let Err(code) =
+                            sync_existing_managed_index(&state.tenant_root, &verified, held)
+                        {
+                            eprintln!("noevia-diary: storage import index sync deferred: {code}");
+                        }
                         state.closed.store(true, Ordering::SeqCst);
                         state.backend.close();
                         Ok(StorageImportStep::Activated {
@@ -4460,7 +4597,7 @@ async fn handle_storage_import_request(
         Ok(v) => v,
         Err(_) => return None,
     };
-    let fingerprint = match parse_storage_import_request(&val) {
+    let fingerprint = match parse_storage_import_request(&val, body_bytes) {
         Ok(fp) => fp,
         Err(resp) => return Some(*resp),
     };
@@ -4483,11 +4620,18 @@ async fn handle_storage_import_request(
         if let Err(resp) = storage_credential(&app_b, descriptor.as_ref(), &uid_b) {
             return Some((*resp, false));
         }
+        if app_b.writers.is_deleted_natively(&uid_b) {
+            return Some((server::detail(410, "tenant deleted"), false));
+        }
         let tenant_root = app_b.data_root.join("users").join(&uid_b);
+        let managed = check_managed_state(&tenant_root, &uid_b);
+        if let ManagedCheck::Unavailable(msg) = managed {
+            return Some((server::detail(503, msg), false));
+        }
         if crate::backup::pending(&tenant_root) {
             return Some((crate::backup::uncertain(), false));
         }
-        match check_managed_state(&tenant_root, &uid_b) {
+        match managed {
             ManagedCheck::Unavailable(msg) => return Some((server::detail(503, msg), false)),
             ManagedCheck::Active => {
                 let resp = handle_storage_import_already_active(&app_b, &tenant_root, &uid_b);
@@ -4509,11 +4653,9 @@ async fn handle_storage_import_request(
             }
             ResolveResult::Decline => None,
             ResolveResult::Respond(resp) => Some((resp, false)),
-            ResolveResult::Ready { state, .. } => Some(perform_storage_import(
-                &app_b,
-                &state,
-                fingerprint.as_deref(),
-            )),
+            ResolveResult::Ready { state, .. } => {
+                Some(perform_storage_import(&app_b, &state, fingerprint.as_ref()))
+            }
         }
     })
     .await
@@ -4593,7 +4735,9 @@ pub async fn handle_front(
         if !app.tenant_key.is_empty() && !asserted {
             return Some(server::detail(401, "tenant assertion required"));
         }
-        if deleted_natively {
+        // Storage import answers 410 only after its X-Cowork-Storage checks (Python
+        // `_tenant_state`: 413/400 before 410), in `handle_storage_import_request`.
+        if deleted_natively && route != LegacyRoute::StorageImport {
             return Some(server::detail(410, "tenant deleted"));
         }
         let bytes = match (buffered.take(), stream.take()) {
@@ -4712,9 +4856,6 @@ pub async fn handle_server(
         }
         if !app.tenant_key.is_empty() && !asserted {
             return Some(server::detail(401, "tenant assertion required"));
-        }
-        if deleted_natively {
-            return Some(server::detail(410, "tenant deleted"));
         }
         return handle_storage_import_request(
             None,
@@ -7497,5 +7638,359 @@ mod tests {
         recover_state(&app, &state);
         assert!(!state.recovered.load(Ordering::SeqCst));
         assert!(journal.is_dirty("seed.md").unwrap());
+    }
+
+    // ---------------------------------------------------------- #3374: S5b pre-flip-ON residuals
+
+    fn preflip_seed_tenant(tmp: &Path, uid: &str) -> PathBuf {
+        let tenant_root = tmp.join("users").join(uid);
+        let corpus_dir = tenant_root.join("corpus");
+        std::fs::create_dir_all(&corpus_dir).unwrap();
+        std::fs::write(corpus_dir.join("seed.md"), "# Seed\n").unwrap();
+        tenant_root
+    }
+
+    async fn preflip_import(app: &Arc<App>, headers: &HeaderMap, body: &[u8]) -> (u16, Value) {
+        read_json(
+            handle_server(
+                app,
+                LegacyRoute::StorageImport,
+                b"",
+                headers,
+                false,
+                Some(Bytes::copy_from_slice(body)),
+            )
+            .await
+            .unwrap(),
+        )
+        .await
+    }
+
+    /// Neon R1: an empty or schema-less `managed-diary.db` is construction in progress, not an
+    /// uncertain backup: without a marker the import proceeds, with one it is an incomplete
+    /// activation (Python checks the managed construction before the backup intent).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn preflip_schema_less_managed_db_is_not_backup_uncertain() {
+        let tmp = TempDir::new().unwrap();
+        let app = test_app(tmp.path(), "daily");
+        for (i, schema) in [None, Some("CREATE TABLE other(x INTEGER)")]
+            .into_iter()
+            .enumerate()
+        {
+            let uid = format!("c3374000-0000-4000-8000-00000000000{i}");
+            let tenant_root = preflip_seed_tenant(tmp.path(), &uid);
+            let db = tenant_root.join("managed-diary.db");
+            match schema {
+                None => std::fs::write(&db, b"").unwrap(),
+                Some(sql) => Connection::open(&db).unwrap().execute_batch(sql).unwrap(),
+            }
+            assert!(!crate::backup::pending(&tenant_root));
+            let headers = make_headers(&uid, Some(&json!({"kind": "local"})));
+            let (st, preview) = preflip_import(&app, &headers, b"{}").await;
+            assert_eq!(st, 200, "schema={schema:?} body={preview}");
+            assert_eq!(preview["fileCount"], 1);
+
+            std::fs::write(tenant_root.join("managed-diary.active"), uid.as_bytes()).unwrap();
+            let (st, val) = preflip_import(&app, &headers, b"{}").await;
+            assert_eq!(st, 503, "schema={schema:?}");
+            assert_eq!(val["detail"], IMPORT_INCOMPLETE_ACTIVATION);
+        }
+    }
+
+    /// Neon R2: a hot rollback journal left by a writer killed mid-transaction is rolled back
+    /// through a non-creating read-write open, so the committed `active = 1` is read.
+    #[test]
+    fn preflip_check_managed_state_recovers_a_hot_journal() {
+        let uid = "c3374000-0000-4000-8000-000000000010";
+        let (src, copy) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let db = "managed-diary.db";
+        {
+            let c = Connection::open(src.path().join(db)).unwrap();
+            c.execute_batch(
+                "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE pad(b BLOB);",
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO meta VALUES ('tenant', ?1), ('active', '1')",
+                [uid],
+            )
+            .unwrap();
+        }
+        {
+            let c = Connection::open(src.path().join(db)).unwrap();
+            c.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA cache_size=1; BEGIN IMMEDIATE;")
+                .unwrap();
+            c.execute("UPDATE meta SET value='0' WHERE key='active'", [])
+                .unwrap();
+            for _ in 0..64 {
+                c.execute("INSERT INTO pad(b) VALUES(zeroblob(8192))", [])
+                    .unwrap();
+            }
+            let journal = format!("{db}-journal");
+            assert!(src.path().join(&journal).exists());
+            std::fs::copy(src.path().join(db), copy.path().join(db)).unwrap();
+            std::fs::copy(src.path().join(&journal), copy.path().join(&journal)).unwrap();
+            c.execute_batch("ROLLBACK").unwrap();
+        }
+        std::fs::write(copy.path().join("managed-diary.active"), uid.as_bytes()).unwrap();
+        let ro = crate::managed::open_ro(&copy.path().join(db)).unwrap();
+        let refused = ro.query_row("SELECT count(*) FROM meta", [], |r| r.get::<_, i64>(0));
+        assert!(matches!(
+            refused,
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK
+        ));
+        drop(ro);
+        assert_eq!(check_managed_state(copy.path(), uid), ManagedCheck::Active);
+        assert!(!copy.path().join(format!("{db}-journal")).exists());
+    }
+
+    /// Neon R3 / Opus R4: after a failed COMMIT the database is read back before any cleanup.
+    #[test]
+    fn preflip_failed_activation_keeps_a_durable_marker_and_rolls_back_otherwise() {
+        let uid = "c3374000-0000-4000-8000-000000000020";
+        let seed = |root: &Path, active: Option<&str>| {
+            let c = Connection::open(root.join("managed-diary.db")).unwrap();
+            c.execute_batch("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+                .unwrap();
+            c.execute("INSERT INTO meta VALUES ('tenant', ?1)", [uid])
+                .unwrap();
+            if let Some(v) = active {
+                c.execute("INSERT INTO meta VALUES ('active', ?1)", [v])
+                    .unwrap();
+            }
+            std::fs::write(root.join("managed-diary.active"), uid.as_bytes()).unwrap();
+        };
+        let has = |root: &Path, name: &str| root.join(name).exists();
+
+        // COMMIT reported an error but `active = 1` is on disk: activation stands, marker kept.
+        let dir = TempDir::new().unwrap();
+        seed(dir.path(), Some("1"));
+        assert!(undo_failed_activation(dir.path(), uid, true, false, true));
+        assert!(has(dir.path(), "managed-diary.active"));
+        assert!(has(dir.path(), "managed-diary.db"));
+        assert_eq!(check_managed_state(dir.path(), uid), ManagedCheck::Active);
+
+        // Nothing committed: the marker and the new database are removed.
+        let dir = TempDir::new().unwrap();
+        seed(dir.path(), None);
+        assert!(!undo_failed_activation(dir.path(), uid, true, false, true));
+        assert!(!has(dir.path(), "managed-diary.active"));
+        assert!(!has(dir.path(), "managed-diary.db"));
+
+        // A pre-existing database is never removed, only the marker this attempt wrote.
+        let dir = TempDir::new().unwrap();
+        seed(dir.path(), Some("0"));
+        assert!(!undo_failed_activation(dir.path(), uid, true, true, true));
+        assert!(!has(dir.path(), "managed-diary.active"));
+        assert!(has(dir.path(), "managed-diary.db"));
+
+        // Outcome unreadable: keep both, which reads as an incomplete activation.
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("managed-diary.db"),
+            b"not a database, only bytes",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("managed-diary.active"), uid.as_bytes()).unwrap();
+        assert!(!undo_failed_activation(dir.path(), uid, true, false, true));
+        assert!(has(dir.path(), "managed-diary.active"));
+        assert!(has(dir.path(), "managed-diary.db"));
+        assert_eq!(
+            check_managed_state(dir.path(), uid),
+            ManagedCheck::Unavailable(IMPORT_INCOMPLETE_ACTIVATION)
+        );
+    }
+
+    /// Opus R1: `str(body["fingerprint"])` coerces a 64-digit JSON integer into a match; every
+    /// other non-string still answers 400.
+    #[test]
+    fn preflip_fingerprint_coerces_only_a_64_digit_integer() {
+        let parse = |raw: &str| {
+            let val: Value = serde_json::from_str(raw).unwrap();
+            parse_storage_import_request(&val, raw.as_bytes()).map_err(|r| r.status().as_u16())
+        };
+        let digits = "1".repeat(64);
+        let hex = "a".repeat(64);
+        assert_eq!(parse("{}"), Ok(None));
+        assert_eq!(
+            parse(&format!(r#"{{"fingerprint":"{hex}"}}"#)),
+            Ok(Some(ImportFingerprint::Text(hex.clone())))
+        );
+        assert_eq!(
+            parse(&format!(r#"{{"fingerprint":"{digits}"}}"#)),
+            Ok(Some(ImportFingerprint::Text(digits.clone())))
+        );
+        assert_eq!(
+            parse(&format!(r#"{{"fingerprint": {digits} }}"#)),
+            Ok(Some(ImportFingerprint::NonText))
+        );
+        // The last duplicate key wins, as in json.loads.
+        assert_eq!(
+            parse(&format!(r#"{{"fingerprint":"x","fingerprint":{digits}}}"#)),
+            Ok(Some(ImportFingerprint::NonText))
+        );
+        for bad in [
+            format!(r#"{{"fingerprint":{}}}"#, "1".repeat(63)),
+            format!(r#"{{"fingerprint":{}}}"#, "1".repeat(65)),
+            format!(r#"{{"fingerprint":-{}}}"#, "1".repeat(63)),
+            r#"{"fingerprint":1e63}"#.into(),
+            r#"{"fingerprint":1.5}"#.into(),
+            r#"{"fingerprint":0}"#.into(),
+            r#"{"fingerprint":true}"#.into(),
+            r#"{"fingerprint":null}"#.into(),
+            format!(r#"{{"fingerprint":["{hex}"]}}"#),
+            format!(r#"{{"fingerprint":{{"v":"{hex}"}}}}"#),
+        ] {
+            assert_eq!(parse(&bad), Err(400), "body={bad}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn preflip_numeric_fingerprint_is_a_409_and_never_activates() {
+        let tmp = TempDir::new().unwrap();
+        let uid = "c3374000-0000-4000-8000-000000000030";
+        preflip_seed_tenant(tmp.path(), uid);
+        let app = test_app(tmp.path(), "daily");
+        let headers = make_headers(uid, Some(&json!({"kind": "local"})));
+        let body = format!(r#"{{"fingerprint":{}}}"#, "1".repeat(64));
+        let (st, val) = preflip_import(&app, &headers, body.as_bytes()).await;
+        assert_eq!(st, 409);
+        assert_eq!(val["detail"], IMPORT_SOURCE_CHANGED);
+        assert!(!is_managed_tenant(tmp.path(), uid));
+    }
+
+    /// Opus R2: with no `workspace_export.settings`, `meta.settings` holds only the configured
+    /// `corpus.<key>` values (`diary_migration.corpus_settings`), not resolved layout defaults.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn preflip_activation_settings_store_only_configured_keys() {
+        let base = corpus::BaseCorpus {
+            entry_layout: Value::String("daily".into()),
+            index_enabled: Value::Bool(false),
+            ..corpus::BaseCorpus::default()
+        };
+        let only: Map<String, Value> = base_activation_settings(&base);
+        assert_eq!(
+            Value::Object(only),
+            json!({"entry_layout": "daily", "index_enabled": false})
+        );
+
+        let tmp = TempDir::new().unwrap();
+        let uid = "c3374000-0000-4000-8000-000000000040";
+        let tenant_root = preflip_seed_tenant(tmp.path(), uid);
+        let cfg = config::parse(
+            &json!({
+                "port": 0,
+                "control_token": "ctl",
+                "forward_secret": "sec",
+                "auth_token": "tok",
+                "tenant_key": "",
+                "data_root": tmp.path().to_str().unwrap(),
+                "legacy_user_id": "",
+                "corpus": {"entry_layout": "daily", "index_enabled": false},
+                "llm": {
+                    "main": {"base_url": "http://127.0.0.1:9/v1", "chat_model": "stub", "setting_key": "LLM_CHAT_MODEL", "fallback_setting_key": ""},
+                    "aux": {"base_url": "http://127.0.0.1:9/v1", "chat_model": "stub", "setting_key": "LLM_AUX_MODEL", "fallback_setting_key": ""}
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let app = Arc::new(App::new(cfg).with_legacy_storage(true));
+        let headers = make_headers(uid, Some(&json!({"kind": "local"})));
+        let (st, preview) = preflip_import(&app, &headers, b"{}").await;
+        assert_eq!(st, 200, "{preview}");
+        let fp = preview["fingerprint"].as_str().unwrap().to_owned();
+        let (st, done) = preflip_import(
+            &app,
+            &headers,
+            json!({"fingerprint": fp}).to_string().as_bytes(),
+        )
+        .await;
+        assert_eq!(st, 200, "{done}");
+        assert_eq!(done["imported"], true);
+        let stored: String = Connection::open(tenant_root.join("managed-diary.db"))
+            .unwrap()
+            .query_row("SELECT value FROM meta WHERE key='settings'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&stored).unwrap(),
+            json!({"entry_layout": "daily", "index_enabled": false})
+        );
+    }
+
+    /// Opus R5: for a natively deleted tenant, X-Cowork-Storage answers 413 / 400 before 410
+    /// (Python `_tenant_state`), while auth 401 still comes first and before body buffering.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn preflip_deleted_tenant_checks_storage_header_before_410() {
+        let tmp = TempDir::new().unwrap();
+        let uid = "c3374000-0000-4000-8000-000000000050";
+        let app = test_app(tmp.path(), "daily");
+        app.writers.mark_deleted_natively(uid).unwrap();
+        let front = Arc::new(crate::front::Front::new("ctl".into(), "sec".into(), 9));
+
+        let mut no_auth = HeaderMap::new();
+        no_auth.insert("x-cowork-user-id", uid.parse().unwrap());
+        let mut buffered: Option<Bytes> = None;
+        let mut stream: Option<Body> = Some(Body::from("{}"));
+        let resp = handle_front(
+            &front,
+            &app,
+            LegacyRoute::StorageImport,
+            b"",
+            &no_auth,
+            false,
+            &mut buffered,
+            &mut stream,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status().as_u16(), 401);
+        assert!(buffered.is_none() && stream.is_some());
+
+        let mut too_large = make_headers(uid, None);
+        too_large.insert(
+            "x-cowork-storage",
+            "a".repeat(MAX_STORAGE_HEADER_LEN + 1).parse().unwrap(),
+        );
+        let (st, val) = preflip_import(&app, &too_large, b"{}").await;
+        assert_eq!(st, 413);
+        assert_eq!(val["detail"], "X-Cowork-Storage header too large");
+        let mut buffered: Option<Bytes> = None;
+        let mut stream: Option<Body> = Some(Body::from("{}"));
+        let resp = handle_front(
+            &front,
+            &app,
+            LegacyRoute::StorageImport,
+            b"",
+            &too_large,
+            false,
+            &mut buffered,
+            &mut stream,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status().as_u16(), 413);
+
+        let bad_ref = make_headers(
+            uid,
+            Some(
+                &json!({"kind": "webdav", "baseUrl": "http://127.0.0.1:9/dav", "username": "u", "secretRef": "not-a-ref"}),
+            ),
+        );
+        let (st, val) = preflip_import(&app, &bad_ref, b"{}").await;
+        assert_eq!(st, 400);
+        assert_eq!(val["detail"], "invalid storage descriptor");
+
+        let ok = make_headers(uid, Some(&json!({"kind": "local"})));
+        let (st, val) = preflip_import(&app, &ok, b"{}").await;
+        assert_eq!(st, 410);
+        assert_eq!(val["detail"], "tenant deleted");
+        let (st, val) = preflip_import(&app, &ok, br#"{"fingerprint":null}"#).await;
+        assert_eq!(st, 400, "the body is validated before 410, as in Python");
+        assert_eq!(val["detail"], IMPORT_INVALID_REQUEST);
     }
 }

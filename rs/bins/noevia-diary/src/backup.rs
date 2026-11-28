@@ -288,6 +288,16 @@ pub fn pending(root: &Path) -> bool {
     let read = |flags: rusqlite::OpenFlags| -> rusqlite::Result<bool> {
         let db = rusqlite::Connection::open_with_flags(&path, flags)?;
         db.busy_timeout(Duration::from_secs(1))?;
+        // Construction that has not created `meta` yet has not exposed a managed tenant to this
+        // path, so there is no intent to read (backup_effect._read).
+        let has_meta: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_meta {
+            return Ok(false);
+        }
         db.query_row(
             "SELECT EXISTS(SELECT 1 FROM meta WHERE key=?)",
             [EFFECT],
@@ -410,6 +420,18 @@ mod hot_journal_tests {
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join(DB), b"not a database at all, just bytes")?;
         assert!(pending(dir.path()));
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_or_schema_less_database_has_no_pending_intent() -> T {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join(DB), b"")?;
+        assert!(!pending(dir.path()), "zero-byte file");
+        std::fs::remove_file(dir.path().join(DB))?;
+        rusqlite::Connection::open(dir.path().join(DB))?
+            .execute_batch("CREATE TABLE other(x INTEGER)")?;
+        assert!(!pending(dir.path()), "database without meta");
         Ok(())
     }
 }
