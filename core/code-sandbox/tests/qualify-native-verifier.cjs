@@ -5,6 +5,7 @@
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path');
 const os = require('node:os'), crypto = require('node:crypto');
 const { execFileSync, spawn } = require('node:child_process');
+const { boundedText, teardown } = require('./native-verifier-guard.cjs');
 if (process.env.GITHUB_ACTIONS !== 'true' || process.env.NOEVIA_NATIVE_VERIFIER_QUALIFICATION !== '1' || process.platform !== 'linux') {
   throw Error('owned isolated GitHub Linux qualification required');
 }
@@ -82,7 +83,7 @@ async function one(mode, index) {
   const config = path.join(work, 'compose.json');
   fs.writeFileSync(config, JSON.stringify({ services: { 'code-verify': configured }, volumes }));
   const compose = (args) => docker(['compose', '-p', name, '-f', config, '--profile', 'code', ...args]);
-  let created = false, client, clientCreated = false;
+  let created = false, client, clientCreated = false, failure;
   try {
     created = true;
     if (witnessed) {
@@ -122,17 +123,19 @@ async function one(mode, index) {
         '--mount', 'type=bind,src=' + path.join(__dirname, 'native-verifier-cancel.cjs') + ',dst=/qualification/native-verifier-cancel.cjs,readonly',
         ...(witnessed ? ['--mount', 'type=volume,src=' + name + '-proof,dst=/qualification-proof,readonly'] : []),
         '--entrypoint', 'node', image, '/qualification/client.cjs', mode, head];
-      let output = '', errors = '', done = false;
+      const out = boundedText(1024 * 1024), err = boundedText(1024 * 1024); let done = false;
       clientCreated = true;
       client = spawn('docker', args, { stdio: ['pipe', 'pipe', 'pipe'] });
-      client.stdout.on('data', (b) => { output += b; assert.ok(output.length < 1024 * 1024); });
-      client.stderr.on('data', (b) => { errors += b; assert.ok(errors.length < 1024 * 1024); });
+      // The cap is checked in the watch loop below: an assertion thrown from these handlers would skip the diagnostics and the teardown (#2834).
+      client.stdout.on('data', (b) => out.add(b));
+      client.stderr.on('data', (b) => err.add(b));
       const exit = new Promise((resolve) => {
-        client.once('error', (error) => { done = true; errors += error.message; resolve(-1); });
+        client.once('error', (error) => { done = true; err.add(error.message); resolve(-1); });
         client.once('close', (code) => { done = true; resolve(code); });
       });
       const end = Date.now() + 45000; let workerSeen = false, maximumTasks = 0, stopped = false, serverEnded = false, cancelSent = false;
       while (!done && Date.now() < end) {
+        assert.ok(!out.exceeded && !err.exceeded, 'owned client wrote more than the 1 MiB output cap');
         let tasks = '';
         if (!serverEnded) {
           try { tasks = docker(['top', id, '-eo', 'pid,ppid,uid,args']); }
@@ -147,9 +150,10 @@ async function one(mode, index) {
         if (mode === 'shutdown' && workerSeen && !stopped) { docker(['kill', '--signal', 'TERM', id]); stopped = true; }
         await delay(100);
       }
-      assert.ok(done, 'owned client exceeded qualification deadline: ' + output + errors);
-      assert.equal(await exit, 0, output + errors);
-      const result = JSON.parse(output.trim().split('\n').at(-1)); assert.equal(result.case, mode);
+      assert.ok(!out.exceeded && !err.exceeded, 'owned client wrote more than the 1 MiB output cap');
+      assert.ok(done, 'owned client exceeded qualification deadline: ' + out.text + err.text);
+      assert.equal(await exit, 0, out.text + err.text);
+      const result = JSON.parse(out.text.trim().split('\n').at(-1)); assert.equal(result.case, mode);
       if (mode === 'disconnect' || mode === 'shutdown') assert.ok(workerSeen, 'cancellation must happen during actual command execution');
       if (mode === 'saturation') assert.ok(maximumTasks >= 250, 'actual pids-cap pressure was not established');
       if (result.report) {
@@ -169,6 +173,7 @@ async function one(mode, index) {
     }
     completed++; console.log('PASS native verifier ' + mode);
   } catch (error) {
+    failure = error;
     // Preserve bounded evidence from only this owned synthetic verifier before teardown.
     try { console.error('Owned verifier diagnostics:', docker(['logs', '--tail', '40', name + '-code-verify-1'])); }
     catch (diagnosticError) { console.error('Owned verifier logs unavailable:', diagnosticError.message); }
@@ -176,7 +181,8 @@ async function one(mode, index) {
   } finally {
     if (client && client.exitCode === null && client.signalCode === null) client.kill('SIGTERM');
     if (clientCreated) { try { docker(['rm', '-f', name + '-client']); } catch { /* --rm already removed this owned client */ } }
-    if (created) compose(['down', '--volumes', '--timeout', '5']);
+    // A failing teardown must not replace the case's own failure (#2834).
+    if (created) teardown(() => compose(['down', '--volumes', '--timeout', '5']), failure);
   }
 }
 (async () => {
