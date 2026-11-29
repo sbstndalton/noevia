@@ -145,6 +145,8 @@ export const FR_FR: Catalogue = {
   'account.usage': "Utilisation",
   'account.lightMode': "Mode clair",
   'account.darkMode': "Mode sombre",
+  'account.newInterface': "Essayer la nouvelle interface",
+  'account.newInterfaceHint': "Vos discussions et réglages sont les mêmes dans les deux. Vous pouvez revenir à tout moment.",
   'account.logOut': "Se déconnecter",
   'account.signOutError': "Impossible de se déconnecter. Veuillez réessayer.",
   'account.changedElsewhere': "Le compte a changé dans un autre onglet. Rechargement.",

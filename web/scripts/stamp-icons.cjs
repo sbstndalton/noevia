@@ -56,7 +56,7 @@ function main() {
     process.exit(1);
   }
   const changed = [];
-  for (const rel of ['index.html', 'manifest.webmanifest']) {
+  for (const rel of ['index.html', 'ui-v2.html', 'manifest.webmanifest']) {
     if (stampFile(rel)) changed.push(rel);
   }
   writeVersionJson();

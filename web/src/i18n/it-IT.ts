@@ -145,6 +145,8 @@ export const IT_IT: Catalogue = {
   'account.usage': "Utilizzo",
   'account.lightMode': "Modalità chiara",
   'account.darkMode': "Modalità scura",
+  'account.newInterface': "Prova la nuova interfaccia",
+  'account.newInterfaceHint': "Le tue chat e impostazioni sono le stesse in entrambe. Puoi tornare indietro quando vuoi.",
   'account.logOut': "Esci",
   'account.signOutError': "Non è stato possibile uscire. Riprova.",
   'account.changedElsewhere': "L'account è cambiato in un'altra scheda. Ricaricamento.",

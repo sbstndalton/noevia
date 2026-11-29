@@ -145,6 +145,8 @@ export const NL_NL: Catalogue = {
   'account.usage': "Gebruik",
   'account.lightMode': "Lichte modus",
   'account.darkMode': "Donkere modus",
+  'account.newInterface': "Probeer de nieuwe interface",
+  'account.newInterfaceHint': "Je chats en instellingen zijn in beide hetzelfde. Je kunt altijd terugschakelen.",
   'account.logOut': "Uitloggen",
   'account.signOutError': "Kon niet uitloggen. Probeer het opnieuw.",
   'account.changedElsewhere': "Het account is gewijzigd in een ander tabblad. Opnieuw laden.",

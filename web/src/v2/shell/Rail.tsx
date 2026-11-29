@@ -20,6 +20,7 @@ import { searchChatText } from '../../api';
 import { downloadChatExport } from '../../chat-export';
 import { archivePatch, restorePatch } from '../../chat-archive';
 import { chatMoveTargets } from '../../chat-move';
+import { switchUi } from '../../ui-choice';
 import { go, useSubroute, useSurface, type Surface } from './routes';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { visibleRailSections, type RailEntry } from './layout-model';
@@ -379,7 +380,7 @@ export function AccountRow({ collapsed, onSettings }: { collapsed: boolean; onSe
         <DropdownMenuContent align="start" side="top">
           <DropdownMenuLabel>{user.username}{user.role === 'admin' ? ' · admin' : ''}</DropdownMenuLabel>
           <DropdownMenuItem onSelect={onSettings}><Settings /> Settings</DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => { window.location.href = '/'; }}><ArrowLeft /> Classic Noevia</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => switchUi('classic')}><ArrowLeft /> Switch to the classic interface</DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={() => void signOut()}><LogOut /> Sign out</DropdownMenuItem>
         </DropdownMenuContent>

@@ -145,6 +145,8 @@ export const SV_SE: Catalogue = {
   'account.usage': "Användning",
   'account.lightMode': "Ljust läge",
   'account.darkMode': "Mörkt läge",
+  'account.newInterface': "Prova det nya gränssnittet",
+  'account.newInterfaceHint': "Dina chattar och inställningar är desamma i båda. Du kan byta tillbaka när som helst.",
   'account.logOut': "Logga ut",
   'account.signOutError': "Det gick inte att logga ut. Försök igen.",
   'account.changedElsewhere': "Kontot ändrades i en annan flik. Laddar om.",

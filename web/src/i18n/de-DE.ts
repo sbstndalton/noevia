@@ -145,6 +145,8 @@ export const DE_DE: Catalogue = {
   'account.usage': "Nutzung",
   'account.lightMode': "Heller Modus",
   'account.darkMode': "Dunkler Modus",
+  'account.newInterface': "Neue Oberfläche ausprobieren",
+  'account.newInterfaceHint': "Deine Chats und Einstellungen sind in beiden gleich. Du kannst jederzeit zurückwechseln.",
   'account.logOut': "Abmelden",
   'account.signOutError': "Abmeldung nicht möglich. Bitte erneut versuchen.",
   'account.changedElsewhere': "Das Konto wurde in einem anderen Tab gewechselt. Seite wird neu geladen.",

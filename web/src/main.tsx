@@ -1,3 +1,4 @@
+import { enterUi } from './ui-choice';
 import { startLogoAppearance } from './logo-appearance';
 import './styles/logo-calendar.css';
 import { StrictMode, Suspense, lazy } from 'react';
@@ -28,6 +29,8 @@ import './styles/space-tiers.css';
 // #2486: the key/pointer listeners must exist before a lazy view's heading takes focus.
 import './quiet-focus';
 
+// A stored choice of the new interface (or ?ui=v2) leaves before anything mounts; ?ui=classic is the way back (ui-choice.ts).
+const redirecting = enterUi();
 startLogoAppearance();
 startFitToViewport();
 startInterfaceLanguage();
@@ -42,7 +45,7 @@ const DeviceApproval = lazy(() => import('./components/device/DeviceApproval'));
 const devicePage = /^\/device\/?$/.test(window.location.pathname);
 const deviceCode = devicePage ? new URLSearchParams(window.location.search).get('code') ?? '' : '';
 
-createRoot(document.getElementById('root')!).render(
+if (!redirecting) createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <AuthGate>
       {devicePage ? <Suspense fallback={null}><DeviceApproval initialCode={deviceCode} /></Suspense> : <App />}

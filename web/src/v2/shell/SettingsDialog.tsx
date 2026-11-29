@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, ArrowDown, ArrowUp, Check, GripVertical, Monitor, Moon, RotateCcw, Sun } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, Check, GripVertical, Monitor, Moon, RotateCcw, Sun } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog';
 import { Switch } from '../components/ui/switch';
@@ -20,6 +20,7 @@ import {
 import { AccountPane, AdvancedPane, EnginePane, IntegrationsPane, PrivacyPane } from './SettingsPanes';
 import { useSession } from '../data/session';
 import { useShowUnfinished } from '../lib/unfinished';
+import { switchUi } from '../../ui-choice';
 
 const CATEGORIES = ['Appearance', 'Layout', 'Account', 'Integrations', 'Privacy', 'Engine', 'Advanced'] as const;
 const COLOR_LABELS: Record<(typeof CUSTOM_KEYS)[number], string> = { bg: 'Background', surface: 'Surface', text: 'Text', accent: 'Accent' };
@@ -227,6 +228,12 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
         </span>
         <Switch aria-label="Reduce motion" checked={appearance.reduceMotion} onCheckedChange={(v) => set('reduceMotion', v)} />
       </label>
+
+      <Section title="Interface" hint="Your chats and settings are the same in both. You can switch back any time.">
+        <Button variant="outline" className="self-start" onClick={() => switchUi('classic')}>
+          <ArrowLeft strokeWidth={1.75} /> Switch to the classic interface
+        </Button>
+      </Section>
     </>
   );
 }

@@ -150,6 +150,8 @@ export const EN_GB = {
   'account.usage': 'Usage',
   'account.lightMode': 'Light mode',
   'account.darkMode': 'Dark mode',
+  'account.newInterface': 'Try the new interface',
+  'account.newInterfaceHint': 'Your chats and settings are the same in both. You can switch back any time.',
   'account.logOut': 'Log out',
   'account.signOutError': 'Could not sign out. Please retry.',
   'account.changedElsewhere': 'The account changed in another tab. Reloading.',

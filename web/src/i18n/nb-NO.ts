@@ -145,6 +145,8 @@ export const NB_NO: Catalogue = {
   'account.usage': "Bruk",
   'account.lightMode': "Lys modus",
   'account.darkMode': "Mørk modus",
+  'account.newInterface': "Prøv det nye grensesnittet",
+  'account.newInterfaceHint': "Samtalene og innstillingene dine er de samme i begge. Du kan bytte tilbake når som helst.",
   'account.logOut': "Logg ut",
   'account.signOutError': "Kunne ikke logge ut. Prøv igjen.",
   'account.changedElsewhere': "Kontoen ble endret i en annen fane. Laster på nytt.",

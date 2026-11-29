@@ -7,6 +7,12 @@
     <meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#151515" media="(prefers-color-scheme: dark)" />
     <link rel="icon" href="/src/v2/assets/favicon.svg" type="image/svg+xml" />
+    <!-- Same install identity as the classic page, so a home-screen app that opens "/" can land here and still be the same app. -->
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="noevia" />
   </head>
   <body>
     <div id="root"></div>

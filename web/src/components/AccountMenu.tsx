@@ -4,6 +4,7 @@ import { fetchProfile, logout } from '../api';
 import { useT } from '../i18n';
 import { ShellIcon } from './ShellIcon';
 import { useMenuNav } from '../menu-nav';
+import { switchUi } from '../ui-choice';
 // Account, preferences and sign-out in one menu, as Claude's is (user review, 2026-09-18):
 // the light/dark switch moved here from the sidebar head. It stays open after switching,
 // so the change is seen from where it was made.
@@ -42,6 +43,7 @@ export function AccountMenu({ onSettings, theme, onToggleTheme }: { onSettings:(
       <button role="menuitem" onClick={()=>{const opener=trigger.current;setOpen(false);onSettings(undefined,opener);}}><ShellIcon name="settings"/>{t('account.settings')}</button>
       <button role="menuitem" onClick={()=>{const opener=trigger.current;setOpen(false);onSettings('usage',opener);}}><ShellIcon name="grid"/>{t('account.usage')}</button>
       {onToggleTheme&&<button role="menuitem" onClick={onToggleTheme}><ShellIcon name={theme==='dark'?'sun':'moon'}/>{theme==='dark'?t('account.lightMode'):t('account.darkMode')}</button>}
+      <button role="menuitem" title={t('account.newInterfaceHint')} onClick={()=>switchUi('v2')}><ShellIcon name="capabilities"/>{t('account.newInterface')}</button>
       <div className="account-divider"/>
       <button role="menuitem" onClick={()=>void logout().then(()=>window.location.reload()).catch(()=>setError(t('account.signOutError')))}><ShellIcon name="arrow"/>{t('account.logOut')}</button>
       {error&&<p role="alert">{error}</p>}
