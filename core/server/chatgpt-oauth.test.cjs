@@ -571,4 +571,16 @@ test('#2693: a null request body is refused as not JSON, and a null entry in the
   const miss = await post(f, { model: 'gpt-imaginary' });
   assert.equal(miss.status, 400);
   assert.match((await miss.json()).error.message, /gpt-imaginary is not available on your ChatGPT account\. Choose one of: gpt-synthetic\./);
+test('#2714: an upstream answer with a null-body status (204, 205, 304) is a 502 for the chat loop, not a thrown TypeError', async (t) => {
+  const f = make(t);
+  await connect(f);
+  for (const status of [204, 205, 304]) {
+    for (const stream of [true, false]) {
+      f.fake.state.upstream.push(() => new Response(null, { status }));
+      const r = await post(f, { stream });
+      assert.equal(r.status, 502, `${status} stream=${stream}`);
+      assert.equal(r.headers.get('x-noevia-provider-message'), '1');
+      assert.equal((await r.json()).error.message, `ChatGPT returned ${status}`);
+    }
+  }
 });
