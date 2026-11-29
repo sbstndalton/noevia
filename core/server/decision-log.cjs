@@ -104,7 +104,7 @@ function createDecisionLog({ dir, name = 'system-one-decisions.jsonl', maxBytes 
       const line = JSON.stringify({ at: now().toISOString(), kind, ...entry }) + '\n';
       held = takeLock(lock, { wait: lockWaitMs });
       let size = 0; try { size = fs.statSync(file).size; } catch { /* first write */ }
-      if (held && size + line.length > maxBytes && owns(held)) fs.renameSync(file, `${file}.1`);
+      if (held && size + Buffer.byteLength(line) > maxBytes && owns(held)) fs.renameSync(file, `${file}.1`);
       fs.appendFileSync(file, line, { mode: 0o600 });
     } catch { /* a full disk must not break a chat */ }
     finally { if (held) releaseLock(held, { wait: lockWaitMs }); }
