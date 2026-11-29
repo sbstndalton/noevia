@@ -92,6 +92,11 @@ linked_account="$(mkroot linked-account)"
 ln -s "$work/elsewhere" "$linked_account/users/22222222-2222-4333-8444-555555555555"
 check "an account entry that is a symlink is busy" 2 '^jobs_gate=busy reason=account-not-a-directory$' -- run "$linked_account"
 
+# #2922: an account directory whose name is not valid UTF-8 is unknown state, never "no jobs".
+badname="$(mkroot badname)"
+node -e 'const fs = require("fs"); fs.mkdirSync(Buffer.concat([Buffer.from(process.argv[1] + "/users/"), Buffer.from([0xff, 0xfe, 0x41])]));' "$badname"
+check "an account directory with a non-UTF-8 name is busy, not idle (#2922)" 2 '^jobs_gate=busy reason=account-not-a-directory$' -- run "$badname"
+
 corrupt="$(mkroot corrupt)"
 mkdir -p "$corrupt/users/$user/jobs"; : > "$corrupt/users/$user/jobs/33333333-2222-4333-8444-555555555555.jsonl"
 check "an empty job journal is busy" 2 '^jobs_gate=busy reason=job-state-unknown$' -- run "$corrupt"
