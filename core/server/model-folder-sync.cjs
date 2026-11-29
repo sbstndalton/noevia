@@ -14,7 +14,7 @@ const RETRY_NEVER = new Set([400, 409, 404]);
 
 function createFolderSync({ listUnregistered, register, reloadPresets, writePresets = null, busy = () => false, stateFile = null, log = () => {},
   intervalMs = 15 * 60 * 1000, firstDelayMs = 20000, now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout }) {
-  let timer = null, running = false;
+  let timer = null, running = false, stopped = false;
   let skip = new Set();
   const isBusy = async () => { try { return !!(await busy()); } catch { return true; } };
   try { if (stateFile) skip = new Set(JSON.parse(fs.readFileSync(stateFile, 'utf8')).skip || []); } catch { /* first run */ }
@@ -32,7 +32,8 @@ function createFolderSync({ listUnregistered, register, reloadPresets, writePres
       // in the middle of one breaks that restore. Wait for the next tick instead.
       if (await isBusy()) return { added: [], deferred: true, at: now() };
       const stems = await listUnregistered();
-      const fresh = (stems || []).filter((s) => !skip.has(s));
+      // A stem listed twice is set up once: the second register would get 409 and put it on the never-retry list.
+      const fresh = [...new Set(stems || [])].filter((s) => !skip.has(s));
       const added = [], failed = [];
       let deferred = false;
       const registerFresh = async () => {
@@ -74,11 +75,13 @@ function createFolderSync({ listUnregistered, register, reloadPresets, writePres
 
   function start() {
     if (timer) return;
-    const tick = async () => { await run().catch(() => {}); timer = setTimer(tick, intervalMs); if (timer.unref) timer.unref(); };
+    stopped = false;
+    // A stop() that lands while a scan runs must not be undone by the tick re-arming itself.
+    const tick = async () => { await run().catch(() => {}); if (stopped) return; timer = setTimer(tick, intervalMs); if (timer.unref) timer.unref(); };
     timer = setTimer(tick, firstDelayMs);
     if (timer.unref) timer.unref();
   }
-  function stop() { if (timer) clearTimer(timer); timer = null; }
+  function stop() { stopped = true; if (timer) clearTimer(timer); timer = null; }
   return { run, start, stop, skipped: () => [...skip] };
 }
 
