@@ -285,6 +285,13 @@ pub trait Backend: Send + Sync {
     ) -> Option<String>;
     /// Whether a directory server's address is still a public host.
     fn url_public(&self, url: &str) -> impl Future<Output = bool> + Send;
+    /// Whether the front's storage-tools hook is on (`NOEVIA_RUST_STORAGE_TOOLS`), so that it claims a storage-named
+    /// call before the server-wide back-off is read (noevia#3003). With the hook off such a call is refused
+    /// during a back-off like any other tool, at once, without entering the in-app hooks (noevia#3034). The default
+    /// is on, for a backend that answers its own storage tools.
+    fn storage_tools_enabled(&self) -> bool {
+        true
+    }
     /// Track R14: the in-app server's result for one of its project write tools, answered by this
     /// front (inapp_writes.rs, behind NOEVIA_RUST_INAPP_WRITES), or `None`: then [`Backend::inapp_read`]
     /// is asked, and the server as before. `uid`/`pid`/`target` are what the call's token carries.
@@ -518,9 +525,11 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
         }
     );
     // noevia#3003: the server-wide back-off of the in-process server does not hold its storage
-    // tools; the front's storage hook claims them first, and only another tool is refused.
+    // tools; the front's storage hook claims them first, and only another tool is refused. With
+    // that hook off nothing claims them, so the refusal comes at once (noevia#3034): the hooks are
+    // not entered, no project read is queued, no tool server is called.
     let cooling = limited(limits, |l| l.remaining(&rate_key, b.now_ms()));
-    if cooling > 0.0 && !(inapp.is_some() && own_storage_tool(name)) {
+    if cooling > 0.0 && !(inapp.is_some() && own_storage_tool(name) && b.storage_tools_enabled()) {
         return Answer::plain(tool_rate_limit::cooling_down_text(name, cooling));
     }
     let native = match &inapp {
@@ -751,6 +760,17 @@ struct AppBackend {
 impl Backend for AppBackend {
     fn now_ms(&self) -> f64 {
         crate::identity::now_ms() as f64
+    }
+
+    fn storage_tools_enabled(&self) -> bool {
+        #[cfg(feature = "rust-storage-browse")]
+        {
+            crate::storage_tools_call::enabled()
+        }
+        #[cfg(not(feature = "rust-storage-browse"))]
+        {
+            false
+        }
     }
 
     async fn inapp_write(
