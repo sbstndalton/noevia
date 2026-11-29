@@ -610,9 +610,9 @@ export function Sidebar({
       aria-description={file.excerpt || undefined}
       onKeyDown={onSearchResultKeyDown('file', file.id)}
       onClick={() => { onOpenProject(file.projectId); setExpanded(false); setSearching(false); setQuery(''); }}
-    ><ShellIcon name="file" size={17}/>{file.excerpt
-      ? <span className="side-file-text"><SidebarLabel text={file.name} highlight={textQuery}/><small className="side-file-excerpt" data-testid="search-file-excerpt">{highlightSegments(file.excerpt, textQuery).map(s => s.match ? <mark key={s.key} className="sidebar-search-highlight">{s.text}</mark> : <span key={s.key}>{s.text}</span>)}</small></span>
-      : <SidebarLabel text={file.name} highlight={textQuery}/>}<small className="side-page-space" title={file.projectName}>{file.projectName}</small></button>)}
+    ><ShellIcon name="file" size={17}/>
+      {/* #2964: name and project are stacked, each with the whole row width, so neither is cut to a few letters beside the other. */}
+      <span className="side-file-text"><SidebarLabel text={file.name} highlight={textQuery}/><small className="side-page-space" title={file.projectName}>{file.projectName}</small>{file.excerpt && <small className="side-file-excerpt" data-testid="search-file-excerpt">{highlightSegments(file.excerpt, textQuery).map(s => s.match ? <mark key={s.key} className="sidebar-search-highlight">{s.text}</mark> : <span key={s.key}>{s.text}</span>)}</small>}</span></button>)}
   </div>;
   const manualItems = (p: Project): MenuItem[] => {
     if(order.sort!=='manual')return [];
