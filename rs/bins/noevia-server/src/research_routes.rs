@@ -614,8 +614,9 @@ impl Account {
         }
     }
 
-    /// core's `available()`: the reason research cannot run, or `None`.
-    async fn unavailable(&self) -> Option<String> {
+    /// core's `available()`: the reason research cannot run, or `None`. `project_model` is the
+    /// project's own model, which its steps run with when there is no Smart role (#2220).
+    async fn unavailable(&self, project_model: Option<&str>) -> Option<String> {
         let (tools, last_loaded) = self.node_facts().await;
         if tools.is_some() {
             return tools;
@@ -624,7 +625,7 @@ impl Account {
             return None;
         }
         if self
-            .local_model(None, last_loaded.as_deref())
+            .local_model(project_model, last_loaded.as_deref())
             .await
             .is_none()
         {
@@ -1858,7 +1859,10 @@ pub async fn serve(
             Shape::PlanAction => Ok(not_allowed()),
             Shape::Plan if !is_post => Ok(not_allowed()),
             Shape::Plan => {
-                if let Some(reason) = account.unavailable().await {
+                if let Some(reason) = account
+                    .unavailable(project_model_of(&project).as_deref())
+                    .await
+                {
                     return Err(fail(409, reason));
                 }
                 let parsed = read_json(body).await?;
@@ -1892,7 +1896,9 @@ pub async fn serve(
             }
             Shape::List if method == Method::GET => {
                 account.recovered().await?;
-                let reason = account.unavailable().await;
+                let reason = account
+                    .unavailable(project_model_of(&project).as_deref())
+                    .await;
                 let (p, u) = (project_id.clone(), account.user.clone());
                 let list = account.store(move |ctx, _| jobs::list(ctx, &u, &p)).await?;
                 let mut views = Vec::new();
@@ -1922,7 +1928,10 @@ pub async fn serve(
             }
             Shape::List if !is_post => Ok(not_allowed()),
             Shape::List => {
-                if let Some(reason) = account.unavailable().await {
+                if let Some(reason) = account
+                    .unavailable(project_model_of(&project).as_deref())
+                    .await
+                {
                     return Err(fail(409, reason));
                 }
                 let parsed = read_json(body).await?;
