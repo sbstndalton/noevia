@@ -77,7 +77,7 @@ test('DiaryView: Escape leaves an open day, but not from a field or a dialog', (
   assert.match(handler, /!day \|\| editor/, 'nothing happens without an open day or while the editor is up');
   assert.match(handler, /closest\('input, textarea, select, \[contenteditable="true"\], \[role="dialog"\]'\)/, 'typing and dialogs keep their own Escape');
   assert.match(handler, /navigate\(month\)/, 'Escape goes back to the month calendar, like the breadcrumb');
-  assert.match(src, /className="diary-content-scroll" ref=\{scrollRef\} onScroll=\{onScroll\} onKeyDown=\{escapeDay\}/);
+  assert.match(src, /className="diary-content-scroll" ref=\{scrollRef\} onScroll=\{onScroll\} onWheel=\{onWheel\} onKeyDown=\{\(event\) => \{ leaveOnKey\(event\); escapeDay\(event\); \}\}/);
 });
 
 test('DiaryCalendar: the grid moves focus on arrow keys inside the month, and never onto a future day', () => {

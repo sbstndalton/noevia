@@ -336,7 +336,7 @@ export function DiaryView({ inferenceUp, active = true }: { inferenceUp?: boolea
   };
   const scope = day || (month ? `month:${month}` : 'home');
   const conversation = turns[scope] || [];
-  const { scrollRef, onScroll, follow } = useChatScroll(scope, turns, !!day);
+  const { scrollRef, onScroll, onWheel, onKeyDown: leaveOnKey, follow } = useChatScroll(scope, turns, !!day);
   useEffect(() => {
     // Sending from home changes the visible scope while preparation is active.
     if (!busyRef.current) { setExtraStatus(''); }
@@ -710,7 +710,7 @@ export function DiaryView({ inferenceUp, active = true }: { inferenceUp?: boolea
   if ((overview.failed || noticeRetry) && !loadedOnce.current && !folder && !editor) return <DiaryNotice kind="unreachable" onRetry={() => { setError(''); setNoticeRetry(true); bumpRevision(); }} />;
   return <main className="main diary-workspace" role={active ? undefined : 'none'}>
     <header className="chat-header diary-header"><div className="diary-breadcrumb"><button className="diary-home-link" disabled={busy} onClick={()=>editor?closeEditor():navigate(null)}>{t('diary.title')}</button>{month && <><span>/</span><button className="popup-tab" disabled={busy} onClick={()=>navigate(month)}>{monthLabel(month)}</button></>}{day && <span>/ {new Date(`${day}T12:00:00`).getDate()}</span>}</div><span className="diary-private">{t('diary.privateDiary')}</span></header>
-    <div className="diary-layout" style={editor?{display:'none'}:undefined}><section className="diary-primary"><div className="diary-content-scroll" ref={scrollRef} onScroll={onScroll} onKeyDown={escapeDay}>
+    <div className="diary-layout" style={editor?{display:'none'}:undefined}><section className="diary-primary"><div className="diary-content-scroll" ref={scrollRef} onScroll={onScroll} onWheel={onWheel} onKeyDown={(event) => { leaveOnKey(event); escapeDay(event); }}>
       {inferenceUp === false && <p className="conn-banner">{t('diary.banners.inferenceDown')}</p>}
       {error && <p className="conn-banner" role="alert">{error}</p>}{!editor && editorError && <p className="conn-banner" role="alert">{editorError}</p>}
       {storageError && <div className="conn-banner" role="alert">{storageError} <button className="popup-tab" onClick={() => setStorageAttempt(n => n + 1)}>{t('diary.banners.retryStorage')}</button></div>}
