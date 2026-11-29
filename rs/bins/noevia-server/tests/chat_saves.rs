@@ -138,6 +138,64 @@ fn a_project_chat_is_titled_in_its_project() {
     ));
 }
 
+/// #3418: a project chat the server created (no chat id sent) is stored as the placeholder "New task".
+/// The generated title must replace it, or the chat stays "New task" in the list for good; a name the
+/// person gave still wins, and a free chat never takes the placeholder rule.
+#[test]
+fn a_server_created_project_chat_placeholder_is_replaced_by_the_generated_title() {
+    let first = "QA what are the train times tomorrow";
+    let projects = r#"{"projects":[{"id":"proj-qa","name":"QA","chats":[{"id":"c1","title":"New task","updatedAt":1,"preview":""},{"id":"c2","title":"QA my own name","updatedAt":1,"preview":""}]}]}"#;
+    let free = r#"[{"id":"f1","title":"New task"}]"#;
+    let (root, dir) = workspace(projects, Some(free));
+    let data = root.path();
+    let p = Some("proj-qa");
+    assert!(chat_saves::auto_named(data, USER, p, "c1", first, active));
+    assert!(!chat_saves::auto_named(data, USER, p, "c2", first, active));
+    assert!(
+        !chat_saves::auto_named(data, USER, None, "f1", first, active),
+        "a free chat is not a server-created project chat"
+    );
+    assert!(chat_saves::save_title(
+        data,
+        USER,
+        p,
+        "c1",
+        "QA Train times",
+        first,
+        active
+    ));
+    assert!(!chat_saves::save_title(
+        data,
+        USER,
+        p,
+        "c2",
+        "QA Train times",
+        first,
+        active
+    ));
+    assert!(!chat_saves::save_title(
+        data,
+        USER,
+        None,
+        "f1",
+        "QA Train times",
+        first,
+        active
+    ));
+    let file = parsed(&dir, PROJECTS);
+    let JValue::Arr(ps) = file.get("projects") else {
+        panic!()
+    };
+    let JValue::Arr(chats) = ps[0].get("chats") else {
+        panic!()
+    };
+    assert_eq!(chats[0].get("title"), &JValue::Str("QA Train times".into()));
+    assert_eq!(chats[1].get("title"), &JValue::Str("QA my own name".into()));
+    assert_eq!(free_title(&dir, 0), JValue::Str("New task".into()));
+    // Replaced once: the generated title is no longer the placeholder.
+    assert!(!chat_saves::auto_named(data, USER, p, "c1", first, active));
+}
+
 #[test]
 fn what_core_refuses_changes_nothing() {
     let free = r#"[{"id":"c1","title":"QA hi"}]"#;
