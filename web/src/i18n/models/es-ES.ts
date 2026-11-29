@@ -20,7 +20,7 @@ export const ES_ES_MODELS: ModelsCatalogue = {
   'mm.delete.reindexStarted': "Ha empezado la reindexación para {model}. Vuelve a eliminar cuando termine el cambio.",
   'mm.assign.title': "Qué usa cada servicio",
   'mm.assign.intro': "El modelo detrás de cada parte de noevia. Cámbialo aquí; tus modelos aparecen debajo.",
-  'mm.assign.readOnly': "Solo un administrador puede cambiar esto.",
+  'mm.assign.memberNote': "El modelo detrás de cada parte de noevia. Las filas Rápido, Inteligente, Código, Visión y Creativo son tu propio enrutamiento; cámbialas en Enrutamiento. Solo un administrador puede cambiar las demás filas.",
   'mm.assign.svc.embedding': "Embeddings",
   'mm.assign.svc.reranker': "Reranker",
   'mm.assign.svc.decision': "Decision",

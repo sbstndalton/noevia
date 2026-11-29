@@ -20,7 +20,7 @@ export const DE_DE_MODELS: ModelsCatalogue = {
   'mm.delete.reindexStarted': "Die Neuindexierung für {model} hat begonnen. Lösche erneut, sobald die Umstellung abgeschlossen ist.",
   'mm.assign.title': "Was jeder Dienst verwendet",
   'mm.assign.intro': "Das Modell hinter jedem Teil von noevia. Hier änderbar; deine Modelle stehen darunter.",
-  'mm.assign.readOnly': "Nur Administratoren können das ändern.",
+  'mm.assign.memberNote': "Das Modell hinter jedem Teil von noevia. Die Zeilen Schnell, Klug, Code, Bilder und Kreativ sind dein eigenes Routing; ändere sie unter Routing. Nur Administratoren können die übrigen Zeilen ändern.",
   'mm.assign.svc.embedding': "Embedding",
   'mm.assign.svc.reranker': "Reranker",
   'mm.assign.svc.decision': "Decision",

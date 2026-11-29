@@ -221,7 +221,8 @@ export function ServiceAssignments({ models }: { models: InstalledModel[] }): JS
   const downNames = info ? info.services.filter((s) => ['unreachable', 'down'].includes(pillState(s, health))).map((s) => t(SERVICE[s.id])).join(', ') : '';
   return <section className="mm-panel mm-assign" aria-labelledby="mm-assign-title">
     <div className="mm-panel-head"><h2 id="mm-assign-title">{t('mm.assign.title')}</h2></div>
-    <p className="mm-note">{t('mm.assign.intro')}{info && !admin ? ` ${t('mm.assign.readOnly')}` : ''}</p>
+    {/* #2949: a member's Fast, Smart, Code, Vision and Creative rows are their own routing (set under Routing); only the rest is administrator-only. */}
+    <p className="mm-note">{info && !admin ? t('mm.assign.memberNote') : t('mm.assign.intro')}</p>
     {!info && !error && <p className="mm-note" role="status">{t('mm.loading')}</p>}
     {info && <ul className="mm-assign-list">
       {info.services.filter((s) => s.id === 'embedding' || s.id === 'reranker' || s.id === 'decision' || s.id === 'sensitivity').map(serviceRow)}
