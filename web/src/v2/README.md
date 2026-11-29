@@ -16,3 +16,14 @@ and the shipped image do not change. Tailwind reaches only `src/v2` (`tokens.css
 **Layout:** `tokens.css` holds every value. `components/ui/` holds the shadcn-style primitives (Radix and
 Vaul). `shell/` holds the rail, the topbar and inspector layout, the mobile tab bar and the settings
 dialog. `surfaces/` holds one file per surface.
+
+## Unfinished features (2026-11-29)
+
+Nothing that looks real but does nothing is shown to a normal user. Settings > Advanced (administrators only) has
+**Show unfinished features**, stored as `noevia.v2.showUnfinished`, **off by default**. One hook, `useShowUnfinished()`
+(`lib/unfinished.tsx`), reads it; the rules for which surfaces and quick actions exist live in
+`lib/unfinished-model.ts` (pure, unit-tested). With it off: Agents shows only the live code tasks, the tools list and,
+when `/api/agents/*` answers, the feed and runs; the sample composer, run, access rules, connectors, routines, outputs,
+remote browser, Vault, the Diary preview and the Chat | Agent segment are hidden. With it on, today's labelled `Sample` and
+`Preview` screens come back. Audit and plan: `docs/qa/v2-placeholder-audit-2026-11-29.md`, `docs/qa/v2-ia-proposal-2026-11-29.md`.
+Tests: `tests/client/v2-unfinished.test.cjs`.

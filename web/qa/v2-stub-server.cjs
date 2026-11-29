@@ -56,7 +56,8 @@ const state = {
   ],
   agentsSettings: { paused: false, fullAuto: false, dailyTokenCap: 300000, usedToday: 508, runTokenCap: 50000, maxRunSecs: 600 },
   // QA switches, set with POST /api/qa-agents {noModel,busy,cap,fail500}.
-  agentsFlags: { noModel: false, busy: false, cap: false, fail500: false },
+  agentsFlags: { noModel: false, busy: false, cap: false, fail500: false, holdBusy: false },
+  agentsLog: { list: [], detail: [], errors: [] },
 };
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png' };
@@ -230,8 +231,12 @@ http.createServer(async (req, res) => {
   if (p === '/api/integrations/storage') return json({ kind: 'nextcloud', baseUrl: 'https://qa.invalid', username: 'qa', corpusRoot: 'QA' });
   if (p === '/api/providers/chatgpt') return json({ state: 'disconnected' });
   if (p === '/api/providers') return json({ providers: [{ id: 'qa-prov', label: 'QA endpoint', baseUrl: 'http://qa.invalid/v1', defaultModel: 'qa-model' }] });
+  if (p === '/api/qa-agents' && req.method === 'GET') return json({ flags: state.agentsFlags, log: state.agentsLog, now: Date.now() });
   if (p === '/api/qa-agents' && req.method === 'POST') {
-    const { addApproval, setPaused, ...flags } = b;
+    const { addApproval, setPaused, resetLog, releaseBusy, ...flags } = b;
+    if (resetLog) state.agentsLog = { list: [], detail: [], errors: [] };
+    // holdBusy keeps new runs queued with reason 'busy'; releaseBusy lets the held runs go (queued -> running -> done).
+    if (releaseBusy) { state.agentsFlags.holdBusy = false; for (const r of state.agentsRuns) if (r.hold) { r.hold(); r.hold = null; r.reason = null; } }
     Object.assign(state.agentsFlags, flags);
     if (setPaused !== undefined) state.agentsSettings.paused = !!setPaused;
     // S1 never emits approvals; this injects one so the "not available yet" path can be clicked (the approvals route 404s).
@@ -242,7 +247,7 @@ http.createServer(async (req, res) => {
     const mode = process.env.AGENTS_BACKEND || '';
     // Off or not allowed: every agents path is the same 404 as any unknown path (contract).
     if (mode !== '1') return json({ error: 'not found' }, 404);
-    if (state.agentsFlags.fail500) return json({ error: 'internal error' }, 500);
+    if (state.agentsFlags.fail500) { if (req.method === 'GET' && p === '/api/agents/summary') state.agentsLog.errors.push(Date.now()); return json({ error: 'internal error' }, 500); }
     const hex = () => [...Array(32)].map(() => Math.floor(Math.random() * 16).toString(16)).join('');
     const sinceParam = Number(url.searchParams.get('since'));
     if (p === '/api/agents/summary' && req.method === 'GET') {
@@ -287,6 +292,7 @@ http.createServer(async (req, res) => {
       return json({ ok: true });
     }
     if (p === '/api/agents/runs' && req.method === 'GET') {
+      state.agentsLog.list.push(Date.now());
       const st = url.searchParams.get('state') || '';
       const arch = url.searchParams.get('archived') || '0';
       if (st && !['queued', 'running', 'needs-input', 'done', 'failed', 'cancelled', 'interrupted'].includes(st)) return json({ error: 'bad state', code: 'bad_query' }, 400);
@@ -311,11 +317,14 @@ http.createServer(async (req, res) => {
         return json({ runId: id }, 202);
       }
       const tick = (ms, fn) => setTimeout(() => { if (run.state !== 'cancelled') fn(); }, ms).unref();
+      const go = () => {
       tick(1500, () => { run.state = 'running'; run.bucket = 'active'; run.startedAt = Date.now(); });
       tick(4500, () => {
         run.state = 'done'; run.bucket = 'finished'; run.elapsedMs = Date.now() - run.startedAt;
         state.agentsFeed.unshift({ id: hex(), kind: 'briefing', channel: 'brief', title: 'Daily brief', createdAt: Date.now(), readAt: null, dismissedAt: null, runId: id, points: ['1 agent run finished since the last brief.', 'Engine: qwen3.8-27b is loaded.'], links: [{ id, title: 'Daily brief', state: 'done' }], source: 'facts' });
       });
+      };
+      if (state.agentsFlags.holdBusy) { run.reason = 'busy'; run.hold = go; } else go();
       return json({ runId: id }, 202);
     }
     if ((m = /^\/api\/agents\/runs\/([^/]+)\/(cancel|archive)$/.exec(p)) && req.method === 'POST') {
@@ -333,9 +342,10 @@ http.createServer(async (req, res) => {
     if ((m = /^\/api\/agents\/runs\/([^/]+)$/.exec(p)) && req.method === 'GET') {
       const run = state.agentsRuns.find((r) => r.id === m[1]);
       if (!run) return json({ error: 'not found' }, 404);
+      state.agentsLog.detail.push({ id: run.id, at: Date.now() });
       const failed = run.state === 'failed';
       const steps = [['budgets', 'Check budgets'], ['wait', 'Wait for a free engine'], ['facts', 'Gather facts'], ['write', 'Write the brief'], ['post', 'Post to the feed']].map(([id, label], i) => ({ id, label, state: run.state === 'done' ? 'done' : failed ? (i < 1 ? 'done' : i === 1 ? 'failed' : 'pending') : i === 0 ? 'done' : i === 1 ? 'running' : 'pending' }));
-      return json({ ...run, startedAt: run.startedAt || null, endedAt: null, model: 'qwen3.8-27b', tokensIn: 412, tokensOut: 96, toolCalls: 3, errorCode: failed ? 'no-model' : null, reason: run.reason || null, steps, tools: [{ at: run.createdAt, tool: 'runs.finished', arg: '1 runs', ok: true }] });
+      return json({ ...run, startedAt: run.startedAt || null, endedAt: null, model: 'qwen3.8-27b', tokensIn: 412, tokensOut: 96, toolCalls: 3, errorCode: failed ? 'no-model' : null, reason: run.state === 'queued' ? run.reason || null : null, steps, tools: [{ at: run.createdAt, tool: 'runs.finished', arg: '1 runs', ok: true }] });
     }
     if (p === '/api/agents/settings' && (req.method === 'GET' || req.method === 'PUT')) {
       if (req.method === 'PUT') {

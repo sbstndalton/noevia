@@ -10,7 +10,8 @@ interface SessionState {
   signOut: () => Promise<void>;
 }
 
-const SessionContext = createContext<SessionState | null>(null);
+/** Exported for tests, which render a screen with a pinned account. */
+export const SessionContext = createContext<SessionState | null>(null);
 
 export function useSession(): SessionState {
   const ctx = useContext(SessionContext);

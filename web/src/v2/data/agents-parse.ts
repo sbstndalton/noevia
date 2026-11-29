@@ -217,3 +217,37 @@ export function sinceToSend(stored: string | null, now: number): number | undefi
   if (!Number.isFinite(n) || n <= 0 || n > now) return undefined;
   return Math.floor(n);
 }
+
+// ── Polling pace and queued-run reasons (retest 3) ─────────────────────────────────────────────
+
+export const POLL_SLOW_MS = 30_000;
+export const POLL_FAST_MS = 4_000;
+export const POLL_MAX_MS = 60_000;
+/** How long after "Run brief now" the page keeps polling fast even if the run is not listed yet. */
+export const POLL_FAST_AFTER_RUN_MS = 15_000;
+
+/** Delay before the next poll: fast while a run is queued/running (or just started), slow otherwise; doubles per consecutive failure, capped. */
+export function pollDelayMs(fast: boolean, failures: number): number {
+  const base = fast ? POLL_FAST_MS : POLL_SLOW_MS;
+  const n = Math.max(0, Math.min(10, Math.floor(failures)));
+  return Math.min(POLL_MAX_MS, base * 2 ** n);
+}
+
+/** True when a run is waiting or running on the server, so its state can change within seconds. */
+export function hasLiveRun(runs: readonly { state: string; archived?: boolean }[]): boolean {
+  return runs.some((r) => !r.archived && (r.state === 'queued' || r.state === 'running'));
+}
+
+export type QueuedReason = 'busy' | 'no-model';
+
+/** `reason` from GET /api/agents/runs/{id}: only meaningful while the run is queued. Anything else is null. */
+export function parseRunReason(raw: unknown): QueuedReason | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = (raw as Record<string, unknown>).reason;
+  return r === 'busy' || r === 'no-model' ? r : null;
+}
+
+/** Short, readable text for why a queued run is waiting. */
+export function describeQueuedReason(reason: QueuedReason): string {
+  return reason === 'no-model' ? 'waiting for a chat model to be loaded' : 'waiting for a free engine';
+}

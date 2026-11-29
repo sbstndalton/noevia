@@ -17,9 +17,11 @@ import {
   contrastIssues, parseHex, readPresetColors,
   type Appearance, type CustomColors, type ThemeChoice, type useTheme,
 } from './theme';
-import { AccountPane, EnginePane, IntegrationsPane, PrivacyPane } from './SettingsPanes';
+import { AccountPane, AdvancedPane, EnginePane, IntegrationsPane, PrivacyPane } from './SettingsPanes';
+import { useSession } from '../data/session';
+import { useShowUnfinished } from '../lib/unfinished';
 
-const CATEGORIES = ['Appearance', 'Layout', 'Account', 'Integrations', 'Privacy', 'Engine'] as const;
+const CATEGORIES = ['Appearance', 'Layout', 'Account', 'Integrations', 'Privacy', 'Engine', 'Advanced'] as const;
 const COLOR_LABELS: Record<(typeof CUSTOM_KEYS)[number], string> = { bg: 'Background', surface: 'Surface', text: 'Text', accent: 'Accent' };
 
 function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
@@ -221,9 +223,9 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
       <label className="flex min-h-touch cursor-pointer items-center justify-between gap-4 text-sm">
         <span>
           Reduce motion
-          <span className="block text-xs text-fg-subtle">Follows your system setting until changed</span>
+          <span className="block text-xs text-fg-subtle">Follows your system setting until you switch it on</span>
         </span>
-        <Switch aria-label="Reduce motion" />
+        <Switch aria-label="Reduce motion" checked={appearance.reduceMotion} onCheckedChange={(v) => set('reduceMotion', v)} />
       </label>
     </>
   );
@@ -319,6 +321,7 @@ function AgentModePicker({ value, onChange }: { value: AgentMode; onChange: (m: 
 
 function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout> }) {
   const { layout, setLayout } = layoutState;
+  const unfinished = useShowUnfinished();
   const set = <K extends keyof Layout>(key: K, v: Layout[K]) => setLayout({ ...layout, [key]: v });
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   // A move button that reaches the end of the list becomes disabled; hand focus to its twin so keyboard users are not dropped on <body>.
@@ -335,9 +338,11 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
 
   return (
     <>
-      <Section title="Agent workspace mode" hint="How the Agents surface looks. Switch any time; it is also in the Agents header.">
-        <AgentModePicker value={layout.agentMode} onChange={(v) => set('agentMode', v)} />
-      </Section>
+      {unfinished && (
+        <Section title="Agent workspace mode" hint="How the Agents surface looks. Switch any time; it is also in the Agents header.">
+          <AgentModePicker value={layout.agentMode} onChange={(v) => set('agentMode', v)} />
+        </Section>
+      )}
 
       <Section title="Left rail" hint="Reorder with the arrows or by dragging; switch a section off to hide it.">
         <ol aria-label="Rail sections" className="flex flex-col gap-1.5">
@@ -398,9 +403,9 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
       </Section>
 
       <Section title="Workspace">
-        <Segmented label="Chat | Agent switcher" options={MODE_SWITCH} value={layout.modeSwitch} onChange={(v) => set('modeSwitch', v)} />
+        {unfinished && <Segmented label="Chat | Agent switcher" options={MODE_SWITCH} value={layout.modeSwitch} onChange={(v) => set('modeSwitch', v)} />}
         <Segmented label="Home suggestion prompts" options={SHOW_HIDE} value={layout.suggestions} onChange={(v) => set('suggestions', v)} />
-        <Segmented label="Top-right quick pills (Engine, Remote Browser)" options={SHOW_HIDE} value={layout.quickPills} onChange={(v) => set('quickPills', v)} />
+        <Segmented label={unfinished ? 'Top-right Engine pill' : 'Top-right model status'} options={SHOW_HIDE} value={layout.quickPills} onChange={(v) => set('quickPills', v)} />
         <Segmented label="Right inspector default" options={INSPECTOR_DEFAULT} value={layout.inspector} onChange={(v) => set('inspector', v)} />
         <Segmented label="Interface density" options={DENSITY} value={layout.density} onChange={(v) => set('density', v)} />
       </Section>
@@ -410,18 +415,23 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
 
 // Settings is a dialog (C6), not a route: no Settings-to-detour loops.
 export function SettingsDialog({
-  open, onOpenChange, themeState, layoutState, onResetUi,
+  open, category, onOpenChange, themeState, layoutState, onResetUi,
 }: {
-  open: boolean; onOpenChange: (o: boolean) => void; themeState: ReturnType<typeof useTheme>;
+  open: boolean; category?: string; onOpenChange: (o: boolean) => void; themeState: ReturnType<typeof useTheme>;
   layoutState: ReturnType<typeof useLayout>; onResetUi: () => void;
 }) {
   const [cat, setCat] = useState<(typeof CATEGORIES)[number]>('Appearance');
+  // Something outside Settings can open it on a named category (the composer's "Tools and connections").
+  useEffect(() => { if (open && category && (CATEGORIES as readonly string[]).includes(category)) setCat(category as (typeof CATEGORIES)[number]); }, [open, category]);
+  // The Advanced group (the unfinished-features switch) is for administrators only.
+  const isAdmin = useSession().user.role === 'admin';
+  const categories = CATEGORIES.filter((c) => c !== 'Advanced' || isAdmin);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-sheet max-w-3xl gap-0 overflow-hidden p-0 h-dialog">
         <div className="flex min-h-0 flex-1 flex-col md:min-h-96 md:flex-row">
           <div className="flex shrink-0 flex-row gap-0.5 overflow-x-auto bg-surface p-2 pr-12 md:w-48 md:flex-col md:pr-2">
-            {CATEGORIES.map((c) => (
+            {categories.map((c) => (
               <button
                 key={c}
                 type="button"
@@ -444,6 +454,7 @@ export function SettingsDialog({
             ) : cat === 'Account' ? <AccountPane />
               : cat === 'Integrations' ? <IntegrationsPane />
               : cat === 'Privacy' ? <PrivacyPane />
+              : cat === 'Advanced' ? <AdvancedPane />
               : <EnginePane />}
           </div>
         </div>

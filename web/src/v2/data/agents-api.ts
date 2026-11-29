@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '../../api';
 import {
-  describeAgentsError, parseAudit, parseFeed, parseRuns, parseSettings, parseSummary, sinceToSend,
-  type ParsedAuditEntry, type ParsedFeedItem, type ParsedRun, type ParsedSettings, type ParsedSummary,
+  describeAgentsError, hasLiveRun, parseAudit, parseFeed, parseRunReason, parseRuns, parseSettings, parseSummary, pollDelayMs, sinceToSend,
+  POLL_FAST_AFTER_RUN_MS,
+  type QueuedReason, type ParsedAuditEntry, type ParsedFeedItem, type ParsedRun, type ParsedSettings, type ParsedSummary,
 } from './agents-parse';
 
 export type AgentsSummary = ParsedSummary;
@@ -98,6 +99,12 @@ export async function fetchAgentsRuns(params: { state?: string; archived?: '0' |
   return raw === null ? null : { runs: parseRuns(raw) };
 }
 
+/** The reason a queued run is waiting (`busy` / `no-model`); only the detail route carries it. null if none or if the call fails. */
+export async function fetchRunReason(id: string): Promise<QueuedReason | null> {
+  const raw = await agentsFetch(`/api/agents/runs/${encodeURIComponent(id)}`, { allow404: true });
+  return parseRunReason(raw);
+}
+
 export async function startBriefRun(): Promise<{ runId: string }> {
   const raw = (await agentsFetch('/api/agents/runs', { method: 'POST', json: { kind: 'brief' } })) as { runId?: unknown };
   return { runId: typeof raw?.runId === 'string' ? raw.runId : '' };
@@ -148,7 +155,9 @@ export async function fetchAgentsAudit(params: { before?: number; limit?: number
   return parseAudit(raw);
 }
 
-const SUMMARY_POLL_MS = 30_000;
+/** A queued run's reason is re-read at most this often. */
+const REASON_TTL_MS = 30_000;
+const REASON_MAX_PER_PASS = 3;
 const SEEN_KEY = 'noevia.v2.agents.feedSeenAt';
 
 function readSeenAt(): number | undefined {
@@ -166,6 +175,8 @@ export interface AgentsBackendState {
   settings: AgentsSettings | null;
   feed: ApiFeedItemBase[];
   runs: ApiAgentRun[];
+  /** run id -> why a queued run waits (only queued runs, read from the run detail and cached). */
+  queuedReasons: Record<string, QueuedReason>;
   refresh: () => Promise<void>;
   decideApproval: (approvalId: string, choice: 'approve' | 'reject') => Promise<ApprovalState>;
   markRead: (ids: string[]) => Promise<void>;
@@ -178,7 +189,8 @@ export interface AgentsBackendState {
 }
 
 /**
- * Polls the agents routes every 30 s while the Agents surface is mounted and the tab is visible (S1 has no event stream).
+ * Polls the agents routes while the Agents surface is mounted and the tab is visible (S1 has no event stream): every 4 s while a run is
+ * queued/running or a brief was just started, every 30 s otherwise; each consecutive failure doubles the wait (up to 60 s).
  * A 404 on any read means the backend is off or this account is not allowed: `available: false`, no error, Sample data.
  * `since` sent to /summary is the time the feed was last shown (kept in localStorage; the server defaults to now - 12 h).
  */
@@ -190,6 +202,13 @@ export function useAgentsBackend(): AgentsBackendState {
   const [settings, setSettings] = useState<AgentsSettings | null>(null);
   const [feed, setFeed] = useState<ApiFeedItemBase[]>([]);
   const [runs, setRuns] = useState<ApiAgentRun[]>([]);
+  const [queuedReasons, setQueuedReasons] = useState<Record<string, QueuedReason>>({});
+  const reasonCache = useRef(new Map<string, { at: number; reason: QueuedReason | null }>());
+  const timerRef = useRef<number | undefined>(undefined);
+  const failuresRef = useRef(0);
+  const runsRef = useRef<ApiAgentRun[]>([]);
+  const fastUntilRef = useRef(0);
+  const loadRef = useRef<() => Promise<void>>(async () => {});
   const availableRef = useRef<boolean | null>(null);
   const mountedRef = useRef(true);
   const sinceRef = useRef<number | undefined>(undefined);
@@ -206,32 +225,51 @@ export function useAgentsBackend(): AgentsBackendState {
     setError(null);
   }, []);
 
+  const schedule = useCallback(() => {
+    window.clearTimeout(timerRef.current);
+    if (!mountedRef.current || availableRef.current === false) return;
+    const fast = fastUntilRef.current > Date.now() || hasLiveRun(runsRef.current);
+    timerRef.current = window.setTimeout(() => {
+      if (document.visibilityState === 'visible') void loadRef.current();
+      else schedule();
+    }, pollDelayMs(fast, failuresRef.current));
+  }, []);
+
+  const loadSeq = useRef(0);
   const loadAll = useCallback(async () => {
+    // A newer load started after this one: an older, slower response must not overwrite the newer list.
+    const seq = ++loadSeq.current;
     try {
       const s = await fetchAgentsSummary(sinceRef.current);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== loadSeq.current) return;
       if (s === null) { goUnavailable(); return; }
       const [feedRes, runsRes, settingsRes] = await Promise.all([
         fetchAgentsFeed({ limit: 50 }),
         fetchAgentsRuns({ archived: 'all', limit: 100 }),
         fetchAgentsSettings().catch(() => null),
       ]);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== loadSeq.current) return;
       if (feedRes === null || runsRes === null) { goUnavailable(); return; }
       availableRef.current = true;
       setAvailable(true);
       setSummary(s);
-      setSettings(settingsRes);
+      setSettings((prev) => settingsRes ?? prev);
       setFeed(feedRes.items);
+      runsRef.current = runsRes.runs;
+      failuresRef.current = 0;
       setRuns(runsRes.runs);
       setError(null);
     } catch (e) {
-      if (!mountedRef.current) return;
+      // A superseded load owns no state: its failure must not show a banner over newer data.
+      if (!mountedRef.current || seq !== loadSeq.current) return;
+      failuresRef.current += 1;
       setError(e instanceof Error ? e.message : 'Could not load agents data.');
     } finally {
-      if (mountedRef.current) setLoading(false);
+      // Only the newest load re-arms the timer, otherwise overlapping loads keep superseding each other.
+      if (mountedRef.current && seq === loadSeq.current) { setLoading(false); schedule(); }
     }
-  }, [goUnavailable]);
+  }, [goUnavailable, schedule]);
+  loadRef.current = loadAll;
 
   const refreshSummary = useCallback(async () => {
     try {
@@ -248,18 +286,42 @@ export function useAgentsBackend(): AgentsBackendState {
         void loadAll();
       }
     };
-    const timer = window.setInterval(tick, SUMMARY_POLL_MS);
     const onHide = () => { if (availableRef.current) writeSeenAt(); };
     document.addEventListener('visibilitychange', tick);
     window.addEventListener('pagehide', onHide);
     return () => {
       mountedRef.current = false;
-      window.clearInterval(timer);
+      window.clearTimeout(timerRef.current);
       document.removeEventListener('visibilitychange', tick);
       window.removeEventListener('pagehide', onHide);
       onHide();
     };
   }, [loadAll]);
+
+  // Why a queued run waits: read from the run detail, queued rows only, at most REASON_MAX_PER_PASS per list refresh, each re-read no sooner than REASON_TTL_MS.
+  useEffect(() => {
+    const queued = runs.filter((r) => r.state === 'queued' && !r.archived).map((r) => r.id);
+    const cache = reasonCache.current;
+    for (const id of [...cache.keys()]) if (!queued.includes(id)) cache.delete(id);
+    const now = Date.now();
+    const due = queued.filter((id) => { const c = cache.get(id); return !c || now - c.at >= REASON_TTL_MS; }).slice(0, REASON_MAX_PER_PASS);
+    const publish = () => {
+      const next: Record<string, QueuedReason> = {};
+      for (const r of runsRef.current) { const c = r.state === 'queued' ? cache.get(r.id) : undefined; if (c?.reason) next[r.id] = c.reason; }
+      setQueuedReasons((prev) => {
+        const pk = Object.keys(prev), nk = Object.keys(next);
+        return pk.length === nk.length && nk.every((k) => prev[k] === next[k]) ? prev : next;
+      });
+    };
+    publish();
+    if (due.length === 0) return;
+    due.forEach((id) => cache.set(id, { at: now, reason: cache.get(id)?.reason ?? null }));
+    void Promise.all(due.map(async (id) => {
+      let reason: QueuedReason | null = cache.get(id)?.reason ?? null;
+      try { reason = await fetchRunReason(id); } catch { /* the reason is optional: keep the last known one */ }
+      cache.set(id, { at: Date.now(), reason });
+    })).then(() => { if (mountedRef.current) publish(); });
+  }, [runs]);
 
   const decideApproval = useCallback(
     async (approvalId: string, choice: 'approve' | 'reject'): Promise<ApprovalState> => {
@@ -317,6 +379,7 @@ export function useAgentsBackend(): AgentsBackendState {
 
   const startBrief = useCallback(async () => {
     const res = await startBriefRun();
+    fastUntilRef.current = Date.now() + POLL_FAST_AFTER_RUN_MS;
     await loadAll();
     return res;
   }, [loadAll]);
@@ -337,7 +400,7 @@ export function useAgentsBackend(): AgentsBackendState {
   }, [loadAll]);
 
   return {
-    available, loading, error, summary, settings, feed, runs,
+    available, loading, error, summary, settings, feed, runs, queuedReasons,
     refresh: loadAll, decideApproval, markRead, dismissFeed, cancelRun, archiveRun, startBrief, setPaused, stopAll,
   };
 }

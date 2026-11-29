@@ -320,6 +320,8 @@ export const WORKSPACE: WorkspaceFile[] = [
 export interface AgentTask {
   id: string; title: string; channel: string; state: TaskState; elapsed: string;
   bucket: 'today' | 'earlier' | 'needs-you' | 'active' | 'finished'; archived?: boolean;
+  /** Why a queued run waits (live runs only). */
+  reason?: 'busy' | 'no-model';
 }
 
 export const TASKS: AgentTask[] = [

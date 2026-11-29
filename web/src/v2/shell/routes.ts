@@ -10,6 +10,12 @@ function read(): Surface {
   return (SURFACES as readonly string[]).includes(id) ? (id as Surface) : 'chat';
 }
 
+/** True when the address names something that is not a surface (an old bookmark such as `#/vault`). */
+export function hashIsUnknownSurface(): boolean {
+  const id = window.location.hash.replace(/^#\/?/, '').split('/')[0];
+  return id !== '' && !(SURFACES as readonly string[]).includes(id);
+}
+
 export function useSurface(): Surface {
   return useSyncExternalStore(
     (onChange) => {

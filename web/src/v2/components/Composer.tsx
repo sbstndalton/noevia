@@ -9,6 +9,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { ModelPicker } from './ModelPicker';
 import type { Project } from '../../types';
 import { composerKeyAction, sendHint, useAccountPreferences } from '../../user-preferences';
+import { useShowUnfinished } from '../lib/unfinished';
+import { useShell } from '../shell/shell-context';
 
 interface Props {
   placeholder?: string;
@@ -35,6 +37,8 @@ export function Composer({ placeholder = 'Reply to Noevia…', onSend, topBar, c
   const [text, setText] = useState('');
   const [web, setWeb] = usePref('webSearch', false);
   const { sendKey } = useAccountPreferences();
+  const unfinished = useShowUnfinished();
+  const { openSettings } = useShell();
   const send = () => {
     const t = text.trim();
     if (!t || streaming) return;
@@ -72,13 +76,20 @@ export function Composer({ placeholder = 'Reply to Noevia…', onSend, topBar, c
               <Button variant="ghost" size="icon-sm" aria-label="Add"><Plus strokeWidth={1.75} /></Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start">
-              {/* Attachments are not wired in v2 yet: shown disabled so nothing here is a dead click. */}
-              <DropdownMenuItem disabled title="Attach files in the classic chat for now"><Paperclip /> Add files</DropdownMenuItem>
-              <DropdownMenuItem disabled title="Not available in v2 yet"><FolderOpen /> Project context</DropdownMenuItem>
-              <DropdownMenuItem disabled title="Not available in v2 yet"><FileText /> From the vault</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => go('agents', 'access')}><Wrench /> Tools</DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => go('agents', 'access')}><Plug /> Connectors (MCP)…</DropdownMenuItem>
+              {unfinished ? (
+                <>
+                  {/* Attachments are not wired in v2 yet: shown disabled so nothing here is a dead click. */}
+                  <DropdownMenuItem disabled title="Attach files in the classic chat for now"><Paperclip /> Add files</DropdownMenuItem>
+                  <DropdownMenuItem disabled title="Not available in v2 yet"><FolderOpen /> Project context</DropdownMenuItem>
+                  <DropdownMenuItem disabled title="Not available in v2 yet"><FileText /> From the vault</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => go('agents', 'access')}><Wrench /> Tools</DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => go('agents', 'access')}><Plug /> Connectors (MCP)…</DropdownMenuItem>
+                </>
+              ) : (
+                // Normal view: only what works. Storage, ChatGPT and providers are managed in Settings.
+                <DropdownMenuItem onSelect={() => openSettings('Integrations')}><Plug /> Tools and connections</DropdownMenuItem>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
           {showWebSearch && (

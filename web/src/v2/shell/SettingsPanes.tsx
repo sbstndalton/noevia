@@ -14,6 +14,7 @@ import { invalidateReasoningSettings } from '../../model-reads';
 import { modelDisplayName } from '../../model-display-name';
 import type { ChatGptStatus, InstalledModel, Provider } from '../../types';
 import { useSession } from '../data/session';
+import { useUnfinishedSetting } from '../lib/unfinished';
 import { NOTIFICATION_EVENTS, savePreferences, useAccountPreferences, type NotificationEvent } from '../../user-preferences';
 import { notificationsEnabled, setNotificationsEnabled } from '../../components/notifications/notify';
 
@@ -173,6 +174,33 @@ export function AccountPane() {
   );
 }
 
+/** Google Drive and Nextcloud as the server reports them (GET /api/connectors); connecting stays in the classic Connectors page. */
+export interface ConnectorStatus { id: string; name: string; state: string; account: string | null }
+const CONNECTOR_STATE: Record<string, string> = { connected: 'Connected', pending: 'Waiting for sign-in', error: 'Needs attention', disconnected: 'Not connected', 'not-configured': 'Not available on this server' };
+export const fetchConnectorStatus = (): Promise<ConnectorStatus[]> => apiFetch('/api/connectors').then(async (r) => {
+  if (!r.ok) throw new Error('Connectors are not available right now.');
+  const v = (await r.json().catch(() => ({}))) as { connectors?: Record<string, unknown>[] };
+  return (Array.isArray(v.connectors) ? v.connectors : []).map((c) => ({
+    id: String(c.id ?? ''), name: String(c.name ?? c.id ?? ''), state: String(c.state ?? ''),
+    account: typeof c.email === 'string' ? c.email : typeof c.account === 'string' ? c.account : null,
+  })).filter((c) => c.id);
+});
+
+export function ConnectorsSection() {
+  const [connectors, , error] = useLoad<ConnectorStatus[]>(fetchConnectorStatus);
+  return (
+    <Section title="Google Drive and Nextcloud" hint="What Noevia can reach on your behalf.">
+      {error && <p className="text-xs text-danger">{error}</p>}
+      {!error && !connectors && <p className="text-xs text-fg-subtle">Loading…</p>}
+      {connectors?.length === 0 && <p className="text-xs text-fg-subtle">No connectors on this server.</p>}
+      {connectors?.map((c) => (
+        <Row key={c.id} label={c.name} hint={c.account ?? undefined}><span className={cn('text-xs', c.state === 'connected' ? 'text-success' : c.state === 'error' ? 'text-warning' : 'text-fg-subtle')}>{CONNECTOR_STATE[c.state] ?? c.state}</span></Row>
+      ))}
+      <ClassicLink to="/customise/connectors">Connect or change them on the classic page</ClassicLink>
+    </Section>
+  );
+}
+
 export function IntegrationsPane() {
   const [storage, , storageError] = useLoad<StorageConnection>(fetchStorage);
   const [tick, setTick] = useState(0);
@@ -188,6 +216,7 @@ export function IntegrationsPane() {
         </Row>
         <ClassicLink to="/settings/diary">Change storage on the classic page</ClassicLink>
       </Section>
+      <ConnectorsSection />
       <Section title="ChatGPT subscription" hint="Use your ChatGPT plan as a cloud model provider.">
         <Row label={chatgpt?.state === 'connected' ? 'Connected' : chatgpt ? 'Not connected' : 'Loading…'} hint={chatgpt?.account?.email ?? undefined}>
           {chatgpt?.state === 'connected'
@@ -307,5 +336,17 @@ export function EnginePane() {
       </Section>
       {status && <p role="status" className="text-xs text-fg-muted">{status}</p>}
     </>
+  );
+}
+
+/** Advanced: the one switch that brings back the parts that are not connected yet (administrators only; off by default). */
+export function AdvancedPane() {
+  const [on, setOn] = useUnfinishedSetting();
+  return (
+    <Section title="Unfinished features" hint="For testing the parts of Noevia that are not connected yet.">
+      <Row label="Show unfinished features" hint="Shows previews with sample data (marked Sample or Preview): the Agents composer and access rules, the Diary preview, Vault notes and more. Off keeps only what works.">
+        <Switch aria-label="Show unfinished features" checked={on} onCheckedChange={setOn} />
+      </Row>
+    </Section>
   );
 }

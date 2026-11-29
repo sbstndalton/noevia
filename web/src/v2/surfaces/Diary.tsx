@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { plainError } from '../lib/errors';
 import { CalendarDays, Lock } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
@@ -8,6 +9,10 @@ import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popove
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { DIARY_MONTHS } from '../data/mock';
+import { useShowUnfinished } from '../lib/unfinished';
+import { fetchDiaryMonth, fetchDiarySource } from '../../api';
+import { splitDays } from '../../diary-data';
+import { MarkdownPreview } from '../../components/DiaryModal';
 
 const PROMPTS = ['How was today?', 'Something I\'m grateful for', 'What\'s on my mind'];
 const ENTRY_DAYS = new Set([3, 7, 11, 14, 19, 22, 25, 27]);
@@ -47,8 +52,78 @@ function MiniCalendar({ selectedDay, onSelectDay }: { selectedDay: number; onSel
   );
 }
 
-/** Diary: its own calm register. No model chip, no tool rows, no agent chrome; explicit Save. */
+/**
+ * The normal view: what the Diary can really do in v2 today is read. The months come from the server
+ * (GET /api/diary/source) and each month's text from GET /api/diary/today?month=; nothing is invented,
+ * and writing stays in the classic Diary until v2 can save an entry.
+ */
+function DiaryReader() {
+  const [months, setMonths] = useState<{ id: string; label: string }[] | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [days, setDays] = useState<[string, string][] | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let live = true;
+    fetchDiarySource().then((r) => {
+      if (!live) return;
+      const rows = [...new Map(r.months.map((m) => [m.id, m])).values()].sort((a, b) => b.id.localeCompare(a.id));
+      setMonths(rows);
+      setOpen((cur) => cur ?? rows[0]?.id ?? null);
+    }).catch((e: unknown) => { if (live) setError(plainError(e, 'Could not read your Diary right now.')); });
+    return () => { live = false; };
+  }, []);
+  useEffect(() => {
+    if (!open) { setDays(null); return; }
+    let live = true;
+    setDays(null);
+    setError('');
+    fetchDiaryMonth(open)
+      .then((c) => { if (live) setDays(Object.entries(splitDays(c.todayLog ?? '')).sort((a, b) => b[0].localeCompare(a[0]))); })
+      .catch((e: unknown) => { if (live) setError(plainError(e, 'Could not read that month right now.')); });
+    return () => { live = false; };
+  }, [open]);
+  return (
+    <SurfaceLayout title="Diary">
+      <Column width="diary" className="flex flex-col gap-6 py-12">
+        <div className="flex flex-col gap-1">
+          <span className="mb-2 flex items-center gap-2 text-xs text-fg-subtle"><NoeviaMark tone="mono" className="size-4" />Private journal</span>
+          <h1 className="font-display font-display-greeting text-display">Diary</h1>
+          <p className="text-base text-fg-muted">Read what you have written. Writing a new entry is in the classic Diary for now.</p>
+        </div>
+        <Button asChild className="self-start"><a href="/diary">Open the Diary in classic Noevia</a></Button>
+        {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+        {!error && months === null && <p className="text-sm text-fg-subtle">Reading your Diary…</p>}
+        {months?.length === 0 && <p className="text-sm text-fg-subtle">No Diary entries yet.</p>}
+        {months && months.length > 0 && (
+          <div role="radiogroup" aria-label="Month" className="flex flex-wrap gap-1.5">
+            {months.map((m) => (
+              <button key={m.id} type="button" role="radio" aria-checked={open === m.id} onClick={() => setOpen(m.id)}
+                className={cn('inline-flex h-7 items-center rounded-full border px-3 text-xs transition-colors duration-instant', open === m.id ? 'border-transparent bg-selected font-medium text-fg' : 'border-border text-fg-muted hover:border-border-strong hover:text-fg')}>
+                {m.label}
+              </button>
+            ))}
+          </div>
+        )}
+        {open && days === null && !error && <p className="text-sm text-fg-subtle">Reading that month…</p>}
+        {days?.length === 0 && <p className="text-sm text-fg-subtle">Nothing written in this month.</p>}
+        {days?.map(([day, text]) => (
+          <article key={day} className="flex flex-col gap-1.5 border-t border-border pt-4">
+            <h2 className="text-sm font-medium text-fg-muted">{day}</h2>
+            <div className="break-words text-prose text-fg"><MarkdownPreview text={text} /></div>
+          </article>
+        ))}
+      </Column>
+    </SurfaceLayout>
+  );
+}
+
+/** Diary: the preview (sample calendar, no saving). Shown only with "Show unfinished features". */
 export function DiarySurface() {
+  return useShowUnfinished() ? <DiaryPreview /> : <DiaryReader />;
+}
+
+/** Diary preview: its own calm register. No model chip, no tool rows, no agent chrome; explicit Save. */
+function DiaryPreview() {
   const today = new Date();
   const [selectedDay, setSelectedDay] = useState(today.getDate());
   const [text, setText] = useState('');

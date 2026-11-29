@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowDown, ArrowUpRight, Check, ChevronLeft, ChevronRight, Copy, Pencil, Play, RotateCcw, Server, UtensilsCrossed, Wifi, Wrench, type LucideIcon,
+  ArrowDown, ArrowUpRight, CalendarDays, Check, ChevronLeft, ChevronRight, Copy, Lightbulb, Pencil, PenLine, Play, RotateCcw, Server, UtensilsCrossed, Wifi, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Composer } from '../components/Composer';
@@ -14,6 +14,7 @@ import { go, useSubroute } from '../shell/routes';
 import { useShell } from '../shell/shell-context';
 import { SUGGESTIONS } from '../data/mock';
 import { useSession } from '../data/session';
+import { useShowUnfinished } from '../lib/unfinished';
 import { useWorkspace } from '../data/workspace';
 import { uid, useChat } from '../data/use-chat';
 import { peekProjectChat, takeProjectChat } from '../data/new-chat';
@@ -24,7 +25,16 @@ import { sourceChips } from '../../source-chips';
 import { GenUi, type UiEvent } from '../genui/Renderer';
 import type { Message, Project, ToolCallView } from '../../types';
 
-const SUGGESTION_ICON: Record<(typeof SUGGESTIONS)[number]['icon'], LucideIcon> = { lab: Server, plan: UtensilsCrossed, fix: Wifi };
+const SUGGESTION_ICON: Record<(typeof SUGGESTIONS)[number]['icon'] | 'explain' | 'write' | 'week', LucideIcon> = {
+  lab: Server, plan: UtensilsCrossed, fix: Wifi, explain: Lightbulb, write: PenLine, week: CalendarDays,
+};
+
+/** What a new person sees on the chat home: generic starters. The sample rows about one person's HomeLab, meals and Wi-Fi (data/mock.ts) come back only with "Show unfinished features". */
+export const STARTERS: { id: string; icon: 'explain' | 'write' | 'week'; text: string }[] = [
+  { id: 's1', icon: 'explain', text: 'Explain something simply' },
+  { id: 's2', icon: 'write', text: 'Help me write a message' },
+  { id: 's3', icon: 'week', text: 'Plan my week' },
+];
 
 function greeting(name: string) {
   const h = new Date().getHours();
@@ -136,6 +146,7 @@ function AssistantMessage({ m, prev, last, chat, project }: { m: Message; prev?:
   const live = last && chat.streaming;
   const cutOff = !live && last && (m.interrupted || m.stopped);
   const answers = answerCount(prev);
+  const unfinished = useShowUnfinished();
   return (
     <div className="group flex flex-col gap-2" data-role="assistant">
       {m.reasoning && <ThinkingPanel m={m} live={live} />}
@@ -158,7 +169,9 @@ function AssistantMessage({ m, prev, last, chat, project }: { m: Message; prev?:
       )}
       {live && !m.content && !m.reasoning && <p className="text-sm text-fg-subtle animate-pulse">{m.processingStatus || 'Waiting for the model…'}</p>}
       {m.content && (m.error ? <div className="whitespace-pre-wrap break-words text-prose text-fg">{m.content}</div> : <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={m.content} autolink /></div>)}
-      {m.ui && !m.error && <GenUi uiId={m.ui.uiId} spec={m.ui.spec} fallback={m.content ? undefined : 'The assistant sent an interactive component that could not be shown.'} onEvent={onUiEvent} />}
+      {/* The cards are a front-end preview: a click is not sent to the assistant yet (POST /api/chat/ui-events), so the normal view does not offer them. */}
+      {m.ui && !m.error && !unfinished && !m.content && <p className="text-sm text-fg-muted">The assistant sent an interactive component that is not available yet.</p>}
+      {m.ui && !m.error && unfinished && <GenUi uiId={m.ui.uiId} spec={m.ui.spec} fallback={m.content ? undefined : 'The assistant sent an interactive component that could not be shown.'} onEvent={onUiEvent} />}
       {project && !m.error && m.sources && m.sources.length > 0 && (
         <div role="group" aria-label="Sources" className="flex flex-wrap items-center gap-1.5 text-xs text-fg-subtle">
           <span aria-hidden>Sources</span>
@@ -237,7 +250,9 @@ export function ChatSurface() {
   useEffect(() => { const s = takeProjectChat(chatId); if (s) void sendRef.current(s.text); }, [chatId]);
   const project = projects.find((p) => p.id === row?.projectId) ?? null;
   // The top bar has no centre slot on phones, so the segment stays under the composer there.
-  const segmentInTopbar = layout.modeSwitch === 'topbar' && !isMobile;
+  // The Chat | Agent segment is only a link to Agents, not a mode: it belongs to the unfinished features.
+  const unfinished = useShowUnfinished();
+  const segmentInTopbar = unfinished && layout.modeSwitch === 'topbar' && !isMobile;
   const { messages } = chat;
 
   const viewport = useRef<HTMLDivElement>(null);
@@ -289,9 +304,9 @@ export function ChatSurface() {
               <NoeviaMark className="size-9 text-fg" />
               <h1 className="-mt-2 text-center text-balance font-display font-display-greeting text-display text-fg">{greeting(user.displayName || user.username)}</h1>
               <Composer placeholder="How can I help you today?" onSend={send} project={project} />
-              {layout.modeSwitch !== 'hidden' && !segmentInTopbar && <ModeSegment />}
+              {unfinished && layout.modeSwitch !== 'hidden' && !segmentInTopbar && <ModeSegment />}
               {layout.suggestions === 'show' && <ul aria-label="Suggestions" className="flex w-full flex-col gap-0.5 px-1 pt-2">
-                {SUGGESTIONS.map((g) => {
+                {(unfinished ? SUGGESTIONS : STARTERS).map((g) => {
                   const Icon = SUGGESTION_ICON[g.icon];
                   return (
                     <li key={g.id}>

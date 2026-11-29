@@ -9,7 +9,10 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from '../components
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
 import { ScrollArea } from '../components/ui/scroll-area';
 import { AccountRow, RAIL_SEARCH_EVENT, Rail, RailSections, SURFACE_META } from './Rail';
-import { go, useSurface, type Surface } from './routes';
+import { go, hashIsUnknownSurface, useSurface, type Surface } from './routes';
+import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
+import { useNavFacts } from './nav-facts';
+import { useAgentsProbeSettled } from '../data/agents-availability';
 import { ShellContext, type ShellState } from './shell-context';
 import { SettingsDialog } from './SettingsDialog';
 import { DEFAULT_APPEARANCE, useTheme } from './theme';
@@ -35,7 +38,21 @@ function SurfaceView({ surface }: { surface: Surface }) {
 
 export function AppShell() {
   useRadioGroupKeys();
-  const surface = useSurface();
+  const facts = useNavFacts();
+  // A surface with nothing real behind it (deep link, old bookmark, switch turned off) falls back to Chat.
+  const urlSurface = useSurface();
+  const surface = resolveSurface(urlSurface, facts);
+  const probed = useAgentsProbeSettled();
+  // Keep the address honest too: `#/agents/tasks` would otherwise open Chat with a chat id of "tasks".
+  useEffect(() => {
+    if ((urlSurface !== surface && (urlSurface !== 'agents' || probed)) || hashIsUnknownSurface()) window.location.replace('#/chat');
+  }, [urlSurface, surface, probed]);
+  // Pasting an unknown address (#/vault) into an open tab changes the hash without changing the surface.
+  useEffect(() => {
+    const fix = () => { if (hashIsUnknownSurface()) window.location.replace('#/chat'); };
+    window.addEventListener('hashchange', fix);
+    return () => window.removeEventListener('hashchange', fix);
+  }, []);
   const isMobile = useIsMobile();
   const isTablet = useIsTablet();
   const keyboardOpen = useKeyboardOpen();
@@ -45,6 +62,7 @@ export function AppShell() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsCategory, setSettingsCategory] = useState<string | undefined>(undefined);
   const layoutState = useLayout();
   const { layout } = layoutState;
 
@@ -100,7 +118,7 @@ export function AppShell() {
     inspectorOpen: small ? smallInspector : inspectorOpen,
     setInspectorOpen: (open) => (small ? setSmallInspector(open) : setInspectorOpen(open)),
     openHistory: () => setHistoryOpen(true),
-    openSettings: () => setSettingsOpen(true),
+    openSettings: (category) => { setSettingsCategory(category); setSettingsOpen(true); },
     layout,
     setLayout: layoutState.setLayout,
   }), [isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout]);
@@ -119,11 +137,12 @@ export function AppShell() {
             />
           )}
           <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <SurfaceView key={surface} surface={surface} />
+            {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
+            {urlSurface === surface || probed ? <SurfaceView key={surface} surface={surface} /> : null}
           </main>
           {isMobile && !keyboardOpen && (
             <nav aria-label="Main" className="flex h-tabbar shrink-0 items-stretch border-t border-border bg-surface pb-safe box-content">
-              {TABS.map((s) => {
+              {TABS.filter((s) => surfaceVisible(s, facts)).map((s) => {
                 const Icon = SURFACE_META[s].icon;
                 return (
                   <button
@@ -180,7 +199,7 @@ export function AppShell() {
           </>
         )}
 
-        <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} themeState={themeState} layoutState={layoutState} onResetUi={resetUi} />
+        <SettingsDialog open={settingsOpen} category={settingsCategory} onOpenChange={(o) => { setSettingsOpen(o); if (!o) setSettingsCategory(undefined); }} themeState={themeState} layoutState={layoutState} onResetUi={resetUi} />
       </ShellContext.Provider>
     </TooltipProvider>
   );

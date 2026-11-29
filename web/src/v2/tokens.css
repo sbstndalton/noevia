@@ -388,6 +388,15 @@
   *, *::before, *::after { animation-duration: 0ms !important; transition-duration: 0ms !important; }
 }
 
+/* Settings → Appearance → Reduce motion: the same rules as the system setting, switched on by the person. */
+:root[data-motion="reduce"] {
+  --dur-instant: 0ms;
+  --dur-fast: 0ms;
+  --dur-base: 0ms;
+  --dur-sheet: 0ms;
+}
+:root[data-motion="reduce"] *, :root[data-motion="reduce"] *::before, :root[data-motion="reduce"] *::after { animation-duration: 0ms !important; transition-duration: 0ms !important; }
+
 @theme inline {
   /* Noevia names */
   --color-bg: var(--bg);

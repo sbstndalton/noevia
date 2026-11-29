@@ -86,3 +86,32 @@ test('since: only a sane past epoch-ms is sent', () => {
   assert.equal(m.sinceToSend('9999999999999', 5), undefined);
   assert.equal(m.sinceToSend('0', 5), undefined);
 });
+
+test('pollDelayMs: fast only for live runs, slow otherwise, doubles per failure, capped', () => {
+  assert.equal(m.pollDelayMs(false, 0), 30000);
+  assert.equal(m.pollDelayMs(true, 0), 4000);
+  assert.equal(m.pollDelayMs(true, 1), 8000);
+  assert.equal(m.pollDelayMs(true, 3), 32000);
+  assert.equal(m.pollDelayMs(true, 4), 60000);
+  assert.equal(m.pollDelayMs(false, 1), 60000);
+  assert.equal(m.pollDelayMs(false, 99), 60000);
+  assert.equal(m.pollDelayMs(true, -2), 4000);
+});
+
+test('hasLiveRun: queued/running count, archived and finished do not', () => {
+  assert.equal(m.hasLiveRun([]), false);
+  assert.equal(m.hasLiveRun([{ state: 'done' }, { state: 'needs-input' }]), false);
+  assert.equal(m.hasLiveRun([{ state: 'done' }, { state: 'queued' }]), true);
+  assert.equal(m.hasLiveRun([{ state: 'running' }]), true);
+  assert.equal(m.hasLiveRun([{ state: 'running', archived: true }]), false);
+});
+
+test('queued reason: only busy / no-model are accepted and each has readable text', () => {
+  assert.equal(m.parseRunReason({ reason: 'busy' }), 'busy');
+  assert.equal(m.parseRunReason({ reason: 'no-model' }), 'no-model');
+  assert.equal(m.parseRunReason({ reason: null }), null);
+  assert.equal(m.parseRunReason({ reason: 'weird' }), null);
+  assert.equal(m.parseRunReason(null), null);
+  assert.equal(m.describeQueuedReason('busy'), 'waiting for a free engine');
+  assert.equal(m.describeQueuedReason('no-model'), 'waiting for a chat model to be loaded');
+});

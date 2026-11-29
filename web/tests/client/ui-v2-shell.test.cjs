@@ -240,8 +240,10 @@ test('Daily brief opens Agents → Feed and nothing in the rail links to Diary e
 test('Agents is a hub with Feed (default), Tasks, Outputs and Access sub-tabs', () => {
   const agents = fs.readFileSync(path.join(V2, 'surfaces', 'Agents.tsx'), 'utf8');
   assert.match(agents, /export const AGENT_TABS = \['feed', 'tasks', 'outputs', 'access'\] as const/);
-  assert.match(agents, /: 'feed';/, 'Feed is the default tab');
+  assert.match(agents, /: tabs\[0\];/, 'the first tab is the default: Feed with the switch on or the backend answering');
+  assert.match(agents, /unfinished \? AGENT_TABS/, 'Feed leads AGENT_TABS');
   for (const tab of ['feed', 'tasks', 'outputs', 'access']) assert.match(agents, new RegExp(`<TabsContent value="${tab}"`));
+  // The sample parts below show with "Show unfinished features" on (tests/client/v2-unfinished.test.cjs checks the off view).
   // Feed: channel pills, proactive cards, AG-UI approvals, inline harness chooser kept.
   assert.match(agents, /'Everything'/);
   assert.match(agents, /New channel/);
@@ -306,7 +308,7 @@ test('Phase 2: v2 runs on the live API (session, chat lists, transcript, stream)
 
 test('Phase 2: the rail lists Projects once (the surface row hides while the Projects section shows)', () => {
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
-  assert.match(rail, /ORDER\.filter\(\(s\) => !\(hideProjects && s === 'projects'\)\)/);
+  assert.match(rail, /ORDER\.filter\(\(s\) => !\(hideProjects && s === 'projects'\) && !\(hideChat && s === 'chat'\) && surfaceVisible\(s, facts\)\)/);
   assert.match(rail, /hideProjects=\{projectsShown\}/);
 });
 
@@ -343,7 +345,7 @@ test('Briefing Hub opens with what matters: away summary, approvals first, diff 
   assert.match(agents, /While you were away/);
   assert.match(agents, /aria-label="Needs you" role="feed"[\s\S]*aria-label="Proactive updates" role="feed"/);
   assert.match(agents, /\{item\.diff && <DiffBlock diff=\{item\.diff\} \/>\}/);
-  assert.match(agents, /\{item\.browser && <Button[^>]*>.*Open in Remote Browser/, 'remote browser only where it is needed');
+  assert.match(agents, /\{item\.browser && onBrowser && <Button[^>]*>.*Open in Remote Browser/, 'remote browser only where it is needed (and only with the switch on)');
   assert.match(agents, /Open the gate/);
   const mock = fs.readFileSync(path.join(V2, 'data', 'mock.ts'), 'utf8');
   assert.match(mock, /state: 'gate'/);

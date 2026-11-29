@@ -23,6 +23,8 @@ import { chatMoveTargets } from '../../chat-move';
 import { go, useSubroute, useSurface, type Surface } from './routes';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { visibleRailSections, type RailEntry } from './layout-model';
+import { quickActionVisible, surfaceVisible, type QuickActionId } from '../lib/unfinished-model';
+import { useNavFacts } from './nav-facts';
 
 export const SURFACE_META: Record<Surface, { label: string; icon: LucideIcon }> = {
   chat: { label: 'Chat', icon: MessageCircle },
@@ -70,29 +72,31 @@ function RailRow({
  * The brief is the always-on agent's briefing in Agents → Feed; Diary stays a personal journal and
  * nothing here links to it.
  */
-const TOP_ACTIONS: { id: string; label: string; icon: LucideIcon; to: Surface; sub?: string }[] = [
+const TOP_ACTIONS: { id: QuickActionId; label: string; icon: LucideIcon; to: Surface; sub?: string }[] = [
   { id: 'new', label: 'New chat', icon: SquarePen, to: 'chat' },
   { id: 'scheduled', label: 'Scheduled', icon: Clock, to: 'agents', sub: 'tasks' },
   { id: 'brief', label: 'Daily brief', icon: Sun, to: 'agents', sub: 'feed' },
 ];
 
 function QuickActions({ collapsed, nav }: { collapsed: boolean; nav: Nav }) {
+  const facts = useNavFacts();
   return (
     <section aria-label="Quick actions" className="flex flex-col gap-0.5">
-      {TOP_ACTIONS.map((a) => (
+      {TOP_ACTIONS.filter((a) => quickActionVisible(a.id, facts)).map((a) => (
         <RailRow key={a.id} icon={a.icon} label={a.label} collapsed={collapsed} onClick={() => nav(a.to, a.sub)} />
       ))}
     </section>
   );
 }
 
-function Surfaces({ surface, collapsed, nav, hideProjects }: { surface: Surface; collapsed: boolean; nav: (s: Surface) => void; hideProjects: boolean }) {
+function Surfaces({ surface, collapsed, nav, hideProjects, hideChat }: { surface: Surface; collapsed: boolean; nav: Nav; hideProjects: boolean; hideChat: boolean }) {
   const { needsYou } = useActiveTasks();
   const stats = useEngineStats();
   const busy = !!stats?.up && (stats.gpuPercent ?? 0) >= 20;
+  const facts = useNavFacts();
   return (
     <section aria-label="Surfaces" className="flex flex-col gap-0.5">
-      {ORDER.filter((s) => !(hideProjects && s === 'projects')).map((s) => (
+      {ORDER.filter((s) => !(hideProjects && s === 'projects') && !(hideChat && s === 'chat') && surfaceVisible(s, facts)).map((s) => (
         <RailRow
           key={s}
           icon={SURFACE_META[s].icon}
@@ -125,7 +129,7 @@ function SectionLabel({ children, trailing }: { children: ReactNode; trailing?: 
 const LIST_ROW = 'group flex h-row w-full min-w-0 items-center gap-2 rounded-md px-2 text-sm transition-colors duration-instant hover:bg-hover hover:text-fg';
 
 /** The one Projects entry in the rail: its heading opens the Projects surface, the rows are the person's projects. */
-function ProjectsList({ nav, active }: { nav: (s: Surface) => void; active: boolean }) {
+function ProjectsList({ nav, active }: { nav: Nav; active: boolean }) {
   const { projects } = useWorkspace();
   const shown = projects.filter((p) => !p.archived).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned)).slice(0, 8);
   return (
@@ -140,7 +144,7 @@ function ProjectsList({ nav, active }: { nav: (s: Surface) => void; active: bool
       {shown.map((p) => {
         const Icon = PROJECT_ICON[p.icon ?? ''] ?? FolderKanban;
         return (
-          <button key={p.id} type="button" onClick={() => nav('projects')} className={cn(LIST_ROW, 'pl-4 text-fg')}>
+          <button key={p.id} type="button" onClick={() => nav('projects', p.id)} className={cn(LIST_ROW, 'pl-4 text-fg')}>
             <Icon className="size-4 shrink-0 text-brand" strokeWidth={1.75} />
             <span className="flex-1 truncate text-left">{p.name}</span>
           </button>
@@ -344,12 +348,14 @@ export function RailSections({
   const nav: Nav = (s, sub) => { go(s, sub); onNavigate?.(); };
   const ids = visibleRailSections(rail, collapsed);
   const projectsShown = ids.includes('projects');
+  // "New chat" and the "Chat" row went to the same place: the row stays only when Quick actions is switched off.
+  const newChatShown = ids.includes('quick');
   return (
     <div className="flex flex-col gap-3 pb-3">
       {ids.map((id) => {
         switch (id) {
           case 'quick': return <QuickActions key={id} collapsed={collapsed} nav={nav} />;
-          case 'surfaces': return <Surfaces key={id} surface={surface} collapsed={collapsed} nav={nav} hideProjects={projectsShown} />;
+          case 'surfaces': return <Surfaces key={id} surface={surface} collapsed={collapsed} nav={nav} hideProjects={projectsShown} hideChat={newChatShown} />;
           case 'projects': return <ProjectsList key={id} nav={nav} active={surface === 'projects'} />;
           default: return <RecentsList key={id} onOpen={(chatId) => nav('chat', chatId)} />;
         }
