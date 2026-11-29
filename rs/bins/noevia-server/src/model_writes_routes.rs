@@ -17,9 +17,11 @@
 //!   `models.idle_unload` audit record.
 //!
 //! Core's write prelude drops its shared model reads (`invalidateModelReads`, which also republishes
-//! the auto-roles snapshot) before any models write; the front asks core to do the same over the
-//! auto-roles bridge (`/internal/auto-roles/invalidate`) right after the session check, as its own
-//! auto-roles write does.
+//! the auto-roles snapshot) before any models write, and drops them again in a `finally` once the
+//! write has settled, whatever its outcome and even when the client has gone (`routes/models.cjs`,
+//! #2795). The front asks core to do both over the auto-roles bridge (`/internal/auto-roles/invalidate`):
+//! the first right after the session check, as its own auto-roles write does, the second when the
+//! write's own task ends, so a read that was answered between the two is not served stale.
 //!
 //! - The preset save: the administrator check, then (core `routes/models.cjs`) 404 without a
 //!   llama.cpp manager, the body read as core's `readJson` uncaught there (413 `Request exceeds size
@@ -149,6 +151,38 @@ pub async fn serve(
     let native_budget = crate::inference_budget::is_native(app.config.inference_budget.as_ref());
     // routes/models.cjs's prelude, before the administrator check and whatever the outcome.
     // Under NOEVIA_RUST_INFERENCE_BUDGET=1 the front runs without Node bridges.
+    invalidate_reads(app, native_budget).await;
+    // The write runs on its own task, with the second drop of core's reads after it (core's `finally`,
+    // #2795): a client that leaves strands neither the write nor that drop.
+    let (task_app, actor) = (Arc::clone(app), id.user.id.clone());
+    let work = tokio::spawn(async move {
+        let out = write(
+            &task_app,
+            conn,
+            parts,
+            body,
+            path,
+            admin,
+            actor,
+            native_budget,
+        )
+        .await;
+        invalidate_reads(&task_app, native_budget).await;
+        out
+    });
+    match work.await {
+        Ok(out) => out,
+        // A panic in the write: core's answer to a throw.
+        Err(_) => answer(
+            500,
+            &JValue::obj([("error", JValue::from("Internal error"))]),
+        ),
+    }
+}
+
+/// Asks core to drop its shared model reads (`invalidateModelReads`), as its models routes do before and after a
+/// write. Not asked under `NOEVIA_RUST_INFERENCE_BUDGET=1`, where there may be no core.
+async fn invalidate_reads(app: &Arc<App>, native_budget: bool) {
     if !native_budget {
         let _ = app
             .config
@@ -160,11 +194,30 @@ pub async fn serve(
             )
             .await;
     }
+}
+
+/// The write itself, after the session check and core's first drop of its reads.
+#[allow(clippy::too_many_arguments)]
+async fn write(
+    app: &Arc<App>,
+    conn: crate::serve::Conn,
+    parts: axum::http::request::Parts,
+    body: Body,
+    path: String,
+    admin: bool,
+    actor: String,
+    native_budget: bool,
+) -> Response<Body> {
     if path == PRESET {
         if !admin {
             return answer(403, &model_writes::body::administrator_required());
         }
         return preset(app, conn, parts, body).await;
+    }
+    // core answers a member's 403 in its prelude, before `readJson` (routes/models.cjs): the body is not read for
+    // one (#2795). The checks in model-writes' `put`s still hold the same answer.
+    if !admin {
+        return answer(403, &model_writes::body::administrator_required());
     }
     // readBody's limit, one byte over to tell "too large" apart.
     let bytes = axum::body::to_bytes(body, model_writes::body::LIMIT + 1)
@@ -198,7 +251,7 @@ pub async fn serve(
             return forward(bytes).await;
         };
         if let Some(n) = put.save {
-            let (store, actor) = (Arc::clone(app), id.user.id.clone());
+            let (store, actor) = (Arc::clone(app), actor.clone());
             let saved = tokio::task::spawn_blocking(move || {
                 store.writes.writer()?.write(|tx| {
                     tx.set_inference_budget(
@@ -232,7 +285,7 @@ pub async fn serve(
         }
         return answer(404, &idle::unavailable());
     };
-    let (app2, actor) = (Arc::clone(app), id.user.id.clone());
+    let app2 = Arc::clone(app);
     let rt = tokio::runtime::Handle::current();
     let body = within.map(<[u8]>::to_vec);
     let work = tokio::task::spawn_blocking(move || {
@@ -400,6 +453,36 @@ fn refusal_of(outcome: &crate::model_maint::reload::Outcome) -> idle::HoldRefusa
     }
 }
 
+/// The idle-unload request to the model manager: its JSON type, the token header (marked sensitive, so no log or
+/// debug print of the request shows it, as model_maint/ini.rs does, #2795) and the body.
+fn manager_request(
+    client: &reqwest::Client,
+    method: &str,
+    url: &str,
+    token: Option<&str>,
+    body: Option<String>,
+) -> reqwest::RequestBuilder {
+    let mut req = match method {
+        "PUT" => client.put(url),
+        _ => client.get(url),
+    }
+    .header("Content-Type", "application/json");
+    if let Some(token) = token {
+        req = match reqwest::header::HeaderValue::from_str(token) {
+            Ok(mut value) => {
+                value.set_sensitive(true);
+                req.header("X-Model-Loader-Token", value)
+            }
+            // A token that is not a header value: the request fails to build, as before.
+            Err(_) => req.header("X-Model-Loader-Token", token),
+        };
+    }
+    if let Some(b) = body {
+        req = req.body(b);
+    }
+    req
+}
+
 impl FrontIdle {
     async fn call(&self, method: &str, body: Option<String>) -> Option<idle::Reply> {
         let client = reqwest::Client::builder()
@@ -409,17 +492,13 @@ impl FrontIdle {
             .build()
             .ok()?;
         let url = format!("{}{}", self.base, idle::MANAGER_PATH);
-        let mut req = match method {
-            "PUT" => client.put(&url),
-            _ => client.get(&url),
-        }
-        .header("Content-Type", "application/json");
-        if let Some(token) = &self.app.config.model_writes.loader_token {
-            req = req.header("X-Model-Loader-Token", token);
-        }
-        if let Some(b) = body {
-            req = req.body(b);
-        }
+        let req = manager_request(
+            &client,
+            method,
+            &url,
+            self.app.config.model_writes.loader_token.as_deref(),
+            body,
+        );
         let res = req.send().await.ok()?;
         // fetch with `redirect: 'error'` throws on a redirect.
         if res.status().is_redirection() {
@@ -582,6 +661,29 @@ mod tests {
         let uri: axum::http::Uri = "/api/models/x/.../pull".parse().unwrap_or_default();
         let at = crate::identity::whatwg_pathname_of(&uri).unwrap_or_default();
         assert!(!on.answers(&Method::POST, &at), "{at}");
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_loader_token_header_is_sensitive() {
+        let client = reqwest::Client::new();
+        let url = "http://qa-loader.invalid/api/v1/idle-unload";
+        for method in ["GET", "PUT"] {
+            let req = manager_request(&client, method, url, Some("qa-secret-token"), None)
+                .build()
+                .unwrap();
+            let token = req.headers().get("x-model-loader-token").unwrap();
+            assert_eq!(token, "qa-secret-token");
+            assert!(token.is_sensitive(), "{method}: the token header is logged");
+            assert!(
+                !format!("{:?}", req.headers()).contains("qa-secret-token"),
+                "{method}"
+            );
+            let plain = manager_request(&client, method, url, None, None)
+                .build()
+                .unwrap();
+            assert!(plain.headers().get("x-model-loader-token").is_none());
+        }
     }
 
     #[test]
