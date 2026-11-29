@@ -233,7 +233,9 @@ impl FrontDeps {
     pub(crate) async fn restore_apply(&self, key: &str) -> Option<bool> {
         let (revision, before) = self.apply_restores.lock().ok()?.get(key).cloned()?;
         let restored = async {
-            if snapshot_of(&self.maint).1 == revision {
+            // #2794: an unreadable models.ini is not "someone else changed it": report not restored
+            // so the repair is retried.
+            if read_revision_of(&self.maint).ok()? == revision {
                 let candidate = JValue::obj([
                     ("baseRevision", JValue::from(revision.as_str())),
                     ("text", JValue::from(before.as_str())),
@@ -425,6 +427,16 @@ fn presets_get_of(maint: &Maint, model: &str) -> JValue {
 }
 
 /// `presets.snapshot()`: `(text, revision)`.
+/// models.ini's revision (empty when this host has no store); `Err` when the file cannot be read (#2794).
+fn read_revision_of(maint: &Maint) -> Result<String, ()> {
+    match maint.ini.as_ref() {
+        None => Ok(String::new()),
+        Some(ini) => blocking(|| ini.snapshot())
+            .map(|s| s.revision)
+            .map_err(|_| ()),
+    }
+}
+
 fn snapshot_of(maint: &Maint) -> (String, String) {
     match maint
         .ini

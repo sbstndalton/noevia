@@ -24,7 +24,7 @@ export const EN_GB_MODELS = {
   'mm.delete.reindexStarted': "Re-indexing for {model} has started. Delete again once the switch is finished.",
   'mm.assign.title': "What each service uses",
   'mm.assign.intro': "The model behind each part of noevia. Change one here; your models are listed below.",
-  'mm.assign.readOnly': "Only an administrator can change these.",
+  'mm.assign.memberNote': "The model behind each part of noevia. The Fast, Smart, Code, Vision and Creative rows are your own routing; change them under Routing. Only an administrator can change the other rows.",
   'mm.assign.svc.embedding': "Embedding",
   'mm.assign.svc.reranker': "Reranker",
   'mm.assign.svc.decision': "Decision",

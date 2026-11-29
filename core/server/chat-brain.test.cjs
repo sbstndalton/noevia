@@ -432,3 +432,11 @@ test('builder: a failed reply (its partial text) is not part of the transcript t
   assert.deepEqual([empty.ok, empty.reason], [false, 'empty']);
   assert.equal(only.calls.length, 0);
 });
+
+test('#2870: a brain deadline past the timer maximum (or Infinity) waits, instead of firing a deadline fallback at once', async () => {
+  for (const deadlineMs of [() => Infinity, () => 3_000_000_000]) {
+    const { b } = builder({ deadlineMs, complete: () => new Promise((resolve) => setTimeout(() => resolve(JSON.stringify(good())), 60)) });
+    const r = await b.build({ chat: { id: 'c1' }, history });
+    assert.equal(r.ok, true, JSON.stringify(r));
+  }
+});

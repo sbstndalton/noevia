@@ -60,11 +60,16 @@ try { usersStat = fs.lstatSync(usersDir); } catch (e) { if (e.code !== 'ENOENT')
 if (usersStat) {
   if (!usersStat.isDirectory()) busy('users-not-a-directory');
   let entries;
-  try { entries = fs.readdirSync(usersDir, { withFileTypes: true }); } catch { busy('users-unreadable'); }
+  // #2922: read the names as bytes. Decoded as UTF-8, a name that is not valid UTF-8 gets U+FFFD, names a
+  // directory that does not exist, and its jobs would read as "no jobs" (the gate says idle). A name that
+  // does not survive the decoding is unknown state: busy.
+  try { entries = fs.readdirSync(usersDir, { withFileTypes: true, encoding: 'buffer' }); } catch { busy('users-unreadable'); }
   if (entries.length > cap) busy('too-many-accounts');
   for (const d of entries) {
     if (!d.isDirectory()) busy('account-not-a-directory');
-    dirs.push(path.join(usersDir, d.name));
+    const name = d.name.toString('utf8');
+    if (!Buffer.from(name, 'utf8').equals(d.name)) busy('account-not-a-directory');
+    dirs.push(path.join(usersDir, name));
   }
 }
 

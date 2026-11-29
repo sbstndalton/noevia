@@ -114,8 +114,19 @@ function filesContextRequest({ projectId, files, query, userId, attached = false
   try {
     const out = [];
     const external = [];
+    // #2994: the size is checked BEFORE any content is loaded. A file's text is at least as many bytes as
+    // characters, so once the characters alone pass the cap the request is refused: an external source
+    // (an accessor that reads its text file) is counted by its saved `chars`, never read to be measured.
+    let chars = 0;
     for (const f of files) {
       if (!f || typeof f !== 'object' || Array.isArray(f)) return null;
+      const d = Object.getOwnPropertyDescriptor(f, 'content');
+      const accessor = !!d && typeof d.get === 'function';
+      if (accessor && /^[0-9a-f]{64}$/.test(String(f.textRef)) && Number.isSafeInteger(f.chars) && f.chars >= 0) chars += f.chars;
+      else if (d && typeof d.value === 'string') chars += d.value.length;
+      if (chars > FILES_CONTEXT_MAX_BYTES) return null;
+    }
+    for (const f of files) {
       const d = Object.getOwnPropertyDescriptor(f, 'content');
       external.push(!!d && typeof d.get === 'function');
       out.push({ ...f });

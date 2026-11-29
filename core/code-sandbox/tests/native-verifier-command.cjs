@@ -5,6 +5,7 @@ const fs = require('node:fs'), assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
 const os = require('node:os'), crypto = require('node:crypto');
 const { writeTail } = require('./native-verifier-output.cjs');
+const { startEscapedDescendant } = require('./native-verifier-descendant.cjs');
 assert.equal(process.platform, 'linux', 'fixture is container-only');
 assert.equal(process.getuid(), 1003);
 assert.equal(process.getgid(), 1003);
@@ -46,13 +47,8 @@ if (mode === 'identity') {
 } else if (mode === 'tail') {
   writeTail(process.stdout).catch((error) => { console.error(error); process.exitCode = 1; });
 } else if (mode === 'detached' || mode === 'pipe') {
-  // detached requests a real new session, escaping group-only cleanup.
-  const child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
-    detached: true, stdio: mode === 'pipe' ? ['ignore', 1, 2] : 'ignore',
-  });
-  child.on('error', (e) => { throw e; });
-  child.unref();
-  console.log('ESCAPED_DESCENDANT_STARTED');
+  // detached requests a real new session, escaping group-only cleanup. The marker is printed from the spawn event.
+  startEscapedDescendant(mode, () => console.log('ESCAPED_DESCENDANT_STARTED'));
 } else if (mode === 'clone') {
   const artifact = '/qualification/clone-fixture';
   assert.equal(fs.statSync('./clone-fixture').mode & 0o111, 0o111, 'verified copy retains executable bits');

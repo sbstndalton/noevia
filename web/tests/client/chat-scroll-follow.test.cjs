@@ -50,7 +50,7 @@ test("the app's own scroll-to-bottom write never changes the follow state either
 
 test('a fresh chat (scope change) is not exercised by these pure functions, but the hook resets following=true (and its own scrollTop memory) on scope change — asserted at the source level', () => {
   const src = fs.readFileSync(path.join(__dirname, '../../src/useChatScroll.ts'), 'utf8');
-  assert.match(src, /useLayoutEffect\(\(\) => \{ following\.current = true; setAtBottom\(true\); lastWrittenScrollTop\.current = null; \}, \[scope\]\)/);
+  assert.match(src, /useLayoutEffect\(\(\) => \{ following\.current = true; awayIntent\.current = false; setAtBottom\(true\); lastWrittenScrollTop\.current = null; \}, \[scope\]\)/);
 });
 
 test('#387 (reopened): the auto-scroll effect compares the live scrollTop against its own last write, synchronously, before deciding whether to pin again — not just the async `scroll` event, which a fast enough stream can outrace', () => {
@@ -71,6 +71,6 @@ test('#387 (reopened): onScroll also records the position it just reconciled, so
 
 test('the hook exposes atBottom so a caller can render a "jump to latest" control, and follow() jumps back down', () => {
   const src = fs.readFileSync(path.join(__dirname, '../../src/useChatScroll.ts'), 'utf8');
-  assert.match(src, /return \{ scrollRef, onScroll, follow, atBottom \};/);
+  assert.match(src, /return \{ scrollRef, onScroll, onWheel, onKeyDown, follow, atBottom \};/);
   assert.match(src, /const follow = \(\) => \{/);
 });

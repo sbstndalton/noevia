@@ -5,6 +5,7 @@ import type { MouseEvent } from 'react';
 import type { ToolCallView } from '../types';
 import { useRef, useState } from 'react';
 import { decideToolApproval } from '../api';
+import { decidedApprovals } from '../stop-approvals';
 import { ShellIcon } from './ShellIcon';
 import { useT, type Translate } from '../i18n';
 import { summariseToolResult } from '../tool-result-summary';
@@ -31,10 +32,6 @@ export function toolCallRowState(call: Pick<ToolCallView, 'status' | 'result'>):
 }
 
 export const TOOL_RESULT_LIMIT = 4000;
-
-/** Approval ids this tab has already answered (#792). Ids are unique per request and the set lives
- *  only as long as the page, so it stays small; a reload settles every pending card anyway. */
-const decidedApprovals = new Set<string>();
 
 /** The page-save card is its own chunk (it carries the Coworkers strings); one retry if the chunk fails to load. */
 const PageSaveCard = lazy(() => import('./coworkers/PageSaveApproval').catch(() => import('./coworkers/PageSaveApproval')).then((m) => ({ default: m.PageSaveApproval })));

@@ -20,7 +20,7 @@ export const FR_FR_MODELS: ModelsCatalogue = {
   'mm.delete.reindexStarted': "La réindexation pour {model} a commencé. Supprimez à nouveau une fois la bascule terminée.",
   'mm.assign.title': "Ce que chaque service utilise",
   'mm.assign.intro': "Le modèle derrière chaque partie de noevia. Modifiez-le ici ; vos modèles sont listés dessous.",
-  'mm.assign.readOnly': "Seul un administrateur peut modifier ceci.",
+  'mm.assign.memberNote': "Le modèle derrière chaque partie de noevia. Les lignes Rapide, Intelligent, Code, Vision et Créatif sont votre propre routage ; modifiez-les dans Routage. Seul un administrateur peut modifier les autres lignes.",
   'mm.assign.svc.embedding': "Embeddings",
   'mm.assign.svc.reranker': "Reranker",
   'mm.assign.svc.decision': "Decision",

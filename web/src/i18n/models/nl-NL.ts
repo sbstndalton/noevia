@@ -20,7 +20,7 @@ export const NL_NL_MODELS: ModelsCatalogue = {
   'mm.delete.reindexStarted': "Opnieuw indexeren voor {model} is gestart. Verwijder opnieuw zodra het overzetten klaar is.",
   'mm.assign.title': "Wat elke dienst gebruikt",
   'mm.assign.intro': "Het model achter elk onderdeel van noevia. Wijzig het hier; je modellen staan eronder.",
-  'mm.assign.readOnly': "Alleen een beheerder kan dit wijzigen.",
+  'mm.assign.memberNote': "Het model achter elk onderdeel van noevia. De rijen Snel, Slim, Code, Beeld en Creatief zijn je eigen routering; wijzig ze onder Routering. Alleen een beheerder kan de andere rijen wijzigen.",
   'mm.assign.svc.embedding': "Embedding",
   'mm.assign.svc.reranker': "Reranker",
   'mm.assign.svc.decision': "Decision",

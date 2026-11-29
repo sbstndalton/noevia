@@ -104,7 +104,7 @@ function createDecisionLog({ dir, name = 'system-one-decisions.jsonl', maxBytes 
       const line = JSON.stringify({ at: now().toISOString(), kind, ...entry }) + '\n';
       held = takeLock(lock, { wait: lockWaitMs });
       let size = 0; try { size = fs.statSync(file).size; } catch { /* first write */ }
-      if (held && size + line.length > maxBytes && owns(held)) fs.renameSync(file, `${file}.1`);
+      if (held && size + Buffer.byteLength(line) > maxBytes && owns(held)) fs.renameSync(file, `${file}.1`);
       fs.appendFileSync(file, line, { mode: 0o600 });
     } catch { /* a full disk must not break a chat */ }
     finally { if (held) releaseLock(held, { wait: lockWaitMs }); }
@@ -122,6 +122,7 @@ function summarize(lines) {
   const bump = (bucket, key) => { if (key !== undefined && key !== null) bucket[key] = (bucket[key] || 0) + 1; };
   for (const raw of lines) {
     let e; try { e = JSON.parse(raw); } catch { continue; }
+    if (e === null) continue; // #2777: a torn line can parse as null
     if (e.kind === 'route') {
       const r = out.route; r.n++; bump(r.selected, e.selected); bump(r.fellBack, e.fellBack || null); bump(r.cause, e.cause || null);
       if (typeof e.margin === 'number') r.margin[e.margin < 0.05 ? '<0.05' : e.margin < 0.2 ? '0.05-0.2' : '>=0.2']++;

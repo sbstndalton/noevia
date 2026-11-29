@@ -320,6 +320,14 @@ for v in "" 0 1; do
   run UI_PORT=8021 NOEVIA_RUST_PROJECT_STORE="$v" NOEVIA_PROJECT_STORE_TOKEN=inherited-secret-0123456789abcdef0123456789 NOEVIA_PROJECT_STORE_PORT=1 NOEVIA_RUST_PROJECT_STORE_CONFIRMED=1 >/dev/null 2>&1
   check "store (retired switch '$v'): both get UI_PORT+2000 and a fresh 64-character secret, never the inherited one or a confirmation" 'grep -q "^node SSTORE= SPORT=10021 STOKLEN=64$" "$work/log" && grep -q "^front SSTORE= SPORT=10021 STOKLEN=64$" "$work/log"'
 done
+# #2690: a UI_PORT written with a leading zero is a decimal number (bash arithmetic would read it as octal):
+# 0100 is port 100 (store port 2100, not 2064) and 08021 is port 8021 (not "value too great for base").
+for p in 0100:2100:1100 08021:10021:9021; do
+  want_store="${p#*:}"; want_store="${want_store%%:*}"; want_legacy="${p##*:}"; p="${p%%:*}"
+  reset; touch "$work/die-front"
+  run UI_PORT="$p" >/dev/null 2>"$work/err"
+  check "UI_PORT=$p is read as decimal: store port $want_store, legacy port $want_legacy" 'grep -q "^node SSTORE= SPORT=$want_store STOKLEN=64$" "$work/log" && grep -q "^node UI_HOST=127.0.0.1 UI_PORT=$want_legacy " "$work/log"'
+done
 # The start id (#1071): one fresh 32-hex id per start, the same for both processes, never inherited.
 start_of() { sed -n "s/^$1 START=//p" "$work/log"; }
 reset; touch "$work/die-front"
@@ -466,6 +474,27 @@ printf '%s\n' "  // kinds: require('./rust-project-storage.cjs').CORE_KINDS," > 
 reset
 run STUB_FEATURES="$BASE_FEATURES rust-project-storage" >/dev/null 2>"$work/err"; rc=$?
 check "a direct storage require only in a comment is no split (native front refused)" '[ $rc -eq 2 ] && grep -q "project storage write ownership mismatch" "$work/err" && [ ! -s "$work/log" ]'
+# #2436: the boot-time check reads the code as the release assembler does: a require inside a string or a block comment that
+# starts mid-line is no require, so such a Core does not pair with a native front.
+for storage_fake in 'const keep = /* require('"'"'./rust-project-storage.cjs'"'"') */ 1;' 'const note = "require('"'"'./rust-project-storage.cjs'"'"')";' 'const note = `require('"'"'./rust-project-storage.cjs'"'"')`;' "const x = 1; // require('./rust-project-storage.cjs')"; do
+  printf '%s\n' "$storage_fake" > "$work/server/index.cjs"
+  reset
+  run STUB_FEATURES="$BASE_FEATURES rust-project-storage" >/dev/null 2>"$work/err"; rc=$?
+  check "a storage require that is only text (${storage_fake:0:34}...) is no split (native front refused)" '[ $rc -eq 2 ] && grep -q "project storage write ownership mismatch" "$work/err" && [ ! -s "$work/log" ]'
+  reset; touch "$work/die-front"
+  run >/dev/null 2>"$work/err"; rc=$?
+  check "a storage require that is only text (${storage_fake:0:34}...) leaves an old pair that still starts" '[ $rc -eq 3 ] && grep -q "^front " "$work/log" && grep -q "^node " "$work/log"'
+done
+printf '%s\n' "const real = /* before */ require('./rust-project-storage.cjs'); // after" > "$work/server/index.cjs"
+reset; touch "$work/die-front"
+run STUB_FEATURES="$BASE_FEATURES rust-project-storage" >/dev/null 2>"$work/err"; rc=$?
+check "a real storage require with comments around it pairs with the native front" '[ $rc -eq 3 ] && grep -q "^front " "$work/log" && grep -q "^node " "$work/log"'
+printf '%s\n' "const broken = require('./rust-project-storage.cjs'" "const s = \`unterminated" > "$work/server/index.cjs"
+reset
+run >/dev/null 2>"$work/err"; rc=$?
+check "an index.cjs the tokenizer cannot read refuses before launch (never an old pair by accident)" '[ $rc -eq 2 ] && grep -q "project storage write ownership" "$work/err" && [ ! -s "$work/log" ]'
+# The strict require reader is one function in two places: release assembly and this entrypoint.
+check "core_requires in build/web-supervisor.sh is the release assembler's" '[ -n "$(sed -n "/^core_requires() {/,/^}/p" "$sup")" ] && [ "$(sed -n "/^core_requires() {/,/^}/p" "$sup")" = "$(sed -n "/^core_requires() {/,/^}/p" "$here/assemble-release.sh")" ]'
 rm -f "$work/server/index.cjs"
 # Project file delete ownership (sbstndalton/noevia#2191 round 3) must agree in both directions.
 printf '%s\n' "  if (require('./rust-project-files.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;" > "$work/server/index.cjs"

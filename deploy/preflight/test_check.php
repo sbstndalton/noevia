@@ -102,6 +102,21 @@ try {
         fn($c)=>[$c['services']['egress-rs']['volumes'][0]['read_only'] = false, $c][1],
     ] as $i => $breaks) verify(count(nativeEgressProfile($breaks($egress))) > 0, "Broken native egress profile $i accepted");
 
+    // ---- #2909: an id with a trailing newline is not an id; a scalar networks value is a named error ----
+    foreach ([['CODE_EGRESS_KEY_UID', "0\n"], ['CODE_EGRESS_KEY_GID', "1006\n"]] as [$idKey, $idValue]) {
+        $nl = $egress;
+        $nl['services']['web']['environment'][$idKey] = $idValue;
+        $nl['services']['egress-rs']['environment'][str_replace('KEY_', 'CONTROL_KEY_', $idKey)] = $idValue;
+        if ($idKey === 'CODE_EGRESS_KEY_GID') $nl['services']['egress-rs']['group_add'] = [$idValue];
+        $got = nativeEgressProfile($nl);
+        verify(in_array("$idKey must be set on web.", $got, true), "$idKey with a trailing newline accepted");
+    }
+    foreach (['model-loader', 'diary'] as $svc) foreach (['host', 5, true] as $scalar) {
+        $bad = $good; $bad['services'][$svc]['networks'] = $scalar;
+        try { $got = modelLoaderBoundary($bad); } catch (Throwable $e) { $got = ['threw: ' . $e->getMessage()]; }
+        verify($got === ["$svc: networks must be a list or map."], "A scalar networks value on $svc gave: " . implode(' | ', $got));
+    }
+
     echo "PASS: model-loader boundary; direct/parent paths, symlink aliases, missing descendants, loops, read-only and managed volumes; env-key drift.\n";
 } finally {
     foreach (['alias','relative','loop'] as $name) unlink("$root/$name");

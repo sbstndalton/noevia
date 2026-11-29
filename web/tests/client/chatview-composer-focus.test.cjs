@@ -14,7 +14,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const src = fs.readFileSync(path.join(__dirname, '../../src/components/ChatView.tsx'), 'utf8');
-const region = src.slice(src.indexOf('const { scrollRef, onScroll, follow, atBottom }'), src.indexOf("// When the current stream began"));
+const region = src.slice(src.indexOf('const { scrollRef, onScroll, onWheel, onKeyDown, follow, atBottom }'), src.indexOf("// When the current stream began"));
 
 test('the composer keeps a ref to the textarea it can move focus back into', () => {
   assert.match(region, /const composerRef = useRef<HTMLTextAreaElement \| null>\(null\);/);

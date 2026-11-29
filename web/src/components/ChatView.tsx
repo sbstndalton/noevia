@@ -460,7 +460,7 @@ export function ChatView({
     editFocus.current = next;
     if (focusId) editTriggers.current.get(focusId)?.focus();
   }, [editingId]);
-  const { scrollRef, onScroll, follow, atBottom } = useChatScroll(chatId, messages, true, streaming);
+  const { scrollRef, onScroll, onWheel, onKeyDown, follow, atBottom } = useChatScroll(chatId, messages, true, streaming);
   // #435: the composer textarea is `disabled` for the duration of a send, which most browsers
   // resolve by blurring it to <body> — nothing then puts focus back. Two different guarantees,
   // on the same falling edge of `streaming`:
@@ -745,7 +745,7 @@ export function ChatView({
         </div>
       )}
 
-      <div className="transcript" ref={scrollRef} onScroll={onScroll}>
+      <div className="transcript" ref={scrollRef} onScroll={onScroll} onWheel={onWheel} onKeyDown={onKeyDown}>
         {messages.length === 0 && (
           <div className="empty-state">
             {/* #429: this is the page's only heading — Home (no project) and a project's own

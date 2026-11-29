@@ -74,5 +74,16 @@ st=$(SEED_TEST_MODE=ok bash "$script" 'bad image;rm' "$work/config" > /dev/null 
 check "a bad image reference is refused (exit 2)" "$(is "[ $st -eq 2 ]")"
 st=$(run ok --other)
 check "an unknown option is refused (exit 2)" "$(is "[ $st -eq 2 ]")"
+# #2928: a directory (or a link to one) where the file belongs is refused (exit 2), with or without
+# --force, and nothing is moved into it.
+rm -rf "$out"; mkdir "$out"
+for flag in "" --force; do
+  st=$(run ok $flag)
+  check "a directory target is refused (exit 2) ${flag:-without --force}" "$(is "[ $st -eq 2 ] && [ -z \"\$(ls -A '$out')\" ] && [ \"\$(ls -A '$work/config')\" = search-trusted.json ]")"
+done
+rm -rf "$out"; mkdir "$work/elsewhere"; ln -s "$work/elsewhere" "$out"
+st=$(run ok --force)
+check "a link to a directory is refused (exit 2) and nothing is moved into it" "$(is "[ $st -eq 2 ] && [ -z \"\$(ls -A '$work/elsewhere')\" ]")"
+rm -f "$out"; rm -rf "$work/elsewhere"
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"
