@@ -18,6 +18,9 @@ import {
 } from '../components/ui/alert-dialog';
 import { VAULT, VAULT_DIFF, type VaultFile } from '../data/mock';
 import { go, useSubroute } from '../shell/routes';
+import { Composer } from '../components/Composer';
+import { uid } from '../data/use-chat';
+import { queueProjectChat } from '../data/new-chat';
 import { shortAge, useWorkspace } from '../data/workspace';
 import { createProject, deleteProject } from '../../api';
 import type { Project } from '../../types';
@@ -177,9 +180,10 @@ function ProjectHome({ project }: { project: Project }) {
           <h1 className="font-display text-display">{project.name}</h1>
           <p className="text-sm text-fg-muted">{project.goal || 'No description yet.'}</p>
         </div>
+        <Composer placeholder={`Ask about ${project.name}…`} project={project} onSend={(text) => { const id = uid(); queueProjectChat({ chatId: id, projectId: project.id, text }); go('chat', id); }} />
         <div className="flex flex-col">
           <h2 className="pb-2 text-sm font-medium">Chats</h2>
-          {chats.length === 0 && <p className="border-t border-border py-3 text-sm text-fg-subtle">No chats in this project yet. Start one from the chat list's “Move to project”.</p>}
+          {chats.length === 0 && <p className="border-t border-border py-3 text-sm text-fg-subtle">No chats in this project yet. Ask something above to start one.</p>}
           {chats.map((c) => (
             <button key={c.id} type="button" onClick={() => go('chat', c.id)} className="flex items-center gap-3 border-t border-border py-3 text-left hover:bg-hover">
               <span className="flex-1 truncate text-sm">{c.title || 'Untitled chat'}</span>

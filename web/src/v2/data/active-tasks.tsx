@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { apiFetch } from '../../api';
+import { useSession } from './session';
 import { parseActiveTasks, type ActiveTask } from '../../components/code/active-tasks';
 
 // The one agent-like thing the server really runs today: code tasks (GET /api/code/active). The
@@ -29,6 +30,8 @@ export function useActiveTasks(): ActiveTasksState {
 const POLL_MS = 20_000;
 
 export function ActiveTasksProvider({ children }: { children: ReactNode }) {
+  // The server shows code tasks to administrators only; asking as a member is a 403 on every page load.
+  const isAdmin = useSession().user.role === 'admin';
   const [tasks, setTasks] = useState<ActiveTask[]>([]);
   const [total, setTotal] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -36,6 +39,7 @@ export function ActiveTasksProvider({ children }: { children: ReactNode }) {
   const [restricted, setRestricted] = useState(false);
 
   const refresh = useCallback(async () => {
+    if (!isAdmin) { setRestricted(true); setLoaded(true); return; }
     try {
       const r = await apiFetch('/api/code/active');
       if (r.status === 403) { setRestricted(true); setTasks([]); setTotal(0); setError(null); return; }
@@ -49,7 +53,7 @@ export function ActiveTasksProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoaded(true);
     }
-  }, []);
+  }, [isAdmin]);
 
   const restrictedRef = useRef(false);
   restrictedRef.current = restricted;

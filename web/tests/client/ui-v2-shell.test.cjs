@@ -384,4 +384,8 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   assert.match(chat, /The reply ended without any answer text/);
   assert.match(read('surfaces', 'Agents.tsx'), /function LiveTools[\s\S]*fetchPermittedTools\(null, 'chat'\)/);
   assert.match(read('surfaces', 'Agents.tsx'), /decideTask\(task\.projectId, task\.id, approval\.id, decision\)/);
+  // Sample cards cannot be answered, and a project page starts a chat inside its project.
+  assert.match(read('surfaces', 'Agents.tsx'), /disabled title="Sample card: no agent is connected yet" onClick=\{\(\) => setDecided\('approved'\)\}/);
+  assert.match(read('surfaces', 'Projects.tsx'), /queueProjectChat\(\{ chatId: id, projectId: project\.id, text \}\)/);
+  assert.match(read('surfaces', 'Chat.tsx'), /useChat\(chatId, row, !!sub && !started, started\?\.projectId \?\? null\)/);
 });
