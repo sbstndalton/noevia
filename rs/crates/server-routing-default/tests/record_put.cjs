@@ -111,7 +111,7 @@ const cases = [
   ['projects-all-same', text('{"routing":"auto","applyToExisting":true}'), undefined, projectsOf(project('proj-qa-1', ',"routing":"auto"'), project('proj-qa-2', ',"routing":"auto"'))],
   ['projects-odd-routing', text('{"routing":"auto","applyToExisting":true}'), undefined, projectsOf(project('proj-qa-1', ',"routing":1'), project('proj-qa-2', ',"routing":null'), project('proj-qa-3', ',"routing":"Auto"'))],
   ['projects-updated-at-in-place', text('{"routing":"manual","applyToExisting":true}'), undefined, projectsOf(`{"updatedAt":1,"id":"proj-qa-1","routing":"auto","modes":["chat"],"name":"QA one"}`)],
-  ['projects-internal-ids', text('{"routing":"manual","applyToExisting":true}'), undefined, projectsOf(project('cowork-diary-extras'), project('cowork-chat-context-qa'), project('specialist-qa'), project('proj-qa-4'))), 'internal-projects-skipped'],
+  ['projects-internal-ids', text('{"routing":"manual","applyToExisting":true}'), undefined, projectsOf(project('cowork-diary-extras'), project('cowork-chat-context-qa'), project('specialist-qa'), project('proj-qa-4')), 'internal-projects-skipped'],
   ['projects-null-files-dropped', text('{"routing":"manual","applyToExisting":true}'), undefined, projectsOf(project('proj-qa-1', ',"files":[null,{"name":"qa.txt","type":"text/plain","size":1,"textRef":"' + 'a'.repeat(64) + '"},3]'))],
   ['projects-lone-surrogate-name', text('{"routing":"manual","applyToExisting":true}'), undefined, projectsOf(`{"id":"proj-qa-1","name":"QA \\ud83d","modes":["chat"]}`)],
   ['projects-index-keys', text('{"routing":"manual","applyToExisting":true}'), undefined, projectsOf(`{"id":"proj-qa-1","2":"b","1":"a","modes":["chat"]}`)],
