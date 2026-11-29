@@ -1,0 +1,718 @@
+//! Agents S1 routes (agents-backend PLAN.md section 2), the front's only with `NOEVIA_AGENTS_FEED=1`
+//! (config.rs `AGENTS_FEED`). Unset, empty or `0`, lib.rs never calls this module: every
+//! `/api/agents/*` and `/api/admin/agents*` request is proxied like any path nobody names (Node's
+//! 404), exactly as before the switch existed.
+//!
+//! On, every request passes the session gate first (401 signed out; CSRF on writes, 403, as every
+//! other `/api/` write in the front). Then:
+//! - `/api/agents/*`: only for an account the administrator allowed (`GET/PUT /api/admin/agents`
+//!   `enabled` + `allowedUsers`; default off for everybody). Anyone else gets `404 {"error":"not found"}`,
+//!   so the v2 client keeps its Preview labels. Every read and write is keyed by the session's user:
+//!   another user's feed item or run id is also 404.
+//! - `/api/admin/agents*`: administrators only (others: 404).
+//!
+//! Routes (bodies are JSON objects; examples in agents/gate/agents-s1/EVIDENCE.md):
+//! `GET /api/agents/feed?channel=&before=&limit=`, `POST /api/agents/feed/{id}/read|dismiss`,
+//! `GET /api/agents/summary?since=`, `GET /api/agents/runs?state=&archived=&limit=`,
+//! `GET /api/agents/runs/{id}`, `POST /api/agents/runs` (`{"kind":"brief"}`),
+//! `POST /api/agents/runs/{id}/cancel|archive`, `GET|PUT /api/agents/settings`,
+//! `POST /api/agents/stop`, `GET /api/agents/audit?before=&limit=`,
+//! `GET|PUT /api/admin/agents`, `POST /api/admin/agents/stop`.
+use crate::agents_runner::{Service, BRIEF_CHANNEL, BRIEF_STEPS};
+use crate::{identity, reply, App};
+use axum::{
+    body::Body,
+    http::{Method, Request, Response, StatusCode},
+    response::IntoResponse,
+};
+use serde_json::{json, Map, Value};
+use server_agents::{Admin, Run, Settings};
+use server_auth::Role;
+use std::sync::Arc;
+
+pub const PREFIX: &str = "/api/agents";
+pub const ADMIN: &str = "/api/admin/agents";
+/// An answer given instead (boxed: a `Response` is large).
+type Fail = Box<Response<Body>>;
+const BODY_LIMIT: usize = 16 * 1024;
+const MAX_LIMIT: i64 = 100;
+const DEFAULT_LIMIT: i64 = 50;
+/// "While you were away" without a `since`: the last 12 hours.
+const AWAY_DEFAULT_MS: i64 = 12 * 3600 * 1000;
+
+/// Whether `path` (the WHATWG pathname) is one this module answers when the switch is on.
+pub fn owns(path: &str) -> bool {
+    [PREFIX, ADMIN]
+        .iter()
+        .any(|p| path == *p || path.strip_prefix(p).is_some_and(|r| r.starts_with('/')))
+}
+
+fn not_found() -> Response<Body> {
+    reply::error(StatusCode::NOT_FOUND, "not found", true)
+}
+
+fn ok(v: Value) -> Response<Body> {
+    reply::json(StatusCode::OK, &v, true)
+}
+
+fn bad(message: &str, code: &str) -> Response<Body> {
+    reply::json(
+        StatusCode::BAD_REQUEST,
+        &json!({"error": message, "code": code}),
+        true,
+    )
+}
+
+fn unavailable() -> Response<Body> {
+    reply::error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Agents are unavailable right now. Try again shortly.",
+        true,
+    )
+}
+
+fn query(uri: &axum::http::Uri) -> Vec<(String, String)> {
+    uri.query()
+        .map(|q| {
+            url::form_urlencoded::parse(q.as_bytes())
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn param<'a>(q: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    q.iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+        .filter(|v| !v.is_empty())
+}
+
+fn int(q: &[(String, String)], key: &str) -> Result<Option<i64>, Fail> {
+    match param(q, key) {
+        None => Ok(None),
+        Some(v) => v
+            .parse::<i64>()
+            .ok()
+            .filter(|n| *n >= 0)
+            .map(Some)
+            .ok_or_else(|| Box::new(bad(&format!("{key} must be a whole number"), "bad_query"))),
+    }
+}
+
+fn limit(q: &[(String, String)]) -> Result<i64, Fail> {
+    Ok(int(q, "limit")?
+        .unwrap_or(DEFAULT_LIMIT)
+        .clamp(1, MAX_LIMIT))
+}
+
+/// The request body as a JSON object (an empty body is `{}`).
+async fn object(body: Body) -> Result<Map<String, Value>, Fail> {
+    let b = crate::account_routes::read_body(body, BODY_LIMIT)
+        .await
+        .map_err(|()| Box::new(bad("invalid JSON", "bad_json")))?;
+    if b.over {
+        return Err(Box::new(reply::error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Request exceeds size limit",
+            true,
+        )));
+    }
+    if b.bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Map::new());
+    }
+    match serde_json::from_slice::<Value>(&b.bytes) {
+        Ok(Value::Object(o)) => Ok(o),
+        _ => Err(Box::new(bad("invalid JSON", "bad_json"))),
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, server_agents::Error> + Send + 'static,
+) -> Result<T, Fail> {
+    match tokio::task::spawn_blocking(f).await {
+        Ok(Ok(v)) => Ok(v),
+        _ => Err(Box::new(unavailable())),
+    }
+}
+
+/// Every request of an owned path when the switch is on (lib.rs).
+pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response<Body> {
+    if req.uri().path() != path {
+        // A path WHATWG parsing changes is refused before the gate, as the identity extractor does.
+        return identity::Rejection::BadUrl.into_response();
+    }
+    let (parts, body) = req.into_parts();
+    let creds = identity::creds_of(&parts);
+    let layer = Arc::clone(&app.identity);
+    let gate_path = path.clone();
+    let authn =
+        match tokio::task::spawn_blocking(move || layer.gate_current_blocking(&creds, &gate_path))
+            .await
+        {
+            Ok(Ok(id)) => id,
+            Ok(Err(r)) => return r.into_response(),
+            Err(_) => return identity::Rejection::Unavailable.into_response(),
+        };
+    let Some(svc) = app.agents.clone() else {
+        return unavailable();
+    };
+    let user = authn.user.id.clone();
+    let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    let q = query(&parts.uri);
+    let m = parts.method.clone();
+    if path == ADMIN || path.starts_with("/api/admin/agents/") {
+        if authn.user.role != Role::Admin || authn.account_role != Role::Admin {
+            return not_found();
+        }
+        let rest = segs.get(3..).unwrap_or_default();
+        return match (m, rest) {
+            (Method::GET, []) => admin_get(svc).await,
+            (Method::PUT, []) => admin_put(svc, user, body).await,
+            (Method::POST, ["stop"]) => admin_stop(svc, user).await,
+            _ => not_found(),
+        };
+    }
+    // An account the administrator has not allowed sees no agents at all.
+    let s = Arc::clone(&svc);
+    let allowed = match blocking(move || s.store.admin()).await {
+        Ok(a) => a.allows(&user),
+        Err(r) => return *r,
+    };
+    if !allowed {
+        return not_found();
+    }
+    let rest = segs.get(2..).unwrap_or_default();
+    let result = match (m, rest) {
+        (Method::GET, ["feed"]) => feed(svc, user, q).await,
+        (Method::POST, ["feed", id, action @ ("read" | "dismiss")]) => {
+            mark(svc, user, (*id).to_owned(), *action == "dismiss", body).await
+        }
+        (Method::GET, ["summary"]) => summary(svc, user, q).await,
+        (Method::GET, ["runs"]) => runs(svc, user, q).await,
+        (Method::POST, ["runs"]) => create(svc, user, body).await,
+        (Method::GET, ["runs", id]) => run(svc, user, (*id).to_owned()).await,
+        (Method::POST, ["runs", id, "cancel"]) => cancel(svc, user, (*id).to_owned(), body).await,
+        (Method::POST, ["runs", id, "archive"]) => archive(svc, user, (*id).to_owned(), body).await,
+        (Method::GET, ["settings"]) => settings_get(svc, user).await,
+        (Method::PUT, ["settings"]) => settings_put(svc, user, body).await,
+        (Method::POST, ["stop"]) => stop(svc, user, body).await,
+        (Method::GET, ["audit"]) => audit(svc, user, q).await,
+        _ => Err(Box::new(not_found())),
+    };
+    result.unwrap_or_else(|r| *r)
+}
+
+type Answer = Result<Response<Body>, Fail>;
+
+fn feed_json(item: &server_agents::FeedItem, states: &[(String, String)]) -> Value {
+    let mut o = match &item.body {
+        Value::Object(b) => b.clone(),
+        _ => Map::new(),
+    };
+    if let Some(Value::Array(links)) = o.get_mut("links") {
+        for l in links.iter_mut() {
+            let id = l.get("id").and_then(Value::as_str).map(str::to_owned);
+            if let (Some(id), Some(lo)) = (id, l.as_object_mut()) {
+                let state = states
+                    .iter()
+                    .find(|(r, _)| *r == id)
+                    .map(|(_, s)| s.clone());
+                lo.insert("state".into(), json!(state));
+            }
+        }
+    }
+    for (k, v) in [
+        ("id", json!(item.id)),
+        ("kind", json!(item.kind)),
+        ("channel", json!(item.channel)),
+        ("title", json!(item.title)),
+        ("createdAt", json!(item.created_at)),
+        ("readAt", json!(item.read_at)),
+        ("dismissedAt", json!(item.dismissed_at)),
+        ("runId", json!(item.run_id)),
+    ] {
+        o.insert(k.into(), v);
+    }
+    Value::Object(o)
+}
+
+fn link_ids(items: &[server_agents::FeedItem]) -> Vec<String> {
+    let mut ids: Vec<String> = items
+        .iter()
+        .flat_map(|i| {
+            i.body
+                .get("links")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|l| l.get("id").and_then(Value::as_str).map(str::to_owned))
+        })
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+async fn feed(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> Answer {
+    let channel = param(&q, "channel").map(str::to_owned);
+    let before = int(&q, "before")?;
+    let n = limit(&q)?;
+    let (items, states) = blocking(move || {
+        let items = svc.store.feed(&user, channel.as_deref(), before, n)?;
+        let states = svc.store.states_of(&user, &link_ids(&items))?;
+        Ok((items, states))
+    })
+    .await?;
+    let next = (i64::try_from(items.len()).unwrap_or(0) == n)
+        .then(|| items.last().map(|i| i.created_at))
+        .flatten();
+    let list: Vec<Value> = items.iter().map(|i| feed_json(i, &states)).collect();
+    let mut out = json!({ "items": list });
+    if let (Some(next), Some(o)) = (next, out.as_object_mut()) {
+        o.insert("next".into(), json!(next));
+    }
+    Ok(ok(out))
+}
+
+async fn mark(svc: Arc<Service>, user: String, id: String, dismiss: bool, body: Body) -> Answer {
+    object(body).await?;
+    if !server_agents::id_shaped(&id) {
+        return Err(Box::new(not_found()));
+    }
+    let now = identity::now_ms();
+    if blocking(move || svc.store.mark_feed(&user, &id, dismiss, now)).await? {
+        Ok(ok(json!({"ok": true})))
+    } else {
+        Err(Box::new(not_found()))
+    }
+}
+
+async fn summary(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> Answer {
+    let now = identity::now_ms();
+    let since = int(&q, "since")?.unwrap_or(now - AWAY_DEFAULT_MS);
+    let v = blocking(move || {
+        let (unread, needs, running) = svc.store.counts(&user)?;
+        let finished = svc.store.finished_since(&user, since, 100)?;
+        let briefs = svc
+            .store
+            .runs(&user, Some("done"), None, 100)?
+            .into_iter()
+            .filter(|r| r.kind == "brief" && r.ended_at.is_some_and(|e| e >= since))
+            .count();
+        let items = svc.store.feed_since(&user, since)?;
+        let last = svc.store.runs(&user, None, None, 1)?;
+        let status = if svc.store.runs(&user, Some("running"), None, 1)?.is_empty() {
+            if running > 0 || needs > 0 {
+                "waiting"
+            } else {
+                "idle"
+            }
+        } else {
+            "running"
+        };
+        let last_at = last.first().map(|r| r.ended_at.unwrap_or(r.created_at));
+        let lines: Vec<&str> = items.iter().take(5).map(|i| i.title.as_str()).collect();
+        Ok(json!({
+            "needsYou": needs,
+            "unread": unread,
+            "running": running,
+            "since": since,
+            "away": {
+                "finished": finished.len() + briefs,
+                "outputs": items.iter().filter(|i| i.kind == "briefing").count(),
+                "needs": needs,
+                "lines": lines,
+            },
+            "agent": {"name": server_agents::AGENT_NAME, "status": status, "last": last_at},
+        }))
+    })
+    .await?;
+    Ok(ok(v))
+}
+
+async fn runs(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> Answer {
+    let state = param(&q, "state").map(str::to_owned);
+    if let Some(s) = &state {
+        if !server_agents::STATES.contains(&s.as_str()) {
+            return Err(Box::new(bad("unknown state", "bad_query")));
+        }
+    }
+    let archived = match param(&q, "archived") {
+        None | Some("0") => Some(false),
+        Some("1") => Some(true),
+        Some("all") => None,
+        Some(_) => return Err(Box::new(bad("archived must be 0, 1 or all", "bad_query"))),
+    };
+    let n = limit(&q)?;
+    let now = identity::now_ms();
+    let list = blocking(move || svc.store.runs(&user, state.as_deref(), archived, n)).await?;
+    Ok(ok(
+        json!({"runs": list.iter().map(|r| r.summary_json(now)).collect::<Vec<_>>()}),
+    ))
+}
+
+/// v2 RUN_FLOW: the brief's fixed steps with their state from the log.
+fn steps(run: &Run, events: &[server_agents::Event]) -> Vec<Value> {
+    BRIEF_STEPS
+        .iter()
+        .map(|(id, label)| {
+            let mine: Vec<&server_agents::Event> = events
+                .iter()
+                .filter(|e| e.step.as_deref() == Some(*id))
+                .collect();
+            let started = mine.iter().any(|e| e.event == "step.started");
+            let last_start = mine.iter().rposition(|e| e.event == "step.started");
+            let last_done = mine.iter().rposition(|e| e.event == "step.completed");
+            let state = match (last_start, last_done) {
+                (Some(s), Some(d)) if d > s => "done",
+                _ if !started => "pending",
+                _ if run.active() => "running",
+                _ if run.state == "failed" => "failed",
+                _ => "pending",
+            };
+            json!({"id": id, "label": label, "state": state})
+        })
+        .collect()
+}
+
+/// v2 TOOL_LOG: one entry per call, `ok` null while it runs.
+fn tools(events: &[server_agents::Event]) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for e in events {
+        match e.event.as_str() {
+            "tool.started" => {
+                out.push(json!({"at": e.at, "tool": e.tool, "arg": e.arg, "ok": null}))
+            }
+            "tool.completed" => {
+                let open = out.iter_mut().rev().find(|t| {
+                    t.get("ok").is_some_and(Value::is_null)
+                        && t.get("tool").and_then(Value::as_str) == e.tool.as_deref()
+                });
+                if let Some(t) = open.and_then(Value::as_object_mut) {
+                    t.insert("ok".into(), json!(e.ok));
+                    if e.arg.is_some() {
+                        t.insert("arg".into(), json!(e.arg));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+async fn run(svc: Arc<Service>, user: String, id: String) -> Answer {
+    if !server_agents::id_shaped(&id) {
+        return Err(Box::new(not_found()));
+    }
+    let now = identity::now_ms();
+    let found = blocking(move || {
+        let Some(run) = svc.store.run(&user, &id)? else {
+            return Ok(None);
+        };
+        let events = svc.store.events(&user, &id)?;
+        Ok(Some((run, events)))
+    })
+    .await?;
+    let Some((run, events)) = found else {
+        return Err(Box::new(not_found()));
+    };
+    let mut v = run.detail_json(now);
+    if let Some(o) = v.as_object_mut() {
+        o.insert("steps".into(), json!(steps(&run, &events)));
+        o.insert("tools".into(), json!(tools(&events)));
+    }
+    Ok(ok(v))
+}
+
+async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
+    let o = object(body).await?;
+    if o.contains_key("routineId") {
+        return Err(Box::new(bad(
+            "Routines are not available yet.",
+            "routines_unavailable",
+        )));
+    }
+    if o.keys().any(|k| k != "kind") || o.get("kind").and_then(Value::as_str) != Some("brief") {
+        return Err(Box::new(bad(
+            "Only {\"kind\":\"brief\"} can be run.",
+            "bad_kind",
+        )));
+    }
+    let now = identity::now_ms();
+    let s = Arc::clone(&svc);
+    let u = user.clone();
+    let made = blocking(move || {
+        s.store
+            .create_run(&u, "brief", "manual", BRIEF_CHANNEL, "Daily brief", now)
+    })
+    .await?;
+    match made {
+        Ok(id) => {
+            svc.spawn(user, id.clone());
+            Ok(reply::json(
+                StatusCode::ACCEPTED,
+                &json!({"runId": id}),
+                true,
+            ))
+        }
+        Err(r) => Ok(reply::json(
+            StatusCode::CONFLICT,
+            &json!({"error": refusal_text(r), "code": r.code()}),
+            true,
+        )),
+    }
+}
+
+fn refusal_text(r: server_agents::Refusal) -> &'static str {
+    match r {
+        server_agents::Refusal::Paused => "Agents are paused.",
+        server_agents::Refusal::Busy => "Another agent run is in progress.",
+        server_agents::Refusal::Cap => "The agents' token budget for today is used up.",
+    }
+}
+
+async fn cancel(svc: Arc<Service>, user: String, id: String, body: Body) -> Answer {
+    object(body).await?;
+    if !server_agents::id_shaped(&id) {
+        return Err(Box::new(not_found()));
+    }
+    match blocking(move || Ok(svc.cancel(&user, &id, "user"))).await? {
+        Some(state) => Ok(ok(json!({"state": state}))),
+        None => Err(Box::new(not_found())),
+    }
+}
+
+async fn archive(svc: Arc<Service>, user: String, id: String, body: Body) -> Answer {
+    let o = object(body).await?;
+    let archived = match o.get("archived") {
+        None => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(Box::new(bad("archived must be true or false", "bad_body"))),
+    };
+    if !server_agents::id_shaped(&id) {
+        return Err(Box::new(not_found()));
+    }
+    match blocking(move || svc.store.archive(&user, &id, archived)).await? {
+        None => Err(Box::new(not_found())),
+        Some(false) => Ok(reply::json(
+            StatusCode::CONFLICT,
+            &json!({"error": "A run that is still active cannot be archived.", "code": "active"}),
+            true,
+        )),
+        Some(true) => Ok(ok(json!({"ok": true, "archived": archived}))),
+    }
+}
+
+fn settings_json(s: &Settings, used: i64) -> Value {
+    json!({
+        "paused": s.paused,
+        "fullAuto": s.full_auto,
+        "dailyTokenCap": s.daily_token_cap,
+        "usedToday": used,
+        "runTokenCap": server_agents::RUN_TOKEN_CAP,
+        "maxRunSecs": s.max_run_secs,
+    })
+}
+
+async fn settings_get(svc: Arc<Service>, user: String) -> Answer {
+    let now = identity::now_ms();
+    let (s, used) = blocking(move || {
+        Ok((
+            svc.store.settings(&user)?,
+            svc.store
+                .tokens_since(Some(&user), server_agents::day_start(now))?,
+        ))
+    })
+    .await?;
+    Ok(ok(settings_json(&s, used)))
+}
+
+async fn settings_put(svc: Arc<Service>, user: String, body: Body) -> Answer {
+    let o = object(body).await?;
+    if o.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "paused" | "fullAuto" | "dailyTokenCap" | "confirm"
+        )
+    }) {
+        return Err(Box::new(bad("unknown setting", "bad_body")));
+    }
+    let paused = match o.get("paused") {
+        None => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return Err(Box::new(bad("paused must be true or false", "bad_body"))),
+    };
+    match o.get("fullAuto") {
+        None | Some(Value::Bool(false)) => {}
+        // S4: Full auto needs agent writes and durable approvals; S1 has neither.
+        Some(_) => {
+            return Err(Box::new(bad(
+                "Full auto is not available yet.",
+                "full_auto_unavailable",
+            )))
+        }
+    }
+    let cap = match o.get("dailyTokenCap") {
+        None => None,
+        Some(v) => match v
+            .as_i64()
+            .filter(|n| (0..=server_agents::MAX_TOKEN_CAP).contains(n))
+        {
+            Some(n) => Some(n),
+            None => {
+                return Err(Box::new(bad(
+                    "dailyTokenCap must be 0 to 10000000",
+                    "bad_body",
+                )))
+            }
+        },
+    };
+    let now = identity::now_ms();
+    let (s, used) = blocking(move || {
+        let mut s = svc.store.settings(&user)?;
+        if let Some(p) = paused {
+            s.paused = p;
+        }
+        if let Some(c) = cap {
+            s.daily_token_cap = c;
+        }
+        svc.store.put_settings(&user, &s)?;
+        let code = format!(
+            "paused:{}{}",
+            if s.paused { "on" } else { "off" },
+            if cap.is_some() { ",cap" } else { "" }
+        );
+        svc.store.audit(
+            &user,
+            now,
+            &server_agents::Audit {
+                run_id: None,
+                actor: "user",
+                action: "settings.put",
+                target: None,
+                outcome: "ok",
+                detail_code: Some(&code),
+            },
+        )?;
+        let used = svc
+            .store
+            .tokens_since(Some(&user), server_agents::day_start(now))?;
+        Ok((s, used))
+    })
+    .await?;
+    Ok(ok(settings_json(&s, used)))
+}
+
+async fn stop(svc: Arc<Service>, user: String, body: Body) -> Answer {
+    object(body).await?;
+    let n = blocking(move || svc.stop_user(&user)).await?;
+    Ok(ok(json!({"ok": true, "paused": true, "cancelled": n})))
+}
+
+async fn audit(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> Answer {
+    let before = int(&q, "before")?;
+    let n = limit(&q)?;
+    let list = blocking(move || svc.store.audit_entries(&user, before, n)).await?;
+    Ok(ok(
+        json!({"entries": list.iter().map(server_agents::AuditEntry::json).collect::<Vec<_>>()}),
+    ))
+}
+
+async fn admin_get(svc: Arc<Service>) -> Response<Body> {
+    match blocking(move || svc.store.admin()).await {
+        Ok(a) => ok(a.json()),
+        Err(r) => *r,
+    }
+}
+
+async fn admin_put(svc: Arc<Service>, admin: String, body: Body) -> Response<Body> {
+    let o = match object(body).await {
+        Ok(o) => o,
+        Err(r) => return *r,
+    };
+    if o.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "enabled" | "maxConcurrentRuns" | "globalTokenCapPerDay" | "allowedUsers"
+        )
+    }) {
+        return bad("unknown setting", "bad_body");
+    }
+    if o.get("maxConcurrentRuns")
+        .is_some_and(|v| v.as_i64() != Some(1))
+    {
+        return bad("maxConcurrentRuns is 1", "bad_body");
+    }
+    let enabled = match o.get("enabled") {
+        None => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return bad("enabled must be true or false", "bad_body"),
+    };
+    let cap = match o.get("globalTokenCapPerDay") {
+        None => None,
+        Some(v) => match v
+            .as_i64()
+            .filter(|n| (0..=server_agents::MAX_TOKEN_CAP).contains(n))
+        {
+            Some(n) => Some(n),
+            None => return bad("globalTokenCapPerDay must be 0 to 10000000", "bad_body"),
+        },
+    };
+    let users = match o.get("allowedUsers") {
+        None => None,
+        Some(Value::Array(a)) => {
+            let list: Option<Vec<String>> =
+                a.iter().map(|u| u.as_str().map(str::to_owned)).collect();
+            match list.filter(|l| server_agents::valid_allowed_users(l)) {
+                Some(mut l) => {
+                    l.sort();
+                    l.dedup();
+                    Some(l)
+                }
+                None => return bad("allowedUsers must be up to 64 account ids", "bad_body"),
+            }
+        }
+        Some(_) => return bad("allowedUsers must be a list", "bad_body"),
+    };
+    let now = identity::now_ms();
+    let done = blocking(move || {
+        let mut a: Admin = svc.store.admin()?;
+        if let Some(e) = enabled {
+            a.enabled = e;
+        }
+        if let Some(c) = cap {
+            a.global_token_cap = c;
+        }
+        if let Some(u) = users {
+            a.allowed_users = u;
+        }
+        svc.store.put_admin(&a)?;
+        svc.store.audit(
+            &admin,
+            now,
+            &server_agents::Audit {
+                run_id: None,
+                actor: "user",
+                action: "admin.put",
+                target: None,
+                outcome: "ok",
+                detail_code: Some(if a.enabled { "enabled" } else { "disabled" }),
+            },
+        )?;
+        Ok(a)
+    })
+    .await;
+    match done {
+        Ok(a) => ok(a.json()),
+        Err(r) => *r,
+    }
+}
+
+async fn admin_stop(svc: Arc<Service>, admin: String) -> Response<Body> {
+    match blocking(move || svc.stop_all(&admin)).await {
+        Ok(n) => ok(json!({"ok": true, "cancelled": n})),
+        Err(r) => *r,
+    }
+}

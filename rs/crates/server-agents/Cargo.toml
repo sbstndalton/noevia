@@ -1,0 +1,19 @@
+[package]
+name = "server-agents"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Agents S1 (sbstndalton/noevia agents-backend PLAN.md section 5): the per-user feed, run, audit and settings store in UI_DATA_DIR/agents.db, and the daily brief's strict JSON check."
+
+[lints]
+workspace = true
+
+[dependencies]
+rusqlite = { version = "0.40", features = ["bundled"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

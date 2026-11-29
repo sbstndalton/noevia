@@ -1,0 +1,939 @@
+//! Agents S1 store (agents-backend PLAN.md sections 2 and 5): `UI_DATA_DIR/agents.db` (SQLite, WAL).
+//!
+//! Every row is keyed by `user_id`, and every read and write takes the user it acts for: a user never
+//! reads or changes another user's row (an id of another user's row is "missing", which the routes
+//! answer 404). The audit table is append-only and holds no message, mail or model text: only ids,
+//! tool names, model ids and codes.
+//!
+//! S1 tables: `runs`, `run_events` (the run's step and tool log, in place of a jobs.cjs JSONL journal:
+//! see [`Store::append_event`]), `feed_items`, `audit`, `agent_settings`, `agent_admin`. The S2
+//! `routines`/`agents` and S4 `approvals_durable` tables are not created here.
+//!
+//! [`brief`]: the daily brief's strict JSON check (reject, never repair) and its facts-only fallback.
+pub mod brief;
+
+use rand_core::RngCore;
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde_json::{json, Value};
+use std::path::Path;
+use std::sync::Mutex;
+
+/// The file in UI_DATA_DIR.
+pub const FILE: &str = "agents.db";
+/// The schema this build writes (`PRAGMA user_version`); a newer file is refused, never changed.
+pub const SCHEMA: i64 = 1;
+/// The one built-in agent of v1 (PLAN.md section 2: one per user, custom agents later).
+pub const AGENT_ID: &str = "noevia";
+pub const AGENT_NAME: &str = "Noevia agent";
+/// PLAN.md section 6 Q4 defaults: 300K tokens a day per user, 50K per run, 600 s per run.
+pub const DEFAULT_DAILY_TOKEN_CAP: i64 = 300_000;
+pub const RUN_TOKEN_CAP: i64 = 50_000;
+pub const DEFAULT_MAX_RUN_SECS: i64 = 600;
+/// The admin's deployment-wide cap per UTC day, default: one user's default cap.
+pub const DEFAULT_GLOBAL_TOKEN_CAP: i64 = 300_000;
+/// The most any cap may be set to (bounds the settings PUTs).
+pub const MAX_TOKEN_CAP: i64 = 10_000_000;
+/// Prune: feed items older than this, and runs beyond the newest [`KEEP_RUNS`] of a user.
+pub const KEEP_FEED_MS: i64 = 90 * 24 * 3600 * 1000;
+pub const KEEP_RUNS: i64 = 200;
+const MAX_ALLOWED_USERS: usize = 64;
+
+/// The run states (v2 `AgentTask.state` plus the three end states the UI adds; exact strings).
+pub const STATES: &[&str] = &[
+    "queued",
+    "running",
+    "needs-input",
+    "done",
+    "failed",
+    "cancelled",
+    "interrupted",
+];
+/// States in which a run holds the deployment's one run slot.
+const ACTIVE: &str = "('queued','running','needs-input')";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// The file or its schema cannot be used (never its content).
+    Unavailable,
+    /// The file's schema is newer than this build.
+    SchemaTooNew,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Error::Unavailable => "agents store unavailable",
+            Error::SchemaTooNew => "agents store schema is newer than this build",
+        })
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(_: rusqlite::Error) -> Self {
+        Error::Unavailable
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Why a run was not created (`409 {code}`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The user's agents are paused (the kill switch or the settings).
+    Paused,
+    /// Another run (of any user) holds the deployment's one run slot.
+    Busy,
+    /// The user's daily token cap, or the admin's deployment cap, is used up.
+    Cap,
+}
+
+impl Refusal {
+    pub fn code(self) -> &'static str {
+        match self {
+            Refusal::Paused => "paused",
+            Refusal::Busy => "busy",
+            Refusal::Cap => "cap",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    pub paused: bool,
+    pub full_auto: bool,
+    pub daily_token_cap: i64,
+    pub max_run_secs: i64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            paused: false,
+            full_auto: false,
+            daily_token_cap: DEFAULT_DAILY_TOKEN_CAP,
+            max_run_secs: DEFAULT_MAX_RUN_SECS,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Admin {
+    pub enabled: bool,
+    pub global_token_cap: i64,
+    pub allowed_users: Vec<String>,
+}
+
+impl Default for Admin {
+    /// Off for everybody until an administrator turns it on and names the accounts.
+    fn default() -> Self {
+        Admin {
+            enabled: false,
+            global_token_cap: DEFAULT_GLOBAL_TOKEN_CAP,
+            allowed_users: Vec::new(),
+        }
+    }
+}
+
+impl Admin {
+    pub fn allows(&self, user: &str) -> bool {
+        self.enabled && self.allowed_users.iter().any(|u| u == user)
+    }
+    pub fn json(&self) -> Value {
+        json!({
+            "enabled": self.enabled,
+            "maxConcurrentRuns": 1,
+            "globalTokenCapPerDay": self.global_token_cap,
+            "allowedUsers": self.allowed_users,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Run {
+    pub id: String,
+    pub user_id: String,
+    pub trigger: String,
+    pub kind: String,
+    pub state: String,
+    pub channel: String,
+    pub title: String,
+    pub created_at: i64,
+    pub started_at: Option<i64>,
+    pub ended_at: Option<i64>,
+    pub model: Option<String>,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+    pub tool_calls: i64,
+    pub error_code: Option<String>,
+    pub reason: Option<String>,
+    pub archived: bool,
+}
+
+impl Run {
+    pub fn active(&self) -> bool {
+        matches!(self.state.as_str(), "queued" | "running" | "needs-input")
+    }
+    /// v2 `AgentTask.bucket`: what the Tasks list groups by.
+    pub fn bucket(&self) -> &'static str {
+        match self.state.as_str() {
+            "needs-input" => "needs-you",
+            "queued" | "running" => "active",
+            _ => "finished",
+        }
+    }
+    pub fn elapsed_ms(&self, now: i64) -> i64 {
+        match self.started_at {
+            Some(s) => self.ended_at.unwrap_or(now).saturating_sub(s).max(0),
+            None => 0,
+        }
+    }
+    /// The list row (v2 `AgentTask`).
+    pub fn summary_json(&self, now: i64) -> Value {
+        json!({
+            "id": self.id,
+            "title": self.title,
+            "channel": self.channel,
+            "state": self.state,
+            "elapsedMs": self.elapsed_ms(now),
+            "bucket": self.bucket(),
+            "trigger": self.trigger,
+            "kind": self.kind,
+            "createdAt": self.created_at,
+            "archived": self.archived,
+        })
+    }
+    pub fn detail_json(&self, now: i64) -> Value {
+        let mut v = self.summary_json(now);
+        if let Some(o) = v.as_object_mut() {
+            o.insert("startedAt".into(), json!(self.started_at));
+            o.insert("endedAt".into(), json!(self.ended_at));
+            o.insert("model".into(), json!(self.model));
+            o.insert("tokensIn".into(), json!(self.tokens_in));
+            o.insert("tokensOut".into(), json!(self.tokens_out));
+            o.insert("toolCalls".into(), json!(self.tool_calls));
+            o.insert("errorCode".into(), json!(self.error_code));
+            o.insert("reason".into(), json!(self.reason));
+        }
+        v
+    }
+}
+
+/// One row of a run's step and tool log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    pub seq: i64,
+    pub at: i64,
+    /// `step.started`, `step.completed`, `step.failed`, `step.yielded`, `tool.started`, `tool.completed`.
+    pub event: String,
+    pub step: Option<String>,
+    pub tool: Option<String>,
+    /// A short argument summary written by the runner (never model or mail text).
+    pub arg: Option<String>,
+    pub ok: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FeedItem {
+    pub id: String,
+    pub run_id: Option<String>,
+    pub kind: String,
+    pub channel: String,
+    pub created_at: i64,
+    pub title: String,
+    pub body: Value,
+    pub read_at: Option<i64>,
+    pub dismissed_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditEntry {
+    pub id: i64,
+    pub at: i64,
+    pub run_id: Option<String>,
+    pub actor: String,
+    pub action: String,
+    pub target: Option<String>,
+    pub outcome: String,
+    pub detail_code: Option<String>,
+}
+
+impl AuditEntry {
+    pub fn json(&self) -> Value {
+        json!({
+            "id": self.id, "at": self.at, "runId": self.run_id, "actor": self.actor,
+            "action": self.action, "target": self.target, "outcome": self.outcome,
+            "detailCode": self.detail_code,
+        })
+    }
+}
+
+/// What a new audit row says (no content: ids, names and codes only).
+pub struct Audit<'a> {
+    pub run_id: Option<&'a str>,
+    pub actor: &'a str,
+    pub action: &'a str,
+    pub target: Option<&'a str>,
+    pub outcome: &'a str,
+    pub detail_code: Option<&'a str>,
+}
+
+/// 32 lowercase hex characters from the OS random source.
+pub fn new_id() -> String {
+    let mut b = [0u8; 16];
+    rand_core::OsRng.fill_bytes(&mut b);
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Whether `s` is an id this store hands out (anything else is never looked up).
+pub fn id_shaped(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The start of the UTC day of `now_ms` (the caps' day).
+pub fn day_start(now_ms: i64) -> i64 {
+    now_ms - now_ms.rem_euclid(86_400_000)
+}
+
+pub struct Store {
+    conn: Mutex<Connection>,
+}
+
+const SCHEMA_SQL: &str = "
+CREATE TABLE IF NOT EXISTS runs(
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, agent_id TEXT NOT NULL, routine_id TEXT,
+  trig TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL, channel TEXT NOT NULL, title TEXT NOT NULL,
+  created_at INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER, model TEXT,
+  tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
+  tool_calls INTEGER NOT NULL DEFAULT 0, error_code TEXT, reason TEXT,
+  archived INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS runs_user ON runs(user_id, created_at);
+CREATE INDEX IF NOT EXISTS runs_state ON runs(state);
+CREATE TABLE IF NOT EXISTS run_events(
+  run_id TEXT NOT NULL, user_id TEXT NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL,
+  event TEXT NOT NULL, step TEXT, tool TEXT, arg TEXT, ok INTEGER, PRIMARY KEY(run_id, seq));
+CREATE TABLE IF NOT EXISTS feed_items(
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, run_id TEXT, kind TEXT NOT NULL, channel TEXT NOT NULL,
+  created_at INTEGER NOT NULL, title TEXT NOT NULL, body_json TEXT NOT NULL,
+  read_at INTEGER, dismissed_at INTEGER, approval_id TEXT);
+CREATE INDEX IF NOT EXISTS feed_user ON feed_items(user_id, created_at);
+CREATE TABLE IF NOT EXISTS audit(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, at INTEGER NOT NULL, run_id TEXT,
+  actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT, outcome TEXT NOT NULL, detail_code TEXT);
+CREATE INDEX IF NOT EXISTS audit_user ON audit(user_id, id);
+CREATE TABLE IF NOT EXISTS agent_settings(
+  user_id TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0, full_auto INTEGER NOT NULL DEFAULT 0,
+  full_auto_since INTEGER, daily_token_cap INTEGER NOT NULL, max_run_secs INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS agent_admin(
+  id INTEGER PRIMARY KEY CHECK(id = 1), enabled INTEGER NOT NULL, global_token_cap INTEGER NOT NULL,
+  allowed_users TEXT NOT NULL);
+";
+
+const RUN_COLS: &str =
+    "id,user_id,trig,kind,state,channel,title,created_at,started_at,ended_at,model,\
+tokens_in,tokens_out,tool_calls,error_code,reason,archived";
+
+fn run_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Run> {
+    Ok(Run {
+        id: r.get(0)?,
+        user_id: r.get(1)?,
+        trigger: r.get(2)?,
+        kind: r.get(3)?,
+        state: r.get(4)?,
+        channel: r.get(5)?,
+        title: r.get(6)?,
+        created_at: r.get(7)?,
+        started_at: r.get(8)?,
+        ended_at: r.get(9)?,
+        model: r.get(10)?,
+        tokens_in: r.get(11)?,
+        tokens_out: r.get(12)?,
+        tool_calls: r.get(13)?,
+        error_code: r.get(14)?,
+        reason: r.get(15)?,
+        archived: r.get::<_, i64>(16)? != 0,
+    })
+}
+
+const FEED_COLS: &str = "id,run_id,kind,channel,created_at,title,body_json,read_at,dismissed_at";
+
+fn feed_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<FeedItem> {
+    let body: String = r.get(6)?;
+    Ok(FeedItem {
+        id: r.get(0)?,
+        run_id: r.get(1)?,
+        kind: r.get(2)?,
+        channel: r.get(3)?,
+        created_at: r.get(4)?,
+        title: r.get(5)?,
+        body: serde_json::from_str(&body).unwrap_or_else(|_| json!({})),
+        read_at: r.get(7)?,
+        dismissed_at: r.get(8)?,
+    })
+}
+
+impl Store {
+    /// Opens (creating it if needed) `dir/agents.db`.
+    pub fn open(dir: &Path) -> Result<Store> {
+        Self::open_file(&dir.join(FILE))
+    }
+
+    pub fn open_file(path: &Path) -> Result<Store> {
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version > SCHEMA {
+            return Err(Error::SchemaTooNew);
+        }
+        conn.execute_batch(SCHEMA_SQL)?;
+        conn.pragma_update(None, "user_version", SCHEMA)?;
+        Ok(Store {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>) -> Result<T> {
+        let mut c = self.conn.lock().map_err(|_| Error::Unavailable)?;
+        f(&mut c).map_err(Error::from)
+    }
+
+    /// Restart recovery (jobs.cjs `recover()`): a run that was queued or running when the process
+    /// ended is `interrupted`, never resumed silently. Returns how many runs it ended.
+    pub fn recover(&self, now: i64) -> Result<usize> {
+        self.with(|c| {
+            c.execute(
+                &format!(
+                    "UPDATE runs SET state='interrupted', ended_at=?1, error_code='restart', reason=NULL \
+                     WHERE state IN {ACTIVE}"
+                ),
+                [now],
+            )
+        })
+    }
+
+    // ---- admin ----
+
+    pub fn admin(&self) -> Result<Admin> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT enabled,global_token_cap,allowed_users FROM agent_admin WHERE id=1",
+                [],
+                |r| {
+                    let users: String = r.get(2)?;
+                    Ok(Admin {
+                        enabled: r.get::<_, i64>(0)? != 0,
+                        global_token_cap: r.get(1)?,
+                        allowed_users: serde_json::from_str(&users).unwrap_or_default(),
+                    })
+                },
+            )
+            .optional()
+            .map(Option::unwrap_or_default)
+        })
+    }
+
+    pub fn put_admin(&self, a: &Admin) -> Result<()> {
+        let users = serde_json::to_string(&a.allowed_users).map_err(|_| Error::Unavailable)?;
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO agent_admin(id,enabled,global_token_cap,allowed_users) VALUES(1,?1,?2,?3) \
+                 ON CONFLICT(id) DO UPDATE SET enabled=?1, global_token_cap=?2, allowed_users=?3",
+                params![i64::from(a.enabled), a.global_token_cap, users],
+            )
+            .map(|_| ())
+        })
+    }
+
+    // ---- settings ----
+
+    pub fn settings(&self, user: &str) -> Result<Settings> {
+        self.with(|c| settings_in(c, user))
+    }
+
+    pub fn put_settings(&self, user: &str, s: &Settings) -> Result<()> {
+        self.with(|c| put_settings_in(c, user, s))
+    }
+
+    // ---- runs ----
+
+    /// Creates a queued run for `user`, unless the user is paused, any run of the deployment holds
+    /// the one run slot, or a cap is used up. One IMMEDIATE transaction: two asks never both win.
+    pub fn create_run(
+        &self,
+        user: &str,
+        kind: &str,
+        trigger: &str,
+        channel: &str,
+        title: &str,
+        now: i64,
+    ) -> Result<std::result::Result<String, Refusal>> {
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let settings = settings_in(&tx, user)?;
+            if settings.paused {
+                return Ok(Err(Refusal::Paused));
+            }
+            let active: i64 = tx.query_row(
+                &format!("SELECT COUNT(*) FROM runs WHERE state IN {ACTIVE}"),
+                [],
+                |r| r.get(0),
+            )?;
+            if active > 0 {
+                return Ok(Err(Refusal::Busy));
+            }
+            let day = day_start(now);
+            let used = tokens_since(&tx, Some(user), day)?;
+            let global = tokens_since(&tx, None, day)?;
+            let admin_cap: i64 = tx
+                .query_row(
+                    "SELECT global_token_cap FROM agent_admin WHERE id=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(DEFAULT_GLOBAL_TOKEN_CAP);
+            if used >= settings.daily_token_cap || global >= admin_cap {
+                return Ok(Err(Refusal::Cap));
+            }
+            let id = new_id();
+            tx.execute(
+                "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at) \
+                 VALUES(?1,?2,?3,?4,?5,'queued',?6,?7,?8)",
+                params![id, user, AGENT_ID, trigger, kind, channel, title, now],
+            )?;
+            tx.commit()?;
+            Ok(Ok(id))
+        })
+    }
+
+    pub fn run(&self, user: &str, id: &str) -> Result<Option<Run>> {
+        self.with(|c| {
+            c.query_row(
+                &format!("SELECT {RUN_COLS} FROM runs WHERE user_id=?1 AND id=?2"),
+                [user, id],
+                run_of,
+            )
+            .optional()
+        })
+    }
+
+    /// The user's runs, newest first. `state` filters on one exact state; `archived` false hides
+    /// archived runs, true shows only them.
+    pub fn runs(
+        &self,
+        user: &str,
+        state: Option<&str>,
+        archived: Option<bool>,
+        limit: i64,
+    ) -> Result<Vec<Run>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(&format!(
+                "SELECT {RUN_COLS} FROM runs WHERE user_id=?1 AND (?2 IS NULL OR state=?2) \
+                 AND (?3 IS NULL OR archived=?3) ORDER BY created_at DESC, id DESC LIMIT ?4"
+            ))?;
+            let rows =
+                stmt.query_map(params![user, state, archived.map(i64::from), limit], run_of)?;
+            rows.collect()
+        })
+    }
+
+    /// Runs of `user` that ended in `done` since `since` (the brief's "finished since last brief").
+    pub fn finished_since(&self, user: &str, since: i64, limit: i64) -> Result<Vec<Run>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(&format!(
+                "SELECT {RUN_COLS} FROM runs WHERE user_id=?1 AND state IN ('done','failed','cancelled','interrupted') \
+                 AND ended_at>=?2 AND kind<>'brief' ORDER BY ended_at DESC LIMIT ?3"
+            ))?;
+            let rows = stmt.query_map(params![user, since, limit], run_of)?;
+            rows.collect()
+        })
+    }
+
+    /// The end of the user's last `done` brief, if any.
+    pub fn last_brief_at(&self, user: &str) -> Result<Option<i64>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT MAX(ended_at) FROM runs WHERE user_id=?1 AND kind='brief' AND state='done'",
+                [user],
+                |r| r.get(0),
+            )
+        })
+    }
+
+    /// The live state of these run ids of `user` (others' ids are left out).
+    pub fn states_of(&self, user: &str, ids: &[String]) -> Result<Vec<(String, String)>> {
+        self.with(|c| {
+            let mut out = Vec::new();
+            let mut stmt = c.prepare("SELECT state FROM runs WHERE user_id=?1 AND id=?2")?;
+            for id in ids {
+                if let Some(s) = stmt
+                    .query_row([user, id.as_str()], |r| r.get::<_, String>(0))
+                    .optional()?
+                {
+                    out.push((id.clone(), s));
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// Moves an active run of `user` to `state` (`running` sets `started_at` once). Returns false
+    /// when the run is missing or no longer active (a cancel won the race).
+    pub fn set_state(
+        &self,
+        user: &str,
+        id: &str,
+        state: &str,
+        reason: Option<&str>,
+        now: i64,
+    ) -> Result<bool> {
+        self.with(|c| {
+            c.execute(
+                &format!(
+                    "UPDATE runs SET state=?3, reason=?4, started_at=CASE WHEN ?3='running' \
+                     THEN COALESCE(started_at, ?5) ELSE started_at END \
+                     WHERE user_id=?1 AND id=?2 AND state IN {ACTIVE}"
+                ),
+                params![user, id, state, reason, now],
+            )
+            .map(|n| n > 0)
+        })
+    }
+
+    /// Ends an active run of `user` (`done`, `failed`, `cancelled`). False when it had already ended.
+    pub fn finish(
+        &self,
+        user: &str,
+        id: &str,
+        state: &str,
+        error_code: Option<&str>,
+        now: i64,
+    ) -> Result<bool> {
+        self.with(|c| {
+            c.execute(
+                &format!(
+                    "UPDATE runs SET state=?3, error_code=?4, ended_at=?5, reason=NULL \
+                     WHERE user_id=?1 AND id=?2 AND state IN {ACTIVE}"
+                ),
+                params![user, id, state, error_code, now],
+            )
+            .map(|n| n > 0)
+        })
+    }
+
+    pub fn set_model(&self, user: &str, id: &str, model: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE runs SET model=?3 WHERE user_id=?1 AND id=?2",
+                params![user, id, model],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn add_tokens(&self, user: &str, id: &str, tokens_in: i64, tokens_out: i64) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE runs SET tokens_in=tokens_in+?3, tokens_out=tokens_out+?4 WHERE user_id=?1 AND id=?2",
+                params![user, id, tokens_in.max(0), tokens_out.max(0)],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// Archives (or unarchives) a run of `user` that has ended. `None` = no such run of this user;
+    /// `Some(false)` = still active (not archived).
+    pub fn archive(&self, user: &str, id: &str, archived: bool) -> Result<Option<bool>> {
+        self.with(|c| {
+            let state: Option<String> = c
+                .query_row(
+                    "SELECT state FROM runs WHERE user_id=?1 AND id=?2",
+                    [user, id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(state) = state else { return Ok(None) };
+            if matches!(state.as_str(), "queued" | "running" | "needs-input") {
+                return Ok(Some(false));
+            }
+            c.execute(
+                "UPDATE runs SET archived=?3 WHERE user_id=?1 AND id=?2",
+                params![user, id, i64::from(archived)],
+            )?;
+            Ok(Some(true))
+        })
+    }
+
+    /// The ids of the active runs of `user` (`None`: of every user), as `(user, id)`.
+    pub fn active_runs(&self, user: Option<&str>) -> Result<Vec<(String, String)>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(&format!(
+                "SELECT user_id,id FROM runs WHERE state IN {ACTIVE} AND (?1 IS NULL OR user_id=?1)"
+            ))?;
+            let rows = stmt.query_map(params![user], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect()
+        })
+    }
+
+    /// Tokens of `user`'s runs created since `since` (`None`: every user's).
+    pub fn tokens_since(&self, user: Option<&str>, since: i64) -> Result<i64> {
+        self.with(|c| tokens_since(c, user, since))
+    }
+
+    pub fn append_event(&self, user: &str, run: &str, at: i64, e: NewEvent<'_>) -> Result<()> {
+        self.with(|c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let seq: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(seq),0)+1 FROM run_events WHERE run_id=?1",
+                [run],
+                |r| r.get(0),
+            )?;
+            tx.execute(
+                "INSERT INTO run_events(run_id,user_id,seq,at,event,step,tool,arg,ok) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![run, user, seq, at, e.event, e.step, e.tool, e.arg, e.ok.map(i64::from)],
+            )?;
+            if e.event == "tool.started" {
+                tx.execute(
+                    "UPDATE runs SET tool_calls=tool_calls+1 WHERE user_id=?1 AND id=?2",
+                    [user, run],
+                )?;
+            }
+            tx.commit()
+        })
+    }
+
+    pub fn events(&self, user: &str, run: &str) -> Result<Vec<Event>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT seq,at,event,step,tool,arg,ok FROM run_events WHERE user_id=?1 AND run_id=?2 ORDER BY seq",
+            )?;
+            let rows = stmt.query_map([user, run], |r| {
+                Ok(Event {
+                    seq: r.get(0)?,
+                    at: r.get(1)?,
+                    event: r.get(2)?,
+                    step: r.get(3)?,
+                    tool: r.get(4)?,
+                    arg: r.get(5)?,
+                    ok: r.get::<_, Option<i64>>(6)?.map(|v| v != 0),
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    // ---- feed ----
+
+    pub fn add_feed(&self, user: &str, item: NewFeed<'_>, now: i64) -> Result<String> {
+        let id = new_id();
+        let body = item.body.to_string();
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO feed_items(id,user_id,run_id,kind,channel,created_at,title,body_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![id, user, item.run_id, item.kind, item.channel, now, item.title, body],
+            )
+        })?;
+        Ok(id)
+    }
+
+    /// The user's feed, newest first, without dismissed items. `before` is a `createdAt` cursor.
+    pub fn feed(
+        &self,
+        user: &str,
+        channel: Option<&str>,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<FeedItem>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(&format!(
+                "SELECT {FEED_COLS} FROM feed_items WHERE user_id=?1 AND dismissed_at IS NULL \
+                 AND (?2 IS NULL OR channel=?2) AND (?3 IS NULL OR created_at<?3) \
+                 ORDER BY created_at DESC, id DESC LIMIT ?4"
+            ))?;
+            let rows = stmt.query_map(params![user, channel, before, limit], feed_of)?;
+            rows.collect()
+        })
+    }
+
+    /// Marks a feed item of `user` read (`dismiss` false) or dismissed. False: no such item of
+    /// this user. A second mark keeps the first time.
+    pub fn mark_feed(&self, user: &str, id: &str, dismiss: bool, now: i64) -> Result<bool> {
+        let sql = if dismiss {
+            "UPDATE feed_items SET dismissed_at=COALESCE(dismissed_at,?3), read_at=COALESCE(read_at,?3) WHERE user_id=?1 AND id=?2"
+        } else {
+            "UPDATE feed_items SET read_at=COALESCE(read_at,?3) WHERE user_id=?1 AND id=?2"
+        };
+        self.with(|c| c.execute(sql, params![user, id, now]).map(|n| n > 0))
+    }
+
+    /// `(unread, needsYou, running)` for the rail badge: unread undismissed feed items, the user's
+    /// runs waiting on them, and their active runs.
+    pub fn counts(&self, user: &str) -> Result<(i64, i64, i64)> {
+        self.with(|c| {
+            let unread = c.query_row(
+                "SELECT COUNT(*) FROM feed_items WHERE user_id=?1 AND read_at IS NULL AND dismissed_at IS NULL",
+                [user],
+                |r| r.get(0),
+            )?;
+            let needs = c.query_row(
+                "SELECT COUNT(*) FROM runs WHERE user_id=?1 AND state='needs-input'",
+                [user],
+                |r| r.get(0),
+            )?;
+            let running = c.query_row(
+                "SELECT COUNT(*) FROM runs WHERE user_id=?1 AND state IN ('queued','running')",
+                [user],
+                |r| r.get(0),
+            )?;
+            Ok((unread, needs, running))
+        })
+    }
+
+    /// Feed items of `user` created since `since` (for "while you were away").
+    pub fn feed_since(&self, user: &str, since: i64) -> Result<Vec<FeedItem>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(&format!(
+                "SELECT {FEED_COLS} FROM feed_items WHERE user_id=?1 AND created_at>=?2 AND dismissed_at IS NULL \
+                 ORDER BY created_at DESC LIMIT 50"
+            ))?;
+            let rows = stmt.query_map(params![user, since], feed_of)?;
+            rows.collect()
+        })
+    }
+
+    // ---- audit ----
+
+    pub fn audit(&self, user: &str, at: i64, a: &Audit<'_>) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO audit(user_id,at,run_id,actor,action,target,outcome,detail_code) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![user, at, a.run_id, a.actor, a.action, a.target, a.outcome, a.detail_code],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// The user's audit rows, newest first; `before` is an id cursor.
+    pub fn audit_entries(
+        &self,
+        user: &str,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<AuditEntry>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT id,at,run_id,actor,action,target,outcome,detail_code FROM audit \
+                 WHERE user_id=?1 AND (?2 IS NULL OR id<?2) ORDER BY id DESC LIMIT ?3",
+            )?;
+            let rows = stmt.query_map(params![user, before, limit], |r| {
+                Ok(AuditEntry {
+                    id: r.get(0)?,
+                    at: r.get(1)?,
+                    run_id: r.get(2)?,
+                    actor: r.get(3)?,
+                    action: r.get(4)?,
+                    target: r.get(5)?,
+                    outcome: r.get(6)?,
+                    detail_code: r.get(7)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// PLAN.md section 5 S1 risk: feed items older than 90 days, and a user's runs beyond the newest
+    /// 200 (ended ones only; their events go with them). The audit is never pruned.
+    pub fn prune(&self, now: i64) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "DELETE FROM feed_items WHERE created_at<?1",
+                [now - KEEP_FEED_MS],
+            )?;
+            let old = format!(
+                "SELECT id FROM runs r WHERE state NOT IN {ACTIVE} AND \
+                 (SELECT COUNT(*) FROM runs n WHERE n.user_id=r.user_id AND n.created_at>r.created_at)>=?1"
+            );
+            c.execute(
+                &format!("DELETE FROM run_events WHERE run_id IN ({old})"),
+                [KEEP_RUNS],
+            )?;
+            c.execute(&format!("DELETE FROM runs WHERE id IN ({old})"), [KEEP_RUNS])?;
+            Ok(())
+        })
+    }
+}
+
+/// A new feed item (`body` is the v2 `FeedItem` variant without id/kind/channel/when/title).
+#[derive(Debug, Clone, Copy)]
+pub struct NewFeed<'a> {
+    pub run_id: Option<&'a str>,
+    pub kind: &'a str,
+    pub channel: &'a str,
+    pub title: &'a str,
+    pub body: &'a Value,
+}
+
+/// A new row of a run's log.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NewEvent<'a> {
+    pub event: &'a str,
+    pub step: Option<&'a str>,
+    pub tool: Option<&'a str>,
+    pub arg: Option<&'a str>,
+    pub ok: Option<bool>,
+}
+
+fn settings_in(c: &Connection, user: &str) -> rusqlite::Result<Settings> {
+    c.query_row(
+        "SELECT paused,full_auto,daily_token_cap,max_run_secs FROM agent_settings WHERE user_id=?1",
+        [user],
+        |r| {
+            Ok(Settings {
+                paused: r.get::<_, i64>(0)? != 0,
+                full_auto: r.get::<_, i64>(1)? != 0,
+                daily_token_cap: r.get(2)?,
+                max_run_secs: r.get(3)?,
+            })
+        },
+    )
+    .optional()
+    .map(Option::unwrap_or_default)
+}
+
+fn put_settings_in(c: &Connection, user: &str, s: &Settings) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT INTO agent_settings(user_id,paused,full_auto,daily_token_cap,max_run_secs) VALUES(?1,?2,?3,?4,?5) \
+         ON CONFLICT(user_id) DO UPDATE SET paused=?2, full_auto=?3, daily_token_cap=?4, max_run_secs=?5",
+        params![
+            user,
+            i64::from(s.paused),
+            i64::from(s.full_auto),
+            s.daily_token_cap,
+            s.max_run_secs
+        ],
+    )
+    .map(|_| ())
+}
+
+fn tokens_since(c: &Connection, user: Option<&str>, since: i64) -> rusqlite::Result<i64> {
+    c.query_row(
+        "SELECT COALESCE(SUM(tokens_in+tokens_out),0) FROM runs WHERE created_at>=?2 AND (?1 IS NULL OR user_id=?1)",
+        params![user, since],
+        |r| r.get(0),
+    )
+}
+
+/// Validates an admin PUT's allowed-users list (account ids, bounded).
+pub fn valid_allowed_users(v: &[String]) -> bool {
+    v.len() <= MAX_ALLOWED_USERS
+        && v.iter().all(|u| {
+            !u.is_empty()
+                && u.len() <= 64
+                && u.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        })
+}
+
+#[cfg(test)]
+mod tests;

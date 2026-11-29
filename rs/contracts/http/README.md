@@ -513,6 +513,16 @@ answers its 404, so routes.toml lists the row as Node's. Other methods are never
   white space and control characters as one space, zero-width and direction marks dropped, `…` where the text
   goes on.
 
+### Agents S1 (`NOEVIA_AGENTS_FEED`, off by default and held in the release kit)
+
+`/api/agents/{feed,feed/{id}/read,feed/{id}/dismiss,summary,runs,runs/{id},runs/{id}/cancel,runs/{id}/archive,settings,stop,audit}`
+and `/api/admin/agents[/stop]`: the Agents feed, run list and detail, the manual daily brief, settings, kill switch and audit
+(bins/noevia-server agents_routes.rs, agents_runner.rs; crates/server-agents; `UI_DATA_DIR/agents.db`). Node never had the paths.
+The front answers them only with `NOEVIA_AGENTS_FEED=1` (strict: unset, empty or `0` off, `1` on, any other value refuses startup);
+off, they are proxied like any unlisted path, so routes.toml lists them as Node's. On: the session gate (401, CSRF 403 on writes),
+then 404 for an account the administrator has not allowed and for another account's ids; `/api/admin/agents*` is for
+administrators only. Request and response examples: agents/gate/agents-s1/EVIDENCE.md (planning root).
+
 The download's body is crates/server-export `markdown::render_as_node`: an ignored chat or message field of
 any depth does not refuse it, and `updatedAt` is `new Date(x).toISOString()` for every value Node takes
 (extended years, date-only and legacy strings; see the crate README). The workspace export keeps its own

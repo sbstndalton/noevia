@@ -4,6 +4,8 @@
 
 pub mod account_routes;
 pub mod admin_user_routes;
+pub mod agents_routes;
+pub mod agents_runner;
 pub mod approval_registry;
 pub mod approval_revocation;
 pub mod auto_roles_routes;
@@ -796,6 +798,8 @@ pub struct App {
     pub(crate) llm_rate: std::sync::Mutex<server_account::rate::RateLimiter>,
     /// Who made an authenticated request, for Node's chat change journal reader (chat port S3).
     pub activity: Arc<chat_activity::Activity>,
+    /// Agents S1 (agents_runner.rs, agents_routes.rs): only with `NOEVIA_AGENTS_FEED=1`; `None` otherwise.
+    pub agents: Option<Arc<agents_runner::Service>>,
     pub reasoning_settings: Arc<tokio::sync::Semaphore>,
     pub sampling_settings: Arc<tokio::sync::Semaphore>,
     pub routing_mode: Arc<tokio::sync::Semaphore>,
@@ -965,6 +969,7 @@ impl App {
                 identity::now_ms(),
             )),
             activity: chat_activity::Activity::new(config.data_dir.clone()),
+            agents: agents_runner::Service::from_config(&config),
             reasoning_settings: Arc::new(tokio::sync::Semaphore::new(4)),
             sampling_settings: Arc::new(tokio::sync::Semaphore::new(4)),
             routing_mode: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -1046,6 +1051,18 @@ async fn handle(
     // Node routes on the WHATWG pathname (`new URL(req.url, base)`): a Rust-owned switched route
     // is matched on it too, so "/api/x/../auth/session" is the same route as "/api/auth/session".
     let whatwg = identity::whatwg_pathname_of(req.uri());
+    // Agents S1 (NOEVIA_AGENTS_FEED=1 only): a chat turn or Diary exchange arriving makes a running
+    // agent step aside (agents_runner.rs). Off, `app.agents` is None and nothing is recorded.
+    if let Some(agents) = app.agents.as_ref() {
+        if req.method() == axum::http::Method::POST
+            && matches!(
+                whatwg.as_deref().unwrap_or(&path),
+                "/api/chat" | "/api/diary/local-exchange"
+            )
+        {
+            agents.note_interactive(identity::now_ms());
+        }
+    }
     if let Some(w) = whatwg.as_deref().filter(|w| *w != path) {
         let on_whatwg = routes::dispatch_under(req.method().as_str(), w, switches);
         if matches!(
@@ -1250,6 +1267,15 @@ async fn handle(
             }
         })
         .await;
+    }
+    // Agents S1: with NOEVIA_AGENTS_FEED=1 the front answers /api/agents/* and /api/admin/agents*
+    // (agents_routes.rs); unset, they stay unowned paths, Node's.
+    if native.is_none()
+        && app.config.agents_feed
+        && whatwg.as_deref().is_some_and(agents_routes::owns)
+    {
+        let p = whatwg.unwrap_or_default();
+        return agents_routes::serve(&app, req, p).await;
     }
     if let Some(p) = whatwg.as_deref() {
         let fallback = residual_fallback::classify(req.method().as_str(), p).or_else(|| {

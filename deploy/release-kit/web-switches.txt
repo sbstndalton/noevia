@@ -68,3 +68,6 @@ NOEVIA_RUST_MODEL_STATE_FORGET ^1$ front
 NOEVIA_RUST_NODE_PRESENCE_EAGER ^1$ front
 # Project file text search (sbstndalton/noevia#2953): GET /api/workspace/search (front only, strict ^1$, off by default).
 NOEVIA_PROJECT_TEXT_SEARCH ^1$ front
+# Agents S1 (agents/gate/agents-backend/PLAN.md section 5): the Agents feed, notifications and the manual brief, /api/agents/* and
+# /api/admin/agents* (front only, strict ^1$, off by default). HELD (held-switches.txt): no batch sets it until its flip is approved.
+NOEVIA_AGENTS_FEED ^1$ front
