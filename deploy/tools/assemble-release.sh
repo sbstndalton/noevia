@@ -2945,10 +2945,14 @@ auto_roles_rs_owner() {
       }
       code += c; i++;
     }
-    // No decoded literal (ordinary, raw or byte) mentions auto-roles: this guard has nothing
-    // to prove, so other capability guards report their own FEATURES shapes. A split marker
-    // still cannot hand PUT to Rust: get_only_pair then requires GET-only ownership.
-    if (!strs.some(s => s.v.includes("auto-roles"))) out("none");
+    // No decoded literal (ordinary, raw or byte) names the write marker (or a variant of it,
+    // "rust-auto-roles-..."): this guard has nothing to prove, so other capability guards report
+    // their own FEATURES shapes. The read capability "rust-auto-roles" alone is not the marker
+    // (#2428): a file with it and a byte, raw or concat lease marker is left to the lease
+    // guard to refuse. A split marker still cannot hand PUT to Rust: the check after the pairing refuses
+    // a routes.toml that gives PUT to Rust without the writer pair, and get_only_pair requires
+    // GET-only ownership.
+    if (!strs.some(s => s.v.includes("rust-auto-roles-"))) out("none");
     const head = /pub\s+const\s+FEATURES\s*:\s*&\s*\[\s*&\s*str\s*\]\s*=\s*&\s*\[/g;
     const decls = [...code.matchAll(head)];
     if (decls.length > 1) out("invalid");
@@ -3043,6 +3047,20 @@ get_only_pair() {
 }
 get_only_pair rust-health.cjs rust-health "health check" /api/health
 get_only_pair rust-auto-roles.cjs rust-auto-roles "auto-roles read" /api/auto-roles
+# #2428: without the writer pair (Core keeps the roles writer), routes.toml must not give PUT /api/auto-roles to
+# Rust, whatever the read capability says: the read pair above compares the route only when the capability is
+# there, so with no capability (or no write marker) a Rust-owned PUT would otherwise go unseen.
+if [ "$auto_roles_write_owner" != rust ] && [ -f "$tree/rs/contracts/http/routes.toml" ]; then
+  ar_put_table="$(routes_toml "$tree/rs/contracts/http/routes.toml" 2>/dev/null)" || ar_put_table=""
+  if awk -F'\t' '
+    $1 == "/api/auto-roles" && $2 == "rust" {
+      if ($4 == "-") hit = 1
+      n = split($4, m, /[^A-Z]+/); for (i = 1; i <= n; i++) if (m[i] == "PUT") hit = 1
+    }
+    END { exit(hit ? 0 : 1) }' <<<"$ar_put_table"; then
+    die "auto-roles write ownership pairing: routes.toml gives PUT /api/auto-roles to Rust but Core still carries the roles writer"
+  fi
+fi
 get_only_pair rust-workspace.cjs rust-workspace "workspace list" /api/workspace
 # The chat search (#1450) and one chat's Markdown download (#1471), each its own pair of Core refusal
 # (server/rust-chat-search.cjs, rust-chat-export.cjs) and front capability, exactly the GET Rust's. A paired

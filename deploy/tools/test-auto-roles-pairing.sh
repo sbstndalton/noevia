@@ -21,9 +21,7 @@ for script in "$here/assemble-release.sh" "$here/../../build/web-supervisor.sh";
     check "$(basename "$script") $mode is bounded and refused" invalid bash "$work/core.sh" "$work/module.cjs"
   done
 done
-# The reviewed pre-tokenizer guard needs its awk prelude too, for valid before evidence.
-sed -n "/^auto_roles_awk_strip='/,/^'/p" "$here/assemble-release.sh" > "$work/rs.sh"
-sed -n '/^auto_roles_rs_owner() {/,/^}/p' "$here/assemble-release.sh" >> "$work/rs.sh"
+sed -n '/^auto_roles_rs_owner() {/,/^}/p' "$here/assemble-release.sh" > "$work/rs.sh"
 printf '\nauto_roles_rs_owner "$1"\n' >> "$work/rs.sh"
 for mode in raw bytes raw-bytes nested-comment outside-string duplicate unknown concat attribute gated escaped-duplicate escaped-alone unicode continuation byte-constant; do
   case "$mode" in
@@ -48,7 +46,7 @@ for mode in raw bytes raw-bytes nested-comment outside-string duplicate unknown 
 done
 # Shapes that never mention auto-roles belong to other guards (the maintenance lease guard
 # reports its own byte/raw/concat/duplicate-array refusals); any auto-roles text stays strict.
-for mode in other-bytes other-raw other-concat other-two-features split-concat split-bytes; do
+for mode in other-bytes other-raw other-concat other-two-features split-concat split-bytes read-and-other-bytes read-and-other-raw read-and-other-concat split-concat-late; do
   case "$mode" in
     other-bytes) printf '%s\n' 'pub const FEATURES: &[&str] = &["start-id", b"noevia-maintenance-lease-authority/1"];' ;;
     other-raw) printf '%s\n' 'pub const FEATURES: &[&str] = &["start-id", r#"noevia-maintenance-lease-authority/1"#];' ;;
@@ -56,8 +54,14 @@ for mode in other-bytes other-raw other-concat other-two-features split-concat s
     other-two-features) printf '%s\n' 'pub const FEATURES: &[&str] = &["start-id"];' 'pub const FEATURES: &[&str] = &["noevia-maintenance-lease-authority/1"];' ;;
     split-concat) printf '%s\n' 'pub const FEATURES: &[&str] = &[concat!("rust-auto-roles-", "write")];' ;;
     split-bytes) printf '%s\n' 'pub const FEATURES: &[&str] = &["start-id", b"rust-auto-roles-"];' ;;
+    # #2428: the read capability alone is not the write marker; a lease marker in another shape is the lease guard's to refuse.
+    read-and-other-bytes) printf '%s\n' 'pub const FEATURES: &[&str] = &["rust-auto-roles", b"noevia-maintenance-lease-authority/1"];' ;;
+    read-and-other-raw) printf '%s\n' 'pub const FEATURES: &[&str] = &["rust-auto-roles", r#"noevia-maintenance-lease-authority/1"#];' ;;
+    read-and-other-concat) printf '%s\n' 'pub const FEATURES: &[&str] = &["rust-auto-roles", concat!("noevia-maintenance-lease-", "authority/1")];' ;;
+    # No literal names auto-roles here, so the tokenizer has nothing to prove; the pairing check below refuses it.
+    split-concat-late) printf '%s\n' 'pub const FEATURES: &[&str] = &[concat!("rust-auto-", "roles-write")];' ;;
   esac > "$work/lib.rs"
-  expected=none; [[ "$mode" =~ ^split- ]] && expected=invalid
+  expected=none; [[ "$mode" =~ ^split-(concat|bytes)$ ]] && expected=invalid
   check "Rust tokenizer $mode" "$expected" bash "$work/rs.sh" "$work/lib.rs"
 done
 # Exercise the production pairing condition with a decoded capability and no Core bridge.
@@ -71,6 +75,11 @@ printf '%s\n' 'pub const FEATURES: &[&str] = &["\x72ust-auto-roles-write"];' > "
   printf '%s\n' 'printf accepted'
 } > "$work/pair.sh"
 check "escaped capability refuses a Core lacking the bridge" refused bash "$work/pair.sh" "$work/pair"
+# #2428: a split marker beside a Core that owns the writer is refused by the pairing check itself
+# ("must move together"), not by the tokenizer.
+printf '%s\n' "module.exports = { RUST_AUTO_ROLES_WRITE_OWNED: 'rust-auto-roles-write' };" > "$work/pair/core/server/rust-auto-roles-write.cjs"
+printf '%s\n' 'pub const FEATURES: &[&str] = &[concat!("rust-auto-", "roles-write")];' > "$work/pair/rs/bins/noevia-server/src/lib.rs"
+check "a split marker beside a Core with the writer is refused by the pairing guard" refused bash "$work/pair.sh" "$work/pair"
 # Pass the actual Rust lib.rs when validating the paired source artifact.
 if [ -n "${1:-}" ]; then check "real Rust FEATURES" rust bash "$work/rs.sh" "$1"; fi
 printf 'passed %s, failed %s\n' "$passed" "$failed"
