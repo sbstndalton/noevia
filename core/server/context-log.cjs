@@ -56,19 +56,21 @@ function report(lines) {
   let rounds = 0, compactions = 0, totals = [];
   for (const line of lines) {
     let entry; try { entry = JSON.parse(line); } catch { continue; }
+    if (entry === null) continue; // #2777: a torn line can parse as null
     rounds++; if (entry.compacted) compactions++; totals.push(entry.total || 0);
     for (const [name, value] of Object.entries(entry.toolSchemas || {})) {
       const row = tools.get(name) || { name, schemaTokens: 0, resultTokens: 0, results: 0 };
       row.schemaTokens += value; tools.set(name, row);
     }
     for (const result of entry.toolResults || []) {
+      if (!result) continue;
       const row = tools.get(result.name) || { name: result.name, schemaTokens: 0, resultTokens: 0, results: 0 };
       row.resultTokens += result.tokens; row.results++; tools.set(result.name, row);
     }
     if ((entry.toolSequence || []).length) {
       const key = entry.toolSequence.join(' → ');
       const row = sequences.get(key) || { sequence: key, count: 0, resultTokens: 0 };
-      row.count++; row.resultTokens += (entry.toolResults || []).reduce((n, r) => n + r.tokens, 0); sequences.set(key, row);
+      row.count++; row.resultTokens += (entry.toolResults || []).reduce((n, r) => (r ? n + r.tokens : n), 0); sequences.set(key, row);
     }
   }
   totals.sort((a, b) => a - b);

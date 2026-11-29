@@ -122,6 +122,7 @@ function summarize(lines) {
   const bump = (bucket, key) => { if (key !== undefined && key !== null) bucket[key] = (bucket[key] || 0) + 1; };
   for (const raw of lines) {
     let e; try { e = JSON.parse(raw); } catch { continue; }
+    if (e === null) continue; // #2777: a torn line can parse as null
     if (e.kind === 'route') {
       const r = out.route; r.n++; bump(r.selected, e.selected); bump(r.fellBack, e.fellBack || null); bump(r.cause, e.cause || null);
       if (typeof e.margin === 'number') r.margin[e.margin < 0.05 ? '<0.05' : e.margin < 0.2 ? '0.05-0.2' : '>=0.2']++;
