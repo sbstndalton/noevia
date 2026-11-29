@@ -545,3 +545,19 @@ test('this process holds no refresh token, writes no token row and keeps no devi
   f.db.prepare("INSERT INTO chatgpt_oauth_tokens(user_id,data_enc,state,updated_at) VALUES('user-r','enc:v2:x','reconnect',1)").run();
   assert.equal(f.oauth.status('user-r').state, 'reconnect');
 });
+
+test('#2692: a usage-limit reset time past the date range gives the usage-limit line without a time, not a failed reply', async (t) => {
+  const f = make(t);
+  await connect(f);
+  const line = 'ChatGPT usage limit reached. Pick another provider in the model popup until then.';
+  for (const resets of [{ resets_at: '1e20' }, { resets_in_seconds: 1e20 }]) {
+    f.fake.state.upstream.push(() => sse([{ type: 'error', error: { type: 'usage_limit_reached', message: 'The usage limit has been reached', ...resets } }]));
+    const streamed = await post(f, { stream: true });
+    assert.equal(streamed.status, 429);
+    assert.equal((await streamed.json()).error.message, line);
+    f.fake.state.upstream.push(() => sse([{ type: 'error', error: { type: 'usage_limit_reached', message: 'The usage limit has been reached', ...resets } }]));
+    const whole = await post(f, { stream: false });
+    assert.equal(whole.status, 429);
+    assert.equal((await whole.json()).error.message, line);
+  }
+});

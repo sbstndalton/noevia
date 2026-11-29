@@ -167,7 +167,8 @@ function knownError(e, nowMs = Date.now()) {
   if (type === 'usage_limit_reached' || /usage limit/i.test(message)) {
     const at = Number(e.resets_at) > 0 ? Number(e.resets_at) * 1000 : Number(e.resets_in_seconds) > 0 ? nowMs + Number(e.resets_in_seconds) * 1000 : null;
     const plan = typeof e.plan_type === 'string' && /^[a-z_]{1,20}$/i.test(e.plan_type) ? ` on your ${e.plan_type[0].toUpperCase()}${e.plan_type.slice(1)} plan` : '';
-    const when = at ? ` It resets at ${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC.` : '';
+    // #2692: a reset time past JS's date range (toISOString throws) reads as no reset time at all.
+    const when = at && Number.isFinite(new Date(at).getTime()) ? ` It resets at ${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC.` : '';
     return `ChatGPT usage limit reached${plan}.${when} Pick another provider in the model popup until then.`;
   }
   if (type === 'usage_not_included') return 'Your ChatGPT plan does not include the Codex usage that Sign in with ChatGPT relies on.';
