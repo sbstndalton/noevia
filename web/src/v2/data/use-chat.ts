@@ -29,6 +29,10 @@ const TOOL_RESULT_LIMIT = 4000;
 interface Turn { resend?: ResendOutcome; variantOf?: VariantSource }
 
 /** `chatId` is the open chat (a fresh id for a new one); `existing` says the server already has it. */
+// A reload or tab close aborts the in-flight request; that is not a network failure and must not be written into the chat as one.
+let pageUnloading = false;
+if (typeof window !== 'undefined') window.addEventListener('pagehide', () => { pageUnloading = true; });
+
 export function useChat(chatId: string, chat: ChatRow | null, existing: boolean, projectId: string | null) {
   const { upsertChat, patchChat } = useWorkspace();
   const home = chat?.projectId ?? projectId;
@@ -162,7 +166,8 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
           const chip = finishedToolCall(done >= 0 ? tools[done] : undefined, { name: ev.name, text: ev.text, applied: ev.applied === true, target: ev.target, declined: ev.declined === true, notRun: ev.notRun === true, public: ev.public === true }, TOOL_RESULT_LIMIT);
           if (done >= 0) tools[done] = chip; else tools.push(chip);
           patchReply(replyId, { toolCalls: tools.filter(Boolean).map((c) => ({ ...c })) });
-        } else if (ev.type === 'sources' && Array.isArray(ev.sources)) patchReply(replyId, { sources: ev.sources });
+        } else if (ev.type === 'ui' && typeof ev.uiId === 'string') patchReply(replyId, { ui: { uiId: ev.uiId, spec: ev.spec } });
+        else if (ev.type === 'sources' && Array.isArray(ev.sources)) patchReply(replyId, { sources: ev.sources });
         else if (ev.type === 'usage') {
           patchReply(replyId, { stats: { promptTokens: ev.promptTokens ?? undefined, completionTokens: ev.completionTokens ?? undefined, totalTokens: ev.totalTokens ?? undefined, tokensPerSecond: ev.tokensPerSecond ?? undefined, elapsedMs: Date.now() - startedAt } });
         } else if (ev.type === 'paused') {
@@ -192,7 +197,10 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
       }
     } catch (err) {
       if (!settled) {
-        if (controller.signal.aborted) {
+        if (pageUnloading) {
+          // The page is going away mid-reply: keep the partial text and mark it cut off (Continue / Retry), not a network error.
+          patchReply(replyId, (m) => ({ ...m, interrupted: true }));
+        } else if (controller.signal.aborted) {
           // Stop: keep what streamed in, marked stopped, never an error (#1784).
           patchReply(replyId, (m) => (m.content ? { ...m, stopped: true } : { ...m, senderLabel: STOPPED_SENDER }));
         } else {

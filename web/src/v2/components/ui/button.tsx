@@ -37,7 +37,10 @@ function Button({
   ...props
 }: React.ComponentProps<'button'> & VariantProps<typeof buttonVariants> & { asChild?: boolean }) {
   const Comp = asChild ? Slot.Root : 'button';
-  return <Comp data-slot="button" className={cn(buttonVariants({ variant, size, className }))} {...props} />;
+  // Icon-only buttons have no visible text: give them a hover tooltip from their accessible name.
+  const iconOnly = size === 'icon' || size === 'icon-sm' || size === 'round';
+  const title = props.title ?? (iconOnly && typeof props['aria-label'] === 'string' ? props['aria-label'] : undefined);
+  return <Comp data-slot="button" className={cn(buttonVariants({ variant, size, className }))} {...props} title={title} />;
 }
 
 export { Button, buttonVariants };

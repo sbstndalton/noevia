@@ -48,7 +48,7 @@ export function Composer({ placeholder = 'Reply to Noevia…', onSend, topBar, c
           {topBar}
         </div>
       )}
-      <div className="flex flex-col gap-2.5 rounded-xl bg-elevated px-4 py-3 shadow-raised transition-shadow duration-fast focus-within:ring-1 focus-within:ring-border-strong">
+      <div className="forced-outline flex flex-col gap-2.5 rounded-xl bg-elevated px-4 py-3 shadow-raised transition-shadow duration-fast focus-within:ring-1 focus-within:ring-border-strong">
         {inline}
         <Textarea
           value={text}

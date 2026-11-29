@@ -21,6 +21,7 @@ import { answerCount, branchCount } from '../../transcript-variants';
 import { t } from '../../i18n';
 import { MarkdownPreview } from '../../components/DiaryModal';
 import { sourceChips } from '../../source-chips';
+import { GenUi, type UiEvent } from '../genui/Renderer';
 import type { Message, Project, ToolCallView } from '../../types';
 
 const SUGGESTION_ICON: Record<(typeof SUGGESTIONS)[number]['icon'], LucideIcon> = { lab: Server, plan: UtensilsCrossed, fix: Wifi };
@@ -119,14 +120,17 @@ function ThinkingPanel({ m, live }: { m: Message; live: boolean }) {
   useEffect(() => { if (!touched.current) setOpen(noAnswer); }, [noAnswer]);
   return (
     <Collapsible open={open} onOpenChange={(v) => { touched.current = true; setOpen(v); }}>
-      <CollapsibleTrigger className="group/think flex items-center gap-1 text-sm text-fg-subtle hover:text-fg-muted">
+      <CollapsibleTrigger className="group/think flex min-h-8 items-center gap-1 text-sm text-fg-subtle hover:text-fg-muted">
         <ChevronRight className="size-3.5 transition-transform duration-fast group-data-[state=open]/think:rotate-90" />
-        {thinking ? 'Thinking…' : m.reasoningMs ? `Thought for ${Math.max(1, Math.round(m.reasoningMs / 1000))} seconds` : 'Thinking'}
+        {thinking ? 'Thinking…' : m.reasoningMs ? `Thought for ${Math.max(1, Math.round(m.reasoningMs / 1000))} seconds` : 'Thoughts'}
       </CollapsibleTrigger>
       <CollapsibleContent className="mt-1 border-l border-border pl-3 text-sm text-fg-muted"><MarkdownPreview text={m.reasoning ?? ''} /></CollapsibleContent>
     </Collapsible>
   );
 }
+
+// Interactions will POST to /api/chat/ui-events once the backend exists; until then they are logged for QA only.
+const onUiEvent = (e: UiEvent) => { (window as unknown as { __uiEvents?: UiEvent[] }).__uiEvents?.push(e); };
 
 function AssistantMessage({ m, prev, last, chat, project }: { m: Message; prev?: Message; last: boolean; chat: ChatApi; project?: Project | null }) {
   const live = last && chat.streaming;
@@ -146,14 +150,15 @@ function AssistantMessage({ m, prev, last, chat, project }: { m: Message; prev?:
           </span>
         </div>
       )}
-      {!live && !m.content && !m.error && !cutOff && !(m.toolCalls && m.toolCalls.length > 0) && !m.routePending && !m.paused && (
+      {!live && !m.content && !m.error && !cutOff && !(m.toolCalls && m.toolCalls.length > 0) && !m.routePending && !m.paused && !m.ui && (
         <div className="flex flex-wrap items-center gap-2 text-sm text-fg-muted">
           <span className="flex-1">The reply ended without any answer text{m.reasoning ? ' (it stopped while thinking)' : ''}.</span>
           {last && <Button size="sm" variant="secondary" onClick={() => chat.retry(m.id)}><RotateCcw /> Retry</Button>}
         </div>
       )}
       {live && !m.content && !m.reasoning && <p className="text-sm text-fg-subtle animate-pulse">{m.processingStatus || 'Waiting for the model…'}</p>}
-      {m.content && (m.error ? <div className="whitespace-pre-wrap break-words text-prose text-fg">{m.content}</div> : <div className="break-words text-prose text-fg"><MarkdownPreview text={m.content} autolink /></div>)}
+      {m.content && (m.error ? <div className="whitespace-pre-wrap break-words text-prose text-fg">{m.content}</div> : <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={m.content} autolink /></div>)}
+      {m.ui && !m.error && <GenUi uiId={m.ui.uiId} spec={m.ui.spec} fallback={m.content ? undefined : 'The assistant sent an interactive component that could not be shown.'} onEvent={onUiEvent} />}
       {project && !m.error && m.sources && m.sources.length > 0 && (
         <div role="group" aria-label="Sources" className="flex flex-wrap items-center gap-1.5 text-xs text-fg-subtle">
           <span aria-hidden>Sources</span>
@@ -195,7 +200,7 @@ function UserMessage({ m, chat }: { m: Message; chat: ChatApi }) {
     return (
       <div className="ml-auto flex w-full max-w-4/5 flex-col gap-2 rounded-lg bg-elevated p-3">
         <Textarea value={draft} onChange={(e) => setDraft(e.target.value)} aria-label="Edit message" autoFocus rows={3}
-          onKeyDown={(e) => { if (e.key === 'Escape') setEditing(false); if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { setEditing(false); chat.editAndRerun(m.id, draft); } }} />
+          onKeyDown={(e) => { if (e.key === 'Escape') setEditing(false); if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!draft.trim() || chat.streaming) return; setEditing(false); chat.editAndRerun(m.id, draft); } }} />
         <div className="flex justify-end gap-2">
           <Button size="sm" variant="ghost" onClick={() => { setEditing(false); setDraft(m.content); }}>Cancel</Button>
           <Button size="sm" variant="brand" disabled={!draft.trim() || chat.streaming} onClick={() => { setEditing(false); chat.editAndRerun(m.id, draft); }}>Save &amp; re-run</Button>
@@ -205,7 +210,7 @@ function UserMessage({ m, chat }: { m: Message; chat: ChatApi }) {
   }
   return (
     <div className="group ml-auto flex max-w-4/5 flex-col items-end gap-1" data-role="user">
-      <div className="animate-message-in whitespace-pre-wrap break-words rounded-lg bg-elevated px-4 py-2 text-base">{m.content}</div>
+      <div dir="auto" className="forced-outline animate-message-in whitespace-pre-wrap break-words rounded-lg bg-elevated px-4 py-2 text-base">{m.content}</div>
       <div className="flex items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
         <Stepper label="Version" index={m.branch ?? 0} count={versions} onPick={(n) => chat.chooseVersion(m.id, n)} disabled={chat.streaming} />
         <CopyButton text={m.content} />
@@ -309,6 +314,7 @@ export function ChatSurface() {
       ) : (
         <>
           <div className="relative flex min-h-0 flex-1 flex-col">
+            <h1 className="sr-only">{title}</h1>
             <ScrollArea className="flex-1" viewportRef={viewport} onViewportScroll={onScroll}>
               <Column className="flex flex-col gap-6 py-8">
                 {chat.loading && <p className="text-sm text-fg-subtle">Loading chat…</p>}
@@ -326,7 +332,7 @@ export function ChatSurface() {
             )}
           </div>
           {chat.saveError && <p role="status" className="px-4 pb-1 text-center text-xs text-danger">{chat.saveError}</p>}
-          <Column width="composer" className="pb-4"><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} project={project} /></Column>
+          <Column width="composer" className="pb-4 print:hidden"><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} project={project} /></Column>
         </>
       )}
     </SurfaceLayout>

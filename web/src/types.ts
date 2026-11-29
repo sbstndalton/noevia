@@ -41,6 +41,8 @@ export interface Message {
    *  characters of its prose that measurement already counted. Kept in this session; never saved. */
   contextMeter?: { meter: ContextMeter; replyBytes: number };
   content: string;
+  /** Generative UI (render_ui): an untrusted spec, validated before it renders. Not saved with the transcript yet. */
+  ui?: { uiId: string; spec: unknown };
   reasoningMode?: string;
   reasoningEffort?: string;
   reasoning?: string;

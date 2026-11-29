@@ -13,7 +13,7 @@ function ResizableHandle({ className, ...props }: React.ComponentProps<typeof Se
   return (
     <Separator
       data-slot="resizable-handle"
-      className={cn('w-px shrink-0 bg-border transition-colors duration-fast outline-none hover:bg-border-strong focus-visible:bg-brand', className)}
+      className={cn('w-px shrink-0 print:hidden bg-border transition-colors duration-fast outline-none hover:bg-border-strong focus-visible:bg-brand focus-visible:ring-2 focus-visible:ring-ring', className)}
       {...props}
     />
   );

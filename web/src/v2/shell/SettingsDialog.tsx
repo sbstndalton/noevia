@@ -10,7 +10,7 @@ import {
 } from '../components/ui/alert-dialog';
 import {
   AGENT_MODES, DENSITY, INSPECTOR_DEFAULT, MODE_SWITCH, RAIL_SECTIONS, SHOW_HIDE, type AgentMode,
-  moveRailSection, reorderRail, setRailVisible, type Layout, type useLayout,
+  moveRailSection, reorderRail, setRailVisible, type Layout, type RailSectionId, type useLayout,
 } from './layout';
 import {
   AMBIENTS, CUSTOM_KEYS, DISPLAY_FONTS, MONO_FONTS, PRESETS, RADII, UI_FONTS,
@@ -218,7 +218,7 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
         <Segmented label="Corner radius" options={RADII} value={appearance.radius} onChange={(v) => set('radius', v)} />
       </Section>
 
-      <label className="flex items-center justify-between gap-4 text-sm">
+      <label className="flex min-h-touch cursor-pointer items-center justify-between gap-4 text-sm">
         <span>
           Reduce motion
           <span className="block text-xs text-fg-subtle">Follows your system setting until changed</span>
@@ -321,6 +321,16 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
   const { layout, setLayout } = layoutState;
   const set = <K extends keyof Layout>(key: K, v: Layout[K]) => setLayout({ ...layout, [key]: v });
   const [dragFrom, setDragFrom] = useState<number | null>(null);
+  // A move button that reaches the end of the list becomes disabled; hand focus to its twin so keyboard users are not dropped on <body>.
+  const moveRail = (id: RailSectionId, dir: -1 | 1) => {
+    set('rail', moveRailSection(layout.rail, id, dir));
+    requestAnimationFrame(() => {
+      // The dialog's focus scope may already have parked focus on a container, so test the pressed button, not activeElement.
+      const pressed = document.querySelector<HTMLButtonElement>(`[data-rail-move="${id}:${dir === -1 ? 'up' : 'down'}"]`);
+      if (pressed && !pressed.disabled) return;
+      document.querySelector<HTMLButtonElement>(`[data-rail-move="${id}:${dir === -1 ? 'down' : 'up'}"]`)?.focus();
+    });
+  };
   const meta = (id: string) => RAIL_SECTIONS.find((r) => r.id === id);
 
   return (
@@ -346,7 +356,7 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
                 }}
                 onDragEnd={() => setDragFrom(null)}
                 className={cn(
-                  'flex items-center gap-2 rounded-lg border border-border bg-surface p-2 transition-colors duration-fast',
+                  'flex min-h-touch items-center gap-2 rounded-lg border border-border bg-surface p-2 transition-colors duration-fast',
                   dragFrom === i && 'border-brand',
                   entry.visible === false && 'text-fg-subtle',
                 )}
@@ -361,7 +371,8 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
                   size="icon-sm"
                   aria-label={`Move ${m?.label} up`}
                   disabled={i === 0}
-                  onClick={() => set('rail', moveRailSection(layout.rail, entry.id, -1))}
+                  data-rail-move={`${entry.id}:up`}
+                  onClick={() => moveRail(entry.id, -1)}
                 >
                   <ArrowUp strokeWidth={1.75} />
                 </Button>
@@ -370,7 +381,8 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
                   size="icon-sm"
                   aria-label={`Move ${m?.label} down`}
                   disabled={i === layout.rail.length - 1}
-                  onClick={() => set('rail', moveRailSection(layout.rail, entry.id, 1))}
+                  data-rail-move={`${entry.id}:down`}
+                  onClick={() => moveRail(entry.id, 1)}
                 >
                   <ArrowDown strokeWidth={1.75} />
                 </Button>
@@ -406,7 +418,7 @@ export function SettingsDialog({
   const [cat, setCat] = useState<(typeof CATEGORIES)[number]>('Appearance');
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-sheet max-w-3xl gap-0 overflow-hidden p-0">
+      <DialogContent className="max-h-sheet max-w-3xl gap-0 overflow-hidden p-0 h-dialog">
         <div className="flex min-h-0 flex-1 flex-col md:min-h-96 md:flex-row">
           <div className="flex shrink-0 flex-row gap-0.5 overflow-x-auto bg-surface p-2 pr-12 md:w-48 md:flex-col md:pr-2">
             {CATEGORIES.map((c) => (
@@ -414,6 +426,7 @@ export function SettingsDialog({
                 key={c}
                 type="button"
                 onClick={() => setCat(c)}
+                aria-current={cat === c ? 'page' : undefined}
                 className={cn('flex h-row items-center rounded-md px-2 text-sm text-fg-muted hover:bg-hover hover:text-fg', cat === c && 'bg-selected font-medium text-fg')}
               >
                 {c}

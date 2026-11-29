@@ -250,7 +250,7 @@ test('Agents is a hub with Feed (default), Tasks, Outputs and Access sub-tabs', 
   assert.match(agents, /<HarnessChooser/);
   // Tasks: filters, statuses with the amber half-dot, quick add.
   for (const f of ['Today', 'All', 'Resolved', 'Archived']) assert.match(agents, new RegExp(`label: '${f}'`));
-  assert.match(agents, /running: 'Running', 'needs-input': 'Needs input', queued: 'Queued', done: 'Done'/);
+  assert.match(agents, /running: 'Running',\s+'needs-input': 'Needs input',\s+queued: 'Queued',\s+done: 'Done',\s+failed: 'Failed',\s+cancelled: 'Cancelled'/);
   assert.match(agents, /border-warning">\s*<span className="absolute inset-y-0 left-0 w-1\/2 bg-warning"/);
   assert.match(agents, /placeholder="Add a task\.\.\."/);
   // Outputs open in the inspector; Access lists the vault as never in model context.
@@ -385,7 +385,8 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   assert.match(read('surfaces', 'Agents.tsx'), /function LiveTools[\s\S]*fetchPermittedTools\(null, 'chat'\)/);
   assert.match(read('surfaces', 'Agents.tsx'), /decideTask\(task\.projectId, task\.id, approval\.id, decision\)/);
   // Sample cards cannot be answered, and a project page starts a chat inside its project.
-  assert.match(read('surfaces', 'Agents.tsx'), /disabled title="Sample card: no agent is connected yet" onClick=\{\(\) => setDecided\('approved'\)\}/);
+  assert.match(read('surfaces', 'Agents.tsx'), /disabled title="Sample card: no agent is connected yet" onClick=\{\(\) => setSampleDecided\('approved'\)\}/);
+  assert.match(read('surfaces', 'Agents.tsx'), /disabled title="Sample card: no agent is connected yet" onClick=\{\(\) => setSampleDecided\('denied'\)\}/);
   assert.match(read('surfaces', 'Projects.tsx'), /queueProjectChat\(\{ chatId: id, projectId: project\.id, text \}\)/);
   assert.match(read('surfaces', 'Chat.tsx'), /useChat\(chatId, row, !!sub && !started, started\?\.projectId \?\? null\)/);
 });

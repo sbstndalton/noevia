@@ -43,6 +43,7 @@ function RailRow({
     <button
       type="button"
       onClick={onClick}
+      aria-label={collapsed ? label : undefined}
       aria-current={active ? 'page' : undefined}
       className={cn(
         'group flex h-row w-full items-center gap-2 rounded-md px-2 text-sm text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg',
@@ -166,6 +167,7 @@ function ChatRowMenu({
         <button
           type="button"
           aria-label={`${chat.title} actions`}
+          title="More actions"
           className="flex size-6 shrink-0 items-center justify-center rounded-sm text-fg-subtle opacity-0 transition-opacity duration-fast group-hover:opacity-100 hover:bg-hover hover:text-fg focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100"
         >
           <MoreHorizontal className="size-3.5" strokeWidth={1.75} />
@@ -203,12 +205,15 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<ChatRow | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const focusSearch = useRef(false);
 
   useEffect(() => {
-    const open = () => { setQuery((q) => q ?? ''); window.setTimeout(() => searchRef.current?.focus(), 0); };
+    const open = () => { focusSearch.current = true; setQuery((q) => q ?? ''); if (searchRef.current) { searchRef.current.focus(); focusSearch.current = false; } };
     window.addEventListener(RAIL_SEARCH_EVENT, open);
     return () => window.removeEventListener(RAIL_SEARCH_EVENT, open);
   }, []);
+  // The field mounts on the render after the event: focus it then, not on a timer that can fire first.
+  useEffect(() => { if (query !== null && focusSearch.current) { searchRef.current?.focus(); focusSearch.current = false; } }, [query]);
 
   const patch = (c: ChatRow, p: Partial<ChatRow>) => { void patchChat(c, p).catch(() => undefined); };
   const q = query?.trim().toLowerCase() ?? '';
@@ -294,7 +299,7 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
             ref={searchRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Escape') setQuery(null); }}
+            onKeyDown={(e) => { if (e.key === 'Escape') { setQuery(null); requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-rail-search]')?.focus()); } }}
             placeholder="Search chats"
             aria-label="Search chats by title or project"
             className="min-w-0 flex-1 bg-transparent text-sm text-fg outline-none placeholder:text-fg-subtle"
@@ -387,7 +392,7 @@ export function Rail({
     <nav
       aria-label="Main"
       className={cn(
-        'flex h-full shrink-0 flex-col border-r border-border bg-surface transition-width duration-sheet ease-snap',
+        'flex h-full shrink-0 flex-col border-r border-border bg-surface print:hidden transition-width duration-sheet ease-snap',
         collapsed ? 'w-rail-collapsed' : 'w-rail',
       )}
     >
@@ -396,7 +401,7 @@ export function Rail({
           <>
             <NoeviaMark className="text-fg" />
             <span className="flex-1 text-base font-medium tracking-tight">Noevia</span>
-            <Button variant="ghost" size="icon-sm" aria-label="Search chats" title="Search chats (⌘K)" onClick={() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT))}><Search strokeWidth={1.75} /></Button>
+            <Button variant="ghost" size="icon-sm" aria-label="Search chats" data-rail-search title="Search chats (⌘K)" onClick={() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT))}><Search strokeWidth={1.75} /></Button>
           </>
         )}
         <Button variant="ghost" size="icon-sm" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={onToggle}>

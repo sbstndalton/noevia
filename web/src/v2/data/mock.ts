@@ -213,9 +213,9 @@ export const USAGE_STATS = [
 /** Life/work areas the always-on agent files its updates under. `all` is the Everything pill. */
 export const CHANNELS = ['server-management', 'school', 'small-business'] as const;
 
-export type TaskState = 'running' | 'needs-input' | 'queued' | 'done';
+export type TaskState = 'running' | 'needs-input' | 'queued' | 'done' | 'failed' | 'cancelled' | 'interrupted';
 
-export interface TaskLink { id: string; title: string; state: TaskState }
+export interface TaskLink { id: string; title: string; state: TaskState | null }
 
 export type FeedItem =
   | { id: string; kind: 'briefing'; channel: string; when: string; title: string; points: string[]; links: TaskLink[] }
@@ -288,7 +288,7 @@ export const AWAY = {
 };
 
 /** n8n-style flow for the HomeLab summary run: every write sits behind an approval gate. */
-export type FlowStepState = 'done' | 'running' | 'gate' | 'pending';
+export type FlowStepState = 'done' | 'running' | 'gate' | 'pending' | 'failed';
 export const RUN_FLOW: { id: string; label: string; detail: string; state: FlowStepState }[] = [
   { id: 's1', label: 'Read', detail: '6 changed notes', state: 'done' },
   { id: 's2', label: 'Search', detail: 'SearXNG · 2 queries', state: 'done' },
@@ -319,7 +319,7 @@ export const WORKSPACE: WorkspaceFile[] = [
 
 export interface AgentTask {
   id: string; title: string; channel: string; state: TaskState; elapsed: string;
-  bucket: 'today' | 'earlier'; archived?: boolean;
+  bucket: 'today' | 'earlier' | 'needs-you' | 'active' | 'finished'; archived?: boolean;
 }
 
 export const TASKS: AgentTask[] = [

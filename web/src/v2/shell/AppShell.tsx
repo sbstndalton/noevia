@@ -19,6 +19,7 @@ import { AgentsSurface } from '../surfaces/Agents';
 import { ProjectsSurface } from '../surfaces/Projects';
 import { DiarySurface } from '../surfaces/Diary';
 import { EngineSurface } from '../surfaces/Engine';
+import { useRadioGroupKeys } from '../lib/radio-keys';
 
 const TABS: Surface[] = ['chat', 'agents', 'projects', 'diary'];
 
@@ -33,6 +34,7 @@ function SurfaceView({ surface }: { surface: Surface }) {
 }
 
 export function AppShell() {
+  useRadioGroupKeys();
   const surface = useSurface();
   const isMobile = useIsMobile();
   const isTablet = useIsTablet();
@@ -85,7 +87,9 @@ export function AppShell() {
   };
 
   // Tablet keeps the rail collapsed; the inspector closes by default on small screens.
-  const collapsed = isTablet ? true : railCollapsed;
+  // On a tablet the rail starts collapsed, and its own toggle can still expand it for that visit.
+  const [tabletRailOpen, setTabletRailOpen] = useState(false);
+  const collapsed = isTablet ? !tabletRailOpen : railCollapsed;
   // Small screens open the inspector as a sheet on demand, so it never starts open there.
   const [smallInspector, setSmallInspector] = useState(false);
   const small = isMobile || isTablet;
@@ -102,7 +106,7 @@ export function AppShell() {
   }), [isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout]);
 
   return (
-    <TooltipProvider delayDuration={300}>
+    <TooltipProvider delayDuration={300} disableHoverableContent>
       <ShellContext.Provider value={shell}>
         <div className="flex h-dvh-shell w-full flex-col bg-bg text-fg md:flex-row">
           {!isMobile && (
@@ -110,7 +114,7 @@ export function AppShell() {
               surface={surface}
               collapsed={collapsed}
               rail={layout.rail}
-              onToggle={() => setRailCollapsed(!railCollapsed)}
+              onToggle={() => (isTablet ? setTabletRailOpen(!tabletRailOpen) : setRailCollapsed(!railCollapsed))}
               onSettings={() => setSettingsOpen(true)}
             />
           )}

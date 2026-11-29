@@ -17,7 +17,10 @@ function MiniCalendar({ selectedDay, onSelectDay }: { selectedDay: number; onSel
   const today = new Date();
   const first = new Date(today.getFullYear(), today.getMonth(), 1).getDay();
   const days = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
+  const month = today.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
   return (
+    <div className="flex flex-col gap-2">
+    <p className="text-sm font-medium text-fg">{month}</p>
     <div className="grid grid-cols-7 gap-1 text-center text-xs tabular-nums">
       {['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d, i) => <span key={i} className="pb-1 text-fg-subtle">{d}</span>)}
       {Array.from({ length: first }, (_, i) => <span key={`b${i}`} />)}
@@ -29,6 +32,8 @@ function MiniCalendar({ selectedDay, onSelectDay }: { selectedDay: number; onSel
           <button
             key={day}
             type="button"
+            aria-label={`${new Date(today.getFullYear(), today.getMonth(), day).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}${hasEntry ? ', has an entry' : ''}`}
+            aria-pressed={isSelected}
             onClick={() => onSelectDay(day)}
             className={cn('relative flex flex-col items-center rounded-sm py-1 transition-colors duration-instant hover:bg-hover', isSelected && 'bg-selected font-medium text-fg')}
           >
@@ -37,6 +42,7 @@ function MiniCalendar({ selectedDay, onSelectDay }: { selectedDay: number; onSel
           </button>
         );
       })}
+    </div>
     </div>
   );
 }

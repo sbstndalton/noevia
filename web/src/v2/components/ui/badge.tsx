@@ -12,6 +12,7 @@ const badgeVariants = cva(
         brand: 'border-transparent bg-brand text-brand-fg',
         success: 'border-transparent text-success',
         warning: 'border-transparent text-warning',
+        destructive: 'border-transparent text-danger',
       },
     },
     defaultVariants: { variant: 'default' },
