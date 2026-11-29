@@ -26,6 +26,10 @@ pub const PROJECT_TEXT_SEARCH: &str = "NOEVIA_PROJECT_TEXT_SEARCH";
 /// release kit (deploy/release-kit/held-switches.txt) until its flip is reviewed and approved.
 pub const AGENTS_FEED: &str = "NOEVIA_AGENTS_FEED";
 
+/// PB29's switch: serve the new UI (v2) at `/` (see `Config::ui_v2_default`). Not held in the release
+/// kit: the release flips it with the normal rollback-dry/flip procedure.
+pub const UI_V2_DEFAULT: &str = "NOEVIA_UI_V2_DEFAULT";
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub approval_revocation: crate::approval_revocation::Revoker,
@@ -232,6 +236,11 @@ pub struct Config {
     /// off (those paths are not the front's and go to Node like any unlisted one, and nothing of the
     /// agents code runs: no store, no task); `1` is on; any other value refuses startup.
     pub agents_feed: bool,
+    /// PB29, NOEVIA_UI_V2_DEFAULT=1: static_files.rs serves `ui-v2.html` for `/` and every client
+    /// place and redirects the classic-only paths to `/`. Strict: unset, empty or `0` is off (the
+    /// classic client is served, as before); `1` is on; any other value refuses startup (exit 2,
+    /// the value is never echoed).
+    pub ui_v2_default: bool,
     /// The default provider row and engine variables GET /api/reasoning-settings reads, from the
     /// same environment core index.cjs and reasoning-effort.cjs read.
     pub reasoning_defaults: server_reasoning_settings::read::Defaults,
@@ -645,6 +654,8 @@ impl Config {
         )?;
         let agents_feed =
             crate::node_presence::parse_strict(AGENTS_FEED, get(AGENTS_FEED).as_deref())?;
+        let ui_v2_default =
+            crate::node_presence::parse_strict(UI_V2_DEFAULT, get(UI_V2_DEFAULT).as_deref())?;
         let node_presence = std::sync::Arc::new(crate::node_presence::NodePresence::new(
             &upstream.authority(),
         ));
@@ -837,6 +848,7 @@ impl Config {
             inference_budget,
             project_text_search,
             agents_feed,
+            ui_v2_default,
             reasoning_defaults: server_reasoning_settings::read::Defaults::from_lookup(&get),
             start_id,
             rust_chatgpt_status,
@@ -1890,6 +1902,34 @@ mod export_tests {
         let mut on = base.to_vec();
         on.push((key, "1"));
         assert!(lookup(&on).unwrap().agents_feed);
+        for bad in ["true", "on", "2", " 1", "1 ", "01", "secret-val"] {
+            let mut pairs = base.to_vec();
+            pairs.push((key, bad));
+            let err = lookup(&pairs).unwrap_err();
+            assert!(err.contains(key), "{bad:?}: {err}");
+            assert!(
+                !err.contains("secret-val"),
+                "must not echo the value: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn ui_v2_default_switch_is_strict_and_off_by_default() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(!lookup(&base).unwrap().ui_v2_default);
+        let key = UI_V2_DEFAULT;
+        for off in ["", "0"] {
+            let mut pairs = base.to_vec();
+            pairs.push((key, off));
+            assert!(!lookup(&pairs).unwrap().ui_v2_default, "{off:?}");
+        }
+        let mut on = base.to_vec();
+        on.push((key, "1"));
+        assert!(lookup(&on).unwrap().ui_v2_default);
         for bad in ["true", "on", "2", " 1", "1 ", "01", "secret-val"] {
             let mut pairs = base.to_vec();
             pairs.push((key, bad));

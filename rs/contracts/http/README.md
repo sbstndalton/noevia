@@ -513,6 +513,16 @@ answers its 404, so routes.toml lists the row as Node's. Other methods are never
   white space and control characters as one space, zero-width and direction marks dropped, `…` where the text
   goes on.
 
+### UI v2 as the default (`NOEVIA_UI_V2_DEFAULT`, off by default; PB29)
+
+Pages only, no `/api/` route changes (bins/noevia-server static_files.rs). With `NOEVIA_UI_V2_DEFAULT=1` (strict: unset, empty or `0`
+off, `1` on, any other value refuses startup with exit 2, the value never echoed) the catch-all page row serves `ui-v2.html`
+(no-store, like every .html) for `/`, every client place and the not-found shell, and answers `/index.html`, `/ui/classic*`,
+`/ui/v2*` and an `/assets/*` path the build no longer has with a 302 to `/` (302, not 308: the switch is rolled back by
+removing it, and a browser keeps a permanent redirect). A file of the build still wins, so `/ui-v2.html`, `/v2-assets/*` and
+`/manifest.webmanifest` are unchanged, and `/api/*`, `/dav*`, `/remote.php`, `/.well-known` and every other row are never
+redirected. A build without `ui-v2.html` behaves as with the switch off. `GET /version.json` is no-store in both states.
+
 ### Agents S1 (`NOEVIA_AGENTS_FEED`, off by default and held in the release kit)
 
 `/api/agents/{feed,feed/{id}/read,feed/{id}/dismiss,summary,runs,runs/{id},runs/{id}/cancel,runs/{id}/archive,settings,stop,audit}`

@@ -9,6 +9,14 @@
 //! index.html; a browser navigation to any other page gets index.html with a 404 (#1469);
 //! anything else a JSON 404.
 //!
+//! `NOEVIA_UI_V2_DEFAULT=1` (config.rs `ui_v2_default`, PB29): the shell the two paragraphs above
+//! send is `ui-v2.html` instead of `index.html` (same no-store rule, it is an .html file), and the
+//! classic-only paths (`/index.html`, `/ui/classic*`, `/ui/v2*`, an `/assets/*` file the build no
+//! longer has) answer a 302 to `/` instead of a 404. A file of the build still wins, so `/ui-v2.html`,
+//! `/v2-assets/*` and the manifest are unchanged. 302, not 308: it is a rollback-able switch and a
+//! browser keeps a permanent redirect for good, which would outlive the flip back. Without a
+//! `ui-v2.html` in the build the switch changes nothing (the classic shell is the only one there is).
+//!
 //! Only canonical paths are answered here ([`canonical`]); a path whose URL parsing in Node could
 //! differ (dot segments, backslashes, characters WHATWG URL would percent-encode, `//`) is left
 //! to Node, which stays the authority on those.
@@ -28,6 +36,35 @@ use std::time::SystemTime;
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 const REVALIDATE: &str = "no-cache";
 const NO_STORE: &str = "no-store";
+const V2_SHELL: &str = "ui-v2.html";
+
+/// The old classic-only places a GET/HEAD answers with a redirect to `/` under NOEVIA_UI_V2_DEFAULT=1,
+/// when no file of the build is at that path: the classic shell, the old `/ui/classic` and `/ui/v2`
+/// places (and anything below them), and a classic hashed asset the build no longer has.
+fn is_classic_only(path: &str) -> bool {
+    let trimmed = path.strip_suffix('/').unwrap_or(path);
+    let under = |base: &str| {
+        trimmed == base
+            || path
+                .strip_prefix(base)
+                .is_some_and(|rest| rest.starts_with('/'))
+    };
+    trimmed == "/index.html"
+        || under("/ui/classic")
+        || under("/ui/v2")
+        || path.starts_with("/assets/")
+}
+
+fn redirect_to_root() -> Response<Body> {
+    let mut res = Response::new(Body::empty());
+    *res.status_mut() = StatusCode::FOUND;
+    let h = res.headers_mut();
+    reply::security_headers(h, false);
+    h.insert(header::LOCATION, HeaderValue::from_static("/"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static(NO_STORE));
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(0));
+    res
+}
 
 fn content_type(ext: &str) -> &'static str {
     match ext {
@@ -210,6 +247,8 @@ fn gzip(body: &[u8]) -> Option<Bytes> {
 #[derive(Clone)]
 pub struct StaticFiles {
     root: PathBuf,
+    /// NOEVIA_UI_V2_DEFAULT=1: serve `ui-v2.html` as the shell (see the module docs).
+    v2_default: bool,
     cache: Arc<Mutex<HashMap<PathBuf, Arc<Entry>>>>,
 }
 
@@ -256,14 +295,31 @@ impl StaticFiles {
         let root = std::path::absolute(&root).unwrap_or(root);
         StaticFiles {
             root,
+            v2_default: false,
             cache: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// NOEVIA_UI_V2_DEFAULT: make the new UI the shell the front serves (off by default).
+    #[must_use]
+    pub fn with_v2_default(mut self, on: bool) -> Self {
+        self.v2_default = on;
+        self
+    }
+
+    /// The name of the shell file: `ui-v2.html` when the switch is on and the build has it.
+    fn shell(&self) -> &'static str {
+        if self.v2_default && self.root.join(V2_SHELL).is_file() {
+            V2_SHELL
+        } else {
+            "index.html"
         }
     }
 
     /// The file of the build a canonical URL path names, if it is one.
     pub fn resolve(&self, url_path: &str) -> Option<PathBuf> {
         let rel = if url_path == "/" {
-            "index.html"
+            self.shell()
         } else {
             // A trailing slash never names a file (Node's stat of `file/` fails).
             if url_path.ends_with('/') {
@@ -397,13 +453,24 @@ impl StaticFiles {
 
     /// spa-routes.cjs createStaticFallback for a canonical GET/HEAD path.
     pub fn serve(&self, method: &Method, headers: &HeaderMap, path: &str) -> Response<Body> {
-        let found = self.resolve(path);
+        let shell = self.shell();
+        let v2 = shell == V2_SHELL;
+        // PB29: the classic shell itself is never served once v2 is the default (a file of the
+        // build still wins for every other path, so the removal commit can delete classic assets).
+        let found = if v2 && path.trim_end_matches('/') == "/index.html" {
+            None
+        } else {
+            self.resolve(path)
+        };
+        if v2 && found.is_none() && is_classic_only(path) {
+            return redirect_to_root();
+        }
         if found.is_none() && !is_client_route(path) {
             // #1469: a browser navigation to an unknown page gets the shell with a 404, so the app
             // shows its own not-found page; a script's fetch, a tool, or a protocol path keeps the
             // JSON 404.
             if !is_protocol_path(path) && is_browser_navigation(headers) {
-                let index = self.root.join("index.html");
+                let index = self.root.join(shell);
                 if let Ok(res) = self.send(method, headers, &index, "/", StatusCode::NOT_FOUND) {
                     return res;
                 }
@@ -412,7 +479,7 @@ impl StaticFiles {
         }
         let (file, url_path) = match found {
             Some(f) => (f, path),
-            None => (self.root.join("index.html"), "/"),
+            None => (self.root.join(shell), "/"),
         };
         match self.send(method, headers, &file, url_path, StatusCode::OK) {
             Ok(res) => res,
@@ -567,6 +634,38 @@ mod tests {
     fn etag_shape() {
         // Node: '"' + sha256(body).base64url.slice(0, 27) + '"'
         assert_eq!(etag_of(b"hello"), "\"LPJNul-wow4m6DsqxbninhsWHlw\"");
+    }
+
+    #[test]
+    fn classic_only_paths() {
+        for p in [
+            "/index.html",
+            "/index.html/",
+            "/ui/classic",
+            "/ui/classic/x",
+            "/ui/v2",
+            "/ui/v2/",
+            "/ui/v2/chat",
+            "/assets/a-1.js",
+            "/assets/",
+        ] {
+            assert!(is_classic_only(p), "{p}");
+        }
+        for p in [
+            "/",
+            "/ui-v2.html",
+            "/ui/v22",
+            "/ui/classical",
+            "/ui",
+            "/v2-assets/a.js",
+            "/api/x",
+            "/dav/x",
+            "/index.html.bak",
+            "/c/abc",
+            "/assetsx",
+        ] {
+            assert!(!is_classic_only(p), "{p}");
+        }
     }
 
     #[test]
