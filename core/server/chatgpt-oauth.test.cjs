@@ -560,6 +560,8 @@ test('#2692: a usage-limit reset time past the date range gives the usage-limit 
     assert.equal(whole.status, 429);
     assert.equal((await whole.json()).error.message, line);
   }
+});
+
 test('#2693: a null request body is refused as not JSON, and a null entry in the broker catalogue is no match, not a TypeError', async (t) => {
   const f = make(t);
   await connect(f);
@@ -571,6 +573,8 @@ test('#2693: a null request body is refused as not JSON, and a null entry in the
   const miss = await post(f, { model: 'gpt-imaginary' });
   assert.equal(miss.status, 400);
   assert.match((await miss.json()).error.message, /gpt-imaginary is not available on your ChatGPT account\. Choose one of: gpt-synthetic\./);
+});
+
 test('#2714: an upstream answer with a null-body status (204, 205, 304) is a 502 for the chat loop, not a thrown TypeError', async (t) => {
   const f = make(t);
   await connect(f);
@@ -582,6 +586,9 @@ test('#2714: an upstream answer with a null-body status (204, 205, 304) is a 502
       assert.equal(r.headers.get('x-noevia-provider-message'), '1');
       assert.equal((await r.json()).error.message, `ChatGPT returned ${status}`);
     }
+  }
+});
+
 test('#2715: a catalogue that is not a list counts as unreadable (no allowlist, the backend decides), not a TypeError', async (t) => {
   for (const models of [{}, 'gpt-synthetic', 0]) {
     const f = make(t);
@@ -592,6 +599,8 @@ test('#2715: a catalogue that is not a list counts as unreadable (no allowlist, 
     assert.equal(unreadable.status, 400);
     assert.match((await unreadable.json()).error.message, /model list could not be read/);
   }
+});
+
 test('#2716: a connection that fails while the finished reply is being closed does not replace the reply with an error', async (t) => {
   const f = make(t);
   await connect(f);
