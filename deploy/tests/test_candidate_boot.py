@@ -182,6 +182,21 @@ class CandidateBootTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertFalse(any(c.startswith('exec ') for c in self.calls()), 'probed a stopped container')
 
+    def test_a_wait_with_a_leading_zero_is_decimal_and_a_huge_one_is_refused(self):
+        # #2926: bash reads 08 as octal inside $(( )) and stopped with "value too great for base" after the
+        # containers were started; 010 waited 8 seconds. The value is read as base 10, and one that cannot be
+        # a sane wait (more than six digits, which would overflow the arithmetic) is refused before docker.
+        self.answer('{"ready":true,"version":"%s"}' % SHA)
+        for wait in ('08', '010', '0120'):
+            result = self.run_script(SHA, CANDIDATE_WAIT_SECONDS=wait)
+            self.assertEqual(result.returncode, 0, f'{wait}: {result.stderr}')
+            self.assertNotIn('too great', result.stderr)
+        self.calls_before = len(self.calls())
+        huge = self.run_script(SHA, CANDIDATE_WAIT_SECONDS='9' * 20)
+        self.assertEqual(huge.returncode, 2)
+        self.assertIn('whole number of seconds', huge.stderr)
+        self.assertEqual(len(self.calls()), self.calls_before, 'docker was reached for a refused wait')
+
     def test_wait_is_bounded(self):
         self.answer('')
         result = self.run_script(SHA, CANDIDATE_WAIT_SECONDS='0')
