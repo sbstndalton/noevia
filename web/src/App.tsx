@@ -16,6 +16,7 @@ import { useSpaceTier } from './space-tier';
 import { useDefaultProviderId } from './use-default-provider-id';
 import { planRegenerate, resendOutcome, type ResendOutcome } from './regenerate';
 import { TOOL_RESULT_LIMIT } from './components/ToolCalls';
+import { declineOnStop } from './stop-approvals';
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { CoworkerConversation } from './coworker-conversation';
@@ -42,6 +43,7 @@ import {
   moveChatToProject,
   fetchFramingPreferences,
   decideRoute,
+  decideToolApproval,
   fetchRoutingMode,
   apiFetch,
 } from './api';
@@ -2118,7 +2120,7 @@ export default function App(): JSX.Element {
           onModeChange={changeMode}
           onRetry={retryLast}
           onRegenerate={regenerateLast}
-          onStop={() => { if (view.kind === 'chat') abortStream(view.chatId); }}
+          onStop={() => { if (view.kind === 'chat') { declineOnStop(messagesRef.current[view.chatId] ?? [], (id) => decideToolApproval(id, 'deny')); abortStream(view.chatId); } }}
           onBack={activeProject ? () => setView({ kind: 'project', id: activeProject.id }) : null}
           onOpenModels={() => setPopupOpen(true)}
           onOpenSettings={() => openSettings()}
