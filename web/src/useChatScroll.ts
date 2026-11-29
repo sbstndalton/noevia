@@ -20,6 +20,35 @@ export function nextFollowState(current: boolean, atBottom: boolean, causedByUse
   return causedByUser ? atBottom : current;
 }
 
+/** The bits of a DOM element the wheel/keyboard intent checks read (a real HTMLElement fits). */
+export interface ScrollBox { scrollHeight: number; clientHeight: number; scrollTop: number; parentElement: ScrollBox | null }
+
+/** Pure (#2906): does this wheel turn the reader away from the stream? An upward wheel does, at
+ *  once, without waiting for `scrollTop` to move: the browser applies a wheel as a scroll animation,
+ *  so for the first few ms the position still equals what this hook last wrote, and a streamed chunk
+ *  landing then would pin to the bottom again and cancel the animation. Not counted: a wheel the
+ *  scroller is not going to act on (nothing overflows) or one a nested scroller consumes first (a
+ *  code block that can still scroll up; `scrollTop > 0` means it is a scroll container). */
+export function wheelLeavesBottom(deltaY: number, scroller: ScrollBox, target: unknown): boolean {
+  if (!(deltaY < 0)) return false;
+  if (scroller.scrollHeight <= scroller.clientHeight) return false;
+  for (let node = target as ScrollBox | null; node && node !== scroller; node = node.parentElement) {
+    if (node.scrollTop > 0) return false;
+  }
+  return true;
+}
+
+const UP_KEYS = new Set(['ArrowUp', 'PageUp', 'Home']);
+/** Pure (#2906): a navigation key that scrolls up (smoothly, like a wheel) when pressed on the scroller
+ *  or something in it, unless it is typing in a text field or a shortcut with a modifier. */
+export function keyLeavesBottom(e: { key: string; target: unknown; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; shiftKey?: boolean }, scroller: ScrollBox): boolean {
+  if (!UP_KEYS.has(e.key) || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false;
+  if (scroller.scrollHeight <= scroller.clientHeight) return false;
+  const t = e.target as { tagName?: string; isContentEditable?: boolean } | null;
+  if (t && (t.isContentEditable || (typeof t.tagName === 'string' && /^(INPUT|TEXTAREA|SELECT)$/i.test(t.tagName)))) return false;
+  return true;
+}
+
 /** Follow new output only while the reader is at the bottom (#387: a scroll-up must stick until
  *  the reader returns to the bottom themselves, or calls `follow()` — sending a message already
  *  does). `atBottom` drives a "jump to latest" control in the caller; it always mirrors
@@ -37,6 +66,12 @@ export function useChatScroll(scope: string, update: unknown, active = true, lay
   // tell — synchronously, by direct comparison, before deciding whether to pin again — that the
   // reader moved it since. `null` until the first write.
   const lastWrittenScrollTop = useRef<number | null>(null);
+  // #2906: the reader's wheel or key said "up" and the scroll that follows has not finished, or has not
+  // started. While set, the position alone must not re-arm following (the first animation frames are
+  // still inside the follow threshold). Cleared by a scroll that is downward or outside the threshold,
+  // by `follow()` and by a scope change.
+  const awayIntent = useRef(false);
+  const lastSeenTop = useRef(0);
   const [atBottom, setAtBottom] = useState(true);
 
   const scrollToBottom = (el: HTMLDivElement) => {
@@ -46,9 +81,10 @@ export function useChatScroll(scope: string, update: unknown, active = true, lay
       requestAnimationFrame(() => { programmatic.current = false; });
     }
     lastWrittenScrollTop.current = el.scrollTop;
+    lastSeenTop.current = el.scrollTop;
   };
 
-  useLayoutEffect(() => { following.current = true; setAtBottom(true); lastWrittenScrollTop.current = null; }, [scope]);
+  useLayoutEffect(() => { following.current = true; awayIntent.current = false; setAtBottom(true); lastWrittenScrollTop.current = null; }, [scope]);
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -63,7 +99,7 @@ export function useChatScroll(scope: string, update: unknown, active = true, lay
     // every input method there is, not just the ones with a dedicated JS event (a scrollbar drag has
     // none). It is the same `isAtBottom`/`nextFollowState` decision `onScroll` makes, just run here,
     // synchronously, first.
-    if (active && lastWrittenScrollTop.current !== null && el.scrollTop !== lastWrittenScrollTop.current) {
+    if (active && !awayIntent.current && lastWrittenScrollTop.current !== null && el.scrollTop !== lastWrittenScrollTop.current) {
       const atBottomNow = isAtBottom(el.scrollHeight, el.clientHeight, el.scrollTop);
       following.current = nextFollowState(following.current, atBottomNow, true);
       setAtBottom(following.current);
@@ -76,6 +112,13 @@ export function useChatScroll(scope: string, update: unknown, active = true, lay
     if (!el) return;
     const causedByUser = !programmatic.current;
     programmatic.current = false;
+    const previousTop = lastSeenTop.current;
+    lastSeenTop.current = el.scrollTop;
+    if (causedByUser && awayIntent.current) {
+      // #2906: still moving up from an upward wheel or key: an early frame inside the threshold is not a return.
+      if (el.scrollTop < previousTop && isAtBottom(el.scrollHeight, el.clientHeight, el.scrollTop)) { lastWrittenScrollTop.current = el.scrollTop; return; }
+      awayIntent.current = false;
+    }
     const atBottomNow = isAtBottom(el.scrollHeight, el.clientHeight, el.scrollTop);
     following.current = nextFollowState(following.current, atBottomNow, causedByUser);
     if (causedByUser) {
@@ -91,10 +134,29 @@ export function useChatScroll(scope: string, update: unknown, active = true, lay
    *  latest" control the caller renders while `atBottom` is false. */
   const follow = () => {
     following.current = true;
+    awayIntent.current = false;
     setAtBottom(true);
     const el = scrollRef.current;
     if (el) scrollToBottom(el);
   };
 
-  return { scrollRef, onScroll, follow, atBottom };
+  const leaveBottom = () => {
+    awayIntent.current = true;
+    following.current = false;
+    setAtBottom(false);
+  };
+  /** #2906: put on the scroller as `onWheel`. An upward wheel turns following off immediately. */
+  const onWheel = (e: { deltaY: number; target: unknown }) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (wheelLeavesBottom(e.deltaY, el, e.target)) leaveBottom();
+    else if (e.deltaY > 0) awayIntent.current = false;
+  };
+  /** #2906: put on the scroller as `onKeyDown`; Arrow up, Page up and Home turn following off immediately. */
+  const onKeyDown = (e: { key: string; target: unknown; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; shiftKey?: boolean }) => {
+    const el = scrollRef.current;
+    if (el && keyLeavesBottom(e, el)) leaveBottom();
+  };
+
+  return { scrollRef, onScroll, onWheel, onKeyDown, follow, atBottom };
 }
