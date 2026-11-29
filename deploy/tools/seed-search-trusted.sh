@@ -24,6 +24,12 @@ image_re='^[A-Za-z0-9][A-Za-z0-9_.:/@-]*$'
 [ -d "$dir" ] || { echo "seed-search-trusted.sh: $dir is not a directory" >&2; exit 2; }
 command -v jq > /dev/null || fail "jq is required"
 target="$dir/search-trusted.json"
+# #2928: a directory (or a link to one) is not a trust file. mv would move the new file INTO it and the
+# helper would report success while the model manager still refuses to start on the directory.
+if [ -e "$target" ] && [ ! -f "$target" ]; then
+  echo "seed-search-trusted.sh: $target is not a regular file; nothing written" >&2
+  exit 2
+fi
 if [ -e "$target" ] && [ "$force" != "--force" ]; then
   echo "seed-search-trusted.sh: $target exists; left unchanged (use --force to replace)"
   exit 0
@@ -50,6 +56,6 @@ docker run --rm --pull never --network none --read-only --cap-drop ALL \
 jq -se 'length == 1 and (.[0] | type == "object" and (keys == ["labs", "quantisers"])
         and all(.[]; type == "array" and length > 0 and all(.[]; type == "string" and length > 0)))' \
   "$tmp" > /dev/null 2>&1 || fail "unexpected output from $image; nothing written"
-chmod 0644 "$tmp" && mv -f "$tmp" "$target" || fail "could not write $target; nothing written"
+chmod 0644 "$tmp" && mv -fT "$tmp" "$target" || fail "could not write $target; nothing written"
 trap - EXIT
 echo "seed-search-trusted.sh: wrote $target; restart the model manager to load it"
