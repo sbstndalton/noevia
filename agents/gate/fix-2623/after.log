@@ -1,0 +1,25 @@
+NODE_EXIT=1
+not ok 1 - a grant given in project A does not cover the same chat id sent with project B (\#917)
+not ok 2 - a chat id another list holds gets no chat-wide grant: approve_all approves only that call (\#917)
+not ok 3 - a genuine move from A to B still revokes the grant; B can then be granted on its own (\#814, \#917)
+not ok 4 - Decline and Allow once are unaffected and never create a grant (\#917)
+not ok 6 - a free chat granted under its context project is asked when the same chat id names a project explicitly (\#917)
+not ok 4 - gdrive-tools.test.cjs
+# tests 35
+# pass 29
+# fail 6
+FMT_EXIT=0
+RS_LIB_EXIT=0
+test gdrive::tests::email_and_generation_and_ids ... ok
+test gdrive::tests::endpoints_are_loopback_only ... ok
+test gdrive::tests::the_ownership_rule_matches_the_shared_cases ... ok
+test gdrive_tools::tests::a_lone_surrogate_is_written_as_core_writes_it ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 957 filtered out; finished in 0.00s
+RS_IT_EXIT=0
+test a_claim_of_administrator_is_checked_against_the_users_table ... ok
+test a_connection_saved_before_owners_were_recorded_is_no_administrators_drive ... ok
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.68s
+test result: ok. 11 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.80s
+CLIPPY_EXIT=0
+    Checking noevia-server v0.1.0 (/home/sebastian/noevia-work/wt/fix-2623/rs/bins/noevia-server)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 41.44s

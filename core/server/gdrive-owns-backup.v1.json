@@ -26,7 +26,7 @@
    "owns": false
   },
   {
-   "name": "a connected slot without an owner belongs to whichever administrator opens it",
+   "name": "a connected slot without a recorded owner is no administrator's (#2623)",
    "admin": true,
    "user": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
    "backup": {
@@ -35,7 +35,19 @@
     "owner": null
    },
    "personalFile": false,
-   "owns": true
+   "owns": false
+  },
+  {
+   "name": "a connected slot whose owner is empty is no administrator's (#2623)",
+   "admin": true,
+   "user": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+   "backup": {
+    "usable": true,
+    "state": "connected",
+    "owner": ""
+   },
+   "personalFile": false,
+   "owns": false
   },
   {
    "name": "a connected slot belongs to its owner",
@@ -86,7 +98,7 @@
    "owns": true
   },
   {
-   "name": "an unreadable slot without an owner is any administrator's",
+   "name": "an unreadable slot without a recorded owner is no administrator's (#2623)",
    "admin": true,
    "user": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
    "backup": {
@@ -95,7 +107,7 @@
     "owner": null
    },
    "personalFile": false,
-   "owns": true
+   "owns": false
   },
   {
    "name": "an unreadable slot is not another administrator's",
@@ -134,7 +146,7 @@
    "owns": false
   },
   {
-   "name": "a pending sign-in with no recorded initiator follows the old rule",
+   "name": "a pending sign-in with no recorded initiator is no administrator's (#2623)",
    "admin": true,
    "user": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
    "backup": {
@@ -143,7 +155,7 @@
     "owner": null
    },
    "personalFile": false,
-   "owns": true
+   "owns": false
   },
   {
    "name": "a pending sign-in with no initiator yields to a personal connection",
