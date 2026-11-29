@@ -476,6 +476,7 @@ const {
   specialistTools: require('./specialist-page-save.cjs').createPageSave({ store: PROJECT_STORE }), // #2446 slice 4b
   mcpBoxes: () => { if (mcpWiring.refreshDirectory()) discoverMcpTools(true).catch(() => undefined); else mcpWiring.refreshSoon(); return mcpState.boxes; },
   mcpTools: () => mcpState.tools,
+  mcpOffers: () => mcpState.offers,
   offered: (id) => toolboxOffered(id),
   prefill,
   scope: requestScope,

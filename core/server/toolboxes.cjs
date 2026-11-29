@@ -117,7 +117,8 @@ const TOOL_PREFILL_TARGET_MS = 14000;
  * @param {object|null} [deps.kiwixTools] { names:Set, execute(name,args) } or null
  * @param {object|null} [deps.driveTools] { names:Set, connected(user), execute(user,name,args) } or null
  * @param {() => object[]} deps.mcpBoxes  boxes MCP discovery found (live, not copied)
- * @param {() => Map} deps.mcpTools       name -> { readOnly, serverId } from discovery
+ * @param {() => Map} deps.mcpTools       name -> { readOnly, serverId } from discovery (the first server offering the name)
+ * @param {() => Map} deps.mcpOffers      name -> Map(serverId -> { readOnly, serverId }): every server offering the name
  * @param {(id:string) => boolean} deps.offered   the ENABLED_TOOLBOXES filter
  * @param {object} deps.prefill           { budgetFor(model, targetMs), rateFor(model) }
  * @param {{run(store, fn), getStore()}} deps.scope   the per-request AsyncLocalStorage; { authn, workspace }
@@ -128,7 +129,7 @@ const TOOL_PREFILL_TARGET_MS = 14000;
  *   server it was offered from (serverId; none means "the only server offering it"); reads the project it acts for from scope
  */
 function createToolboxes({
-  boxes = [], kiwixTools = null, driveTools = null, mcpBoxes = () => [], mcpTools = () => new Map(),
+  boxes = [], kiwixTools = null, driveTools = null, mcpBoxes = () => [], mcpTools = () => new Map(), mcpOffers = () => new Map(),
   offered = () => true, prefill, scope = { run: (_s, fn) => fn(), getStore: () => undefined }, getProject = () => null,
   documentSources, workspace = () => null, executeMcp = async (name) => `ERROR: unknown tool "${name}"`,
   // A coworker conversation's page tool (specialist-page-save.cjs): offered by the PROJECT, never by a box.
@@ -339,8 +340,14 @@ function createToolboxes({
     // Our manifest says read-only. If the server itself claims the tool writes,
     // believe the server: the hint is unreliable when it is ABSENT, but a
     // positive "this is not read-only" is information we should not override.
-    const known = mcpTools().get(name);
-    if (known && known.readOnly === false) {
+    // A call is routed to the server whose box offered it (#865), and `mcpTools()` keeps only the
+    // FIRST server's entry per name, so ask every server offering the name: any positive "this
+    // writes" keeps the gate (the Rust front's snapshot_says_write does the same).
+    const first = mcpTools().get(name);
+    const offers = mcpOffers().get(name);
+    const known = (first && first.readOnly === false) ? first
+      : (offers ? [...offers.values()].find((o) => o && o.readOnly === false) : undefined);
+    if (known) {
       console.warn(`[tools] ${name} is listed read-only in noevia but the MCP server reports it writes; treating as a write`);
       return true;
     }
