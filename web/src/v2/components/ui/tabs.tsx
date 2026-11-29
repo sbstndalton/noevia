@@ -12,13 +12,13 @@ function TabsTrigger({ className, ...props }: React.ComponentProps<typeof TabsPr
   return (
     <TabsPrimitive.Trigger
       data-slot="tabs-trigger"
-      className={cn('inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-sm text-fg-muted transition-colors duration-fast hover:text-fg data-[state=active]:bg-selected data-[state=active]:font-medium data-[state=active]:text-fg [&_svg]:size-4', className)}
+      className={cn('inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-sm text-fg-muted transition-colors duration-fast hover:text-fg data-[state=active]:bg-selected data-[state=active]:font-medium data-[state=active]:text-fg [&_svg]:size-4', className)}
       {...props}
     />
   );
 }
 function TabsContent({ className, ...props }: React.ComponentProps<typeof TabsPrimitive.Content>) {
-  return <TabsPrimitive.Content data-slot="tabs-content" className={cn('outline-none', className)} {...props} />;
+  return <TabsPrimitive.Content data-slot="tabs-content" className={cn('rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring', className)} {...props} />;
 }
 
 export { Tabs, TabsList, TabsTrigger, TabsContent };

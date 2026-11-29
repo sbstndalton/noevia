@@ -56,7 +56,7 @@ function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; on
         <DialogHeader><DialogTitle>New project</DialogTitle><DialogDescription>A project groups chats, instructions and files.</DialogDescription></DialogHeader>
         <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
           <label className="flex flex-col gap-1 text-sm">Name<Input value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={80} aria-label="Project name" /></label>
-          <label className="flex flex-col gap-1 text-sm">What is it for? <span className="text-xs text-fg-subtle">optional</span><Textarea value={goal} onChange={(e) => setGoal(e.target.value)} rows={3} aria-label="Project goal" /></label>
+          <label className="flex flex-col gap-1 text-sm">What is it for? <span className="text-xs text-fg-subtle">optional</span><Textarea value={goal} onChange={(e) => setGoal(e.target.value)} rows={3} aria-label="Project goal" className="min-h-20 rounded-md border border-border px-3 py-2 text-sm focus-visible:border-brand" /></label>
           {error && <p role="alert" className="text-sm text-danger">{error}</p>}
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
@@ -115,7 +115,7 @@ function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew: () =>
                   </DropdownMenuContent>
                 </DropdownMenu>
               </CardHeader>
-              <p className="line-clamp-2 text-sm text-fg-muted">{p.goal || 'No description yet.'}</p>
+              <p className="line-clamp-2 break-words text-sm text-fg-muted">{p.goal || 'No description yet.'}</p>
               <div className="flex items-center justify-between gap-2 pt-1 text-xs text-fg-subtle">
                 <span>{(p.chats || []).length} {(p.chats || []).length === 1 ? 'chat' : 'chats'} · {(p.files || []).length} {(p.files || []).length === 1 ? 'file' : 'files'}</span>
                 <span>{last ? shortAge(last) : ''}</span>
@@ -174,11 +174,11 @@ function CardStack({ project }: { project: Project }) {
 function ProjectHome({ project }: { project: Project }) {
   const chats = [...(project.chats || [])].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 8);
   return (
-    <Column width="page" className="grid gap-8 py-10 lg:grid-cols-3">
-      <div className="flex flex-col gap-6 lg:col-span-2">
+    <Column width="page" className="grid grid-cols-1 gap-8 py-10 lg:grid-cols-3">
+      <div className="flex min-w-0 flex-col gap-6 lg:col-span-2">
         <div>
-          <h1 className="font-display text-display">{project.name}</h1>
-          <p className="text-sm text-fg-muted">{project.goal || 'No description yet.'}</p>
+          <h1 className="break-words font-display text-display">{project.name}</h1>
+          <p className="break-words text-sm text-fg-muted">{project.goal || 'No description yet.'}</p>
         </div>
         <Composer placeholder={`Ask about ${project.name}…`} project={project} onSend={(text) => { const id = uid(); queueProjectChat({ chatId: id, projectId: project.id, text }); go('chat', id); }} />
         <div className="flex flex-col">
@@ -257,7 +257,7 @@ function Editor({ file, onPick }: { file: VaultFile; onPick: (f: VaultFile) => v
         <div className="flex flex-wrap items-center gap-1.5 pt-1">
           <span className="flex items-center gap-1 text-xs text-fg-subtle"><Link2 className="size-3.5" /> Links</span>
           {linkedFiles.map((lf) => (
-            <button key={lf.path} type="button" onClick={() => onPick(lf)} className="rounded-full border border-border px-2.5 py-0.5 text-xs text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg">
+            <button key={lf.path} type="button" onClick={() => onPick(lf)} className="min-h-8 rounded-full border border-border px-2.5 py-0.5 text-xs text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg">
               [[{lf.title}]]
             </button>
           ))}
@@ -394,18 +394,20 @@ export function ProjectsSurface() {
   );
 
   if (view === 'home') {
-    return <SurfaceLayout title={title} actions={switcher}><ProjectHome project={project} />{dialog}</SurfaceLayout>;
+    // On a phone the Home / Vault switch sits under the bar, so the project name is not squeezed to a few letters.
+    return <SurfaceLayout title={title} actions={isMobile ? undefined : switcher}>{isMobile && <div className="px-4 pt-3">{switcher}</div>}<ProjectHome project={project} />{dialog}</SurfaceLayout>;
   }
 
   return (
     <SurfaceLayout
       title={title}
-      actions={switcher}
+      actions={isMobile ? undefined : switcher}
       preview="The Vault shows sample notes and a sample proposed change. Your project's real files are listed under Context on the Home tab."
       inspectorTitle="Links and inbox"
       inspector={<VaultSide file={file} onPick={setFile} />}
       bare
     >
+      {isMobile && <div className="shrink-0 border-b border-border px-4 py-2">{switcher}</div>}
       {isMobile ? (
         <ScrollArea className="flex-1">
           <div className="border-b border-border"><FileTree current={file.path} onPick={setFile} /></div>

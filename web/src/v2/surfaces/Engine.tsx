@@ -3,6 +3,7 @@ import { CheckCircle2, Circle, Download, Loader2, Pause, RotateCcw, X } from 'lu
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
+import { go, useSubroute } from '../shell/routes';
 import { Card, CardHeader, CardTitle } from '../components/ui/card';
 import { Input } from '../components/ui/input';
 import { Progress } from '../components/ui/progress';
@@ -72,11 +73,11 @@ function Models({ models, error, onPick, selected }: { models: InstalledModel[] 
   if (!models) return <p className="px-1 py-4 text-sm text-fg-subtle">Loading models…</p>;
   if (models.length === 0) return <p className="px-1 py-4 text-sm text-fg-subtle">No models installed yet.</p>;
   return (
-    <div className="overflow-x-auto rounded-lg border border-border">
+    <div className="overflow-x-auto rounded-lg border border-border focus-visible:ring-2 focus-visible:ring-ring" tabIndex={0} role="region" aria-label="Installed models">
       <table className="w-full text-sm">
         <thead className="text-left text-xs text-fg-subtle">
           <tr className="border-b border-border">
-            {['Name', 'Size', 'Context', 'Roles', 'Status'].map((h) => <th key={h} className="px-3 py-2 font-normal">{h}</th>)}
+            {['Name', 'Size', 'Context', 'Roles', 'Status'].map((h) => <th key={h} scope="col" className="whitespace-nowrap px-3 py-2 font-normal">{h}</th>)}
           </tr>
         </thead>
         <tbody>
@@ -85,14 +86,14 @@ function Models({ models, error, onPick, selected }: { models: InstalledModel[] 
               key={m.name}
               tabIndex={0}
               onClick={() => { onPick(m); setInspectorOpen(true); }}
-              onKeyDown={(e) => { if (e.key === 'Enter') { onPick(m); setInspectorOpen(true); } }}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onPick(m); setInspectorOpen(true); } }}
               className={cn('cursor-pointer border-b border-border last:border-b-0 hover:bg-hover', selected === m.name && 'bg-selected')}
             >
-              <td className="px-3 py-2">{m.name}</td>
-              <td className="px-3 py-2 text-fg-muted">{gb(m.sizeGB)}</td>
-              <td className="px-3 py-2 text-fg-muted">{ctxLabel(m.maxContext)}</td>
-              <td className="px-3 py-2"><span className="flex flex-wrap gap-1">{m.labels.map((r) => <Badge key={r} variant="outline">{r}</Badge>)}{m.suggested && <Badge variant="outline">suggested</Badge>}</span></td>
-              <td className="px-3 py-2"><span className="flex items-center gap-1.5 text-fg-muted"><StatusDot state={m.failed ? 'disconnected' : m.loaded ? 'running' : 'idle'} />{m.failed ? 'failed' : m.loaded ? 'loaded' : 'ready'}</span></td>
+              <td className="whitespace-nowrap px-3 py-2">{m.name}</td>
+              <td className="whitespace-nowrap px-3 py-2 text-fg-muted">{gb(m.sizeGB)}</td>
+              <td className="whitespace-nowrap px-3 py-2 text-fg-muted">{ctxLabel(m.maxContext)}</td>
+              <td className="px-3 py-2"><span className="flex flex-wrap gap-1 whitespace-nowrap">{m.labels.map((r) => <Badge key={r} variant="outline">{r}</Badge>)}{m.suggested && <Badge variant="outline">suggested</Badge>}</span></td>
+              <td className="whitespace-nowrap px-3 py-2"><span className="flex items-center gap-1.5 text-fg-muted"><StatusDot state={m.failed ? 'disconnected' : m.loaded ? 'running' : 'idle'} />{m.failed ? 'failed' : m.loaded ? 'loaded' : 'ready'}</span></td>
             </tr>
           ))}
         </tbody>
@@ -111,7 +112,7 @@ function Downloads() {
             <span className="flex-1 truncate text-sm">{r.name}</span>
             <span className="text-xs text-fg-subtle">{r.size}</span>
             <Badge variant={r.fit.startsWith('Spills') ? 'warning' : 'success'}>{r.fit}</Badge>
-            <Button size="icon-sm" variant="ghost" aria-label={`Download ${r.name}`}><Download /></Button>
+            <Button size="icon-sm" variant="ghost" aria-label={`Download ${r.name}`} disabled title="Sample: downloads are not wired yet"><Download /></Button>
           </div>
         ))}
       </div>
@@ -122,8 +123,8 @@ function Downloads() {
             <div className="flex items-center gap-2 text-sm">
               <span className="flex-1 truncate">{d.name}</span>
               <span className="text-xs text-fg-subtle">{d.progress}%</span>
-              <Button size="icon-sm" variant="ghost" aria-label="Pause"><Pause /></Button>
-              <Button size="icon-sm" variant="ghost" aria-label="Cancel"><X /></Button>
+              <Button size="icon-sm" variant="ghost" aria-label="Pause" disabled title="Sample: downloads are not wired yet"><Pause /></Button>
+              <Button size="icon-sm" variant="ghost" aria-label="Cancel" disabled title="Sample: downloads are not wired yet"><X /></Button>
             </div>
             <Progress value={d.progress} aria-label={`${d.name} progress`} />
           </div>
@@ -191,7 +192,7 @@ function AutoTune() {
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
-        <Button variant="ghost">Revert to last config</Button>
+        <Button variant="ghost" disabled title="Sample: no previous config is stored yet">Revert to last config</Button>
       </div>
       {requested && <p className="text-sm text-fg-muted">Preview only: no run was started. Phase 2 wires this to the auto-tune script.</p>}
     </div>
@@ -270,7 +271,7 @@ function TelemetryStrip() {
   if (!stats) return <p className="rounded-lg border border-border bg-surface p-3 text-sm text-fg-subtle">Reading engine status…</p>;
   const cell = (label: string, value: string, pct: number | null) => (
     <div className="flex flex-col justify-center gap-1.5">
-      <span className={cn('flex gap-x-3 text-xs tabular-nums', pct == null ? 'flex-col gap-y-1' : 'justify-between')}><span className="font-medium text-fg">{label}</span><span className="font-mono text-fg-muted">{value}</span></span>
+      <span className={cn('flex gap-x-3 text-xs tabular-nums', pct == null ? 'flex-col gap-y-1' : 'justify-between')}><span className="font-medium text-fg">{label}</span><span className="font-mono text-fg-muted">{value.split(' · ').map((v, i) => <span key={i} className="whitespace-nowrap">{i ? ' · ' : ''}{v}</span>)}</span></span>
       {pct != null && <Progress value={Math.min(100, Math.max(0, pct))} aria-label={label} />}
     </div>
   );
@@ -291,11 +292,15 @@ function TelemetryStrip() {
   );
 }
 
+const ENGINE_TABS = ['models', 'downloads', 'autotune', 'machines', 'usage'];
+
 export function EngineSurface() {
   const [models, setModels] = useState<InstalledModel[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [model, setModel] = useState<EngineModel | null>(null);
-  const [tab, setTab] = useState('models');
+  const sub = useSubroute();
+  const tab = ENGINE_TABS.includes(sub) ? sub : 'models';
+  const setTab = (t: string) => go('engine', t === 'models' ? undefined : t);
   useEffect(() => {
     let live = true;
     fetchInstalledModels().then((rows) => { if (live) { setModels(rows); setModel((cur) => cur ?? rows.find((r) => r.loaded) ?? rows[0] ?? null); } })

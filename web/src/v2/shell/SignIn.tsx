@@ -28,7 +28,7 @@ export function SignIn({ onSubmit, error, checking }: { onSubmit: (username: str
         </div>
         <label className="flex flex-col gap-1.5 text-sm">
           <span className="text-fg-muted">Username</span>
-          <Input autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} autoFocus />
+          <Input autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={username} onChange={(e) => setUsername(e.target.value)} autoFocus />
         </label>
         <label className="flex flex-col gap-1.5 text-sm">
           <span className="text-fg-muted">Password</span>

@@ -111,7 +111,7 @@
   --text: #2a211b;
   --text-muted: #5c5045;
   --text-subtle: #6e6357;
-  --accent: #b4532e;
+  --accent: #a84b28;
   --accent-fg: #ffffff;
 }
 [data-theme="dark"][data-preset="pine"] {
@@ -364,6 +364,20 @@
   :root { --control-h: 44px; }
 }
 
+/* Print (a chat as a document): let the page grow past the viewport instead of clipping to one screen. */
+@media print {
+  html, body, #root, main, [data-slot="scroll-area"], [data-slot="scroll-area-viewport"], [data-panel], [data-group] {
+    height: auto !important; min-height: 0 !important; max-height: none !important; overflow: visible !important; position: static !important;
+  }
+  .h-dvh-shell { height: auto !important; display: block !important; }
+  [data-slot="scroll-area-scrollbar"] { display: none !important; }
+}
+
+/* Forced colours (Windows high contrast): borders carry what background fills lose. */
+@media (forced-colors: active) {
+  .forced-outline { border: 1px solid CanvasText; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root {
     --dur-instant: 0ms;
@@ -513,3 +527,10 @@
      only, so the wrapper is a plain block; wide content (tables, heatmaps) owns its own overflow-x. */
   [data-slot="scroll-area-viewport"] > div { display: block !important; }
 }
+/* Lint-sweep utilities (2026-11-29): same values the components used as arbitrary classes. */
+@utility min-h-touch { min-height: 44px; }
+@utility h-dialog { height: min(40rem, 85dvh); }
+@utility min-w-chart { min-width: 30rem; }
+@utility min-w-diagram { min-width: 31.25rem; }
+@utility accent-brand { accent-color: var(--accent); }
+@utility grid-cols-label-value { grid-template-columns: minmax(0, auto) minmax(0, 1fr); }

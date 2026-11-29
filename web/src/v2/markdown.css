@@ -23,6 +23,8 @@
   .markdown-preview a { color: var(--accent); text-underline-offset: 2px; }
   .markdown-preview hr { border: 0; border-top: 1px solid var(--border); margin: 1.2em 0; }
   .markdown-preview blockquote { margin: 0.8em 0; padding-inline-start: 1em; border-inline-start: 3px solid var(--border-strong); color: var(--text-muted); }
+  /* Right-to-left paragraphs and headings align to their own start edge even in a left-to-right reply. */
+  .markdown-preview p, .markdown-preview h2, .markdown-preview h3, .markdown-preview h4, .markdown-preview h5, .markdown-preview h6 { unicode-bidi: plaintext; }
   .markdown-preview .md-space { height: 0.7em; }
   .markdown-preview .md-list { margin: 0.5em 0; padding-inline-start: 1.5em; }
   .markdown-preview .md-list .md-list { margin: 0.2em 0; }
