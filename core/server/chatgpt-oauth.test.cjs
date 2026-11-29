@@ -545,3 +545,16 @@ test('this process holds no refresh token, writes no token row and keeps no devi
   f.db.prepare("INSERT INTO chatgpt_oauth_tokens(user_id,data_enc,state,updated_at) VALUES('user-r','enc:v2:x','reconnect',1)").run();
   assert.equal(f.oauth.status('user-r').state, 'reconnect');
 });
+
+test('#2693: a null request body is refused as not JSON, and a null entry in the broker catalogue is no match, not a TypeError', async (t) => {
+  const f = make(t);
+  await connect(f);
+  const nullBody = await f.oauth.fetchFor('user-a')('https://c/v1/chat/completions', { method: 'POST', body: 'null' });
+  assert.equal(nullBody.status, 400);
+  assert.equal((await nullBody.json()).error.message, 'The chat request was not valid JSON.');
+  f.b.broker.chatgptCatalogue = async () => ({ ok: true, models: [null, 7, { slug: 'gpt-synthetic' }] });
+  assert.equal((await post(f, { model: 'gpt-synthetic' })).status, 200);
+  const miss = await post(f, { model: 'gpt-imaginary' });
+  assert.equal(miss.status, 400);
+  assert.match((await miss.json()).error.message, /gpt-imaginary is not available on your ChatGPT account\. Choose one of: gpt-synthetic\./);
+});
