@@ -565,6 +565,39 @@ async fn availability_comes_from_node_and_a_missing_node_refuses() {
     );
 }
 
+/// #2220: a project with its own model is available for research although there is no Smart role and no
+/// last loaded model; a project without one still reads as unavailable.
+#[tokio::test]
+async fn a_project_with_its_own_model_is_available_without_a_smart_role_or_a_loaded_model() {
+    let none: Responder = Arc::new(|_m, p, b| {
+        if p == "/internal/research/availability" {
+            Answer::Now(200, json!({"reason": null, "lastLoaded": null}).to_string())
+        } else {
+            node_answer(p, b)
+        }
+    });
+    let f = front(Some("true"), none, engine_saying("x")).await;
+    let (_, v) = f.call("GET", "/api/projects/p1/research", "").await;
+    assert_eq!(v["available"], false, "no model anywhere: {v}");
+    let path = f.user_dir().join("projects.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(r#""routing":"auto""#), "{text}");
+    std::fs::write(
+        &path,
+        text.replace(
+            r#""routing":"auto""#,
+            r#""routing":"auto","model":"qa-project-model""#,
+        ),
+    )
+    .unwrap();
+    let (_, v) = f.call("GET", "/api/projects/p1/research", "").await;
+    assert_eq!(
+        (&v["available"], &v["reason"]),
+        (&json!(true), &json!(null)),
+        "the project's own model counts: {v}"
+    );
+}
+
 #[tokio::test]
 async fn a_plan_runs_under_a_lease_streams_and_gives_the_lease_back() {
     let f = front(
