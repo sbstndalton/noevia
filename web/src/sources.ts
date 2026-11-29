@@ -93,3 +93,11 @@ export async function readTextSources(
   }
   return { accepted, rejected };
 }
+
+/** #2963: add picked files to the ones already chosen for a new project. A file with a name already chosen
+ *  replaces it; the rest keep their order. Past `max` (the project source limit) the files are cut from the end
+ *  and their names returned, so the caller can say which were left out instead of dropping them silently. */
+export function mergeSources<T extends { name: string }>(chosen: T[], picked: T[], max: number): { files: T[]; dropped: string[] } {
+  const merged = [...chosen.filter((f) => !picked.some((p) => p.name === f.name)), ...picked];
+  return { files: merged.slice(0, max), dropped: merged.slice(max).map((f) => f.name) };
+}
