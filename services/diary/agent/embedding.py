@@ -552,7 +552,7 @@ def guard_seeded_addresses(config: "EmbeddingConfig", *, check: Callable[[str], 
         log.warning("%s %s not used yet: %s. Checking again every %d s.", names[which], urls[which], reason, int(recheck_s))
         config.refuse_seeded({which: f"{names[which]} {urls[which]} not used yet: {reason}"}, transient=True)
 
-        def again(which: str = which) -> None:
+        def again(which: str) -> None:
             if config.source != "environment":
                 return  # an administrator has chosen since: the seed no longer matters
             try:
@@ -566,9 +566,13 @@ def guard_seeded_addresses(config: "EmbeddingConfig", *, check: Callable[[str], 
                     return
             except Exception:  # noqa: BLE001 — try again at the next round
                 pass
-            schedule(again, recheck_s)
+            recheck(which)
 
-        schedule(again, recheck_s)
+        def recheck(which: str) -> None:
+            # bind the name: a bare ``again`` closure would be the one defined last (#2537)
+            schedule(lambda: again(which), recheck_s)
+
+        recheck(which)
 
 
 class Embedder:
