@@ -434,7 +434,7 @@ class EmbeddingConfig:
 # carry another address, are refused. An unresolvable name is "transient" (it may resolve later); a
 # public or malformed answer is permanent.
 
-_V6_RESERVED = tuple(ipaddress.ip_network(n) for n in ("64:ff9b::/96", "2001::/32", "2001:db8::/32", "100::/64"))
+_V6_RESERVED = tuple(ipaddress.ip_network(n) for n in ("64:ff9b::/96", "64:ff9b:1::/48", "2001::/32", "2001:db8::/32", "2002::/16", "100::/64"))
 _V4_RESERVED = tuple(ipaddress.ip_network(n) for n in ("0.0.0.0/8", "192.0.0.0/24", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24"))
 
 
