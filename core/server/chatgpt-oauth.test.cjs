@@ -545,3 +545,17 @@ test('this process holds no refresh token, writes no token row and keeps no devi
   f.db.prepare("INSERT INTO chatgpt_oauth_tokens(user_id,data_enc,state,updated_at) VALUES('user-r','enc:v2:x','reconnect',1)").run();
   assert.equal(f.oauth.status('user-r').state, 'reconnect');
 });
+
+test('#2714: an upstream answer with a null-body status (204, 205, 304) is a 502 for the chat loop, not a thrown TypeError', async (t) => {
+  const f = make(t);
+  await connect(f);
+  for (const status of [204, 205, 304]) {
+    for (const stream of [true, false]) {
+      f.fake.state.upstream.push(() => new Response(null, { status }));
+      const r = await post(f, { stream });
+      assert.equal(r.status, 502, `${status} stream=${stream}`);
+      assert.equal(r.headers.get('x-noevia-provider-message'), '1');
+      assert.equal((await r.json()).error.message, `ChatGPT returned ${status}`);
+    }
+  }
+});
