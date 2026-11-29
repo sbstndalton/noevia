@@ -459,7 +459,11 @@ fn detail_or(body: Option<&JValue>, fallback: &str) -> JValue {
 pub struct Diary {
     sidecar: Sidecar,
     limits: Limits,
+    log: LogSink,
 }
+
+/// Where the front's diagnostic lines go; standard error unless [`Diary::with_log`] says otherwise.
+type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
 
 impl Diary {
     pub fn new(config: DiaryConfig) -> Result<Self, String> {
@@ -470,7 +474,15 @@ impl Diary {
         Ok(Self {
             sidecar: Sidecar::new(config)?,
             limits,
+            log: Arc::new(|line| eprintln!("{line}")),
         })
+    }
+
+    /// Send the front's diagnostic lines to `log` instead of standard error.
+    #[must_use]
+    pub fn with_log(mut self, log: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.log = Arc::new(log);
+        self
     }
 
     pub fn sidecar(&self) -> &Sidecar {
@@ -792,6 +804,19 @@ impl Diary {
         };
         if let Some(t) = Arc::get_mut(&mut tenant) {
             t.storage_retry = retry && matches!(route, Route::Files | Route::File);
+        }
+        // sbstndalton/noevia#2372 (core #1198): the line live QA reads to tell whether a Retry press got this far.
+        // Class only: the method, the route and the account id, never a path, an address or a secret.
+        if retry && matches!(route, Route::Files | Route::File) {
+            let shown = if route == Route::Files {
+                "/api/diary/files"
+            } else {
+                "/api/diary/file"
+            };
+            (self.log)(&format!(
+                "[diary] forwarding X-Cowork-Storage-Retry: 1 ({method} {shown}, user {})",
+                ctx.identity.user.id
+            ));
         }
         let timeout = if route == Route::ExternalSources {
             self.limits.external_timeout
