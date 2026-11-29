@@ -54,3 +54,11 @@ test('report ranks tools and recurring sequences by context consumed', () => {
   assert.equal(r.sequences[0].sequence, 'files_list → files_read');
   assert.equal(r.sequences[0].count, 2);
 });
+
+test('#2777: report skips a null line and a null tool result instead of throwing', () => {
+  const entry = log.record({ chatId: 'a', model: 'm', limit: 8192, round: 1, messages, tools });
+  const withNull = { ...entry, toolResults: [null, ...entry.toolResults] };
+  const r = log.report(['null', JSON.stringify(withNull), 'not json']);
+  assert.equal(r.rounds, 1);
+  assert.equal(r.tools.find((row) => row.name === 'files_list').results, entry.toolResults.filter((x) => x.name === 'files_list').length);
+});

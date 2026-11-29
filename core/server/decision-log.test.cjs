@@ -161,3 +161,9 @@ test('a held lock blocks the rotation but never the line; a stale lock is broken
   assert.match(fs.readFileSync(file, 'utf8'), /"selected":"smart"/);
   assert.ok(!fs.existsSync(lock) && !fs.existsSync(`${lock}.reap`), 'released');
 });
+
+test('#2777: a line that holds JSON null is skipped by summarize, like a line that is not JSON', () => {
+  const s = summarize(['null', JSON.stringify({ kind: 'route', selected: 'fast', margin: 0.5, fellBack: null }), '5', '"x"']);
+  assert.equal(s.route.n, 1);
+  assert.deepEqual(s.route.selected, { fast: 1 });
+});
