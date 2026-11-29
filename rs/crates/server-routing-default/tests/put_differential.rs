@@ -152,6 +152,23 @@ fn recorded_node_put_matrix() {
                 }
             }
         }
+        if case["difference"] == "internal-projects-skipped" {
+            // #2388: Node flips the internal projects too (updated 4); the port leaves them alone.
+            differences += 1;
+            assert_eq!(updated, 1, "{name}: only the visible project is counted");
+            assert_eq!(
+                put::answer(req.routing, updated),
+                r#"{"routing":"manual","updated":1}"#,
+                "{name}"
+            );
+            let saved: Value = serde_json::from_str(saved.as_deref().unwrap()).unwrap();
+            for project in saved["projects"].as_array().unwrap() {
+                let id = project["id"].as_str().unwrap();
+                let visible = id == "proj-qa-4";
+                assert_eq!(project.get("routing").is_some(), visible, "{name}: {id}");
+            }
+            continue;
+        }
         assert_eq!(reply, put::answer(req.routing, updated), "{name}");
         assert_eq!(
             saved.as_deref(),
@@ -159,7 +176,7 @@ fn recorded_node_put_matrix() {
             "{name}: projects.json"
         );
     }
-    assert_eq!(differences, 3, "the documented differences");
+    assert_eq!(differences, 4, "the documented differences");
 }
 
 /// The recorder's sources are pinned: a changed Node file needs a fresh recording (`record_put.cjs --check`).
