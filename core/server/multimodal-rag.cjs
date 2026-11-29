@@ -32,6 +32,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { quoteName } = require('./quoted-name.cjs');
+// #2802 item 1: the #2595 rule (chat.cjs) for an asset id read from the asset directory.
+const plainAssetName = (id) => typeof id === 'string' && id !== '' && id !== '.' && id !== '..' && !/[/\\\0]/.test(id) && id.isWellFormed();
 
 const FLAG = 'NOEVIA_MULTIMODAL_RAG';
 
@@ -140,7 +143,10 @@ function resolveHit(workspace, project, hit, { documentDir, fsImpl = fs } = {}) 
     if (!asset || `img:${file.attachment?.id}` !== hit.hash) return null;
     const full = path.join(workspace.assetDir(project.id), asset.id);
     return { name: asset.name || baseName(file.name), file: file.name, mime: asset.mime, hash: hit.hash, assetId: asset.id, score: hit.score,
-      bytes: () => fsImpl.readFileSync(full), text: String(file.content || '').trim() };
+      // #2802: an id that is not a plain file name is never joined to the asset directory; its bytes
+      // read as a missing file's (the answer falls back to the text, a caption or the name).
+      bytes: () => { if (!plainAssetName(asset.id)) throw new Error('not a file name'); return fsImpl.readFileSync(full); },
+      text: String(file.content || '').trim() };
   }
   if (meta.figureFile && typeof documentDir === 'function') {
     if (!FIGURE_FILE.test(meta.figureFile) || file.document?.availableVersion !== meta.version) return null;
@@ -206,7 +212,7 @@ async function answerImages({ images, external, providerLabel = 'an external pro
   if (!list.length) return out;
   const names = list.map((i) => i.name);
   if (external) {
-    out.notes.push(`Images in this project look relevant to this message (${names.map((n) => JSON.stringify(n)).join(', ')}) but were not sent: images, and text read from them, are never sent to ${providerLabel} automatically. Say so if asked about them; do not guess at their contents.`);
+    out.notes.push(`Images in this project look relevant to this message (${names.map(quoteName).join(', ')}) but were not sent: images, and text read from them, are never sent to ${providerLabel} automatically. Say so if asked about them; do not guess at their contents.`);
     out.warning = `Relevant project images were not sent: images are never sent to ${providerLabel} automatically.`;
     return out;
   }
@@ -237,7 +243,7 @@ async function answerImages({ images, external, providerLabel = 'an external pro
   }
   if (nameOnly.length) {
     const why = hasVisionRole ? 'the Vision model could not caption them' : 'no Vision model is configured to caption them';
-    out.notes.push(`Images in this project look relevant to this message (${nameOnly.map((n) => JSON.stringify(n)).join(', ')}), but only their file names are known: the answering model cannot see images and ${why}. Say so if asked about them; do not guess at their contents.`);
+    out.notes.push(`Images in this project look relevant to this message (${nameOnly.map(quoteName).join(', ')}), but only their file names are known: the answering model cannot see images and ${why}. Say so if asked about them; do not guess at their contents.`);
     out.warning = `Only the file names of ${nameOnly.length === 1 ? 'a relevant image' : 'relevant images'} were used: ${why}.`;
   }
   return out;

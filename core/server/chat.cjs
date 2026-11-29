@@ -884,7 +884,8 @@ function createChatHandler({
     // parts. Only the last turn carries them: repeating every image on every
     // turn re-sends the same megabytes each message and crowds out the
     // conversation, and the model has already been told what it saw.
-    const projectImages = project ? (project.assets || []) : [];
+    // #2802 item 3: a falsy entry in `assets` (the server never writes one) is skipped, as assetPlan does, not a thrown turn.
+    const projectImages = project ? (project.assets || []).filter(Boolean) : [];
     // #1512: a turn that names the image sources it attaches (turnImageIds, checked in chat-mode.cjs)
     // sends only those. The project's other images are named to the model (below), never described
     // or sent, so a text-only turn does no vision work. Without the field every project image rides
