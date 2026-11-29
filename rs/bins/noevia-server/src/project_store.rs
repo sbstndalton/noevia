@@ -100,7 +100,10 @@
 //! App every op is 503.
 //!
 //! `POST /v1/approvals/open { user, id, kind: "write"|"route", chat?, scope?, binding?, once? }`
-//!                                                  -> 200 `{ opened: true }`
+//!                                                  -> 200 `{ opened: true, card?: true }`
+//!   An optional `card` object on a `write` question (the turn's `tool_pending` fields, #2958) is kept
+//!   for the owner's other tab by the registry's `show` rules (`card.id` is the question id, size caps);
+//!   `card: true` says it was kept.
 //!                                                   | 409 `{ error, code: "APPROVAL_EXISTS" }`
 //!                                                   | 503 `{ error, code: "APPROVALS_FULL" }`
 //! `POST /v1/approvals/wait { user, id }`          -> 200 `{ outcome }` once answered or timed out
@@ -1210,6 +1213,17 @@ async fn approvals_op(
             };
             let binding = body.get("binding").filter(|b| !b.is_null()).cloned();
             let once = body.get("once").and_then(Value::as_bool) == Some(true);
+            // #2958: what a Node turn's card shows, for the owner's other or reloaded tab. Only a write
+            // question keeps one, and only the registry's own `show` rules decide (same owner, the card's
+            // id is the question's, the caps again); anything else is opened without it.
+            let card = (kind == Kind::Write)
+                .then(|| {
+                    body.get("card")
+                        .filter(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                })
+                .flatten()
+                .cloned();
+            let (card_user, card_id) = (user.clone(), id.clone());
             match app.approvals.open(Question {
                 id,
                 user,
@@ -1219,7 +1233,14 @@ async fn approvals_op(
                 binding,
                 once,
             }) {
-                Ok(()) => reply(StatusCode::OK, &json!({"opened":true})),
+                Ok(()) => {
+                    let kept = card.is_some_and(|c| app.approvals.show(&card_user, &card_id, &c));
+                    if kept {
+                        reply(StatusCode::OK, &json!({"opened":true,"card":true}))
+                    } else {
+                        reply(StatusCode::OK, &json!({"opened":true}))
+                    }
+                }
                 Err(OpenError::Invalid) => error(StatusCode::BAD_REQUEST, "invalid approval id"),
                 Err(OpenError::Duplicate) => reply(
                     StatusCode::CONFLICT,
