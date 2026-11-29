@@ -560,4 +560,15 @@ test('#2692: a usage-limit reset time past the date range gives the usage-limit 
     assert.equal(whole.status, 429);
     assert.equal((await whole.json()).error.message, line);
   }
+test('#2693: a null request body is refused as not JSON, and a null entry in the broker catalogue is no match, not a TypeError', async (t) => {
+  const f = make(t);
+  await connect(f);
+  const nullBody = await f.oauth.fetchFor('user-a')('https://c/v1/chat/completions', { method: 'POST', body: 'null' });
+  assert.equal(nullBody.status, 400);
+  assert.equal((await nullBody.json()).error.message, 'The chat request was not valid JSON.');
+  f.b.broker.chatgptCatalogue = async () => ({ ok: true, models: [null, 7, { slug: 'gpt-synthetic' }] });
+  assert.equal((await post(f, { model: 'gpt-synthetic' })).status, 200);
+  const miss = await post(f, { model: 'gpt-imaginary' });
+  assert.equal(miss.status, 400);
+  assert.match((await miss.json()).error.message, /gpt-imaginary is not available on your ChatGPT account\. Choose one of: gpt-synthetic\./);
 });
