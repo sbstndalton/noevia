@@ -53,10 +53,11 @@ function loopbackBase(raw, fallback, warn = console.warn) {
 function ownsBackup({ admin, userId, backup, personalFile }) {
   if (!admin || !backup || !backup.usable) return false;
   const s = backup.state;
-  if (s === 'connected' || s === 'error') return !backup.owner || backup.owner === userId;
-  // Someone's sign-in is waiting for approval: only the administrator who started it may see its code
-  // or finish it (#868). A pending sign-in with no recorded initiator keeps the old rule.
-  if (s === 'pending' && backup.owner) return backup.owner === userId;
+  // A saved connection or a waiting sign-in is only the administrator recorded as its owner (#868 for a
+  // pending sign-in). With no owner recorded (a connection saved before owners were) it is nobody's Drive in
+  // chat or Connectors, never "any administrator's" (#2623): the off-site backup keeps using it, and an
+  // administrator claims it by connecting again from the backup settings, which records them.
+  if (s === 'connected' || s === 'error' || s === 'pending') return !!backup.owner && backup.owner === userId;
   // Nothing saved yet: an administrator connecting from Connectors fills the backup slot, unless they
   // already have a personal connection.
   return !personalFile;

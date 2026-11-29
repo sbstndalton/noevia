@@ -224,6 +224,23 @@ test('connected(user) is read from the broker\'s state file, and follows it', ()
   assert.throws(() => accounts.forUser({ id: '../x', role: 'member' }), /unexpected user id/);
 });
 
+test('a connected backup slot with no recorded owner is no account\'s Drive in chat (#2623)', () => {
+  const { dir, accounts } = harness();
+  const admins = [{ id: A, role: 'admin' }, { id: B, role: 'admin' }];
+  for (const state of ['connected', 'error', 'pending']) {
+    publish(dir, { backup: { usable: true, state, owner: null, expiresAt: Date.now() + 60_000 } });
+    for (const admin of admins) {
+      assert.equal(accounts.connected(admin), false, `${state}: ${admin.id}`);
+      assert.equal(accounts.forUser(admin).backup, false, `${state}: ${admin.id} gets its own slot, not the backup's`);
+      assert.equal(accounts.forUser(admin).drive.state().state, 'disconnected', `${state}: ${admin.id}`);
+    }
+  }
+  // Recorded at connect time: the owner reaches it, nobody else.
+  publish(dir, { backup: { usable: true, state: 'connected', owner: A, expiresAt: null } });
+  assert.equal(accounts.connected(admins[0]), true);
+  assert.equal(accounts.connected(admins[1]), false);
+});
+
 test('an access token is cached while the state file stands still, and for no longer than a minute', async () => {
   const { dir, calls, accounts } = harness();
   publish(dir, { personal: { [B]: 'connected' } });
