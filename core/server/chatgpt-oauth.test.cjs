@@ -545,3 +545,15 @@ test('this process holds no refresh token, writes no token row and keeps no devi
   f.db.prepare("INSERT INTO chatgpt_oauth_tokens(user_id,data_enc,state,updated_at) VALUES('user-r','enc:v2:x','reconnect',1)").run();
   assert.equal(f.oauth.status('user-r').state, 'reconnect');
 });
+
+test('#2715: a catalogue that is not a list counts as unreadable (no allowlist, the backend decides), not a TypeError', async (t) => {
+  for (const models of [{}, 'gpt-synthetic', 0]) {
+    const f = make(t);
+    await connect(f);
+    f.b.broker.chatgptCatalogue = async () => ({ ok: true, models });
+    assert.equal((await post(f, { model: 'gpt-anything' })).status, 200);
+    const unreadable = await post(f, { model: 'gpt-anything', reasoning_effort: 'xhigh' });
+    assert.equal(unreadable.status, 400);
+    assert.match((await unreadable.json()).error.message, /model list could not be read/);
+  }
+});

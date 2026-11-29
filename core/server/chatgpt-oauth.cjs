@@ -473,7 +473,8 @@ function createChatGptOAuth({ db, broker, signal = () => '', fetchImpl = (...arg
       // The account's catalogue is the allowlist (fork 1bc2913/3b04587). If it cannot be read the
       // request goes ahead and the backend decides; a known miss is refused plainly.
       if (!model) return errorResponse(400, 'Choose a ChatGPT model in the model popup.');
-      const catalogue = await modelCatalogue(userId).catch(() => null);
+      // #2715: anything but a list means the account's models could not be read.
+      const catalogue = await modelCatalogue(userId).then((list) => (Array.isArray(list) ? list : null), () => null);
       if (Array.isArray(catalogue) && catalogue.length && !catalogue.some((m) => m.slug === model)) {
         return errorResponse(400, `${model.slice(0, 80)} is not available on your ChatGPT account. Choose one of: ${catalogue.slice(0, 8).map((m) => m.slug).join(', ')}.`);
       }
