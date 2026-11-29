@@ -582,5 +582,14 @@ test('#2714: an upstream answer with a null-body status (204, 205, 304) is a 502
       assert.equal(r.headers.get('x-noevia-provider-message'), '1');
       assert.equal((await r.json()).error.message, `ChatGPT returned ${status}`);
     }
+test('#2715: a catalogue that is not a list counts as unreadable (no allowlist, the backend decides), not a TypeError', async (t) => {
+  for (const models of [{}, 'gpt-synthetic', 0]) {
+    const f = make(t);
+    await connect(f);
+    f.b.broker.chatgptCatalogue = async () => ({ ok: true, models });
+    assert.equal((await post(f, { model: 'gpt-anything' })).status, 200);
+    const unreadable = await post(f, { model: 'gpt-anything', reasoning_effort: 'xhigh' });
+    assert.equal(unreadable.status, 400);
+    assert.match((await unreadable.json()).error.message, /model list could not be read/);
   }
 });
