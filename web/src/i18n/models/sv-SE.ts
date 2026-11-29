@@ -20,7 +20,7 @@ export const SV_SE_MODELS: ModelsCatalogue = {
   'mm.delete.reindexStarted': "Omindexering för {model} har startat. Radera igen när bytet är klart.",
   'mm.assign.title': "Vad varje tjänst använder",
   'mm.assign.intro': "Modellen bakom varje del av noevia. Ändra här; dina modeller listas nedanför.",
-  'mm.assign.readOnly': "Bara en administratör kan ändra detta.",
+  'mm.assign.memberNote': "Modellen bakom varje del av noevia. Raderna Snabb, Avancerad, Kod, Bild och Kreativ är din egen routing; ändra dem under Routing. Bara en administratör kan ändra de andra raderna.",
   'mm.assign.svc.embedding': "Embedding",
   'mm.assign.svc.reranker': "Reranker",
   'mm.assign.svc.decision': "Decision",

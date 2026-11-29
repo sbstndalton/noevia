@@ -20,7 +20,7 @@ export const NB_NO_MODELS: ModelsCatalogue = {
   'mm.delete.reindexStarted': "Ny indeksering for {model} har startet. Slett igjen når byttet er ferdig.",
   'mm.assign.title': "Hva hver tjeneste bruker",
   'mm.assign.intro': "Modellen bak hver del av noevia. Endre den her; modellene dine står under.",
-  'mm.assign.readOnly': "Bare en administrator kan endre dette.",
+  'mm.assign.memberNote': "Modellen bak hver del av noevia. Radene Rask, Avansert, Kode, Bilder og Kreativ er din egen ruting; endre dem under Ruting. Bare en administrator kan endre de andre radene.",
   'mm.assign.svc.embedding': "Embedding",
   'mm.assign.svc.reranker': "Reranker",
   'mm.assign.svc.decision': "Decision",

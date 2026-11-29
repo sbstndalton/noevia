@@ -20,7 +20,7 @@ export const IT_IT_MODELS: ModelsCatalogue = {
   'mm.delete.reindexStarted': "La reindicizzazione per {model} è iniziata. Elimina di nuovo quando il passaggio è finito.",
   'mm.assign.title': "Cosa usa ogni servizio",
   'mm.assign.intro': "Il modello dietro ogni parte di noevia. Cambialo qui; i tuoi modelli sono elencati sotto.",
-  'mm.assign.readOnly': "Solo un amministratore può modificarli.",
+  'mm.assign.memberNote': "Il modello dietro ogni parte di noevia. Le righe Veloce, Intelligente, Codice, Visione e Creativo sono il tuo instradamento; cambiale in Instradamento. Solo un amministratore può modificare le altre righe.",
   'mm.assign.svc.embedding': "Embedding",
   'mm.assign.svc.reranker': "Reranker",
   'mm.assign.svc.decision': "Decision",
