@@ -35,3 +35,4 @@ NOEVIA_RUST_MODEL_STATE_FORGET rs/bins/noevia-server/src/model_maint/model_state
 NOEVIA_RUST_NODE_PRESENCE_EAGER rs/bins/noevia-server/src/node_presence.rs pub const EAGER_SWITCH: &str = "NOEVIA_RUST_NODE_PRESENCE_EAGER";
 NOEVIA_PROJECT_TEXT_SEARCH rs/bins/noevia-server/src/config.rs pub const PROJECT_TEXT_SEARCH: &str = "NOEVIA_PROJECT_TEXT_SEARCH";
 NOEVIA_AGENTS_FEED rs/bins/noevia-server/src/config.rs pub const AGENTS_FEED: &str = "NOEVIA_AGENTS_FEED";
+NOEVIA_UI_V2_DEFAULT rs/bins/noevia-server/src/config.rs pub const UI_V2_DEFAULT: &str = "NOEVIA_UI_V2_DEFAULT";
