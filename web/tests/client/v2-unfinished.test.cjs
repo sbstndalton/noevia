@@ -422,3 +422,13 @@ test('compactCount never prints 1000.0 K and the shell fixes an unknown hash typ
   assert.equal(compactCount(9_999), '9999');
   assert.match(read('shell', 'AppShell.tsx'), /addEventListener\('hashchange', fix\)/);
 });
+
+test('members get a read-only Models page: only Models and Usage tabs, no change links; administrators keep all five', () => {
+  const src = read('surfaces', 'Engine.tsx');
+  assert.match(src, /MEMBER_ENGINE_TABS = \['models', 'usage'\]/);
+  assert.match(src, /allowedTabs\.includes\(sub\)/, 'a member deep link to #/engine/machines falls back to Models');
+  for (const t of ['downloads', 'autotune', 'machines']) assert.match(src, new RegExp(`\\{isAdmin && <TabsTrigger value="${t}">`), t);
+  assert.match(src, /Only an administrator can add or change them\./);
+  assert.match(src, /\{!readOnly && <ClassicModelsLink>Change this model/);
+  assert.match(src, /session \? session\.user\.role === 'admin' : true/);
+});

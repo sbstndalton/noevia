@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { plainError } from '../lib/errors';
 import { CheckCircle2, Circle, Download, Loader2, Pause, RotateCcw, X } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -21,6 +21,7 @@ import { fetchInstalledModels, fetchUsage } from '../../api';
 import { fetchMachines, type MachineServiceId, type MachinesView } from '../../components/machines/api';
 import type { InstalledModel, UsageSummary } from '../../types';
 import { useShowUnfinished } from '../lib/unfinished';
+import { SessionContext } from '../data/session';
 import { EngineAccessError, cancelDownloadJob, fetchAutotuneStatus, fetchDownloadJobs, type DownloadJob, type TuneStatus } from '../data/engine-api';
 import { compactCount, usageGrid } from '../data/usage-grid';
 import { useEngineStats } from '../data/engine-status';
@@ -304,7 +305,7 @@ function usePolled<T>(load: () => Promise<T>, pollMs: number, keepPolling: (v: T
 
 const ClassicModelsLink = ({ children }: { children: string }) => <a href="/models" className="text-sm text-brand underline-offset-4 hover:underline">{children}</a>;
 
-function RealModelCard({ model }: { model: EngineModel }) {
+function RealModelCard({ model, readOnly }: { model: EngineModel; readOnly: boolean }) {
   return (
     <div className="flex flex-col gap-3">
       <div>
@@ -312,7 +313,7 @@ function RealModelCard({ model }: { model: EngineModel }) {
         <div className="text-xs text-fg-subtle">{gb(model.sizeGB)} · {ctxLabel(model.maxContext)} context · {model.failed ? 'failed to load' : model.loaded ? 'loaded' : 'ready'}</div>
       </div>
       {model.labels.length > 0 && <span className="flex flex-wrap gap-1">{model.labels.map((r) => <Badge key={r} variant="outline">{r}</Badge>)}</span>}
-      <ClassicModelsLink>Change this model's settings in the classic Models page</ClassicModelsLink>
+      {!readOnly && <ClassicModelsLink>Change this model's settings in the classic Models page</ClassicModelsLink>}
     </div>
   );
 }
@@ -482,7 +483,7 @@ export function Downloads() { return useShowUnfinished() ? <SampleDownloads /> :
 export function AutoTune({ model }: { model: string }) { return useShowUnfinished() ? <SampleAutoTune /> : <RealAutoTune key={model} model={model} />; }
 export function Machines() { return useShowUnfinished() ? <SampleMachines /> : <RealMachines />; }
 export function Usage() { return useShowUnfinished() ? <SampleUsage /> : <RealUsage />; }
-export function ModelCard({ model }: { model: EngineModel }) { return useShowUnfinished() ? <SampleModelCard model={model} /> : <RealModelCard model={model} />; }
+export function ModelCard({ model, readOnly = false }: { model: EngineModel; readOnly?: boolean }) { return useShowUnfinished() ? <SampleModelCard model={model} /> : <RealModelCard model={model} readOnly={readOnly} />; }
 
 /** The live engine strip, from GET /api/stats: up or down, tokens per second, GPU load, VRAM and memory. */
 function TelemetryStrip() {
@@ -512,6 +513,8 @@ function TelemetryStrip() {
 }
 
 const ENGINE_TABS = ['models', 'downloads', 'autotune', 'machines', 'usage'];
+/** Members see the installed models (read only) and their own usage; the admin tabs stay with administrators. */
+export const MEMBER_ENGINE_TABS = ['models', 'usage'];
 
 export function EngineSurface() {
   const [models, setModels] = useState<InstalledModel[] | null>(null);
@@ -519,7 +522,11 @@ export function EngineSurface() {
   const [model, setModel] = useState<EngineModel | null>(null);
   const sub = useSubroute();
   const unfinished = useShowUnfinished();
-  const tab = ENGINE_TABS.includes(sub) ? sub : 'models';
+  // No session around the screen (a test) counts as an administrator; the real app always has one.
+  const session = useContext(SessionContext);
+  const isAdmin = session ? session.user.role === 'admin' : true;
+  const allowedTabs = isAdmin ? ENGINE_TABS : MEMBER_ENGINE_TABS;
+  const tab = allowedTabs.includes(sub) ? sub : 'models';
   const setTab = (t: string) => go('engine', t === 'models' ? undefined : t);
   useEffect(() => {
     let live = true;
@@ -532,23 +539,24 @@ export function EngineSurface() {
       title="Engine"
       preview={unfinished && tab !== 'models' ? 'Downloads, auto-tune, machines and usage show sample data here; the Models list and the strip above are live. Use the classic Models page for the real controls.' : undefined}
       inspectorTitle={tab === 'models' && model ? 'Model card' : undefined}
-      inspector={tab === 'models' && model ? <ModelCard key={model.name} model={model} /> : undefined}
+      inspector={tab === 'models' && model ? <ModelCard key={model.name} model={model} readOnly={!isAdmin} /> : undefined}
     >
       <Column width="page" className="flex flex-col gap-6 py-10">
-        <h1 className="font-display text-display">Local engine</h1>
+        <h1 className="font-display text-display">{isAdmin ? 'Local engine' : 'Models'}</h1>
+        {!isAdmin && <p className="text-sm text-fg-muted">These are the models installed on this server. Only an administrator can add or change them.</p>}
         <TelemetryStrip />
         <Tabs value={tab} onValueChange={setTab}>
           <TabsList className="max-w-full overflow-x-auto">
             <TabsTrigger value="models">Models</TabsTrigger>
-            <TabsTrigger value="downloads">Downloads</TabsTrigger>
-            <TabsTrigger value="autotune">Auto-tune</TabsTrigger>
-            <TabsTrigger value="machines">Machines</TabsTrigger>
+            {isAdmin && <TabsTrigger value="downloads">Downloads</TabsTrigger>}
+            {isAdmin && <TabsTrigger value="autotune">Auto-tune</TabsTrigger>}
+            {isAdmin && <TabsTrigger value="machines">Machines</TabsTrigger>}
             <TabsTrigger value="usage">Usage</TabsTrigger>
           </TabsList>
           <TabsContent value="models"><Models models={models} error={error} onPick={setModel} selected={model?.name ?? null} /></TabsContent>
-          <TabsContent value="downloads"><Downloads /></TabsContent>
-          <TabsContent value="autotune"><AutoTune model={model?.name ?? ''} /></TabsContent>
-          <TabsContent value="machines"><Machines /></TabsContent>
+          {isAdmin && <TabsContent value="downloads"><Downloads /></TabsContent>}
+          {isAdmin && <TabsContent value="autotune"><AutoTune model={model?.name ?? ''} /></TabsContent>}
+          {isAdmin && <TabsContent value="machines"><Machines /></TabsContent>}
           <TabsContent value="usage"><Usage /></TabsContent>
         </Tabs>
       </Column>
