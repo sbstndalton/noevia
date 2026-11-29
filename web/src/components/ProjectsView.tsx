@@ -11,7 +11,8 @@ import { ContextMenu, ConfirmDialog } from './ContextMenu';
 import { PlusIcon } from './Icons';
 import { StorageFileBrowser } from './StorageFileBrowser';
 import { EmptyState } from './EmptyState';
-import { readTextSources, describeRejection } from '../sources';
+import { readTextSources, describeRejection, mergeSources } from '../sources';
+import { FOLDER_IMPORT_DEFAULTS } from '../folder-import';
 import { PROJECT_NAME_MAX_LENGTH } from '../project-limits';
 import { useT } from '../i18n';
 import type { Translate } from '../i18n';
@@ -210,22 +211,27 @@ function CreateProjectModal({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
+  // #2963: every picked file is kept up to the project source limit; what is left out is named, with the limit.
+  const filesNow = useRef(files);
+  filesNow.current = files;
+  const keepFiles = (picked: { name: string; content: string }[]): string => {
+    const max = FOLDER_IMPORT_DEFAULTS.projectSources;
+    const { files: next, dropped } = mergeSources(filesNow.current, picked, max);
+    filesNow.current = next;
+    setFiles(next);
+    return dropped.length ? t('projects.notAdded', { reason: `${dropped.join(', ')} (${t('projects.folder.skip.projectLimit', { max })})` }) : '';
+  };
+
   const addFiles = async (list: FileList | null) => {
     if (!list) return;
-    const { accepted, rejected } = await readTextSources(Array.from(list).slice(0, 10));
-    setErr(rejected.length ? t('projects.notAdded', { reason: describeRejection(rejected, t as Parameters<typeof describeRejection>[1], (bytes) => formatBinaryBytes(bytes, appLocale())) }) : null);
-    setFiles((prev) => [...prev.filter((f) => !accepted.some((a) => a.name === f.name)), ...accepted].slice(0, 10));
+    const { accepted, rejected } = await readTextSources(Array.from(list));
+    const rejectedNote = rejected.length ? t('projects.notAdded', { reason: describeRejection(rejected, t as Parameters<typeof describeRejection>[1], (bytes) => formatBinaryBytes(bytes, appLocale())) }) : '';
+    setErr([rejectedNote, keepFiles(accepted)].filter(Boolean).join(' ') || null);
   };
 
   const addPicked = (picked: { name: string; content: string }[]) => {
-    setFiles((prev) => {
-      const next = [...prev];
-      for (const p of picked) {
-        if (next.some((f) => f.name === p.name)) continue;
-        next.push(p);
-      }
-      return next.slice(0, 10);
-    });
+    const note = keepFiles(picked.filter((p) => !filesNow.current.some((f) => f.name === p.name)));
+    if (note) setErr(note);
   };
 
   const submit = async () => {
