@@ -121,3 +121,20 @@ test('narrowed is true only when some selected toolbox was left out', async () =
   const both = await router.select(['a', 'b'], 'something general');
   assert.equal(both.narrowed, false);
 });
+
+test('a short embed reply does not poison the cache (#2821)', async () => {
+  let first = true;
+  const { router, calls } = make({ embed: async (texts) => { calls.push(texts.length); const out = texts.map(vec); if (first) { first = false; return out.slice(0, -1); } return out; } });
+  await router.select(['nextcloud-files', 'calendar', 'offline-wikipedia'], 'my calendar');
+  const out = await router.select(['nextcloud-files', 'calendar', 'offline-wikipedia'], 'Search the wiki');
+  assert.equal(out.routed, true);
+  assert.deepEqual(out.ids, ['offline-wikipedia'], 'the box the short reply lacked is embedded again and ranked');
+});
+
+test('vectors fetched in this call survive eviction when cacheMax is smaller than the selection (#2821)', async () => {
+  const { router } = make({ cacheMax: 0 });
+  const out = await router.select(['nextcloud-files', 'calendar'], 'my calendar');
+  assert.equal(out.routed, true);
+  assert.deepEqual(out.ids, ['calendar']);
+});
+
