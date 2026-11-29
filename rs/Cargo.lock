@@ -2630,6 +2630,7 @@ dependencies = [
  "serde",
  "serde_json",
  "server-account",
+ "server-agents",
  "server-auth",
  "server-chatgpt-status",
  "server-dav",
@@ -3755,6 +3756,16 @@ dependencies = [
  "tempfile",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "server-agents"
+version = "0.1.0"
+dependencies = [
+ "rand_core 0.6.4",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

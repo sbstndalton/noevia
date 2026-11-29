@@ -22,6 +22,10 @@ pub const FRONT_ONLY: &str = "NOEVIA_FRONT_ONLY";
 /// sbstndalton/noevia#2953's switch for the project file text search (see `Config::project_text_search`).
 pub const PROJECT_TEXT_SEARCH: &str = "NOEVIA_PROJECT_TEXT_SEARCH";
 
+/// Agents S1's switch (agents-backend PLAN.md section 5; see `Config::agents_feed`). Held in the
+/// release kit (deploy/release-kit/held-switches.txt) until its flip is reviewed and approved.
+pub const AGENTS_FEED: &str = "NOEVIA_AGENTS_FEED";
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub approval_revocation: crate::approval_revocation::Revoker,
@@ -223,6 +227,11 @@ pub struct Config {
     /// Strict: unset, empty or `0` is off (the path is not the front's and goes to Node like any
     /// unlisted one); `1` is on; any other value refuses startup.
     pub project_text_search: bool,
+    /// Agents S1, NOEVIA_AGENTS_FEED=1: the front answers /api/agents/* and /api/admin/agents*
+    /// (agents_routes.rs) and runs the manual brief (agents_runner.rs). Strict: unset, empty or `0` is
+    /// off (those paths are not the front's and go to Node like any unlisted one, and nothing of the
+    /// agents code runs: no store, no task); `1` is on; any other value refuses startup.
+    pub agents_feed: bool,
     /// The default provider row and engine variables GET /api/reasoning-settings reads, from the
     /// same environment core index.cjs and reasoning-effort.cjs read.
     pub reasoning_defaults: server_reasoning_settings::read::Defaults,
@@ -634,6 +643,8 @@ impl Config {
             PROJECT_TEXT_SEARCH,
             get(PROJECT_TEXT_SEARCH).as_deref(),
         )?;
+        let agents_feed =
+            crate::node_presence::parse_strict(AGENTS_FEED, get(AGENTS_FEED).as_deref())?;
         let node_presence = std::sync::Arc::new(crate::node_presence::NodePresence::new(
             &upstream.authority(),
         ));
@@ -825,6 +836,7 @@ impl Config {
             auto_roles_native,
             inference_budget,
             project_text_search,
+            agents_feed,
             reasoning_defaults: server_reasoning_settings::read::Defaults::from_lookup(&get),
             start_id,
             rust_chatgpt_status,
@@ -1859,6 +1871,34 @@ mod export_tests {
                     "must not echo the value: {err}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn agents_feed_switch_is_strict_and_off_by_default() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(!lookup(&base).unwrap().agents_feed);
+        let key = AGENTS_FEED;
+        for off in ["", "0"] {
+            let mut pairs = base.to_vec();
+            pairs.push((key, off));
+            assert!(!lookup(&pairs).unwrap().agents_feed, "{off:?}");
+        }
+        let mut on = base.to_vec();
+        on.push((key, "1"));
+        assert!(lookup(&on).unwrap().agents_feed);
+        for bad in ["true", "on", "2", " 1", "1 ", "01", "secret-val"] {
+            let mut pairs = base.to_vec();
+            pairs.push((key, bad));
+            let err = lookup(&pairs).unwrap_err();
+            assert!(err.contains(key), "{bad:?}: {err}");
+            assert!(
+                !err.contains("secret-val"),
+                "must not echo the value: {err}"
+            );
         }
     }
 
