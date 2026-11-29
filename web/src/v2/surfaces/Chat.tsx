@@ -16,6 +16,7 @@ import { SUGGESTIONS } from '../data/mock';
 import { useSession } from '../data/session';
 import { useWorkspace } from '../data/workspace';
 import { uid, useChat } from '../data/use-chat';
+import { peekProjectChat, takeProjectChat } from '../data/new-chat';
 import { answerCount, branchCount } from '../../transcript-variants';
 import { t } from '../../i18n';
 import { MarkdownPreview } from '../../components/DiaryModal';
@@ -223,7 +224,12 @@ export function ChatSurface() {
   useEffect(() => { if (!sub) setFreshId(uid()); }, [sub]);
   const chatId = sub || freshId;
   const row = chats.find((c) => c.id === chatId) ?? null;
-  const chat = useChat(chatId, row, !!sub, null);
+  // A chat started from a project page is filed in that project from its first message.
+  const [started] = useState(() => peekProjectChat(chatId));
+  const chat = useChat(chatId, row, !!sub && !started, started?.projectId ?? null);
+  const sendRef = useRef(chat.send);
+  sendRef.current = chat.send;
+  useEffect(() => { const s = takeProjectChat(chatId); if (s) void sendRef.current(s.text); }, [chatId]);
   const project = projects.find((p) => p.id === row?.projectId) ?? null;
   // The top bar has no centre slot on phones, so the segment stays under the composer there.
   const segmentInTopbar = layout.modeSwitch === 'topbar' && !isMobile;

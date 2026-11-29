@@ -274,9 +274,9 @@ function RunView({ harness, task }: { harness: string; task: string }) {
           <CardHeader><CardTitle>Researcher wants to write a file</CardTitle><StatusDot state="waiting" /></CardHeader>
           <pre className="overflow-x-auto rounded-md bg-bg p-2 font-mono text-xs text-fg-muted">{`write_file\n  path: HomeLab/pages/weekly-2026-48.md\n  bytes: 1,284`}</pre>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm">Approve once</Button>
-            <Button size="sm" variant="secondary">Always for this run</Button>
-            <Button size="sm" variant="ghost">Deny</Button>
+            <Button size="sm" disabled title="Sample: no agent is connected yet">Approve once</Button>
+            <Button size="sm" variant="secondary" disabled title="Sample: no agent is connected yet">Always for this run</Button>
+            <Button size="sm" variant="ghost" disabled title="Sample: no agent is connected yet">Deny</Button>
           </div>
         </Card>
       )}
@@ -334,6 +334,7 @@ function FeedCardShell({ item, children, tone }: { item: FeedItem; children: Rea
       <header className="flex items-center gap-2">
         <Icon className={cn('size-4 shrink-0', item.kind === 'briefing' ? 'text-brand' : 'text-fg-muted')} strokeWidth={1.75} />
         <h3 className="min-w-0 flex-1 truncate text-sm font-medium">{item.title}</h3>
+        <Badge variant="outline">Sample</Badge>
         <ChannelTag channel={item.channel} />
         <span className="shrink-0 font-mono text-xs text-fg-subtle tabular-nums">{item.when}</span>
       </header>
@@ -357,8 +358,9 @@ function ApprovalCard({ item, onBrowser }: { item: Extract<FeedItem, { kind: 'ap
         </div>
       ) : (
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" onClick={() => setDecided('approved')}>Approve</Button>
-          <Button size="sm" variant="ghost" onClick={() => setDecided('denied')}>Deny</Button>
+          {/* A sample card: nothing is connected, so it cannot be answered (it must never say "Approved"). */}
+          <Button size="sm" disabled title="Sample card: no agent is connected yet" onClick={() => setDecided('approved')}>Approve</Button>
+          <Button size="sm" variant="ghost" disabled title="Sample card: no agent is connected yet" onClick={() => setDecided('denied')}>Deny</Button>
           {item.browser && <Button size="sm" variant="outline" className="ml-auto" onClick={onBrowser}><Monitor /> Open in Remote Browser</Button>}
         </div>
       )}
@@ -1024,7 +1026,7 @@ function AwaySummary({ onNeedsYou, onDismiss }: { onNeedsYou: () => void; onDism
     <section aria-label="While you were away" className="flex animate-message-in flex-col gap-3 rounded-lg border border-brand bg-surface p-4">
       <header className="flex items-center gap-2">
         <Coffee className="size-4 shrink-0 text-brand" strokeWidth={1.75} />
-        <h2 className="flex-1 text-sm font-medium">While you were away <span className="font-normal text-fg-subtle">· since {AWAY.since}</span></h2>
+        <h2 className="flex-1 text-sm font-medium">While you were away <span className="font-normal text-fg-subtle">· since {AWAY.since}</span> <Badge variant="outline">Sample</Badge></h2>
         <Button size="sm" variant="ghost" onClick={onDismiss}>Caught up</Button>
       </header>
       <dl className="grid grid-cols-3 gap-2">
@@ -1270,7 +1272,7 @@ export function AgentsSurface() {
       <div className="min-w-0 flex-1">
         <h1 className="font-display text-display leading-none">Agents</h1>
         <p className="mt-1 flex items-center gap-1.5 text-xs text-fg-subtle">
-          <StatusDot state={running > 0 ? 'running' : 'idle'} /> {running} code {running === 1 ? 'task' : 'tasks'} running · {needsYou} {needsYou === 1 ? 'needs' : 'need'} you
+          <StatusDot state={running > 0 ? 'running' : 'idle'} /> {live.restricted ? 'Live code tasks are shown to administrators' : `${running} code ${running === 1 ? 'task' : 'tasks'} running · ${needsYou} ${needsYou === 1 ? 'needs' : 'need'} you`}
         </p>
       </div>
     </header>

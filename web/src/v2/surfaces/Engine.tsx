@@ -283,8 +283,10 @@ function TelemetryStrip() {
         </span>
         <span className="text-xs text-fg-subtle">{stats.requestCount != null ? `${stats.requestCount} ${stats.requestCount === 1 ? 'request' : 'requests'}` : 'live from the server'}{stats.timeToFirstToken != null ? ` · first token ${stats.timeToFirstToken.toFixed(1)} s` : ''}</span>
       </div>
-      {cell('GPU', stats.gpuPercent != null ? `${Math.round(stats.gpuPercent)}%` : '—', stats.gpuPercent)}
-      {cell('Memory', stats.vramGb != null || stats.memoryGb != null ? [stats.vramGb != null ? `VRAM ${stats.vramGb.toFixed(1)} GB` : null, stats.memoryGb != null ? `RAM ${stats.memoryGb.toFixed(1)} GB` : null].filter(Boolean).join(' · ') : '—', null)}
+      {stats.gpuPercent == null && stats.vramGb == null && stats.memoryGb == null
+        ? <p className="flex items-center text-xs text-fg-subtle md:col-span-2">The server reports no GPU or memory readings right now.</p>
+        : cell('GPU', stats.gpuPercent != null ? `${Math.round(stats.gpuPercent)}%` : '—', stats.gpuPercent)}
+      {!(stats.gpuPercent == null && stats.vramGb == null && stats.memoryGb == null) && cell('Memory', stats.vramGb != null || stats.memoryGb != null ? [stats.vramGb != null ? `VRAM ${stats.vramGb.toFixed(1)} GB` : null, stats.memoryGb != null ? `RAM ${stats.memoryGb.toFixed(1)} GB` : null].filter(Boolean).join(' · ') : '—', null)}
     </div>
   );
 }
