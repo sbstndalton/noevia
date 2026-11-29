@@ -23,7 +23,7 @@ for script in "$here/assemble-release.sh" "$here/../../build/web-supervisor.sh";
 done
 sed -n '/^auto_roles_rs_owner() {/,/^}/p' "$here/assemble-release.sh" > "$work/rs.sh"
 printf '\nauto_roles_rs_owner "$1"\n' >> "$work/rs.sh"
-for mode in raw bytes raw-bytes nested-comment outside-string duplicate unknown concat attribute gated escaped-duplicate escaped-alone unicode continuation byte-constant; do
+for mode in raw bytes raw-bytes nested-comment outside-string duplicate unknown concat attribute gated escaped-duplicate escaped-alone unicode continuation byte-constant cfg-test-mod cfg-any own-attribute nested-module crate-cfg crate-inner-attribute; do
   case "$mode" in
     raw) printf '%s\n' 'pub const FEATURES: &[&str] = &[r#"rust-auto-roles-write"#];' ;;
     bytes) printf '%s\n' 'pub const FEATURES: &[&str] = &[b"rust-auto-roles-write"];' ;;
@@ -40,8 +40,15 @@ for mode in raw bytes raw-bytes nested-comment outside-string duplicate unknown 
     outside-string) printf '%s\n' 'const S: &str = r#"pub const FEATURES: &[&str] = &["rust-auto-roles-write-v2"];"#;' 'pub const FEATURES: &[&str] = &["rust-auto-roles-write"];' ;;
     duplicate) printf '%s\n' 'pub const FEATURES: &[&str] = &["rust-auto-roles-write", "rust-auto-roles-write"];' ;;
     unknown) printf '%s\n' 'pub const FEATURES: &[&str] = &["rust-auto-roles-write-v2"];' ;;
+    # #2816: the declaration must be the unconditional crate-root one, as discovery_rs_version requires.
+    cfg-test-mod) printf '%s\n' '#[cfg(test)] mod t { pub const FEATURES: &[&str] = &["rust-auto-roles-write"]; }' ;;
+    cfg-any) printf '%s\n' '#[cfg(any())] pub const FEATURES: &[&str] = &["rust-auto-roles-write"];' ;;
+    own-attribute) printf '%s\n' '#[allow(dead_code)]' 'pub const FEATURES: &[&str] = &["rust-auto-roles-write"];' ;;
+    nested-module) printf '%s\n' 'mod m { pub const FEATURES: &[&str] = &["rust-auto-roles-write"]; }' ;;
+    crate-cfg) printf '%s\n' '#![cfg(test)]' 'pub const FEATURES: &[&str] = &["rust-auto-roles-write"];' ;;
+    crate-inner-attribute) printf '%s\n' '#![forbid(unsafe_code)]' 'pub const FEATURES: &[&str] = &["rust-auto-roles-write"];' ;;
   esac > "$work/lib.rs"
-  expected=rust; [[ "$mode" =~ ^(raw|bytes|raw-bytes|duplicate|unknown|concat|attribute|gated|escaped-duplicate)$ ]] && expected=invalid
+  expected=rust; [[ "$mode" =~ ^(raw|bytes|raw-bytes|duplicate|unknown|concat|attribute|gated|escaped-duplicate|cfg-test-mod|cfg-any|own-attribute|nested-module|crate-cfg)$ ]] && expected=invalid
   check "Rust tokenizer $mode" "$expected" bash "$work/rs.sh" "$work/lib.rs"
 done
 # Shapes that never mention auto-roles belong to other guards (the maintenance lease guard
