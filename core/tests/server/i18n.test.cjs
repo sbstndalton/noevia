@@ -25,7 +25,7 @@ const FILES={'de-DE':'DE_DE','es-ES':'ES_ES','fr-FR':'FR_FR','it-IT':'IT_IT','nb
 const SEGMENT_DEFS={
   // ArchivedChats (#1503) is on the first screen and names the Settings section it links to, so it
   // loads the segment on demand with a dynamic import (checked below), never a static one.
-  settings:{suffix:'SETTINGS',owners:/^components\/(SettingsShell|ProviderForm|ChatGptConnect|connectors\/|data\/ArchivedChats$)/},
+  settings:{suffix:'SETTINGS',owners:/^(components\/(SettingsShell|ProviderForm|ChatGptConnect|connectors\/|data\/ArchivedChats$)|v2\/shell\/SettingsDialog$)/} // v2 SettingsDialog imports the settings segment (overseer, noevia-web sweep 20e7d998),
   // Diary's and Projects' child components rely on their lazy entry (DiaryView, ProjectsView)
   // having already registered the segment, rather than each importing it themselves.
   projects:{suffix:'PROJECTS',owners:/^components\/ProjectsView$/},
