@@ -1,4 +1,5 @@
 'use strict';
+const srcPath = require('./src-path.cjs');
 // Loads a src/*.ts module of the Spaces area for node:test (no bundler): transpiled to CommonJS and run in a vm.
 // Relative imports resolve to the real sibling modules; anything in `stubs` replaces an import by name.
 // Not a test file (no *.test.cjs suffix).
@@ -8,7 +9,7 @@ const vm = require('node:vm');
 const ts = require('typescript');
 
 function load(file, stubs = {}) {
-  const full = path.join(__dirname, '../../src', file);
+  const full = srcPath(file);
   const code = ts.transpileModule(fs.readFileSync(full, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports_ = {};
   const require_ = (name) => {

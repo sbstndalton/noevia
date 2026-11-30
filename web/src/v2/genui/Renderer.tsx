@@ -5,6 +5,9 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { cn } from '../lib/utils';
 import { validateSpec, type ApprovalNode, type ChartNode, type ChecklistNode, type ChoicesNode, type DiagramNode, type FormNode, type UiEvent, type UiNode, type UiSpec } from './schema';
+import { t } from '../i18n';
+import { formatCount } from '../i18n/format';
+import '../i18n/chat';
 
 // Renders a validated generative-UI spec with the v2 design tokens. Everything is plain React text (no HTML,
 // no links, no images). Interactive components lock after the first answer and ignore a second one.
@@ -39,7 +42,7 @@ function Choices({ n, done, emit }: { n: ChoicesNode; done?: Record<string, unkn
           );
         })}
       </div>
-      {n.mode === 'multi' && !locked && <Button size="lg" className="self-start" disabled={picked.length === 0} onClick={() => emit('choice', { selected: picked, labels: picked.map(label) }, n.id)}>{n.submitLabel || 'Confirm'}</Button>}
+      {n.mode === 'multi' && !locked && <Button size="lg" className="self-start" disabled={picked.length === 0} onClick={() => emit('choice', { selected: picked, labels: picked.map(label) }, n.id)}>{n.submitLabel || t('chat.genui.confirm')}</Button>}
       {locked && <p role="status" className="text-xs text-fg-muted">You chose: {(done?.labels as string[] | undefined)?.join(', ')}</p>}
     </fieldset>
   );
@@ -56,19 +59,19 @@ function Form({ n, done, emit }: { n: FormNode; done?: Record<string, unknown>; 
     const out: Record<string, string | number | boolean> = {}; const bad: Record<string, string> = {};
     for (const f of n.fields) {
       const v = vals[f.id];
-      if (f.kind === 'checkbox') { out[f.id] = v === true; if (f.required && v !== true) bad[f.id] = 'Required'; continue; }
+      if (f.kind === 'checkbox') { out[f.id] = v === true; if (f.required && v !== true) bad[f.id] = t('chat.genui.required'); continue; }
       const s = String(v).trim();
-      if (!s) { if (f.required) bad[f.id] = 'Required'; continue; }
+      if (!s) { if (f.required) bad[f.id] = t('chat.genui.required'); continue; }
       if (f.kind === 'number') {
         const x = Number(s);
-        if (!Number.isFinite(x)) bad[f.id] = 'Enter a number'; else if (f.min !== undefined && x < f.min) bad[f.id] = `At least ${f.min}`; else if (f.max !== undefined && x > f.max) bad[f.id] = `At most ${f.max}`; else out[f.id] = x;
+        if (!Number.isFinite(x)) bad[f.id] = t('chat.genui.enterNumber'); else if (f.min !== undefined && x < f.min) bad[f.id] = t('chat.genui.atLeast', { n: f.min }); else if (f.max !== undefined && x > f.max) bad[f.id] = t('chat.genui.atMost', { n: f.max }); else out[f.id] = x;
       } else out[f.id] = s;
     }
     setErrs(bad);
     if (Object.keys(bad).length === 0) emit('submit', { values: out }, n.id);
   };
   return (
-    <form className="flex flex-col gap-3" onSubmit={submit} noValidate aria-label={n.title || 'Form'}>
+    <form className="flex flex-col gap-3" onSubmit={submit} noValidate aria-label={n.title || t('chat.genui.form')}>
       {n.title && <h3 className={heading}>{n.title}</h3>}
       {n.fields.map((f) => {
         const fid = `${uid}-${f.id}`; const err = errs[f.id];
@@ -94,8 +97,8 @@ function Form({ n, done, emit }: { n: FormNode; done?: Record<string, unknown>; 
           </div>
         );
       })}
-      {!locked && <Button size="lg" type="submit" className="self-start">{n.submitLabel || 'Submit'}</Button>}
-      {locked && <p role="status" className="text-xs text-fg-muted">Submitted.</p>}
+      {!locked && <Button size="lg" type="submit" className="self-start">{n.submitLabel || t('chat.genui.submit')}</Button>}
+      {locked && <p role="status" className="text-xs text-fg-muted">{t('chat.genui.submitted')}</p>}
     </form>
   );
 }
@@ -117,7 +120,7 @@ function Checklist({ n, emit }: { n: ChecklistNode; emit: Emit }) {
 
 function Table({ n }: { n: Extract<UiNode, { type: 'table' }> }) {
   return (
-    <div className="max-w-full overflow-x-auto rounded-md border border-border" tabIndex={0} role="region" aria-label={n.title || 'Table'}>
+    <div className="max-w-full overflow-x-auto rounded-md border border-border" tabIndex={0} role="region" aria-label={n.title || t('chat.genui.table')}>
       <table className="w-full border-collapse text-left text-sm">
         {n.title && <caption className="px-3 py-2 text-left text-sm font-medium text-fg">{n.title}</caption>}
         <thead className="bg-elevated text-fg-muted"><tr>{n.columns.map((c) => <th key={c.id} scope="col" className="whitespace-nowrap px-3 py-2 font-medium">{c.label}</th>)}</tr></thead>
@@ -127,7 +130,7 @@ function Table({ n }: { n: Extract<UiNode, { type: 'table' }> }) {
   );
 }
 
-const fmt = (v: number) => (Math.abs(v) >= 1000 ? v.toLocaleString('en', { maximumFractionDigits: 1 }) : String(Math.round(v * 100) / 100));
+const fmt = (v: number) => (Math.abs(v) >= 1000 ? formatCount(v, undefined, 1) : String(Math.round(v * 100) / 100));
 function Chart({ n }: { n: ChartNode }) {
   const W = 480, H = 240, L = 52, B = 56, T = 12, R = 12;
   const vals = n.points.map((p) => p.value);
@@ -137,11 +140,11 @@ function Chart({ n }: { n: ChartNode }) {
   const x = (i: number) => L + step * (i + 0.5);
   const every = Math.ceil(n.points.length / 8);
   const ticks = [lo, lo + (hi - lo) / 2, hi];
-  const summary = n.summary || `${n.kind === 'bar' ? 'Bar' : 'Line'} chart of ${n.yLabel} by ${n.xLabel}: ${n.points.length} points, from ${fmt(Math.min(...vals))} to ${fmt(Math.max(...vals))}.`;
+  const summary = n.summary || t(n.kind === 'bar' ? 'chat.genui.barSummary' : 'chat.genui.lineSummary', { y: n.yLabel, x: n.xLabel, count: n.points.length, min: fmt(Math.min(...vals)), max: fmt(Math.max(...vals)) });
   return (
     <figure className="m-0 flex flex-col gap-2">
       {n.title && <figcaption className={cn(heading, 'mb-0')}>{n.title}</figcaption>}
-      <div className="max-w-full overflow-x-auto" tabIndex={0} role="group" aria-label={`${n.title || 'Chart'} (scrolls sideways on narrow screens)`}>
+      <div className="max-w-full overflow-x-auto" tabIndex={0} role="group" aria-label={t('chat.genui.scrolls', { title: n.title || t('chat.genui.chart') })}>
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={summary} className="h-auto w-full min-w-chart max-w-xl text-fg-muted">
         {ticks.map((t) => <g key={t}><line x1={L} x2={W - R} y1={y(t)} y2={y(t)} stroke="var(--border)" /><text x={L - 6} y={y(t) + 4} textAnchor="end" fontSize="12" fill="currentColor">{fmt(t)}</text></g>)}
         <line x1={L} x2={L} y1={T} y2={H - B} stroke="var(--border-strong)" /><line x1={L} x2={W - R} y1={y(Math.max(lo, 0))} y2={y(Math.max(lo, 0))} stroke="var(--border-strong)" />
@@ -170,12 +173,12 @@ function Diagram({ n }: { n: DiagramNode }) {
     return { pos, h: Math.max(1, rows.length - 1) * 80 + 60 };
   }, [n]);
   const lines = (s: string) => { const w = s.split(/\s+/); const out: string[] = ['']; for (const x of w) { if ((out[out.length - 1] + ' ' + x).trim().length > 18 && out[out.length - 1]) out.push(x); else out[out.length - 1] = (out[out.length - 1] + ' ' + x).trim(); } return out.slice(0, 2).map((l, i, a) => (i === 1 && out.length > 2 ? `${l.slice(0, 16)}…` : l.length > 20 ? `${l.slice(0, 19)}…` : l) && a[i].length > 20 ? `${a[i].slice(0, 19)}…` : a[i]); };
-  const summary = n.summary || `Flow diagram with ${n.nodes.length} steps: ${n.nodes.map((v) => v.label).join(', ')}.`;
+  const summary = n.summary || t('chat.genui.flowSummary', { count: n.nodes.length, list: n.nodes.map((v) => v.label).join(', ') });
   const mid = useId();
   return (
     <figure className="m-0 flex flex-col gap-2">
       {n.title && <figcaption className={cn(heading, 'mb-0')}>{n.title}</figcaption>}
-      <div className="max-w-full overflow-x-auto" tabIndex={0} role="group" aria-label={`${n.title || 'Diagram'} (scrolls sideways on narrow screens)`}>
+      <div className="max-w-full overflow-x-auto" tabIndex={0} role="group" aria-label={t('chat.genui.scrolls', { title: n.title || t('chat.genui.diagram') })}>
       <svg viewBox={`0 0 500 ${layout.h}`} role="img" aria-label={summary} className="h-auto w-full min-w-diagram max-w-xl text-fg">
         <defs><marker id={mid} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--border-strong)" /></marker></defs>
         {n.edges.map((e, i) => { const a = layout.pos.get(e.from)!, b = layout.pos.get(e.to)!; if (e.from === e.to) return null; const down = b.y > a.y; const sx = a.x, sy = down ? a.y + 22 : b.y > a.y - 1 ? a.y : a.y - 22; const ex = b.x, ey = down ? b.y - 22 : b.y + 22; const same = b.y === a.y; return <g key={i}><path d={same ? `M${a.x + (b.x > a.x ? 70 : -70)} ${a.y}L${b.x + (b.x > a.x ? -70 : 70)} ${b.y}` : `M${sx} ${sy}L${ex} ${ey}`} stroke="var(--border-strong)" strokeWidth="1.5" fill="none" markerEnd={`url(#${mid})`} />{e.label && <text x={(sx + ex) / 2 + 4} y={(sy + ey) / 2 - 4} fontSize="12" fill="var(--text-muted)">{e.label.slice(0, 18)}</text>}</g>; })}
@@ -191,7 +194,7 @@ function Code({ title, text, diff }: { title?: string; text: string; diff?: bool
   return (
     <figure className="m-0 min-w-0">
       {title && <figcaption className={heading}>{title}</figcaption>}
-      <pre tabIndex={0} aria-label={title || (diff ? 'Diff' : 'Code')} className="max-w-full overflow-x-auto rounded-md border border-border bg-elevated p-3 font-mono text-xs leading-relaxed text-fg">
+      <pre tabIndex={0} aria-label={title || (diff ? t('chat.genui.diff') : t('chat.genui.code'))} className="max-w-full overflow-x-auto rounded-md border border-border bg-elevated p-3 font-mono text-xs leading-relaxed text-fg">
         {diff ? text.split('\n').map((l, i) => <div key={i} className={cn('whitespace-pre', l.startsWith('+') && 'bg-success/15 text-success', l.startsWith('-') && 'bg-danger/15 text-danger')}>{l || ' '}</div>) : <code>{text}</code>}
       </pre>
     </figure>
@@ -206,10 +209,10 @@ function Approval({ n, done, emit }: { n: ApprovalNode; done?: Record<string, un
       <dl className="grid grid-cols-label-value gap-x-4 gap-y-1 text-sm">
         {n.rows.map((r, i) => <div key={i} className="contents"><dt className="text-fg-muted">{r.key}</dt><dd className="m-0 break-words text-fg">{r.value}</dd></div>)}
       </dl>
-      {decision ? <p role="status" className={cn('flex items-center gap-1.5 text-sm', decision === 'approve' ? 'text-success' : 'text-danger')}>{decision === 'approve' ? <Check className="size-4" /> : <X className="size-4" />}{decision === 'approve' ? 'Approved' : 'Rejected'}</p> : (
+      {decision ? <p role="status" className={cn('flex items-center gap-1.5 text-sm', decision === 'approve' ? 'text-success' : 'text-danger')}>{decision === 'approve' ? <Check className="size-4" /> : <X className="size-4" />}{decision === 'approve' ? t('chat.genui.approved') : t('chat.genui.rejected')}</p> : (
         <div className="flex flex-wrap gap-2">
-          <Button size="lg" onClick={() => emit('approve', { decision: 'approve' }, n.id)}>{n.approveLabel || 'Approve'}</Button>
-          <Button size="lg" variant="outline" onClick={() => emit('reject', { decision: 'reject' }, n.id)}>{n.rejectLabel || 'Reject'}</Button>
+          <Button size="lg" onClick={() => emit('approve', { decision: 'approve' }, n.id)}>{n.approveLabel || t('chat.genui.approve')}</Button>
+          <Button size="lg" variant="outline" onClick={() => emit('reject', { decision: 'reject' }, n.id)}>{n.rejectLabel || t('chat.genui.reject')}</Button>
         </div>
       )}
     </section>
@@ -221,12 +224,12 @@ function Progress({ n }: { n: Extract<UiNode, { type: 'progress' }> }) {
   return (
     <div>
       {n.title && <h3 className={heading}>{n.title}</h3>}
-      <p className="sr-only">{doneN} of {n.steps.length} steps done</p>
+      <p className="sr-only">{t('chat.genui.stepsDone', { done: doneN, total: n.steps.length })}</p>
       <ol className="m-0 flex list-none flex-col gap-2 p-0">
         {n.steps.map((s, i) => (
           <li key={i} className="flex items-start gap-2 text-sm" aria-current={s.state === 'active' ? 'step' : undefined}>
             <span aria-hidden className="mt-0.5">{s.state === 'done' ? <Check className="size-4 text-success" /> : s.state === 'failed' ? <X className="size-4 text-danger" /> : s.state === 'active' ? <Loader2 className="size-4 animate-spin text-brand" /> : <CircleDashed className="size-4 text-fg-subtle" />}</span>
-            <span className={cn('break-words', s.state === 'pending' ? 'text-fg-subtle' : 'text-fg')}>{s.label}<span className="sr-only"> ({s.state})</span></span>
+            <span className={cn('break-words', s.state === 'pending' ? 'text-fg-subtle' : 'text-fg')}>{s.label}<span className="sr-only"> ({t(({ done: 'chat.genui.stDone', active: 'chat.genui.stActive', failed: 'chat.genui.stFailed', pending: 'chat.genui.stPending' } as const)[s.state])})</span></span>
           </li>
         ))}
       </ol>
@@ -277,7 +280,7 @@ export function GenUi({ uiId, spec, fallback, onEvent, preview = true }: GenUiPr
   const s: UiSpec = result.spec;
   return (
     <div data-genui={uiId} className={cn(card, 'flex min-w-0 max-w-full flex-col gap-4')}>
-      {preview && <div><Badge variant="outline" title="The model cannot build these yet; this is a front-end preview.">Preview</Badge></div>}
+      {preview && <div><Badge variant="outline" title={t('chat.genui.previewTitle')}>{t('chat.genui.preview')}</Badge></div>}
       {s.nodes.map((n, i) => <Node key={i} n={n} done={done} emit={emit} />)}
     </div>
   );

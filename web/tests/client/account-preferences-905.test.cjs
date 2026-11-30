@@ -1,4 +1,5 @@
 'use strict';
+const srcPath = require('./src-path.cjs');
 // #905: the cached account preferences (`noevia:account-preferences`: language, Enter behaviour,
 // notification choices) belong to one account. Sign-out removes them from the device and from
 // memory; a sign-in by a different account resets them to the defaults before the app renders, so
@@ -8,15 +9,17 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript');
 
-const src = (name) => path.join(__dirname, '../../src', name);
+const src = (name) => srcPath(name);
 function fakeLocalStorage() {
   const store = new Map();
   return { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => { store.set(k, String(v)); }, removeItem: (k) => { store.delete(k); } };
 }
+const { safeStorageModule } = require('./src-path.cjs');
 function load(name, requireMap, extra = {}) {
   const exports_ = {};
   const code = ts.transpileModule(fs.readFileSync(src(name), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
-  vm.runInNewContext(code, { exports: exports_, require: (id) => { if (!(id in requireMap)) throw Error(`unexpected require ${id}`); return requireMap[id]; }, localStorage: global.localStorage, JSON, Date, Object, Error, Promise, ...extra });
+  const globals = { localStorage: global.localStorage, ...extra };
+  vm.runInNewContext(code, { exports: exports_, require: (id) => { if (id === './safe-storage') return safeStorageModule(globals); if (!(id in requireMap)) throw Error(`unexpected require ${id}`); return requireMap[id]; }, ...globals, JSON, Date, Object, Error, Promise });
   return exports_;
 }
 const KEY = 'noevia:account-preferences', OWNER = 'noevia:account-preferences-owner';
@@ -121,32 +124,4 @@ test('blocked storage never throws out of claim or clear', () => {
   assert.doesNotThrow(() => device.claimDeviceState('user-a'));
   assert.doesNotThrow(() => device.clearDeviceState());
   assert.equal(prefs.currentPreferences().sendKey, 'enter');
-});
-
-test('an upload whose refresh throws reports a failure status instead of rejecting', async () => {
-  global.localStorage = fakeLocalStorage();
-  const t = Object.assign((key, params) => (params ? `${key} ${JSON.stringify(params)}` : key), { plural: (key, n) => `${key}:${n}`, locale: 'en-GB' });
-  const actions = load('components/ComposerActions.tsx', {
-    react: { useEffect() {}, useId() {}, useRef() {}, useState() {} },
-    'react/jsx-runtime': { jsx() {}, jsxs() {}, Fragment: {} },
-    '../api': { fetchToolboxes() {}, saveProjectConfig() {}, uploadProjectFile: async () => ({}) },
-    '../sources': { fileToBase64: async () => 'AA==', uploadLimit: () => 1e9 },
-    '../project-files': load('project-files.ts', {}), // #1454: the real name helper (pure, no imports at runtime)
-    '../user-preferences': { appLocale: () => undefined },
-    './ShellIcon': { ShellIcon() {} },
-    '../source-status': { uploadFailureText: (err, _t, fallback) => err?.message || fallback, uploadWaitingReason: () => '', uploadUnreadableReason: () => '' },
-    '../number-format': { formatPercent: () => '' },
-    '../i18n': { useT: () => t },
-    '../toolbox-copy': { toolboxCopy() {} },
-    '../tools-mode': { toolsModeOf: () => 'manual' },
-    './SegmentedControl': { SegmentedControl() {} },
-  });
-  const statuses = [], busy = [];
-  const sink = { project: { id: 'p1', name: 'Synthetic' }, disabled: false, chatOnly: true, onChanged: async () => { throw Error('refresh failed (synthetic)'); }, onBusy: (b) => busy.push(b), onStatus: (s) => statuses.push(s) };
-  await assert.doesNotReject(actions.uploadAttachments(sink, [{ name: 'a.txt', size: 3 }], t));
-  const last = statuses.at(-1);
-  assert.match(last, /^composer\.upload\.partial /);
-  assert.match(last, /"saved":1,"total":1/);
-  assert.match(last, /composer\.upload\.failed: refresh failed \(synthetic\)/);
-  assert.deepEqual(busy, [true, false]);
 });

@@ -1,9 +1,9 @@
 name: Browser QA
 
-# Runs the browser QA scripts in qa/ (Playwright, headless, against the app's own stub server in qa/diary-fixture.cjs and
-# per-script mocked routes) so a pull request can show that an interface fix is proven, and a later change cannot undo it
-# without a red check (noevia #2451). The scripts that need something CI cannot give (the real server, a model, an account)
-# are listed with their reasons in scripts/qa-ci/skip.txt; every other qa/*.cjs runs. One line per script is printed.
+# Runs the browser QA scripts in qa/ (Playwright, headless, against the app's own offline stub server qa/v2-stub-server.cjs)
+# so a pull request can show that an interface fix is proven, and a later change cannot undo it without a red check
+# (noevia #2451). Scripts that need something CI cannot give (the real server, a model, an account) are listed with their
+# reasons in scripts/qa-ci/skip.txt; every other qa/*.cjs runs. One line per script is printed.
 #
 # Manual run (Actions -> Browser QA -> Run workflow), to show "fails on main, passes on the branch" as two runs:
 #   scripts  the qa scripts to run (names, space or comma separated; empty = the default set)
@@ -20,8 +20,8 @@ on:
       - 'qa/**'
       - 'contracts/**'
       - 'public/**'
-      - 'index.html'
-      - 'vite.config.ts'
+      - 'ui-v2.html'
+      - 'vite.v2.config.ts'
       - 'tsconfig.json'
       - 'scripts/build.cjs'
       - 'scripts/stamp-icons.cjs'
@@ -35,8 +35,8 @@ on:
       - 'qa/**'
       - 'contracts/**'
       - 'public/**'
-      - 'index.html'
-      - 'vite.config.ts'
+      - 'ui-v2.html'
+      - 'vite.v2.config.ts'
       - 'tsconfig.json'
       - 'scripts/build.cjs'
       - 'scripts/stamp-icons.cjs'
@@ -47,7 +47,7 @@ on:
   workflow_dispatch:
     inputs:
       scripts:
-        description: 'qa scripts to run, e.g. "wizard-steps-2478.cjs approval-elsewhere-2580.cjs" (empty: the default set)'
+        description: 'qa scripts to run, e.g. "v2-smoke.cjs" (empty: the default set)'
         required: false
         default: ''
       ref:
@@ -99,16 +99,6 @@ jobs:
         run: |
           cp -R qa-src/qa/. app/qa/
           echo "qa/ taken from $(git -C qa-src rev-parse HEAD)"
-      # The shell-route table the stub server uses lives in noevia-core (QA_CORE_SERVER, as qa/diary-fixture.cjs reads it).
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: sbstndalton/noevia-core
-          token: ${{ secrets.NOEVIA_READ_TOKEN }}
-          path: core
-          persist-credentials: false
-          sparse-checkout: |
-            server
-            tests/server/oracles
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -150,12 +140,11 @@ jobs:
       - name: Run the browser QA scripts
         env:
           QA_APP_ROOT: ${{ github.workspace }}/app
-          QA_CORE_SERVER: ${{ github.workspace }}/core/server
           PLAYWRIGHT_MODULE: ${{ github.workspace }}/tools/scripts/qa-ci/node_modules/playwright
           QA_SHOTS_ROOT: ${{ github.workspace }}/qa-shots-ci
           QA_DEADLINE_S: '720'
         run: |
-          echo "app $(git -C app rev-parse HEAD), tools $(git -C tools rev-parse HEAD), noevia-core $(git -C core rev-parse HEAD)"
+          echo "app $(git -C app rev-parse HEAD), tools $(git -C tools rev-parse HEAD)"
           node tools/scripts/qa-ci/run.cjs
       - name: Upload screenshots of the failed scripts
         if: failure()

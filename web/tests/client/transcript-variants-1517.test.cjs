@@ -1,3 +1,4 @@
+const srcPath = require('./src-path.cjs');
 // #1517: Regenerate and Edit & re-run keep the earlier answer or version, shown with a 1/2 ‹ › switcher, and
 // the model is sent only the active path. Synthetic transcripts only. Covers the two flows end to end through
 // the pure module: the saved form and back (so a reload keeps every alternative), the switch, the model
@@ -8,7 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const SRC = path.join(__dirname, '../../src');
-const read = (f) => fs.readFileSync(path.join(SRC, f), 'utf8');
+const read = (f) => fs.readFileSync(srcPath(f), 'utf8');
 
 async function load(names) {
   const { createServer } = require('./vite-ssr-server.cjs');
@@ -37,7 +38,7 @@ function reloaded(tv, messages) {
   return tv.entriesFor(messages).map((h) => tv.messageFromEntry(h, id()));
 }
 
-test('regenerate keeps the answer it replaces, and the new one is a second answer on the same question', () => load(['/src/transcript-variants.ts']).then(({ '/src/transcript-variants.ts': tv }) => {
+test('regenerate keeps the answer it replaces, and the new one is a second answer on the same question', () => load(['/src/shared/transcript-variants.ts']).then(({ '/src/shared/transcript-variants.ts': tv }) => {
   const q = user('Plant tomatoes when?');
   const first = reply('In spring.');
   const before = [q, first];
@@ -56,7 +57,7 @@ test('regenerate keeps the answer it replaces, and the new one is a second answe
   assert.equal(before.length, 2, 'the earlier list is untouched');
 }));
 
-test('switching to an earlier answer shows it on the reply, keeps the other, and is saved the same way', () => load(['/src/transcript-variants.ts']).then(({ '/src/transcript-variants.ts': tv }) => {
+test('switching to an earlier answer shows it on the reply, keeps the other, and is saved the same way', () => load(['/src/shared/transcript-variants.ts']).then(({ '/src/shared/transcript-variants.ts': tv }) => {
   const q = user('Plant tomatoes when?');
   const regenerated = { ...q, id: id(), ...tv.answersBeforeRegenerate(q, reply('In spring.')) };
   const list = [regenerated, reply('After the last frost.')];
@@ -74,7 +75,7 @@ test('switching to an earlier answer shows it on the reply, keeps the other, and
   assert.deepEqual(again[0].answers.map((a) => a.content), ['In spring.', 'After the last frost.']);
 }));
 
-test('an answer shown after a switch carries none of the previous answer’s fields', () => load(['/src/transcript-variants.ts']).then(({ '/src/transcript-variants.ts': tv }) => {
+test('an answer shown after a switch carries none of the previous answer’s fields', () => load(['/src/shared/transcript-variants.ts']).then(({ '/src/shared/transcript-variants.ts': tv }) => {
   const q = user('Q');
   const old = reply('Old', { reasoning: 'thought', stats: { tokens: 3 }, senderLabel: 'Model A' });
   const regenerated = { ...q, id: id(), ...tv.answersBeforeRegenerate(q, old) };
@@ -88,7 +89,7 @@ test('an answer shown after a switch carries none of the previous answer’s fie
   assert.equal(forward[1].reasoning, undefined, 'the thinking of the other answer does not follow');
 }));
 
-test('the model is sent only the answer on screen, never the stored alternatives', () => load(['/src/transcript-variants.ts', '/src/applied-writes.ts']).then(({ '/src/transcript-variants.ts': tv, '/src/applied-writes.ts': aw }) => {
+test('the model is sent only the answer on screen, never the stored alternatives', () => load(['/src/shared/transcript-variants.ts', '/src/shared/applied-writes.ts']).then(({ '/src/shared/transcript-variants.ts': tv, '/src/shared/applied-writes.ts': aw }) => {
   const q = user('Q');
   const regenerated = { ...q, id: id(), ...tv.answersBeforeRegenerate(q, reply('Stored, not shown')) };
   const list = [regenerated, reply('Shown answer')];
@@ -98,7 +99,7 @@ test('the model is sent only the answer on screen, never the stored alternatives
   assert.deepEqual(switched, ['Q', 'Stored, not shown'], 'after a switch the context follows the answer now shown');
 }));
 
-test('edit & re-run keeps the earlier version of the turn with the chat that followed it', () => load(['/src/transcript-variants.ts']).then(({ '/src/transcript-variants.ts': tv }) => {
+test('edit & re-run keeps the earlier version of the turn with the chat that followed it', () => load(['/src/shared/transcript-variants.ts']).then(({ '/src/shared/transcript-variants.ts': tv }) => {
   const original = user('Water daily?');
   const oldAnswer = reply('Yes, every day.');
   const oldTail = [oldAnswer];
@@ -114,7 +115,7 @@ test('edit & re-run keeps the earlier version of the turn with the chat that fol
   assert.equal(saved[0].branches[1].tail[0].content, 'Once a week is enough.');
 }));
 
-test('switching to an earlier version restores its text and its chat, and the other is kept', () => load(['/src/transcript-variants.ts']).then(({ '/src/transcript-variants.ts': tv }) => {
+test('switching to an earlier version restores its text and its chat, and the other is kept', () => load(['/src/shared/transcript-variants.ts']).then(({ '/src/shared/transcript-variants.ts': tv }) => {
   const original = user('Water daily?');
   const edited = { ...user('Water weekly?'), id: id(), ...tv.branchesBeforeEdit(original, [reply('Yes, every day.')]) };
   const list = [edited, reply('Once a week is enough.')];
@@ -136,7 +137,7 @@ test('switching to an earlier version restores its text and its chat, and the ot
   assert.equal(again[0].branches[1].content, 'Water weekly?');
 }));
 
-test('answers kept on a turn come back with the version that had them', () => load(['/src/transcript-variants.ts']).then(({ '/src/transcript-variants.ts': tv }) => {
+test('answers kept on a turn come back with the version that had them', () => load(['/src/shared/transcript-variants.ts']).then(({ '/src/shared/transcript-variants.ts': tv }) => {
   const original = user('Q');
   const regenerated = { ...original, id: id(), ...tv.answersBeforeRegenerate(original, reply('A1')) };
   const withTwo = [regenerated, reply('A2')];
@@ -149,7 +150,7 @@ test('answers kept on a turn come back with the version that had them', () => lo
   assert.equal(withTwo.length, 2);
 }));
 
-test('a failed reply is not stored as an answer, and a turn with no alternatives is left alone', () => load(['/src/transcript-variants.ts']).then(({ '/src/transcript-variants.ts': tv }) => {
+test('a failed reply is not stored as an answer, and a turn with no alternatives is left alone', () => load(['/src/shared/transcript-variants.ts']).then(({ '/src/shared/transcript-variants.ts': tv }) => {
   const q = user('Q');
   const failed = reply('partial', { error: true });
   const kept = tv.entriesFor([q, failed]);
@@ -163,7 +164,7 @@ test('a failed reply is not stored as an answer, and a turn with no alternatives
   assert.equal(tv.selectBranch([q], 0, 1, () => 'x'), null);
 }));
 
-test('a regenerate that never finished shows the last saved answer after a reload, and its switcher agrees', () => load(['/src/transcript-variants.ts']).then(({ '/src/transcript-variants.ts': tv }) => {
+test('a regenerate that never finished shows the last saved answer after a reload, and its switcher agrees', () => load(['/src/shared/transcript-variants.ts']).then(({ '/src/shared/transcript-variants.ts': tv }) => {
   const q = user('Q');
   // The new answer failed, so the saved turn has the old answer and no reply after it.
   const regenerated = { ...q, id: id(), ...tv.answersBeforeRegenerate(q, reply('Old answer')) };
@@ -179,7 +180,7 @@ test('a regenerate that never finished shows the last saved answer after a reloa
   assert.deepEqual(tv.withStoredAnswers(intact, () => 'x'), intact);
 }));
 
-test('the saved form keeps the Regenerate and Edit fields and is read back as messages', () => load(['/src/transcript-variants.ts']).then(({ '/src/transcript-variants.ts': tv }) => {
+test('the saved form keeps the Regenerate and Edit fields and is read back as messages', () => load(['/src/shared/transcript-variants.ts']).then(({ '/src/shared/transcript-variants.ts': tv }) => {
   const q = { ...user('Q'), id: id(), ...tv.answersBeforeRegenerate(user('Q'), reply('old')) };
   const [entry] = tv.entriesFor([q, reply('new')]);
   assert.ok(Array.isArray(entry.answers));
@@ -189,26 +190,6 @@ test('the saved form keeps the Regenerate and Edit fields and is read back as me
   assert.equal(message.answers.length, 2);
   assert.equal(message.answer, 1);
 }));
-
-test('the flows are wired into App by source contract: Regenerate and Edit pass their source, and the switcher saves', () => {
-  const app = read('App.tsx');
-  assert.match(app, /variantOf: \{ kind: 'answer', user: msgs\[msgs\.length - 2\], reply: msgs\[msgs\.length - 1\] \}/);
-  assert.match(app, /\{ variantOf: \{ kind: 'branch', user: msgs\[index\], tail: msgs\.slice\(index \+ 1\) \} \}/);
-  assert.match(app, /const variantFields = turn\.variantOf\?\.kind === 'answer'/);
-  assert.match(app, /const showVariant = useCallback\(/);
-  assert.match(app, /if \(!deletedChats\.current\.has\(chatId\)\) persist\(chatId, updated\);/);
-  assert.match(app, /onChooseAnswer=\{chooseAnswer\}/);
-  assert.match(app, /onChooseVersion=\{chooseVersion\}/);
-});
-
-test('the switcher is drawn on the reply and the edited turn, and is disabled while anything streams', () => {
-  const view = read('components/ChatView.tsx');
-  assert.match(view, /<VariantSwitch index=\{\(answerUser\.answer \?\? 0\) \+ 1\} count=\{answers\} disabled=\{streaming \|\| actionBusy\}/);
-  assert.match(view, /<VariantSwitch index=\{\(m\.branch \?\? 0\) \+ 1\} count=\{versions\} disabled=\{streaming \|\| actionBusy\}/);
-  assert.match(view, /onChooseAnswer\?\.\(chatId, answerUser\.id, \(answerUser\.answer \?\? 0\) - 1\)/);
-  assert.match(view, /onChooseVersion\?\.\(chatId, m\.id, \(m\.branch \?\? 0\) - 1\)/);
-  assert.match(view, /<span aria-live="polite">\{index\}\/\{count\}<\/span>/);
-});
 
 test('every core catalogue carries the six switcher strings', () => {
   for (const file of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {

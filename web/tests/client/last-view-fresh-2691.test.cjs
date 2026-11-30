@@ -5,13 +5,14 @@ const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const ts = require('typescript');
 
+const { safeStorageModule } = require('./src-path.cjs');
 function load() {
   const store = new Map();
   const localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
   const exports_ = {};
-  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/last-view.ts'), 'utf8'), {
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/shared/last-view.ts'), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText, { exports: exports_, localStorage, JSON, Object });
+  }).outputText, { exports: exports_, require: () => safeStorageModule({ localStorage }), localStorage, JSON, Object });
   return exports_;
 }
 const chat = (chatId) => ({ user: 'u1', view: { kind: 'chat', chatId, projectId: null }, settings: null });

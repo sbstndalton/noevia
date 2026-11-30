@@ -1,4 +1,5 @@
 'use strict';
+const srcPath = require('./src-path.cjs');
 // "Show unfinished features" (docs/qa/v2-placeholder-audit-2026-11-29.md, v2-ia-proposal-2026-11-29.md):
 // with the switch OFF (the default) nothing that looks real but does nothing is shown; with it ON the
 // labelled previews return. The rules live in src/v2/lib/unfinished-model.ts (plain TypeScript, loaded
@@ -9,7 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..', '..');
-const V2 = path.join(ROOT, 'src', 'v2');
+const V2 = srcPath('v2');
 const read = (...p) => fs.readFileSync(path.join(V2, ...p), 'utf8');
 const model = () => require(path.join(V2, 'lib', 'unfinished-model.ts'));
 
@@ -34,16 +35,19 @@ test('the hook is one small context hook that defaults to OFF, fed by one provid
   assert.match(hook, /createContext\(false\)/, 'a screen outside the provider sees OFF');
   assert.match(hook, /readPref<boolean>\(SHOW_UNFINISHED_PREF, false\)/, 'stored value defaults to false');
   assert.match(hook, /effectiveShowUnfinished\(stored, isAdmin\)/);
-  assert.match(read('main.tsx'), /<UnfinishedProvider>[\s\S]*<AppShell \/>/);
+  assert.match(read('shell', 'SignedIn.tsx'), /<UnfinishedProvider>[\s\S]*<AppShell \/>/);
 });
 
 test('Settings has an Advanced group with the toggle, for administrators only', () => {
   const dialog = read('shell', 'SettingsDialog.tsx');
-  assert.match(dialog, /'Engine', 'Advanced'\] as const/);
-  assert.match(dialog, /c !== 'Advanced' \|\| isAdmin/);
+  const pages = read('lib', 'settings-search.ts');
+  assert.match(pages, /'Engine', 'Members', 'Features', 'Backups', 'Web address', 'Advanced'\] as const/);
+  assert.match(pages, /export const SETTINGS_ADMIN_ONLY = \['Members', 'Features', 'Backups', 'Web address', 'Advanced'\] as const/);
+  assert.match(dialog, /const ADMIN_ONLY = SETTINGS_ADMIN_ONLY;/);
+  assert.match(dialog, /isAdmin \|\| !\(ADMIN_ONLY as readonly string\[\]\)\.includes\(c\)/);
   assert.match(dialog, /cat === 'Advanced' \? <AdvancedPane \/>/);
   const panes = read('shell', 'SettingsPanes.tsx');
-  assert.match(panes, /export function AdvancedPane[\s\S]*Show unfinished features[\s\S]*<Switch aria-label="Show unfinished features" checked=\{on\} onCheckedChange=\{setOn\}/);
+  assert.match(panes, /export function AdvancedPane[\s\S]*Show unfinished features[\s\S]*<Switch aria-label="Show unfinished features in this browser" checked=\{on\} onCheckedChange=\{setOn\}/);
 });
 
 // ── SSR helper: real v2 components, rendered with the providers a screen needs ──────────────
@@ -145,14 +149,14 @@ test('Chat home: OFF has generic starters and no Chat | Agent segment or owner-l
 test('composer + menu: OFF has only "Tools and connections"; ON keeps the disabled placeholders', async () => {
   const composer = read('components', 'Composer.tsx');
   assert.match(composer, /unfinished \? \(/);
-  assert.match(composer, /openSettings\('Integrations'\)[\s\S]*Tools and connections/);
+  assert.match(composer, /openSettings\('Integrations'\)[\s\S]*chat\.composer\.toolsConnections/);
   const dialog = read('shell', 'SettingsDialog.tsx');
   assert.match(dialog, /includes\(category\)\) setCat\(category as/);
 });
 
 test('Settings: Reduce motion is a working switch (stored with the appearance, applied as data-motion), and Layout hides the agent pieces when OFF', () => {
   const dialog = read('shell', 'SettingsDialog.tsx');
-  assert.match(dialog, /<Switch aria-label="Reduce motion" checked=\{appearance\.reduceMotion\} onCheckedChange=\{\(v\) => set\('reduceMotion', v\)\}/);
+  assert.match(dialog, /<Switch aria-label=\{t\('settings\.motion\.title'\)\} checked=\{appearance\.reduceMotion\} onCheckedChange=\{\(v\) => set\('reduceMotion', v\)\}/);
   assert.match(read('shell', 'theme.ts'), /if \(appearance\.reduceMotion\) ds\.motion = 'reduce'; else delete ds\.motion;/);
   assert.match(fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8'), /:root\[data-motion="reduce"\][\s\S]*--dur-fast: 0ms/);
   assert.match(dialog, /\{unfinished && \(\s*<Section title="Agent workspace mode"/);
@@ -175,7 +179,7 @@ test('Agents, backend OFF: the normal view is Tasks and Access with the real par
     for (const re of AGENTS_PLACEHOLDERS) assert.doesNotMatch(off, re, `OFF must not show ${re}`);
     assert.match(off, /Tasks/);
     assert.match(off, /Access/);
-    assert.match(off, /Live code tasks/);
+    assert.match(off, /Code tasks/);
     const on = render(React.createElement(AgentsSurface), true, { user: { role: 'admin' } });
     assert.match(on, /Sample tasks|Sample/, 'ON keeps the Sample label');
     for (const re of [/Outputs/, /Agent workspace mode/]) assert.match(on, re, `ON shows ${re}`);
@@ -198,7 +202,7 @@ test('Agents Tasks tab: OFF without the backend shows only the live code tasks; 
     const { TasksTab } = await load('/src/v2/surfaces/Agents.tsx');
     const props = { channels: ['general'], focus: null, live: false };
     const off = render(React.createElement(TasksTab, { ...props, lean: true }), false);
-    assert.match(off, /Live code tasks/);
+    assert.match(off, /Code tasks/);
     for (const re of [/Sample tasks/, /Add a task/, /Scheduled routines/, /Overseer/]) assert.doesNotMatch(off, re, String(re));
     const on = render(React.createElement(TasksTab, { ...props, onOpenRun() {} }), true);
     for (const re of [/Sample tasks/, /Add a task/, /Scheduled routines/]) assert.match(on, re, String(re));
@@ -219,25 +223,26 @@ test('Agents source: one Briefing layout, no inspector, no composer or run in th
 test('Chat cards from the model stay out of the normal view (a click is not sent anywhere yet)', () => {
   const chat = read('surfaces', 'Chat.tsx');
   assert.match(chat, /m\.ui && !m\.error && unfinished && <GenUi/);
-  assert.match(chat, /not available yet\.<\/p>/);
+  assert.match(chat, /chat\.ui\.unavailable/);
 });
 
 // ── 4. Diary, Projects, Engine ───────────────────────────────────────────────────────────────
 
-test('Diary: OFF drops the fake dots, months, privacy claims and the unsaveable box, and reads the real months; ON keeps the labelled preview', async () => {
+test('Diary: the real screen with the switch OFF or ON (no fake dots, months, privacy claims or unsaveable box); it reads the real months and writes through the Diary files', async () => {
   await withV2(async ({ React, load, render }) => {
     const { DiarySurface } = await load('/src/v2/surfaces/Diary.tsx');
     const opts = { shell: { inspectorOpen: true } };
-    const off = render(React.createElement(DiarySurface), false, opts);
-    for (const re of [/Save entry/, /Not saved/, /Start writing/, /Agent read permission/, /Stored as/, /November 2026/, /entries<\/span>/, /has an entry/, /Reflect on this/]) assert.doesNotMatch(off, re, `OFF must not show ${re}`);
-    assert.match(off, /Open the Diary in classic Noevia/);
-    assert.match(off, /Reading your Diary/);
-    const on = render(React.createElement(DiarySurface), true, opts);
-    for (const re of [/Save entry/, /Not saved/, /Agent read permission/, /Stored as/]) assert.match(on, re, `ON shows ${re}`);
+    for (const unfinished of [false, true]) {
+      const html = render(React.createElement(DiarySurface), unfinished, opts);
+      for (const re of [/Not saved: this preview/, /Agent read permission/, /Stored as/, /November 2026/, /entries<\/span>/, /has an entry/, /Reflect on this/, /Preview\./, /classic/i]) assert.doesNotMatch(html, re, `must not show ${re} (switch ${unfinished})`);
+      assert.match(html, /Reading your Diary/);
+      assert.match(html, /Write for another day/);
+    }
   });
   const diary = read('surfaces', 'Diary.tsx');
   assert.match(diary, /fetchDiarySource\(\)/);
   assert.match(diary, /fetchDiaryMonth\(open\)/);
+  assert.match(read('surfaces', 'DiaryEditor.tsx'), /writeFile\(/);
 });
 
 test('Projects: the Vault tab, its sample notes and the made-up proposed change need the switch', () => {
@@ -271,7 +276,7 @@ test('Engine wiring: the routes the classic Models page already uses', () => {
   const engine = read('surfaces', 'Engine.tsx');
   assert.match(engine, /fetchUsage\(\)/);
   assert.match(engine, /fetchMachines\(\)/);
-  assert.match(engine, /No downloads right now\./);
+  assert.match(engine, /engine\.dl\.none/);
   assert.match(engine, /preview=\{unfinished && tab !== 'models'/);
 });
 
@@ -295,9 +300,8 @@ test('usage heat map: real days in, calendar-aligned levels out, no invented act
 // ── 5. Connectors in Settings, and the pure-removal dedupes ───────────────────────────────────
 
 test('Settings > Integrations lists Google Drive and Nextcloud from GET /api/connectors', async () => {
-  const panes = read('shell', 'SettingsPanes.tsx');
-  assert.match(panes, /apiFetch\('\/api\/connectors'\)/);
-  assert.match(panes, /<ConnectorsSection \/>\s*<Section title="ChatGPT subscription"/);
+  assert.match(read('data', 'connections-api.ts'), /call<\{ connectors\?: unknown \}>\('\/api\/connectors'\)/);
+  assert.match(read('shell', 'SettingsPanes.tsx'), /<ConnectorsSection \/>\s*<ChatGptSection \/>/);
   await withV2(async ({ React, load, render }) => {
     const { ConnectorsSection } = await load('/src/v2/shell/SettingsPanes.tsx');
     const html = render(React.createElement(ConnectorsSection), false);
@@ -312,7 +316,7 @@ test('dedupe: the Chat row goes while New chat is in the rail, the Feed tab carr
   assert.match(rail, /!\(hideChat && s === 'chat'\)/);
   assert.match(rail, /const newChatShown = ids\.includes\('quick'\)/);
   assert.match(rail, /hideChat=\{newChatShown\}/);
-  assert.match(read('surfaces', 'Agents.tsx'), /<TabsTrigger value="feed">Feed<\/TabsTrigger>/);
+  assert.match(read('surfaces', 'Agents.tsx'), /<TabsTrigger value="feed">\{t\('agents\.tab\.feed'\)\}<\/TabsTrigger>/);
   assert.doesNotMatch(read('components', 'QuickToggles.tsx'), /Remote Browser|Globe|quickRemoteBrowser/);
 });
 
@@ -392,10 +396,10 @@ test('parseAutotune reads the classic job shape: models, steps under phases, oth
 
 test('Auto-tune status words: passed = Finished, interrupted = Interrupted; another model\'s job is not shown as this one', () => {
   const src = read('surfaces', 'Engine.tsx');
-  assert.match(src, /job\.status === 'passed'[^?]*\? 'Finished'/);
-  assert.match(src, /'interrupted' \? 'Interrupted'/);
+  assert.match(src, /job\.status === 'passed'[^?]*\? t\('engine\.tune\.finished'\)/);
+  assert.match(src, /'interrupted' \? t\('engine\.tune\.interrupted'\)/);
   assert.match(src, /m\.model === model \|\| m\.base === model/);
-  assert.match(src, /An auto-tune is running for another model\./);
+  assert.match(src, /engine\.tune\.otherModel/);
   assert.match(src, /<RealAutoTune key=\{model\}/, 'a late model change re-reads');
 });
 
@@ -403,7 +407,7 @@ test('a failed poll keeps the last good data and retries; an access error does n
   const src = read('surfaces', 'Engine.tsx');
   assert.match(src, /if \(error && !jobs\) return/);
   assert.match(src, /if \(error && !data\) return/);
-  assert.match(src, /failures <= 5\) timer = window\.setTimeout\(run/);
+  assert.match(src, /failures <= 5\) later\(Math\.min\(30_000, 4000 \* failures\)\)/);
   assert.match(src, /e instanceof EngineAccessError && \(e\.status === 401 \|\| e\.status === 403\)\) return/);
 });
 
@@ -412,7 +416,7 @@ test('Cancel download is disabled while a cancel is in flight; job errors go thr
   assert.match(src, /disabled=\{cancelling !== null\}/);
   assert.match(src, /plainError\(new Error\(j\.error\)/);
   assert.match(src, /plainError\(new Error\(job\.error\)/);
-  assert.match(read('surfaces', 'Diary.tsx'), /setDays\(null\);\s*setError\(''\);/);
+  assert.match(read('surfaces', 'Diary.tsx'), /setDays\(null\);\s*setMonthError\(''\);/, 'a month change clears only the month error, not the month-list error');
 });
 
 test('compactCount never prints 1000.0 K and the shell fixes an unknown hash typed into an open tab', () => {
@@ -428,7 +432,7 @@ test('members get a read-only Models page: only Models and Usage tabs, no change
   assert.match(src, /MEMBER_ENGINE_TABS = \['models', 'usage'\]/);
   assert.match(src, /allowedTabs\.includes\(sub\)/, 'a member deep link to #/engine/machines falls back to Models');
   for (const t of ['downloads', 'autotune', 'machines']) assert.match(src, new RegExp(`\\{isAdmin && <TabsTrigger value="${t}">`), t);
-  assert.match(src, /Only an administrator can add or change them\./);
-  assert.match(src, /\{!readOnly && <ClassicModelsLink>Change this model/);
-  assert.match(src, /session \? session\.user\.role === 'admin' : true/);
+  assert.match(src, /engine\.memberNote/);
+  assert.doesNotMatch(src, /ClassicModelsLink|href="\/models"/, 'no link to the classic Models page');
+  assert.match(src, /session \? session\.user\.role === 'admin' : false/, 'no session = member, the safe side');
 });

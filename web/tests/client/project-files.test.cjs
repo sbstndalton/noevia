@@ -4,7 +4,7 @@
 // dropped every other synced entry to "remove".
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript');
 const load = (file) => { const exports = {}; vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../..', file), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports, require }); return exports; };
-const { filesAfterRemoval } = load('src/project-files.ts');
+const { filesAfterRemoval } = load('src/shared/project-files.ts');
 
 test('removing one uploaded file keeps all synced files and the other uploads', () => {
   const files = [

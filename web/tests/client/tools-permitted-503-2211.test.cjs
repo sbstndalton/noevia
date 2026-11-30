@@ -15,7 +15,7 @@ async function withApi(respond, fn) {
   if (!hadDocument) globalThis.document = { cookie: '' };
   const urls = [];
   globalThis.fetch = async (input) => { urls.push(typeof input === 'string' ? input : input.url); return respond(); };
-  try { return await fn(await server.ssrLoadModule('/src/api.ts'), urls); }
+  try { return await fn(await server.ssrLoadModule('/src/shared/api.ts'), urls); }
   finally { globalThis.fetch = originalFetch; if (!hadDocument) delete globalThis.document; await server.close(); }
 }
 const PREPARING = (retryAfter) => new Response(JSON.stringify({ error: 'The tool list is being prepared. Try again in a moment.' }), { status: 503, headers: { 'Content-Type': 'application/json', ...(retryAfter === null ? {} : { 'Retry-After': retryAfter }) } });

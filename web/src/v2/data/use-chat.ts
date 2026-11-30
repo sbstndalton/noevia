@@ -1,21 +1,32 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { decideRoute, decideToolApproval, fetchChatHistoryRevision, fetchPermittedTools, saveChatHistory, streamChat } from '../../api';
-import { turnBoxesFor } from '../../tool-catalogue';
-import { notifyIfAway } from '../../components/notifications/notify';
+import { decideRoute, decideToolApproval, fetchChatHistoryRevision, fetchPermittedTools, saveChatHistory, startCowork, streamChat } from '../../shared/api';
+import { turnBoxesFor } from '../../shared/tool-catalogue';
+import { turnImageIdsToSend } from '../../shared/turn-images';
+import { storablePin } from '../../shared/skill-pin-store';
+import type { SkillPin } from '../../shared/api-contract';
+import { notifyIfAway } from '../../shared/notify';
 import { readPref } from '../lib/persist';
-import { declinedNames, editBase, modelHistory, rerunBase } from '../../applied-writes';
-import { deriveChatTitle, titleAfterSend, adoptGeneratedTitle } from '../../chat-title';
-import { STOPPED_SENDER } from '../../chat-labels';
-import { failedReply, failureCopy } from '../../failure-copy';
-import { t } from '../../i18n';
-import { planRegenerate, resendOutcome, type ResendOutcome } from '../../regenerate';
-import { finishedToolCall, pendingToolCall, resultSlot, settleReply } from '../../tool-call-state';
-import { mergeTranscripts } from '../../transcript-merge';
+import { declinedNames, editBase, modelHistory, rerunBase } from '../../shared/applied-writes';
+import { deriveChatTitle, titleAfterSend, adoptGeneratedTitle } from '../../shared/chat-title';
+import { STOPPED_SENDER, COWORK_SENDER } from '../../shared/chat-labels';
+import { coworkStartFailure, failedReply, failureCopy } from '../../shared/failure-copy';
+import { startFailureText } from '../lib/task-start-failure';
+import { t as sharedT } from '../../shared/i18n';
+import '../i18n/chat';
+import { t } from '../i18n';
+import { planRegenerate, resendOutcome, type ResendOutcome } from '../../shared/regenerate';
+import { finishedToolCall, pendingToolCall, resultSlot, settleReply } from '../../shared/tool-call-state';
+import { mergeTranscripts } from '../../shared/transcript-merge';
+import { contextMeterFromEvent, utf8Bytes } from '../../shared/context-meter';
+import { isRouteTarget } from '../../shared/route-target';
+import { replyExtrasFromUsage } from '../lib/reply-stats';
 import {
   answersBeforeRegenerate, branchesBeforeEdit, entriesFor, messageFromEntry, selectAnswer, selectBranch, withStoredAnswers,
   type VariantSource,
-} from '../../transcript-variants';
-import type { Message, ReplyPause, ToolCallView } from '../../types';
+} from '../../shared/transcript-variants';
+import type { ChatMeta, HistoryEntry, Message, ReplyPause, ToolCallView } from '../../shared/types';
+import { useOpenApprovals } from './open-approvals';
+import { markChatStreaming } from './streaming-state';
 import type { ChatRow } from './workspace';
 import { useWorkspace } from './workspace';
 
@@ -26,12 +37,16 @@ import { useWorkspace } from './workspace';
 export const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 const TOOL_RESULT_LIMIT = 4000;
 
-interface Turn { resend?: ResendOutcome; variantOf?: VariantSource }
+/** `files` and `turnImageIds` are the message's attachments (shown on it, and the pictures the model looks at). */
+interface Turn { /** C11: toolsets added for this message only, from the composer's Tools list. */ toolboxes?: string[]; resend?: ResendOutcome; variantOf?: VariantSource; files?: string[]; turnImageIds?: string[]; /** C27: a one-line note shown with the reply (a Task that fell back to Chat). */ notice?: string | null; /** C28: one reviewed skill version for this message (`skill_<id>@<sha256>`); Retry, Regenerate and Edit send the same one again. */ skill?: SkillPin }
 
 /** `chatId` is the open chat (a fresh id for a new one); `existing` says the server already has it. */
 // A reload or tab close aborts the in-flight request; that is not a network failure and must not be written into the chat as one.
 let pageUnloading = false;
 if (typeof window !== 'undefined') window.addEventListener('pagehide', () => { pageUnloading = true; });
+
+/** The pin a sent message carried, in the shape `send` takes. */
+const pinOf = (m: Message): { skill?: SkillPin } => { const pin = storablePin(m.skill); return pin ? { skill: pin as SkillPin } : {}; };
 
 export function useChat(chatId: string, chat: ChatRow | null, existing: boolean, projectId: string | null) {
   const { upsertChat, patchChat } = useWorkspace();
@@ -47,6 +62,8 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
   const loadedFor = useRef<string | null>(null);
   const chatRef = useRef(chat);
   chatRef.current = chat;
+  // The background source sync waits while a reply is coming in (use-source-sync.ts).
+  useEffect(() => { markChatStreaming(chatId, streaming); return () => markChatStreaming(chatId, false); }, [chatId, streaming]);
 
   const setMessages = useCallback((next: Message[] | ((prev: Message[]) => Message[])) => {
     ref.current = typeof next === 'function' ? next(ref.current) : next;
@@ -73,7 +90,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
         revision.current = rev;
         setMessages(withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid));
       })
-      .catch(() => { if (live) setSaveError('This chat could not be loaded.'); })
+      .catch(() => { if (live) setSaveError(t('chat.loadFailed')); })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   }, [chatId, existing, setMessages]);
@@ -95,7 +112,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
         }
       }
     };
-    saves.current = saves.current.then(run).catch(() => setSaveError('The chat did not save. Your next message saves it again.'));
+    saves.current = saves.current.then(run).catch(() => setSaveError(t('chat.saveFailed')));
   }, [setMessages]);
 
   const send = useCallback(async (text: string, base?: Message[], turn: Turn = {}) => {
@@ -103,11 +120,14 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     const before = base ?? ref.current;
     const variantFields = turn.variantOf?.kind === 'answer' ? answersBeforeRegenerate(turn.variantOf.user, turn.variantOf.reply)
       : turn.variantOf?.kind === 'branch' ? branchesBeforeEdit(turn.variantOf.user, turn.variantOf.tail) : {};
-    const userMsg: Message = { id: uid(), role: 'user', content: text, ...variantFields };
+    const sentImages = turnImageIdsToSend(turn.turnImageIds);
+    // The attachments stay on the message in this session, so Retry, Regenerate and Edit send them again.
+    const sentPin = storablePin(turn.skill);
+    const userMsg: Message = { id: uid(), role: 'user', content: text, ...(sentPin ? { skill: sentPin } : {}), ...(sentImages.length ? { turnImageIds: sentImages } : {}), ...(turn.files?.length ? { files: turn.files } : {}), ...variantFields };
     const history = modelHistory(before);
     const replyId = uid();
     loadedFor.current = chatId;
-    setMessages([...before, userMsg, { id: replyId, role: 'assistant', content: '', reasoning: '', toolCalls: [] }]);
+    setMessages([...before, userMsg, { id: replyId, role: 'assistant', content: '', reasoning: '', toolCalls: [], ...(turn.notice ? { warning: turn.notice } : {}) }]);
     persist(chatId, [...before, userMsg]);
     const sentAt = Date.now();
     const prior = ref.current;
@@ -132,15 +152,22 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
       persist(chatId, ref.current);
     };
     // The composer's Web chip adds the web-search toolbox for this turn, when the server offers it to this account.
+    // The Tools list (C11) adds more for this message only. The list is read only when one of them is wanted, and the server filters it again.
     let turnToolboxes: string[] = [];
-    if (readPref('webSearch', false)) {
-      try { turnToolboxes = turnBoxesFor(text, (await fetchPermittedTools(home, 'chat')).boxes, ['web-search']); } catch { /* the reply still goes out without it */ }
+    const wanted = [...(readPref('webSearch', false) ? ['web-search'] : []), ...(turn.toolboxes ?? [])];
+    if (wanted.length) {
+      try { turnToolboxes = turnBoxesFor(text, (await fetchPermittedTools(home, 'chat')).boxes, wanted); } catch { /* the reply still goes out without them */ }
     }
     try {
-      for await (const ev of streamChat({ spaceId: home || 'free', message: text, history, projectId: home, chatId, mode: 'chat', turnImageIds: [],
+      for await (const ev of streamChat({ spaceId: home || 'free', message: text, history, projectId: home, chatId, mode: 'chat', turnImageIds: sentImages,
         ...(turnToolboxes.length ? { turnToolboxes } : {}),
+        ...(turn.skill ? { skill: turn.skill } : {}),
         ...(turn.resend ? { resend: turn.resend } : {}) }, controller.signal)) {
         if (settled && ev.type !== 'title') continue;
+        // #778: where this reply was served (this device or the cloud) and why. Its own check, since the same event also names the model.
+        if (ev.type === 'meta' && isRouteTarget(ev.routing)) {
+          patchReply(replyId, { routeTarget: { route: ev.routing.route, reason: ev.routing.reason, ...(typeof ev.routing.detail === 'string' ? { detail: ev.routing.detail } : {}) }, routePending: undefined });
+        }
         if (ev.type === 'status' && ev.text) patchReply(replyId, { processingStatus: ev.text });
         else if (ev.type === 'meta' && ev.model) patchReply(replyId, { senderLabel: ev.route ? `Auto (${ev.route}) · ${ev.model}` : ev.model, routingDecision: ev.routingDecision });
         else if (ev.type === 'route_pending' && typeof ev.id === 'string') patchReply(replyId, { routePending: { id: ev.id, flag: (typeof ev.flag === 'string' ? ev.flag : 'unavailable') as NonNullable<Message['routePending']>['flag'] } });
@@ -157,7 +184,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
           tools[at] = { name: ev.name || 'tool', args: ev.args || '', status: 'running' };
           patchReply(replyId, { toolCalls: tools.filter(Boolean).map((c) => ({ ...c })) });
         } else if (ev.type === 'tool_pending') {
-          notifyIfAway('Approval needed', 'A tool is waiting for you in noevia.', `approval-${chatId}`, 'approvalNeeded');
+          notifyIfAway(t('chat.notify.approvalTitle'), t('chat.notify.approvalBody'), `approval-${chatId}`, 'approvalNeeded');
           const at = typeof ev.index === 'number' ? ev.index : Math.max(0, tools.length - 1);
           tools[at] = pendingToolCall(ev);
           patchReply(replyId, { toolCalls: tools.filter(Boolean).map((c) => ({ ...c })) });
@@ -166,9 +193,31 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
           const chip = finishedToolCall(done >= 0 ? tools[done] : undefined, { name: ev.name, text: ev.text, applied: ev.applied === true, target: ev.target, declined: ev.declined === true, notRun: ev.notRun === true, public: ev.public === true }, TOOL_RESULT_LIMIT);
           if (done >= 0) tools[done] = chip; else tools.push(chip);
           patchReply(replyId, { toolCalls: tools.filter(Boolean).map((c) => ({ ...c })) });
+        } else if (ev.type === 'context') {
+          // The server's measure of how full the chat's memory is, kept on this reply for the context meter (never saved).
+          const meter = contextMeterFromEvent(ev);
+          if (meter) patchReply(replyId, (m) => ({ ...m, contextMeter: { meter, replyBytes: utf8Bytes(m.content) } }));
+        } else if (ev.type === 'route_remembered') {
+          // The chat's routing flags the server just saved (#778): kept on the open chat, so the next message sees them.
+          const patch: Partial<ChatMeta> = {};
+          if (typeof ev.forceLocal === 'boolean') patch.forceLocal = ev.forceLocal;
+          if (typeof ev.allowCloud === 'boolean') patch.allowCloud = ev.allowCloud;
+          if (Object.keys(patch).length) {
+            const row = chatRef.current;
+            if (row) void patchChat(row, patch).catch(() => undefined);
+            else void upsertChat(home, chatId, (meta) => ({ ...(meta ?? { id: chatId, title: deriveChatTitle(text), updatedAt: sentAt }), ...patch })).catch(() => undefined);
+          }
+        } else if (ev.type === 'tools_scope') patchReply(replyId, { toolScope: ev.text || undefined, toolScopeBoxes: ev.boxes });
+        else if (ev.type === 'skills_scope') patchReply(replyId, { skillScope: ev.text || undefined });
+        else if (ev.type === 'telemetry') {
+          // The first word's wait arrives before the usage totals do; the speed line shows it as soon as it is known.
+          const first = typeof ev.timeToFirstToken === 'number' && Number.isFinite(ev.timeToFirstToken) && ev.timeToFirstToken >= 0 ? ev.timeToFirstToken : null;
+          if (first !== null) patchReply(replyId, (m) => ({ ...m, replyExtras: { firstTokenSeconds: first, mtpRate: m.replyExtras?.mtpRate ?? null } }));
         } else if (ev.type === 'ui' && typeof ev.uiId === 'string') patchReply(replyId, { ui: { uiId: ev.uiId, spec: ev.spec } });
         else if (ev.type === 'sources' && Array.isArray(ev.sources)) patchReply(replyId, { sources: ev.sources });
         else if (ev.type === 'usage') {
+          const extras = replyExtrasFromUsage(ev);
+          if (extras) patchReply(replyId, { replyExtras: extras });
           patchReply(replyId, { stats: { promptTokens: ev.promptTokens ?? undefined, completionTokens: ev.completionTokens ?? undefined, totalTokens: ev.totalTokens ?? undefined, tokensPerSecond: ev.tokensPerSecond ?? undefined, elapsedMs: Date.now() - startedAt } });
         } else if (ev.type === 'paused') {
           const applied = typeof ev.applied === 'number' && Number.isInteger(ev.applied) && ev.applied >= 0 ? ev.applied : 0;
@@ -189,10 +238,10 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
             }).catch(() => undefined);
           }
         } else if (ev.type === 'error') {
-          throw Object.assign(new Error(ev.text || 'Generation failed'), typeof ev.code === 'string' ? { code: ev.code } : {});
+          throw Object.assign(new Error(ev.text || t('chat.generationFailed')), typeof ev.code === 'string' ? { code: ev.code } : {});
         } else if (ev.type === 'done') {
           settle();
-          if (!controller.signal.aborted) notifyIfAway('Reply ready', 'noevia finished answering.', `reply-${chatId}`, 'replyFinished');
+          if (!controller.signal.aborted) notifyIfAway(t('chat.notify.readyTitle'), t('chat.notify.readyBody'), `reply-${chatId}`, 'replyFinished');
         }
       }
     } catch (err) {
@@ -204,8 +253,8 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
           // Stop: keep what streamed in, marked stopped, never an error (#1784).
           patchReply(replyId, (m) => (m.content ? { ...m, stopped: true } : { ...m, senderLabel: STOPPED_SENDER }));
         } else {
-          patchReply(replyId, (m) => failedReply(m, failureCopy(err, t, Boolean(m.content.trim()))));
-          notifyIfAway('Reply failed', 'noevia could not finish answering.', `reply-${chatId}`, 'replyFinished');
+          patchReply(replyId, (m) => failedReply(m, failureCopy(err, sharedT, Boolean(m.content.trim()))));
+          notifyIfAway(t('chat.notify.failedTitle'), t('chat.notify.failedBody'), `reply-${chatId}`, 'replyFinished');
         }
       }
     } finally {
@@ -215,23 +264,56 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
 
   const stop = useCallback(() => abort.current?.abort(), []);
 
+  /** C27: a Task turn. Starts a code task through /api/chat (the server guards administrator, harness switch and project) and shows it as a
+   *  task card in the reply. A refusal is a failed reply with Retry; it is never quietly run as a Chat turn. */
+  const sendTask = useCallback(async (text: string, repository: string, projectId: string, base?: Message[]) => {
+    if (streaming || abort.current) return;
+    const before = base ?? ref.current;
+    const replyId = uid();
+    loadedFor.current = chatId;
+    setMessages([...before, { id: uid(), role: 'user', content: text }, { id: replyId, role: 'assistant', content: '', senderLabel: COWORK_SENDER, processingStatus: t('chat.taskStarting') }]);
+    setStreaming(true);
+    const sentAt = Date.now();
+    await upsertChat(projectId, chatId, (meta) => meta
+      ? { ...meta, preview: text.slice(0, 200), updatedAt: sentAt, mode: 'cowork' }
+      : { id: chatId, title: deriveChatTitle(text), preview: text.slice(0, 200), updatedAt: sentAt, createdAt: sentAt, mode: 'cowork' }).catch(() => undefined);
+    persist(chatId, ref.current.slice(0, -1));
+    let patch: Partial<Message>;
+    try {
+      const task = await startCowork({ projectId, chatId, repository, message: text });
+      const repo = task.repository || repository;
+      patch = { content: task.branch ? t('chat.taskStartedBranch', { repo, branch: task.branch }) : t('chat.taskStarted', { repo }), coworkTask: { projectId, taskId: task.taskId, repository: repo }, processingStatus: undefined };
+    } catch (err) {
+      patch = coworkStartFailure(startFailureText(err), repository);
+    }
+    setStreaming(false);
+    patchReply(replyId, patch);
+    persist(chatId, ref.current);
+  }, [chatId, patchReply, persist, setMessages, streaming, upsertChat]);
+
   /** Retry a failed or interrupted last reply: re-run the same user turn. */
   const retry = useCallback((messageId: string) => {
     const msgs = ref.current;
     const index = msgs.findIndex((m) => m.id === messageId && (m.error || m.interrupted || m.stopped));
     if (streaming || index !== msgs.length - 1 || index < 1 || msgs[index - 1].role !== 'user') return;
-    void send(msgs[index - 1].content, rerunBase(msgs, index), { resend: resendOutcome('retry', msgs[index]) });
-  }, [send, streaming]);
+    const prompt = msgs[index - 1];
+    // A task that did not start is retried as a task, never as a chat turn.
+    if (msgs[index].coworkRepository && home) { void sendTask(prompt.content, msgs[index].coworkRepository!, home, rerunBase(msgs, index)); return; }
+    void send(prompt.content, rerunBase(msgs, index), { resend: resendOutcome('retry', msgs[index]), files: prompt.files, turnImageIds: prompt.turnImageIds, ...pinOf(prompt) });
+  }, [home, send, sendTask, streaming]);
+
+  /** "Retry as a new task" on a task card: the same message, the same repository, a new task. */
+  const rerunTask = useCallback((text: string, repository: string) => { if (home) void sendTask(text, repository, home); }, [home, sendTask]);
 
   /** Continue a reply that was cut off (interrupted or stopped): the legacy "Continue" prompt. */
-  const continueReply = useCallback(() => { if (!streaming) void send(t('chat.interrupted.continuePrompt')); }, [send, streaming]);
+  const continueReply = useCallback(() => { if (!streaming) void send(sharedT('chat.interrupted.continuePrompt')); }, [send, streaming]);
 
   /** Regenerate the last reply; the replaced answer stays as a stored variant. */
   const regenerate = useCallback((messageId: string) => {
     const msgs = ref.current;
     const plan = planRegenerate(msgs, messageId);
     if (streaming || !plan) return;
-    void send(plan.userText, plan.base, { resend: resendOutcome('regenerate', msgs[msgs.length - 1]), variantOf: { kind: 'answer', user: msgs[msgs.length - 2], reply: msgs[msgs.length - 1] } });
+    void send(plan.userText, plan.base, { files: msgs[msgs.length - 2].files, turnImageIds: plan.turnImageIds, ...(plan.skill ? { skill: plan.skill as SkillPin } : {}), resend: resendOutcome('regenerate', msgs[msgs.length - 1]), variantOf: { kind: 'answer', user: msgs[msgs.length - 2], reply: msgs[msgs.length - 1] } });
   }, [send, streaming]);
 
   /** Edit a sent message and re-run from there; the old version stays as a stored branch. */
@@ -240,7 +322,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     const index = msgs.findIndex((m) => m.id === messageId);
     const text = nextText.trim();
     if (streaming || index < 0 || msgs[index].role !== 'user' || !text) return;
-    void send(text, editBase(msgs, index), { variantOf: { kind: 'branch', user: msgs[index], tail: msgs.slice(index + 1) } });
+    void send(text, editBase(msgs, index), { files: msgs[index].files, turnImageIds: msgs[index].turnImageIds, ...pinOf(msgs[index]), variantOf: { kind: 'branch', user: msgs[index], tail: msgs.slice(index + 1) } });
   }, [send, streaming]);
 
   const showVariant = useCallback((pick: (msgs: Message[]) => Message[] | null) => {
@@ -265,5 +347,14 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     patchReply(replyId, { routePending: undefined });
   }, [patchReply]);
 
-  return { chatId, messages, loading, streaming, saveError, send, stop, retry, continueReply, regenerate, editAndRerun, chooseAnswer, chooseVersion, decideTool, decideRouting };
+  // C7: a question waiting for an answer after a reload, or in another tab or on another device.
+  const approvalsElsewhere = useOpenApprovals({
+    chatId, existing, streaming, loading, messages: () => ref.current,
+    adopt: useCallback((history: HistoryEntry[], rev: string | null) => {
+      revision.current = rev;
+      setMessages(withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid));
+    }, [setMessages]),
+  });
+
+  return { chatId, messages, loading, streaming, saveError, approvalsElsewhere, send, sendTask, rerunTask, stop, retry, continueReply, regenerate, editAndRerun, chooseAnswer, chooseVersion, decideTool, decideRouting };
 }

@@ -13,7 +13,7 @@ const { catalogue, LOCALES } = require('./i18n-catalogue.cjs');
 const ROOT = path.join(__dirname, '../..');
 const read = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8');
 const load = (file) => { const exports = {}; vm.runInNewContext(ts.transpileModule(read(file), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports, require }); return exports; };
-const { uploadUnderFreeName, storageFolderKeepsOldName, FREE_NAME_ATTEMPTS } = load('src/project-files.ts');
+const { uploadUnderFreeName, storageFolderKeepsOldName, FREE_NAME_ATTEMPTS } = load('src/shared/project-files.ts');
 
 test('#1653 a name the server keeps refusing is given up after 10 attempts, not 50, so the body is not resent 50 times', async () => {
   assert.equal(FREE_NAME_ATTEMPTS, 10);
@@ -29,7 +29,7 @@ test('#1653 the give-up error is translated in every interface locale', () => {
     assert.ok(typeof text === 'string' && text.trim(), `${locale} has upload.noFreeName`);
     assert.doesNotMatch(text, /\{\w+\}/, `${locale} has no placeholder to fill`);
   }
-  assert.match(read('src/source-status.ts'), /noFreeName: \{ key: 'upload\.noFreeName'/);
+  assert.match(read('src/shared/source-status.ts'), /noFreeName: \{ key: 'upload\.noFreeName'/);
 });
 
 async function withServer(fn) {
@@ -44,21 +44,6 @@ async function withServer(fn) {
     await server.close();
   }
 }
-
-test('#1653 a batch where one file fails still says which file was saved as a numbered copy', () => withServer(async (server) => {
-  const { uploadSummaryText } = await server.ssrLoadModule('/src/components/ComposerActions.tsx');
-  const t = (key, params = {}) => `${key}${JSON.stringify(params)}`;
-  t.plural = (key, n, params = {}) => `${key}#${n}${JSON.stringify(params)}`;
-  const notice = 'report.pdf was saved as report (2).pdf';
-  const partial = uploadSummaryText({ t, total: 2, problems: ['bad.bin: refused'], notices: [notice], target: 'P', where: 'W' });
-  assert.match(partial, /composer\.upload\.partial/);
-  assert.ok(partial.includes(notice), 'the copy notice survives a partial failure');
-  const none = uploadSummaryText({ t, total: 1, problems: ['bad.bin: refused'], notices: [], target: 'P', where: 'W' });
-  assert.match(none, /composer\.upload\.notSaved/);
-  assert.ok(!none.includes(' · '), 'no stray separator without notices');
-  const ok = uploadSummaryText({ t, total: 1, problems: [], notices: [notice], target: 'P', where: 'W' });
-  assert.ok(ok.includes(notice));
-}));
 
 test('#1653 a folder keyed by a long project id (hashed tail) is never mistaken for an old name-keyed folder', () => {
   const id = 'chat-context-'.padEnd(90, 'c');

@@ -2,16 +2,48 @@
 // Offline QA backend for UI v2 (src/v2): serves a v2 build and answers the API calls v2 makes with
 // synthetic data, in memory, so sign-in, the chat list, streaming, Stop, Retry/Continue, Regenerate,
 // Edit & re-run and Settings can be click-tested without a live server. Synthetic data only.
-//   npm run build:v2 && node qa/v2-stub-server.cjs [port]   → http://127.0.0.1:<port>/ui-v2.html
+//   npm run build && node qa/v2-stub-server.cjs [port]   → http://127.0.0.1:<port>/ui-v2.html
+//   QA_SETUP=1 starts as a brand-new server (the first-run wizard; setup code qa-setup-code); QA_ONBOARD=member|admin|both makes that account's start unfinished so the guided walk-through shows after sign-in.
+//   QA_NATIVE=1 turns native-app sign-ins on (Settings > Devices lists two synthetic apps, revocable); QA_SHARING=off|lan|unavailable sets file sharing (default off: Connect a device turns it on); QA_FAIL_DEVICES=1 makes app-password and native-app writes answer 500.
+//   QA_FRAMING=1 turns chat organising on (tags on two chats, a link between them, a suggested project and tags after a new chat's first message); QA_CONTEXT=<percent> sets how full the chat memory reads (default 38; Compact lowers it to 30); QA_SKILLS=1 gives the QA HomeLab project one reviewed skill to pin; QA_CODE=1 turns the code harness on (Task mode in the QA HomeLab project, a task that waits for permission); QA_RELEASE=1 makes deleting Synthetic-Embed refuse 'in use' six times before it goes through (the wait-for-release state).
+//   QA_CONNECT=drive|nextcloud sets how Settings > Integrations starts (drive: Drive connected with a backup copy switch; default: Drive not connected, Nextcloud sign-in needs repair); QA_CHATGPT=1 turns Sign in with ChatGPT on (device code QA-CHATGPT-1234, approved on the third check); QA_FAIL_CONNECT=1 makes every connection write answer 500.
+//   QA_VERSION=<id> makes /version.json report that build (a page built with another STAMP_VERSION then reloads once, as a phone home-screen app does after a deploy); old addresses such as /c/<chat> answer with the page.
+//   QA_SPACES=off|fail and QA_COWORKERS=off|fail: Spaces and Coworkers are on by default (two Spaces with pages, one coworker); off makes /api/spaces or /api/specialists answer 404 like an older server (the rail entry is absent), fail makes them answer 500. POST /api/qa-spaces {externalEdit:{space,page,title?,content?}} edits a page as another tab would (its version moves on), {failNext:'save'|'save-409'} refuses the next page write, {deletePage:{space,page}} removes one.
+//   QA_STORAGE=down|slow|legacy|backup-failed sets the Diary's storage health (down: the status read and every Diary write answer 503; slow: the status read takes 3.5 s; legacy: the old Diary on the server's own disk, with the copy offer, 3 synthetic files; backup-failed: the backup line fails); POST /api/qa-diary {storage:'ok'|'down'|'slow'|'legacy'|'backup-failed'} changes it while the page is open.
+//   Project tabs (D8 to D11, synthetic; state in memory, QA project 'QA HomeLab'): QA_RESEARCH=1|off|fail|unavailable (deepResearch switch on / off / the research routes answer 500 / research cannot start; a started job runs 9 s: three questions, then a saved report file; stopping it offers a partial report; QA_FAIL_RESEARCH=1 makes a start answer 500); QA_BROWSER=1|off|noproxy|down (browserExecutor on / off / no network proxy set up / proxy not answering; a started task asks to submit a form after 3 s, then finishes 3 s after the answer); QA_SKILLS=1 also serves the skills list (a skill to review, one on, one with scripts, one that needs fixing; QA_SKILLS_CONFLICT=1 makes the first switch answer 409 with a changed file); QA_CODE=1 turns the code harness on and QA_PIPELINE=1 also adds a planned, audited task with its accept card (plan, audit, evidence, reviewer findings, merge offered); the harness's own start also works (POST /api/projects/proj-qa1/code).
+//   QA_SYNC=1 gives the QA project one linked folder (its sources/sync route counts calls: /api/qa-sync-count); QA_APPEARANCE=light|dark|system is the account's saved appearance (/api/profile/appearance); a message containing 'review-events' streams the routing, scope, remembered-route and first-word events.
+//   QA_NOMODEL=1 makes the server report no installed model (the chat home says why a first reply cannot start).
 //   QA_ENGINE=http://127.0.0.1:18000/v1 QA_ENGINE_MODEL=<model> routes chat to a live llama.cpp engine (via ssh -L); QA_DIST=<dir> serves another build. Sign in as qa-v2 / qa-v2-password.
 'use strict';
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 
+// G5 Your data: a minimal stored ZIP holding one file, so the export can be downloaded and chosen again for the import (synthetic).
+function crc32(buf) { let c, crc = 0xffffffff; for (let n = 0; n < buf.length; n++) { c = (crc ^ buf[n]) & 0xff; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; crc = (crc >>> 8) ^ c; } return (crc ^ 0xffffffff) >>> 0; }
+function zipStored(name, content) {
+  const data = Buffer.from(content), nm = Buffer.from(name), crc = crc32(data);
+  const local = Buffer.alloc(30); local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt32LE(crc, 14); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(nm.length, 26);
+  const cen = Buffer.alloc(46); cen.writeUInt32LE(0x02014b50, 0); cen.writeUInt16LE(20, 4); cen.writeUInt16LE(20, 6); cen.writeUInt32LE(crc, 16); cen.writeUInt32LE(data.length, 20); cen.writeUInt32LE(data.length, 24); cen.writeUInt16LE(nm.length, 28);
+  const centralAt = local.length + nm.length + data.length;
+  const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10); end.writeUInt32LE(cen.length + nm.length, 12); end.writeUInt32LE(centralAt, 16);
+  return Buffer.concat([local, nm, data, cen, nm, end]);
+}
+
 const PORT = Number(process.argv[2] || process.env.QA_PORT || 31520);
-const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist-v2'));
-const USER = { id: 'u-qa', username: 'qa-v2', displayName: 'QA Tester', role: 'admin', disabled: false, diaryEnabled: true, onboarded: true };
+const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
+// Two synthetic accounts, both with the password qa-v2-password: qa-v2 (administrator) and qa-member (a member, who must see no admin pages).
+const ACCOUNTS = {
+  'qa-v2': { id: 'u-qa', username: 'qa-v2', displayName: 'QA Tester', role: 'admin', disabled: false, diaryEnabled: true, onboarded: true },
+  'qa-member': { id: 'u-qa-member', username: 'qa-member', displayName: 'QA Member', role: 'member', disabled: false, diaryEnabled: true, onboarded: true },
+};
+const ONBOARD = process.env.QA_ONBOARD || '';
+if (ONBOARD === 'member' || ONBOARD === 'both') ACCOUNTS['qa-member'].onboarded = false;
+if (ONBOARD === 'admin' || ONBOARD === 'both') ACCOUNTS['qa-v2'].onboarded = false;
+let USER = ACCOUNTS['qa-v2'];
+const CODE_ON = process.env.QA_CODE === '1' || process.env.QA_PIPELINE === '1';
+const RESEARCH = process.env.QA_RESEARCH || '';
+const BROWSER = process.env.QA_BROWSER || '';
 const now = Date.now();
 const state = {
   signedIn: false,
@@ -19,24 +51,98 @@ const state = {
     { id: 'qa-c1', title: 'QA V2 KV offload notes', preview: 'hello', updatedAt: now - 12 * 60000, pinned: true },
     { id: 'qa-c2', title: 'QA V2 grocery plan', preview: 'plan', updatedAt: now - 2 * 3600000 },
     { id: 'qa-c3', title: 'QA V2 archived chat', preview: 'old', updatedAt: now - 5 * 86400000, archived: true },
+    // G5: old enough for the retention preview to count it (the 30 and 90 day periods), so the confirmation has a real number to show.
+    { id: 'qa-c4', title: 'QA V2 old chat from last summer', preview: 'old', updatedAt: now - 120 * 86400000 },
   ],
-  projects: [{ id: 'proj-qa1', name: 'QA HomeLab', goal: '', instructions: '', memories: [], files: [], routing: 'auto', chats: [
+  projects: [{ id: 'proj-qa1', name: 'QA HomeLab', goal: '', instructions: '', memories: ['Uses Unraid on the garage box', 'Backups run at night'], files: [{ name: 'dinner-plan.md', chars: 1200 }, { name: 'unraid-shares.csv', chars: 800 }], routing: 'auto', chats: [
     { id: 'qa-p1', title: 'QA V2 Unraid shares', preview: 'shares', updatedAt: now - 86400000 },
   ] }],
   history: {
     'qa-c1': [
       { role: 'user', content: 'QA: how should I offload KV for the 27B?' },
-      { role: 'assistant', content: 'Synthetic answer: keep f16 KV on the second card and spill the rest to RAM.', model: 'Synthetic-27B', reasoning: 'Synthetic thinking.', reasoningMs: 2100, stats: { tokensPerSecond: 41.2, completionTokens: 18, elapsedMs: 900 } },
+      { role: 'assistant', content: 'Synthetic answer: keep f16 KV on the second card and spill the rest to RAM.', model: 'Synthetic-27B', reasoning: 'Synthetic thinking.', reasoningMs: 2100, routingDecision: { offered: [{ id: 'fast', label: 'x' }, { id: 'smart', label: 'y' }, { id: 'code', label: 'z' }], scores: { fast: 0.11, smart: 0.8123, code: 0.0577 }, selectedRole: 'smart', effectiveRole: 'smart', backend: 'decision-service', model: null, calibrated: false, latencyMs: 38, status: 'accepted', fallbackReason: null }, stats: { tokensPerSecond: 41.2, completionTokens: 18, elapsedMs: 900 } },
+      { role: 'user', content: 'QA: and what about the second model?' },
+      { role: 'assistant', content: 'Synthetic answer: keep it unloaded until it is needed.', model: 'Synthetic-27B' },
+      { role: 'user', content: 'QA: how much RAM does that leave?' },
+      { role: 'assistant', content: 'Synthetic answer: about 20 GB stays free.', model: 'Synthetic-27B' },
     ],
+    'qa-c2': [{ role: 'user', content: 'QA: add milk and eggs to my grocery plan file.' }],
+    // Enough turns that Compact is offered (a chat needs six messages), and a project chat with a little history so switching Chat/Task asks first.
+    'qa-p1': [{ role: 'user', content: 'QA: which share should hold the backups?' }, { role: 'assistant', content: 'Synthetic answer: put the backups on a share that is not exported to the network.', model: 'Synthetic-27B' }],
   },
   revision: {},
+  // C7: a write the assistant asked permission for, kept by the server while its turn waits. Chat "QA V2 grocery plan" (qa-c2) ends on the person's own message with this question open.
+  // G13/G14: the people list and server feature switches (administrator only; a member gets 403 like the real server). Synthetic names only.
+  people: [
+    { id: 'u-qa', username: 'qa-v2', displayName: 'QA Tester', role: 'admin', disabled: false },
+    { id: 'u-qa-member', username: 'qa-member', displayName: 'QA Member', role: 'member', disabled: false },
+    { id: 'u-qa-sam', username: 'qa-sam', displayName: 'QA Sam', role: 'member', disabled: false },
+    { id: 'u-qa-off', username: 'qa-off', displayName: 'QA Switched Off', role: 'member', disabled: true },
+  ],
+  features: [
+    { id: 'previews', name: 'previews', label: 'Previews', description: 'Show previews of files in chat.', enabled: true, source: 'admin', locked: false, env: 'QA_PREVIEWS' },
+    { id: 'deepResearch', name: 'deepResearch', label: 'Deep research', description: 'Let the assistant research a question for a long time.', enabled: false, source: 'default', locked: false, env: 'QA_DEEP_RESEARCH', pendingRestart: false },
+    { id: 'kiwix', name: 'kiwix', label: 'Offline encyclopedia', description: 'Search an offline encyclopedia.', enabled: false, source: 'env', locked: true, env: 'QA_KIWIX' },
+    { id: 'toolRouter', name: 'toolRouter', label: 'Tool router test', description: 'Try a new way to pick tools.', enabled: false, source: 'default', locked: false, env: 'QA_TOOL_ROUTER', experimental: true },
+  ],
+  // F3/F4/F10 Engine > Models admin (synthetic; state in memory so load, unload, delete and the budget survive a reload). QA_BUSY_UNLOAD=1 makes
+  // Synthetic-27B refuse a plain unload as "answering a request"; QA_FAIL_MODELS=1 makes load, unload and delete answer 500.
+  models: [
+    { name: 'Synthetic-27B', sizeGB: 17.1, loaded: true, labels: [], maxContext: 131072, suggested: true, longVariant: 'Synthetic-27B-long', mtp: { supported: true, enabled: false, reason: '' }, source: 'cache' },
+    { name: 'Synthetic-Flash', sizeGB: 9.4, loaded: false, labels: [], maxContext: 65536, suggested: false, source: 'cache' },
+    { name: 'Synthetic-Embed', sizeGB: 0.6, loaded: true, labels: ['embedding'], maxContext: 8192, suggested: false, sidecarProtected: true },
+    { name: 'Synthetic-Gone-3B', sizeGB: null, loaded: false, failed: true, missingFile: true, labels: [], maxContext: null, suggested: false },
+  ],
+  inferenceBudget: { budgetGib: 24, source: 'deployment', defaultGib: 24, minGib: 4, maxGib: 96 },
+  idleUnload: { seconds: 900, source: 'default', fallbackSeconds: null, defaultSeconds: 900, minSeconds: 60, maxSeconds: 86400, applied: true },
+  // G16 Backups and G15 Web address (administrator only; synthetic). State lives in memory, so Back up now, Check, Connect and the
+  // address changes survive a reload. QA_FAIL_BACKUP=1 makes every backup action answer 500 so the failure wording can be seen.
+  backup: {
+    enabled: true, ready: true, reason: null, busy: null, schedule: 'daily', retention: '', destination: 'Synthetic S3 bucket qa-backups', paths: 3,
+    scheduleHour: 3, retentionPolicy: { daily: 7, weekly: 4, monthly: 6 },
+    lastBackup: { at: now - 20 * 3600000, id: 'qa-b1', files: 1234, uploadedBytes: 5 * 1024 * 1024 },
+    lastVerify: { at: now - 3 * 86400000, verifiedAt: now - 3 * 86400000, id: 'qa-b1', files: 40 }, lastError: null, snapshots: 12,
+    google: { configured: true, state: 'disconnected' },
+  },
+  webAddress: { origin: 'https://noevia.qa.invalid', source: 'settings', previous: ['https://cowork.qa.invalid'], rpId: 'noevia.qa.invalid' },
+  approvals: [{ chat: 'qa-c2', id: 'qa-ap1', kind: 'write', card: { id: 'qa-ap1', name: 'write_file', args: '{"path":"Plans/groceries.md"}', target: 'Plans/groceries.md', targetKind: 'drive', provenance: [{ source: 'a web page', field: 'content' }] } }],
   reasoningDefault: 'default',
+  // G9/G10/G12 Settings > Integrations (synthetic, in memory). Drive: a device-code sign-in that Google "approves" 5 seconds after Connect; a
+  // Nextcloud sign-in that is handed over on the third check; providers and ChatGPT as the real routes shape them.
+  drive: { id: 'gdrive', state: process.env.QA_CONNECT === 'drive' ? 'connected' : 'disconnected', email: process.env.QA_CONNECT === 'drive' ? 'qa.tester@gmail.com' : null, connectAt: 0,
+    backup: { copyEnabled: false, copy: null, lastBackup: { at: now - 20 * 3600000, uploadedBytes: 5 * 1024 * 1024 } },
+    tools: [{ name: 'drive_list', label: 'List files', write: false, mode: 'allow' }, { name: 'drive_read', label: 'Read a file', write: false, mode: 'ask' }, { name: 'drive_search', label: 'Search files', write: false, mode: 'ask' }, { name: 'drive_save', label: 'Save a file', write: true, mode: 'ask' }, { name: 'drive_delete', label: 'Delete a file', write: true, mode: 'block' }] },
+  ncTools: [{ name: 'nc_list', label: 'List folders', write: false, mode: 'allow' }, { name: 'nc_read', label: 'Read a file', write: false, mode: 'ask' }, { name: 'nc_write', label: 'Write a file', write: true, mode: 'ask' }],
+  storage: { kind: process.env.QA_STORAGE === 'legacy' ? 'local' : 'nextcloud', baseUrl: 'https://cloud.qa.invalid/remote.php/dav', username: 'qa', corpusRoot: 'Cowork/Diary', secretConfigured: true, secretNeedsReauth: process.env.QA_CONNECT !== 'drive' },
+  ncPolls: 0,
+  providers: [
+    { id: 'qa-prov-default', label: 'Local engine', baseUrl: 'http://engine.qa.invalid:8080/v1', isDefault: true },
+    { id: 'qa-prov', label: 'QA OpenAI', baseUrl: 'https://api.openai.com/v1', apiKeyMasked: 'sk-…qa42', defaultModel: 'qa-model' },
+    { id: 'qa-prov-shared', label: 'House service', baseUrl: 'http://house.qa.invalid:9/v1', shared: true },
+  ],
+  chatgpt: { state: 'disconnected', polls: 0 },
   routingDefault: 'auto',
   sampling: true,
   chatCalls: 0,
-  prefs: { notifications: { replyFinished: true, approvalNeeded: true }, sendKey: 'enter', locale: 'system' },
+  // B11/B10 Settings > Devices (synthetic): app passwords per account (the password itself is returned once, never listed), file sharing and native-app sign-ins.
+  appPasswords: [{ id: 'qa-ap1', name: 'QA Obsidian on laptop', scope: 'lan', createdAt: now - 20 * 86400000, lastUsedAt: now - 3600000 }],
+  sharing: { scope: process.env.QA_SHARING === 'lan' ? 'lan' : 'off' },
+  nativeDevices: [
+    { id: 'qa-nd1', clientName: 'QA Noevia for Mac', createdAt: now - 9 * 86400000, lastUsedAt: now - 2 * 3600000, expiresAt: now + 80 * 86400000, ip: '10.69.0.50', userAgent: 'QA Mac app' },
+    { id: 'qa-nd2', clientName: 'QA Noevia for iPhone', createdAt: now - 3 * 86400000, lastUsedAt: now - 86400000, expiresAt: now + 80 * 86400000, ip: null, userAgent: 'QA iPhone app' },
+  ],
+  prefs: { notifications: { replyFinished: true, approvalNeeded: true }, sendKey: 'enter', locale: 'system', setupDone: [] },
   decisions: [],
+  // G2, G3, G5: each account's own records, kept per username (synthetic). QA_FAIL_ACCOUNT=1 makes every /api/account/{memory,instructions,retention} write answer 500 so the failure wording can be seen.
+  mine: {},
   lastChat: null,
+  research: { jobs: [] }, browser: { tasks: [] }, pipeline: { status: 'waiting_approval' }, skillsConflictDone: false,
+  skills: [
+    { file: 'weekly-review.md', hash: 'a1b2c3d4e5f60718293a', content: 'Read the notes I select and draft a weekly review.\nName the file each point came from.', name: 'Weekly review', description: 'Review decisions and next actions', version: '2', valid: true, error: '', status: 'review', missingTools: [], origin: { kind: 'project-file' }, scripts: [] },
+    { file: 'meal-planner.md', hash: 'b2c3d4e5f6071829a3b4', content: 'Plan dinners for the week using what is in the pantry notes.', name: 'Meal planner', description: 'Weekly dinner plan', version: '2', valid: true, error: '', status: 'enabled', missingTools: ['nextcloud-notes'], origin: { kind: 'published', publisher: 'Example Skills', sourcePath: 'skills/meal-planner.md', retrievedAt: '2026-11-02T09:00:00Z' }, scripts: [] },
+    { file: 'deploy-helper.md', hash: 'c3d4e5f607182930b4c5', content: 'Run the deploy steps for the garage server.', name: 'Deploy helper', description: 'Runs scripts', version: '1', valid: true, error: '', status: 'disabled', missingTools: [], origin: { kind: 'project-file' }, scripts: ['deploy.sh'] },
+    { file: 'broken.md', hash: 'd4e5f60718293041c5d6', content: 'No header here.', name: '', description: '', version: '', valid: false, error: 'frontmatter missing', status: 'invalid', missingTools: [], origin: { kind: 'project-file' }, scripts: [] },
+  ],
   codeTasks: [{ id: 'qa-t1', projectId: 'proj-qa1', projectName: 'QA HomeLab', title: 'QA synthetic code task', status: 'waiting_approval', stage: 'edit', updatedAt: now - 60000, approvalAction: 'write file' }, { id: 'qa-t2', projectId: 'proj-qa1', projectName: 'QA HomeLab', title: 'QA second task', status: 'running', stage: 'test', updatedAt: now - 30000, approvalAction: null }],
   // Agents (noevia#3423, S1 real shapes). AGENTS_BACKEND=1 serves them, AGENTS_BACKEND=off404 404s every /api/agents/* path.
   agentsFeed: [
@@ -58,9 +164,57 @@ const state = {
   // QA switches, set with POST /api/qa-agents {noModel,busy,cap,fail500}.
   agentsFlags: { noModel: false, busy: false, cap: false, fail500: false, holdBusy: false },
   agentsLog: { list: [], detail: [], errors: [] },
+  // Diary (synthetic days only). Each file is { content, version }; a save must carry the version it read (409 otherwise).
+  // POST /api/qa-diary {failNext:'unavailable'|'unavailable-unsure'|'storage-login', externalEdit:{path,content}} sets a one-shot failure
+  // or changes a day behind the editor's back (so the 409 path can be clicked).
+  // H1/H2: Spaces (folders of pages; a page write carries the version it is based on and a stale one is a 409) and Coworkers. Synthetic text only.
+  spaces: {
+    revision: 1, counter: 10, failNext: null,
+    list: [
+      { id: 'sp-notes', name: 'Meeting notes', createdAt: now - 20 * 86400000, updatedAt: now - 3600000 },
+      { id: 'sp-recipes', name: 'Family recipes with a deliberately long name that has to wrap on a narrow phone screen', createdAt: now - 9 * 86400000, updatedAt: now - 2 * 86400000 },
+      { id: 'sp-empty', name: 'Empty ideas', createdAt: now - 86400000, updatedAt: now - 86400000 },
+    ],
+    pages: {
+      'sp-notes': [
+        { id: 'pg-sync', title: 'Weekly sync', content: '# Weekly sync\n\nSynthetic notes.\n\n- Check the backups\n- Plan the garden\n', version: 'v1', savedBy: 'you', createdAt: now - 5 * 86400000, updatedAt: now - 3600000 },
+        { id: 'pg-ideas', title: 'Ideas from the writer', content: 'A page a coworker wrote.', version: 'v1', savedBy: 'coworker', createdAt: now - 86400000, updatedAt: now - 7200000 },
+      ],
+      'sp-recipes': [{ id: 'pg-soup', title: 'Tomato soup', content: 'Tomatoes, salt, patience.', version: 'v1', savedBy: 'you', createdAt: now - 9 * 86400000, updatedAt: now - 2 * 86400000 }],
+      'sp-empty': [],
+    },
+  },
+  specialists: {
+    revision: 1,
+    list: [{ id: 'cw-writer', name: 'Writer', glyph: '✎', tint: 'primary', brief: 'You help me draft and tidy notes. Keep a calm, plain tone.', projectId: 'proj-cw-writer', chatId: 'qa-cw-chat', spaces: ['sp-notes'], defaultSpace: 'sp-notes', toolboxes: ['web-search'], createdAt: now - 3 * 86400000, updatedAt: now - 3 * 86400000 }],
+  },
+  diaryConnectors: [{ id: 'dc-phone', name: 'Diary on my phone', createdAt: now - 12 * 86400000 }], diaryConnectorSeq: 1,
+  diaryExtras: null,
+  diaryStorage: { health: ['down', 'slow', 'backup-failed'].includes(process.env.QA_STORAGE) ? process.env.QA_STORAGE : 'ok', mode: process.env.QA_STORAGE === 'legacy' ? 'legacy' : 'managed', backup: 'complete', importCalls: 0 },
+  diary: { trash: [], files: {
+    'Garden plan.md': { content: '# Garden plan\n\nSynthetic plan: beans, tomatoes and a long row of herbs.\n\nSee also [[Notes/Ideas]] and [[Missing note]].\n', version: 'v1' },
+    'MEMORY.md': { content: '# Memory\n\nSynthetic standing notes.\n', version: 'v1' },
+    'Notes/Ideas.md': { content: '# Ideas\n\nA synthetic idea that links back to [[Garden plan]].\n', version: 'v1' },
+    'Notes/Reading list.md': { content: '# Reading list\n\n- A synthetic book\n', version: 'v1' },
+    'Notes/Deep/Deeper.md': { content: '# Deeper\n\nA note three folders down.\n', version: 'v1' },
+    ...Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`Archive/note-${String(i + 1).padStart(3, '0')}.md`, { content: `# Archive note ${i + 1}\n\nSynthetic.\n`, version: 'v1' }])),
+    'Entries/2026-11-20.md': { content: '# 2026-11-20\n\nSynthetic entry about a walk by the river.\n', version: 'v1' }, 'Entries/2026-10-31.md': { content: '# 2026-10-31\n\nSynthetic entry from the end of October.\n', version: 'v1' } }, counter: 1, failNext: null },
 };
+// The coworker's backing project (the server makes one per coworker); added last so the projects the other QA scripts count come first.
+state.projects.push({ id: 'proj-cw-writer', name: 'Writer (coworker)', goal: '', instructions: 'You help me draft and tidy notes.', memories: [], files: [], routing: 'auto', chats: [{ id: 'qa-cw-chat', title: 'Notes tidy-up', preview: 'notes', updatedAt: now - 7200000 }] });
+state.history['qa-cw-chat'] = [{ role: 'user', content: 'QA: please tidy my notes.' }, { role: 'assistant', content: 'Synthetic answer: done, the notes are tidier now.', model: 'Synthetic-27B' }];
 
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png' };
+// QA_FRAMING=1: two chats carry tags and one links to the other, so the Tags tree, the #tag filter and the Links panel have something to show.
+if (process.env.QA_FRAMING === '1') {
+  const frame = (tags, links = []) => ({ projectId: null, kind: 'idea', tags, links, confirmed: true, source: 'user' });
+  state.freeChats.find((c) => c.id === 'qa-c1').frame = frame(['kv/offload', 'gpu']);
+  state.freeChats.find((c) => c.id === 'qa-c2').frame = frame(['plans', 'gpu'], ['qa-c1']);
+  state.projects[0].chats[0].frame = frame(['homelab']);
+}
+state.ctxUsed = Math.round(Number(process.env.QA_CONTEXT || 38) * 100);
+state.releaseRefusals = 0;
+
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.json': 'application/json' };
 
 function body(req) {
   return new Promise((resolve) => {
@@ -85,10 +239,18 @@ const UI_FIXTURES = {
   bad: { v: 1, root: { type: 'form', id: 'x', fields: [{ id: 'a', kind: 'text', label: '<img src=x onerror=alert(1)>' }], injected: true } },
 };
 
+if (process.env.QA_SYNC === '1') state.projects[0].sourceFolders = ['QA/Docs'];
 function streamReply(res, text, opts = {}) {
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
   const send = (d) => res.write(`data: ${JSON.stringify(d)}\n\n`);
-  send({ type: 'meta', model: 'Synthetic-27B' });
+  send({ type: 'meta', model: 'Synthetic-27B', ...(opts.review ? { routing: { route: 'local', reason: 'force-local' } } : {}) });
+  if (opts.review) {
+    // Review B2: what the model was given, the routing flags the server saved, and the wait for the first word.
+    send({ type: 'tools_scope', text: 'Diary, Web search', boxes: [{ id: 'diary', label: 'Diary', inApp: true }, { id: 'web-search', label: 'Web search', inApp: true }] });
+    send({ type: 'skills_scope', text: 'Meal planner' });
+    send({ type: 'route_remembered', forceLocal: true, allowCloud: false });
+    send({ type: 'telemetry', phase: 'streaming', model: 'Synthetic-27B', timeToFirstToken: 0.42 });
+  }
   send({ type: 'reasoning', text: opts.md ? 'Plan:\n\n1. **Compare** the two options\n2. Pick `f16` KV\n\n- note one\n- note two' : 'Synthetic reasoning for the QA reply.' });
   if (opts.tool) {
     send({ type: 'tool', index: 0, name: 'web_search', args: '{"q":"QA synthetic"}' });
@@ -102,7 +264,7 @@ function streamReply(res, text, opts = {}) {
     clearInterval(timer);
     if (opts.ui) send({ type: 'ui', uiId: opts.ui.uiId, spec: opts.ui.spec });
     if (opts.cut) { res.end(); return; } // connection ends before 'done' → the client marks it failed
-    send({ type: 'usage', promptTokens: 120, completionTokens: words.length, totalTokens: 120 + words.length, tokensPerSecond: 38.5 });
+    send({ type: 'usage', promptTokens: 120, completionTokens: words.length, totalTokens: 120 + words.length, tokensPerSecond: 38.5, timeToFirstToken: 0.72, drafted: 40, accepted: 26 });
     send({ type: 'done', model: 'Synthetic-27B' });
     if (opts.title) send({ type: 'title', title: opts.title });
     res.end();
@@ -151,21 +313,73 @@ http.createServer(async (req, res) => {
   const p = url.pathname;
   const json = (v, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(v)); };
   if (!p.startsWith('/api/')) {
-    const file = path.join(DIST, p === '/' ? 'ui-v2.html' : p);
+    // A3: the build the server would serve now. QA_VERSION=<id> reports it, so a page built with another STAMP_VERSION sees itself as stale and reloads once.
+    if (p === '/version.json') { if (!process.env.QA_VERSION) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); return res.end(JSON.stringify({ version: process.env.QA_VERSION })); }
+    // Like the real server, an address that is not a file (an old link such as /c/<chat> or /device) answers with the page.
+    let file = path.join(DIST, p === '/' || p === '/index.html' ? 'ui-v2.html' : p);
+    if (!path.extname(p) && (!fs.existsSync(file) || fs.statSync(file).isDirectory())) file = path.join(DIST, 'ui-v2.html');
     if (!file.startsWith(DIST) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end(); }
     res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
     return fs.createReadStream(file).pipe(res);
   }
   const b = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) ? await body(req) : {};
+  let dm;
   if (p === '/api/auth/session') return state.signedIn ? json({ user: USER }) : json({ error: 'not signed in' }, 401);
   if (p === '/api/auth/login/password') {
-    if (b.username === 'qa-v2' && b.password === 'qa-v2-password') { state.signedIn = true; return json({ user: USER }); }
+    if (ACCOUNTS[b.username] && b.password === 'qa-v2-password') { USER = ACCOUNTS[b.username]; state.signedIn = true; return json({ user: USER }); }
     return json({ error: 'Wrong username or password.' }, 401);
   }
+  // Get-in links (v2 B5/B6): open /ui-v2.html?invite=qa-invite or ?recovery=qa-recover; any other token is refused as expired.
+  if (p === '/api/auth/invitations/accept') {
+    if (b.token === 'qa-invite' && b.username && String(b.password || '').length >= 12) { state.signedIn = true; USER.username = b.username; USER.displayName = b.displayName || b.username; return json({ user: USER }); }
+    return json({ error: b.token === 'qa-invite' ? 'Choose a password with at least 12 characters.' : 'That invitation is no longer valid.' }, 400);
+  }
+  if (p === '/api/auth/recovery/complete') {
+    if (b.token === 'qa-recover' && String(b.password || '').length >= 12) return json({ ok: true });
+    return json({ error: 'That recovery link is no longer valid.' }, 400);
+  }
   if (p === '/api/auth/logout') { state.signedIn = false; return json({ ok: true }); }
+  // B3 first-run setup (QA_SETUP=1): the server answers "not configured" until the wizard's account is made with the right code.
+  if (p === '/api/setup/status') return json({ configured: !(process.env.QA_SETUP === '1' && !state.setupDone), publicOrigin: 'https://noevia.qa.invalid' });
+  if (p === '/api/setup/complete' && req.method === 'POST') {
+    if (state.setupDone || process.env.QA_SETUP !== '1') return json({ error: 'This server has already been set up.' }, 409);
+    if (b.setupCode !== 'qa-setup-code') return json({ error: 'That setup code is not right.' }, 403);
+    if (String(b.password || '').length < 12 || !b.username) return json({ error: 'Choose a username and a password of at least 12 characters.' }, 400);
+    USER = { id: 'u-qa-first', username: b.username, displayName: b.displayName || b.username, role: 'admin', disabled: false, diaryEnabled: !!b.diaryEnabled, onboarded: false };
+    ACCOUNTS[b.username] = USER; state.setupDone = true; state.signedIn = true;
+    return json({ user: USER });
+  }
   if (!state.signedIn) return json({ error: 'not signed in' }, 401);
   if (p === '/api/profile' && req.method === 'GET') return json({ user: USER, passkeys: [{ id: 'pk1', name: 'QA passkey', deviceType: 'multiDevice', backedUp: true, createdAt: now }], sessions: [{ id: 's1', createdAt: now, lastSeenAt: now, expiresAt: now + 1e9, current: true }, { id: 's2', createdAt: now, lastSeenAt: now - 3600000, expiresAt: now + 1e9, userAgent: 'QA other browser' }] });
   if (p === '/api/profile') { USER.displayName = b.displayName || USER.displayName; return json({ user: USER }); }
+  if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
+  if (p === '/api/features' && req.method === 'GET') return json({ flags: { nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1' } });
+  if (p === '/api/profile/sharing') {
+    const available = process.env.QA_SHARING !== 'unavailable';
+    if (req.method === 'PUT') { state.sharing.scope = b.scope === 'lan' ? 'lan' : 'off'; }
+    return json({ available, reason: available ? undefined : 'The operator has not configured a file-sharing endpoint.', reasonId: available ? undefined : 'not-configured', scope: state.sharing.scope, endpointScope: 'lan', cleartext: true, port: 8022, url: `http://noevia.qa.invalid:8022/dav/${USER.username}`, eligible: !!USER.diaryEnabled });
+  }
+  if (p === '/api/profile/app-passwords' && req.method === 'GET') return json({ appPasswords: state.appPasswords });
+  if (p === '/api/profile/app-passwords' && req.method === 'POST') {
+    if (process.env.QA_FAIL_DEVICES === '1') return json({ error: 'boom' }, 500);
+    const made = { id: `qa-ap${Date.now()}`, name: String(b.name || '').slice(0, 80), scope: b.scope === 'public' ? 'public' : 'lan', createdAt: Date.now(), lastUsedAt: null };
+    state.appPasswords.push(made);
+    return json({ id: made.id, password: 'qa-synthetic-app-password-7x2k9q' });
+  }
+  { const m = /^\/api\/profile\/app-passwords\/([^/]+)$/.exec(p); if (m && req.method === 'DELETE') { if (process.env.QA_FAIL_DEVICES === '1') return json({ error: 'boom' }, 500); state.appPasswords = state.appPasswords.filter((x) => x.id !== m[1]); return json({ ok: true }); } }
+  // A6 /device: with QA_NATIVE=1 the code BCDF-GHJK is a pending sign-in from "QA Noevia for Mac"; TOOMANY-X (any other code) is refused 404. Approving adds the app to the list.
+  if (p === '/api/auth/device/lookup' && req.method === 'POST') {
+    if (process.env.QA_NATIVE !== '1') return json({ error: 'Not found.' }, 404);
+    if (b.user_code !== 'BCDF-GHJK') return json({ error: 'No such code.' }, 404);
+    return json({ clientName: 'QA Noevia for Mac', userCode: 'BCDF-GHJK', requestedAt: now - 120000, expiresAt: now + 480000, ip: '10.69.0.50', userAgent: 'QA Mac app' });
+  }
+  if (p === '/api/auth/device/approve' && req.method === 'POST') {
+    if (process.env.QA_NATIVE !== '1') return json({ error: 'Not found.' }, 404);
+    if (process.env.QA_FAIL_DEVICES === '1') return json({ error: 'boom' }, 500);
+    return json({ ok: true, approved: !!b.approve, clientName: 'QA Noevia for Mac' });
+  }
+  if (p === '/api/auth/devices' && req.method === 'GET') return process.env.QA_NATIVE === '1' ? json({ devices: state.nativeDevices }) : json({ error: 'Not found.' }, 404);
+  { const m = /^\/api\/auth\/devices\/([^/]+)$/.exec(p); if (m && req.method === 'DELETE') { if (process.env.QA_FAIL_DEVICES === '1') return json({ error: 'boom' }, 500); state.nativeDevices = state.nativeDevices.filter((x) => x.id !== m[1]); return json({ ok: true }); } }
   if (p === '/api/profile/features') { USER.diaryEnabled = !!b.diaryEnabled; return json({ diaryEnabled: USER.diaryEnabled }); }
   if (p === '/api/workspace') return json({ projects: state.projects, freeChats: state.freeChats });
   if (p === '/api/projects' && req.method === 'POST') { const pr = { id: `proj-${Date.now()}`, name: b.name, goal: b.goal || '', instructions: '', memories: [], files: [], routing: 'auto', chats: [] }; state.projects.push(pr); return json(pr); }
@@ -174,13 +388,49 @@ http.createServer(async (req, res) => {
   if (p === '/api/freechats') { state.freeChats = b.chats; return json({ ok: true }); }
   let m;
   if ((m = /^\/api\/projects\/([^/]+)\/chats$/.exec(p))) { const pr = state.projects.find((x) => x.id === m[1]); if (pr) pr.chats = b.chats; return json({ ok: true }); }
-  if ((m = /^\/api\/projects\/([^/]+)\/config$/.exec(p))) { const pr = state.projects.find((x) => x.id === m[1]); Object.assign(pr || {}, b); return json({ ok: true }); }
+  if ((m = /^\/api\/projects\/([^/]+)\/config$/.exec(p))) { const pr = m[1] === 'diary-extras' && state.diaryExtras ? state.diaryExtras : state.projects.find((x) => x.id === m[1]); Object.assign(pr || {}, b); return json({ ok: true }); }
+  // Project files (v2 Projects): upload runs as a job the page polls; a name already stored is refused as classic's server does; synthetic only.
+  if ((m = /^\/api\/projects\/([^/]+)\/upload$/.exec(p)) && req.method === 'POST') {
+    const pr = state.projects.find((x) => x.id === m[1]) || Object.values(state.contexts).find((x) => x.id === m[1]);
+    if (!pr) return json({ error: 'No such project.' }, 404);
+    const folder = `QA/Projects/${pr.id}`;
+    const stored = b.relativePath ? `${folder}/${b.relativePath}` : `${folder}/Text/${b.name}`;
+    if (!b.relativePath && pr.files.some((f) => f.name === stored)) return json({ error: 'A source with that name already exists.', code: 'sourceExists' }, 409);
+    const bytes = Buffer.from(String(b.dataBase64 || ''), 'base64').length;
+    pr.projectFolder = folder;
+    pr.files = pr.files.filter((f) => f.name !== stored);
+    // A picture is kept as a vision asset with an id the chat sends as turnImageIds; anything else is read as text.
+    const picture = /\.(png|jpe?g|gif|webp)$/i.test(String(b.name));
+    const assetId = picture ? `asset-${Date.now()}-${pr.files.length}` : undefined;
+    pr.files.push({ name: stored, source: folder, attachment: { id: `att-${Date.now()}`, bytes, group: picture ? 'Image' : 'Text', state: picture ? 'vision' : 'extracted' } });
+    state.jobs = state.jobs || {};
+    const jid = `job-${Date.now()}-${Object.keys(state.jobs).length}`;
+    state.jobs[jid] = { done: true, status: 200, body: { name: b.name, path: stored, bytes, attachment: { state: picture ? 'vision' : 'extracted', group: picture ? 'Image' : 'Text', ...(assetId ? { assetId } : {}) } } };
+    return json({ poll: `/api/jobs/${jid}` });
+  }
+  // A free chat's own storage ("attachments project"): made on first use, never listed with the projects.
+  if ((m = /^\/api\/chats\/([^/]+)\/context$/.exec(p))) {
+    state.contexts = state.contexts || {};
+    if (req.method === 'POST' && !state.contexts[m[1]]) state.contexts[m[1]] = { id: `ctx-${m[1]}`, name: 'Chat files', goal: '', instructions: '', memories: [], files: [], routing: 'auto', chats: [] };
+    return json({ project: state.contexts[m[1]] || null });
+  }
+  if ((m = /^\/api\/jobs\/([^/]+)$/.exec(p))) return json((state.jobs || {})[m[1]] || { done: true, status: 404, body: { error: 'No such job.' } });
+  if ((m = /^\/api\/projects\/([^/]+)\/files$/.exec(p)) && req.method === 'DELETE') { const pr = state.projects.find((x) => x.id === m[1]) || Object.values(state.contexts || {}).find((x) => x.id === m[1]); if (pr) pr.files = pr.files.filter((f) => f.name !== b.path); return json({ ok: true }); }
+  if ((m = /^\/api\/projects\/([^/]+)\/assets\/([^/]+)$/.exec(p)) && req.method === 'DELETE') { const pr = state.projects.find((x) => x.id === m[1]); if (pr) pr.assets = (pr.assets || []).filter((a) => a.id !== m[2]); return json({ ok: true }); }
+  if ((m = /^\/api\/projects\/([^/]+)\/folder-import\/plan$/.exec(p))) {
+    const pr = state.projects.find((x) => x.id === m[1]);
+    const have = new Set((pr ? pr.files : []).map((f) => f.name.split('/').slice(3).join('/')));
+    const accepted = [], unchanged = [];
+    for (const e of b.entries || []) (have.has(e.path) ? unchanged : accepted).push(have.has(e.path) ? { path: e.path } : { path: e.path, size: e.size, change: 'new' });
+    return json({ importId: `imp-${Date.now()}`, limits: { maxFiles: 1000, maxBytes: 104857600, projectSources: 1000, projectDocuments: 200, projectImages: 12 }, accepted, unchanged, skipped: [] });
+  }
   if ((m = /^\/api\/freechats\/([^/]+)$/.exec(p))) { state.freeChats = state.freeChats.filter((c) => c.id !== m[1]); return json({ ok: true }); }
   if ((m = /^\/api\/chats\/([^/]+)\/move$/.exec(p))) {
     const id = m[1];
     let meta = state.freeChats.find((c) => c.id === id);
     state.freeChats = state.freeChats.filter((c) => c.id !== id);
     for (const pr of state.projects) { meta = meta || pr.chats.find((c) => c.id === id); pr.chats = pr.chats.filter((c) => c.id !== id); }
+    if (b.frame) meta.frame = b.frame;
     if (b.projectId) state.projects.find((x) => x.id === b.projectId).chats.unshift(meta); else state.freeChats.unshift(meta);
     return json({ ok: true, from: null });
   }
@@ -191,46 +441,540 @@ http.createServer(async (req, res) => {
   }
   if ((m = /^\/api\/chats\/([^/]+)\/export$/.exec(p))) { res.writeHead(200, { 'content-type': 'text/markdown', 'content-disposition': 'attachment; filename="qa-chat.md"' }); return res.end('# QA chat\n'); }
   if (p === '/api/chats/search') return json({ chats: (url.searchParams.get('q') || '').includes('kv') ? ['qa-c1'] : [], truncated: false });
+  // G13/G14 admin routes. A member is refused with 403, as the real server does.
+  if (p.startsWith('/api/admin/')) {
+    if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
+    if (p === '/api/admin/users' && req.method === 'GET') return json({ users: state.people });
+    if (p === '/api/admin/invitations' && req.method === 'POST') return json({ token: `qa-invite-${Date.now()}`, expiresAt: Date.now() + 86400000 });
+    if ((m = /^\/api\/admin\/users\/([^/]+)\/recovery$/.exec(p)) && req.method === 'POST') return json({ token: `qa-recover-${m[1]}`, expiresAt: Date.now() + 3600000 });
+    if ((m = /^\/api\/admin\/users\/([^/]+)\/disabled$/.exec(p)) && req.method === 'PUT') { const u = state.people.find((x) => x.id === m[1]); if (!u) return json({ error: 'No such person.' }, 404); u.disabled = !!b.disabled; return json({ ok: true }); }
+    if ((m = /^\/api\/admin\/users\/([^/]+)$/.exec(p)) && req.method === 'DELETE') {
+      const u = state.people.find((x) => x.id === m[1]);
+      if (!u) return json({ error: 'No such person.' }, 404);
+      if (b.username !== u.username) return json({ error: 'The username did not match.' }, 400);
+      state.people = state.people.filter((x) => x !== u); return json({ ok: true });
+    }
+    if (p === '/api/admin/features' && req.method === 'GET') return json({ features: state.features });
+    if ((m = /^\/api\/admin\/features\/([^/]+)$/.exec(p)) && req.method === 'PUT') {
+      const f = state.features.find((x) => x.name === m[1]);
+      if (!f) return json({ error: 'No such feature.' }, 404);
+      if (f.locked) return json({ error: 'That feature is fixed by the server setup.' }, 409);
+      f.enabled = !!b.enabled; f.source = 'admin'; f.pendingRestart = f.name === 'deepResearch';
+      return json(f);
+    }
+    if (p.startsWith('/api/admin/offsite-backup')) {
+      const bk = state.backup;
+      if (p === '/api/admin/offsite-backup' && req.method === 'GET') return json(bk);
+      if (p === '/api/admin/offsite-backup/recovery-key' && req.method === 'GET') { res.writeHead(200, { 'content-type': 'text/plain', 'content-disposition': 'attachment; filename="noevia-backup-key.txt"' }); return res.end('QA-SYNTHETIC-RECOVERY-KEY-0000-1111-2222-3333\n'); }
+      if (req.method === 'POST') {
+        if (process.env.QA_FAIL_BACKUP === '1' && !p.endsWith('/google/disconnect')) return json({ error: 'boom' }, 500);
+        if (p.endsWith('/run')) { await new Promise((r) => setTimeout(r, 600)); bk.lastBackup = { at: Date.now(), id: `qa-b${Date.now()}`, files: 1250, uploadedBytes: 2048 }; bk.snapshots += 1; return json({ ok: true }); }
+        if (p.endsWith('/verify')) { await new Promise((r) => setTimeout(r, 600)); bk.lastVerify = { at: Date.now(), verifiedAt: Date.now(), id: 'qa-b1', files: 50 }; return json({ ok: true }); }
+        if (p.endsWith('/new-store')) { bk.lastError = null; return json({ ok: true }); }
+        if (p.endsWith('/google/connect')) { bk.google = { configured: true, state: 'pending', userCode: 'QA-CODE-1234', verificationUrl: 'https://google.qa.invalid/device', expiresAt: Date.now() + 600000 }; return json(bk.google); }
+        if (p.endsWith('/google/disconnect')) { bk.google = { configured: true, state: 'disconnected' }; return json({ ok: true }); }
+        if (p.endsWith('/copy')) { if (bk.google.state === 'connected') bk.google.copy = { state: 'ok', at: Date.now(), message: '' }; return json({ ok: true }); }
+      }
+      return json({ error: 'Not found.' }, 404);
+    }
+    if (p === '/api/admin/web-address' && req.method === 'GET') return json(state.webAddress);
+    if (p === '/api/admin/web-address' && req.method === 'POST') {
+      let o; try { o = new URL(String(b.origin || '')); } catch { return json({ error: 'That is not a web address.' }, 400); }
+      if (/unreachable/.test(o.hostname) && !b.force) return json({ error: 'That address could not be reached from the server.', unreachable: true }, 400);
+      state.webAddress = { ...state.webAddress, previous: [...new Set([...state.webAddress.previous, state.webAddress.origin])].filter((x) => x !== o.origin), origin: o.origin, rpId: o.hostname };
+      return json(state.webAddress);
+    }
+    if (p === '/api/admin/web-address/remove' && req.method === 'POST') { state.webAddress.previous = state.webAddress.previous.filter((x) => x !== b.origin); return json(state.webAddress); }
+    return json({ error: 'Not found.' }, 404);
+  }
+  // C7: GET ?chat= lists the account's open questions in that chat; a POST answers one and (stub) finishes the turn.
+  if (p === '/api/tool-approvals' && req.method === 'GET') return json({ pending: state.approvals.filter((a) => a.chat === url.searchParams.get('chat')).map(({ chat, ...q }) => q) });
+  if ((m = /^\/api\/tool-approvals\/([^/]+)$/.exec(p)) && req.method === 'POST') {
+    const q = state.approvals.find((a) => a.id === m[1]);
+    if (!q) return json({ error: 'That question is no longer open.' }, 404);
+    state.approvals = state.approvals.filter((a) => a !== q);
+    state.history[q.chat] = [...(state.history[q.chat] || []), { role: 'assistant', content: b.decision === 'deny' ? 'Synthetic reply: understood, I left the file alone.' : 'Synthetic reply: done, the file is updated.', model: 'Synthetic-27B' }];
+    state.revision[q.chat] = `r${Date.now()}`;
+    return json({ ok: true });
+  }
   if (p === '/api/chat') {
     state.chatCalls += 1;
     state.lastChat = b;
+    // C15 Compact: the chat's memory reads lower afterwards.
+    if (b.compactOnly) { state.ctxUsed = 3000; res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ type: 'status', text: 'Compacting' })}\n\n`); await new Promise((r) => setTimeout(r, 500)); res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`); return res.end(); }
+    // C27 Task: start a synthetic code task that waits for permission.
+    if (b.mode === 'cowork') {
+      const pr = state.projects.find((x) => x.id === b.projectId);
+      if (!pr) return json({ error: 'No such project.' }, 404);
+      const id = `qa-tc${state.codeTasks.length + 1}`;
+      state.codeTasks.push({ id, projectId: pr.id, projectName: pr.name, title: String(b.message).slice(0, 60), status: 'waiting_approval', stage: 'edit', updatedAt: Date.now(), approvalAction: 'edit files', branch: 'task/qa-synthetic' });
+      return json({ task: { taskId: id, branch: 'task/qa-synthetic', repository: b.repository } });
+    }
     if (ENGINE) return streamEngine(res, b);
     const msg = String(b.message || '');
     const uiKind = /^\/ui (\w+)/.exec(msg);
     if (uiKind && UI_FIXTURES[uiKind[1]]) return streamReply(res, `Here is the ${uiKind[1]} preview.`, { ui: { uiId: `ui-${state.chatCalls}-${uiKind[1]}`, spec: UI_FIXTURES[uiKind[1]] } });
+    if (msg.includes('review-events')) return streamReply(res, 'A reply with its routing and scope lines.', { review: true });
     if (msg.includes('markdown')) return streamReply(res, MD_REPLY, { md: true, slow: true });
     if (msg.includes('cut')) return streamReply(res, 'This synthetic reply is cut off before', { cut: true });
     if (msg.includes('slow')) return streamReply(res, 'A slow synthetic reply that keeps going so Stop can be pressed while it streams word by word for a while yet', { slow: true });
+    if (Array.isArray(b.turnImageIds) && b.turnImageIds.length) return streamReply(res, `I can see ${b.turnImageIds.length} attached ${b.turnImageIds.length === 1 ? 'picture' : 'pictures'}.`, {});
     return streamReply(res, `Synthetic reply ${state.chatCalls} to: ${msg.slice(0, 60)}`, { tool: msg.includes('tool'), title: b.history?.length ? undefined : 'QA V2 generated title' });
   }
   if (p === '/api/toolboxes/permitted') return json({ mode: 'chat', boxes: [{ id: 'web-search', label: 'Web search', description: 'Search the web', source: 'builtin', inApp: true, state: 'available', reason: null, active: false, tools: [{ name: 'web_search', description: 'Search', write: false, permission: 'allowed', reason: null }] }, { id: 'nextcloud-files', label: 'Nextcloud files', description: 'Read and write files', source: 'builtin', inApp: true, state: 'available', reason: null, active: true, tools: [{ name: 'files_write', description: 'Write', write: true, permission: 'needs-approval', reason: null }] }, { id: 'drive', label: 'Google Drive', description: 'x', source: 'mcp', state: 'unavailable', reason: 'Not connected', active: false, tools: [] }] });
   if (p === '/api/qa-last-chat') return json(state.lastChat);
-  if (p === '/api/account/preferences') { if (req.method === 'PUT') { if (b.sendKey) state.prefs.sendKey = b.sendKey; if (b.notifications) Object.assign(state.prefs.notifications, b.notifications); } return json({ ...state.prefs, updatedAt: null }); }
+  // Review B3: the project's linked folders are read again (QA_SYNC=1 gives the QA project one linked folder); every call is counted.
+  const syncRoute = /^\/api\/projects\/([^/]+)\/sources\/sync$/.exec(p);
+  if (syncRoute && req.method === 'POST') { state.syncCalls = (state.syncCalls || 0) + 1; return json({ files: [], skipped: [] }); }
+  if (p === '/api/qa-sync-count') return json({ count: state.syncCalls || 0 });
+  // Review B4: classic's saved appearance for the account (QA_APPEARANCE=light|dark|system), else nothing saved.
+  if (p === '/api/profile/appearance') { if (req.method === 'GET') { state.appearanceCalls = (state.appearanceCalls || 0) + 1; return process.env.QA_APPEARANCE ? json({ theme: process.env.QA_APPEARANCE, light: 'warm', dark: 'cool' }) : json(null); } return json(b); }
+  if (p === '/api/qa-appearance-count') return json({ count: state.appearanceCalls || 0 });
+  // G3 Memory: the signed-in person's own lines (both accounts, never an admin route).
+  const mine = (state.mine[USER.username] = state.mine[USER.username] || { memories: ['QA lives in Oslo', 'QA prefers metric units'], useProjectMemories: true });
+  if (p === '/api/account/memory') {
+    if (req.method === 'PUT') {
+      if (process.env.QA_FAIL_ACCOUNT) return json({ error: 'The server could not save that.' }, 500);
+      if (!Array.isArray(b.memories) || b.memories.length > 50 || b.memories.some((x) => typeof x !== 'string' || x.length > 300)) return json({ error: 'Memory holds up to 50 lines of 300 characters.' }, 400);
+      mine.memories = b.memories; mine.useProjectMemories = b.useProjectMemories !== false;
+    }
+    return json({ memories: mine.memories, useProjectMemories: mine.useProjectMemories, updatedAt: now, maxItems: 50, maxItemChars: 300 });
+  }
+  // G2 Assistant and style: the person's answer style, reply language and custom instructions.
+  const style = (mine.instructions = mine.instructions || { text: 'Prefer metric units.', style: 'concise', advanced: { length: 'auto', tone: 'auto', formatting: 'auto', emoji: 'none' }, language: '' });
+  if (p === '/api/account/instructions') {
+    if (req.method === 'PUT') {
+      if (process.env.QA_FAIL_ACCOUNT) return json({ error: 'The server could not save that.' }, 500);
+      if (typeof b.text !== 'string' || b.text.length > 4000) return json({ error: 'Custom instructions can be up to 4000 characters.' }, 400);
+      Object.assign(style, { text: b.text.trim(), style: ['concise', 'detailed'].includes(b.style) ? b.style : 'default', advanced: { ...style.advanced, ...(b.advanced || {}) }, language: String(b.language || '').trim() });
+    }
+    return json({ ...style, maxChars: 4000, updatedAt: now });
+  }
+  // G5 Your data: retention (off by default; the server counts what would go and refuses a bigger sweep than the person confirmed), export (a ZIP) and import (adds chats, skips ones already here). Synthetic.
+  const oldChats = (days) => [...state.freeChats.map((c) => ({ c, list: null })), ...state.projects.flatMap((pr) => pr.chats.map((c) => ({ c, list: pr })))].filter(({ c }) => !c.pinned && now - (c.updatedAt || 0) > days * 86400000);
+  if (p === '/api/account/retention') {
+    if (req.method === 'PUT') {
+      if (process.env.QA_FAIL_ACCOUNT) return json({ error: 'The server could not save that.' }, 500);
+      const days = Number(b.days) || 0;
+      const going = days ? oldChats(days) : [];
+      if (going.length > (Number(b.confirmDeletes) || 0)) return json({ error: `${going.length} chats would be deleted, more than you confirmed. Check the count and try again.` }, 409);
+      for (const { c, list } of going) { if (list) list.chats = list.chats.filter((x) => x !== c); else state.freeChats = state.freeChats.filter((x) => x !== c); }
+      mine.retentionDays = days;
+      return json({ days, deleted: going.length });
+    }
+    return json({ days: mine.retentionDays || 0, periods: [30, 90, 365], preview: { 30: oldChats(30).length, 90: oldChats(90).length, 365: oldChats(365).length } });
+  }
+  if (p === '/api/export/conversations') {
+    const all = [...state.freeChats, ...state.projects.flatMap((pr) => pr.chats)].map((c) => ({ id: c.id, title: c.title, updatedAt: c.updatedAt, messages: state.history[c.id] || [] }));
+    res.writeHead(200, { 'content-type': 'application/zip', 'content-disposition': 'attachment; filename="noevia-conversations-qa.zip"' });
+    return res.end(zipStored('conversations.json', JSON.stringify({ conversations: all })));
+  }
+  if (p === '/api/import/conversations' && req.method === 'POST') {
+    const list = Array.isArray(b) ? b : Array.isArray(b.conversations) ? b.conversations : null;
+    if (!list) return json({ error: 'That file is not a Noevia conversations export.' }, 400);
+    const have = new Set([...state.freeChats, ...state.projects.flatMap((pr) => pr.chats)].map((c) => c.id));
+    let imported = 0; const skipped = [];
+    for (const c of list) {
+      if (!c || typeof c.id !== 'string') { skipped.push({ reason: 'not a chat' }); continue; }
+      if (have.has(c.id)) { skipped.push({ id: c.id, reason: 'already in this account' }); continue; }
+      state.freeChats.unshift({ id: c.id, title: c.title || 'Imported chat', preview: '', updatedAt: c.updatedAt || now }); have.add(c.id); imported += 1;
+    }
+    return json({ imported, skipped, projectsCreated: 0 });
+  }
+  if (p === '/api/account/preferences') { if (req.method === 'PUT') { if (b.sendKey) state.prefs.sendKey = b.sendKey; if (typeof b.locale === 'string') state.prefs.locale = b.locale; if (b.notifications) Object.assign(state.prefs.notifications, b.notifications); if (Array.isArray(b.setupDone)) state.prefs.setupDone = b.setupDone; } return json({ ...state.prefs, updatedAt: null }); }
+  // ── D8 research, D10 browser, D11 skills, D9 code (see the header: QA_RESEARCH, QA_BROWSER, QA_SKILLS, QA_CODE, QA_PIPELINE) ──
+  if ((m = /^\/api\/projects\/proj-qa1\/research(?:\/(plan|[^/]+\/(?:cancel|save)))?$/.exec(p))) {
+    if (!['1', 'fail', 'unavailable'].includes(RESEARCH)) return json({ error: 'Not found.' }, 404);
+    if (RESEARCH === 'fail') return json({ error: 'boom' }, 500);
+    const R = state.research; const pr = state.projects[0];
+    const tick = () => {
+      for (const j of R.jobs) {
+        if (j.status !== 'running') continue;
+        const s = (Date.now() - j.startedAt) / 3000;
+        if (s >= 3) { j.status = 'completed'; j.checkpoint = null; j.artifacts = [`research-${j.id}.md`]; j.canSavePartial = false; j.result = { question: j.plan.question, partial: false, sections: 3, questions: 3, citationValidity: 0.92, citations: 9, webCalls: 14, sources: 9, markdown: `# ${j.plan.question}\n\nSynthetic report. Restic and Borg both work well on Unraid [1].\n\n## Sources\n\n1. https://example.invalid/backup-notes` }; if (!pr.files.some((f) => f.name === j.artifacts[0])) pr.files.push({ name: j.artifacts[0], chars: 2400 }); }
+        else { j.checkpoint = { step: Math.floor(s), question: j.plan.subQuestions[Math.floor(s)] || '' }; }
+      }
+    };
+    if (m[1] === 'plan') return json({ subQuestions: ['Which backup tools work with Unraid?', 'Which of them are free and open?', 'How do they handle a full restore?'] });
+    if (m[1] && /cancel$/.test(m[1])) { const j = R.jobs.find((x) => m[1].startsWith(x.id)); if (!j) return json({ error: 'gone' }, 404); j.status = 'cancelled'; j.canSavePartial = (j.checkpoint?.step ?? 0) >= 1; return json(j); }
+    if (m[1] && /save$/.test(m[1])) { const j = R.jobs.find((x) => m[1].startsWith(x.id)); if (!j || !j.canSavePartial) return json({ error: 'Nothing to save.' }, 409); j.status = 'completed'; j.canSavePartial = false; j.artifacts = [`research-${j.id}-partial.md`]; j.result = { question: j.plan.question, partial: true, sections: 1, questions: 3, citationValidity: 1, citations: 3, webCalls: 5, sources: 3, markdown: `# ${j.plan.question}\n\nPartial report: only the first question was answered.` }; pr.files.push({ name: j.artifacts[0], chars: 900 }); return json(j); }
+    if (req.method === 'POST') {
+      if (process.env.QA_FAIL_RESEARCH === '1') return json({ error: 'Stub: HTTP 500 /api/projects/proj-qa1/research' }, 500);
+      tick();
+      if (R.jobs.some((j) => j.status === 'running')) return json({ error: 'A job is already running.' }, 409);
+      const j = { id: `rj${R.jobs.length + 1}`, status: 'running', stage: 'Reading', startedAt: Date.now(), createdAt: Date.now(), updatedAt: Date.now(), error: null, checkpoint: { step: 0, question: '' }, artifacts: [], result: null, canSavePartial: false,
+        plan: { status: b.plan, question: b.question, subQuestions: b.subQuestions && b.subQuestions.length ? b.subQuestions : ['Which backup tools work with Unraid?', 'Which of them are free and open?', 'How do they handle a full restore?'] } };
+      R.jobs.unshift(j); return json(j);
+    }
+    tick();
+    return json({ budget: { maxWebCalls: 40, maxMs: 600000, resultsPerQuery: 5 }, available: RESEARCH !== 'unavailable', reason: RESEARCH === 'unavailable' ? 'No web search is set up on this server.' : null, jobs: R.jobs });
+  }
+  if ((m = /^\/api\/projects\/proj-qa1\/browser(?:\/(qb\d+)\/(approve|cancel))?$/.exec(p))) {
+    if (!['1', 'noproxy', 'down'].includes(BROWSER)) return json({ error: 'Not found.' }, 404);
+    const B = state.browser;
+    const view = (t) => {
+      if (t.status === 'running' && t.phase === 'ask' && Date.now() - t.at > 3000) { t.status = 'waiting_approval'; }
+      if (t.status === 'running' && t.phase === 'finish' && Date.now() - t.at > 3000) { t.status = 'completed'; }
+      return { id: t.id, status: t.status, stage: null, error: null, createdAt: t.at, updatedAt: Date.now(), domains: t.domains, capabilities: [], steps: [],
+        approval: t.status === 'waiting_approval' ? { id: 'bap-' + t.id, action: 'submit', reason: 'The page wants to send the order form.', origin: 'https://' + t.domains[0], element: { tag: 'button', type: 'submit', role: 'button', name: 'Place order', text: 'Place order' }, url: null, typed: '••••••••', file: null, screenshotOmitted: true, screenshotOmissionReason: 'The page is on a login form, so no picture is kept.' } : null, result: null };
+    };
+    if (m[1]) {
+      const t = B.tasks.find((x) => x.id === m[1]); if (!t) return json({ error: 'gone' }, 404);
+      if (m[2] === 'approve') { if (b.approvalId !== 'bap-' + t.id) return json({ error: 'gone' }, 409); t.phase = 'finish'; t.status = 'running'; t.at = Date.now(); return json({ ok: true }); }
+      t.status = 'cancelled'; return json(view(t));
+    }
+    if (req.method === 'POST') {
+      if (BROWSER !== '1') return json({ error: 'No proxy.' }, 409);
+      if (B.tasks.some((t) => ['running', 'waiting_approval'].includes(t.status))) return json({ error: 'busy' }, 409);
+      B.tasks.unshift({ id: `qb${B.tasks.length + 1}`, status: 'running', phase: 'ask', at: Date.now(), domains: b.domains }); return json({ taskId: B.tasks[0].id, domains: b.domains });
+    }
+    return json({ capabilities: [], network: BROWSER === '1', networkState: BROWSER === '1' ? 'ready' : BROWSER === 'down' ? 'unavailable' : 'unconfigured', tasks: B.tasks.map(view) });
+  }
+  if ((m = /^\/api\/projects\/proj-qa1\/instruction-skills$/.exec(p))) {
+    if (process.env.QA_SKILLS !== '1') return json({ skills: [] });
+    if (req.method === 'PUT') {
+      if (process.env.QA_SKILLS_CONFLICT === '1' && !state.skillsConflictDone) { state.skillsConflictDone = true; const k = state.skills.find((x) => x.file === b.file); if (k) { k.hash = 'f0e1d2c3b4a5968778695a4b3c2d1e0f'; k.status = 'updated'; k.content = 'Plan the week. NEW: also add a shopping list.'; } return json({ error: 'The file changed.' }, 409); }
+      const k = state.skills.find((x) => x.file === b.file && x.hash === b.hash); if (!k) return json({ error: 'The file changed.' }, 409);
+      k.status = b.enabled ? 'enabled' : 'disabled'; state.projects[0].updatedAt = Date.now(); return json({ skills: state.skills });
+    }
+    return json({ skills: state.skills });
+  }
+  const CODE_STATE = () => ({ repositories: [{ id: 'qa-api' }, { id: 'qa-web' }], capabilities: ['read_repository', 'edit_file', 'execute_command', 'install_dependency', 'network', 'delete', 'git_push'], defaultCapabilities: ['read_repository', 'edit_file'], harnesses: [{ id: 'pi', label: 'pi', version: '0.87.0' }],
+    promptPreparation: [{ id: 'direct', label: 'Direct', available: true, reason: 'x' }, { id: 'planner', label: 'Planner', available: true, reason: 'y' }], sandboxed: true, network: true, networkState: 'ready', tasks: state.codeTasks.map(codeTaskView).concat(process.env.QA_PIPELINE === '1' ? [pipelineView()] : []) });
+  const codeTaskView = (t) => ({ id: t.id, status: t.status, stage: t.stage || null, error: null, createdAt: t.updatedAt - 90000, updatedAt: t.updatedAt, task: t.title || null, branch: t.branch || null, steps: [{ id: 's1', title: 'Read the repository', status: 'done' }, { id: 's2', title: 'Plan the change', status: 'done' }], assistantOutput: { text: 'I read the code and plan to edit notes.md.', truncated: false }, capabilities: ['read_repository', 'edit_file'], plan: null, meta: null, result: null,
+    approval: t.status === 'waiting_approval' ? { id: 'ap-' + t.id, action: 'edit_file', title: 'Write notes.md', kind: 'write', command: '', paths: ['notes.md'], reason: 'The task wants to save its notes.', arguments: {}, diff: { path: 'notes.md', oldText: null, newText: 'hello from QA' } } : null });
+  const pipelineView = () => {
+    const P = state.pipeline; const t0 = Date.now() - 600000; const tests = { passed: true, exitCode: 0, signal: null, timedOut: false, headSha: '2222222cccc4444', durationMs: 5400, tail: '12 passing\n0 failing', truncated: false };
+    const findings = [{ severity: 'minor', file: 'src/login.js', message: 'The new name is easy to confuse with the old one.' }, { severity: 'note', message: 'A short test for the empty password case would help.' }];
+    const audit = { revision: 2, headSha: '2222222cccc4444', overall: 'complete', checks: [{ name: 'tests-measured', status: 'pass' }, { name: 'review-bound', status: 'pass' }, { name: 'nothing-unresolved', status: 'pass' }], writeUp: { summary: 'Every check passes for the reviewed commit.', gaps: [], evidence: [{ source: 'npm test', note: '12 passing' }] } };
+    return { id: 'qa-pipe', status: P.status, stage: null, error: null, createdAt: t0, updatedAt: Date.now() - 20000, task: 'Fix the login bug', branch: 'task/fix-login', capabilities: ['read_repository', 'edit_file', 'execute_command'], steps: [], plan: null, assistantOutput: { text: 'I fixed the check and the tests pass.', truncated: false }, meta: { harness: 'pi', harnessVersion: '0.87.0', protocolVersion: 1, usage: { input: 9000, output: 2100, total: 11100 }, context: { used: 11100, size: 65536, percent: 17 }, commands: 6, failedCommands: 1, messageChunks: 4, limitations: ['The assistant did not report its cost.'] }, identityHash: null,
+      lifecycle: P.status === 'completed' ? 'merged' : 'reviewing', revision: { n: 2, headSha: '2222222cccc4444', planHash: 'hhhhhhhhhhhhhhhhhh', at: t0 + 420000 },
+      stages: [{ from: null, to: 'planned', revision: 1, at: t0 }, { from: 'planned', to: 'implementing', revision: 1, at: t0 + 60000 }, { from: 'implementing', to: 'verifying', revision: 1, at: t0 + 240000 }, { from: 'verifying', to: 'reviewing', revision: 2, at: t0 + 420000 }].concat(P.status === 'completed' ? [{ from: 'reviewing', to: 'merged', revision: 2, at: Date.now() - 20000 }] : []),
+      pipeline: { maxLoops: 3, merge: true, plan: { revision: 1, planHash: 'h', plan: { goal: 'Make the login check reject an empty password.', steps: [{ n: 1, do: 'Add a failing test for the empty password.', done_when: 'The test fails for the right reason.' }, { n: 2, do: 'Change the check so the test passes.', done_when: 'All tests pass.' }], constraints: ['Do not change the database.', 'Keep the change small.'] } },
+        evidence: [{ revision: 1, headSha: '1111111aaaa3333', baseSha: '0000000bbbb2222', planHash: 'hhhhhhhhhhhhhhhhhh', tests: { passed: false, exitCode: 1, signal: null, timedOut: false, headSha: '1111111aaaa3333', durationMs: 3100, tail: '1 failing\n  empty password is accepted', truncated: false }, review: null, completeness: null },
+          { revision: 2, headSha: '2222222cccc4444', baseSha: '0000000bbbb2222', planHash: 'hhhhhhhhhhhhhhhhhh', tests, review: { verdict: 'approve', summary: 'The change does what the plan says.', findings }, completeness: null }], audit },
+      review: { status: 'completed', reviewer: 'planner', baseSha: '0000000bbbb2222', headSha: '2222222cccc4444', verdict: 'approve', summary: 'The change does what the plan says.', findings },
+      result: P.status === 'completed' ? { pipeline: true, accepted: true, tools: 14, allowed: 9, refused: 1, denied: 0, review: { reviewed: true, verdict: 'approve', accepted: true, decision: 'accept', headSha: '2222222cccc4444' } } : null,
+      approval: P.status === 'waiting_approval' ? { id: 'ap-qa-pipe', action: 'review_change', title: 'Accept the change', kind: 'review', command: '', paths: [], reason: '', arguments: { branch: 'task/fix-login', baseSha: '0000000bbbb2222', headSha: '2222222cccc4444', files: ['src/login.js', 'test/login.test.js'] }, diff: null,
+        review: { status: 'completed', reviewer: 'planner', baseSha: '0000000bbbb2222', headSha: '2222222cccc4444', verdict: 'approve', summary: 'The change does what the plan says.', findings }, verdict: { verdict: 'approve', summary: 'The change does what the plan says.', findings: 2 }, audit, evidence: { revision: 2, headSha: '2222222cccc4444', planHash: 'hhhhhhhhhhhhhhhhhh', tests, completeness: null }, merge: { into: 'main', from: 'task/fix-login', to: '2222222cccc4444' }, mergeWithheld: null } : null };
+  };
+  if (p === '/api/projects/proj-qa1/code' && req.method === 'GET') return CODE_ON ? json(CODE_STATE()) : json({ error: 'Not found.' }, 404);
+  if (p === '/api/projects/proj-qa1/code' && req.method === 'POST') {
+    if (!CODE_ON) return json({ error: 'Not found.' }, 404);
+    const id = `qa-tc${state.codeTasks.length + 1}`;
+    state.codeTasks.push({ id, projectId: 'proj-qa1', projectName: 'QA HomeLab', title: String(b.prompt || '').slice(0, 60), status: 'waiting_approval', stage: 'edit', updatedAt: Date.now(), approvalAction: 'edit_file', branch: 'task/qa-synthetic' });
+    return json({ taskId: id, branch: 'task/qa-synthetic' });
+  }
+  if (p === '/api/projects/proj-qa1/code/qa-pipe' && process.env.QA_PIPELINE === '1') {
+    const P = state.pipeline;
+    if (req.method === 'POST' && p.endsWith('/approve')) return json({ ok: true });
+    return json(pipelineView());
+  }
+  if (m = /^\/api\/projects\/proj-qa1\/code\/qa-pipe\/(approve|cancel)$/.exec(p)) {
+    if (m[1] === 'approve') { if (b.approvalId !== 'ap-qa-pipe') return json({ error: 'gone' }, 409); state.decisions.push(b.decision); state.pipeline.status = b.decision === 'approve' ? 'completed' : 'cancelled'; return json({ ok: true }); }
+    state.pipeline.status = 'cancelled'; return json(pipelineView());
+  }
   const codeTask = /^\/api\/projects\/([^/]+)\/code\/([^/]+)(?:\/(approve|cancel))?$/.exec(p);
   if (codeTask) {
     const t = state.codeTasks.find((x) => x.id === codeTask[2]);
     if (!t) return json({ error: 'not found' }, 404);
-    if (codeTask[3] === 'approve') { if (b.approvalId !== 'ap-' + t.id) return json({ error: 'gone' }, 409); state.decisions.push(b.decision); t.status = b.decision === 'deny' ? 'running' : 'running'; t.approvalAction = null; return json({ ok: true }); }
-    if (codeTask[3] === 'cancel') { state.codeTasks = state.codeTasks.filter((x) => x.id !== t.id); return json({ id: t.id, status: 'cancelled' }); }
-    return json({ id: t.id, status: t.status, steps: [], capabilities: [], plan: null, result: null, approval: t.status === 'waiting_approval' ? { id: 'ap-' + t.id, action: 'write', title: 'Write notes.md', kind: 'write', command: '', paths: ['notes.md'], reason: 'The task wants to save its notes.', arguments: {}, diff: { path: 'notes.md', oldText: null, newText: 'hello from QA' } } : null });
+    if (codeTask[3] === 'approve') { if (b.approvalId !== 'ap-' + t.id) return json({ error: 'gone' }, 409); state.decisions.push(b.decision); t.status = t.id.startsWith('qa-tc') ? 'completed' : 'running'; t.stage = null; t.approvalAction = null; return json({ ok: true }); }
+    if (codeTask[3] === 'cancel') { if (t.id.startsWith('qa-tc')) { t.status = 'cancelled'; t.stage = null; return json({ id: t.id, status: 'cancelled', steps: [], capabilities: [], approval: null }); } state.codeTasks = state.codeTasks.filter((x) => x.id !== t.id); return json({ id: t.id, status: 'cancelled' }); }
+    return json(codeTaskView(t));
   }
   if (p === '/api/stats') return json({ up: true, tokensPerSecond: 38.5, timeToFirstToken: 0.4, inputTokens: 120, outputTokens: 46, inputTokensTotal: 1200, outputTokensTotal: 460, requestCount: state.chatCalls, cpuPercent: 12, gpuPercent: 63, vramGb: 17.9, memoryGb: 21.4 });
   if (p === '/api/code/active') return json({ tasks: state.codeTasks, total: state.codeTasks.length });
-  if (p === '/api/models/installed') return json([
-    { name: 'Synthetic-27B', sizeGB: 17.1, loaded: true, labels: [], maxContext: 131072, suggested: true, mtp: { supported: true, enabled: false, reason: '' } },
-    { name: 'Synthetic-Flash', sizeGB: 9.4, loaded: false, labels: [], maxContext: 65536, suggested: false },
-  ]);
-  if (p === '/api/models/load') return json({ ok: true });
+  if (p === '/api/models/installed') return json(process.env.QA_NOMODEL === '1' ? [] : state.models);
+  if (p === '/api/models/load' || p === '/api/models/unload') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
+    if (process.env.QA_FAIL_MODELS === '1') return json({ error: 'boom' }, 500);
+    const mdl = state.models.find((x) => x.name === b.name);
+    if (!mdl) return json({ error: 'No such model.' }, 404);
+    if (p.endsWith('/unload') && process.env.QA_BUSY_UNLOAD === '1' && !b.force && mdl.name === 'Synthetic-27B') return json({ error: 'busy', code: 'model_in_use', canForce: true }, 409);
+    await new Promise((r) => setTimeout(r, 400));
+    mdl.loaded = p.endsWith('/load');
+    return json({ ok: true });
+  }
+  if (p === '/api/models/delete' && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
+    if (process.env.QA_FAIL_MODELS === '1') return json({ error: 'boom' }, 500);
+    const mdl = state.models.find((x) => x.name === b.name);
+    if (!mdl) return json({ error: 'No such model.' }, 404);
+    if (mdl.sidecarProtected && process.env.QA_RELEASE === '1' && (state.releaseRefusals += 1) > 6) { state.models = state.models.filter((x) => x !== mdl); return json({ ok: true, rolesCleared: [] }); }
+    if (mdl.sidecarProtected) return json({ error: 'in use', errorId: 'modelInUse' }, 409);
+    state.models = state.models.filter((x) => x !== mdl);
+    return json({ ok: true, rolesCleared: mdl.name === 'Synthetic-Flash' ? ['fast'] : [] });
+  }
+  if (p === '/api/model-manager/models' && req.method === 'GET') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
+    return json({ models: [], unregistered: [] });
+  }
+  if (p === '/api/models/assignments' && req.method === 'GET') return process.env.QA_RELEASE === '1' ? json({ admin: true, services: [{ id: 'embedding', model: 'Synthetic-Other', state: 'ready', canChange: true, managed: true }, { id: 'reranker', model: null, state: 'off', canChange: true }] }) : json({ error: 'Not found.' }, 404);
+  if (p === '/api/models/prune-missing' && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
+    const gone = state.models.filter((x) => x.missingFile).map((x) => x.name);
+    state.models = state.models.filter((x) => !x.missingFile);
+    return json({ removed: gone, kept: [] });
+  }
+  if (p === '/api/models/inference-budget') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
+    if (req.method === 'PUT') { const v = Number(b.budgetGib); if (!(v >= state.inferenceBudget.minGib && v <= state.inferenceBudget.maxGib)) return json({ error: 'bad', errorId: 'invalidBudget', minGib: state.inferenceBudget.minGib, maxGib: state.inferenceBudget.maxGib }, 400); if (process.env.QA_FAIL_MODELS === '1') return json({ error: 'boom' }, 500); state.inferenceBudget = { ...state.inferenceBudget, budgetGib: v, source: 'admin' }; return json({ ok: true }); }
+    return json(state.inferenceBudget);
+  }
+  if (p === '/api/models/idle-unload') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
+    if (req.method === 'PUT') { state.idleUnload = { ...state.idleUnload, seconds: b.seconds === null ? state.idleUnload.defaultSeconds : Number(b.seconds), source: b.seconds === null ? 'default' : 'setting', applied: false }; return json({ applied: false, apply: { state: 'pending' } }); }
+    return json(state.idleUnload);
+  }
+  if (p === '/api/models/presets/reload' && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
+    const resident = state.models.filter((x) => x.loaded && !x.sidecarProtected).map((x) => x.name);
+    if (!b.unload && resident.length) return json({ loaded: resident }, 409);
+    if (b.unload) state.models.forEach((x) => { if (!x.sidecarProtected) x.loaded = false; });
+    state.idleUnload.applied = true;
+    return json({ unloaded: b.unload ? resident : [] });
+  }
   if (p === '/api/reasoning-settings') { if (req.method === 'PUT') state.reasoningDefault = b.default; return json({ default: state.reasoningDefault, effort: 'default', mode: 'real', admin: true }); }
   if (p === '/api/routing-default') { if (req.method === 'PUT') state.routingDefault = b.routing; return json({ routing: state.routingDefault, updated: 0 }); }
   if (p === '/api/sampling-settings') { if (req.method === 'PUT') state.sampling = b.enabled; return json({ enabled: state.sampling, admin: true }); }
-  if (p === '/api/auto-roles') return json({ configured: true, roles: { fast: 'Synthetic-Flash', smart: 'Synthetic-27B' } });
+  if (p === '/api/auto-roles') return json({ configured: true, roles: { fast: 'Synthetic-Flash', smart: 'Synthetic-27B' }, machineModels: [{ model: 'Synthetic-70B-Remote', machine: { id: 'qa-m1', name: 'Garage box' }, roles: ['smart'] }] });
   if (p === '/api/routing-mode') return json({ enabled: true, mode: 'local', storedMode: 'local', whenSensitive: 'ask', allowed: ['local', 'hybrid', 'cloud'], admin: true });
   if (p === '/api/chat-framing/preferences') return json({ autoAccept: false, keepReasoningTraces: true });
+  if (p === '/api/chat-framing/suggest' && req.method === 'POST') return process.env.QA_FRAMING === '1' ? json({ frame: { projectId: 'proj-qa1', kind: 'question', tags: ['homelab', 'shares'], links: ['qa-c1'], confirmed: false, source: 'suggested' } }) : json({ frame: null });
+  if ((m = /^\/api\/chats\/([^/]+)\/context-window$/.exec(p))) return json({ meter: { historyCount: 2, model: 'Synthetic-27B', limit: 10000, limitSource: 'Configured backend context', used: state.ctxUsed, reserve: 1000, safety: 500, threshold: 8000, parts: [{ name: 'Messages & summary', tokens: Math.max(0, state.ctxUsed - 1100) }, { name: 'Instructions, memory & sources', tokens: 900 }, { name: 'Tools', tokens: 200 }], compactedAt: null, covered: 0, updatedAt: Date.now() } });
+  if ((m = /^\/api\/projects\/([^/]+)\/instruction-skills\/manifests$/.exec(p))) return process.env.QA_SKILLS === '1' && m[1] === 'proj-qa1' ? json({ schemaVersion: 1, skills: [{ schemaVersion: 1, id: 'skill_' + 'a'.repeat(32), status: 'enabled', resolvable: true, version: 'b'.repeat(64), name: 'Meal planner', versionLabel: '2', file: 'SKILL.md' }] }) : json({ schemaVersion: 1, skills: [] });
   if (p === '/api/chat-vault-mirror/preferences') return json({ enabled: false, available: true });
-  if (p === '/api/integrations/storage') return json({ kind: 'nextcloud', baseUrl: 'https://qa.invalid', username: 'qa', corpusRoot: 'QA' });
-  if (p === '/api/providers/chatgpt') return json({ state: 'disconnected' });
-  if (p === '/api/providers') return json({ providers: [{ id: 'qa-prov', label: 'QA endpoint', baseUrl: 'http://qa.invalid/v1', defaultModel: 'qa-model' }] });
+  // G9/G10/G12 (see the state above). Every write refuses with 500 when QA_FAIL_CONNECT=1, so the failure sentences can be seen.
+  const failWrite = process.env.QA_FAIL_CONNECT === '1' && req.method !== 'GET';
+  if (p === '/api/connectors') {
+    if (state.drive.state === 'pending' && Date.now() - state.drive.connectAt > 5000) state.drive = { ...state.drive, state: 'connected', email: 'qa.tester@gmail.com', userCode: undefined };
+    const drive = { ...state.drive, backup: USER.role === 'admin' && state.drive.state === 'connected' ? state.drive.backup : null };
+    return json({ connectors: [drive, { id: 'nextcloud', state: 'connected', account: 'qa', baseUrl: 'https://cloud.qa.invalid/remote.php/dav', boxes: [{ id: 'nextcloud-files', label: 'Nextcloud files', toolCount: 3 }], tools: state.ncTools }] });
+  }
+  if (p === '/api/connectors/gdrive/connect' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 500); state.drive = { ...state.drive, state: 'pending', connectAt: Date.now(), userCode: 'QA-GDRV-4821', verificationUrl: 'https://www.google.com/device' }; return json(state.drive); }
+  if (p === '/api/connectors/gdrive/disconnect' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 500); state.drive = { ...state.drive, state: 'disconnected', email: null, userCode: undefined }; return json(state.drive); }
+  if (p === '/api/connectors/gdrive/policy' && req.method === 'PUT') { if (failWrite) return json({ error: 'boom' }, 500); state.drive.tools = state.drive.tools.map((t) => (b.tools.includes(t.name) ? { ...t, mode: b.mode } : t)); return json(state.drive); }
+  if (p === '/api/connectors/gdrive/backup-copy' && req.method === 'PUT') { if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403); state.drive.backup = { ...state.drive.backup, copyEnabled: !!b.enabled }; return json(state.drive); }
+  if (p === '/api/connectors/nextcloud/policy' && req.method === 'PUT') { if (failWrite) return json({ error: 'boom' }, 500); state.ncTools = state.ncTools.map((t) => (b.tools.includes(t.name) ? { ...t, mode: b.mode } : t)); return json({ id: 'nextcloud', state: 'connected', account: 'qa', baseUrl: 'https://cloud.qa.invalid/remote.php/dav', boxes: [], tools: state.ncTools }); }
+  if (p === '/api/integrations/storage' && req.method === 'PUT') { if (failWrite) return json({ error: 'boom' }, 500); state.storage = { kind: b.kind || 'local', baseUrl: b.baseUrl || '', username: b.username || '', corpusRoot: b.corpusRoot || '', secretConfigured: !!b.secret || state.storage.secretConfigured }; return json(state.storage); }
+  if (p === '/api/integrations/storage/test' && req.method === 'POST') return failWrite ? json({ error: 'boom' }, 500) : json({ ok: true });
+  if (p === '/api/integrations/storage/nextcloud/start' && req.method === 'POST') { if (failWrite) return json({ error: 'boom', code: 'nextcloudUnreachable', reason: 'timeout' }, 400); state.ncPolls = 0; return json({ flowId: 'qa-flow-1', loginUrl: 'https://cloud.qa.invalid/index.php/login/v2/flow/qa', expiresAt: Date.now() + 600000 }); }
+  if (p === '/api/integrations/storage/nextcloud/poll' && req.method === 'POST') {
+    if (++state.ncPolls < 3) { res.writeHead(202, { 'content-type': 'application/json' }); return res.end('{}'); }
+    state.storage = { kind: 'nextcloud', baseUrl: 'https://cloud.qa.invalid/remote.php/dav', username: 'qa', corpusRoot: b.corpusRoot || 'Cowork/Diary', secretConfigured: true };
+    return json(state.storage);
+  }
+  if (p === '/api/integrations/storage/nextcloud/cancel' && req.method === 'POST') return json({ cancelled: true });
+  if (p === '/api/integrations/storage') return json(state.storage);
+  if (p === '/api/providers/test' && req.method === 'POST') return failWrite ? json({ error: 'boom' }, 400) : json({ ok: true, models: ['qa-model'] });
+  if (p === '/api/providers/chatgpt/models') return json({ models: ['qa-gpt-a', 'qa-gpt-b'] });
+  if (p === '/api/providers/chatgpt/device' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 502); state.chatgpt.polls = 0; return json({ loginId: 'qa-login-1', userCode: 'QA-CHATGPT-1234', verificationUrl: 'https://auth.openai.com/codex/device', interval: 1, expiresAt: Date.now() + 600000 }); }
+  if (p === '/api/providers/chatgpt/device/poll' && req.method === 'POST') { if (++state.chatgpt.polls < 3) return json({ state: 'pending', interval: 1 }); state.chatgpt = { state: 'connected', account: { email: 'qa.tester@example.com', plan: 'Plus' }, polls: 0 }; return json({ state: 'connected' }); }
+  if (p === '/api/providers/chatgpt/device/cancel' && req.method === 'POST') return json({ ok: true });
+  if (p === '/api/providers/chatgpt' && req.method === 'DELETE') { state.chatgpt = { state: 'disconnected', polls: 0 }; return json({ ok: true }); }
+  if (p === '/api/providers/chatgpt') return json({ state: state.chatgpt.state, account: state.chatgpt.account });
+  if ((m = /^\/api\/providers\/([^/]+)$/.exec(p)) && req.method === 'DELETE') { state.providers = state.providers.filter((x) => x.id !== m[1]); return json({ ok: true }); }
+  if ((m = /^\/api\/providers\/([^/]+)$/.exec(p)) && req.method === 'PUT') { state.providers = state.providers.map((x) => (x.id === m[1] ? { ...x, label: b.label, baseUrl: b.baseUrl, defaultModel: b.defaultModel } : x)); return json(state.providers.find((x) => x.id === m[1])); }
+  if (p === '/api/providers' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 500); const row = { id: `qa-prov-${state.providers.length + 1}`, label: b.label, baseUrl: b.baseUrl, defaultModel: b.defaultModel || '', shared: !!b.shared, apiKeyMasked: b.apiKey ? 'sk-…new1' : null }; state.providers = [...state.providers, row]; return json(row); }
+  if (p === '/api/providers') return json({ providers: process.env.QA_CHATGPT === '1' ? [...state.providers, { id: 'qa-gpt', label: 'ChatGPT', baseUrl: 'https://chatgpt.invalid', kind: 'chatgpt-oauth' }] : state.providers });
+  // ── H1 Spaces and H2 Coworkers (QA_SPACES / QA_COWORKERS: off = 404 like an older server, fail = 500) ──────────────────────────────────────────────
+  const SP = state.spaces, CW = state.specialists;
+  const pageRow = (pg) => ({ id: pg.id, title: pg.title, version: pg.version, bytes: Buffer.byteLength(pg.content), createdAt: pg.createdAt, updatedAt: pg.updatedAt, savedBy: pg.savedBy });
+  const stale = (version) => json({ error: 'This page changed somewhere else.', code: 'stale_revision', version }, 409);
+  if (p === '/api/qa-spaces' && req.method === 'POST') {
+    if (b.failNext !== undefined) SP.failNext = b.failNext;
+    if (b.externalEdit) { const pg = (SP.pages[b.externalEdit.space] || []).find((x) => x.id === b.externalEdit.page); if (pg) { SP.counter += 1; pg.version = `v${SP.counter}`; if (b.externalEdit.title !== undefined) pg.title = b.externalEdit.title; if (b.externalEdit.content !== undefined) pg.content = b.externalEdit.content; pg.updatedAt = Date.now(); pg.savedBy = 'you'; } }
+    if (b.deletePage) SP.pages[b.deletePage.space] = (SP.pages[b.deletePage.space] || []).filter((x) => x.id !== b.deletePage.page);
+    return json({ ok: true });
+  }
+  if (p === '/api/spaces' || p.startsWith('/api/spaces/')) {
+    if (process.env.QA_SPACES === 'off') return json({ error: 'not found' }, 404);
+    if (process.env.QA_SPACES === 'fail') return json({ error: 'boom' }, 500);
+    if (p === '/api/spaces' && req.method === 'GET') return json({ revision: SP.revision, spaces: SP.list });
+    if (p === '/api/spaces' && req.method === 'POST') {
+      const name = String(b.name || '').trim();
+      if (!name || [...name].length > 80) return json({ error: 'bad name', code: 'bad_name' }, 400);
+      SP.revision += 1; const space = { id: `sp-${SP.counter += 1}`, name, createdAt: Date.now(), updatedAt: Date.now() };
+      SP.list.push(space); SP.pages[space.id] = []; return json({ revision: SP.revision, space }, 201);
+    }
+    let sm = /^\/api\/spaces\/([^/]+)$/.exec(p);
+    if (sm) {
+      const space = SP.list.find((x) => x.id === sm[1]);
+      if (!space) return json({ error: 'not found', code: 'not_found' }, 404);
+      if (b.revision !== undefined && b.revision !== SP.revision) return json({ error: 'stale', code: 'stale_revision', revision: SP.revision }, 409);
+      if (req.method === 'PATCH') { space.name = String(b.name || '').trim() || space.name; space.updatedAt = Date.now(); SP.revision += 1; return json({ revision: SP.revision, space }); }
+      if (req.method === 'DELETE') {
+        if ((SP.pages[space.id] || []).length && !b.withPages) return json({ error: 'not empty', code: 'space_not_empty' }, 409);
+        SP.list = SP.list.filter((x) => x.id !== space.id); delete SP.pages[space.id]; SP.revision += 1; return json({ revision: SP.revision });
+      }
+    }
+    sm = /^\/api\/spaces\/([^/]+)\/pages$/.exec(p);
+    if (sm) {
+      if (!SP.list.find((x) => x.id === sm[1])) return json({ error: 'not found', code: 'not_found' }, 404);
+      const pages = SP.pages[sm[1]] || [];
+      if (req.method === 'GET') {
+        const q = (url.searchParams.get('q') || '').toLowerCase(), limit = Number(url.searchParams.get('limit') || 100);
+        const hits = pages.filter((x) => !q || x.title.toLowerCase().includes(q) || x.content.toLowerCase().includes(q)).sort((a, c) => c.updatedAt - a.updatedAt);
+        return json({ pages: hits.slice(0, limit).map(pageRow), truncated: hits.length > limit });
+      }
+      if (req.method === 'POST') {
+        const pg = { id: `pg-${SP.counter += 1}`, title: String(b.title || 'Untitled page'), content: String(b.content || ''), version: `v${SP.counter}`, savedBy: 'you', createdAt: Date.now(), updatedAt: Date.now() };
+        pages.push(pg); SP.pages[sm[1]] = pages; return json({ page: pageRow(pg) }, 201);
+      }
+    }
+    sm = /^\/api\/spaces\/([^/]+)\/pages\/([^/]+)$/.exec(p);
+    if (sm) {
+      const pages = SP.pages[sm[1]] || [], pg = pages.find((x) => x.id === sm[2]);
+      if (!pg) return json({ error: 'not found', code: 'not_found' }, 404);
+      if (req.method === 'GET') return json({ page: pageRow(pg), content: pg.content });
+      if (req.method === 'DELETE') { SP.pages[sm[1]] = pages.filter((x) => x.id !== pg.id); return json({ ok: true }); }
+      if (req.method === 'PUT') {
+        const fail = SP.failNext; SP.failNext = null;
+        if (fail === 'save') return json({ error: 'boom' }, 500);
+        if (fail === 'save-409') { SP.counter += 1; pg.version = `v${SP.counter}`; pg.content = 'Written somewhere else while you were typing.'; return stale(pg.version); }
+        if (b.version !== pg.version) return stale(pg.version);
+        if (Buffer.byteLength(String(b.content || '')) > 512 * 1024) return json({ error: 'too large', code: 'page_too_large' }, 413);
+        SP.counter += 1; pg.title = String(b.title); pg.content = String(b.content); pg.version = `v${SP.counter}`; pg.updatedAt = Date.now(); pg.savedBy = 'you';
+        return json({ page: pageRow(pg), changed: true });
+      }
+    }
+    return json({ error: 'not found' }, 404);
+  }
+  if (p === '/api/specialists' || p.startsWith('/api/specialists/')) {
+    if (process.env.QA_COWORKERS === 'off') return json({ error: 'not found' }, 404);
+    if (process.env.QA_COWORKERS === 'fail') return json({ error: 'boom' }, 500);
+    if (p === '/api/specialists' && req.method === 'GET') return json({ revision: CW.revision, specialists: CW.list });
+    if (p === '/api/specialists' && req.method === 'POST') {
+      const name = String(b.name || '').trim();
+      if (!name) return json({ error: 'bad name', code: 'bad_name' }, 400);
+      CW.revision += 1; SP.counter += 1;
+      const id = `cw-${SP.counter}`, projectId = `proj-${id}`;
+      state.projects.push({ id: projectId, name: `${name} (coworker)`, goal: '', instructions: String(b.brief || ''), memories: [], files: [], routing: 'auto', chats: [] });
+      const specialist = { id, name, glyph: String(b.glyph || ''), tint: String(b.tint || ''), brief: String(b.brief || ''), projectId, chatId: null, spaces: b.spaces || [], defaultSpace: b.defaultSpace || null, toolboxes: [], createdAt: Date.now(), updatedAt: Date.now() };
+      CW.list.push(specialist); return json({ revision: CW.revision, specialist }, 201);
+    }
+    const cm = /^\/api\/specialists\/([^/]+)$/.exec(p);
+    if (cm) {
+      const cw = CW.list.find((x) => x.id === cm[1]);
+      if (!cw) return json({ error: 'not found', code: 'not_found' }, 404);
+      if (req.method === 'GET') return json({ revision: CW.revision, specialist: cw });
+      if (b.revision !== undefined && b.revision !== CW.revision) return json({ error: 'stale', code: 'stale_revision', revision: CW.revision }, 409);
+      if (req.method === 'PATCH') { const { revision: _r, ...changes } = b; Object.assign(cw, changes, { updatedAt: Date.now() }); CW.revision += 1; return json({ revision: CW.revision, specialist: cw }); }
+      if (req.method === 'DELETE') { CW.list = CW.list.filter((x) => x.id !== cw.id); CW.revision += 1; return json({ revision: CW.revision }); }
+    }
+    return json({ error: 'not found' }, 404);
+  }
+  if (p === '/api/toolboxes' && req.method === 'GET') return json({ toolboxes: [{ id: 'web-search', label: 'Web search', description: 'Search the web', source: 'builtin', inApp: true, toolCount: 1, estTokens: 200 }, { id: 'nextcloud-files', label: 'Nextcloud files', description: 'Read and write files', source: 'builtin', inApp: true, toolCount: 3, estTokens: 600 }], mcp: { enabled: false } });
+  // E5 storage health and the old-Diary copy (synthetic). down: the status read and every Diary write answer 503.
+  if (p === '/api/diary/storage-status' && req.method === 'GET') {
+    const ds = state.diaryStorage;
+    if (ds.health === 'down') return json({ error: 'The Diary storage is down.', code: 'diaryUnavailable' }, 503);
+    if (ds.health === 'slow') await new Promise((r) => setTimeout(r, 3500));
+    return json({ mode: ds.mode, backup: ds.health === 'backup-failed' ? 'failed' : ds.backup, lastBackedUp: ds.mode === 'managed' ? Math.floor((Date.now() - 3600000) / 1000) : null });
+  }
+  if (p === '/api/diary/storage-import' && req.method === 'POST') {
+    const ds = state.diaryStorage;
+    if (ds.mode !== 'legacy') return json({ error: 'This Diary already lives in Noevia.' }, 409);
+    const files = [{ path: 'Entries/2026-11-20.md', bytes: 120, sha256: 'a' }, { path: 'Entries/2026-10-31.md', bytes: 95, sha256: 'b' }, { path: 'MEMORY.md', bytes: 300, sha256: 'c' }];
+    if (!b.fingerprint) return json({ fingerprint: 'qa-fp-1', fileCount: files.length, bytes: files.reduce((n, f) => n + f.bytes, 0), files });
+    if (b.fingerprint !== 'qa-fp-1') return json({ error: 'The files changed since you looked. Look again.' }, 409);
+    ds.importCalls += 1; ds.mode = 'managed'; state.storage = { ...state.storage, kind: 'nextcloud' };
+    return json({ ok: true, fileCount: files.length });
+  }
+  // E7 Diary connectors and E4 the Diary's extra attachments (synthetic). A connector's credential comes back once, on creation.
+  if (p === '/api/profile/diary-connectors' && req.method === 'GET') return json({ connectors: state.diaryConnectors });
+  if (p === '/api/profile/diary-connectors' && req.method === 'POST') {
+    const c = { id: `dc-${++state.diaryConnectorSeq}`, name: String(b.name || '').slice(0, 80), createdAt: Date.now() };
+    state.diaryConnectors.push(c);
+    return json({ id: c.id, token: 'qa-connector-credential-5x9k2m7q' });
+  }
+  if ((dm = /^\/api\/profile\/diary-connectors\/([^/]+)$/.exec(p)) && req.method === 'DELETE') { state.diaryConnectors = state.diaryConnectors.filter((c) => c.id !== dm[1]); return json({ ok: true }); }
+  if (p === '/api/diary/context' && req.method === 'GET') return json({ project: state.diaryExtras });
+  if (p === '/api/diary/context' && req.method === 'POST') {
+    state.diaryExtras = state.diaryExtras || { id: 'diary-extras', name: 'Diary extras', goal: '', instructions: '', memories: [], routing: 'auto', toolboxes: ['core'], projectFolder: 'Cowork/Diary extras',
+      files: [{ name: 'Cowork/Diary extras/reading-notes.md', source: 'upload', attachment: { id: 'a1', bytes: 900, group: 'Text', state: 'extracted' } }] };
+    return json({ project: state.diaryExtras });
+  }
+  if ((dm = /^\/api\/projects\/diary-extras\/files$/.exec(p)) && req.method === 'DELETE' && state.diaryExtras) { state.diaryExtras.files = state.diaryExtras.files.filter((f) => f.name !== b.path); return json({ ok: true }); }
+  // E6 the Diary's files: a tree (one folder per read), Trash with Restore, whole-Diary ZIP export and ZIP import into a new folder (synthetic).
+  if (p === '/api/diary/files' && req.method === 'GET') {
+    const dir = url.searchParams.get('path') || '';
+    const prefix = dir ? `${dir}/` : '';
+    const seen = new Map();
+    for (const f of Object.keys(state.diary.files)) {
+      if (!f.startsWith(prefix)) continue;
+      const rest = f.slice(prefix.length), slash = rest.indexOf('/');
+      if (slash === -1) seen.set(f, { path: f, name: rest, isDir: false });
+      else seen.set(prefix + rest.slice(0, slash), { path: prefix + rest.slice(0, slash), name: rest.slice(0, slash), isDir: true });
+    }
+    if (state.diaryStorage.health === 'down') return json({ error: 'The Diary storage is down.', code: 'diaryUnavailable' }, 503);
+    return json({ files: [...seen.values()] });
+  }
+  if (p === '/api/diary/workspace-trash' && req.method === 'GET') return json({ records: state.diary.trash.map(({ content: _c, ...r }) => r), next: null });
+  if (p === '/api/diary/workspace-trash' && req.method === 'POST') {
+    if (state.diaryStorage.mode !== 'managed') return json({ error: 'Trash is only available for Noevia’s own storage.' }, 409);
+    if (b.action === 'trash') {
+      if (/^Entries\/\d{4}-\d{2}-\d{2}\.md$|^INDEX\.md$/.test(b.path || '')) return json({ error: 'Diary capture files and the Diary index cannot be moved to Trash.' }, 409);
+      const f = state.diary.files[b.path];
+      if (!f || f.version !== b.version) return json({ error: 'That file changed. Open it again before moving it to Trash.' }, 409);
+      delete state.diary.files[b.path];
+      const rec = { id: b.id, path: b.path, version: b.version, state: 'trashed', trashedAt: Math.floor(Date.now() / 1000) };
+      if (!state.diary.trash.some((r) => r.id === b.id)) state.diary.trash.push({ ...rec, content: f.content });
+      return json(rec);
+    }
+    if (b.action === 'restore') {
+      const rec = state.diary.trash.find((r) => r.id === b.id);
+      if (!rec) return json({ error: 'That item is not in the Trash.' }, 404);
+      if (state.diary.files[rec.path]) return json({ error: 'A file is already at the original path, so it cannot be restored.' }, 409);
+      state.diary.counter += 1;
+      state.diary.files[rec.path] = { content: rec.content, version: `v${state.diary.counter}` };
+      rec.state = 'restored';
+      return json({ id: rec.id, path: rec.path, version: rec.version, state: 'restored', trashedAt: rec.trashedAt });
+    }
+  }
+  if (p === '/api/diary/workspace-export' && req.method === 'GET') { res.writeHead(200, { 'content-type': 'application/zip' }); return res.end(zipStored('Garden plan.md', state.diary.files['Garden plan.md'].content)); }
+  if (p === '/api/diary/workspace-import' && req.method === 'POST') {
+    if (state.diaryStorage.mode !== 'managed') return json({ error: 'Import is only available for Noevia’s own storage.' }, 409);
+    const name = String(url.searchParams.get('name') || '').trim();
+    const taken = Object.keys(state.diary.files).some((f) => f.startsWith(`Imports/${name}/`));
+    if (url.searchParams.get('action') === 'apply') {
+      if (taken) return json({ error: 'That folder name is already taken.' }, 409);
+      state.diary.counter += 1;
+      state.diary.files[`Imports/${name}/Imported note.md`] = { content: '# Imported note\n\nSynthetic.\n', version: `v${state.diary.counter}` };
+      return json({ fileCount: 1, destination: `Imports/${name}` });
+    }
+    return json({ fingerprint: 'qa-zip-1', destination: `Imports/${name}`, fileCount: 1, bytes: 120, files: ['Imported note.md'], directories: [], conflicts: taken ? [`Imports/${name}`] : [], duplicates: [] });
+  }
+  if (p === '/api/diary/source' && req.method === 'GET') {
+    const ids = [...new Set(Object.keys(state.diary.files).map((f) => /^Entries\/(\d{4}-\d{2})-\d{2}\.md$/.exec(f)).filter(Boolean).map((m) => m[1]))].sort().reverse();
+    return json({ source: 'synthetic', months: ids.map((id) => ({ id, label: new Date(`${id}-01T12:00:00`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) })) });
+  }
+  if (p === '/api/diary/today' && req.method === 'GET') {
+    const month = url.searchParams.get('month') || '';
+    const todayLog = Object.keys(state.diary.files).filter((f) => f.startsWith(`Entries/${month}-`)).sort().map((f) => state.diary.files[f].content).join('\n');
+    return json({ todayLog, standing: '' });
+  }
+  if (p === '/api/diary/file' && req.method === 'POST') {
+    const f = state.diary.files[b.path];
+    return json({ path: b.path, content: f ? f.content : null, version: f ? f.version : null });
+  }
+  if (p === '/api/diary/file' && req.method === 'PUT') {
+    const fail = state.diary.failNext || (state.diaryStorage.health === 'down' ? 'unavailable' : null); state.diary.failNext = null;
+    if (fail === 'unavailable') return json({ error: 'The Diary is down.', code: 'diaryUnavailable', saved: false }, 503);
+    if (fail === 'unavailable-unsure') return json({ error: 'The Diary is down.', code: 'diaryUnavailable' }, 503);
+    if (fail === 'storage-login') return json({ error: 'rejected', code: 'storageLoginRejected' }, 424);
+    const cur = state.diary.files[b.path];
+    if ((cur ? cur.version : null) !== (b.version ?? null)) return json({ error: `${b.path} changed. Compare the stored version before saving.` }, 409);
+    state.diary.counter += 1;
+    state.diary.files[b.path] = { content: String(b.content ?? ''), version: `v${state.diary.counter}` };
+    return json({ path: b.path, content: state.diary.files[b.path].content, version: state.diary.files[b.path].version });
+  }
+  if (p === '/api/qa-diary' && req.method === 'POST') {
+    if (b.failNext !== undefined) state.diary.failNext = b.failNext;
+    if (b.storage !== undefined) { const h = b.storage; state.diaryStorage.health = ['down', 'slow', 'backup-failed'].includes(h) ? h : 'ok'; if (h === 'legacy') { state.diaryStorage.mode = 'legacy'; state.storage = { ...state.storage, kind: 'local' }; } else if (h === 'ok') state.diaryStorage.mode = 'managed'; }
+    if (b.externalEdit) { state.diary.counter += 1; state.diary.files[b.externalEdit.path] = { content: b.externalEdit.content, version: `v${state.diary.counter}` }; }
+    return json({ ok: true });
+  }
   if (p === '/api/qa-agents' && req.method === 'GET') return json({ flags: state.agentsFlags, log: state.agentsLog, now: Date.now() });
   if (p === '/api/qa-agents' && req.method === 'POST') {
     const { addApproval, setPaused, resetLog, releaseBusy, ...flags } = b;

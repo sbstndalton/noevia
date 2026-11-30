@@ -4,7 +4,7 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), ts = require('typescript');
 
-const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/space-page-search.ts'), 'utf8'),
+const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/shared/space-page-search.ts'), 'utf8'),
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 const mod = {};
 new Function('exports', 'require', code)(mod, (m) => { if (m === './spaces-api') return { listSpaces() {}, listPages() {} }; throw new Error('unexpected import ' + m); });

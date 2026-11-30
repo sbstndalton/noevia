@@ -9,6 +9,8 @@ export interface ShellState {
   openHistory: () => void;
   /** Opens Settings, on a category when one is named (e.g. 'Integrations'). */
   openSettings: (category?: string) => void;
+  /** Closes Settings, for a link that leaves it for another place. */
+  closeSettings?: () => void;
   /** Settings → Layout (modular rail order, workspace modules, density). */
   layout: Layout;
   setLayout: (l: Layout) => void;

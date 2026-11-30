@@ -1,10 +1,10 @@
 'use strict';
 // #443: the composer's Manual picker and the "Your models" card disagreed on a model's size by
 // ~7% for the identical file (decimal GB vs binary GiB, both labelled "GB"). This is the one
-// formatter both now go through — see src/model-size.ts for the sourcing rationale.
+// formatter both now go through — see src/shared/model-size.ts for the sourcing rationale.
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), vm = require('node:vm'), ts = require('typescript');
-const code = ts.transpileModule(fs.readFileSync(require('node:path').join(__dirname, '../../src/model-size.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+const code = ts.transpileModule(fs.readFileSync(require('node:path').join(__dirname, '../../src/shared/model-size.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 const exports_ = {}; vm.runInNewContext(code, { exports: exports_ });
 const { roundModelSizeGB: round, bytesToModelSizeGB: bytesToGB, formatModelSizeGB: format } = exports_;
 

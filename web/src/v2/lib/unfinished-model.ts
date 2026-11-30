@@ -16,7 +16,7 @@ export function effectiveShowUnfinished(stored: boolean, isAdmin: boolean): bool
   return stored && isAdmin;
 }
 
-export type SurfaceId = 'chat' | 'agents' | 'projects' | 'diary' | 'engine';
+export type SurfaceId = 'chat' | 'agents' | 'projects' | 'diary' | 'engine' | 'spaces' | 'coworkers';
 
 export interface NavFacts {
   /** The effective switch (stored value and administrator). */
@@ -25,6 +25,10 @@ export interface NavFacts {
   agentsAvailable: boolean;
   isAdmin: boolean;
   diaryEnabled: boolean;
+  /** `/api/spaces` answered with its list for this account (a 404 means this server does not have Spaces). Not behind the unfinished switch: it is a real feature. */
+  spacesAvailable?: boolean;
+  /** Same for `/api/specialists` (Coworkers). */
+  coworkersAvailable?: boolean;
 }
 
 /**
@@ -36,8 +40,17 @@ export function surfaceVisible(surface: SurfaceId, f: NavFacts): boolean {
   switch (surface) {
     case 'agents': return f.unfinished || f.agentsAvailable || f.isAdmin;
     case 'diary': return f.unfinished || f.diaryEnabled;
+    case 'spaces': return f.spacesAvailable === true;
+    case 'coworkers': return f.coworkersAvailable === true;
     default: return true;
   }
+}
+
+const SURFACE_NAMES: [SurfaceId, string][] = [['chat', 'Chat'], ['agents', 'Agents'], ['projects', 'Projects'], ['diary', 'Diary'], ['spaces', 'Spaces'], ['coworkers', 'Coworkers'], ['engine', 'Engine']];
+
+/** The surfaces this person can open, in rail order, as one line ("Chat, Projects, Diary, Engine"): what Settings > Layout lists under Surfaces. */
+export function surfaceListHint(f: NavFacts, nameOf: (id: SurfaceId) => string = (id) => SURFACE_NAMES.find(([s]) => s === id)?.[1] ?? id): string {
+  return SURFACE_NAMES.filter(([id]) => surfaceVisible(id, f)).map(([id]) => nameOf(id)).join(', ');
 }
 
 /** A surface that is hidden (deep link, old bookmark, switch turned off while open) falls back to Chat. */

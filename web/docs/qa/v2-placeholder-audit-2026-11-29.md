@@ -84,7 +84,7 @@ Honesty note: a screen can be partly honest (a `Sample` badge or the `PreviewNot
 |---|---|---|---|---|---|
 | PR1 | Project > "Vault" tab (file tree, editor, Links, Backlinks, Graph, "Inbox 1") | `mock.ts:117`; `Projects.tsx:211-295,343-365,401-427` | 4 sample notes (KV offload, MS02, llama.cpp router, a journal). The editor accepts typing that is kept only in memory. Footer: "Plain Markdown in pages/kv-offload.md. Opens in Logseq or Obsidian too." Inbox badge "1" is a literal. | My project's notes | B2 (no vault route in `api.ts`). The project's real files are on Home > Context |
 | PR2 | Vault > Inbox "Researcher proposes 3 changes": Approve / Reject / Undo | `mock.ts:136`; `Projects.tsx:297-340` | Buttons flip local text "Change approved" | I approved an agent's edit | B2 (S4) + C |
-| PR3 | Project Home > Instructions, Memory, Context cards | `Projects.tsx:147-170` | Read-only. Instructions say "Add them in the classic project page". No add/upload | I can edit these here | A (`POST /api/projects/:id/config` with `instructions`/`memories`, `saveProjectConfig` `api.ts:455`; `uploadProjectFile`, `planFolderImport`) |
+| PR3 | Project Home > Instructions, Memory, Context cards (**closed 2026-11-29: instructions and memory are editable, Context is the Files card with upload, delete and folder import; `ProjectCards.tsx`, `ProjectFiles.tsx`**) | `Projects.tsx:147-170` | Read-only. Instructions say "Add them in the classic project page". No add/upload | I can edit these here | A (`POST /api/projects/:id/config` with `instructions`/`memories`, `saveProjectConfig` `api.ts:455`; `uploadProjectFile`, `planFolderImport`) |
 
 ### Engine
 

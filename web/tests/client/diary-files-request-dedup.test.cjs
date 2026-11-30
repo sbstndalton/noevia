@@ -3,7 +3,7 @@
 // for the Diary root on the same mount — neither effect knows the other already asked. The
 // Playwright job (qa/dup-fetches-456-457-459.cjs) drives a real page load against a synthetic
 // fixture and counts requests, the way the issue describes. This test exercises the same shared
-// cache (`src/request-cache.ts`) the fix reuses, loading the real `src/diary-workspace.ts` module
+// cache (`src/shared/request-cache.ts`) the fix reuses, loading the real `src/shared/diary-workspace.ts` module
 // through Vite's SSR pipeline (same technique tests/client/profile-features-request-dedup.test.cjs uses)
 // with a synthetic `fetch`, so the dedup/invalidation logic is covered by a fast Node test.
 //
@@ -38,7 +38,7 @@ async function withDiaryWorkspace(fn) {
     throw new Error(`unexpected synthetic fetch: ${method} ${url}`);
   };
   try {
-    const workspace = await server.ssrLoadModule('/src/diary-workspace.ts');
+    const workspace = await server.ssrLoadModule('/src/shared/diary-workspace.ts');
     return await fn({ workspace, calls, state });
   } finally {
     delete global.window; delete global.document; delete global.localStorage; delete global.fetch;

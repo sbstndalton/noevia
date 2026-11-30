@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, Check, GripVertical, Monitor, Moon, RotateCcw, Sun } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, ArrowDown, ArrowUp, Check, GripVertical, Monitor, Moon, RotateCcw, Sun } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog';
 import { Switch } from '../components/ui/switch';
@@ -17,13 +17,52 @@ import {
   contrastIssues, parseHex, readPresetColors,
   type Appearance, type CustomColors, type ThemeChoice, type useTheme,
 } from './theme';
-import { AccountPane, AdvancedPane, EnginePane, IntegrationsPane, PrivacyPane } from './SettingsPanes';
+import { Later, lazyNamed } from './lazy';
+
+// Each page of Settings other than Appearance and Layout is fetched when it is first opened.
+const AccountPane = lazyNamed(() => import('./SettingsPanes'), 'AccountPane');
+const AdvancedPane = lazyNamed(() => import('./SettingsPanes'), 'AdvancedPane');
+const EnginePane = lazyNamed(() => import('./SettingsPanes'), 'EnginePane');
+const IntegrationsPane = lazyNamed(() => import('./SettingsPanes'), 'IntegrationsPane');
+const PrivacyPane = lazyNamed(() => import('./SettingsPanes'), 'PrivacyPane');
+const FeaturesPane = lazyNamed(() => import('./AdminPanes'), 'FeaturesPane');
+const MembersPane = lazyNamed(() => import('./AdminPanes'), 'MembersPane');
+const BackupsPane = lazyNamed(() => import('./BackupsPane'), 'BackupsPane');
+const DevicesPane = lazyNamed(() => import('./DevicesPane'), 'DevicesPane');
+const WebAddressPane = lazyNamed(() => import('./WebAddressPane'), 'WebAddressPane');
+const AssistantPane = lazyNamed(() => import('./AssistantPane'), 'AssistantPane');
+const DataPane = lazyNamed(() => import('./DataPane'), 'DataPane');
+const MemoryPane = lazyNamed(() => import('./MemoryPane'), 'MemoryPane');
 import { useSession } from '../data/session';
 import { useShowUnfinished } from '../lib/unfinished';
-import { switchUi } from '../../ui-choice';
+import { surfaceListHint } from '../lib/unfinished-model';
+import { useNavFacts } from './nav-facts';
+import { SETTINGS_ADMIN_ONLY, SETTINGS_PAGE_LIST, searchSettings } from '../lib/settings-search';
+import { Search } from 'lucide-react';
+import { Input } from '../components/ui/input';
+import { LAYOUT_OPTIONS, useLayoutMode } from '../lib/layout-mode';
+import '../i18n/common';
+import '../i18n/shell';
+import '../i18n/settings';
+import { useT, type Translate, type V2Key } from '../i18n';
+import { formatCount, formatFixed } from '../i18n/format';
+import { settingsPageLabel, surfaceLabel } from '../i18n/labels';
 
-const CATEGORIES = ['Appearance', 'Layout', 'Account', 'Integrations', 'Privacy', 'Engine', 'Advanced'] as const;
-const COLOR_LABELS: Record<(typeof CUSTOM_KEYS)[number], string> = { bg: 'Background', surface: 'Surface', text: 'Text', accent: 'Accent' };
+const CATEGORIES = SETTINGS_PAGE_LIST;
+/** Only an administrator is offered these (the panes also render nothing for anyone else). */
+const ADMIN_ONLY = SETTINGS_ADMIN_ONLY;
+const COLOR_KEYS = { bg: 'settings.color.bg', surface: 'settings.color.surface', text: 'settings.color.text', accent: 'settings.color.accent' } as const satisfies Record<(typeof CUSTOM_KEYS)[number], V2Key>;
+/** The contrast checks (theme.ts names them in English) by the key that says them in the interface language. */
+const CONTRAST_KEYS: Record<string, V2Key> = {
+  'Text on background': 'settings.contrast.name.textOnBg', 'Text on surface': 'settings.contrast.name.textOnSurface', 'Muted text': 'settings.contrast.name.muted',
+  'Subtle text': 'settings.contrast.name.subtle', 'Accent on background': 'settings.contrast.name.accentOnBg',
+};
+/** Font choices: a brand name (Inter, Fraunces, JetBrains Mono) is shown as it is; the descriptive ones are translated. */
+const FONT_KEYS: Record<string, V2Key> = {
+  'ui:system': 'settings.font.systemSans', 'ui:geometric': 'settings.font.geometric', 'ui:technical': 'settings.font.technical',
+  'display:editorial': 'settings.font.editorial', 'display:sans': 'settings.font.cleanSans', 'mono:system': 'settings.font.systemMono',
+};
+const fontOptions = <T extends string>(t: Translate, group: string, list: readonly { id: T; label: string }[]) => list.map((o) => ({ id: o.id, label: FONT_KEYS[`${group}:${o.id}`] ? t(FONT_KEYS[`${group}:${o.id}`]) : o.label }));
 
 function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
   return (
@@ -65,13 +104,14 @@ function Segmented<T extends string>({ label, options, value, onChange }: {
 }
 
 function ColorField({ label, value, onChange }: { label: string; value: string; onChange: (hex: string) => void }) {
+  const t = useT();
   const [draft, setDraft] = useState(value);
   useEffect(() => setDraft(value), [value]);
   return (
     <label className="flex items-center gap-3 rounded-lg border border-border bg-surface p-2">
       <input
         type="color"
-        aria-label={`${label} colour`}
+        aria-label={t('settings.color.aria', { label })}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         className="size-8 shrink-0 cursor-pointer rounded-md border border-border bg-transparent p-0"
@@ -79,7 +119,7 @@ function ColorField({ label, value, onChange }: { label: string; value: string; 
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="text-xs text-fg-muted">{label}</span>
         <input
-          aria-label={`${label} hex value`}
+          aria-label={t('settings.color.hexAria', { label })}
           value={draft}
           spellCheck={false}
           onChange={(e) => {
@@ -123,7 +163,22 @@ function PresetCard({ id, label, mode, active, onPick }: { id: string; label: st
   );
 }
 
+/** A5: Automatic, Phone layout or Desktop layout, saved in this browser (the same choice classic keeps). */
+function ScreenLayout() {
+  const t = useT();
+  const { mode, device, set } = useLayoutMode();
+  return (
+    <Section title={t('settings.screen.title')} hint={device === 'mobile' ? t('settings.screen.hintMobile') : t('settings.screen.hintDesktop')}>
+      <Segmented label={t('settings.screen.title')} options={LAYOUT_OPTIONS.map(([id]) => {
+        const label = t(`settings.screen.${id}` as V2Key);
+        return { id, label: id === 'auto' ? t(device === 'mobile' ? 'settings.screen.autoPhone' : 'settings.screen.autoComputer', { label }) : label };
+      })} value={mode} onChange={set} />
+    </Section>
+  );
+}
+
 function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme> }) {
+  const t = useT();
   const { theme, setTheme, appearance, setAppearance, mode } = themeState;
   const set = <K extends keyof Appearance>(key: K, v: Appearance[K]) => setAppearance({ ...appearance, [key]: v });
   const custom = appearance.custom;
@@ -136,12 +191,12 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
 
   return (
     <>
-      <Section title="Mode" hint={custom ? 'Custom colours choose light or dark from your background.' : undefined}>
+      <Section title={t('settings.mode.title')} hint={custom ? t('settings.mode.customHint') : undefined}>
         <div className="grid grid-cols-3 gap-3">
           {([
-            ['system', 'System', Monitor],
-            ['light', 'Light', Sun],
-            ['dark', 'Dark', Moon],
+            ['system', t('common.system'), Monitor],
+            ['light', t('settings.mode.light'), Sun],
+            ['dark', t('settings.mode.dark'), Moon],
           ] as const).map(([id, label, Icon]) => (
             <button
               key={id}
@@ -163,13 +218,15 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
         </div>
       </Section>
 
-      <Section title="Theme" hint="Each preset has a light and a dark version, and follows the mode above.">
+      <ScreenLayout />
+
+      <Section title={t('settings.theme.title')} hint={t('settings.theme.hint')}>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
           {PRESETS.map((p) => (
             <PresetCard
               key={p.id}
               id={p.id}
-              label={p.label}
+              label={t(`settings.preset.${p.id}` as V2Key)}
               mode={mode}
               active={custom === null && appearance.preset === p.id}
               onPick={() => setAppearance({ ...appearance, preset: p.id, custom: null })}
@@ -178,10 +235,10 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
         </div>
       </Section>
 
-      <Section title="Theme Studio" hint="Pick four colours; borders, raised surfaces, secondary text and the glow are derived.">
+      <Section title={t('settings.studio.title')} hint={t('settings.studio.hint')}>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {CUSTOM_KEYS.map((k) => (
-            <ColorField key={k} label={COLOR_LABELS[k]} value={current?.[k] ?? ''} onChange={(hex) => editColor(k, hex)} />
+            <ColorField key={k} label={t(COLOR_KEYS[k])} value={current?.[k] ?? ''} onChange={(hex) => editColor(k, hex)} />
           ))}
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -189,15 +246,15 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
             issues.length ? (
               <span role="status" className="inline-flex items-center gap-1.5 rounded-full border border-warning px-2.5 py-0.5 text-xs text-warning">
                 <AlertTriangle className="size-3.5" strokeWidth={2} />
-                Low contrast: {issues.map((i) => `${i.label.toLowerCase()} ${i.ratio.toFixed(1)}:1 (needs ${i.floor}:1)`).join(' · ')}
+                {t('settings.contrast.low', { issues: issues.map((i) => t('settings.contrast.issue', { name: CONTRAST_KEYS[i.label] ? t(CONTRAST_KEYS[i.label]) : i.label.toLowerCase(), ratio: formatFixed(i.ratio, 1), floor: formatCount(i.floor, t.locale, 1) })).join(' · ') })}
               </span>
             ) : (
               <span role="status" className="inline-flex items-center gap-1.5 rounded-full border border-success px-2.5 py-0.5 text-xs text-success">
-                <Check className="size-3.5" strokeWidth={2} /> Readable contrast
+                <Check className="size-3.5" strokeWidth={2} /> {t('settings.contrast.ok')}
               </span>
             )
           ) : (
-            <span className="text-xs text-fg-subtle">Showing {PRESETS.find((p) => p.id === appearance.preset)?.label}. Change a colour to start a custom theme.</span>
+            <span className="text-xs text-fg-subtle">{t('settings.studio.showing', { preset: t(`settings.preset.${appearance.preset}` as V2Key) })}</span>
           )}
           <button
             type="button"
@@ -205,65 +262,56 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
             onClick={() => set('custom', null)}
             className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-3 text-sm text-fg-muted hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-50"
           >
-            <RotateCcw className="size-3.5" strokeWidth={1.75} /> Reset to preset
+            <RotateCcw className="size-3.5" strokeWidth={1.75} /> {t('settings.studio.reset')}
           </button>
         </div>
       </Section>
 
-      <Section title="Typography">
-        <Segmented label="UI font" options={UI_FONTS} value={appearance.fontUi} onChange={(v) => set('fontUi', v)} />
-        <Segmented label="Display and Diary font" options={DISPLAY_FONTS} value={appearance.fontDisplay} onChange={(v) => set('fontDisplay', v)} />
-        <Segmented label="Code font" options={MONO_FONTS} value={appearance.fontMono} onChange={(v) => set('fontMono', v)} />
+      <Section title={t('settings.type.title')}>
+        <Segmented label={t('settings.type.ui')} options={fontOptions(t, 'ui', UI_FONTS)} value={appearance.fontUi} onChange={(v) => set('fontUi', v)} />
+        <Segmented label={t('settings.type.display')} options={fontOptions(t, 'display', DISPLAY_FONTS)} value={appearance.fontDisplay} onChange={(v) => set('fontDisplay', v)} />
+        <Segmented label={t('settings.type.code')} options={fontOptions(t, 'mono', MONO_FONTS)} value={appearance.fontMono} onChange={(v) => set('fontMono', v)} />
       </Section>
 
-      <Section title="Surface">
-        <Segmented label="Ambient glow" options={AMBIENTS} value={appearance.ambient} onChange={(v) => set('ambient', v)} />
-        <Segmented label="Corner radius" options={RADII} value={appearance.radius} onChange={(v) => set('radius', v)} />
+      <Section title={t('settings.surface.title')}>
+        <Segmented label={t('settings.surface.ambient')} options={AMBIENTS.map((o) => ({ id: o.id, label: o.id === 'off' ? t('common.off') : t(`settings.ambient.${o.id}` as V2Key) }))} value={appearance.ambient} onChange={(v) => set('ambient', v)} />
+        <Segmented label={t('settings.surface.radius')} options={RADII.map((o) => ({ id: o.id, label: t(`settings.radius.${o.id}` as V2Key) }))} value={appearance.radius} onChange={(v) => set('radius', v)} />
       </Section>
 
       <label className="flex min-h-touch cursor-pointer items-center justify-between gap-4 text-sm">
         <span>
-          Reduce motion
-          <span className="block text-xs text-fg-subtle">Follows your system setting until you switch it on</span>
+          {t('settings.motion.title')}
+          <span className="block text-xs text-fg-subtle">{t('settings.motion.hint')}</span>
         </span>
-        <Switch aria-label="Reduce motion" checked={appearance.reduceMotion} onCheckedChange={(v) => set('reduceMotion', v)} />
+        <Switch aria-label={t('settings.motion.title')} checked={appearance.reduceMotion} onCheckedChange={(v) => set('reduceMotion', v)} />
       </label>
-
-      <Section title="Interface" hint="Your chats and settings are the same in both. You can switch back any time.">
-        <Button variant="outline" className="self-start" onClick={() => switchUi('classic')}>
-          <ArrowLeft strokeWidth={1.75} /> Switch to the classic interface
-        </Button>
-      </Section>
     </>
   );
 }
 
 /** Always-visible way back to stock: confirms first, then resets theme, appearance and layout. */
 function ResetUiButton({ onReset }: { onReset: () => void }) {
+  const t = useT();
   return (
     <div className="flex flex-col gap-2 border-t border-border pt-4">
       <AlertDialog>
         <AlertDialogTrigger asChild>
           <Button variant="outline" className="self-start border-danger text-danger hover:bg-hover">
-            <RotateCcw strokeWidth={1.75} /> Reset UI to default
+            <RotateCcw strokeWidth={1.75} /> {t('settings.reset.button')}
           </Button>
         </AlertDialogTrigger>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Reset UI to default?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This puts the theme, custom colours, fonts, glow, corner radius and the modular layout (rail order, hidden
-              sections, workspace modules, density and inspector) back to Noevia&apos;s stock defaults on this device. Your
-              chats, projects and Diary are not touched.
-            </AlertDialogDescription>
+            <AlertDialogTitle>{t('settings.reset.title')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('settings.reset.body')}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction className={buttonVariants({ variant: 'destructive' })} onClick={onReset}>Reset UI</AlertDialogAction>
+            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogAction className={buttonVariants({ variant: 'destructive' })} onClick={onReset}>{t('settings.reset.confirm')}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      <p className="text-xs text-fg-subtle">Restores the stock look and layout. You can&apos;t undo this.</p>
+      <p className="text-xs text-fg-subtle">{t('settings.reset.note')}</p>
     </div>
   );
 }
@@ -327,6 +375,7 @@ function AgentModePicker({ value, onChange }: { value: AgentMode; onChange: (m: 
 }
 
 function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout> }) {
+  const t = useT();
   const { layout, setLayout } = layoutState;
   const unfinished = useShowUnfinished();
   const set = <K extends keyof Layout>(key: K, v: Layout[K]) => setLayout({ ...layout, [key]: v });
@@ -341,7 +390,15 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
       document.querySelector<HTMLButtonElement>(`[data-rail-move="${id}:${dir === -1 ? 'down' : 'up'}"]`)?.focus();
     });
   };
-  const meta = (id: string) => RAIL_SECTIONS.find((r) => r.id === id);
+  const facts = useNavFacts();
+  // The Surfaces line names only the surfaces this person can open (the rail's own rule), not a fixed list.
+  const meta = (id: string) => {
+    const m = RAIL_SECTIONS.find((r) => r.id === id);
+    if (!m) return m;
+    const label = id === 'quick' ? t('rail.quickActions') : id === 'surfaces' ? t('rail.surfaces') : id === 'projects' ? surfaceLabel(t, 'projects') : t('settings.rail.recents');
+    return { ...m, label, hint: id === 'surfaces' ? surfaceListHint(facts, (s) => surfaceLabel(t, s)) : t(`settings.rail.hint.${id}` as V2Key) };
+  };
+  const onOff = SHOW_HIDE.map((o) => ({ id: o.id, label: t(o.id === 'show' ? 'settings.opt.show' : 'settings.opt.hide') }));
 
   return (
     <>
@@ -351,8 +408,8 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
         </Section>
       )}
 
-      <Section title="Left rail" hint="Reorder with the arrows or by dragging; switch a section off to hide it.">
-        <ol aria-label="Rail sections" className="flex flex-col gap-1.5">
+      <Section title={t('settings.rail.title')} hint={t('settings.rail.hint')}>
+        <ol aria-label={t('settings.rail.list')} className="flex flex-col gap-1.5">
           {layout.rail.map((entry, i) => {
             const m = meta(entry.id);
             return (
@@ -376,12 +433,12 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
                 <GripVertical aria-hidden className="size-4 shrink-0 cursor-grab text-fg-subtle" strokeWidth={1.75} />
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate text-sm">{m?.label}</span>
-                  <span className="truncate text-xs text-fg-subtle">{m?.hint}</span>
+                  <span className="text-xs text-fg-subtle">{m?.hint}</span>
                 </span>
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  aria-label={`Move ${m?.label} up`}
+                  aria-label={t('settings.rail.moveUp', { name: m?.label ?? '' })}
                   disabled={i === 0}
                   data-rail-move={`${entry.id}:up`}
                   onClick={() => moveRail(entry.id, -1)}
@@ -391,7 +448,7 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  aria-label={`Move ${m?.label} down`}
+                  aria-label={t('settings.rail.moveDown', { name: m?.label ?? '' })}
                   disabled={i === layout.rail.length - 1}
                   data-rail-move={`${entry.id}:down`}
                   onClick={() => moveRail(entry.id, 1)}
@@ -399,7 +456,7 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
                   <ArrowDown strokeWidth={1.75} />
                 </Button>
                 <Switch
-                  aria-label={`Show ${m?.label}`}
+                  aria-label={t('settings.rail.show', { name: m?.label ?? '' })}
                   checked={entry.visible}
                   onCheckedChange={(v) => set('rail', setRailVisible(layout.rail, entry.id, v))}
                 />
@@ -409,60 +466,126 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
         </ol>
       </Section>
 
-      <Section title="Workspace">
+      <Section title={t('settings.workspace.title')}>
         {unfinished && <Segmented label="Chat | Agent switcher" options={MODE_SWITCH} value={layout.modeSwitch} onChange={(v) => set('modeSwitch', v)} />}
-        <Segmented label="Home suggestion prompts" options={SHOW_HIDE} value={layout.suggestions} onChange={(v) => set('suggestions', v)} />
-        <Segmented label={unfinished ? 'Top-right Engine pill' : 'Top-right model status'} options={SHOW_HIDE} value={layout.quickPills} onChange={(v) => set('quickPills', v)} />
-        <Segmented label="Right inspector default" options={INSPECTOR_DEFAULT} value={layout.inspector} onChange={(v) => set('inspector', v)} />
-        <Segmented label="Interface density" options={DENSITY} value={layout.density} onChange={(v) => set('density', v)} />
+        <Segmented label={t('settings.workspace.suggestions')} options={onOff} value={layout.suggestions} onChange={(v) => set('suggestions', v)} />
+        <Segmented label={unfinished ? 'Top-right Engine pill' : t('settings.workspace.status')} options={onOff} value={layout.quickPills} onChange={(v) => set('quickPills', v)} />
+        <Segmented label={t('settings.workspace.inspector')} options={INSPECTOR_DEFAULT.map((o) => ({ id: o.id, label: t(o.id === 'auto' ? 'settings.opt.inspectorAuto' : o.id === 'pinned' ? 'settings.opt.inspectorPinned' : 'settings.opt.inspectorCollapsed') }))} value={layout.inspector} onChange={(v) => set('inspector', v)} />
+        <Segmented label={t('settings.workspace.density')} options={DENSITY.map((o) => ({ id: o.id, label: t(o.id === 'comfortable' ? 'settings.opt.densityComfortable' : 'settings.opt.densityCompact') }))} value={layout.density} onChange={(v) => set('density', v)} />
       </Section>
     </>
   );
 }
 
-// Settings is a dialog (C6), not a route: no Settings-to-detour loops.
-export function SettingsDialog({
-  open, category, onOpenChange, themeState, layoutState, onResetUi,
-}: {
+type DialogProps = {
   open: boolean; category?: string; onOpenChange: (o: boolean) => void; themeState: ReturnType<typeof useTheme>;
   layoutState: ReturnType<typeof useLayout>; onResetUi: () => void;
-}) {
-  const [cat, setCat] = useState<(typeof CATEGORIES)[number]>('Appearance');
+};
+
+/** Settings opens in the interface language: its words for this language are fetched with the page code, so the dialog waits for them the first time (a
+ *  moment, never English-then-German). Once shown it stays, so a language switched inside Settings does not close or reset it. */
+export function SettingsDialog(props: DialogProps) {
+  const ready = useT().ready;
+  const shown = useRef(false);
+  if (ready) shown.current = true;
+  return shown.current ? <SettingsDialogBody {...props} /> : null;
+}
+
+// Settings is a dialog (C6), not a route: no Settings-to-detour loops.
+function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutState, onResetUi }: DialogProps) {
+  const t = useT();
+  const [chosen, setCat] = useState<(typeof CATEGORIES)[number]>('Appearance');
   // Something outside Settings can open it on a named category (the composer's "Tools and connections").
   useEffect(() => { if (open && category && (CATEGORIES as readonly string[]).includes(category)) setCat(category as (typeof CATEGORIES)[number]); }, [open, category]);
-  // The Advanced group (the unfinished-features switch) is for administrators only.
+  // Members, Features, Backups, Web address and Advanced (the unfinished-features switch) are for administrators only.
   const isAdmin = useSession().user.role === 'admin';
-  const categories = CATEGORIES.filter((c) => c !== 'Advanced' || isAdmin);
+  const categories = CATEGORIES.filter((c) => isAdmin || !(ADMIN_ONLY as readonly string[]).includes(c));
+  // A page that is not offered to this person (a stored or requested administrator page) falls back to the first one.
+  const cat = categories.includes(chosen) ? chosen : categories[0];
+  // A16: find a page by what you want to do. The page you are on stays open whatever is typed.
+  const [query, setQuery] = useState('');
+  // A page is found by its name in the interface language as well as by its English name and task words.
+  const matches = searchSettings(categories, query).concat(query.trim() ? categories.filter((c) => settingsPageLabel(t, c).toLowerCase().includes(query.trim().toLowerCase()) && !searchSettings(categories, query).some((m) => m.id === c)).map((id) => ({ id, via: null })) : []);
+  useEffect(() => { if (!open) setQuery(''); }, [open]);
+  const search = (
+    <div className="relative">
+      <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-fg-subtle" strokeWidth={1.75} />
+      <Input
+        type="search"
+        aria-label={t('settings.search')}
+        placeholder={t('settings.search')}
+        value={query}
+        className="pl-8"
+        onChange={(e) => setQuery(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter' && matches[0]) { e.preventDefault(); setCat(matches[0].id as (typeof CATEGORIES)[number]); } }}
+      />
+    </div>
+  );
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-sheet max-w-3xl gap-0 overflow-hidden p-0 h-dialog">
         <div className="flex min-h-0 flex-1 flex-col md:min-h-96 md:flex-row">
-          <div className="flex shrink-0 flex-row gap-0.5 overflow-x-auto bg-surface p-2 pr-12 md:w-48 md:flex-col md:pr-2">
-            {categories.map((c) => (
-              <button
-                key={c}
-                type="button"
-                onClick={() => setCat(c)}
-                aria-current={cat === c ? 'page' : undefined}
-                className={cn('flex h-row items-center rounded-md px-2 text-sm text-fg-muted hover:bg-hover hover:text-fg', cat === c && 'bg-selected font-medium text-fg')}
+          {/* Phones: one labelled list of every page (native, so touch and keyboard both reach all of them) with room kept
+              on the right for the dialog's Close button. Wider screens: the vertical page list. */}
+          <div className="flex shrink-0 flex-col gap-2 bg-surface p-2 pr-14 md:hidden">
+            {search}
+            <label className="flex flex-col gap-1 text-xs text-fg-subtle">
+              {t('settings.pageLabel')}
+              <select
+                aria-label={t('settings.pageLabel')}
+                value={cat}
+                onChange={(e) => setCat(e.target.value as (typeof CATEGORIES)[number])}
+                className="min-h-touch w-full rounded-md border border-border bg-elevated px-2 text-sm text-fg outline-none focus-visible:border-brand"
               >
-                {c}
+                {matches.map((m) => <option key={m.id} value={m.id}>{settingsPageLabel(t, m.id)}</option>)}
+                {!matches.some((m) => m.id === cat) && <option value={cat}>{settingsPageLabel(t, cat)}</option>}
+              </select>
+            </label>
+            {query.trim() && matches.length === 0 && <p role="status" className="text-xs text-fg-subtle">{t('settings.noMatch')}</p>}
+          </div>
+          <nav aria-label={t('settings.pagesNav')} className="hidden shrink-0 flex-col gap-0.5 overflow-y-auto bg-surface p-2 md:flex md:w-48">
+            <div className="pb-1.5">{search}</div>
+            {matches.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setCat(m.id as (typeof CATEGORIES)[number])}
+                aria-current={cat === m.id ? 'page' : undefined}
+                aria-describedby={m.via ? `settings-match-${m.id}` : undefined}
+                className={cn('flex min-h-row flex-col justify-center rounded-md px-2 py-1 text-left text-sm text-fg-muted hover:bg-hover hover:text-fg', cat === m.id && 'bg-selected font-medium text-fg')}
+              >
+                {settingsPageLabel(t, m.id)}
+                {m.via && <span id={`settings-match-${m.id}`} aria-hidden className="text-xs font-normal text-fg-subtle">{t('rail.matchesWord', { word: m.via })}</span>}
               </button>
             ))}
-          </div>
+            {query.trim() && matches.length === 0 && (
+              <div role="status" className="flex flex-col gap-2 p-2 text-xs text-fg-subtle">
+                <span>{t('settings.noMatch')}</span>
+                <Button size="sm" variant="outline" className="self-start" onClick={() => setQuery('')}>{t('settings.clearSearch')}</Button>
+              </div>
+            )}
+          </nav>
           <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-6">
-            <DialogTitle>{cat}</DialogTitle>
-            <DialogDescription className="sr-only">{cat} settings</DialogDescription>
+            <DialogTitle>{settingsPageLabel(t, cat)}</DialogTitle>
+            <DialogDescription className="sr-only">{t('settings.pageDescription', { page: settingsPageLabel(t, cat) })}</DialogDescription>
             {cat === 'Appearance' || cat === 'Layout' ? (
               <>
                 {cat === 'Appearance' ? <AppearancePane themeState={themeState} /> : <LayoutPane layoutState={layoutState} />}
                 <ResetUiButton onReset={onResetUi} />
               </>
-            ) : cat === 'Account' ? <AccountPane />
+            ) : <Later>{cat === 'Account' ? <AccountPane />
+              : cat === 'Devices' ? <DevicesPane />
+              : cat === 'Assistant' ? <AssistantPane />
+              : cat === 'Memory' ? <MemoryPane />
               : cat === 'Integrations' ? <IntegrationsPane />
-              : cat === 'Privacy' ? <PrivacyPane />
+              : cat === 'Privacy' ? <PrivacyPane onOpenData={() => setCat('Your data')} />
+              : cat === 'Your data' ? <DataPane />
+              : cat === 'Members' ? <MembersPane />
+              : cat === 'Features' ? <FeaturesPane />
+              : cat === 'Backups' ? <BackupsPane />
+              : cat === 'Web address' ? <WebAddressPane />
               : cat === 'Advanced' ? <AdvancedPane />
-              : <EnginePane />}
+              : <EnginePane />}</Later>}
           </div>
         </div>
       </DialogContent>

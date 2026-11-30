@@ -1,4 +1,5 @@
 'use strict';
+const srcPath = require('./src-path.cjs');
 // sbstndalton/noevia#2478 (the setup wizard resumes at the first step the account has not passed, from its record) and
 // #2580 (a second tab of a chat whose reply waits for an approval in the first one). Browser proof:
 // qa/wizard-steps-2478.cjs and qa/approval-elsewhere-2580.cjs. Synthetic data only.
@@ -7,7 +8,7 @@ const fs = require('node:fs'), path = require('node:path'), vm = require('node:v
 
 function load(file, requireMap = {}) {
   const exports_ = {};
-  const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src', file), 'utf8'), {
+  const code = ts.transpileModule(fs.readFileSync(srcPath(file), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   vm.runInNewContext(code, { exports: exports_, require: (id) => { if (!(id in requireMap)) throw Error(`unexpected require ${id}`); return requireMap[id]; }, JSON, Object, Array, Error, Promise, encodeURIComponent });

@@ -2,7 +2,7 @@
 // #236: which harness a send goes to, and when a mode switch must become a new session.
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript');
 const load = (file) => { const exports = {}; vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../..', file), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, { exports, require }); return exports; };
-const { decideDispatch, sessionMode, parseMode, switchNeedsNewSession } = load('src/chat-mode.ts');
+const { decideDispatch, sessionMode, parseMode, switchNeedsNewSession } = load('src/shared/chat-mode.ts');
 const ok = { mode: 'cowork', harnessEnabled: true, canUseCode: true, projectId: 'p1', repository: 'demo' };
 
 test('Chat always goes to the chat harness, silently', () => {

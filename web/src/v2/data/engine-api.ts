@@ -1,5 +1,7 @@
-import { apiFetch } from '../../api';
+import { apiFetch } from '../../shared/api';
 import { parseAutotune, type TuneStatus } from './autotune-parse';
+import { t } from '../i18n';
+import '../i18n/engine';
 
 // Engine tabs on the existing routes (the classic Models page proves them): download jobs
 // (/api/model-manager/downloads, administrators), auto-tune status (/api/models/autotune) and the
@@ -7,7 +9,7 @@ import { parseAutotune, type TuneStatus } from './autotune-parse';
 // classic Models page until v2 gets its own confirm flows.
 
 export class EngineAccessError extends Error {
-  constructor(readonly status: number) { super(status === 403 || status === 401 ? 'Only administrators can see this.' : `The server answered ${status}.`); }
+  constructor(readonly status: number) { super(status === 403 || status === 401 ? t('engine.api.adminOnly') : t('engine.api.answered', { status: String(status) })); }
 }
 
 async function readJson(path: string, init?: RequestInit): Promise<Record<string, unknown>> {
@@ -30,7 +32,8 @@ export async function fetchDownloadJobs(): Promise<DownloadJob[]> {
 }
 
 export async function cancelDownloadJob(id: string): Promise<void> {
-  await readJson(`/api/model-manager/downloads/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+  // An empty JSON object as the body, as the classic Models page sent it (the server reads a body on every POST).
+  await readJson(`/api/model-manager/downloads/${encodeURIComponent(id)}/cancel`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
 }
 
 export type { TuneStep, TuneStatus } from './autotune-parse';

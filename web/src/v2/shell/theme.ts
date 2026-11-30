@@ -168,6 +168,9 @@ export function useTheme(): {
       ds.ambient = appearance.ambient;
       ds.radius = appearance.radius;
       if (appearance.reduceMotion) ds.motion = 'reduce'; else delete ds.motion;
+      // The browser's own chrome (address bar, an installed app's title bar) follows the page background, not only the device setting.
+      const chrome = normalizeColor(getComputedStyle(root).getPropertyValue('--bg'));
+      if (chrome) document.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.setAttribute('content', chrome));
     };
     apply();
     mql.addEventListener('change', apply);

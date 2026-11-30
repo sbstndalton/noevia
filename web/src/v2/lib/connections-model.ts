@@ -1,0 +1,153 @@
+// Rules and wording for Settings > Integrations (Google Drive, Nextcloud, storage sign-in, providers, ChatGPT): pure, no React and no
+// network, so they are unit-tested. Classic's StoragePicker.tsx, ProviderForm.tsx, ConnectorsSettings.tsx and ChatGptConnect.tsx decide
+// the same things; the sentences here are for a person who has never seen a server. The server's own words are never shown, only
+// sentences from this file chosen by the server's stable error codes (plainError lets a clean sentence through, nothing else).
+import type { StorageConnection, StorageSaveResult } from '../../shared/api';
+import type { ConnTool, ToolMode } from '../data/connections-api';
+import { plainError } from './errors';
+import '../i18n/account';
+import { t, tPlural } from '../i18n';
+import { formatCount } from '../i18n/format';
+
+// ---------- Nextcloud and storage ----------
+
+/** The address a person opens Nextcloud with, from a saved WebDAV address or a Files-app address (same rule as classic's #1427): https only, no login and no app path. */
+export function nextcloudSignInAddress(raw: string): string {
+  let url: URL;
+  try { url = new URL(String(raw || '').trim()); } catch { return ''; }
+  if (url.protocol !== 'https:' || url.username || url.password) return '';
+  const path = url.pathname.replace(/\/(?:remote\.php|index\.php|apps|ocs|login|status\.php)(?:\/.*)?$/i, '').replace(/\/+$/, '');
+  return `${url.protocol}//${url.host}${path}`;
+}
+
+/** A WebDAV address that is really a Nextcloud server, so the one-click sign-in can be offered instead. */
+export const looksLikeNextcloud = (raw: string) => /\/remote\.php\/(?:dav|webdav)(?:\/|$)/i.test(String(raw || ''));
+
+export const minutesFor = (seconds?: number) => Math.max(1, Math.ceil((seconds || 300) / 60));
+const waitWords = (seconds?: number) => tPlural('account.conn.waitMinutes', minutesFor(seconds));
+
+/** What went wrong signing in to Nextcloud, from the server's stable code (classic's nextcloudProblem). */
+export function nextcloudProblem(e: unknown): string {
+  const err = (e ?? {}) as { code?: string; reason?: string; retryAfter?: number };
+  switch (err.code) {
+    case 'nextcloudHttpsRequired': return t('account.conn.ncHttps');
+    case 'nextcloudUnreachable': return err.reason === 'timeout' ? t('account.conn.ncTimeout')
+      : err.reason === 'redirect' ? t('account.conn.ncRedirect')
+      : t('account.conn.ncUnreachable');
+    case 'nextcloudNotFound': return t('account.conn.ncNotFound');
+    case 'nextcloudThrottled': return t('account.conn.ncThrottled', { wait: waitWords(err.retryAfter) });
+    case 'nextcloudFlowExpired': return t('account.conn.ncExpired');
+    case 'storageLoginRejected': return t('account.conn.ncRejected');
+    default: return plainError(e, t('account.conn.ncFailed'));
+  }
+}
+
+/** The line shown after a save: a plain success, or the server's "saved but could not be checked" cases in words. */
+export function savedNote(saved: StorageSaveResult, ok: string): string {
+  if (saved.warningCode === 'storageThrottled') return t('account.conn.savedThrottled', { wait: waitWords(saved.retryAfter) });
+  if (saved.warningCode === 'storageUnverified') {
+    if (saved.reason === 'redirect') return t('account.conn.savedRedirect');
+    if (saved.reason === 'timeout') return t('account.conn.savedTimeout');
+    return t('account.conn.savedUnverified');
+  }
+  return ok;
+}
+
+/** A failed save or test: the rejected sign-in has its own sentence; anything else is a fixed one. */
+export function storageProblem(e: unknown, action: 'save' | 'test'): string {
+  if ((e as { code?: string } | null)?.code === 'storageLoginRejected') return t('account.conn.storageRejected');
+  return plainError(e, action === 'save' ? t('account.conn.storageSaveFailed') : t('account.conn.storageTestFailed'));
+}
+
+export const storageKinds = (): readonly (readonly [StorageConnection['kind'], string])[] => [
+  ['local', t('account.conn.kindLocal')], ['nextcloud', t('account.conn.kindNextcloud')], ['webdav', t('account.conn.kindWebdav')], ['s3', t('account.conn.kindS3')],
+];
+
+/** What a blank-kind answer from the server shows as. */
+export const storageKindName = (kind: StorageConnection['kind']) => storageKinds().find(([k]) => k === kind)?.[1] ?? t('account.conn.storage');
+
+/** Can the Nextcloud sign-in button be used? An address is needed; a pending sign-in or a start in flight blocks a second one. */
+export const canStartSignIn = (address: string, waiting: boolean, starting: boolean) => !!address.trim() && !waiting && !starting;
+
+// ---------- Google Drive and tool permissions ----------
+
+export const modeWords = (m: ToolMode): string => t(m === 'allow' ? 'account.conn.modeAllow' : m === 'ask' ? 'account.conn.modeAsk' : 'account.conn.modeBlock');
+
+/** Writes always ask: a write cannot be allowed outright (classic disables that choice and says why). */
+export const modesFor = (write: boolean): ToolMode[] => (write ? ['ask', 'block'] : ['allow', 'ask', 'block']);
+
+export function groupTools(tools: ConnTool[], query = ''): { id: 'read' | 'write'; title: string; tools: ConnTool[] }[] {
+  const q = query.trim().toLowerCase();
+  const hit = (t: ConnTool) => !q || `${t.label} ${t.name}`.toLowerCase().includes(q);
+  return [
+    { id: 'read' as const, title: t('account.conn.groupRead'), tools: tools.filter((t) => !t.write && hit(t)) },
+    { id: 'write' as const, title: t('account.conn.groupWrite'), tools: tools.filter((t) => t.write && hit(t)) },
+  ].filter((g) => g.tools.length > 0);
+}
+
+/** The shared mode of a group, or null when its tools differ (the select then shows "Mixed"). */
+export const sharedMode = (tools: ConnTool[]): ToolMode | null => { const m = [...new Set(tools.map((t) => t.mode))]; return m.length === 1 ? m[0] : null; };
+
+export function toolCounts(tools: ConnTool[]): { read: number; write: number; blocked: number } {
+  return { read: tools.filter((t) => !t.write && t.mode !== 'block').length, write: tools.filter((t) => t.write && t.mode !== 'block').length, blocked: tools.filter((t) => t.mode === 'block').length };
+}
+
+export const driveBadge = (state: string): string => {
+  switch (state) {
+    case 'connected': return t('account.conn.badgeConnected');
+    case 'pending': return t('account.conn.badgePending');
+    case 'error': return t('account.conn.badgeError');
+    case 'disconnected': return t('account.conn.badgeDisconnected');
+    case 'not-configured': return t('account.conn.badgeNotConfigured');
+    default: return state;
+  }
+};
+
+/** Short, plain failure sentences for the connectors page; the server's own wording is not shown. */
+export const connectorFailure = (kind: 'load' | 'connect' | 'disconnect' | 'policy' | 'backup'): string => t(`account.conn.failure.${kind}` as const);
+
+export const driveDisconnectBody = (hasBackup: boolean) => t(hasBackup ? 'account.conn.driveOffBodyBackup' : 'account.conn.driveOffBody');
+
+// ---------- Providers ----------
+
+export const PROVIDER_CONTEXT_MIN = 2048;
+export const PROVIDER_CONTEXT_MAX = 2000000;
+/** '' means "use the default"; digits with optional thousands separators are a number; anything else is invalid. */
+export function parseContextInput(raw: string): number | null | 'invalid' {
+  const text = raw.replace(/[\s,'  ]/g, '');
+  if (!text) return null;
+  if (!/^\d+$/.test(text)) return 'invalid';
+  const n = Number(text);
+  return n >= PROVIDER_CONTEXT_MIN && n <= PROVIDER_CONTEXT_MAX ? n : 'invalid';
+}
+
+/** The server's trial-terms host rule: nvidia.com or any subdomain. */
+export function isNvidiaHost(baseUrl: string): boolean {
+  try { const host = new URL(baseUrl.trim()).hostname.toLowerCase().replace(/\.+$/, ''); return host === 'nvidia.com' || host.endsWith('.nvidia.com'); } catch { return false; }
+}
+
+/** scheme://host:port, or null for an address that is not one. A saved key never follows a provider to another origin. */
+export function originOf(url: string): string | null {
+  try { return new URL(url.trim()).origin; } catch { return null; }
+}
+
+export interface ProviderDraft { label: string; baseUrl: string; apiKey: string; defaultModel: string; contextTokens: string }
+
+/** What is wrong with a provider form before anything is sent, or null. `saved` is the row being edited, if any. */
+export function providerProblem(d: ProviderDraft, saved?: { baseUrl: string; apiKeyMasked?: string | null }): string | null {
+  if (!d.label.trim()) return t('account.conn.provName');
+  if (!d.baseUrl.trim()) return t('account.conn.provAddress');
+  if (originOf(d.baseUrl) === null) return t('account.conn.provNotAddress');
+  if (parseContextInput(d.contextTokens) === 'invalid') return t('account.conn.provContext', { min: formatCount(PROVIDER_CONTEXT_MIN, undefined, 0), max: formatCount(PROVIDER_CONTEXT_MAX, undefined, 0) });
+  if (saved && d.baseUrl.trim().replace(/\/+$/, '') !== saved.baseUrl && !d.apiKey.trim() && saved.apiKeyMasked && originOf(d.baseUrl) !== originOf(saved.baseUrl)) return t('account.conn.provMoved');
+  return null;
+}
+
+export const providerFailure = (kind: 'connect' | 'save' | 'remove' | 'load'): string => t(`account.conn.provFail.${kind}` as const);
+
+// ---------- ChatGPT ----------
+
+export const chatgptFailure = (kind: 'start' | 'expired' | 'failed' | 'disconnect'): string => t(`account.conn.gptFail.${kind}` as const);
+
+/** Seconds to wait before the next poll: the server's own pace when it sends one, never faster than a second. */
+export const pollDelayMs = (intervalSeconds: number | undefined, fallbackSeconds: number) => Math.max(1, intervalSeconds ?? fallbackSeconds) * 1000;

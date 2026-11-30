@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiFetch } from '../../api';
+import { apiFetch } from '../../shared/api';
 import {
-  describeAgentsError, hasLiveRun, parseAudit, parseFeed, parseRunReason, parseRuns, parseSettings, parseSummary, pollDelayMs, sinceToSend,
+  describeAgentsError, hasLiveRun, parseFeed, parseRunReason, parseRuns, parseSettings, parseSummary, pollDelayMs, sinceToSend,
   POLL_FAST_AFTER_RUN_MS,
   type QueuedReason, type ParsedAuditEntry, type ParsedFeedItem, type ParsedRun, type ParsedSettings, type ParsedSummary,
 } from './agents-parse';
+import { safeLocal } from '../../shared/safe-storage';
+import { t } from '../i18n';
 
 export type AgentsSummary = ParsedSummary;
 export type ApiFeedItemBase = ParsedFeedItem;
@@ -126,9 +128,9 @@ export async function decideAgentApproval(id: string, choice: 'approve' | 'rejec
     const raw = (await agentsFetch(`/api/agents/approvals/${encodeURIComponent(id)}`, { method: 'POST', json: { choice } })) as { state?: unknown };
     const s = raw?.state;
     if (s === 'approved' || s === 'rejected' || s === 'expired' || s === 'open') return { state: s };
-    throw new AgentsApiError('The server did not confirm that decision.', 502);
+    throw new AgentsApiError(t('agents.err.decisionNotConfirmed'), 502);
   } catch (e) {
-    if (e instanceof AgentsApiError && e.status === 404) throw new AgentsApiError('Approvals are not available yet.', 404, 'approvals_unavailable');
+    if (e instanceof AgentsApiError && e.status === 404) throw new AgentsApiError(t('agents.err.approvalsUnavailable'), 404, 'approvals_unavailable');
     throw e;
   }
 }
@@ -141,7 +143,7 @@ export async function fetchAgentsSettings(): Promise<AgentsSettings | null> {
 export async function putAgentsSettings(patch: { paused?: boolean; dailyTokenCap?: number }): Promise<AgentsSettings> {
   const raw = await agentsFetch('/api/agents/settings', { method: 'PUT', json: patch });
   const parsed = parseSettings(raw);
-  if (!parsed) throw new AgentsApiError('The server did not confirm that change.', 502);
+  if (!parsed) throw new AgentsApiError(t('agents.err.changeNotConfirmed'), 502);
   return parsed;
 }
 
@@ -150,21 +152,16 @@ export async function stopAllAgents(): Promise<{ paused: boolean; cancelled: num
   return { paused: raw?.paused === true, cancelled: typeof raw?.cancelled === 'number' ? raw.cancelled : 0 };
 }
 
-export async function fetchAgentsAudit(params: { before?: number; limit?: number } = {}): Promise<AgentsAuditEntry[]> {
-  const raw = await agentsFetch(`/api/agents/audit${buildQuery({ before: params.before, limit: params.limit ?? 50 })}`);
-  return parseAudit(raw);
-}
-
 /** A queued run's reason is re-read at most this often. */
 const REASON_TTL_MS = 30_000;
 const REASON_MAX_PER_PASS = 3;
 const SEEN_KEY = 'noevia.v2.agents.feedSeenAt';
 
 function readSeenAt(): number | undefined {
-  try { return sinceToSend(window.localStorage.getItem(SEEN_KEY), Date.now()); } catch { return undefined; }
+  try { return sinceToSend(safeLocal.get(SEEN_KEY), Date.now()); } catch { return undefined; }
 }
 function writeSeenAt(): void {
-  try { window.localStorage.setItem(SEEN_KEY, String(Date.now())); } catch { /* storage may be blocked: the server default (now - 12 h) applies */ }
+  safeLocal.set(SEEN_KEY, String(Date.now())); // refused: the server default (now - 12 h) applies
 }
 
 export interface AgentsBackendState {
@@ -263,7 +260,7 @@ export function useAgentsBackend(): AgentsBackendState {
       // A superseded load owns no state: its failure must not show a banner over newer data.
       if (!mountedRef.current || seq !== loadSeq.current) return;
       failuresRef.current += 1;
-      setError(e instanceof Error ? e.message : 'Could not load agents data.');
+      setError(e instanceof Error ? e.message : t('agents.err.loadFailed'));
     } finally {
       // Only the newest load re-arms the timer, otherwise overlapping loads keep superseding each other.
       if (mountedRef.current && seq === loadSeq.current) { setLoading(false); schedule(); }

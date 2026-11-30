@@ -16,10 +16,10 @@ async function withModules(run) {
 }
 
 test('each client stage is worded from the catalogue in the language asked for', () => withModules(async (server) => {
-  const core = await server.ssrLoadModule('/src/i18n/core.ts');
-  const { uploadStageText } = await server.ssrLoadModule('/src/source-status.ts');
-  const { EN_GB } = await server.ssrLoadModule('/src/i18n/en-GB.ts');
-  const { DE_DE } = await server.ssrLoadModule('/src/i18n/de-DE.ts');
+  const core = await server.ssrLoadModule('/src/shared/i18n/core.ts');
+  const { uploadStageText } = await server.ssrLoadModule('/src/shared/source-status.ts');
+  const { EN_GB } = await server.ssrLoadModule('/src/shared/i18n/en-GB.ts');
+  const { DE_DE } = await server.ssrLoadModule('/src/shared/i18n/de-DE.ts');
   core.registerCatalogue('en-GB', EN_GB); core.registerCatalogue('de-DE', DE_DE);
   const say = (locale) => (key, params) => core.translate(locale, key, params);
   const stages = { busy: 'Waiting for another file to finish processing', sending: 'Sending file', received: 'Upload received · waiting for processing', queued: 'Queued for processing', saved: 'Saved' };

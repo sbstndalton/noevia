@@ -1,4 +1,5 @@
 'use strict';
+const srcPath = require('./src-path.cjs');
 // #1449: the loading-model status names the model and its routed role, and gives the expected wait
 // only when the server measured one. Loads the real catalogues and chat-labels from source, like
 // locale-640-645.test.cjs. Synthetic model names only.
@@ -11,7 +12,7 @@ function load(file) {
   file = path.posix.normalize(file);
   if (cache[file]) return cache[file];
   const exports_ = {}; cache[file] = exports_;
-  const code = ts.transpileModule(fs.readFileSync(path.join(SRC, file + '.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const code = ts.transpileModule(fs.readFileSync(srcPath(file + '.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const here = path.posix.dirname(file);
   vm.runInNewContext(code, { exports: exports_, Intl, Map, Number, Object, Error, console, Promise, TextEncoder,
     require: (m) => { if (!/^\.\.?\//.test(m)) throw Error('unexpected import ' + m); return load(path.posix.join(here, m)); } });
@@ -67,13 +68,4 @@ test('#1449 statusDetail keeps only well-formed fields from the server event', (
   assert.equal(labels.statusDetail(undefined), undefined);
   assert.equal(labels.statusDetail('Synthetic-Model-7B-Q4'), undefined);
   assert.equal(labels.statusDetail({ expectedSeconds: NaN }), undefined);
-});
-
-test('#1449 the web reads the detail the core sends and the chat view passes it on', () => {
-  const app = fs.readFileSync(path.join(SRC, 'App.tsx'), 'utf8');
-  // noevia#2115: the status step lives in reply-status, which reads the detail through statusDetail; App applies its patch.
-  assert.match(fs.readFileSync(path.join(SRC, 'reply-status.ts'), 'utf8'), /processingStatusDetail: statusDetail\(ev\.detail\)/);
-  assert.match(app, /statusStep\(ev, waitLineShown\)/);
-  const view = fs.readFileSync(path.join(SRC, 'components/ChatView.tsx'), 'utf8');
-  assert.match(view, /statusLineText\(t, m\.processingStatusId, m\.processingStatus, m\.processingStatusDetail\)/);
 });

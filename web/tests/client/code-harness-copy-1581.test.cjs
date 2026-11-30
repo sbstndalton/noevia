@@ -23,7 +23,7 @@ function load(rel) {
 const en = catalogue('en-GB');
 // The same contract as translate(): the key itself when a locale has no text for it.
 const t = (key) => en[key] ?? key;
-const copy = load('src/code-panel-copy.ts');
+const copy = load('src/shared/code-panel-copy.ts');
 const ENV_LIKE = /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/;
 
 test('#1581 the harness is named in plain words, not by its product id and version', () => {
@@ -59,15 +59,6 @@ test('#1581 the preparation a task uses is the chosen one while offered, otherwi
   assert.equal(copy.effectivePreparationId([], 'direct'), 'direct', 'nothing offered: the default, as the server always has direct');
 });
 
-test('#1581 the select, the note and the start request all read the effective preparation', () => {
-  const src = read('src/components/code/CodePanel.tsx');
-  assert.match(src, /const selectedPreparation = effectivePreparationId\(offered, preparation\);/);
-  assert.match(src, /<select id="code-preparation" value=\{selectedPreparation\}/);
-  assert.match(src, /<PreparationNote mode=\{state\.promptPreparation\.find\(m => m\.id === selectedPreparation\)\}/);
-  assert.match(src, /promptPreparation: selectedPreparation,/);
-  assert.doesNotMatch(src, /promptPreparation: preparation[,}]/, 'the request never sends the raw state');
-});
-
 test('#1581 every interface locale has its own plain harness name', () => {
   for (const locale of LOCALES) {
     const text = catalogue(locale)['code.harness.pi.label'];
@@ -85,14 +76,4 @@ test('#1581 the sandbox note names no environment variable and no harness jargon
     assert.doesNotMatch(text, /CODE_HARNESS|harn/i, `${locale} says what runs, not the harness`);
   }
   assert.doesNotMatch(en['code.panel.notSandboxed'], ENV_LIKE);
-});
-
-test('#1581 the Code panel uses the plain names and offers only the modes that are available', () => {
-  const src = read('src/components/code/CodePanel.tsx');
-  assert.match(src, /from '\.\/\.\.\/\.\.\/code-panel-copy'|from '\.\.\/\.\.\/code-panel-copy'/);
-  assert.match(src, /harnessName\(/, 'the harness is named through the plain-name helper');
-  assert.match(src, /offeredPreparations\(state\.promptPreparation\)/, 'the preparation list is filtered to the offered modes');
-  assert.doesNotMatch(src, /h\.label\}\{h\.version/, 'the select no longer prints the version beside the label');
-  assert.doesNotMatch(src, /code\.panel\.notAvailable/, 'no "not available" suffix on an option');
-  assert.doesNotMatch(src, /state\.harnesses\[0\]\.label\}/, 'the single-harness fact no longer prints the raw label');
 });

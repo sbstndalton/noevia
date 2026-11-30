@@ -1,3 +1,4 @@
+const srcPath = require('./src-path.cjs');
 // #619: the Diary calendar's month heading and day labels follow the interface locale (Intl), and
 // its week starts where that locale's does. Synthetic dates only; no Diary content is read.
 const test = require('node:test');
@@ -8,7 +9,7 @@ const vm = require('node:vm');
 const ts = require('typescript');
 
 function load(name, extra = {}) {
-  const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src', name), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const code = ts.transpileModule(fs.readFileSync(srcPath(name), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports = {};
   vm.runInNewContext(code, { exports, Intl, Date, ...extra });
   return exports;
@@ -78,14 +79,4 @@ test('September 2026 (a Tuesday start) lines up under the right weekday for each
   const leap = dates.calendarDays('2024-02', 1);
   assert.equal(leap.indexOf('2024-02-01'), 3);
   assert.equal(leap.at(-1), '2024-02-29');
-});
-
-test('the calendar component passes the locale through and rotates the weekday header', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../../src/components/DiaryCalendar.tsx'), 'utf8');
-  assert.match(src, /appLocale\(\)/);
-  assert.match(src, /firstWeekday\(locale\)/);
-  assert.match(src, /monthLabel\(month, locale\)/);
-  assert.match(src, /dayLabel\(day, locale\)/);
-  assert.match(src, /calendarDays\(month, first\)/);
-  assert.match(src, /weekdayKeys\.slice\(first\), \.\.\.weekdayKeys\.slice\(0, first\)/);
 });

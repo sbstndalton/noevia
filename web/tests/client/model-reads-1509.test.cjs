@@ -1,7 +1,7 @@
 'use strict';
 // #1509 / #1461: the installed-model list, the auto-role config and the effort settings are shared
 // while in flight and for a short TTL, and a successful write drops them. These tests load the real
-// src/api.ts through Vite's SSR pipeline with a counting fake fetch, so they fail if a second view
+// src/shared/api.ts through Vite's SSR pipeline with a counting fake fetch, so they fail if a second view
 // asks the server again, or if a save leaves a stale answer behind.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -24,8 +24,8 @@ async function withApi(fn) {
     return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   };
   try {
-    const api = await server.ssrLoadModule('/src/api.ts');
-    const reads = await server.ssrLoadModule('/src/model-reads.ts');
+    const api = await server.ssrLoadModule('/src/shared/api.ts');
+    const reads = await server.ssrLoadModule('/src/shared/model-reads.ts');
     return await fn({ api, reads, calls, setResponder: (fn2) => { respond = fn2; } });
   } finally {
     globalThis.fetch = originalFetch;

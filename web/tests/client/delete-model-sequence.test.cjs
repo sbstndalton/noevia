@@ -4,8 +4,8 @@
 // settings-cleanup failure must surface as a separate, non-blocking error.
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript');
-const load = (f) => { const m = {}; vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/components/models', f), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports: m, module: { exports: m } }); return m; };
-const s = load('delete-model-sequence.ts');
+const load = (f) => { const m = {}; vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src', f), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports: m, module: { exports: m } }); return m; };
+const s = load('shared/models/delete-model-sequence.ts');
 // vm.runInNewContext gives back objects from a different realm, so a strict deepEqual against
 // a same-realm object literal fails on prototype identity alone; round-trip through JSON first.
 const J = (v) => JSON.parse(JSON.stringify(v));

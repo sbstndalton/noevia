@@ -1,4 +1,5 @@
-// Pure parsing + wording for the Agents backend (noevia#3423, S1). No imports, so node tests can load it directly.
+// Pure parsing + wording for the Agents backend (noevia#3423, S1). Its only import is the language layer; the Agents surface (surfaces/Agents.tsx) registers the `agents` words, so the always-loaded availability probe does not carry them.
+import { t } from '../i18n';
 // Everything here is defensive: a malformed row is dropped, never thrown, so one bad item cannot blank the page.
 
 export type RunState = 'queued' | 'running' | 'needs-input' | 'done' | 'failed' | 'cancelled' | 'interrupted';
@@ -187,27 +188,31 @@ export function parseAudit(raw: unknown): ParsedAuditEntry[] {
   return out;
 }
 
-const ERROR_TEXT: Record<string, string> = {
-  paused: 'Agents are paused. Resume them to run a brief.',
-  busy: 'Another agent run is in progress. Try again when it finishes.',
-  cap: "Today's agent token budget is used up.",
-  active: 'That run is still active. Archive it once it has finished.',
-  bad_kind: 'The server does not know that kind of run.',
-  routines_unavailable: 'Routines are not available yet.',
-  full_auto_unavailable: 'Full auto is not available yet.',
-  bad_body: 'The server did not accept that change.',
-  bad_query: 'The server did not accept that filter.',
+const errorText = (code: string): string | undefined => {
+  switch (code) {
+    case 'paused': return t('agents.err.paused');
+    case 'busy': return t('agents.err.busy');
+    case 'cap': return t('agents.err.cap');
+    case 'active': return t('agents.err.active');
+    case 'bad_kind': return t('agents.err.badKind');
+    case 'routines_unavailable': return t('agents.err.routines');
+    case 'full_auto_unavailable': return t('agents.err.fullAuto');
+    case 'bad_body': return t('agents.err.badBody');
+    case 'bad_query': return t('agents.err.badQuery');
+    default: return undefined;
+  }
 };
 
 /** One short sentence for an agents API failure. Never shows a raw status line to the owner. */
 export function describeAgentsError(status: number, code: string | undefined, serverText: string | undefined): string {
-  if (code && ERROR_TEXT[code]) return ERROR_TEXT[code];
-  if (status === 404) return 'Agents are not available for this account.';
-  if (status === 401) return 'Your session ended. Sign in again.';
-  if (status === 403) return 'The server refused that (security check). Reload the page and try again.';
-  if (status >= 500) return 'The agents service had a problem. Try again in a moment.';
+  const known = code ? errorText(code) : undefined;
+  if (known) return known;
+  if (status === 404) return t('agents.err.notAvailable');
+  if (status === 401) return t('agents.err.session');
+  if (status === 403) return t('agents.err.forbidden');
+  if (status >= 500) return t('agents.err.server');
   if (serverText && serverText.length <= 140) return serverText;
-  return 'That did not work. Try again.';
+  return t('agents.err.generic');
 }
 
 /** The since value to send: the time the feed was last shown, if it is a sane epoch-ms number in the past. */
@@ -249,5 +254,5 @@ export function parseRunReason(raw: unknown): QueuedReason | null {
 
 /** Short, readable text for why a queued run is waiting. */
 export function describeQueuedReason(reason: QueuedReason): string {
-  return reason === 'no-model' ? 'waiting for a chat model to be loaded' : 'waiting for a free engine';
+  return reason === 'no-model' ? t('agents.reason.noModel') : t('agents.reason.busy');
 }

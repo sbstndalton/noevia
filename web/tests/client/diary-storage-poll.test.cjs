@@ -1,5 +1,5 @@
 const test = require('node:test'), assert = require('node:assert/strict'), vm = require('node:vm'), fs = require('node:fs'), path = require('node:path'), ts = require('typescript');
-const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/diary-storage-poll.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/shared/diary-storage-poll.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
 const mod = { exports: {} };
 vm.runInNewContext(code, { exports: mod.exports, require: () => ({}) });
 const { shouldPoll } = mod.exports;
