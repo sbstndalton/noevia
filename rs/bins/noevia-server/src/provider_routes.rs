@@ -395,13 +395,25 @@ fn is_shared(row: &ViewRow) -> bool {
 }
 
 /// core routes/providers.cjs `listRow(pr, authn)`.
-fn list_row(row: &ViewRow, dep: &Deployment, connection: &str) -> JValue {
+///
+/// noevia#3480: the engine's row and a shared row point at addresses the operator set (the
+/// inference endpoint, a provider's host). Only an administrator sees where those point; a member
+/// gets the row without its `baseUrl`. A member's own row keeps it.
+fn list_row(row: &ViewRow, dep: &Deployment, connection: &str, admin: bool) -> JValue {
     let raw = &row.raw;
     let is_default = has_string_id(raw, &dep.id);
+    let redact_base = !admin && (is_default || is_shared(row));
     let mut out: Vec<(String, JValue)> = vec![
         ("id".into(), raw.get("id").clone()),
         ("label".into(), raw.get("label").clone()),
-        ("baseUrl".into(), raw.get("baseUrl").clone()),
+        (
+            "baseUrl".into(),
+            if redact_base {
+                JValue::Undefined
+            } else {
+                raw.get("baseUrl").clone()
+            },
+        ),
         ("apiKeyMasked".into(), mask_key(&row.key)),
         ("isDefault".into(), JValue::Bool(is_default)),
         (
@@ -714,6 +726,7 @@ async fn list(app: &Arc<App>, data_dir: PathBuf, who: Who) -> Response<Body> {
         }
     }
     let user = who.user.clone();
+    let admin = who.admin;
     let rows = tokio::task::spawn_blocking(move || {
         let dep = deployment();
         let keys = load_keys(&data_dir);
@@ -721,7 +734,7 @@ async fn list(app: &Arc<App>, data_dir: PathBuf, who: Who) -> Response<Body> {
             .into_iter()
             // A ChatGPT row is listed only while the flag is on, and only the account's own.
             .filter(|r| !is_chatgpt(&r.raw) || (chatgpt && !is_shared(r)))
-            .map(|r| list_row(&r, &dep, connection.unwrap_or("disconnected")))
+            .map(|r| list_row(&r, &dep, connection.unwrap_or("disconnected"), admin))
             .collect::<Vec<_>>()
     })
     .await;
@@ -1078,6 +1091,7 @@ async fn edit(data_dir: PathBuf, who: Who, segment: &str, body: Body) -> Respons
         Ok(b) => b,
         Err(r) => return *r,
     };
+    let admin = who.admin;
     let work = async move {
         tokio::task::spawn_blocking(move || {
             let keys = load_keys(&data_dir);
@@ -1099,7 +1113,7 @@ async fn edit(data_dir: PathBuf, who: Who, segment: &str, body: Body) -> Respons
     };
     match spawned(work).await {
         Some(Ok((Ok(Edited::Done(row)), dep))) => {
-            answer(200, &list_row(&row, &dep, "disconnected"))
+            answer(200, &list_row(&row, &dep, "disconnected", admin))
         }
         Some(Ok((Ok(Edited::Refused(status, message)), _))) => error(status, &message),
         Some(Ok((Err(e), _))) => store_failed(&e),
