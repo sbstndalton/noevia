@@ -5507,7 +5507,7 @@ media_rs_owner="$(media_rs_version "$tree/rs/bins/noevia-server/src/lib.rs")"
   || die "media worker pairing: Core's media hints and the front's workers must move together (core=$media_core_owner rust=$media_rs_owner)"
 # End of index outbox and native media pairing.
 
-for need in web/package.json web/package-lock.json web/src web/index.html core/server/package.json core/server/index.cjs core/contracts \
+for need in web/package.json web/package-lock.json web/src web/ui-v2.html core/server/package.json core/server/index.cjs core/contracts \
             core/code-sandbox/Dockerfile services/diary/Dockerfile services/docling/Dockerfile services/laya/Dockerfile \
             services/model-manager/Dockerfile services/ocr/Dockerfile; do
   [ -e "$tree/$need" ] || die "assembled tree lacks $need"
