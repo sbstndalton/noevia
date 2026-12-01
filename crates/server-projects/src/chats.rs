@@ -235,18 +235,113 @@ pub(crate) enum Incoming {
 }
 
 /// The POST body's metas as routes/projects.cjs builds them.
-fn incoming(body: &[u8], admin: bool, now_ms: i64) -> Result<Vec<JValue>, Incoming> {
-    incoming_metas(body, admin, now_ms, "New task")
+fn incoming(
+    body: &[u8],
+    admin: bool,
+    now_ms: i64,
+    per_chat_model: bool,
+) -> Result<Vec<JValue>, Incoming> {
+    incoming_metas_with(body, admin, now_ms, "New task", per_chat_model)
+}
+
+/// The routings a chat may hold, the words a project uses (`routing: 'auto' | 'manual'`).
+const CHOICE_ROUTINGS: [&str; 2] = ["auto", "manual"];
+/// The longest model name a chat holds, in UTF-16 units (the POST /api/chat body's bound too).
+pub const CHAT_MODEL_MAX: usize = 400;
+
+fn choice_routing(v: &JValue) -> Option<&str> {
+    v.as_str().filter(|r| CHOICE_ROUTINGS.contains(r))
+}
+
+fn choice_model(v: &JValue) -> Option<&str> {
+    v.as_str()
+        .filter(|m| !m.is_empty() && m.encode_utf16().count() <= CHAT_MODEL_MAX)
+}
+
+/// Per-chat model choice (`perChatModel`): the `routing` and `model` an incoming meta carries. A
+/// valid value is kept; a JSON `null` is kept as the "clear" marker [`keep_choice`] reads; anything
+/// else (an unknown routing, a non-string or over-long model) is left out, as a non-boolean
+/// `forceLocal` is, so the stored choice stands.
+fn incoming_choice(c: &JValue, meta: &mut Vec<(String, JValue)>) {
+    for (key, valid) in [
+        ("routing", choice_routing(c.get("routing")).is_some()),
+        ("model", choice_model(c.get("model")).is_some()),
+    ] {
+        if valid {
+            meta.push((key.to_string(), c.get(key).clone()));
+        } else if has(c, key) && c.get(key) == &JValue::Null {
+            meta.push((key.to_string(), JValue::Null));
+        }
+    }
+}
+
+/// Per-chat model choice: the `routing` and `model` the saved chat ends with. An absent key keeps
+/// the stored value, a `null` clears it; a manual choice needs a model (without one it is dropped),
+/// an Auto choice holds none (a stored model is dropped when Auto is chosen), and a model alone
+/// means manual, as a POST /api/chat body does.
+fn keep_choice(next: &mut JValue, current: Option<&JValue>, chat: &JValue) {
+    let stored = |k: &str| current.map(|c| c.get(k));
+    let routing_in = choice_routing(chat.get("routing")).map(str::to_owned);
+    let routing_clear = has(chat, "routing") && chat.get("routing") == &JValue::Null;
+    let model_in = choice_model(chat.get("model")).map(str::to_owned);
+    let model_clear = has(chat, "model") && chat.get("model") == &JValue::Null;
+    let mut routing = if routing_clear {
+        None
+    } else {
+        routing_in.or_else(|| {
+            stored("routing")
+                .and_then(choice_routing)
+                .map(str::to_owned)
+        })
+    };
+    let mut model = if model_clear || (routing_clear && model_in.is_none()) {
+        None
+    } else {
+        model_in
+            .clone()
+            .or_else(|| stored("model").and_then(choice_model).map(str::to_owned))
+    };
+    if model_in.is_some() && routing.is_none() {
+        routing = Some("manual".to_string());
+    }
+    if routing.as_deref() == Some("auto") {
+        model = None;
+    }
+    if routing.as_deref() == Some("manual") && model.is_none() {
+        routing = None;
+    }
+    if routing.is_none() {
+        model = None;
+    }
+    for (key, value) in [("routing", routing), ("model", model)] {
+        match value {
+            Some(v) => store::set(next, key, JValue::Str(v)),
+            None => remove(next, key),
+        }
+    }
 }
 
 /// A chat-list POST body's metas as core builds them (routes/projects.cjs for a project's list,
 /// routes/chat-lists.cjs for the free list: the same normalisation, `untitled` the only
 /// difference).
+#[cfg(test)]
 pub(crate) fn incoming_metas(
     body: &[u8],
     admin: bool,
     now_ms: i64,
     untitled: &str,
+) -> Result<Vec<JValue>, Incoming> {
+    incoming_metas_with(body, admin, now_ms, untitled, false)
+}
+
+/// [`incoming_metas`] with the per-chat model switch (`perChatModel`): on, a meta also carries its
+/// `routing` and `model`; off, they are dropped as every unknown field is (today's behaviour).
+pub(crate) fn incoming_metas_with(
+    body: &[u8],
+    admin: bool,
+    now_ms: i64,
+    untitled: &str,
+    per_chat_model: bool,
 ) -> Result<Vec<JValue>, Incoming> {
     let body = wtf16::parse(&String::from_utf8_lossy(body))
         .map_err(|_| Incoming::Request(invalid_json()))?;
@@ -303,6 +398,9 @@ pub(crate) fn incoming_metas(
                 meta.push((key.to_string(), JValue::Bool(b)));
             }
         }
+        if per_chat_model {
+            incoming_choice(c, &mut meta);
+        }
         if let Some(n) = c.get("createdAt").as_num().filter(|n| n.is_finite()) {
             meta.push(("createdAt".to_string(), JValue::Num(n)));
         }
@@ -324,9 +422,13 @@ pub(crate) enum SaveFailure {
     Unsupported,
 }
 
-/// chat-lists.cjs `withKeptFields(current, chat)`.
-fn with_kept_fields(current: Option<&JValue>, chat: &JValue) -> JValue {
+/// chat-lists.cjs `withKeptFields(current, chat)`; with `per_chat_model` it also settles the chat's
+/// own `routing` and `model` ([`keep_choice`]).
+fn with_kept_fields(current: Option<&JValue>, chat: &JValue, per_chat_model: bool) -> JValue {
     let mut next = chat.clone();
+    if per_chat_model {
+        keep_choice(&mut next, current, chat);
+    }
     let cur_has = |k: &str| current.is_some_and(|c| has(c, k));
     let cur_get = |k: &str| current.map_or(JValue::Undefined, |c| c.get(k).clone());
     if !has(chat, "frame") {
@@ -382,6 +484,17 @@ pub(crate) fn merge_chats(
     tombstones: &HashSet<String>,
     elsewhere: &HashSet<String>,
 ) -> Result<Vec<JValue>, SaveFailure> {
+    merge_chats_with(current, incoming, tombstones, elsewhere, false)
+}
+
+/// [`merge_chats`] with the per-chat model switch (`perChatModel`).
+pub(crate) fn merge_chats_with(
+    current: &[JValue],
+    incoming: &[JValue],
+    tombstones: &HashSet<String>,
+    elsewhere: &HashSet<String>,
+    per_chat_model: bool,
+) -> Result<Vec<JValue>, SaveFailure> {
     // A Map keyed by id: a replaced entry keeps its place, a new one goes last.
     let mut list: Vec<JValue> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
@@ -409,7 +522,7 @@ pub(crate) fn merge_chats(
             continue;
         }
         let stored = index.get(id).and_then(|&i| list.get(i));
-        let next = with_kept_fields(stored, chat);
+        let next = with_kept_fields(stored, chat, per_chat_model);
         upsert(&mut list, &mut index, id, next);
     }
     let mut keyed = Vec::with_capacity(list.len());
@@ -455,6 +568,18 @@ pub(crate) fn save_chats(
     memory: JValue,
     incoming: &[JValue],
 ) -> Result<Vec<String>, SaveFailure> {
+    save_chats_with(dir, projects, at, memory, incoming, false)
+}
+
+/// [`save_chats`] with the per-chat model switch (`perChatModel`).
+pub(crate) fn save_chats_with(
+    dir: &Path,
+    projects: &mut [JValue],
+    at: usize,
+    memory: JValue,
+    incoming: &[JValue],
+    per_chat_model: bool,
+) -> Result<Vec<String>, SaveFailure> {
     let list_id = memory.get("id").as_str().unwrap_or("").to_string();
     // chatIdsElsewhere(p.id): the free chats, then every other project's chats.
     let mut elsewhere = HashSet::new();
@@ -473,9 +598,11 @@ pub(crate) fn save_chats(
     }
     let tombstones = read_tombstones(dir)?;
     let merged = match memory.get("chats") {
-        JValue::Arr(items) => merge_chats(items, incoming, &tombstones, &elsewhere)?,
+        JValue::Arr(items) => {
+            merge_chats_with(items, incoming, &tombstones, &elsewhere, per_chat_model)?
+        }
         v if !v.truthy() || matches!(v, JValue::Str(_)) => {
-            merge_chats(&[], incoming, &tombstones, &elsewhere)?
+            merge_chats_with(&[], incoming, &tombstones, &elsewhere, per_chat_model)?
         }
         _ => return Err(SaveFailure::Throw),
     };
@@ -629,6 +756,19 @@ pub fn create_project_chat(
 /// POST /api/projects/{id}/chats. `body` was read up to [`BODY_LIMIT`]; `over` when it was
 /// longer; `admin`: the signed-in user's role is admin (`authn.user.role`).
 pub fn post(ctx: Ctx<'_>, raw_project: &str, body: &[u8], over: bool, admin: bool) -> Reply {
+    post_with(ctx, raw_project, body, over, admin, false)
+}
+
+/// [`post`] with the per-chat model switch (`perChatModel`): on, each saved chat keeps its own
+/// `routing` and `model` (`null` clears one); off, they are dropped as before.
+pub fn post_with(
+    ctx: Ctx<'_>,
+    raw_project: &str,
+    body: &[u8],
+    over: bool,
+    admin: bool,
+    per_chat_model: bool,
+) -> Reply {
     let Some(id) = js::decode_uri_component(raw_project) else {
         return Reply::internal();
     };
@@ -648,7 +788,7 @@ pub fn post(ctx: Ctx<'_>, raw_project: &str, body: &[u8], over: bool, admin: boo
         Ok(None) => return Reply::error(404, "no such project"),
         Ok(Some(_)) => {}
     }
-    let parsed = incoming(body, admin, ctx.now_ms);
+    let parsed = incoming(body, admin, ctx.now_ms, per_chat_model);
     let saved = store::update(&dir, ctx.switch, |projects| {
         let at = match locate(projects, &id) {
             Err(()) => return (Reply::internal(), false),
@@ -669,7 +809,7 @@ pub fn post(ctx: Ctx<'_>, raw_project: &str, body: &[u8], over: bool, admin: boo
             Err(Incoming::Throw) => return (save_failed(CHATS_SAVE_FAILED), healed),
         };
         // On a failure only getProject's save is written, as in Node (it came first).
-        match save_chats(&dir, projects, at, memory, chats) {
+        match save_chats_with(&dir, projects, at, memory, chats, per_chat_model) {
             Ok(skipped) => (saved_reply(skipped), true),
             Err(SaveFailure::Throw | SaveFailure::Unsupported) => {
                 (save_failed(CHATS_SAVE_FAILED), healed)
@@ -847,6 +987,161 @@ mod tests {
                 std::fs::read_to_string(dir.join(FREE_CHATS_FILE)).unwrap(),
                 stored
             );
+        }
+    }
+    /// The saved chat's `(routing, model)` after one save over a stored chat, the switch ON.
+    fn saved_choice(stored: &str, incoming: &str) -> (Option<String>, Option<String>) {
+        let stored = wtf16::parse(stored).unwrap();
+        let body = format!(r#"{{"chats":[{{"id":"c1","updatedAt":5{incoming}}}]}}"#);
+        let metas = incoming_metas_with(body.as_bytes(), false, 1, "New task", true).unwrap();
+        let next = with_kept_fields(Some(&stored), &metas[0], true);
+        let text = |k: &str| next.get(k).as_str().map(str::to_owned);
+        (text("routing"), text("model"))
+    }
+
+    fn first(list: &JValue) -> JValue {
+        match list {
+            JValue::Arr(items) => items[0].clone(),
+            other => panic!("not a list: {other:?}"),
+        }
+    }
+
+    fn pair(routing: Option<&str>, model: Option<&str>) -> (Option<String>, Option<String>) {
+        (routing.map(str::to_owned), model.map(str::to_owned))
+    }
+
+    #[test]
+    fn a_chats_model_choice_is_kept_replaced_or_cleared() {
+        let manual = r#"{"id":"c1","routing":"manual","model":"m"}"#;
+        let auto = r#"{"id":"c1","routing":"auto"}"#;
+        let none = r#"{"id":"c1"}"#;
+        for (stored, incoming, want) in [
+            // Chosen, from nothing.
+            (
+                none,
+                r#","routing":"manual","model":"m""#,
+                pair(Some("manual"), Some("m")),
+            ),
+            (none, r#","routing":"auto""#, pair(Some("auto"), None)),
+            (none, r#","model":"m""#, pair(Some("manual"), Some("m"))),
+            // Absent keeps the stored choice.
+            (manual, "", pair(Some("manual"), Some("m"))),
+            (auto, "", pair(Some("auto"), None)),
+            // Replaced.
+            (manual, r#","model":"n""#, pair(Some("manual"), Some("n"))),
+            (
+                auto,
+                r#","routing":"manual","model":"n""#,
+                pair(Some("manual"), Some("n")),
+            ),
+            // Auto holds no model: a stored one is dropped, with or without `model: null`.
+            (manual, r#","routing":"auto""#, pair(Some("auto"), None)),
+            (
+                manual,
+                r#","routing":"auto","model":null"#,
+                pair(Some("auto"), None),
+            ),
+            // A null clears; a manual choice needs its model.
+            (manual, r#","routing":null"#, pair(None, None)),
+            (manual, r#","model":null"#, pair(None, None)),
+            (manual, r#","routing":null,"model":null"#, pair(None, None)),
+            (auto, r#","routing":"manual""#, pair(None, None)),
+            (
+                none,
+                r#","routing":"manual","model":null"#,
+                pair(None, None),
+            ),
+            // Not valid is as if absent: the stored choice stands.
+            (
+                manual,
+                r#","routing":"fast""#,
+                pair(Some("manual"), Some("m")),
+            ),
+            (
+                manual,
+                r#","routing":5,"model":5"#,
+                pair(Some("manual"), Some("m")),
+            ),
+            (manual, r#","model":"""#, pair(Some("manual"), Some("m"))),
+            (manual, r#","model":["x"]"#, pair(Some("manual"), Some("m"))),
+            (none, r#","routing":"fast","model":5"#, pair(None, None)),
+        ] {
+            assert_eq!(
+                saved_choice(stored, incoming),
+                want,
+                "{stored} + {incoming}"
+            );
+        }
+        let long = "m".repeat(CHAT_MODEL_MAX + 1);
+        assert_eq!(
+            saved_choice(manual, &format!(r#","model":"{long}""#)),
+            pair(Some("manual"), Some("m")),
+            "a model over the bound is not saved"
+        );
+        let fits = "m".repeat(CHAT_MODEL_MAX);
+        assert_eq!(
+            saved_choice(none, &format!(r#","model":"{fits}""#)),
+            pair(Some("manual"), Some(&fits))
+        );
+    }
+
+    #[test]
+    fn the_choice_is_saved_and_read_back_only_with_the_switch_on() {
+        for per_chat in [false, true] {
+            for project in [true, false] {
+                let (root, dir) = workspace();
+                let save = |chat: &str| {
+                    let body =
+                        format!(r#"{{"chats":[{{"id":"c1","title":"T","updatedAt":5{chat}}}]}}"#);
+                    let r = if project {
+                        post_with(
+                            ctx(root.path()),
+                            "proj-a",
+                            body.as_bytes(),
+                            false,
+                            false,
+                            per_chat,
+                        )
+                    } else {
+                        free_chats::post_with(
+                            ctx(root.path()),
+                            body.as_bytes(),
+                            false,
+                            false,
+                            per_chat,
+                        )
+                    };
+                    assert_eq!(r, saved_reply(Vec::new()));
+                };
+                let stored = || -> JValue {
+                    if project {
+                        let projects = store::read(&dir).unwrap();
+                        first(projects[0].get("chats"))
+                    } else {
+                        let text = std::fs::read_to_string(dir.join(FREE_CHATS_FILE)).unwrap();
+                        first(&wtf16::parse(&text).unwrap())
+                    }
+                };
+                let get = |k: &str| stored().get(k).as_str().map(str::to_owned);
+                save(r#","routing":"manual","model":"m""#);
+                if per_chat {
+                    assert_eq!(
+                        (get("routing"), get("model")),
+                        pair(Some("manual"), Some("m"))
+                    );
+                } else {
+                    // Off is today's behaviour: the fields are dropped like any unknown one.
+                    assert_eq!((get("routing"), get("model")), pair(None, None));
+                    assert!(!has(&stored(), "routing") && !has(&stored(), "model"));
+                }
+                save("");
+                assert_eq!(get("model").is_some(), per_chat);
+                save(r#","routing":"auto","model":null"#);
+                assert_eq!(get("model"), None);
+                assert_eq!(get("routing").is_some(), per_chat);
+                save(r#","routing":null"#);
+                assert_eq!((get("routing"), get("model")), pair(None, None));
+            }
         }
     }
 }
