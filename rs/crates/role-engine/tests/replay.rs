@@ -46,14 +46,16 @@ fn former_token(value: &str) -> bool {
 }
 
 fn former_path(path: &str) -> bool {
-    path.split(['/', '\\']).filter(|seg| !seg.is_empty()).any(|seg| {
-        let cut = if seg.to_ascii_lowercase().ends_with(".gguf") {
-            seg.get(..seg.len() - 5).unwrap_or(seg)
-        } else {
-            seg
-        };
-        former_token(cut)
-    })
+    path.split(['/', '\\'])
+        .filter(|seg| !seg.is_empty())
+        .any(|seg| {
+            let cut = if seg.to_ascii_lowercase().ends_with(".gguf") {
+                seg.get(..seg.len() - 5).unwrap_or(seg)
+            } else {
+                seg
+            };
+            former_token(cut)
+        })
 }
 
 fn former_ids(v: &JValue, out: &mut Vec<String>) {
@@ -72,7 +74,10 @@ fn former_ids(v: &JValue, out: &mut Vec<String>) {
     }
 }
 
-fn with_former_roles(mut roles: HashMap<String, String>, scope: &JValue) -> HashMap<String, String> {
+fn with_former_roles(
+    mut roles: HashMap<String, String>,
+    scope: &JValue,
+) -> HashMap<String, String> {
     let mut ids = Vec::new();
     former_ids(scope, &mut ids);
     for id in ids {
@@ -193,13 +198,11 @@ fn pure_rows() {
                 );
                 JValue::Arr(ids.into_iter().map(JValue::from).collect())
             }
-            "isNonChatRow" => {
-                is_non_chat_row(
-                    &with_former_roles(section_roles_of(&s(a.get("roles"))), a.get("row")),
-                    a.get("row"),
-                )
-                .into()
-            }
+            "isNonChatRow" => is_non_chat_row(
+                &with_former_roles(section_roles_of(&s(a.get("roles"))), a.get("row")),
+                a.get("row"),
+            )
+            .into(),
             "sseDeltas" => sse(arr(a.get("chunks")), a.get("take").as_num()),
             other => panic!("unknown fn {other}"),
         };
@@ -533,7 +536,10 @@ impl Deps for Stub {
         self.transport(0, req, cancel).await
     }
     fn system_roles(&self) -> HashMap<String, String> {
-        with_former_roles(section_roles_of(&s(self.sc.get("roles"))), self.sc.get("fetch"))
+        with_former_roles(
+            section_roles_of(&s(self.sc.get("roles"))),
+            self.sc.get("fetch"),
+        )
     }
     async fn keep(&self) -> Option<Vec<String>> {
         self.call("keep".into());
