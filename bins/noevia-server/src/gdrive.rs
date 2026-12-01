@@ -272,11 +272,15 @@ pub fn owns_backup(admin: bool, user: &str, backup: &BackupFacts, personal_file:
         return false;
     }
     match backup.state.as_str() {
-        "connected" | "error" => backup.owner.as_deref().is_none_or(|o| o == user),
-        // Someone's sign-in is waiting: only the administrator who started it may see its code or
-        // finish it (a second administrator completing it would bind their Google account, #868). A
-        // pending sign-in with no recorded initiator keeps the old rule.
-        "pending" if backup.owner.is_some() => backup.owner.as_deref() == Some(user),
+        // A saved connection or a waiting sign-in is only the administrator recorded as its owner
+        // (a second administrator completing a sign-in would bind their Google account, #868). With
+        // no owner recorded (a connection saved before owners were) it is nobody's Drive in chat or
+        // Connectors, never "any administrator's" (#2623): the off-site backup keeps using it, and
+        // an administrator claims it by connecting again from the backup settings.
+        "connected" | "error" | "pending" => backup
+            .owner
+            .as_deref()
+            .is_some_and(|o| !o.is_empty() && o == user),
         // Nothing saved yet: an administrator connecting from Connectors fills the backup slot,
         // unless they already have a personal connection.
         _ => !personal_file,
