@@ -428,10 +428,15 @@ pub async fn run(args: Args) -> u8 {
         }
     };
     if let Some(app) = front.app().cloned() {
-        eprintln!(
-            "{}",
-            legacy_owner_startup_note(&app.data_root, &app.legacy_user_id)
-        );
+        // sbstndalton/noevia#3515: the standalone image runs `--standalone` whatever the release
+        // kit's switch says, so the binary itself refuses to serve while the legacy owner it can
+        // see is not app-managed (exit 2: the container never turns healthy and the release rolls
+        // back, instead of that owner getting a 503 on every request).
+        if let Some(refusal) = legacy_owner_startup_refusal(&app.data_root, &app.legacy_user_id) {
+            eprintln!("{refusal}");
+            return 2;
+        }
+        eprintln!("{LEGACY_OWNER_STARTUP_NOTE}");
         spawn_model_startup_check(app);
     }
     let listener = match tokio::net::TcpListener::bind((args.host.as_str(), port)).await {
@@ -863,16 +868,28 @@ fn first_legacy_owner_refusal() -> bool {
     !LEGACY_OWNER_REFUSED.swap(true, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The startup line about legacy owners (sbstndalton/noevia#3483). Standalone mode always says that
-/// legacy-owner requests are answered 503; when `DIARY_LEGACY_USER_ID` names an account whose Diary
-/// is not on app-managed storage, it says that this owner's Diary is unavailable. Never names the
-/// account or a path.
-pub fn legacy_owner_startup_note(data_root: &Path, legacy_user_id: &str) -> String {
+/// The startup line about legacy owners (sbstndalton/noevia#3483): requests the web marks as the
+/// legacy owner's (the legacy-owner request header) are answered 503. Never names an account or a path.
+pub const LEGACY_OWNER_STARTUP_NOTE: &str = "noevia-diary: standalone mode: legacy Diary owners (WebDAV storage, no app-managed marker) are not served; their requests are answered 503 (sbstndalton/noevia#3483)";
+
+/// The startup refusal (sbstndalton/noevia#3515). No account id, no path.
+pub const LEGACY_OWNER_STARTUP_REFUSED: &str = "noevia-diary: standalone mode refusing to start: DIARY_LEGACY_USER_ID names a legacy Diary owner that is not on app-managed storage, and standalone mode cannot serve that owner (every request would be answered 503). Run the hybrid Diary image (DIARY_RUST_STANDALONE unset) until the owner is moved to app-managed storage (sbstndalton/noevia#3515)";
+
+/// Whether standalone startup must be refused (sbstndalton/noevia#3515): `DIARY_LEGACY_USER_ID`
+/// names a tenant (any case) whose Diary is not on app-managed storage
+/// ([`crate::legacy_storage::is_managed_tenant`]: the `managed-diary.active` marker or an active
+/// `managed-diary.db`). The same owner the release kit's `diary_legacy_owners` counts from the
+/// Diary side; the web's `migration.json` owners are not visible to this container (their requests
+/// carry the legacy-owner request header and are refused by the kit's switch and logged on their first 503).
+/// A tenant directory that cannot be read counts as not managed (fail closed). An empty or non-UUID
+/// value names no tenant (the Diary resolves no tenant from it either).
+pub fn legacy_owner_startup_refusal(
+    data_root: &Path,
+    legacy_user_id: &str,
+) -> Option<&'static str> {
     let uid = legacy_user_id.trim().to_ascii_lowercase();
-    if server::is_uuid(&uid) && !crate::legacy_storage::is_managed_tenant(data_root, &uid) {
-        return "noevia-diary: WARNING standalone mode: DIARY_LEGACY_USER_ID names a legacy Diary owner that is not on app-managed storage; every request of that owner is answered 503 (sbstndalton/noevia#3483). Roll back DIARY_RUST_STANDALONE or move the owner to app-managed storage.".into();
-    }
-    "noevia-diary: standalone mode: legacy Diary owners (WebDAV storage, no app-managed marker) are not served; their requests are answered 503 (sbstndalton/noevia#3483)".into()
+    (server::is_uuid(&uid) && !crate::legacy_storage::is_managed_tenant(data_root, &uid))
+        .then_some(LEGACY_OWNER_STARTUP_REFUSED)
 }
 
 /// A handler declined after its own checks: the standalone answer is a 503, never a 421.
@@ -1011,26 +1028,29 @@ pub(crate) fn sanitize_backup_descriptor(
 mod tests {
     use super::*;
 
-    /// sbstndalton/noevia#3483: the startup line warns when DIARY_LEGACY_USER_ID names a tenant that
-    /// is not app-managed, and never names the account.
+    /// sbstndalton/noevia#3515: startup is refused while DIARY_LEGACY_USER_ID names a tenant (any
+    /// case) that is not app-managed, never naming the account; a managed tenant, an empty or a
+    /// non-UUID value starts.
     #[test]
-    fn the_startup_note_warns_about_an_unmanaged_legacy_owner() {
+    fn startup_is_refused_while_the_legacy_owner_is_not_app_managed() {
         let dir = tempfile::tempdir().unwrap();
         let uid = "0f0f0f0f-0000-4000-8000-000000000a01";
-        let warn = legacy_owner_startup_note(dir.path(), &uid.to_ascii_uppercase());
-        assert!(
-            warn.contains("WARNING") && warn.contains("DIARY_LEGACY_USER_ID"),
-            "{warn}"
-        );
-        assert!(!warn.to_ascii_lowercase().contains(uid));
+        let refused = legacy_owner_startup_refusal(dir.path(), &uid.to_ascii_uppercase());
+        assert_eq!(refused, Some(LEGACY_OWNER_STARTUP_REFUSED));
         let root = dir.path().join("users").join(uid);
-        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(root.join("corpus")).unwrap();
+        assert!(legacy_owner_startup_refusal(dir.path(), uid).is_some());
         std::fs::write(root.join("managed-diary.active"), uid).unwrap();
-        let managed = legacy_owner_startup_note(dir.path(), uid);
-        assert!(!managed.contains("WARNING"), "{managed}");
-        assert!(managed.contains("answered 503"));
+        assert_eq!(legacy_owner_startup_refusal(dir.path(), uid), None);
+        assert_eq!(
+            legacy_owner_startup_refusal(dir.path(), &format!(" {uid} ")),
+            None
+        );
         for none in ["", "  ", "not-a-uuid"] {
-            assert!(!legacy_owner_startup_note(dir.path(), none).contains("WARNING"));
+            assert_eq!(legacy_owner_startup_refusal(dir.path(), none), None);
+        }
+        for line in [LEGACY_OWNER_STARTUP_REFUSED, LEGACY_OWNER_STARTUP_NOTE] {
+            assert!(!line.contains(uid) && !line.contains("/users/"), "{line}");
         }
     }
 
