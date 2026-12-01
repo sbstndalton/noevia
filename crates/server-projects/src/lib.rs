@@ -81,6 +81,7 @@ pub mod folder_import;
 pub mod frame;
 pub mod free_chats;
 pub mod history;
+pub mod history_bounds;
 pub mod history_sanitize;
 pub mod import;
 pub mod in_progress;
