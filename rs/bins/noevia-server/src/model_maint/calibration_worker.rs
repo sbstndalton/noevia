@@ -53,6 +53,10 @@ pub const UNSAVED: &str =
 /// The longest wait between those retries (they start at [`Limits::save_retry`] and double).
 pub const FINALIZATION_FAILED: &str = "Calibration finalization failed.";
 const SAVE_RETRY_MAX: Duration = Duration::from_secs(60);
+/// How many recovery attempts in a row may fail to read models.ini before an administrator is alerted (#2794).
+const UNREADABLE_INI_ALERT_AFTER: usize = 3;
+/// What the job's error line gains while the owed restore is stuck on an unreadable models.ini.
+const UNREADABLE_INI_ALERT: &str = " The original profile is still owed: models.ini cannot be read, so chat stays closed. Recovery keeps retrying; check the file's permissions and disk.";
 /// Delta review P1: the lease a recovery after a lost hold asks for (unload, restore, reload).
 const RECOVERY_LEASE: Duration = Duration::from_secs(15 * 60);
 const RECOVERY_REASON: &str =
@@ -2896,6 +2900,9 @@ impl Worker {
     /// released.
     async fn recover_after_loss(self: Arc<Self>) {
         let mut wait = self.limits.save_retry.max(Duration::from_millis(1));
+        // Consecutive failed attempts that could not read models.ini (#2794): past a few of them the
+        // owed restore is stuck on the file, not on a passing hiccup, and an administrator is told.
+        let mut unreadable_attempts = 0usize;
         loop {
             if let Ok(hold) = self
                 .maint
@@ -2926,6 +2933,14 @@ impl Worker {
                     if !hold.gated_now() {
                         let _ = self.maint.node.recovery_barrier(true, &ticket).await;
                     }
+                    if self.read_revision().await.is_err() {
+                        unreadable_attempts += 1;
+                        if unreadable_attempts == UNREADABLE_INI_ALERT_AFTER {
+                            self.alert_unreadable_ini();
+                        }
+                    } else {
+                        unreadable_attempts = 0;
+                    }
                 }
                 hold.release().await;
                 if done {
@@ -2938,6 +2953,10 @@ impl Worker {
         self.with(|i| {
             if let Some(job) = i.state.job_mut() {
                 job.retain(|(k, _)| k != "pendingRestore");
+                // The alert is over once the recovery has completed.
+                if let Some((_, JValue::Str(error))) = job.iter_mut().find(|(k, _)| k == "error") {
+                    *error = error.replace(UNREADABLE_INI_ALERT, "");
+                }
                 if job
                     .iter()
                     .any(|(k, v)| k == "restored" && v == &JValue::Bool(true))
@@ -2954,6 +2973,30 @@ impl Worker {
         self.restoring.store(false, Ordering::Release);
         self.recovery.store(false, Ordering::Release);
         self.release_local_fence();
+    }
+
+    /// Tells an administrator that the owed restore is stuck because models.ini cannot be read (#2794):
+    /// one log line, and the job's own error line (what the Models page shows for the run) gains
+    /// [`UNREADABLE_INI_ALERT`] until the recovery completes. Raised once per recovery.
+    fn alert_unreadable_ini(&self) {
+        eprintln!(
+            "[models] calibration recovery cannot read models.ini after {UNREADABLE_INI_ALERT_AFTER} attempts; the original profile is still owed and chat stays closed. It keeps retrying."
+        );
+        self.with(|i| {
+            if let Some(job) = i.state.job_mut() {
+                let error = match job.iter().find(|(k, _)| k == "error") {
+                    Some((_, JValue::Str(e))) => e.clone(),
+                    _ => String::new(),
+                };
+                if !error.contains(UNREADABLE_INI_ALERT) {
+                    wtf16::set(
+                        job,
+                        "error",
+                        JValue::Str(format!("{error}{UNREADABLE_INI_ALERT}")),
+                    );
+                }
+            }
+        });
     }
 
     async fn recover_once(&self, hold: &Hold) -> bool {
@@ -6946,5 +6989,84 @@ mod tests {
         if let Ok(hold) = Arc::try_unwrap(hold) {
             hold.release().await;
         }
+    }
+
+    /// #2794 review: when models.ini stays unreadable, the retries are not silent. After a few attempts in
+    /// a row the job's error line (what an administrator sees) says the restore is stuck on the file, and
+    /// that note goes away once the recovery completes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_models_ini_that_stays_unreadable_raises_an_alert_until_the_recovery_completes() {
+        let d = tempfile::tempdir().unwrap();
+        let ini = d.path().join("models.ini");
+        std::fs::write(&ini, INI).unwrap();
+        std::fs::write(d.path().join("synthetic.gguf"), b"GGUF synthetic").unwrap();
+        let (port, _engine) = synthetic_engine(ini.clone(), false).await;
+        let ended = Arc::new(AtomicBool::new(false));
+        let (lease, _) = lease_stub(None, Arc::clone(&ended)).await;
+        let w = worker_with(d.path(), port, Some(lease));
+        let w = with_limits(
+            &w,
+            Limits {
+                save_retry: Duration::from_millis(5),
+                ..w.limits
+            },
+        );
+        let (end, fired) = (Arc::clone(&ended), Arc::new(AtomicBool::new(false)));
+        let hook: super::super::calibration::AfterCommit = Arc::new(move |h| {
+            if fired.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            end.store(true, Ordering::Release);
+            tokio::task::block_in_place(|| {
+                let deadline = std::time::Instant::now() + WATCHDOG;
+                while h.excluded() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+        });
+        super::super::calibration::AFTER_COMMIT
+            .lock()
+            .unwrap()
+            .push((ini.clone(), hook));
+        w.launch("synthetic", plan(16_384.0, 120.0)).await.unwrap();
+        let job = settled_or_recovering(&w).await;
+        assert_eq!(job.get("error").as_str(), Some(LEASE_LOST), "{job:?}");
+        assert!(
+            !job.get("error")
+                .as_str()
+                .unwrap_or("")
+                .contains(UNREADABLE_INI_ALERT),
+            "no alert before models.ini is found unreadable"
+        );
+        // models.ini cannot be read: a directory stands in for the file, and stays so.
+        let kept = d.path().join("models.ini.kept");
+        std::fs::rename(&ini, &kept).unwrap();
+        std::fs::create_dir(&ini).unwrap();
+        ended.store(false, Ordering::Release);
+        delta_wait(|| {
+            w.job()
+                .get("error")
+                .as_str()
+                .is_some_and(|e| e.contains(UNREADABLE_INI_ALERT))
+        })
+        .await;
+        assert!(
+            w.maint.local_held(),
+            "chat stays closed while the restore is owed"
+        );
+        // The alert is raised once, not once per attempt.
+        let error = w.job().get("error").as_str().unwrap_or("").to_owned();
+        assert_eq!(error.matches(UNREADABLE_INI_ALERT).count(), 1, "{error}");
+        // The file comes back: the recovery completes and the alert is gone.
+        std::fs::remove_dir(&ini).unwrap();
+        std::fs::rename(&kept, &ini).unwrap();
+        readmitted(&w).await;
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), INI);
+        let error = w.job().get("error").as_str().unwrap_or("").to_owned();
+        assert!(!error.contains(UNREADABLE_INI_ALERT), "{error}");
+        super::super::calibration::AFTER_COMMIT
+            .lock()
+            .unwrap()
+            .retain(|(p, _)| p != &ini);
     }
 }
