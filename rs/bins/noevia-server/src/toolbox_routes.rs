@@ -872,7 +872,10 @@ mod differential {
                 for (k, val) in pairs.iter_mut() {
                     if k == "reason" {
                         if let JValue::Str(t) = val {
-                            *t = t.replace("Settings → Integrations first.", "Settings → Connected apps first.");
+                            *t = t.replace(
+                                "Settings → Integrations first.",
+                                "Settings → Connected apps first.",
+                            );
                         }
                     } else {
                         old_reason_wording(val);
