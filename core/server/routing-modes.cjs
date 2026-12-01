@@ -272,7 +272,7 @@ function fairShares(needs, budget) {
 
 /**
  * Split the system parts by AUTHOR for routerInput (#3547). Allow-list: only a part named in `app` is app-written
- * (time block, frame block); a part in `skip` is left out (linked-chat brains, the date block, the file excerpts the
+ * (the time block; NOT the chat-frame block, which carries the user's chat tags, G1); a part in `skip` is left out (linked-chat brains, the date block, the file excerpts the
  * caller passes as `files`); a part in `split` is replaced by its `{ app, user }` pieces (custom instructions: the
  * style lines are the app's, the free text is the user's). Everything else is user-written and counts toward complete.
  * @returns {{ system: string, appSystem: string }}
@@ -293,7 +293,7 @@ function splitSystemByAuthor(parts, { skip = [], app = [], split = new Map() } =
  * Covers, in this order: the message, the recent history (most recent first), the attached-file text,
  * the user-written system text (`system`: custom instructions, memory, project name/goal/instructions,
  * shared Code tasks, notices that quote file names, skills), the attachment names and, last, the
- * app-written system text (`appSystem`: the time block, style lines, the frame block). Everything the
+ * app-written system text (`appSystem`: the time block, style lines; the frame block is user content, G1). Everything the
  * user wrote gets the room first, by fair shares (an empty or short section gives its unused room to
  * the others), so neither history nor attachments is ever dropped for a long message. The app's own
  * text takes what is left and is never a reason for `complete: false` (#3547): it holds no user data.

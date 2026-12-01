@@ -990,12 +990,14 @@ function createChatHandler({
         // with the user's turn rather than the system message.
         // #1644: the server's date block (about 700 characters, no user data) is left out of what the router reads; it
         // would use most of the 1,000-character chunk. The rest of the system text is still checked in full.
-        // #3547 review: split by AUTHOR. Only app-written text (the time block, the style lines, the frame block) is exempt
+        // #3547 review: split by AUTHOR. Only app-written text (the time block, the style lines) is exempt
         // from completeness; the user's custom instructions, memory, project name/goal/instructions, shared Code tasks,
         // notices that quote file names and skills count as user content, so a cut of them makes the input partial.
+        // G1: the chat-frame block carries the user's own chat tags (chat-frame-steering.cjs), so it is NOT app text:
+        // it stays out of `app` and counts as user content (its few app-written words only make the check stricter).
         const routerSystem = rm.splitSystemByAuthor(sysParts, {
           skip: [brainBlock, timePart, excerptPart],
-          app: [frameBlock],
+          app: [],
           split: accountPart ? new Map([[accountPart, { app: accountStyleText, user: accountSettings.text }]]) : undefined,
         });
         // #3547: the file text (a project's excerpts, a free chat's attached files) is the user's own content: the router must see all of it.
