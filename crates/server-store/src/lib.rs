@@ -1302,8 +1302,12 @@ impl WriteTx<'_> {
     ) -> Result<usize, StoreError> {
         self.settings_open.store(true, Ordering::SeqCst);
         let _close = SettingsWindow(self.settings_open);
+        // The settings grant is Insert and Delete only (an UPDATE is refused), so the compare-and-set
+        // is a REPLACE that selects its row only while the old text is still there; the writer's
+        // transaction is IMMEDIATE, so nothing can change the row between the check and the write.
         Ok(self.conn.execute(
-            "UPDATE settings SET value=?1 WHERE key='inference:memory-budget' AND value=?2",
+            "INSERT OR REPLACE INTO settings(key,value) SELECT 'inference:memory-budget', ?1 \
+             WHERE EXISTS (SELECT 1 FROM settings WHERE key='inference:memory-budget' AND value=?2)",
             [value, was],
         )?)
     }
