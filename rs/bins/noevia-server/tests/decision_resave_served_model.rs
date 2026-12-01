@@ -57,7 +57,9 @@ async fn sent_after_resave(env: &[(&str, &str)]) -> serde_json::Value {
     .unwrap();
     db.execute(
         "INSERT INTO settings(key,value) VALUES('decision:configuration',?1)",
-        [format!(r#"{{"url":"{url}","timeoutMs":3000,"model":"typesafe"}}"#)],
+        [format!(
+            r#"{{"url":"{url}","timeoutMs":3000,"model":"typesafe"}}"#
+        )],
     )
     .unwrap();
     drop(db);
@@ -79,10 +81,18 @@ async fn sent_after_resave(env: &[(&str, &str)]) -> serde_json::Value {
             JValue::obj([("stateText", JValue::from("QA synthetic"))]),
         ),
         ("options", JValue::Arr(vec![option("a"), option("b")])),
-        ("constraints", JValue::obj([("deadlineMs", JValue::Num(3000.0))])),
+        (
+            "constraints",
+            JValue::obj([("deadlineMs", JValue::Num(3000.0))]),
+        ),
     ]);
     let _ = native::system_one_decide(&backend, &request).await;
-    let body = seen.lock().unwrap().last().cloned().expect("a request went out");
+    let body = seen
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .expect("a request went out");
     serde_json::from_str(&body).unwrap()
 }
 

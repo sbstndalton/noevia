@@ -643,9 +643,15 @@ mod tests {
             Some(LEGACY_TYPESAFE_SERVED_MODEL)
         );
         // R5: a blank new key counts as unset.
-        let blank = env(&[("NOEVIA_SYSTEM_ONE_API_KEY", "  "), ("LAYA_API_KEY", "syn-old-key")]);
+        let blank = env(&[
+            ("NOEVIA_SYSTEM_ONE_API_KEY", "  "),
+            ("LAYA_API_KEY", "syn-old-key"),
+        ]);
         assert_eq!(system_one_api_key(&blank).as_deref(), Some("syn-old-key"));
-        assert_eq!(system_one_api_key(&env(&[("NOEVIA_SYSTEM_ONE_API_KEY", "")])), None);
+        assert_eq!(
+            system_one_api_key(&env(&[("NOEVIA_SYSTEM_ONE_API_KEY", "")])),
+            None
+        );
     }
 
     #[test]
