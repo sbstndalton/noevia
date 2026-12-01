@@ -25,6 +25,7 @@ jobs:
       deploy: ${{ steps.filter.outputs.deploy == 'true' || steps.filter.outputs.ci == 'true' }}
       assembly: ${{ steps.filter.outputs.assembly == 'true' || steps.filter.outputs.ci == 'true' }}
       split: ${{ steps.filter.outputs.split == 'true' || steps.filter.outputs.ci == 'true' }}
+      sandbox: ${{ steps.filter.outputs.sandbox == 'true' || steps.filter.outputs.ci == 'true' }}
     steps:
       - uses: actions/checkout@v4
       # The macOS client moved to its own repo (#900). Stop it creeping back in here.
@@ -88,6 +89,8 @@ jobs:
               - '.env.example'
             split:
               - 'tools/repo-split/**'
+            sandbox:
+              - 'core/code-sandbox/**'
             # A change to CI itself runs every job.
             ci:
               - '.github/workflows/**'
@@ -553,6 +556,23 @@ jobs:
           docker logs noevia-web-rust || true
           docker rm -f noevia-web-rust
 
+  # #2707/#2782: the code-sandbox entrypoint selector (CODE_SANDBOX_SUPERVISOR_IMPL, fail closed, no fallback)
+  # and the Dockerfile lines it pins. Source-only: no Docker, network or installed harness.
+  code-sandbox-tests:
+    name: Code sandbox entrypoint selector
+    needs: changes
+    runs-on: ubuntu-latest
+    env:
+      RUN_JOB: ${{ needs.changes.outputs.sandbox }}
+    steps:
+      - name: Skip (no relevant changes)
+        if: env.RUN_JOB != 'true'
+        run: echo "No code-sandbox changes; skipping."
+      - uses: actions/checkout@v4
+        if: env.RUN_JOB == 'true'
+      - run: node --test core/code-sandbox/native-supervisor-entrypoint.test.cjs
+        if: env.RUN_JOB == 'true'
+
   # #952: tools/repo-split (the Rust extraction tool). It stays for a rollback-and-retry of the
   # cutover (docs/repo-split-cutover.md); its byte-identity check against the pinned repos retired
   # with the cut (the last run is linked from the cutover PR).
@@ -599,7 +619,7 @@ jobs:
   ci-required:
     name: CI required
     if: always()
-    needs: [changes, deploy-tests, assembled-release, repo-split]
+    needs: [changes, deploy-tests, assembled-release, repo-split, code-sandbox-tests]
     runs-on: ubuntu-latest
     steps:
       - name: Check job results

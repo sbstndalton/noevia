@@ -545,3 +545,91 @@ test('this process holds no refresh token, writes no token row and keeps no devi
   f.db.prepare("INSERT INTO chatgpt_oauth_tokens(user_id,data_enc,state,updated_at) VALUES('user-r','enc:v2:x','reconnect',1)").run();
   assert.equal(f.oauth.status('user-r').state, 'reconnect');
 });
+
+test('#2692: a usage-limit reset time past the date range gives the usage-limit line without a time, not a failed reply', async (t) => {
+  const f = make(t);
+  await connect(f);
+  const line = 'ChatGPT usage limit reached. Pick another provider in the model popup until then.';
+  for (const resets of [{ resets_at: '1e20' }, { resets_in_seconds: 1e20 }]) {
+    f.fake.state.upstream.push(() => sse([{ type: 'error', error: { type: 'usage_limit_reached', message: 'The usage limit has been reached', ...resets } }]));
+    const streamed = await post(f, { stream: true });
+    assert.equal(streamed.status, 429);
+    assert.equal((await streamed.json()).error.message, line);
+    f.fake.state.upstream.push(() => sse([{ type: 'error', error: { type: 'usage_limit_reached', message: 'The usage limit has been reached', ...resets } }]));
+    const whole = await post(f, { stream: false });
+    assert.equal(whole.status, 429);
+    assert.equal((await whole.json()).error.message, line);
+  }
+});
+
+test('#2693: a null request body is refused as not JSON, and a null entry in the broker catalogue is no match, not a TypeError', async (t) => {
+  const f = make(t);
+  await connect(f);
+  const nullBody = await f.oauth.fetchFor('user-a')('https://c/v1/chat/completions', { method: 'POST', body: 'null' });
+  assert.equal(nullBody.status, 400);
+  assert.equal((await nullBody.json()).error.message, 'The chat request was not valid JSON.');
+  f.b.broker.chatgptCatalogue = async () => ({ ok: true, models: [null, 7, { slug: 'gpt-synthetic' }] });
+  assert.equal((await post(f, { model: 'gpt-synthetic' })).status, 200);
+  const miss = await post(f, { model: 'gpt-imaginary' });
+  assert.equal(miss.status, 400);
+  assert.match((await miss.json()).error.message, /gpt-imaginary is not available on your ChatGPT account\. Choose one of: gpt-synthetic\./);
+});
+
+test('#2714: an upstream answer with a null-body status (204, 205, 304) is a 502 for the chat loop, not a thrown TypeError', async (t) => {
+  const f = make(t);
+  await connect(f);
+  for (const status of [204, 205, 304]) {
+    for (const stream of [true, false]) {
+      f.fake.state.upstream.push(() => new Response(null, { status }));
+      const r = await post(f, { stream });
+      assert.equal(r.status, 502, `${status} stream=${stream}`);
+      assert.equal(r.headers.get('x-noevia-provider-message'), '1');
+      assert.equal((await r.json()).error.message, `ChatGPT returned ${status}`);
+    }
+  }
+});
+
+test('#2715: a catalogue that is not a list counts as unreadable (no allowlist, the backend decides), not a TypeError', async (t) => {
+  for (const models of [{}, 'gpt-synthetic', 0]) {
+    const f = make(t);
+    await connect(f);
+    f.b.broker.chatgptCatalogue = async () => ({ ok: true, models });
+    assert.equal((await post(f, { model: 'gpt-anything' })).status, 200);
+    const unreadable = await post(f, { model: 'gpt-anything', reasoning_effort: 'xhigh' });
+    assert.equal(unreadable.status, 400);
+    assert.match((await unreadable.json()).error.message, /model list could not be read/);
+  }
+});
+
+test('#2716: a connection that fails while the finished reply is being closed does not replace the reply with an error', async (t) => {
+  const f = make(t);
+  await connect(f);
+  const events = (list) => list.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
+  // A body whose clean-up (the cancel after the last event) rejects, as a reset connection does.
+  const resetOnCancel = (text) => {
+    let sent = false;
+    return new Response(new ReadableStream({
+      pull(controller) { if (!sent) { sent = true; controller.enqueue(new TextEncoder().encode(text)); } },
+      cancel() { throw new Error('connection reset'); },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  };
+  const finished = events([{ type: 'response.output_text.delta', delta: 'Hello' }, { type: 'response.completed', response: { usage: { input_tokens: 7, output_tokens: 2, total_tokens: 9 } } }]);
+  f.fake.state.upstream.push(() => resetOnCancel(finished));
+  const streamed = await (await post(f, { stream: true })).text();
+  assert.match(streamed, /"content":"Hello"/);
+  assert.match(streamed, /"finish_reason":"stop"/);
+  assert.match(streamed, /"total_tokens":9/);
+  assert.match(streamed, /data: \[DONE\]\n\n$/);
+  f.fake.state.upstream.push(() => resetOnCancel(finished));
+  const whole = await post(f, { stream: false });
+  assert.equal(whole.status, 200);
+  assert.equal((await whole.json()).choices[0].message.content, 'Hello');
+  // An error event ends the reply too: the explicit error frame still arrives.
+  f.fake.state.upstream.push(() => resetOnCancel(events([{ type: 'response.output_text.delta', delta: 'part' }, { type: 'error', message: 'model overloaded' }])));
+  const failed = await (await post(f, { stream: true })).text();
+  assert.match(failed, /"error":\{"message":"model overloaded","source":"chatgpt"\}/);
+  assert.match(failed, /data: \[DONE\]\n\n$/);
+  // A body that fails before the reply finished is still an error.
+  f.fake.state.upstream.push(() => new Response(new ReadableStream({ pull(controller) { controller.error(new Error('connection reset')); } }), { status: 200 }));
+  assert.equal((await post(f, { stream: true })).status, 502);
+});

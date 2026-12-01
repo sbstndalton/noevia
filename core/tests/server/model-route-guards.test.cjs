@@ -84,3 +84,9 @@ test('internal error text is not sent to the client', async (t) => {
   await f.call('POST', '/api/models/presets/reload', {});
   assert.deepEqual(f.sent.pop(), { status: 405, body: { error: 'Method not allowed' } });
 });
+
+// #2352: the assignments port moved these two out of this router; the signature must not keep them.
+test("createModelRoutes no longer declares the dead servedEmbeddingModels and decisionSettings parameters", () => {
+  const head = String(createModelRoutes).split(') {')[0];
+  assert.doesNotMatch(head, /servedEmbeddingModels|decisionSettings/);
+});
