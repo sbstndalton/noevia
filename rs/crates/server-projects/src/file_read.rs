@@ -451,14 +451,16 @@ fn read(dir: &Path, project: Option<&JValue>, args: &JValue, safe: bool) -> Opti
     }
     let warning = document_read::notice(f).ok()?;
     let text = content(dir, project_id, f)?;
-    let u = units(&text);
+    // noevia#2990: `content` refuses a text holding a lone-surrogate character ([`wtf16::LONE_BASE`]), so these are plain UTF-16
+    // units: counted and windowed straight from the text, never copied whole (a 64 MiB file would otherwise be held a second
+    // time at twice its size).
+    let total = text.encode_utf16().count();
     // noevia#3242: `args.offset ?? 0` continues a long text; an offset that is not a safe integer
     // within the text is refused (`fail`), and a cut text names the offset to continue with.
-    let Some(offset) = plain_offset(args.get("offset"), u.len()) else {
+    let Some(offset) = plain_offset(args.get("offset"), total) else {
         return Some(done(
             format!(
-                "ERROR: Invalid offset for \"{name}\": use a whole number of characters from 0 to {}.",
-                u.len()
+                "ERROR: Invalid offset for \"{name}\": use a whole number of characters from 0 to {total}."
             ),
             true,
         ));
@@ -473,11 +475,17 @@ fn read(dir: &Path, project: Option<&JValue>, args: &JValue, safe: bool) -> Opti
     } else {
         String::new()
     };
-    out.push_str(&format!("File \"{name}\" ({} chars{from}):\n\n", u.len()));
-    let end = u.len().min(offset.saturating_add(TOOL_RESULT_CAP));
-    let cut = document_read::pair_safe_end(&u, offset, end, safe);
-    out.push_str(&slice(&u, offset, cut));
-    if cut < u.len() {
+    out.push_str(&format!("File \"{name}\" ({total} chars{from}):\n\n"));
+    let end = total.min(offset.saturating_add(TOOL_RESULT_CAP));
+    // The window is the page plus the one unit after it, which is all the pair rule looks at (`to < units.len()`).
+    let window: Vec<u16> = text
+        .encode_utf16()
+        .skip(offset)
+        .take(end.saturating_add(1).min(total) - offset)
+        .collect();
+    let cut = offset + document_read::pair_safe_end(&window, 0, end - offset, safe);
+    out.push_str(&slice(&window, 0, cut - offset));
+    if cut < total {
         out.push_str(&format!("\n…[truncated]\nContinue with offset {cut}"));
     }
     Some(done(out, false))
@@ -541,7 +549,8 @@ pub(crate) fn clip(text: &str) -> String {
 /// does (`charCodeAt(cap - 1)`, also for a high half that was lone already). A lone surrogate
 /// elsewhere in the text is not touched ([`deliverable`] still leaves that to core).
 pub(crate) fn clip_with(text: &str, safe: bool) -> String {
-    let u = units(text);
+    // noevia#2990: only the first cap + 1 units decide the cut and make the shown text, so a very long text is not copied whole.
+    let u = units(prefix_upto(text, TOOL_RESULT_CAP + 1));
     if u.len() > TOOL_RESULT_CAP {
         let end = match u.get(TOOL_RESULT_CAP - 1) {
             Some(c) if safe && (0xD800..=0xDBFF).contains(c) => TOOL_RESULT_CAP - 1,
@@ -551,6 +560,33 @@ pub(crate) fn clip_with(text: &str, safe: bool) -> String {
     } else {
         text.to_string()
     }
+}
+
+/// How many UTF-16 units a character takes in a [`wtf16`] string (a lone-surrogate stand-in is one).
+fn char_units(c: char) -> usize {
+    if wtf16::lone_unit(c).is_some() {
+        1
+    } else {
+        c.len_utf16()
+    }
+}
+
+/// The shortest prefix of `s` holding at least `max` UTF-16 units (all of `s` when it has fewer): enough to decide a cut at
+/// `max - 1` units without reading or copying the rest.
+pub(crate) fn prefix_upto(s: &str, max: usize) -> &str {
+    let mut count = 0usize;
+    for (i, c) in s.char_indices() {
+        if count >= max {
+            return s.get(..i).unwrap_or(s);
+        }
+        count += char_units(c);
+    }
+    s
+}
+
+/// The number of UTF-16 units of a [`wtf16`] string, without copying it.
+pub(crate) fn unit_count(s: &str) -> usize {
+    s.chars().map(char_units).sum()
 }
 
 /// The in-app MCP server's (core mcp-internal.cjs + mcp-internal-tools.cjs) result for one of its
@@ -1152,5 +1188,103 @@ mod tests {
             clip_with(&lone_at_cap, true),
             format!("{}{MARK}", "a".repeat(TOOL_RESULT_CAP - 1))
         );
+    }
+    /// noevia#2990: the bounded clip and the windowed plain read answer what the whole-text versions answered: the same text for
+    /// every cut around the cap, with pairs, and for every offset that matters.
+    #[test]
+    fn the_bounded_clip_and_read_match_the_whole_text_versions() {
+        fn old_clip(text: &str, safe: bool) -> String {
+            let u = units(text);
+            if u.len() > TOOL_RESULT_CAP {
+                let end = match u.get(TOOL_RESULT_CAP - 1) {
+                    Some(c) if safe && (0xD800..=0xDBFF).contains(c) => TOOL_RESULT_CAP - 1,
+                    _ => TOOL_RESULT_CAP,
+                };
+                format!("{}\n…[truncated]", slice(&u, 0, end))
+            } else {
+                text.to_string()
+            }
+        }
+        fn old_read(name: &str, text: &str, offset: usize, safe: bool) -> String {
+            let u = units(text);
+            let from = if offset > 0 {
+                format!(", from offset {offset}")
+            } else {
+                String::new()
+            };
+            let mut out = format!("File \"{name}\" ({} chars{from}):\n\n", u.len());
+            let end = u.len().min(offset.saturating_add(TOOL_RESULT_CAP));
+            let cut = document_read::pair_safe_end(&u, offset, end, safe);
+            out.push_str(&slice(&u, offset, cut));
+            if cut < u.len() {
+                out.push_str(&format!("\n…[truncated]\nContinue with offset {cut}"));
+            }
+            out
+        }
+        let pieces = ["a", "é", "日", "\u{1F600}", "\u{1F680}b"];
+        let mut seed = 7u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            usize::try_from(seed >> 33).unwrap_or(0)
+        };
+        for round in 0..24 {
+            let mut text = String::new();
+            // Long enough to pass the cap by 0 to a few units, and to hold pairs at the cap and at the page after it.
+            let mut have = 0;
+            while have < TOOL_RESULT_CAP * 2 + round {
+                let piece = pieces[next() % pieces.len()];
+                have += unit_count(piece);
+                text.push_str(piece);
+            }
+            for cap_edge in [0, 1, 2] {
+                let short = text
+                    .chars()
+                    .take(TOOL_RESULT_CAP - 1 + cap_edge + round / 6)
+                    .collect::<String>();
+                for safe in [false, true] {
+                    assert_eq!(clip_with(&short, safe), old_clip(&short, safe));
+                    assert_eq!(clip_with(&text, safe), old_clip(&text, safe));
+                }
+            }
+            let file = JValue::obj([
+                ("name", JValue::Str("QA.md".into())),
+                ("content", JValue::Str(text.clone())),
+            ]);
+            let project = JValue::obj([
+                ("id", JValue::Str("p1".into())),
+                ("files", JValue::Arr(vec![file])),
+            ]);
+            let n = units(&text).len();
+            for offset in [
+                0,
+                1,
+                TOOL_RESULT_CAP - 1,
+                TOOL_RESULT_CAP,
+                TOOL_RESULT_CAP + 1,
+                n - 1,
+                n,
+            ] {
+                for safe in [false, true] {
+                    let args = JValue::obj([
+                        ("name", JValue::Str("QA.md".into())),
+                        ("offset", JValue::Num(offset as f64)),
+                    ]);
+                    let got = read_project_file_with(
+                        Path::new("/qa-nonexistent"),
+                        Some(&project),
+                        &args,
+                        safe,
+                    );
+                    assert_eq!(
+                        got,
+                        Outcome::Done(Read {
+                            text: old_read("QA.md", &text, offset, safe),
+                            failed: false
+                        }),
+                        "round {round} offset {offset} safe {safe}"
+                    );
+                }
+            }
+        }
     }
 }

@@ -27,8 +27,8 @@
 //! surrogate, the reply cap, a reserved character in the arguments). The caller then leaves the
 //! call to core's server, so the answer stays core's.
 use crate::file_read::{
-    clip_safe, clip_with, content, deliverable, own_content, reserved_in, slice, text_result,
-    units, NO_PROJECT,
+    clip_safe, clip_with, content, deliverable, own_content, prefix_upto, reserved_in, slice,
+    text_result, unit_count, units, NO_PROJECT, TOOL_RESULT_CAP,
 };
 use js_json::{number_to_string, JValue};
 use std::path::Path;
@@ -269,15 +269,29 @@ pub fn finish_with(
         words.iter().any(|(f, _)| f == file)
             && find_units(&fold_ascii(&units(body)), &needle).is_some()
     };
-    let usable: Vec<String> = words
-        .iter()
-        .chain(
-            hits.iter()
-                .filter(|(file, body)| names.contains(&file.as_str()) && !repeats(file, body)),
-        )
-        .map(|(file, body)| format!("[from {file}] {body}"))
-        .collect();
-    let text = if usable.is_empty() {
+    let usable = words.iter().chain(
+        hits.iter()
+            .filter(|(file, body)| names.contains(&file.as_str()) && !repeats(file, body)),
+    );
+    // noevia#2990: the parts are joined only until the clip's cap is passed (what follows would be cut off), and a part
+    // longer than the cap is copied only as far as the cap, so a very large hit is not copied whole.
+    let mut joined = String::new();
+    let mut count = 0usize;
+    let mut any = false;
+    for (file, body) in usable {
+        if any {
+            joined.push_str("\n\n");
+            count += 2;
+        }
+        any = true;
+        let part = format!("[from {file}] {}", prefix_upto(body, TOOL_RESULT_CAP + 1));
+        count += unit_count(&part);
+        joined.push_str(&part);
+        if count > TOOL_RESULT_CAP {
+            break;
+        }
+    }
+    let text = if !any {
         let none = format!("Nothing in this project matched \"{query}\".");
         if safe {
             clip_with(&none, true)
@@ -285,7 +299,7 @@ pub fn finish_with(
             none
         }
     } else {
-        clip_with(&usable.join("\n\n"), safe)
+        clip_with(&joined, safe)
     };
     deliverable(text_result(text, false))
 }
@@ -671,6 +685,52 @@ mod tests {
             Some("1 "),
         ] {
             assert!(!clip_safe_from(off), "{off:?}");
+        }
+    }
+    /// noevia#2990: joining only until the cap is passed gives the text the whole join gave.
+    #[test]
+    fn the_bounded_join_matches_the_whole_join() {
+        let p = project(r#"[{"name":"QA-a.md"},{"name":"QA-b.md"},{"name":"QA-c.md"}]"#);
+        let pair = "\u{1F600}";
+        for (a, b, c) in [
+            (10, 20, 30),
+            (7990, 5, 5),
+            (8000, 1, 1),
+            (3990, 4000, 100),
+            (9000, 9000, 9000),
+            (7995, 0, 3),
+        ] {
+            let body = |n: usize, ch: &str| format!("{}{}", ch.repeat(n), "z");
+            let hits = pairs(&[
+                ("QA-a.md", &body(a, "a")),
+                ("QA-b.md", &body(b, pair)),
+                ("QA-c.md", &body(c, "c")),
+            ]);
+            for safe in [false, true] {
+                let whole: Vec<String> = hits
+                    .iter()
+                    .map(|(f, b)| format!("[from {f}] {b}"))
+                    .collect();
+                let want = clip_with(&whole.join("\n\n"), safe);
+                let got = finish_with(&p, "needle", &[], &hits, safe);
+                // A cut through a pair (not safe) leaves a lone half, which is core's to answer: nothing from here.
+                if want
+                    .chars()
+                    .any(|c| u32::from(c) >= js_json::wtf16::LONE_BASE)
+                {
+                    assert!(got.is_none(), "{a} {b} {c} {safe}");
+                    continue;
+                }
+                let got = got.unwrap();
+                let JValue::Arr(items) = got.get("content") else {
+                    panic!("content is a list")
+                };
+                assert_eq!(
+                    items[0].get("text").as_str(),
+                    Some(want.as_str()),
+                    "{a} {b} {c} {safe}"
+                );
+            }
         }
     }
 }
