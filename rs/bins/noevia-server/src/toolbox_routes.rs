@@ -609,7 +609,8 @@ pub async fn serve(
 /// catalogue as the publisher projects it, the account's facts as the front gathers them), `compute` runs,
 /// and the hash of its key-sorted JSON is the frozen `catalogue.live` one.
 ///
-/// Three presentation differences are the publisher's by design, and are put back on the output before the
+/// Three presentation differences are the publisher's by design, and (since #3493) the reworded setup
+/// sentences in `reason` are put back the same way, on the output before the
 /// hash, tool by tool, so that everything else (every state, permission, reason and flag) is compared
 /// exactly: a tool's `write` is the flag `!!isWriteTool(name)` (the JS printed whatever the callback
 /// returned), a name is a text (a tool named by a number is the number's text here, and printed as the
@@ -856,7 +857,30 @@ mod differential {
                 }
             }
         }
-        Some(JValue::Arr(out))
+        // #3493: the two setup-reason sentences name Settings → Integrations now; the frozen JS answers carry the
+        // old wording, so it is put back (the frozen file is pinned and is never regenerated through this path).
+        let mut out = JValue::Arr(out);
+        old_reason_wording(&mut out);
+        Some(out)
+    }
+
+    /// #3493: every `reason` text that is one of the two reworded setup sentences, as the frozen JS printed it.
+    fn old_reason_wording(v: &mut JValue) {
+        match v {
+            JValue::Arr(items) => items.iter_mut().for_each(old_reason_wording),
+            JValue::Obj(pairs) => {
+                for (k, val) in pairs.iter_mut() {
+                    if k == "reason" {
+                        if let JValue::Str(t) = val {
+                            *t = t.replace("Settings → Integrations first.", "Settings → Connected apps first.");
+                        }
+                    } else {
+                        old_reason_wording(val);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     #[test]
