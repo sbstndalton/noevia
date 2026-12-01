@@ -232,6 +232,7 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
 
 struct TestFront {
     _dir: tempfile::TempDir,
+    user: String,
     user_dir: PathBuf,
     addr: SocketAddr,
     jar: String,
@@ -380,6 +381,7 @@ async fn spawn_front(
     node.hits.lock().unwrap().clear();
     TestFront {
         _dir: dir,
+        user,
         user_dir,
         addr,
         jar,
@@ -936,6 +938,49 @@ async fn stale_auto_roles_fall_back_to_a_served_model() {
         .unwrap()
         .iter()
         .any(|h| h == "POST /internal/chat/turn"));
+}
+
+/// #3505 follow-up: the Code engine's target model is `code || smart || last loaded` of the roles,
+/// and a gone Code or Smart model no longer reaches the Code pipeline: the served chat model stands
+/// in (the engine facts, like the chat turn), and the roles file is left alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_code_engine_never_gets_a_gone_code_or_smart_model() {
+    let core = || async {
+        Some(js_json::JValue::obj([
+            ("paused", js_json::JValue::Bool(false)),
+            (
+                "engine",
+                js_json::JValue::obj([("model", js_json::JValue::Null)]),
+            ),
+        ]))
+    };
+    let record = js_json::JValue::obj([
+        ("id", js_json::JValue::from("p1")),
+        ("name", js_json::JValue::from("QA")),
+    ]);
+    let f = spawn_front(true, true, false, &[]).await;
+    let file = f.user_dir.join("auto-roles.json");
+    for (roles, want) in [
+        // Both gone: the one served chat model answers for Code.
+        (r#"{"code":"gone-a","smart":"gone-b"}"#, "good"),
+        // Code gone, Smart still served: Code borrows the nearest served role.
+        (r#"{"code":"gone-a","smart":"good"}"#, "good"),
+        // Only Smart set, and gone.
+        (r#"{"smart":"gone-b"}"#, "good"),
+        // Code served: its saved model stands.
+        (r#"{"code":"good","smart":"gone-b"}"#, "good"),
+    ] {
+        std::fs::write(&file, roles).unwrap();
+        let res = noevia_server::code_facts::native(&f.app, &f.user, &record, core)
+            .await
+            .unwrap();
+        assert_eq!(
+            res.get("engine").get("model").as_str(),
+            Some(want),
+            "{roles} -> {res:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), roles);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
