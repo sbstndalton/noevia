@@ -1428,6 +1428,22 @@ impl Drive {
         }
     }
 
+    /// [`Drive::token`] for a request made on an account's behalf (chat tools, the internal session
+    /// operation). The backup slot holds the saved connection of its recorded owner while another
+    /// administrator's sign-in is pending (`owns_backup` gives the pending administrator the slot), so
+    /// a pending slot gives no token here (#3420). The off-site backup itself calls [`Drive::token`]
+    /// and keeps using the saved connection meanwhile.
+    pub async fn token_for_user(
+        self: &Arc<Self>,
+        slot: &Slot,
+        rejected: Option<&str>,
+    ) -> Result<(Zeroizing<String>, i64, String), Fail> {
+        if *slot == Slot::Backup && self.state(slot).state == "pending" {
+            return Err(Fail::new(NOT_CONNECTED, 409).coded("disconnected"));
+        }
+        self.token(slot, rejected).await
+    }
+
     fn sign_in_of(&self, slot: &Slot) -> Result<(String, String), Fail> {
         match self.read_saved(slot).saved {
             Saved::Record(r) if r.get("refreshToken").truthy() => Ok((

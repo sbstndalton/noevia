@@ -628,7 +628,7 @@ pub async fn internal_op(app: Option<Arc<App>>, op: &str, raw: &[u8]) -> Respons
                 Err(e) => return internal_fail(&e),
             };
             let rejected = body.get("rejected").as_str().map(str::to_owned);
-            match drive.token(&slot, rejected.as_deref()).await {
+            match drive.token_for_user(&slot, rejected.as_deref()).await {
                 Ok((token, until, generation)) => internal(
                     200,
                     &JValue::obj([
