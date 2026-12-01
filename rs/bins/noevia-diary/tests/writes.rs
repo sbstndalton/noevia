@@ -2401,11 +2401,16 @@ fn quarantined_entry_is_an_error(held: &noevia_diary::write::WriteGuard<'_>) {
     let c = ctx();
     let id = c.journal.enqueue("exchange", "{}").unwrap();
     let err = writes::apply_entry(&c, &id, || {
-        Err(write::WriteFailure::Permanent("The entry no longer exists".into()))
+        Err(write::WriteFailure::Permanent(
+            "The entry no longer exists".into(),
+        ))
     })
     .expect_err("a quarantined entry is not a save");
     assert!(err.is_quarantined(), "{}", err.message());
-    assert!(c.journal.is_applied(&id).unwrap(), "replay still skips the row");
+    assert!(
+        c.journal.is_applied(&id).unwrap(),
+        "replay still skips the row"
+    );
     assert!(c.journal.is_quarantined(&id).unwrap());
     assert!(!c.journal.is_saved(&id).unwrap());
     // 2. An older row is pending: recovery applies both, and quarantines this one (malformed payload).

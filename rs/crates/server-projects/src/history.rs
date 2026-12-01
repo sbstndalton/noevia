@@ -170,6 +170,7 @@ fn store_failure(e: &store::StoreError) -> Reply {
 ///   transcript, erasing the chat.
 /// - A store failure is answered as one (410 for a removed account, 503 busy, 500), not as Node's
 ///   400 `invalid JSON`.
+///
 /// The 400 for a save body this port cannot hold: a code point above U+10F800, or JSON nested
 /// deeper than the reader allows.
 const UNSUPPORTED_BODY: &str = "This chat has content that cannot be saved.";

@@ -401,19 +401,17 @@ pub(crate) async fn installed_facts(app: &App, ids: &[String], need_scan: bool) 
             });
             let files = match cached {
                 Some(items) => Some(items),
-                None if app.config.model_manager_scan.configured() => {
-                    tokio::time::timeout(
-                        SCAN_WAIT,
-                        fenced_fresh_scan(
-                            &app.model_scan_cache,
-                            app.config.model_manager_scan.fresh_scan(),
-                        ),
-                    )
-                    .await
-                    .ok()
-                    .flatten()
-                    .filter(|items| !items.is_empty())
-                }
+                None if app.config.model_manager_scan.configured() => tokio::time::timeout(
+                    SCAN_WAIT,
+                    fenced_fresh_scan(
+                        &app.model_scan_cache,
+                        app.config.model_manager_scan.fresh_scan(),
+                    ),
+                )
+                .await
+                .ok()
+                .flatten()
+                .filter(|items| !items.is_empty()),
                 None => None,
             };
             match files {

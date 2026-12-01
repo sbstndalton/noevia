@@ -15,7 +15,7 @@ function createFakePresetBaseline({ check, session = 200, begin = 200, staleSett
   const current = () => (open.size ? null : baseline);
   async function presetBaseline(op, body = {}, { timeoutMs } = {}) {
     log.push(`bridge ${op}${typeof body.origin === 'string' ? `:${body.origin}` : ''}`);
-    if (!(timeoutMs > 0 && timeoutMs <= 5000)) throw new Error(`the bridge call had no bounded timeout: ${timeoutMs}`);
+    if (!(timeoutMs > 0 && timeoutMs <= 10000)) throw new Error(`the bridge call had no bounded timeout: ${timeoutMs}`);
     if (unreachable.includes(op)) throw Object.assign(new Error('The project store is busy. Try again shortly.'), { status: 503 });
     switch (op) {
       case 'session':

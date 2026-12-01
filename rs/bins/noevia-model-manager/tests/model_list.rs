@@ -510,7 +510,8 @@ mod linux {
             String::from_utf8_lossy(&answer.body)
         );
         assert!(String::from_utf8_lossy(&answer.body).contains(chips));
-        trap.assert_untouched("native list attempted a startup-ready RPC").await;
+        trap.assert_untouched("native list attempted a startup-ready RPC")
+            .await;
         let again = send(with(native, &closed, false), "GET", "/api/v1/models", true).await;
         assert_eq!(again.status, 200);
         assert!(String::from_utf8_lossy(&again.body).contains(chips));
@@ -543,7 +544,8 @@ mod linux {
         )
         .await;
         assert_eq!(answer.status, 503);
-        trap.assert_untouched("missing native download table attempted a private overview RPC").await;
+        trap.assert_untouched("missing native download table attempted a private overview RPC")
+            .await;
     }
 
     /// The sampler's Docker: the daemon answers and no backend has a container, so each row
