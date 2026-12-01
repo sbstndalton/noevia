@@ -43,12 +43,14 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    }
   }
@@ -79,6 +81,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
     }
@@ -87,6 +90,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
     }
@@ -118,12 +122,14 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    }
   }
@@ -154,12 +160,14 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {}
    }
   }
@@ -190,6 +198,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
     }
@@ -198,6 +207,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
     }
@@ -227,12 +237,14 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    }
   }
@@ -262,12 +274,14 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    }
   }
@@ -342,6 +356,7 @@
     "baseUrl": "http://169.254.1.2:8040",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
     }
@@ -350,6 +365,7 @@
     "baseUrl": "http://169.254.1.2:8040",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
     }
@@ -383,12 +399,14 @@
     "baseUrl": "http://10.1.0.7:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.7:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    }
   }
@@ -420,12 +438,14 @@
     "baseUrl": "http://10.1.0.5:9000",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:9000",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    }
   }
@@ -457,6 +477,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
     }
@@ -465,6 +486,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
     }
@@ -499,12 +521,14 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    }
   }
@@ -535,12 +559,14 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    }
   }
@@ -639,12 +665,14 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    }
   }
@@ -726,12 +754,14 @@
     "baseUrl": "http://10.1.0.9:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.9:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    }
   }
@@ -766,12 +796,14 @@
     "baseUrl": "http://10.1.0.5:9100",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:9100",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    }
   }
@@ -834,12 +866,14 @@
     "baseUrl": "http://10.1.0.9:8040",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.9:8040",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {}
    }
   }
@@ -872,12 +906,14 @@
     "baseUrl": "http://10.1.0.9:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.9:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    }
   }
@@ -909,6 +945,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
     }
@@ -917,6 +954,7 @@
     "baseUrl": "http://10.1.0.20:8041",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    }
   }
@@ -947,12 +985,14 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.20:8041",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {}
    }
   }
@@ -985,12 +1025,14 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.20:8041",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-BBBB"
     }
@@ -1025,6 +1067,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
     }
@@ -1033,6 +1076,7 @@
     "baseUrl": "http://10.1.0.5:8041",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
     }
@@ -1063,6 +1107,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": null
@@ -1092,6 +1137,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": null
@@ -1122,12 +1168,14 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    }
   }
@@ -1162,6 +1210,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
     }
@@ -1170,6 +1219,7 @@
     "baseUrl": "http://10.1.0.9:8041",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    }
   }
@@ -1204,6 +1254,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
     }
@@ -1212,6 +1263,7 @@
     "baseUrl": "http://10.1.0.5:8041",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    }
   }
@@ -1248,12 +1300,14 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.9:8041",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-CCCC"
     }
@@ -1287,6 +1341,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": null
@@ -1325,12 +1380,14 @@
     "baseUrl": "http://10.1.0.9:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.10:8041",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {}
    }
   }
@@ -1361,6 +1418,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": null,
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
     }
@@ -1369,6 +1427,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": null,
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
     }
@@ -1400,12 +1459,14 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    }
   }
@@ -1438,12 +1499,14 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    }
   }
@@ -1475,6 +1538,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
     }
@@ -1483,6 +1547,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-AAAA"
     }
@@ -1514,6 +1579,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-BBBB"
     }
@@ -1522,6 +1588,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-BBBB"
     }
@@ -1554,6 +1621,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-BBBB"
     }
@@ -1562,6 +1630,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-BBBB"
     }
@@ -1593,6 +1662,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-CCCC"
     }
@@ -1601,6 +1671,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-CCCC"
     }
@@ -1633,6 +1704,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-BBBB"
     }
@@ -1641,6 +1713,7 @@
     "baseUrl": "http://system-one:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-BBBB"
     }
@@ -1673,6 +1746,7 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-CCCC"
     }
@@ -1681,6 +1755,182 @@
     "baseUrl": "http://laya:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-CCCC"
+    }
+   }
+  }
+ },
+ {
+  "name": "rename re-save typesafe keeps old served model",
+  "env": {
+   "COWORK_DECISION_URL": "http://10.1.0.5:8040",
+   "COWORK_DECISION_MODEL": "kev-0.8b",
+   "COWORK_DECISION_API_KEY": "synthetic-key-AAAA"
+  },
+  "saved": "{\"url\":\"http://10.1.0.5:8040\",\"timeoutMs\":1200,\"model\":\"typesafe\"}",
+  "expect": {
+   "describe": {
+    "decision": {
+     "model": "typesafe",
+     "state": "active",
+     "source": "admin",
+     "modelSource": "admin",
+     "legacyModel": "kev-0.8b"
+    },
+    "sensitivity": {
+     "model": "typesafe",
+     "state": "active",
+     "shared": true,
+     "legacyModel": "kev-0.8b"
+    }
+   },
+   "backend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "typesafe",
+    "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-AAAA"
+    }
+   },
+   "sensitivityBackend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "typesafe",
+    "wording": "compact",
+    "servedModel": "ollaya.dev/library/kev:0.8b",
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-AAAA"
+    }
+   }
+  }
+ },
+ {
+  "name": "rename re-save typesafe explicit served model",
+  "env": {
+   "COWORK_DECISION_URL": "http://10.1.0.5:8040",
+   "COWORK_DECISION_MODEL": "kev-0.8b",
+   "COWORK_DECISION_API_KEY": "synthetic-key-AAAA",
+   "NOEVIA_DECISION_SERVED_MODEL": "syn/served"
+  },
+  "saved": "{\"url\":\"http://10.1.0.5:8040\",\"timeoutMs\":1200,\"model\":\"typesafe\"}",
+  "expect": {
+   "describe": {
+    "decision": {
+     "model": "typesafe",
+     "state": "active",
+     "source": "admin",
+     "modelSource": "admin",
+     "legacyModel": "kev-0.8b"
+    },
+    "sensitivity": {
+     "model": "typesafe",
+     "state": "active",
+     "shared": true,
+     "legacyModel": "kev-0.8b"
+    }
+   },
+   "backend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "typesafe",
+    "wording": "compact",
+    "servedModel": "syn/served",
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-AAAA"
+    }
+   },
+   "sensitivityBackend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "typesafe",
+    "wording": "compact",
+    "servedModel": "syn/served",
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-AAAA"
+    }
+   }
+  }
+ },
+ {
+  "name": "rename re-save typesafe no served model",
+  "env": {
+   "COWORK_DECISION_URL": "http://10.1.0.5:8040",
+   "COWORK_DECISION_MODEL": "typesafe",
+   "COWORK_DECISION_API_KEY": "synthetic-key-AAAA"
+  },
+  "saved": "{\"url\":\"http://10.1.0.5:8040\",\"timeoutMs\":1200,\"model\":\"typesafe\"}",
+  "expect": {
+   "describe": {
+    "decision": {
+     "model": "typesafe",
+     "state": "active",
+     "source": "admin",
+     "modelSource": "admin",
+     "legacyModel": "kev-0.8b"
+    },
+    "sensitivity": {
+     "model": "typesafe",
+     "state": "active",
+     "shared": true,
+     "legacyModel": "kev-0.8b"
+    }
+   },
+   "backend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "typesafe",
+    "wording": "compact",
+    "servedModel": null,
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-AAAA"
+    }
+   },
+   "sensitivityBackend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "typesafe",
+    "wording": "compact",
+    "servedModel": null,
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-AAAA"
+    }
+   }
+  }
+ },
+ {
+  "name": "rename blank new key does not hide old",
+  "env": {
+   "COWORK_DECISION_URL": "http://10.1.0.5:8040",
+   "NOEVIA_SYSTEM_ONE_API_KEY": "  ",
+   "LAYA_API_KEY": "synthetic-key-CCCC"
+  },
+  "expect": {
+   "describe": {
+    "decision": {
+     "model": "system-one",
+     "state": "active",
+     "source": "deployment",
+     "legacyModel": "laya"
+    },
+    "sensitivity": {
+     "model": "system-one",
+     "state": "active",
+     "shared": true,
+     "legacyModel": "laya"
+    }
+   },
+   "backend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "system-one",
+    "wording": "standard",
+    "servedModel": null,
+    "healthHeaders": {
+     "Authorization": "Bearer synthetic-key-CCCC"
+    }
+   },
+   "sensitivityBackend": {
+    "baseUrl": "http://10.1.0.5:8040",
+    "model": "system-one",
+    "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {
      "Authorization": "Bearer synthetic-key-CCCC"
     }
@@ -1713,12 +1963,14 @@
     "baseUrl": "http://10.1.0.5:8040",
     "model": "system-one",
     "wording": "standard",
+    "servedModel": null,
     "healthHeaders": {}
    },
    "sensitivityBackend": {
     "baseUrl": "http://10.1.0.20:8041",
     "model": "typesafe",
     "wording": "compact",
+    "servedModel": null,
     "healthHeaders": {}
    }
   }
