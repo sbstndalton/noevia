@@ -287,6 +287,13 @@ pub fn owns_backup(admin: bool, user: &str, backup: &BackupFacts, personal_file:
     }
 }
 
+/// Whether `user` may be given a token from the backup slot's saved connection (#3420): not while a
+/// sign-in is pending, and only the administrator recorded as the saved connection's owner. A
+/// connection saved before owners were recorded has none and so gives nobody a token in chat.
+pub fn backup_token_allowed(pending: bool, saved_owner: Option<&str>, user: &str) -> bool {
+    !pending && saved_owner.is_some_and(|o| !o.is_empty() && o == user)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Slot {
     Backup,
@@ -1442,21 +1449,22 @@ impl Drive {
         rejected: Option<&str>,
     ) -> Result<(Zeroizing<String>, i64, String), Fail> {
         if *slot == Slot::Backup
-            && (self.state(slot).state == "pending" || !self.saved_owner_is(slot, user))
+            && !backup_token_allowed(
+                self.state(slot).state == "pending",
+                self.saved_owner(slot).as_deref(),
+                user,
+            )
         {
             return Err(Fail::new(NOT_CONNECTED, 409).coded("disconnected"));
         }
         self.token(slot, rejected).await
     }
 
-    /// Whether the connection saved in `slot` records `user` as its owner.
-    fn saved_owner_is(&self, slot: &Slot, user: &str) -> bool {
+    /// The administrator recorded as the owner of the connection saved in `slot`, if any.
+    fn saved_owner(&self, slot: &Slot) -> Option<String> {
         match self.read_saved(slot).saved {
-            Saved::Record(r) => r
-                .get("owner")
-                .as_str()
-                .is_some_and(|o| !o.is_empty() && o == user),
-            _ => false,
+            Saved::Record(r) => r.get("owner").as_str().map(str::to_owned),
+            _ => None,
         }
     }
 
@@ -1730,6 +1738,21 @@ pub fn of(app: &App) -> Option<Arc<Drive>> {
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_backup_token_is_the_saved_connections_owners_alone() {
+        // The owner, nothing pending.
+        assert!(backup_token_allowed(false, Some("a"), "a"));
+        // Another administrator's sign-in is pending: not even the owner is served mid-sign-in.
+        assert!(!backup_token_allowed(true, Some("a"), "a"));
+        assert!(!backup_token_allowed(true, Some("a"), "c"));
+        // The sign-in ended after the slot was chosen (it timed out or was cancelled): the saved
+        // connection is still the owner's, never the administrator whose sign-in it was (#3420).
+        assert!(!backup_token_allowed(false, Some("a"), "c"));
+        // Saved before owners were recorded, or an empty owner: nobody's Drive in chat.
+        assert!(!backup_token_allowed(false, None, "a"));
+        assert!(!backup_token_allowed(false, Some(""), ""));
+    }
 
     #[test]
     fn the_ownership_rule_matches_the_shared_cases() {
