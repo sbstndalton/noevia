@@ -208,6 +208,15 @@ class KeepWarmTests(unittest.TestCase):
         self.assertEqual(len(logs), 5)
         self.assertIn('LAYA_KEEP_WARM_S', logs[0])
 
+    def test_keep_warm_reads_the_new_name_first_and_the_old_one_still(self):
+        logs = []
+        self.assertEqual(keep_warm_from_env({'NOEVIA_SYSTEM_ONE_KEEP_WARM_S': '5'}, logs.append), 5.0)
+        self.assertEqual(keep_warm_from_env({'LAYA_KEEP_WARM_S': '7'}, logs.append), 7.0)
+        both = {'NOEVIA_SYSTEM_ONE_KEEP_WARM_S': '5', 'LAYA_KEEP_WARM_S': '7'}
+        self.assertEqual(keep_warm_from_env(both, logs.append), 5.0)
+        self.assertEqual(keep_warm_from_env({'NOEVIA_SYSTEM_ONE_KEEP_WARM_S': 'x'}, logs.append), 30.0)
+        self.assertIn('NOEVIA_SYSTEM_ONE_KEEP_WARM_S', logs[-1])
+
     def test_touch_weights_reads_every_module_tensor_only(self):
         touched = []
 

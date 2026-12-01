@@ -15,6 +15,57 @@
 # If either process exits, the other is stopped and the container exits non-zero, so Docker's
 # restart policy brings both back together.
 set -uo pipefail
+# The 2026-12-01 rename (env-compat; the same table as rs/crates/env-compat and core/server/env-compat.cjs, kept
+# equal by core/tests/server/env-compat-table-2026-12-01.test.cjs): each NOEVIA_* name that is set (even empty) is
+# copied onto the old COWORK_*/LAYA_* name every process below still reads, so the new name wins and the old one
+# keeps working. One line names the settings still set only under their old name (never a value).
+NOEVIA_RENAMED="
+  COWORK_CODE_NET_ADDR=NOEVIA_CODE_NET_ADDR
+  COWORK_DAV_HOST=NOEVIA_DAV_HOST
+  COWORK_DAV_ORIGIN=NOEVIA_DAV_ORIGIN
+  COWORK_DAV_PORT=NOEVIA_DAV_PORT
+  COWORK_DAV_PROXY_TOKEN=NOEVIA_DAV_PROXY_TOKEN
+  COWORK_DAV_SCOPE=NOEVIA_DAV_SCOPE
+  COWORK_DECISION_API_KEY=NOEVIA_DECISION_API_KEY
+  COWORK_DECISION_MODEL=NOEVIA_DECISION_MODEL
+  COWORK_DECISION_SERVED_MODEL=NOEVIA_DECISION_SERVED_MODEL
+  COWORK_DECISION_URL=NOEVIA_DECISION_URL
+  COWORK_DIARY_STORAGE=NOEVIA_DIARY_STORAGE
+  COWORK_LAYA_MODEL_DIR=NOEVIA_SYSTEM_ONE_MODEL_DIR
+  COWORK_PORT=NOEVIA_PORT
+  COWORK_PROJECT_DIR=NOEVIA_PROJECT_DIR
+  COWORK_SENSITIVITY_DECISION_API_KEY=NOEVIA_SENSITIVITY_DECISION_API_KEY
+  COWORK_SENSITIVITY_DECISION_MODEL=NOEVIA_SENSITIVITY_DECISION_MODEL
+  COWORK_SENSITIVITY_DECISION_URL=NOEVIA_SENSITIVITY_DECISION_URL
+  COWORK_SOURCE_DIR=NOEVIA_SOURCE_DIR
+  COWORK_STATE_DIR=NOEVIA_STATE_DIR
+  COWORK_SYSTEM_ONE_URL=NOEVIA_SYSTEM_ONE_URL
+  COWORK_VERSION=NOEVIA_VERSION
+  COWORK_WEB_STORAGE=NOEVIA_WEB_STORAGE
+  LAYA_ALLOWED_HOSTS=NOEVIA_SYSTEM_ONE_ALLOWED_HOSTS
+  LAYA_API_KEY=NOEVIA_SYSTEM_ONE_API_KEY
+  LAYA_DECISION_TIMEOUT_S=NOEVIA_SYSTEM_ONE_DECISION_TIMEOUT_S
+  LAYA_KEEP_WARM_S=NOEVIA_SYSTEM_ONE_KEEP_WARM_S
+  LAYA_MAX_CONCURRENCY=NOEVIA_SYSTEM_ONE_MAX_CONCURRENCY
+  LAYA_QUEUE_TIMEOUT_MS=NOEVIA_SYSTEM_ONE_QUEUE_TIMEOUT_MS
+  NOEVIA_LAYA_IMPL=NOEVIA_SYSTEM_ONE_IMPL
+"
+apply_env_renames() {
+  local pair old new still=""
+  for pair in $NOEVIA_RENAMED; do
+    old=${pair%%=*}; new=${pair#*=}
+    if [ -n "${!new+set}" ]; then
+      export "$old=${!new}"
+    elif [ -n "${!old+set}" ]; then
+      still="$still${still:+, }$old (new name $new)"
+    fi
+  done
+  if [ -n "$still" ]; then
+    echo "web-supervisor: these settings still use their old name (it keeps working; the new name wins when both are set): $still" >&2
+  fi
+  return 0
+}
+apply_env_renames
 # The native supervisor (sbstndalton/noevia#2702, port-25): NOEVIA_RUST_SUPERVISOR selects who supervises the
 # web container. Strict: unset, "" or 0 = this script's pair supervisor exactly as before (nothing below runs);
 # 1 = the native supervisor: tini (Debian's tini, MIT, the init Docker's --init ships) is PID 1 and reaps

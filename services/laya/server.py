@@ -10,14 +10,16 @@ DEFAULT_KEEP_WARM_S, MAX_KEEP_WARM_S = 30.0, 3600.0
 
 
 def keep_warm_from_env(env=None, log=None):
-    """Idle interval in seconds between weight touches from LAYA_KEEP_WARM_S (0-3600, 0 off).
+    """Idle interval in seconds between weight touches from NOEVIA_SYSTEM_ONE_KEEP_WARM_S, else the old
+    LAYA_KEEP_WARM_S (the 2026-12-01 rename, rs/crates/env-compat: the new name wins) (0-3600, 0 off).
 
     noevia#1070: while idle the host swapped part of the worker's weights out, so the first
     decision after a quiet night paid the swap-in and missed its deadline. Unset/blank uses 30.
     """
     env = os.environ if env is None else env
     log = log or (lambda msg: print(msg, flush=True))
-    raw = env.get('LAYA_KEEP_WARM_S')
+    name = 'NOEVIA_SYSTEM_ONE_KEEP_WARM_S' if env.get('NOEVIA_SYSTEM_ONE_KEEP_WARM_S') is not None else 'LAYA_KEEP_WARM_S'
+    raw = env.get(name)
     if raw is None or not raw.strip():
         return DEFAULT_KEEP_WARM_S
     try:
@@ -25,7 +27,7 @@ def keep_warm_from_env(env=None, log=None):
     except ValueError:
         value = float('nan')
     if not 0 <= value <= MAX_KEEP_WARM_S:  # also rejects nan/inf
-        log(f'laya: ignoring LAYA_KEEP_WARM_S={raw.strip()[:32]!r}; it must be a number of seconds '
+        log(f'laya: ignoring {name}={raw.strip()[:32]!r}; it must be a number of seconds '
             f'from 0 (off) to {MAX_KEEP_WARM_S:g}. Using {DEFAULT_KEEP_WARM_S:g}.')
         return DEFAULT_KEEP_WARM_S
     return value

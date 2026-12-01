@@ -1,3 +1,6 @@
+// The 2026-12-01 rename (env-compat.cjs): NOEVIA_* settings are copied onto the old names every module below reads,
+// before any of them is loaded; the settings still set only under their old name are named once (never a value).
+{ const line = require('./env-compat.cjs').apply(process.env); if (line) console.warn(line); }
 const reasoningEffort = require('./reasoning-effort.cjs');
 const diaryExtras = require('./diary-extras.cjs');
 // Cowork UI proxy server — zero-dependency Node http server.

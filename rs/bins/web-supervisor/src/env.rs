@@ -99,6 +99,19 @@ impl Env {
         self.vars.iter()
     }
 
+    /// The 2026-12-01 rename (env-compat): each new name that is set is copied onto its old name, which
+    /// every process started from here still reads (the new name wins). Returns the one line naming
+    /// the settings still set only under their old name (names only), if any.
+    pub fn apply_renames(&mut self) -> Option<String> {
+        let still_old = env_compat::still_old(|k| self.is_set(k));
+        for (old, new) in env_compat::RENAMED {
+            if let Some(value) = self.vars.get(OsStr::new(new)).cloned() {
+                self.vars.insert(OsString::from(*old), value);
+            }
+        }
+        env_compat::startup_line("web-supervisor", &still_old)
+    }
+
     /// The script's prologue: drop the supervisor-only values, warn about and drop each retired
     /// switch. Returns the warnings in the script's order.
     pub fn scrub(&mut self) -> Vec<String> {
@@ -131,6 +144,24 @@ mod tests {
         assert_eq!(env.get_or("A", "d"), "d");
         assert_eq!(env.get_or("C", "d"), "d");
         assert_eq!(env.get_or("B", "d"), "x");
+    }
+
+    #[test]
+    fn renames_copy_the_new_name_onto_the_old_one_and_name_the_settings_still_old() {
+        let mut env = Env::from_pairs([
+            ("COWORK_DAV_PORT", "8040"),
+            ("NOEVIA_DAV_PORT", "8041"),
+            ("NOEVIA_DECISION_URL", "http://10.0.0.5:8040"),
+            ("LAYA_API_KEY", "syn-old-key"),
+        ]);
+        let line = env.apply_renames().unwrap();
+        assert_eq!(env.get("COWORK_DAV_PORT"), "8041", "the new name wins");
+        assert_eq!(env.get("COWORK_DECISION_URL"), "http://10.0.0.5:8040", "new only");
+        assert_eq!(env.get("LAYA_API_KEY"), "syn-old-key", "old only");
+        assert!(!env.is_set("NOEVIA_SYSTEM_ONE_API_KEY"));
+        assert!(line.contains("LAYA_API_KEY (new name NOEVIA_SYSTEM_ONE_API_KEY)"));
+        assert!(!line.contains("COWORK_DAV_PORT") && !line.contains("syn-old-key"));
+        assert_eq!(Env::from_pairs([("KEEP", "1")]).apply_renames(), None);
     }
 
     #[test]

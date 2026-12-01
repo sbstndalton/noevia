@@ -12,10 +12,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[tokio::main]
 async fn serve() -> Result<(), Box<dyn std::error::Error>> {
-    match std::env::var("NOEVIA_LAYA_IMPL") {
-        Ok(value) if value == "rust" => {}
-        Err(std::env::VarError::NotPresent) => {}
-        Err(std::env::VarError::NotUnicode(_)) => {
+    // The 2026-12-01 rename: each setting is read under its NOEVIA_SYSTEM_ONE_* name first.
+    if let Some(line) = env_compat::startup_line(
+        "system-one",
+        &env_compat::still_old(|k| std::env::var_os(k).is_some()),
+    ) {
+        eprintln!("{line}");
+    }
+    match env_compat::var_os("NOEVIA_LAYA_IMPL").map(|v| v.into_string()) {
+        Some(Ok(value)) if value == "rust" => {}
+        None => {}
+        Some(Err(_)) => {
             return Err("NOEVIA_LAYA_IMPL must be UTF-8 rust".into());
         }
         _ => return Err("NOEVIA_LAYA_IMPL must be rust when set".into()),
@@ -24,9 +31,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         return Err("native-laya feature required".into());
     }
     let mut config = sensitivity_service::Config::production();
-    config.api_key = sensitivity_service::parse_api_key(std::env::var_os("LAYA_API_KEY"))?;
+    config.api_key = sensitivity_service::parse_api_key(env_compat::var_os("LAYA_API_KEY"))?;
     config.allowed_hosts =
-        sensitivity_service::parse_allowed_hosts(std::env::var_os("LAYA_ALLOWED_HOSTS"))?;
+        sensitivity_service::parse_allowed_hosts(env_compat::var_os("LAYA_ALLOWED_HOSTS"))?;
     // Install shutdown handlers before the90-second engine startup.
     // Cancelling Pool::start drops its owned process-group guards.
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
