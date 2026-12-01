@@ -948,7 +948,9 @@ mod fallback_tests {
             ("smart", "alpha"),
             ("vision", "old-eyes"),
         ]);
-        let (out, done) = fall_back_stale_roles(&r, &gone(&r), &cat, &HashMap::new()).unwrap();
+        let missing = missing_roles(&r, &cat).unwrap();
+        assert_eq!(missing.len(), 2);
+        let (out, done) = fall_back_stale_roles(&r, &missing, &cat, &HashMap::new()).unwrap();
         // A text-only model never stands in for Vision, even the one Smart uses.
         assert!(!out.get("vision").truthy(), "{out:?}");
         assert_eq!(out.get("fast").as_str(), Some("alpha"));

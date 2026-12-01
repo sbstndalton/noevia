@@ -577,17 +577,14 @@ mod tests {
         );
     }
 
-    /// #3505: the file still names two models the engine no longer serves, and the table has measured both.
-    /// The turn was prepared with a served model in place of each; the decider chooses among those, so its
-    /// pick is never a model that is gone.
+    /// #3505: the file still names a model the engine no longer serves (Smart's), and the table has measured it.
+    /// The turn was prepared with the served model (Fast's) in its place; the decider chooses among those, so its
+    /// pick is never the model that is gone. Both names are measured, as the table only picks measured models.
     #[test]
     fn a_role_that_fell_back_never_puts_the_gone_model_back() {
         let table = table().as_ref().unwrap();
-        let file = roles();
-        let served = JValue::obj([
-            ("fast", JValue::from("served-one")),
-            ("smart", JValue::from("served-one")),
-        ]);
+        let file = roles(); // fast = FAST (served), smart = SMART (gone)
+        let turn = JValue::obj([("fast", JValue::from(FAST)), ("smart", JValue::from(FAST))]);
         let f = with_source(
             frame(HARD, "fast", true, true),
             "decision_model_unavailable",
@@ -598,18 +595,18 @@ mod tests {
         let (picked, _) = choice(&f, &from_file, TableState::Ready(table));
         assert_eq!(picked, Some(("smart", SMART.to_string())));
         // With them it picks the same role, on the served model.
-        let from_turn = turn_roles(&served, || file.clone());
-        assert_eq!(from_turn, served);
+        let from_turn = turn_roles(&turn, || file.clone());
+        assert_eq!(from_turn, turn);
         let (picked, line) = choice(&f, &from_turn, TableState::Ready(table));
-        assert_eq!(picked, Some(("smart", "served-one".to_string())), "{line}");
+        assert_eq!(picked, Some(("smart", FAST.to_string())), "{line}");
         // A gone Creative the turn left out is not a candidate either.
         let no_creative = JValue::obj([
-            ("fast", JValue::from("served-one")),
-            ("smart", JValue::from("served-one")),
+            ("fast", JValue::from(FAST)),
+            ("smart", JValue::from(FAST)),
             ("creative", JValue::Null),
         ]);
-        let (picked, _) = choice(&f, &no_creative, TableState::Ready(table));
-        assert_eq!(picked.map(|(_, m)| m), Some("served-one".to_string()));
+        let (picked, line) = choice(&f, &no_creative, TableState::Ready(table));
+        assert_eq!(picked.map(|(_, m)| m), Some(FAST.to_string()), "{line}");
     }
 
     #[test]
