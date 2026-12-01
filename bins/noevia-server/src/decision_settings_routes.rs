@@ -57,17 +57,68 @@ const NOT_READY: &str =
 const READY: &str = "Decision service is ready. No inference was run.";
 
 /// The deployment's decision configuration (config.rs, from the environment Node reads too).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Deployment {
     /// `COWORK_DECISION_URL` exactly as set ('' when unset), as Node's `env.COWORK_DECISION_URL||''`.
     pub url: String,
+    /// `COWORK_SYSTEM_ONE_URL`, needed to refresh the feature runtime snapshot on save (#3099).
+    pub system_one_url: String,
+    /// `COWORK_DECISION_MODEL`, used to pick the matching bearer key for `/test` probes (#3096).
+    pub model: String,
+    /// `COWORK_DECISION_API_KEY` (TypeSafe), redacted in `Debug`.
+    pub api_key: Option<String>,
+    /// `NOEVIA_SYSTEM_ONE_API_KEY`, else `LAYA_API_KEY` (the `/v1/decisions` service), redacted in
+    /// `Debug` (#3096).
+    pub system_one_api_key: Option<String>,
+}
+
+impl std::fmt::Debug for Deployment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Deployment")
+            .field("url", &self.url)
+            .field("system_one_url", &self.system_one_url)
+            .field("model", &self.model)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field(
+                "system_one_api_key",
+                &self.system_one_api_key.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 impl Deployment {
     pub fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Self {
         Deployment {
             url: get("COWORK_DECISION_URL").unwrap_or_default(),
+            system_one_url: get("COWORK_SYSTEM_ONE_URL").unwrap_or_default(),
+            model: get("COWORK_DECISION_MODEL").unwrap_or_default(),
+            api_key: get("COWORK_DECISION_API_KEY"),
+            system_one_api_key: crate::decision_state::system_one_api_key(get),
         }
+    }
+
+    /// Authorization header for `url` when it targets the deployment's own decision host (#3096).
+    fn auth_header_for(&self, target_url: &str, chosen_model: &str) -> Option<String> {
+        let target_host = crate::decision_state::host_of(target_url);
+        let own_host = crate::decision_state::host_of(&self.url);
+        if target_host.is_empty() || target_host != own_host {
+            return None;
+        }
+        let effective_model = if chosen_model.is_empty() {
+            self.model.as_str()
+        } else {
+            chosen_model
+        };
+        let profile = crate::decision_state::profile_for(effective_model);
+        let raw = match profile.protocol {
+            crate::decision_state::Protocol::TypeSafe => self.api_key.as_deref(),
+            crate::decision_state::Protocol::Laya => self.system_one_api_key.as_deref(),
+        }?;
+        let trimmed = js_trim(raw);
+        let valid = (1..=256).contains(&trimmed.len())
+            && trimmed.bytes().all(|b| (0x21..=0x7e).contains(&b));
+        valid.then(|| format!("Bearer {trimmed}"))
     }
 }
 
@@ -622,45 +673,74 @@ pub async fn serve(
                     let machine = machine_url(r)?;
                     Ok(Ok(view(&saved(r)?, machine.as_deref(), &deployment)))
                 }),
-                Some(Write::Reset) => app.writes.writer()?.write(|tx| {
-                    let r = tx.reader();
-                    let had = saved(&r)?.truthy();
-                    tx.delete_decision_configuration(RustDecisionSettings::owned())?;
-                    audit(
-                        tx,
-                        &actor,
-                        "decision.reset",
-                        &JValue::obj([("hadSaved", JValue::Bool(had))]),
-                        now,
-                    )?;
-                    let machine = machine_url(&r)?;
-                    Ok(Ok(view(&JValue::Null, machine.as_deref(), &deployment)))
-                }),
-                Some(Write::Save(value)) => app.writes.writer()?.write(|tx| {
-                    let r = tx.reader();
-                    let (next, _) = match validate(&value, &saved(&r)?) {
-                        Ok(n) => n,
-                        Err(refusal) => return Ok(Err(refusal)),
+                Some(Write::Reset) => {
+                    let writer = app.writes.writer()?;
+                    let run = |tx: &server_store::WriteTx<'_>| {
+                        let r = tx.reader();
+                        let had = saved(&r)?.truthy();
+                        tx.delete_decision_configuration(RustDecisionSettings::owned())?;
+                        audit(
+                            tx,
+                            &actor,
+                            "decision.reset",
+                            &JValue::obj([("hadSaved", JValue::Bool(had))]),
+                            now,
+                        )?;
+                        let machine = machine_url(&r)?;
+                        let snap = crate::feature_context_native::snapshot_with_system_one(
+                            &r,
+                            &deployment,
+                            &deployment.system_one_url,
+                        )
+                        .ok();
+                        Ok((
+                            Ok(view(&JValue::Null, machine.as_deref(), &deployment)),
+                            snap,
+                        ))
                     };
-                    let stored = next.stored();
-                    tx.set_decision_configuration(
-                        RustDecisionSettings::owned(),
-                        &js_json::stringify(&stored).unwrap_or_default(),
-                    )?;
-                    let model = if next.model.is_empty() {
-                        "auto".to_string()
-                    } else {
-                        next.model.clone()
+                    match app.feature_context.as_ref() {
+                        Some(layer) => layer.controller().write_and_refresh(&writer, run),
+                        None => writer.write(|tx| run(tx).map(|(out, _)| out)),
+                    }
+                }
+                Some(Write::Save(value)) => {
+                    let writer = app.writes.writer()?;
+                    let run = |tx: &server_store::WriteTx<'_>| {
+                        let r = tx.reader();
+                        let (next, _) = match validate(&value, &saved(&r)?) {
+                            Ok(n) => n,
+                            Err(refusal) => return Ok((Err(refusal), None)),
+                        };
+                        let stored = next.stored();
+                        tx.set_decision_configuration(
+                            RustDecisionSettings::owned(),
+                            &js_json::stringify(&stored).unwrap_or_default(),
+                        )?;
+                        let model = if next.model.is_empty() {
+                            "auto".to_string()
+                        } else {
+                            next.model.clone()
+                        };
+                        let detail = JValue::obj([
+                            ("url", JValue::Str(next.url.clone())),
+                            ("timeoutMs", JValue::Num(next.timeout_ms)),
+                            ("model", JValue::Str(model)),
+                        ]);
+                        audit(tx, &actor, "decision.configure", &detail, now)?;
+                        let machine = machine_url(&r)?;
+                        let snap = crate::feature_context_native::snapshot_with_system_one(
+                            &r,
+                            &deployment,
+                            &deployment.system_one_url,
+                        )
+                        .ok();
+                        Ok((Ok(view(&stored, machine.as_deref(), &deployment)), snap))
                     };
-                    let detail = JValue::obj([
-                        ("url", JValue::Str(next.url.clone())),
-                        ("timeoutMs", JValue::Num(next.timeout_ms)),
-                        ("model", JValue::Str(model)),
-                    ]);
-                    audit(tx, &actor, "decision.configure", &detail, now)?;
-                    let machine = machine_url(&r)?;
-                    Ok(Ok(view(&stored, machine.as_deref(), &deployment)))
-                }),
+                    match app.feature_context.as_ref() {
+                        Some(layer) => layer.controller().write_and_refresh(&writer, run),
+                        None => writer.write(|tx| run(tx).map(|(out, _)| out)),
+                    }
+                }
             }
         })
         .await;
@@ -702,7 +782,8 @@ async fn connection_test(app: &Arc<App>, value: JValue) -> Response<Body> {
             return Refusal::Url.answer();
         }
     }
-    if health(&next.url).await {
+    let auth = app.config.decision.auth_header_for(&next.url, &next.model);
+    if health(&next.url, auth.as_deref()).await {
         answer(
             StatusCode::OK,
             &JValue::obj([
@@ -723,7 +804,7 @@ async fn connection_test(app: &Arc<App>, value: JValue) -> Response<Body> {
 }
 
 /// `GET <base>/health` answered `{"ready":true}` within the deadline and the cap.
-async fn health(base: &str) -> bool {
+async fn health(base: &str, auth: Option<&str>) -> bool {
     let Ok(client) = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -733,7 +814,11 @@ async fn health(base: &str) -> bool {
         return false;
     };
     let probe = async {
-        let mut response = client.get(format!("{base}/health")).send().await.ok()?;
+        let mut req = client.get(format!("{base}/health"));
+        if let Some(header) = auth {
+            req = req.header(reqwest::header::AUTHORIZATION, header);
+        }
+        let mut response = req.send().await.ok()?;
         if !response.status().is_success() {
             return None;
         }
@@ -901,10 +986,82 @@ mod tests {
         }
     }
 
+    fn deployment_of(pairs: &[(&str, &str)]) -> Deployment {
+        Deployment::from_lookup(&|k: &str| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| (*v).to_string())
+        })
+    }
+
+    #[test]
+    fn the_test_probe_sends_the_system_one_key_only_to_the_own_host() {
+        let url = ("COWORK_DECISION_URL", "http://laya:8040");
+        let header = |pairs: &[(&str, &str)], target: &str, model: &str| {
+            deployment_of(pairs).auth_header_for(target, model)
+        };
+        // No key set: no header.
+        assert_eq!(header(&[url], "http://laya:8040", ""), None);
+        // Old spelling alone, new spelling alone, new wins, a blank new falls through to old.
+        let old = [url, ("LAYA_API_KEY", "syn-old")];
+        assert_eq!(
+            header(&old, "http://laya:9999", ""),
+            Some("Bearer syn-old".into())
+        );
+        let new = [url, ("NOEVIA_SYSTEM_ONE_API_KEY", "syn-new")];
+        assert_eq!(
+            header(&new, "http://laya:8040", ""),
+            Some("Bearer syn-new".into())
+        );
+        let both = [
+            url,
+            ("NOEVIA_SYSTEM_ONE_API_KEY", "syn-new"),
+            ("LAYA_API_KEY", "syn-old"),
+        ];
+        assert_eq!(
+            header(&both, "http://laya:8040", ""),
+            Some("Bearer syn-new".into())
+        );
+        let blank_new = [
+            url,
+            ("NOEVIA_SYSTEM_ONE_API_KEY", "  "),
+            ("LAYA_API_KEY", "syn-old"),
+        ];
+        assert_eq!(
+            header(&blank_new, "http://laya:8040", ""),
+            Some("Bearer syn-old".into())
+        );
+        // A foreign host never gets it, nor does an unparseable target.
+        assert_eq!(header(&both, "http://192.168.1.30:8040", ""), None);
+        assert_eq!(header(&both, "not a url", ""), None);
+        // A key that is not printable ASCII is not sent.
+        let bad = [url, ("NOEVIA_SYSTEM_ONE_API_KEY", "has space")];
+        assert_eq!(header(&bad, "http://laya:8040", ""), None);
+        // A TypeSafe model uses its own key, never the system-one one.
+        let typesafe = [
+            url,
+            ("COWORK_DECISION_API_KEY", "syn-ts"),
+            ("NOEVIA_SYSTEM_ONE_API_KEY", "syn-new"),
+        ];
+        assert_eq!(
+            header(&typesafe, "http://laya:8040", "kev-0.8b"),
+            Some("Bearer syn-ts".into())
+        );
+        assert_eq!(header(&new, "http://laya:8040", "kev-0.8b"), None);
+        // Debug redacts both keys.
+        let shown = format!("{:?}", deployment_of(&typesafe));
+        assert!(
+            !shown.contains("syn-ts") && !shown.contains("syn-new"),
+            "{shown}"
+        );
+    }
+
     #[test]
     fn view_is_core_get() {
         let dep = Deployment {
             url: "http://laya:8040".into(),
+            ..Default::default()
         };
         let v = |saved: &str, machine: Option<&str>| {
             js_json::stringify(&view(&p(saved), machine, &dep)).unwrap()

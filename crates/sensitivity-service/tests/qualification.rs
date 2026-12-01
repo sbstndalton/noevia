@@ -168,7 +168,7 @@ async fn real_http_health_busy_timeout_recovery_and_disconnect() {
     socket
         .write_all(
             format!(
-                "POST /v1/decisions HTTP/1.0\r\nContent-Length: {}\r\n\r\n",
+                "POST /v1/decisions HTTP/1.0\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
                 body.len()
             )
             .as_bytes(),
@@ -557,4 +557,142 @@ async fn idle_leader_exit_with_descendant_retaining_framed_pipe_is_recovered() {
         "leader not reaped"
     );
     pool.stop().await;
+}
+
+#[tokio::test]
+async fn real_http_enforces_host_allowlist_and_bearer_key() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = prepare();
+    let mut cfg = config(dir.path(), 1);
+    cfg.api_key = Some(sensitivity_service::Secret::new("synthetic-laya-bearer-77").unwrap());
+    cfg.allowed_hosts =
+        sensitivity_service::parse_allowed_hosts(Some("laya,localhost,127.0.0.1,::1".into()))
+            .unwrap();
+    let pool = Pool::start(cfg).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (stop, done) = tokio::sync::oneshot::channel();
+    let serving = tokio::spawn(sensitivity_service::serve_with_shutdown(
+        listener,
+        pool.clone(),
+        async {
+            let _ = done.await;
+        },
+    ));
+
+    let send = |raw: Vec<u8>| async move {
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        s.write_all(&raw).await.unwrap();
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out).await;
+        String::from_utf8_lossy(&out).into_owned()
+    };
+
+    let bad_host =
+        send(b"GET /health HTTP/1.1\r\nHost: attacker.example:8040\r\n\r\n".to_vec()).await;
+    assert!(
+        bad_host.starts_with("HTTP/1.0 403 Forbidden\r\n"),
+        "{bad_host}"
+    );
+    assert!(!bad_host.contains("attacker.example"));
+
+    let health = send(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1:8040\r\n\r\n".to_vec()).await;
+    assert!(health.starts_with("HTTP/1.0 200 OK\r\n"), "{health}");
+
+    let health_v6 = send(b"GET /health HTTP/1.1\r\nHost: [::1]:8040\r\n\r\n".to_vec()).await;
+    assert!(health_v6.starts_with("HTTP/1.0 200 OK\r\n"), "{health_v6}");
+
+    let body = oracle::body("ok");
+    let mut no_auth = format!(
+        "POST /v1/decisions HTTP/1.1\r\nHost: laya:8040\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    no_auth.extend_from_slice(&body);
+    let reply = send(no_auth).await;
+    assert!(
+        reply.starts_with("HTTP/1.0 401 Unauthorized\r\n"),
+        "{reply}"
+    );
+    assert!(reply.contains("WWW-Authenticate: Bearer\r\n"), "{reply}");
+    assert!(!reply.contains("synthetic-laya-bearer-77"));
+
+    let mut wrong_auth = format!(
+        "POST /v1/decisions HTTP/1.1\r\nHost: laya:8040\r\nAuthorization: Bearer wrong-key\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    wrong_auth.extend_from_slice(&body);
+    let reply = send(wrong_auth).await;
+    assert!(
+        reply.starts_with("HTTP/1.0 401 Unauthorized\r\n"),
+        "{reply}"
+    );
+    assert!(!reply.contains("wrong-key"));
+    assert!(!reply.contains("synthetic-laya-bearer-77"));
+
+    assert!(
+        !dir.path().join("events").exists(),
+        "refused request reached worker"
+    );
+
+    let mut good = format!(
+        "POST /v1/decisions HTTP/1.1\r\nHost: laya:8040\r\nAuthorization: Bearer synthetic-laya-bearer-77\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    good.extend_from_slice(&body);
+    let reply = send(good).await;
+    assert!(reply.starts_with("HTTP/1.0 200 OK\r\n"), "{reply}");
+    assert!(reply.contains("\"selected\":\"continue\""), "{reply}");
+
+    stop.send(()).unwrap();
+    serving.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn real_http_allows_external_host_when_allowlist_unset_and_rejects_bad_host() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = prepare();
+    let cfg = config(dir.path(), 1);
+    assert!(cfg.allowed_hosts.is_none());
+    let pool = Pool::start(cfg).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (stop, done) = tokio::sync::oneshot::channel();
+    let serving = tokio::spawn(sensitivity_service::serve_with_shutdown(
+        listener,
+        pool.clone(),
+        async {
+            let _ = done.await;
+        },
+    ));
+
+    let send = |raw: Vec<u8>| async move {
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        s.write_all(&raw).await.unwrap();
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out).await;
+        String::from_utf8_lossy(&out).into_owned()
+    };
+
+    let health = send(b"GET /health HTTP/1.1\r\nHost: 10.69.0.133:18040\r\n\r\n".to_vec()).await;
+    assert!(health.starts_with("HTTP/1.0 200 OK\r\n"), "{health}");
+
+    for bad in [
+        &b"GET /health HTTP/1.0\r\n\r\n"[..],
+        &b"GET /health HTTP/1.1\r\nHost: \r\n\r\n"[..],
+        &b"GET /health HTTP/1.1\r\nHost: 10.69.0.133:18040\r\nHost: 127.0.0.1:8040\r\n\r\n"[..],
+        &b"GET /health HTTP/1.1\r\nHost: bad/host:18040\r\n\r\n"[..],
+    ] {
+        let reply = send(bad.to_vec()).await;
+        assert!(reply.starts_with("HTTP/1.0 403 Forbidden\r\n"), "{reply}");
+    }
+
+    stop.send(()).unwrap();
+    serving.await.unwrap().unwrap();
 }

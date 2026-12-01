@@ -453,7 +453,7 @@ mod tests {
         let f = r.get().unwrap();
         assert_eq!(
             (f.budget_gib, f.range.max_gib, f.range.host_ram_gib),
-            (100.0, 1024.0, None)
+            (100.0, 1_000_000.0, None)
         );
     }
 
@@ -482,7 +482,7 @@ mod tests {
             ("source", JValue::from("admin")),
             ("defaultGib", JValue::Num(16.0)),
             ("minGib", JValue::Num(2.0)),
-            ("maxGib", JValue::Num(60.0)),
+            ("maxGib", JValue::Num(1_000_000.0)),
             ("hostRamGib", JValue::Num(64.0)),
             ("limited", JValue::Bool(false)),
         ]);

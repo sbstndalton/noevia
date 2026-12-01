@@ -879,6 +879,8 @@ pub async fn serve(
         }
         _ => crate::project_catalogue::Source::File,
     };
+    // The per-chat model switch: a saved chat keeps its own `routing` / `model` only while it is on.
+    let per_chat_model = app.config.per_chat_model;
     let done = tokio::task::spawn_blocking(move || {
         if writes {
             regate(&regate_layer, &regate_creds, &path, now, &data_dir, &user)?;
@@ -905,10 +907,12 @@ pub async fn serve(
             (Route::One { project, asset }, _) => assets::get(ctx, &project, &asset),
             (Route::Chats { project }, _) => chats::get(ctx, &project),
             (Route::SaveChats { project }, Some(b)) => {
-                chats::post(ctx, &project, &b.bytes, b.over, admin)
+                chats::post_with(ctx, &project, &b.bytes, b.over, admin, per_chat_model)
             }
             (Route::FreeChats, _) => free_chats::get(ctx),
-            (Route::SaveFreeChats, Some(b)) => free_chats::post(ctx, &b.bytes, b.over, admin),
+            (Route::SaveFreeChats, Some(b)) => {
+                free_chats::post_with(ctx, &b.bytes, b.over, admin, per_chat_model)
+            }
             (Route::Context { chat, create: true }, _) => context::post(ctx, &chat),
             (
                 Route::Context {

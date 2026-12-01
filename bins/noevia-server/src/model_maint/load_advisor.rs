@@ -146,16 +146,18 @@ impl Endpoint {
         let typesafe = get("COWORK_DECISION_MODEL").is_some_and(|id| {
             crate::decision_settings_routes::js_trim(&id).to_lowercase() == TYPESAFE_MODEL_ID
         });
-        // KEY_RE `^[\x21-\x7e]{1,256}$` on the trimmed key, and only for a TypeSafe server.
-        let key = if typesafe {
+        // KEY_RE `^[\x21-\x7e]{1,256}$` on the trimmed key: COWORK_DECISION_API_KEY for TypeSafe,
+        // the system-one key (NOEVIA_SYSTEM_ONE_API_KEY, else LAYA_API_KEY) otherwise (#3096).
+        let raw_key = if typesafe {
             get("COWORK_DECISION_API_KEY")
-                .map(|k| crate::decision_settings_routes::js_trim(&k).to_owned())
-                .filter(|k| {
-                    (1..=256).contains(&k.len()) && k.bytes().all(|b| (0x21..=0x7e).contains(&b))
-                })
         } else {
-            None
+            crate::decision_state::system_one_api_key(get)
         };
+        let key = raw_key
+            .map(|k| crate::decision_settings_routes::js_trim(&k).to_owned())
+            .filter(|k| {
+                (1..=256).contains(&k.len()) && k.bytes().all(|b| (0x21..=0x7e).contains(&b))
+            });
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -566,6 +568,91 @@ impl LoadAdvisor {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// The `Authorization` header the advisor sent to a one-route service, for the given extra
+    /// environment (`COWORK_DECISION_URL` points at the service).
+    async fn sent_authorization(extra: &[(&str, &str)]) -> Option<String> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None::<Option<String>>));
+        let sink = std::sync::Arc::clone(&seen);
+        let app = axum::Router::new().fallback(move |headers: axum::http::HeaderMap| {
+            let sink = std::sync::Arc::clone(&sink);
+            async move {
+                *sink.lock().unwrap() = Some(
+                    headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned),
+                );
+                (
+                    [("content-type", "application/json")],
+                    r#"{"selected":"oom","scores":{"oom":0.7,"load_failed":0.1,"recall_failed":0.1,"template":0.05,"unknown":0.05}}"#,
+                )
+            }
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let url = format!("http://127.0.0.1:{port}");
+        let advisor = LoadAdvisor::from_lookup(&|k: &str| {
+            if k == "COWORK_DECISION_URL" {
+                Some(url.clone())
+            } else {
+                extra
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| (*v).to_string())
+            }
+        });
+        let request = js_json::wtf16::parse(
+            r#"{"cause":"load","evidence":{"status":500,"exitCode":1,"text":"qa-engine stopped: unexpected state 42 in worker qa-1","crash":false}}"#,
+        )
+        .unwrap();
+        let _ = advisor.judge(&request).await;
+        let sent = seen.lock().unwrap().clone();
+        assert!(sent.is_some(), "the advisor made a request");
+        sent.unwrap()
+    }
+
+    /// noevia#3096: the advisor sends the system-one key, `NOEVIA_SYSTEM_ONE_API_KEY` first, else
+    /// the old `LAYA_API_KEY`; no key set sends no header.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_advisor_sends_the_system_one_key_new_name_first() {
+        assert_eq!(sent_authorization(&[]).await, None);
+        assert_eq!(
+            sent_authorization(&[("LAYA_API_KEY", "syn-old")]).await,
+            Some("Bearer syn-old".into())
+        );
+        assert_eq!(
+            sent_authorization(&[("NOEVIA_SYSTEM_ONE_API_KEY", "syn-new")]).await,
+            Some("Bearer syn-new".into())
+        );
+        assert_eq!(
+            sent_authorization(&[
+                ("NOEVIA_SYSTEM_ONE_API_KEY", "syn-new"),
+                ("LAYA_API_KEY", "syn-old")
+            ])
+            .await,
+            Some("Bearer syn-new".into())
+        );
+        assert_eq!(
+            sent_authorization(&[
+                ("NOEVIA_SYSTEM_ONE_API_KEY", ""),
+                ("LAYA_API_KEY", "syn-old")
+            ])
+            .await,
+            Some("Bearer syn-old".into())
+        );
+        // A TypeSafe server gets its own key, never the system-one one.
+        assert_eq!(
+            sent_authorization(&[
+                ("COWORK_DECISION_MODEL", "kev-0.8b"),
+                ("COWORK_DECISION_API_KEY", "syn-ts"),
+                ("NOEVIA_SYSTEM_ONE_API_KEY", "syn-new")
+            ])
+            .await,
+            Some("Bearer syn-ts".into())
+        );
+    }
 
     /// Every replay scenario names its service by an IP literal; a host name goes through the
     /// connect-time address check (`LocalOnly`) and is asked like any other local service.

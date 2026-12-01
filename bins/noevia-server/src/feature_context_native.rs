@@ -215,10 +215,11 @@ pub fn system_one_unconfigured(url: &str) -> bool {
 
 /// feature-runtime.cjs `collect()`: fingerprints and availability read in ONE reader.
 /// `kinds` is ['choice'], so `unavailable('choice')` never answers "unsupported".
-pub fn snapshot(
+/// Build a [`Snapshot`] from one reader, the deployment decision settings, and `COWORK_SYSTEM_ONE_URL`.
+pub fn snapshot_with_system_one(
     reader: &Reader<'_>,
     deployment: &Deployment,
-    env: &Env,
+    system_one_url: &str,
 ) -> Result<Snapshot, StoreError> {
     let decision = source_fingerprint(reader, ContextSource::Decision)?;
     let machines = source_fingerprint(reader, ContextSource::InferenceMachines)?;
@@ -228,7 +229,7 @@ pub fn snapshot(
         decision,
         machines,
         choice: unconfigured.then_some(ChoiceReason::Unconfigured),
-        system_one_unconfigured: unconfigured && system_one_unconfigured(&env.system_one_url),
+        system_one_unconfigured: unconfigured && system_one_unconfigured(system_one_url),
     };
     if snapshot.decision != source_fingerprint(reader, ContextSource::Decision)?
         || snapshot.machines != source_fingerprint(reader, ContextSource::InferenceMachines)?
@@ -236,6 +237,14 @@ pub fn snapshot(
         return Err(StoreError::NotReady("feature sources changed".into()));
     }
     Ok(snapshot)
+}
+
+pub fn snapshot(
+    reader: &Reader<'_>,
+    deployment: &Deployment,
+    env: &Env,
+) -> Result<Snapshot, StoreError> {
+    snapshot_with_system_one(reader, deployment, &env.system_one_url)
 }
 
 /// What one tick did (for the state-change log lines and the tests).

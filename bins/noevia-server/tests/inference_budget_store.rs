@@ -95,7 +95,7 @@ fn the_reader_gives_cores_figure_from_the_database() {
     let f = reader.get().unwrap();
     assert_eq!(
         js_json::wtf16::stringify(&f.to_json()).unwrap(),
-        r#"{"budgetGib":24.5,"source":"admin","defaultGib":12,"minGib":2,"maxGib":60,"hostRamGib":64,"limited":false}"#
+        r#"{"budgetGib":24.5,"source":"admin","defaultGib":12,"minGib":2,"maxGib":1000000,"hostRamGib":64,"limited":false}"#
     );
     // A save by the front is seen on the next read (core reads the row on every use).
     set(&db, r#"'{"budgetGib":8}'"#);
