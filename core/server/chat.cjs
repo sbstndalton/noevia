@@ -421,6 +421,11 @@ function createChatHandler({
 
     if ((!message && !body.compactOnly) || typeof message !== 'string') return json(res, 400, { error: 'message required' });
     if (body.compactOnly && (spaceId === 'diary' || !body.chatId)) return json(res,400,{error:'Choose an ordinary chat to compact'});
+    // Per-chat model choice (chat-model-choice.cjs): only on a relayed turn whose front asked for it; otherwise the
+    // body's `routing` / `model` are ignored, as before. It outranks the project's routing, model and provider.
+    const modelChoice = require('./chat-model-choice.cjs');
+    const chatChoice = modelChoice.fromTurn(body, require('./rust-chat-turn.cjs').relayedChoice(req));
+    if (chatChoice.kind === 'invalid') return json(res, 400, modelChoice.invalidAnswer());
 
     // Client-disconnect handling: if the browser goes away mid-generation,
     // abort the upstream fetches and stop the tool-round loop instead of
@@ -946,7 +951,8 @@ function createChatHandler({
       }
     }
     // Projects without a provider field use the configured default provider.
-    const projectProvider = project?.provider === 'lemonade' ? DEFAULT_PROVIDER_ID : project?.provider;
+    // A chat's own model or Auto runs on this box's engine, whatever provider its project names.
+    const projectProvider = chatChoice.kind !== 'inherit' ? undefined : project?.provider === 'lemonade' ? DEFAULT_PROVIDER_ID : project?.provider;
     // Auto is the default, so Auto without Fast/Smart roles behaves as Manual rather than refusing.
     //
     // A free chat (no project at all — nobody has opened its per-chat model popup yet, so there
@@ -955,7 +961,11 @@ function createChatHandler({
     // (diaryExtras.chatProjectId), which is exactly the `project` this resolves against above —
     // once it exists with routing 'manual' and/or a model, that explicit choice wins below same
     // as any other project. `project` stays null only while no explicit choice has been made.
-    const wantsAuto = !!((project ? project.routing === 'auto' : true) && (!projectProvider || projectProvider === DEFAULT_PROVIDER_ID) && autoRoles());
+    //
+    // A chat's own choice outranks all of that: its model is Manual, and its Auto is true Auto even in a project that
+    // holds a model of its own (Auto not set up answers as Manual with no model: the loaded one, never the project's).
+    const wantsAuto = chatChoice.kind === 'manual' ? false : chatChoice.kind === 'auto' ? !!autoRoles()
+      : !!((project ? project.routing === 'auto' : true) && (!projectProvider || projectProvider === DEFAULT_PROVIDER_ID) && autoRoles());
     // #778 routing modes: only Auto chats, only with the flag on and a mode chosen. A cloud route
     // marks the provider external, so every existing hard ban (provider-egress.cjs) applies to it.
         let routeTarget = null;
@@ -1104,7 +1114,7 @@ function createChatHandler({
       if (!r.ok) console.warn(`[machines] the Creative role's machine is not answering; this turn keeps the ${routed} role`);
       return r.ok;
     };
-    let model = (project && project.model) || null;
+    let model = chatChoice.kind === 'manual' ? chatChoice.model : chatChoice.kind === 'auto' ? null : (project && project.model) || null;
     let routedRole = null;
     let routingDecision = null;
     let classified = null; // the Automatic classification, for the frame's route.source
@@ -1193,7 +1203,17 @@ function createChatHandler({
     // only the manual/explicit path is re-checked here; the local catalogue is the only one this
     // check can see, so a cloud-provider model is never flagged (matches modelChoiceLabel's own
     // caveat in src/model-guidance.ts).
-    if (!wantsAuto && project && project.model === model && provider.id === DEFAULT_PROVIDER_ID) {
+    // A chat's own model: served here (or by a chat role's machine, #1849), and a chat model, or the turn is refused with
+    // a fixed code; it is never swapped for another model silently.
+    if (chatChoice.kind === 'manual') {
+      let catalogue = null;
+      try { catalogue = await servedCatalogue(); } catch { catalogue = null; }
+      const entry = Array.isArray(catalogue) ? catalogue.find((m) => m && m.name === model) : null;
+      const onMachine = !entry && chatMachines && typeof chatMachines.manualTarget === 'function' && Array.isArray(catalogue)
+        ? await chatMachines.manualTarget(model, catalogue) : null;
+      if (!entry && !onMachine) return json(res, 409, modelChoice.unavailableAnswer(model));
+      if (entry && !isChatGenerationModel(model, entry.labels)) return json(res, 409, modelChoice.notChatAnswer(model));
+    } else if (!wantsAuto && project && project.model === model && provider.id === DEFAULT_PROVIDER_ID) {
       const catalogue = await servedCatalogue();
       const entry = Array.isArray(catalogue) ? catalogue.find((m) => m.name === model) : null;
       if (!isChatGenerationModel(model, entry?.labels)) {
