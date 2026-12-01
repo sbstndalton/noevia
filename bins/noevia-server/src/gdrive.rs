@@ -287,6 +287,13 @@ pub fn owns_backup(admin: bool, user: &str, backup: &BackupFacts, personal_file:
     }
 }
 
+/// May `user` be given a token from the backup slot: only a settled (`connected`) saved connection whose
+/// recorded owner is `user`. Never a pending sign-in (the slot still holds the previous connection) and
+/// never an owner-less or another administrator's connection (#3420).
+pub fn backup_token_allowed(state: &str, owner: Option<&str>, user: &str) -> bool {
+    state == "connected" && owner.is_some_and(|o| !o.is_empty() && o == user)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Slot {
     Backup,
@@ -1428,6 +1435,27 @@ impl Drive {
         }
     }
 
+    /// [`Drive::token`] for a request made on an account's behalf (chat tools, the internal session
+    /// operation). The backup slot gives a token only while it is a settled connection whose recorded
+    /// owner is `user`: a pending sign-in makes `owns_backup` give the slot to the administrator who is
+    /// signing in while it still holds another administrator's saved connection, and the owner can
+    /// change between choosing the slot and asking for the token (#3420). The off-site backup itself
+    /// calls [`Drive::token`] and keeps using the saved connection meanwhile.
+    pub async fn token_for_user(
+        self: &Arc<Self>,
+        user: &str,
+        slot: &Slot,
+        rejected: Option<&str>,
+    ) -> Result<(Zeroizing<String>, i64, String), Fail> {
+        if *slot == Slot::Backup {
+            let s = self.state(slot);
+            if !backup_token_allowed(s.state, s.owner.as_deref(), user) {
+                return Err(Fail::new(NOT_CONNECTED, 409).coded("disconnected"));
+            }
+        }
+        self.token(slot, rejected).await
+    }
+
     fn sign_in_of(&self, slot: &Slot) -> Result<(String, String), Fail> {
         match self.read_saved(slot).saved {
             Saved::Record(r) if r.get("refreshToken").truthy() => Ok((
@@ -1698,6 +1726,29 @@ pub fn of(app: &App) -> Option<Arc<Drive>> {
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_backup_token_is_the_saved_connections_owners_alone() {
+        // (state, owner, user, allowed)
+        let cases = [
+            ("connected", Some("a"), "a", true),
+            // #3420: another administrator's sign-in is pending; the slot still holds a's connection.
+            ("pending", Some("c"), "c", false),
+            ("pending", Some("a"), "a", false),
+            ("connected", Some("a"), "c", false),
+            ("connected", None, "a", false),
+            ("connected", Some(""), "", false),
+            ("error", Some("a"), "a", false),
+            ("disconnected", None, "a", false),
+        ];
+        for (state, owner, user, want) in cases {
+            assert_eq!(
+                backup_token_allowed(state, owner, user),
+                want,
+                "{state} {owner:?} {user}"
+            );
+        }
+    }
 
     #[test]
     fn the_ownership_rule_matches_the_shared_cases() {
