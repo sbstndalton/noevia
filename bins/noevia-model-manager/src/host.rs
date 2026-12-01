@@ -29,11 +29,16 @@ pub struct HostPoint {
 pub struct HostResponse {
     pub current: Option<HostPoint>,
     pub history: Vec<HostPoint>,
+    /// The engine machine's GPUs, engine container limit and other services' memory (additive:
+    /// nothing is added until the sampler has published a reading).
+    #[serde(flatten)]
+    pub engine: Option<crate::engine_facts::EngineFacts>,
 }
 #[derive(Default)]
 pub struct HostHistory {
     last_cpu: Option<(i64, i64)>,
     points: VecDeque<HostPoint>,
+    engine: Option<crate::engine_facts::EngineFacts>,
 }
 fn integer(raw: &str) -> Result<i64, &'static str> {
     if raw.len() > 18 || !raw.is_ascii() {
@@ -151,6 +156,10 @@ impl HostHistory {
             point.gtt_used_gb = rounded(bytes as f64 / 1024.0 / 1024.0 / 1024.0, 2).ok();
         }
     }
+    /// Publishes the engine machine's facts (the sampler's reading).
+    pub fn set_engine(&mut self, facts: crate::engine_facts::EngineFacts) {
+        self.engine = Some(facts);
+    }
     pub fn response(&self) -> HostResponse {
         HostResponse {
             current: self.points.back().cloned(),
@@ -160,6 +169,7 @@ impl HostHistory {
                 .skip(self.points.len().saturating_sub(RESPONSE_CAP))
                 .cloned()
                 .collect(),
+            engine: self.engine.clone(),
         }
     }
     pub fn retained(&self) -> usize {

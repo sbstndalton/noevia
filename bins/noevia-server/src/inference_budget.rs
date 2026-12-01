@@ -29,9 +29,13 @@
 
 use js_json::JValue;
 use model_writes::budget::{self, Figure, Memory, Saved, Stored};
+use model_writes::budget_auto::{self, AutoFigure, Choice, EngineHost, HostGpu, Switch};
 use server_store::{Store, StoreError};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// The switch: `1` enables native inference-budget reads and Node-free model writes; unset, empty
 /// or `0` leaves them on the default Core-backed path; any other value refuses startup.
@@ -147,7 +151,38 @@ pub struct Reader {
     log: Log,
     /// The field names the last shadow comparison found different (`None`: none made yet).
     shadow: Mutex<Option<Vec<String>>>,
+    /// `NOEVIA_RUST_BUDGET_AUTO`: off (default), shadow or on.
+    auto_switch: Switch,
+    /// `INFERENCE_SYSTEM_RESERVE_GIB`.
+    reserve_gib: f64,
+    /// The engine machine's facts (the model manager); `None`: Auto cannot be computed.
+    host: Option<Box<dyn HostFacts>>,
+    auto: Mutex<AutoState>,
 }
+
+/// The engine machine's facts: the model manager's `GET /api/v1/host`.
+pub trait HostFacts: Send + Sync {
+    /// `None`: not reachable, refused or not understood.
+    fn read(&self) -> Pin<Box<dyn Future<Output = Option<EngineHost>> + Send + '_>>;
+}
+
+/// The Auto figure's memory between reads.
+#[derive(Default)]
+struct AutoState {
+    /// The last good figure (never replaced by an unreadable host).
+    last: Option<AutoFigure>,
+    /// When the host was last asked and whether it answered.
+    asked: Option<(Instant, bool)>,
+    /// The last log line (a line is logged once per change).
+    logged: Option<String>,
+}
+
+/// A good Auto reading is kept this long before the host is asked again.
+const AUTO_FRESH: Duration = Duration::from_secs(60);
+/// After a failed reading, the next attempt waits this long.
+const AUTO_RETRY: Duration = Duration::from_secs(10);
+/// One ask of the model manager.
+const AUTO_DEADLINE: Duration = Duration::from_secs(2);
 
 impl std::fmt::Debug for Reader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -168,6 +203,73 @@ impl Reader {
             // console.warn.
             log: Arc::new(|line: &str| eprintln!("{line}")),
             shadow: Mutex::new(None),
+            auto_switch: Switch::Off,
+            reserve_gib: budget_auto::DEFAULT_RESERVE_GIB,
+            host: None,
+            auto: Mutex::new(AutoState::default()),
+        }
+    }
+
+    /// Turns on Auto (`shadow` or on) with its reserve and the engine machine's facts.
+    pub fn with_auto(
+        mut self,
+        switch: Switch,
+        reserve_gib: f64,
+        host: Option<Box<dyn HostFacts>>,
+    ) -> Reader {
+        self.auto_switch = switch;
+        self.reserve_gib = reserve_gib;
+        self.host = host;
+        self
+    }
+
+    /// The Auto switch.
+    pub fn auto_switch(&self) -> Switch {
+        self.auto_switch
+    }
+
+    /// The last good Auto figure (`None` while off or not yet read).
+    pub fn auto_figure(&self) -> Option<AutoFigure> {
+        if self.auto_switch == Switch::Off {
+            return None;
+        }
+        self.auto.lock().ok()?.last.clone()
+    }
+
+    /// Asks the engine machine again when the last answer is older than 60 s (10 s after a failure),
+    /// bounded by 2 s. An unreadable host keeps the last good figure. A no-op while off.
+    pub async fn refresh_auto(&self) {
+        let Some(host) = self
+            .host
+            .as_ref()
+            .filter(|_| self.auto_switch != Switch::Off)
+        else {
+            return;
+        };
+        let due = match self.auto.lock() {
+            Ok(state) => match state.asked {
+                None => true,
+                Some((at, true)) => at.elapsed() >= AUTO_FRESH,
+                Some((at, false)) => at.elapsed() >= AUTO_RETRY,
+            },
+            Err(_) => false,
+        };
+        if !due {
+            return;
+        }
+        let facts = tokio::time::timeout(AUTO_DEADLINE, host.read())
+            .await
+            .ok()
+            .flatten();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_millis() as f64);
+        let figure = facts.and_then(|h| budget_auto::auto(&h, self.reserve_gib, "local", now_ms));
+        if let Ok(mut state) = self.auto.lock() {
+            state.asked = Some((Instant::now(), figure.is_some()));
+            if let Some(f) = figure {
+                state.last = Some(f);
+            }
         }
     }
 
@@ -183,15 +285,17 @@ impl Reader {
         self
     }
 
-    fn saved(&self, when: &str) -> Option<Option<f64>> {
+    /// The row's figure and whether the row says Automatic.
+    fn saved(&self, when: &str) -> Option<(Option<f64>, bool)> {
         let stored = self.rows.read();
+        let row_auto = budget_auto::stored_is_auto(&stored);
         let saved = self.memory.lock().ok()?.saved_gib(&stored, when);
         match saved {
             Saved::Figure(figure, line) => {
                 if let Some(line) = line {
                     (self.log)(&line);
                 }
-                Some(figure)
+                Some((figure, row_auto))
             }
             Saved::Unsupported => None,
         }
@@ -205,19 +309,72 @@ impl Reader {
     }
 
     /// `get()`, blocking (one SQLite read, one small file read). `None`: a row this port cannot hold.
+    /// With Auto on, the figure Auto enforces (an administrator's number still wins).
     pub fn get(&self) -> Option<Figure> {
+        self.compute().map(|(figure, _)| figure)
+    }
+
+    /// `get()`'s answer object: today's seven fields, and with Auto `shadow` or on also `mode`,
+    /// `auto` and `aboveMachine`.
+    pub fn get_json(&self) -> Option<JValue> {
+        let (figure, extra) = self.compute()?;
+        let body = figure.to_json();
+        Some(match extra {
+            Some((choice, auto)) => budget_auto::extend(body, &choice, auto.as_ref()),
+            None => body,
+        })
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn compute(&self) -> Option<(Figure, Option<(Choice, Option<AutoFigure>)>)> {
         self.start();
         // `range()` first, then `savedGib()`, as core's `get()`.
         let text = std::fs::read(&self.meminfo).map(|b| String::from_utf8_lossy(&b).into_owned());
         let r = budget::range(budget::host_ram_gib(text.as_deref().map_err(|_| ())));
-        let saved = self.saved("")?;
-        Some(budget::figure(saved, self.default_gib, r))
+        let (saved, row_auto) = self.saved("")?;
+        if self.auto_switch == Switch::Off {
+            return Some((budget::figure(saved, self.default_gib, r), None));
+        }
+        let auto = self.auto_figure();
+        let choice = budget_auto::choose(
+            self.auto_switch,
+            saved,
+            row_auto,
+            auto.as_ref(),
+            self.default_gib,
+        );
+        self.log_auto(&choice, auto.as_ref());
+        // The figure is held to the range as ever; `source` is `admin` only for a saved number.
+        let mut figure = budget::figure(Some(choice.gib), self.default_gib, r);
+        figure.admin = choice.mode == budget_auto::MODE_ADMIN;
+        Some((figure, Some((choice, auto))))
     }
 
-    /// [`Reader::get`] off the async workers.
+    /// The numbers-only line, once per change.
+    fn log_auto(&self, choice: &Choice, auto: Option<&AutoFigure>) {
+        let line = budget_auto::log_line(self.auto_switch, auto, choice);
+        if let Ok(mut state) = self.auto.lock() {
+            if state.logged.as_deref() != Some(line.as_str()) {
+                (self.log)(&line);
+                state.logged = Some(line);
+            }
+        }
+    }
+
+    /// [`Reader::get`] off the async workers (Auto asked again first when its reading is old).
     pub async fn get_async(self: &Arc<Self>) -> Option<Figure> {
+        self.refresh_auto().await;
         let me = Arc::clone(self);
         tokio::task::spawn_blocking(move || me.get()).await.ok()?
+    }
+
+    /// [`Reader::get_json`] off the async workers.
+    pub async fn get_json_async(self: &Arc<Self>) -> Option<JValue> {
+        self.refresh_auto().await;
+        let me = Arc::clone(self);
+        tokio::task::spawn_blocking(move || me.get_json())
+            .await
+            .ok()?
     }
 
     /// `inferenceBudget.budgetGib()`.
@@ -281,23 +438,131 @@ pub fn differing_fields(core: Option<&JValue>, native: Option<&JValue>) -> Vec<S
         .collect()
 }
 
+/// The engine machine's facts from the model manager: `GET /api/v1/host` (`current.mem_total_gb`,
+/// `current.mem_available_gb`, and the additive `gpus`, `engine_mem_limit_gb`, `other_services_gb`).
+/// Anything not a number is unknown (`None`), never zero.
+pub fn host_from_json(v: &serde_json::Value) -> Option<EngineHost> {
+    let obj = v.as_object()?;
+    let num = |x: Option<&serde_json::Value>| {
+        x.and_then(serde_json::Value::as_f64)
+            .filter(|n| n.is_finite() && *n >= 0.0)
+    };
+    let current = obj.get("current");
+    let gpus = obj
+        .get("gpus")
+        .and_then(serde_json::Value::as_array)
+        .map(|list| {
+            list.iter()
+                .enumerate()
+                .filter_map(|(i, g)| {
+                    let mib = num(g.get("vram_total_mib"))?;
+                    Some(HostGpu {
+                        id: g
+                            .get("id")
+                            .and_then(serde_json::Value::as_str)
+                            .map_or_else(|| i.to_string(), str::to_owned),
+                        vram_gib: mib / 1024.0,
+                        source: g
+                            .get("source")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("bar")
+                            .to_owned(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+    Some(EngineHost {
+        gpus,
+        ram_total_gib: num(current.and_then(|c| c.get("mem_total_gb"))).filter(|n| *n > 0.0),
+        ram_available_gib: num(current.and_then(|c| c.get("mem_available_gb"))),
+        engine_limit_gib: num(obj.get("engine_mem_limit_gb")).filter(|n| *n > 0.0),
+        other_services_gib: num(obj.get("other_services_gb")),
+    })
+}
+
+/// Production [`HostFacts`]: the model manager at `MODEL_LOADER_URL`, with its token.
+pub struct LoaderHost {
+    router: crate::model_maint::router::Router,
+    token: Option<reqwest::header::HeaderValue>,
+}
+
+impl HostFacts for LoaderHost {
+    fn read(&self) -> Pin<Box<dyn Future<Output = Option<EngineHost>> + Send + '_>> {
+        Box::pin(async move {
+            let extra: Vec<(reqwest::header::HeaderName, reqwest::header::HeaderValue)> = self
+                .token
+                .iter()
+                .map(|t| {
+                    (
+                        reqwest::header::HeaderName::from_static("x-model-loader-token"),
+                        t.clone(),
+                    )
+                })
+                .collect();
+            let reply = self
+                .router
+                .request_with(
+                    reqwest::Method::GET,
+                    "/api/v1/host",
+                    None,
+                    None,
+                    &extra,
+                    AUTO_DEADLINE,
+                )
+                .await
+                .ok()?;
+            if !reply.ok {
+                return None;
+            }
+            host_from_json(reply.body.as_ref()?)
+        })
+    }
+}
+
+/// The model manager as the engine machine's source, when `MODEL_LOADER_URL` is set.
+fn loader_host(
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<Box<dyn HostFacts>>, String> {
+    let Some(url) = get("MODEL_LOADER_URL").filter(|u| !u.is_empty()) else {
+        return Ok(None);
+    };
+    let token = get("MODEL_LOADER_TOKEN")
+        .filter(|t| !t.is_empty())
+        .and_then(|t| reqwest::header::HeaderValue::from_str(&t).ok())
+        .map(|mut t| {
+            t.set_sensitive(true);
+            t
+        });
+    Ok(Some(Box::new(LoaderHost {
+        router: crate::model_maint::router::Router::new(url.trim_end_matches('/'), None)?,
+        token,
+    })))
+}
+
 /// Builds the per-server figure source from `get` (one [`Reader`] per `Config`/`Maint`, with its
 /// own `lastKnown` memory and `UI_DATA_DIR`). Returns `Ok(None)` when [`SWITCH`] is off, `Ok(Some)`
-/// when `1`, and `Err` on any other value.
+/// when `1`, and `Err` on any other value. `NOEVIA_RUST_BUDGET_AUTO` (off, shadow, 1) is parsed
+/// strictly too and takes effect only with [`SWITCH`] on.
 pub fn build_source(
     get: &impl Fn(&str) -> Option<String>,
 ) -> Result<Option<(Mode, Arc<Reader>)>, String> {
     let mode = parse_switch(get(SWITCH).as_deref())?;
+    let auto = budget_auto::parse_switch(get(budget_auto::SWITCH).as_deref())?;
     if mode == Mode::Core {
         return Ok(None);
     }
     let dir = get("UI_DATA_DIR")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from);
-    Ok(Some((
-        mode,
-        Arc::new(Reader::new(Box::new(DbRows::new(dir)), get)),
-    )))
+    let mut reader = Reader::new(Box::new(DbRows::new(dir)), get);
+    if auto != Switch::Off {
+        reader = reader.with_auto(
+            auto,
+            budget_auto::reserve_gib(get("INFERENCE_SYSTEM_RESERVE_GIB").as_deref()),
+            loader_host(get)?,
+        );
+    }
+    Ok(Some((mode, Arc::new(reader))))
 }
 
 #[cfg(test)]
@@ -506,5 +771,287 @@ mod tests {
         );
         // Field names only: never a figure.
         assert!(logs.iter().all(|l| !l.contains("12") && !l.contains("16")));
+    }
+
+    // ── Auto (`NOEVIA_RUST_BUDGET_AUTO`) ──────────────────────────────────────────────────────
+
+    /// The model manager's answer for MS02 (2026-12-01): two 16303 MiB cards, 61.5 GiB, the engine
+    /// container limited to 40 GiB, 10.5 GiB used by other services.
+    fn ms02_json() -> serde_json::Value {
+        serde_json::json!({
+            "current": {"ts": 1.0, "cpu_pct": 1.0, "mem_used_gb": 17.5, "mem_total_gb": 61.5, "mem_available_gb": 44.0},
+            "history": [],
+            "gpus": [
+                {"id": "card0", "pci": "0000:04:00.0", "vram_total_mib": 16303, "source": "env"},
+                {"id": "card1", "pci": "0000:08:00.0", "vram_total_mib": 16303, "source": "env"}
+            ],
+            "engine_mem_limit_gb": 40.0,
+            "other_services_gb": 10.5
+        })
+    }
+
+    struct Fake {
+        answers: Mutex<Vec<Option<EngineHost>>>,
+        asked: Arc<AtomicUsize>,
+    }
+    impl HostFacts for Fake {
+        fn read(&self) -> Pin<Box<dyn Future<Output = Option<EngineHost>> + Send + '_>> {
+            Box::pin(async move {
+                self.asked.fetch_add(1, Ordering::SeqCst);
+                let mut answers = self.answers.lock().unwrap();
+                if answers.len() > 1 {
+                    answers.remove(0)
+                } else {
+                    answers.first().cloned().flatten()
+                }
+            })
+        }
+    }
+
+    fn fake(answers: Vec<Option<EngineHost>>) -> (Box<dyn HostFacts>, Arc<AtomicUsize>) {
+        let asked = Arc::new(AtomicUsize::new(0));
+        (
+            Box::new(Fake {
+                answers: Mutex::new(answers),
+                asked: Arc::clone(&asked),
+            }),
+            asked,
+        )
+    }
+
+    fn auto_reader(
+        switch: Switch,
+        row: Stored,
+        answers: Vec<Option<EngineHost>>,
+    ) -> (
+        Arc<Reader>,
+        Arc<AtomicUsize>,
+        Arc<Mutex<Vec<String>>>,
+        tempdir::Dir,
+    ) {
+        let (r, logs, dir) = reader(vec![row], None, HOST_64);
+        let (host, asked) = fake(answers);
+        (
+            Arc::new(r.with_auto(switch, 8.0, Some(host))),
+            asked,
+            logs,
+            dir,
+        )
+    }
+
+    fn ms02() -> EngineHost {
+        host_from_json(&ms02_json()).unwrap()
+    }
+
+    fn num(v: &JValue, key: &str) -> Option<f64> {
+        v.get(key).as_num()
+    }
+
+    #[test]
+    fn the_host_answer_is_read_as_engine_facts() {
+        let host = ms02();
+        assert_eq!(host.ram_total_gib, Some(61.5));
+        assert_eq!(host.ram_available_gib, Some(44.0));
+        assert_eq!(host.engine_limit_gib, Some(40.0));
+        assert_eq!(host.other_services_gib, Some(10.5));
+        let gpus = host.gpus.as_ref().unwrap();
+        assert_eq!(gpus.len(), 2);
+        assert_eq!(
+            (gpus[0].id.as_str(), gpus[0].source.as_str()),
+            ("card0", "env")
+        );
+        assert!((gpus[0].vram_gib - 15.92).abs() < 0.01);
+        // The fields the manager has not published yet are unknown, never zero.
+        let old = host_from_json(&serde_json::json!({"current": {"mem_total_gb": 29.7, "mem_available_gb": 20.0}, "history": []}))
+            .unwrap();
+        assert_eq!(
+            (old.gpus, old.engine_limit_gib, old.other_services_gib),
+            (None, None, None)
+        );
+        // An unlimited engine container (null) and a card without a size.
+        let host = host_from_json(&serde_json::json!({
+            "current": {"mem_total_gb": 61.5}, "gpus": [{"id": "a"}, {"id": "b", "vram_total_mib": 8192}],
+            "engine_mem_limit_gb": null, "other_services_gb": 0.0
+        }))
+        .unwrap();
+        assert_eq!(host.engine_limit_gib, None);
+        assert_eq!(host.other_services_gib, Some(0.0));
+        assert_eq!(host.gpus.unwrap().len(), 1);
+        assert!(host_from_json(&serde_json::json!([1, 2])).is_none());
+        assert!(
+            host_from_json(&serde_json::json!({"current": {"mem_total_gb": "x"}}))
+                .unwrap()
+                .ram_total_gib
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn auto_off_is_todays_answer_and_never_asks_the_machine() {
+        let (r, asked, logs, _dir) = auto_reader(Switch::Off, Stored::Missing, vec![Some(ms02())]);
+        let json = futures_block(r.get_json_async()).unwrap();
+        let today = r.get().unwrap().to_json();
+        assert_eq!(
+            js_json::wtf16::stringify(&json),
+            js_json::wtf16::stringify(&today)
+        );
+        assert!(matches!(json.get("mode"), JValue::Undefined));
+        assert!(matches!(json.get("auto"), JValue::Undefined));
+        assert_eq!(num(&json, "budgetGib"), Some(16.0));
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        assert!(logs.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn auto_shadow_exposes_the_figure_but_enforces_todays() {
+        let (r, asked, logs, _dir) =
+            auto_reader(Switch::Shadow, Stored::Missing, vec![Some(ms02())]);
+        let json = futures_block(r.get_json_async()).unwrap();
+        // Enforced: the deployment's 16, as today.
+        assert_eq!(num(&json, "budgetGib"), Some(16.0));
+        assert!(matches!(json.get("source"), JValue::Str(s) if s == "deployment"));
+        assert!(matches!(json.get("mode"), JValue::Str(s) if s == "deployment"));
+        // Exposed: what Auto would be.
+        assert_eq!(json.get("auto").get("gib").as_num(), Some(71.8));
+        assert!(matches!(json.get("aboveMachine"), JValue::Bool(false)));
+        assert_eq!(futures_block(r.budget_gib()), Some(16.0));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        // One line, once.
+        futures_block(r.get_json_async());
+        assert_eq!(
+            logs.lock().unwrap().as_slice(),
+            ["[inference-budget] auto=71.8 effective=16 mode=deployment switch=shadow"]
+        );
+    }
+
+    #[test]
+    fn auto_on_enforces_71_8_and_an_admin_number_wins() {
+        let (r, _asked, logs, _dir) = auto_reader(Switch::On, Stored::Missing, vec![Some(ms02())]);
+        let json = futures_block(r.get_json_async()).unwrap();
+        assert_eq!(num(&json, "budgetGib"), Some(71.8));
+        assert!(matches!(json.get("mode"), JValue::Str(s) if s == "auto"));
+        assert!(matches!(json.get("source"), JValue::Str(s) if s == "deployment"));
+        assert_eq!(futures_block(r.budget_gib()), Some(71.8));
+        assert_eq!(
+            logs.lock().unwrap().as_slice(),
+            ["[inference-budget] auto=71.8 effective=71.8 mode=auto switch=on"]
+        );
+        // An administrator's number wins, below or above the machine.
+        for (n, above) in [(24.0, false), (120.0, true)] {
+            let (r, _a, _l, _d) = auto_reader(
+                Switch::On,
+                text(&format!(r#"{{"budgetGib":{n}}}"#)),
+                vec![Some(ms02())],
+            );
+            let json = futures_block(r.get_json_async()).unwrap();
+            assert_eq!(num(&json, "budgetGib"), Some(n));
+            assert!(matches!(json.get("source"), JValue::Str(s) if s == "admin"));
+            assert!(matches!(json.get("mode"), JValue::Str(s) if s == "admin"));
+            assert!(matches!(json.get("aboveMachine"), JValue::Bool(b) if *b == above));
+            assert_eq!(json.get("auto").get("gib").as_num(), Some(71.8));
+        }
+        // An Automatic row hands it back to Auto (the row's number is the last good figure).
+        let (r, _a, _l, _d) = auto_reader(
+            Switch::On,
+            text(r#"{"mode":"auto","budgetGib":60}"#),
+            vec![Some(ms02())],
+        );
+        assert_eq!(futures_block(r.budget_gib()), Some(71.8));
+    }
+
+    #[test]
+    fn auto_on_never_goes_infinite_when_the_machine_cannot_be_read() {
+        // Never read: the deployment's figure (never the web host's RAM).
+        let (r, _a, _l, _d) = auto_reader(Switch::On, Stored::Missing, vec![None]);
+        assert_eq!(futures_block(r.budget_gib()), Some(16.0));
+        // Never read, an Automatic row: its last good figure.
+        let (r, _a, _l, _d) = auto_reader(
+            Switch::On,
+            text(r#"{"mode":"auto","budgetGib":60}"#),
+            vec![None],
+        );
+        assert_eq!(futures_block(r.budget_gib()), Some(60.0));
+        // Read once, then unreadable: the last good Auto stands.
+        let (r, asked, _l, _d) = auto_reader(Switch::On, Stored::Missing, vec![Some(ms02()), None]);
+        assert_eq!(futures_block(r.budget_gib()), Some(71.8));
+        r.auto.lock().unwrap().asked = None;
+        assert_eq!(futures_block(r.budget_gib()), Some(71.8));
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        // A host without GPU facts is unreadable for Auto.
+        let mut host = ms02();
+        host.gpus = None;
+        let (r, _a, _l, _d) = auto_reader(Switch::On, Stored::Missing, vec![Some(host)]);
+        assert_eq!(futures_block(r.budget_gib()), Some(16.0));
+    }
+
+    #[test]
+    fn the_machine_is_asked_once_a_minute_and_again_soon_after_a_failure() {
+        let (r, asked, _l, _d) = auto_reader(Switch::On, Stored::Missing, vec![Some(ms02())]);
+        for _ in 0..5 {
+            futures_block(r.get_async());
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        // A failed reading is not kept for a minute: it is retried after the short wait.
+        let (r, asked, _l, _d) = auto_reader(Switch::On, Stored::Missing, vec![None]);
+        futures_block(r.get_async());
+        futures_block(r.get_async());
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        r.auto.lock().unwrap().asked =
+            Some((Instant::now() - AUTO_RETRY - Duration::from_secs(1), false));
+        futures_block(r.get_async());
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn the_auto_switch_is_strict_at_startup_and_needs_the_native_budget() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(name, _)| *name == k)
+                    .map(|(_, v)| (*v).to_owned())
+            }
+        };
+        let bad = build_source(&env(&[
+            (SWITCH, "1"),
+            ("NOEVIA_RUST_BUDGET_AUTO", "secret-val"),
+        ]));
+        let err = bad.err().unwrap();
+        assert!(err.contains("NOEVIA_RUST_BUDGET_AUTO") && !err.contains("secret-val"));
+        // Strict even while the native budget is off.
+        assert!(build_source(&env(&[("NOEVIA_RUST_BUDGET_AUTO", "yes")])).is_err());
+        // Native budget off: nothing is built.
+        assert!(build_source(&env(&[("NOEVIA_RUST_BUDGET_AUTO", "1")]))
+            .unwrap()
+            .is_none());
+        for (raw, want) in [
+            ("", Switch::Off),
+            ("off", Switch::Off),
+            ("shadow", Switch::Shadow),
+            ("1", Switch::On),
+        ] {
+            let leaked: &'static [(&'static str, &'static str)] = Box::leak(Box::new([
+                (SWITCH, "1"),
+                (
+                    "NOEVIA_RUST_BUDGET_AUTO",
+                    Box::leak(raw.to_owned().into_boxed_str()) as &'static str,
+                ),
+            ]));
+            let (mode, reader) = build_source(&env(leaked)).unwrap().unwrap();
+            assert_eq!(
+                (mode, reader.auto_switch()),
+                (Mode::Native, want),
+                "{raw:?}"
+            );
+        }
+    }
+
+    /// Runs one future to its end on a throwaway runtime.
+    fn futures_block<F: Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(f)
     }
 }
