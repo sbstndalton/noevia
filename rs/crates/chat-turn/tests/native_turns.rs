@@ -2090,6 +2090,10 @@ fn a_prefetched_search_runs_a_cleaned_query_and_the_client_gets_up_to_4000_chara
         .find(|e| e.get("type").as_str() == Some("tool_result"))
         .expect("the tool result");
     let text = result.get("text").as_str().unwrap();
-    assert_eq!(js::len(text), 4000, "the client gets 4000 characters, not 300");
+    assert_eq!(
+        js::len(text),
+        4000,
+        "the client gets 4000 characters, not 300"
+    );
     assert_eq!(text, js::slice(&long, 4000));
 }
