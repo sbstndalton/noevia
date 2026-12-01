@@ -2463,16 +2463,63 @@ async fn a_turn_that_would_go_to_node_refuses_the_choice_instead_of_ignoring_it(
             .unwrap_or("")
             .to_owned()
     };
-    // A pinned skill defers to Node (`skills`); ON, a turn carrying a choice is refused.
+    // A pinned skill defers to Node (`skills`); ON, a turn whose choice would change the answer is
+    // refused: a manual model that is served, and Auto in a project whose own routing is manual.
     let on = per_chat_front(true).await;
-    for fields in [r#"{"model":"alt"}"#, r#"{"routing":"auto"}"#] {
-        let (st, body) =
-            per_chat_turn(&on, None, &format!(r#"{{"skillId":"s1",{}"#, &fields[1..])).await;
-        assert_eq!(st, 409, "{fields} -> {body}");
+    for (project, fields) in [
+        (None, r#"{"model":"alt"}"#),
+        (Some("pb"), r#"{"model":"alt"}"#),
+        (Some("pa"), r#"{"routing":"auto"}"#),
+    ] {
+        let (st, body) = per_chat_turn(
+            &on,
+            project,
+            &format!(r#"{{"skillId":"s1",{}"#, &fields[1..]),
+        )
+        .await;
+        assert_eq!(st, 409, "{project:?} {fields} -> {body}");
         assert_eq!(code(&body), "chat_model_deferred", "{body}");
+        // The text names the refused choice and is not circular ("choose Auto" for an Auto choice).
+        assert!(!body.contains("hoose Auto"), "{body}");
+        if fields.contains("alt") {
+            assert!(body.contains("(alt)"), "{body}");
+        } else {
+            assert!(body.contains("Auto chosen for this chat"), "{body}");
+        }
         assert!(
             on.node.hits.lock().unwrap().is_empty(),
             "never reached Node"
+        );
+    }
+    // Auto changes nothing in a free chat (Auto already) or in a project that is Auto itself, and a
+    // model that is gone is not honoured anywhere: those are relayed to Node as turns with no choice.
+    std::fs::write(
+        on.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[{"id":"pauto","name":"Au","routing":"auto","files":[]}]}"#,
+    )
+    .unwrap();
+    for (project, fields) in [
+        (None, r#"{"routing":"auto"}"#),
+        (None, r#"{"routing":"auto","model":null}"#),
+        (Some("pauto"), r#"{"routing":"auto"}"#),
+        (None, r#"{"model":"vanished"}"#),
+    ] {
+        on.node.hits.lock().unwrap().clear();
+        let (st, body) = per_chat_turn(
+            &on,
+            project,
+            &format!(r#"{{"skillId":"s1",{}"#, &fields[1..]),
+        )
+        .await;
+        assert_eq!(st, 503, "{project:?} {fields} is relayed: {body}");
+        assert!(
+            on.node
+                .hits
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|h| h == "POST /internal/chat/turn"),
+            "{project:?} {fields} reached Node"
         );
     }
     // No choice on the same deferred turn: relayed to Node as before.
@@ -2487,6 +2534,12 @@ async fn a_turn_that_would_go_to_node_refuses_the_choice_instead_of_ignoring_it(
         .any(|h| h == "POST /internal/chat/turn"));
     // Native prepare off: the turn is Node's, so a choice is refused there too.
     let no_prepare = spawn_front(false, true, false, &[PER_CHAT_FLAG]).await;
+    no_prepare
+        .engine
+        .extra
+        .lock()
+        .unwrap()
+        .push("alt".to_owned());
     let (st, body) = per_chat_turn(&no_prepare, None, r#"{"model":"alt"}"#).await;
     assert_eq!(st, 409, "{body}");
     assert_eq!(code(&body), "chat_model_deferred");
@@ -2502,6 +2555,85 @@ async fn a_turn_that_would_go_to_node_refuses_the_choice_instead_of_ignoring_it(
         .unwrap()
         .iter()
         .any(|h| h == "POST /internal/chat/turn"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gone_chat_model_never_bricks_the_chat_when_auto_would_defer() {
+    // Routing modes are on and the project carries a routing mode of its own: an Auto turn there is
+    // Node's (`routing-modes`). A chosen model that is gone falls back to Auto, so this turn defers;
+    // it is relayed (no choice honoured, none refused), not a 409 on every message.
+    let env: [(&str, &str); 2] = [PER_CHAT_FLAG, ("NOEVIA_FEATURE_ROUTING_MODES", "1")];
+    let on = spawn_front(true, true, true, &env).await;
+    on.engine.extra.lock().unwrap().push("alt".to_owned());
+    std::fs::write(
+        on.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        on.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[{"id":"prm","name":"RM","routing":"auto","files":[],"routingMode":{"mode":"local"}}]}"#,
+    )
+    .unwrap();
+    let (st, body) = per_chat_turn(&on, Some("prm"), r#"{"model":"vanished"}"#).await;
+    assert_eq!(st, 503, "relayed to Node, not refused: {body}");
+    assert!(!body.contains("chat_model_deferred"), "{body}");
+    assert!(on
+        .node
+        .hits
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|h| h == "POST /internal/chat/turn"));
+    // A served model in the same project is still answered natively, the choice honoured.
+    on.node.hits.lock().unwrap().clear();
+    let (st, sse) = per_chat_turn(&on, Some("prm"), r#"{"model":"alt"}"#).await;
+    assert_eq!(st, 200, "{sse}");
+    assert_eq!(meta_of(&sse)["model"], "alt", "{sse}");
+    assert!(on.node.hits.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_explicit_chat_auto_with_no_roles_answers_with_the_manual_default() {
+    let on = per_chat_front(true).await;
+    std::fs::remove_file(on.user_dir.join("auto-roles.json")).unwrap();
+    // Free chat and a manual-model project alike: not a 400, and not the project's own model (the chat
+    // chose Auto, which is not set up): the manual default answers, as an inherited Auto's turn does.
+    for project in [None, Some("pa")] {
+        let (st, sse) = per_chat_turn(&on, project, r#"{"routing":"auto"}"#).await;
+        assert_eq!(st, 200, "{project:?}: {sse}");
+        let m = meta_of(&sse);
+        assert_eq!(m["model"], "good", "{project:?}: {sse}");
+        assert!(!is_auto(&m), "{sse}");
+        assert!(on.node.hits.lock().unwrap().is_empty());
+    }
+    // The project's own model still answers a turn that carries no choice.
+    let (_, sse) = per_chat_turn(&on, Some("pa"), "").await;
+    assert_eq!(meta_of(&sse)["model"], "alt", "{sse}");
+    // OFF: the field is ignored, the project's model answers.
+    let off = per_chat_front(false).await;
+    std::fs::remove_file(off.user_dir.join("auto-roles.json")).unwrap();
+    let (st, sse) = per_chat_turn(&off, Some("pa"), r#"{"routing":"auto"}"#).await;
+    assert_eq!(st, 200, "{sse}");
+    assert_eq!(meta_of(&sse)["model"], "alt", "{sse}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_per_chat_model_flag_needs_native_prepare_as_well_as_the_switch() {
+    // Switch on, native prepare off: the web would show rows that all 409, so the flag is absent.
+    let no_prepare = spawn_front(false, true, false, &[PER_CHAT_FLAG]).await;
+    let (st, body) = http_json(&no_prepare, "GET", "/api/features", None).await;
+    assert_eq!(st, 200, "{body}");
+    assert!(body["flags"].get("perChatModel").is_none(), "{body}");
+    // Both on: true.
+    let both = per_chat_front(true).await;
+    let (st, body) = http_json(&both, "GET", "/api/features", None).await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(body["flags"]["perChatModel"], true, "{body}");
+    // Switch off, native prepare on: absent.
+    let off = per_chat_front(false).await;
+    let (_, body) = http_json(&off, "GET", "/api/features", None).await;
+    assert!(body["flags"].get("perChatModel").is_none(), "{body}");
 }
 
 /// One request with a session; the JSON of its answer.

@@ -19,8 +19,11 @@
 //! With the flag off none of this is read: the fields are ignored exactly as before.
 //!
 //! A turn that would go to Node (a defer, or an account the native executor does not run) cannot
-//! honour the fields, so it is refused with [`DEFERRED_CODE`] rather than answered with the choice
-//! silently ignored ([`deferred_response`]).
+//! honour the fields. It is refused with [`DEFERRED_CODE`] ([`deferred_response`]) only when the
+//! choice would change the answer: a manual model that is still served, or Auto in a project whose
+//! own routing is not auto (`chat_prepare_native::choice_changes_result`). Any other turn (no
+//! choice, Auto where the project is Auto too or in a free chat, a model that is gone) is relayed
+//! to Node as if it carried no choice, which answers the same.
 
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
@@ -37,8 +40,6 @@ pub const MODEL_MAX_UNITS: usize = server_projects::chats::CHAT_MODEL_MAX;
 /// The 400's text.
 pub const INVALID_TEXT: &str =
     "The model choice for this chat is not valid. Pick Auto or a model from the list.";
-/// The refusal's text.
-pub const DEFERRED_TEXT: &str = "This message cannot use a model chosen for this chat right now. Choose Auto for this chat, or try again.";
 
 /// What a turn's body chose for its chat.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,9 +143,22 @@ pub fn invalid_response() -> Response<Body> {
     coded(StatusCode::BAD_REQUEST, INVALID_TEXT, INVALID_CODE)
 }
 
-/// 409 `{ error, code: "chat_model_deferred" }`: the turn would go to Node, which ignores the choice.
-pub fn deferred_response() -> Response<Body> {
-    coded(StatusCode::CONFLICT, DEFERRED_TEXT, DEFERRED_CODE)
+/// The refusal's text: which choice was refused and why, and what to do instead (never "choose Auto"
+/// for a choice that was Auto).
+pub fn deferred_text(choice: &Choice) -> String {
+    match choice {
+        Choice::Manual(model) => format!(
+            "This message cannot be answered with the model chosen for this chat ({model}): this kind of message is handled by a part of the app that does not take a model chosen for one chat yet. Clear the model choice for this chat to use the project's or the account's setting, or try again later."
+        ),
+        Choice::Auto => "This message cannot be answered with Auto chosen for this chat: its project uses a model of its own, and this kind of message is handled by a part of the app that cannot override the project's setting yet. Clear the choice for this chat to use the project's model, or try again later.".to_owned(),
+        Choice::Inherit => "This message cannot be answered right now. Try again later.".to_owned(),
+    }
+}
+
+/// 409 `{ error, code: "chat_model_deferred" }`: the turn would go to Node, which ignores the choice,
+/// and the choice would have changed the answer.
+pub fn deferred_response(choice: &Choice) -> Response<Body> {
+    coded(StatusCode::CONFLICT, &deferred_text(choice), DEFERRED_CODE)
 }
 
 #[cfg(test)]
@@ -260,6 +274,22 @@ mod tests {
     #[test]
     fn the_refusals_carry_a_fixed_code() {
         assert_eq!(invalid_response().status(), StatusCode::BAD_REQUEST);
-        assert_eq!(deferred_response().status(), StatusCode::CONFLICT);
+        assert_eq!(
+            deferred_response(&Choice::Auto).status(),
+            StatusCode::CONFLICT
+        );
+    }
+
+    #[test]
+    fn the_deferred_text_names_the_refused_choice_and_never_says_choose_auto() {
+        let manual = deferred_text(&Choice::Manual("alt-model".into()));
+        assert!(manual.contains("alt-model"), "{manual}");
+        let auto = deferred_text(&Choice::Auto);
+        assert!(auto.contains("Auto chosen for this chat"), "{auto}");
+        assert!(auto.contains("project"), "{auto}");
+        for text in [&manual, &auto] {
+            assert!(!text.contains("Choose Auto"), "{text}");
+            assert!(!text.contains("choose Auto"), "{text}");
+        }
     }
 }

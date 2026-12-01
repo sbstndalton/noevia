@@ -1603,16 +1603,10 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
             project_for_prep.is_none_or(|p| p.get("routing").as_str() == Some("auto"))
                 && roles.truthy()
         }
-        Choice::Auto => {
-            // Auto chosen on the chat is true Auto, even where the project holds a manual model.
-            if !roles.truthy() {
-                return Outcome::Response(json_error(
-                    StatusCode::BAD_REQUEST,
-                    "Auto routing is not configured yet — pick Fast and Smart models in the model popup first.",
-                ));
-            }
-            true
-        }
+        // Auto chosen on the chat is true Auto, even where the project holds a manual model. With Auto
+        // not set up (no roles saved) it is an inherited Auto's turn: the manual default answers (the
+        // project's own model is not what the chat chose), never a 400.
+        Choice::Auto => roles.truthy(),
         Choice::Manual(m) => {
             // The same guard, and the same 409, as a project's manual model.
             if let Some(refusal) = non_chat_model_refusal(app, catalogue.as_ref(), m) {
@@ -1879,7 +1873,11 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     } else {
         route_source = "manual";
         let project_model = chat_manual.clone().or_else(|| {
-            // A project on Auto holds no manual pick: the model its picker left behind is not used.
+            // A chat on Auto (with Auto not set up) does not take the project's model, and a project on
+            // Auto holds no manual pick: the model its picker left behind is not used.
+            if matches!(choice, Choice::Auto) {
+                return None;
+            }
             project_for_prep
                 .and_then(server_projects::config::manual_model)
                 .map(str::to_owned)
@@ -2812,6 +2810,82 @@ fn non_chat_model_refusal(
             "{model} is an embedding, reranking or routing model and cannot answer chat messages — pick a chat model in the model popup."
         ),
     ))
+}
+
+/// Whether a turn that the native prepare did not answer (it goes to Node, which ignores `routing` /
+/// `model`) must be refused (409 `chat_model_deferred`) instead of relayed: only when the chat's
+/// choice would change the answer.
+///
+/// - no choice: never;
+/// - a manual model: yes, unless the catalogue no longer serves it (a gone model falls back to Auto,
+///   which is not something Node can do either way, and refusing would brick the chat: it is
+///   relayed and Node answers with the project's or the account's setting);
+/// - Auto: only in a project whose own routing is not auto (a free chat or an Auto project answers
+///   the same with or without the choice). A project that cannot be read refuses (fail closed).
+pub(crate) async fn choice_changes_result(
+    app: &Arc<App>,
+    user_id: &str,
+    bytes: &[u8],
+    choice: &Choice,
+) -> bool {
+    match choice {
+        Choice::Inherit => false,
+        Choice::Manual(model) => {
+            let catalogue = served_catalogue_and_loaded(app).await;
+            let cat = catalogue
+                .as_ref()
+                .map_or(JValue::Null, EngineCatalogue::as_jvalue);
+            !chat_model_gone(&cat, model)
+        }
+        Choice::Auto => {
+            let Some(data_dir) = app.config.data_dir.clone() else {
+                return true;
+            };
+            let user_id = user_id.to_owned();
+            let bytes = bytes.to_vec();
+            tokio::task::spawn_blocking(move || {
+                project_routing_is_not_auto(&data_dir, &user_id, &bytes)
+            })
+            .await
+            .unwrap_or(true)
+        }
+    }
+}
+
+/// True when the turn's project (as `serve` finds it: `projectId`, or a free-space chat id that names
+/// one) is saved with a routing other than `auto`; false with no project. An unreadable store is true.
+fn project_routing_is_not_auto(data_dir: &Path, user_id: &str, bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let Ok(body) = wtf16::parse(text) else {
+        return false;
+    };
+    let project_id = match body.get("projectId").as_str() {
+        Some(id) => Some(id.to_owned()),
+        None if body.get("spaceId").as_str() == Some("free") => body
+            .get("chatId")
+            .as_str()
+            .and_then(|c| retrieval::chat_project_id(&JValue::Str(c.to_owned()))),
+        None => None,
+    };
+    let Some(project_id) = project_id else {
+        return false;
+    };
+    let Ok(user_dir) = server_projects::store::user_dir(data_dir, user_id) else {
+        return true;
+    };
+    let Ok(doc) =
+        server_projects::store::read_json(&user_dir.join(server_projects::store::PROJECTS_FILE))
+    else {
+        return true;
+    };
+    let Some(JValue::Arr(list)) = doc.as_ref().map(|d| d.get("projects")) else {
+        return false;
+    };
+    list.iter()
+        .find(|p| p.get("id").as_str() == Some(project_id.as_str()))
+        .is_some_and(|p| p.get("routing").as_str() != Some("auto"))
 }
 
 /// What [`substitute_gone_roles`] found.

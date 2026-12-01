@@ -237,10 +237,19 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     // (`chat_admission`, `chat_edge`, `code_routes::cowork`, `chat_prepare_native`) serve in
     // Node-free boot without needing `NOEVIA_PROJECT_STORE_TOKEN`, while still failing closed 502
     // whenever a turn defers to Node.
-    // A turn that carries a model choice never goes to Node, which would ignore it: it is refused
-    // here instead (the native prepare above answers every turn it covers, the choice honoured).
-    if chat_choice.is_set() {
-        return chat_model::deferred_response();
+    // A turn that would go to Node, which ignores a model choice, is refused only where the choice
+    // would have changed the answer (a manual model that is served; Auto in a project whose own
+    // routing is not auto). Any other turn is relayed as one with no choice (chat_model.rs).
+    if chat_choice.is_set()
+        && crate::chat_prepare_native::choice_changes_result(
+            app,
+            &authn.user.id,
+            &bytes,
+            &chat_choice,
+        )
+        .await
+    {
+        return chat_model::deferred_response(&chat_choice);
     }
     if app.config.front_only {
         return unavailable();
