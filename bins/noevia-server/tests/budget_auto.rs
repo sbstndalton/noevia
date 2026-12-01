@@ -513,7 +513,7 @@ async fn a_bad_switch_refuses_startup_without_echoing_it() {
     .map(|(k, v)| (k.to_owned(), v))
     .collect();
     let err = Config::from_lookup(|k| env.get(k).cloned()).err().unwrap();
-    let text = format!("{err}");
+    let text = err.to_string();
     assert!(text.contains("NOEVIA_RUST_BUDGET_AUTO"), "{text}");
     assert!(!text.contains("secret-val"), "{text}");
 }
