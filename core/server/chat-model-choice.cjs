@@ -48,8 +48,8 @@ function fromTurn(body, honoured) {
 }
 
 const invalidAnswer = () => ({ error: INVALID_TEXT, code: INVALID_CODE });
-/** The note a chat's gone model leaves on the route (noevia-rs chat_prepare_native: `model_gone`, never a 409). */
-const goneNote = (was, now) => ({ role: 'chat', was, now, why: 'model_gone' });
+/** The note a chat's gone model leaves on the route (noevia-rs chat_prepare_native shape, never a 409): `why` is 'model_gone' for a model that is missing or not listed, 'load_failed' for one that is listed but failed to load. */
+const goneNote = (was, now, why = 'model_gone') => ({ role: 'chat', was, now, why });
 const notChatAnswer = (model) => ({
   error: `${model} is an embedding, reranking or routing model and cannot answer chat messages — pick a chat model in the model popup.`,
   code: NOT_CHAT_CODE,

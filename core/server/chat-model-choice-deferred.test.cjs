@@ -171,9 +171,9 @@ test('a chat model this server no longer serves falls back to Auto with a model_
   assert.equal(metaOf(noHeader).fallbacks, undefined);
 });
 
-test('a chat model that is served but failed to load falls back to Auto with the same model_gone note (#3552)', async (t) => {
+test('a chat model that is served but failed to load falls back to Auto with the load_failed note (#3552), a missing file keeps model_gone', async (t) => {
   const catalogue = [...CATALOGUE, { name: 'synthetic-failed', failed: true }, { name: 'synthetic-nofile', missingFile: true, failed: true }];
-  const note = (was, now) => [{ role: 'chat', was, now, why: 'model_gone' }];
+  const note = (was, now, why = 'load_failed') => [{ role: 'chat', was, now, why }];
   // (a) a free chat (no project at all).
   const freeChat = await send(t, { project: { id: 'fixture-project' }, roles: ROLES, catalogue, body: { model: 'synthetic-failed' } });
   assert.equal(freeChat.refusal, undefined, JSON.stringify(freeChat.refusal));
@@ -189,8 +189,8 @@ test('a chat model that is served but failed to load falls back to Auto with the
   assert.deepEqual(metaOf(override).fallbacks, note('synthetic-failed', 'synthetic-fast'));
   // A model whose file is missing is gone too; routingDecision carries the note when the router left a decision.
   const nofile = await send(t, { project: MANUAL, roles: ROLES, catalogue, body: { model: 'synthetic-nofile' } });
-  assert.deepEqual(metaOf(nofile).fallbacks, note('synthetic-nofile', 'synthetic-fast'));
-  assert.deepEqual(metaOf(nofile).routingDecision?.fallbacks ?? note('synthetic-nofile', 'synthetic-fast'), note('synthetic-nofile', 'synthetic-fast'));
+  assert.deepEqual(metaOf(nofile).fallbacks, note('synthetic-nofile', 'synthetic-fast', 'model_gone'));
+  assert.deepEqual(metaOf(nofile).routingDecision?.fallbacks ?? note('synthetic-nofile', 'synthetic-fast', 'model_gone'), note('synthetic-nofile', 'synthetic-fast', 'model_gone'));
   // The router's decision carries the note too (routingDecision.fallbacks), next to meta.fallbacks.
   const decided = await send(t, { project, roles: ROLES, catalogue, body: { model: 'synthetic-failed' },
     classify: async () => ({ role: 'fast', routingDecision: { status: 'ok', latencyMs: 1 } }) });
@@ -199,6 +199,12 @@ test('a chat model that is served but failed to load falls back to Auto with the
   // Auto not set up: the loaded model answers and the note names it.
   const unset = await send(t, { project: MANUAL, roles: null, catalogue, body: { model: 'synthetic-failed' } });
   assert.deepEqual(metaOf(unset).fallbacks, note('synthetic-failed', 'synthetic-loaded'));
+  // R1: Auto settling on the very model that failed (it is also the Fast role): no 'was X, now X' note; the turn answers as X.
+  const same = await send(t, { project, roles: { fast: 'synthetic-failed', smart: 'synthetic-smart' }, catalogue, body: { model: 'synthetic-failed' } });
+  assert.equal(same.refusal, undefined, JSON.stringify(same.refusal));
+  assert.equal(same.model, 'synthetic-failed');
+  assert.equal(metaOf(same).fallbacks, undefined);
+  assert.equal(metaOf(same).routingDecision?.fallbacks, undefined);
   // No note when the chosen model is healthy.
   assert.equal(metaOf(await send(t, { project, roles: ROLES, catalogue, body: { model: 'synthetic-chat-model' } })).fallbacks, undefined);
 });

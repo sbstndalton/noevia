@@ -961,7 +961,11 @@ function createChatHandler({
         const entry = cat.find((m) => m && m.name === chatChoice.model);
         const onMachine = !entry && chatMachines && typeof chatMachines.manualTarget === 'function' ? await chatMachines.manualTarget(chatChoice.model, cat) : null;
         const unusable = entry && isChatGenerationModel(chatChoice.model, entry.labels) && (entry.missingFile || entry.failed);
-        if ((!entry && !onMachine) || unusable) { chatGone = chatChoice.model; chatChoice = { kind: 'auto', model: null }; }
+        if ((!entry && !onMachine) || unusable) {
+          // A model that is listed but failed to load (file present) is 'load_failed'; a missing or unlisted one is 'model_gone'.
+          chatGone = { was: chatChoice.model, why: entry && !entry.missingFile ? 'load_failed' : 'model_gone' };
+          chatChoice = { kind: 'auto', model: null };
+        }
       }
     }
     // Projects without a provider field use the configured default provider.
@@ -1517,7 +1521,9 @@ function createChatHandler({
     eventWire.open();
     }
     // A chat's gone model: the note names it, and `now` is the model that answers (the same shape on the route and on meta).
-    const chatFallbacks = chatGone ? [modelChoice.goneNote(chatGone, model)] : undefined;
+    // Auto may settle on the very model that failed (a role or the loaded model names it): then there is no fallback to
+    // report, the turn answers as Manual and the engine's own load error shows (no 'was X, now X' note).
+    const chatFallbacks = chatGone && model !== chatGone.was ? [modelChoice.goneNote(chatGone.was, model, chatGone.why)] : undefined;
     if (chatFallbacks && routingDecision) routingDecision = { ...routingDecision, fallbacks: chatFallbacks };
     send({ type: 'meta', model, chatId: chatId || undefined, route: routedRole || undefined, fallbacks: chatFallbacks, sourcesNotReady: sourcesNotReady.length ? sourcesNotReady : undefined,
       routing: routeTarget ? { route: routeTarget.route, reason: routeTarget.reason, ...(routeTarget.detail ? { detail: routeTarget.detail } : {}) } : undefined,
