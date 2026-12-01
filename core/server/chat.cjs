@@ -556,6 +556,12 @@ function createChatHandler({
       if (!(chatUser && authService && typeof authService.diaryEnabled === 'function' && authService.diaryEnabled(chatUser.id))) { for (let k = selectedBoxes.length - 1; k >= 0; k--) if (selectedBoxes[k] === 'diary') selectedBoxes.splice(k, 1); }
       // A sign-in server's tools reach only the accounts that signed in to it themselves.
       { const oauthIds = oauthServerIds(); for (let k = selectedBoxes.length - 1; k >= 0; k--) if (oauthIds.has(selectedBoxes[k]) && !accountReady(chatUser?.id, selectedBoxes[k])) selectedBoxes.splice(k, 1); }
+      // #3492: a box on the Nextcloud MCP server reaches only an account whose own Nextcloud connection is usable
+      // (tools-mode.cjs createAutomaticToolsReady, the check its tool call makes before forwarding the credential),
+      // however it was chosen. Before, only Automatic checked; a hand-picked box was offered while disconnected and
+      // every call failed.
+      { const ready = automaticToolsReady(chatUser); const byId = new Map(allToolboxes().map((b) => [b.id, b]));
+        for (let k = selectedBoxes.length - 1; k >= 0; k--) { const box = byId.get(selectedBoxes[k]); if (box && !ready(box)) selectedBoxes.splice(k, 1); } }
       return selectedBoxes;
     };
     // Skills whose instructions this exchange put in front of the model: file -> the SHA-256 loaded.
@@ -1904,6 +1910,8 @@ function createChatHandler({
     };
     // Returns the messages with the fetched exchange added, or null when the read could not run
     // (the account asks before this tool, the tool failed, or the chat was cancelled).
+    // #3494: the client's copy of each tool result, bounded per result and per reply (tool-result-client.cjs).
+    const clientToolText = require('./tool-result-client.cjs').createClientResultBudget();
     async function prefetchTool({ tool, args }) {
       // The policy is read for the signed-in account (chatUser, the same one whose blocked tools
       // were hidden above). The request's workspace is that account's own (index.cjs builds it
@@ -1916,7 +1924,9 @@ function createChatHandler({
       if (specialistPageSave.neverStanding(tool)) return null;
       if (chatSignal.signal.aborted || policyMode(userId, tool) !== 'allow') return null;
       if (egressToolRefusal(chatUser?.id || userId, tool, JSON.stringify(args))) return null;
-      const call = { id: `gate-${crypto.randomUUID()}`, name: tool, args: JSON.stringify(args) };
+      // #3494: the gate builds a search query from the whole message; it goes through the same cleaner as a search
+      // the model makes itself (search-query.cjs), so "... Cite your sources." never reaches the search engine.
+      const call = { id: `gate-${crypto.randomUUID()}`, name: tool, args: require('./search-query.cjs').cleanSearchArgs(tool, JSON.stringify(args), { anyTool: true }) };
       const index = toolOffset;
       send({ type: 'tool', index, name: call.name, args: call.args });
       const outcome = { failed: false };
@@ -1925,7 +1935,7 @@ function createChatHandler({
         recordToolUse(chatWorkspace, call.name);
         return out;
       }));
-      send({ type: 'tool_result', index, name: call.name, text: result.slice(0, 300) });
+      send({ type: 'tool_result', index, name: call.name, text: clientToolText(result) });
       toolOffset = index + 1;
       const framed = frameUntrusted('tool result', call.name, reduceToolResult(result, { maxChars: TOOL_RESULT_CAP }).text);
       if (outcome.failed === true || /^ERROR\b/.test(result)) return null;
@@ -2485,7 +2495,7 @@ function createChatHandler({
               reply = `More tools are now available: ${full.map((t) => t.function.name).join(', ')}. Continue with the task.`;
               send({ type: 'tools_scope', text: 'all tools' });
             }
-            send({ type: 'tool_result', index: toolOffset + toolIndex, name: tc.name, text: reply.slice(0, 300) });
+            send({ type: 'tool_result', index: toolOffset + toolIndex, name: tc.name, text: clientToolText(reply) });
             roundMessages.push({ role: 'tool', tool_call_id: tc.id, content: reply });
             continue;
           }
@@ -2792,7 +2802,7 @@ function createChatHandler({
             appliedWrites.push({ name: tc.name, target: cardTarget });
             writesDone.record(requestScope.getStore()?.workspace?.userId || null, chatId, writePrint);
           }
-          send({ type: 'tool_result', index: toolOffset + toolIndex, name: tc.name, text: result.slice(0, 300),
+          send({ type: 'tool_result', index: toolOffset + toolIndex, name: tc.name, text: clientToolText(result),
             ...(applied ? { applied: true } : {}), ...(applied && cardTarget !== null ? { target: cardTarget } : {}),
             ...(notApprovedResults.has(result) ? { declined: true } : {}), ...(notRunResults.has(result) ? { notRun: true } : {}),
             // #1700: a positively public tool (search, Wikipedia). Only these may be resent by the client after a failed reply.

@@ -109,6 +109,9 @@ struct Facts {
     /// Directory servers each account signs in to (`true`) or brings its own key for (`false`).
     oauth: HashMap<String, bool>,
     ready: crate::mcp_broker::Ready,
+    /// #3492: whether this account's Nextcloud connection is usable by the Nextcloud MCP tools
+    /// (`nextcloud_routes::nextcloud_usable`). Without it every box on the `nextcloud` server is unavailable.
+    nextcloud: bool,
 }
 
 /// The project asked about (`Ok(None)`: no id was asked about; `Err`: it does not exist).
@@ -188,6 +191,8 @@ fn gather(app: &Arc<App>, user: &str, admin: bool, project_id: Option<&str>) -> 
         connected,
         oauth,
         ready,
+        // Set beside the catalogue (its origins), in `serve`.
+        nextcloud: false,
     })
 }
 
@@ -262,6 +267,10 @@ fn compute(cat: &Catalogue, facts: &Facts, admin: bool, cowork: bool) -> Result<
         }
         if limit.is_none() && id == "diary" && !facts.diary {
             limit = Some("diaryOff");
+        }
+        // #3492: the Nextcloud tools use the account's own connection; without a usable one they could only fail.
+        if limit.is_none() && b.server.as_deref() == Some("nextcloud") && !facts.nextcloud {
+            limit = Some("connect");
         }
         let mut rows = Vec::with_capacity(tools.len());
         let mut for_crate = Vec::with_capacity(tools.len());
@@ -543,6 +552,7 @@ pub async fn serve(
         Ok(Err(rejection)) => return rejection.into_response(),
         Err(_) => return identity::Rejection::Unavailable.into_response(),
     };
+    let id = Arc::new(id);
     if method != axum::http::Method::GET {
         return error(405, "method not allowed");
     }
@@ -583,12 +593,22 @@ pub async fn serve(
         return res;
     };
     let cowork = mode == "cowork";
-    let boxes =
-        match tokio::task::spawn_blocking(move || compute(&catalogue, &facts, admin, cowork)).await
-        {
-            Ok(Ok(b)) => b,
-            _ => return error(500, "The tool list could not be built."),
-        };
+    let (a, ident) = (Arc::clone(app), Arc::clone(&id));
+    let boxes = match tokio::task::spawn_blocking(move || {
+        let mut facts = facts;
+        // #3492: read only when a Nextcloud box is offered (it opens the account's stored credential).
+        facts.nextcloud = catalogue
+            .boxes
+            .iter()
+            .any(|b| b.server.as_deref() == Some("nextcloud"))
+            && crate::nextcloud_routes::nextcloud_usable(&a, &ident, &catalogue.nextcloud_origins);
+        compute(&catalogue, &facts, admin, cowork)
+    })
+    .await
+    {
+        Ok(Ok(b)) => b,
+        _ => return error(500, "The tool list could not be built."),
+    };
     answer(
         200,
         &JValue::obj([
@@ -829,6 +849,7 @@ mod differential {
                     .collect(),
                 keys: Default::default(),
             },
+            nextcloud: false,
         };
         let admin = i.get("user").get("role").as_str() == Some("admin");
         let cowork = i.get("mode").as_str() == Some("cowork");
@@ -892,5 +913,76 @@ mod differential {
         // A comparison that quietly skipped everything would pass: the counts are the measured ones (853 of the
         // 2500 are inputs the front can be asked; the JS faulted on none of those).
         assert_eq!((compared, skipped), (853, 1647));
+    }
+
+    #[test]
+    fn a_nextcloud_box_is_unavailable_while_the_account_cannot_use_nextcloud_3492() {
+        let tool = |name: &str| ToolInfo {
+            name: name.into(),
+            description: "Synthetic.".into(),
+            write: false,
+        };
+        let mcp_box = |id: &str, server: &str, t: &str| BoxInfo {
+            id: id.into(),
+            label: id.into(),
+            description: "Synthetic box.".into(),
+            source: "mcp".into(),
+            in_app: false,
+            server: Some(server.into()),
+            tools: vec![tool(t)],
+        };
+        let cat = Catalogue {
+            offers: Default::default(),
+            mcp_enabled: true,
+            harness_enabled: false,
+            has_repositories: false,
+            nextcloud_configured: true,
+            nextcloud_origins: Vec::new(),
+            defaults: vec!["web-search".into()],
+            connector_boxes: vec!["gdrive".into()],
+            boxes: vec![
+                mcp_box("nextcloud-files", "nextcloud", "nc_webdav_list_directory"),
+                mcp_box("web-search", "synthetic-search", "tavily_search"),
+            ],
+            manifest: Vec::new(),
+            servers: Vec::new(),
+        };
+        let facts = |nextcloud| Facts {
+            project: Ok(None),
+            policies: HashMap::new(),
+            diary: false,
+            connected: Vec::new(),
+            oauth: HashMap::new(),
+            ready: Default::default(),
+            nextcloud,
+        };
+        let find = |boxes: &[JValue], id: &str| -> JValue {
+            boxes
+                .iter()
+                .find(|b| b.get("id").as_str() == Some(id))
+                .cloned()
+                .unwrap()
+        };
+        let off = compute(&cat, &facts(false), false, false).unwrap();
+        let nc = find(&off, "nextcloud-files");
+        assert_eq!(nc.get("state").as_str(), Some("unavailable"));
+        assert_eq!(nc.get("reasonCode").as_str(), Some("connect"));
+        assert_eq!(nc.get("active").as_bool(), Some(false));
+        let JValue::Arr(tools) = nc.get("tools") else {
+            panic!("tools")
+        };
+        assert!(tools
+            .iter()
+            .all(|t| t.get("permission").as_str() == Some("unavailable")));
+        assert_eq!(
+            find(&off, "web-search").get("state").as_str(),
+            Some("available"),
+            "another server's box is untouched"
+        );
+        let on = compute(&cat, &facts(true), false, false).unwrap();
+        assert_eq!(
+            find(&on, "nextcloud-files").get("state").as_str(),
+            Some("available")
+        );
     }
 }

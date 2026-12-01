@@ -12,6 +12,8 @@ HERE=$(cd -- "$(dirname -- "$0")" && pwd); . "$HERE/lib.sh"
 if [ "${1:-}" = --check ]; then
   f=${2:?file}; m=$(date -u -r "$f" +%s); bad=0
   for t in $(head -1 "$f" | grep -oE '[0-2][0-9]:[0-5][0-9](:[0-5][0-9])?Z' || true); do
+    # #2903: hours 24-29 match the pattern but are no time of day: named (the clock never wrote one), not a date error.
+    [[ "$t" =~ ^([01][0-9]|2[0-3]): ]] || { echo "stamp_check: first-line time $t is not a time of day (the clock never writes it)"; bad=1; continue; }
     d=$(date -u -r "$f" +%F); e=$(date -u -d "$d ${t%Z}" +%s)
     off=$((e - m)); [ "${off#-}" -le 120 ] || { echo "stamp_check: first-line time $t is $off s from the file's write time $(date -u -r "$f" +%TZ)"; bad=1; }
   done

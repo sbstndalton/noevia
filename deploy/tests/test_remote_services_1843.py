@@ -111,6 +111,32 @@ class LibraryTests(unittest.TestCase):
         self.probe(**{**REMOTE, 'NOEVIA_REMOTE_PROBE_TIMEOUT': '9999'})
         self.assertIn('--max-time 3', self.sb.calls().splitlines()[-1])
 
+    def test_out_of_range_timeout_never_reaches_curl(self):
+        # #2893: a number too long for the shell's integers was kept and handed to curl, with two shell errors.
+        self.sb.answer('pi5.lan', '200')
+        for value, want in [('99999999999999999999', '3'), ('100', '3'), ('0', '3'), ('08', '8'), ('30', '30')]:
+            with self.subTest(timeout=value):
+                result = self.probe(**{**REMOTE, 'NOEVIA_REMOTE_PROBE_TIMEOUT': value})
+                line = [l for l in self.sb.calls().splitlines() if 'pi5.lan' in l][-1]
+                self.assertIn(f'--max-time {want} ', line)
+                self.assertIn(f'--connect-timeout {want} ', line)
+                self.assertNotIn('integer', result.stderr)
+                self.assertNotIn(value + 's', result.stdout.replace(want + 's', ''))
+
+    def test_service_names_are_not_pathname_expanded(self):
+        # #2893: '*' or 'e?bed' must not match files in the caller's working directory (here: embed, qa-file).
+        (self.sb.root / 'embed').write_text('')
+        (self.sb.root / 'qa-file').write_text('')
+        for value in ['*', 'e?bed', '[e]mbed']:
+            with self.subTest(services=value):
+                result = self.probe(NOEVIA_REMOTE_SERVICES=value)
+                self.assertIn(f"unknown service '{value.lower()}'", result.stderr)
+                self.assertNotIn('qa-file', result.stderr)
+                self.assertNotIn('embedding', result.stdout)
+        result = self.probe(NOEVIA_REMOTE_SERVICES='embed,\nrerank')
+        self.assertIn('embedding', result.stdout)
+        self.assertIn('reranker', result.stdout)
+
     def test_only_lan_or_tailscale_hosts_are_contacted(self):
         refused = ['http://example.com/health', 'http://8.8.8.8/health', 'http://172.32.0.1/health',
                    'http://100.128.0.1/health', 'http://user:pw@pi5.lan/health', 'ftp://pi5.lan/x',
