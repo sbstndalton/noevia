@@ -738,14 +738,7 @@ jobs:
           NOEVIA_CORE_CHECKOUT="$GITHUB_WORKSPACE/core" cargo test --locked -p noevia-server --test history_store --test history_save
           cargo test --locked -p server-projects --test history_sanitize_differential
       - name: The checked-in transcript sanitiser fixture is what core's own sanitiser records today (sbstndalton/noevia#2157)
-        run: |
-          set -euo pipefail
-          # Regenerated from the core checkout under test; only the recorded cases are compared (the
-          # fixture also names the core commit it was recorded at). A diff means the sanitiser moved:
-          # re-record the fixture with tools/gen-history-sanitize-fixtures.cjs and review the cases.
-          node tools/gen-history-sanitize-fixtures.cjs "$GITHUB_WORKSPACE/core" "$RUNNER_TEMP/node-history-sanitize.json"
-          diff <(jq -S .cases "$RUNNER_TEMP/node-history-sanitize.json") <(jq -S .cases crates/server-projects/tests/fixtures/node-history-sanitize.v1.json) \
-            || { echo "::error::tests/fixtures/node-history-sanitize.v1.json no longer matches core's sanitizeHistory"; exit 1; }
+        run: tools/check-history-sanitize-fixture.sh "$GITHUB_WORKSPACE/core"
       - name: Project replay seed contract and corruption controls
         run: python3 -B tools/project-seed.test.py
       - name: Replay against Node directly (reference data dir)
