@@ -441,7 +441,7 @@ async fn the_installed_list_is_nodes_row_for_row() {
     assert!(head.contains("cache-control: no-store"));
     let mtp = json!({"supported":false,"enabled":false,"reason":MTP_REASON});
     let row = |extra: Value| {
-        let mut base = json!({"sizeGB":null,"shape":null,"loaded":false,"labels":[],"system":false,"mtp":mtp,"maxContext":null,"suggested":false,"status":"unloaded","failed":false,"missingFile":false,"servedElsewhere":false,"canDelete":false,"sidecarProtected":false,"source":"preset","chatCapable":true,"servable":true});
+        let mut base = json!({"sizeGB":null,"shape":null,"loaded":false,"labels":[],"system":false,"mtp":mtp,"maxContext":null,"suggested":false,"status":"unloaded","failed":false,"missingFile":false,"servedElsewhere":false,"canDelete":false,"sidecarProtected":false,"source":"preset","chatCapable":true,"servable":true,"loadProblem":null});
         for (k, v) in extra.as_object().unwrap() {
             base[k] = v.clone();
         }
