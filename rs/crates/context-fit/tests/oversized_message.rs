@@ -1,4 +1,10 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::cast_possible_wrap)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::cast_possible_wrap
+)]
 //! #3491 (live QA): a new chat with no sources and one ~45K-token message on a 32K-context model was refused with
 //! "Context is still too full after compaction. Reduce attached sources or start a new chat." Nothing was compacted
 //! (a fresh chat has no older messages) and there were no sources: the message itself was larger than the model's
@@ -80,7 +86,11 @@ async fn a_fresh_chat_whose_one_message_is_larger_than_the_context_names_the_mes
         .map(|n| n.replace(',', ""))
         .and_then(|n| n.parse().ok())
         .unwrap_or_else(|| panic!("no size in: {text}"));
-    assert_eq!(own, tokens(&huge), "the size it names is the message's estimate");
+    assert_eq!(
+        own,
+        tokens(&huge),
+        "the size it names is the message's estimate"
+    );
     assert!(text.contains("Shorten or split the message"), "{text}");
     let lower = text.to_lowercase();
     assert!(
@@ -120,7 +130,8 @@ async fn when_the_sources_not_the_message_fill_a_fresh_chat_the_old_advice_stays
 }
 
 #[tokio::test]
-async fn when_the_sources_and_the_message_are_both_too_big_the_message_is_named_and_so_are_the_sources() {
+async fn when_the_sources_and_the_message_are_both_too_big_the_message_is_named_and_so_are_the_sources(
+) {
     // The sources are the bigger part, as in the old refusal; the message is over the limit by itself too.
     let sources = msg(
         "system",
@@ -157,7 +168,8 @@ fn the_meter_is_saved_for_either_still_too_full_wording_and_no_other() {
     assert!(Refused(format!("{MESSAGE_TOO_LONG}: it is about 9 tokens.")).is_still_too_full());
     assert!(!Refused("Compaction did not reduce the context.".to_owned()).is_still_too_full());
     assert!(!Refused(
-        "Even with older messages compacted, Messages & summary alone (5 tokens) will not fit.".to_owned()
+        "Even with older messages compacted, Messages & summary alone (5 tokens) will not fit."
+            .to_owned()
     )
     .is_still_too_full());
 }
@@ -167,7 +179,7 @@ fn fmt(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
