@@ -87,6 +87,8 @@ pub(crate) fn builtin_boxes(kiwix: bool, offered: &dyn Fn(&str) -> bool) -> Vec<
 
 /// Whether the Offline Wikipedia built-in box is currently active (`false` if unavailable/unconfigured,
 /// fail-closed for write classification since `offline-wikipedia` contains only reads).
+/// Only the MCP tool plan reads it (tool_runner.rs, behind `rust-storage-reads`; sbstndalton/noevia#3328).
+#[cfg(feature = "rust-storage-reads")]
 pub(crate) fn kiwix_active(app: &App) -> bool {
     kiwix_box(app).unwrap_or(false)
 }
