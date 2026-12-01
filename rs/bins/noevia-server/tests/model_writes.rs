@@ -296,8 +296,9 @@ async fn the_front_saves_the_budget_row_and_its_audit() {
         audits(&db, "inference.budget"),
         vec![(A.to_owned(), r#"{"budgetGib":2}"#.to_owned())]
     );
-    // Core was asked to drop its shared model reads before each write (as its prelude does) and,
-    // after the save, which figure it enforces (it said 2; asked in the background); nothing relayed.
+    // Core was asked to drop its shared model reads before AND after each write (its prelude and its
+    // `finally`, #2795) and, after the save, which figure it enforces (it said 2; asked in the
+    // background); nothing relayed.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while !seen
         .lock()
@@ -315,12 +316,13 @@ async fn the_front_saves_the_budget_row_and_its_audit() {
     let kind = |p: &str| asked.iter().filter(|r| r.starts_with(p)).count();
     assert_eq!(
         kind("POST /internal/auto-roles/invalidate "),
-        3,
+        // Three writes (403, 400, 200), two drops each.
+        6,
         "{asked:?}"
     );
     assert_eq!(kind("POST /internal/models/facts "), 1, "{asked:?}");
     assert!(asked.iter().any(|r| r.contains(r#""want":"budget""#)));
-    assert_eq!(asked.len(), 4, "{asked:?}");
+    assert_eq!(asked.len(), 7, "{asked:?}");
 
     // A body JSON.parse reads but the port cannot hold goes to core unchanged: the same bytes, its
     // length and the session.
