@@ -119,19 +119,33 @@ fn save(
     projects: &[JValue],
     stored: Option<JValue>,
     incoming: &[JValue],
+    per_chat_model: bool,
 ) -> Result<(Vec<JValue>, Vec<String>), SaveFailure> {
     let elsewhere = ids_in_projects(projects)?;
     let tombstones = chats::read_tombstones(dir)?;
     // `Array.from(FREE_CHATS)`: the workspace's list, empty for a missing, non-JSON or non-list
     // file (#1420; before it, a non-list stored value made `FREE_CHATS.splice` throw).
     let current = as_list(stored);
-    let merged = chats::merge_chats(&current, incoming, &tombstones, &elsewhere)?;
+    let merged =
+        chats::merge_chats_with(&current, incoming, &tombstones, &elsewhere, per_chat_model)?;
     Ok((merged, chats::skipped_elsewhere(incoming, &elsewhere)))
 }
 
 /// POST /api/freechats. `body` was read up to [`chats::BODY_LIMIT`]; `over` when it was longer;
 /// `admin`: the signed-in user's role is admin (`authn.user.role`).
 pub fn post(ctx: Ctx<'_>, body: &[u8], over: bool, admin: bool) -> Reply {
+    post_with(ctx, body, over, admin, false)
+}
+
+/// [`post`] with the per-chat model switch (`perChatModel`): on, each saved chat keeps its own
+/// `routing` and `model` (`null` clears one); off, they are dropped as before.
+pub fn post_with(
+    ctx: Ctx<'_>,
+    body: &[u8],
+    over: bool,
+    admin: bool,
+    per_chat_model: bool,
+) -> Reply {
     let dir = match store::user_dir(ctx.data_dir, ctx.user_id) {
         Ok(d) => d,
         Err(e) => return chats::store_failure(&e),
@@ -143,18 +157,19 @@ pub fn post(ctx: Ctx<'_>, body: &[u8], over: bool, admin: bool) -> Reply {
         // readBody rejects before the route's try: errorResponse's 413.
         return Reply::error(413, "Request exceeds size limit");
     }
-    let incoming = match chats::incoming_metas(body, admin, ctx.now_ms, "New chat") {
-        Ok(chats) => chats,
-        Err(Incoming::Request(reply)) => return reply,
-        Err(Incoming::Throw) => return chats::save_failed(FREE_CHATS_SAVE_FAILED),
-    };
+    let incoming =
+        match chats::incoming_metas_with(body, admin, ctx.now_ms, "New chat", per_chat_model) {
+            Ok(chats) => chats,
+            Err(Incoming::Request(reply)) => return reply,
+            Err(Incoming::Throw) => return chats::save_failed(FREE_CHATS_SAVE_FAILED),
+        };
     let saved = store::update_free(&dir, ctx.switch, |stored| {
         // projects.json as it is now (Node's request-start view; its writes are atomic renames).
         let projects = match workspace_projects(&dir) {
             Ok(p) => p,
             Err(reply) => return (reply, None),
         };
-        match save(&dir, &projects, stored, &incoming) {
+        match save(&dir, &projects, stored, &incoming, per_chat_model) {
             Ok((list, skipped)) => (chats::saved_reply(skipped), Some(list)),
             Err(SaveFailure::Throw | SaveFailure::Unsupported) => {
                 (chats::save_failed(FREE_CHATS_SAVE_FAILED), None)

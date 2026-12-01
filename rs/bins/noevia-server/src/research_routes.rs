@@ -1776,12 +1776,9 @@ fn note_waiting_documents(result: &mut Value, count: usize) {
     *markdown = Value::String(annotated);
 }
 
+/// The project's manual pick; none on Auto, whose picker leaves the old model stored.
 fn project_model_of(project: &JValue) -> Option<String> {
-    project
-        .get("model")
-        .as_str()
-        .filter(|m| !m.is_empty())
-        .map(str::to_owned)
+    server_projects::config::manual_model(project).map(str::to_owned)
 }
 
 fn feature_on(app: &App, env: Option<bool>) -> bool {

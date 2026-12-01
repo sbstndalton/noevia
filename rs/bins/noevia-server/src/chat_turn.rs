@@ -31,7 +31,7 @@
 //! the client gets the frame index.cjs writes for a handler that throws mid-stream, and the end:
 //! `data: {"type":"error","text":"The request could not be completed. Please retry."}`, never half
 //! a frame.
-use crate::{chat_admission, chat_edge, chat_wire, identity, reply, serve::Conn, App};
+use crate::{chat_admission, chat_edge, chat_model, chat_wire, identity, reply, serve::Conn, App};
 use axum::{
     body::Body,
     http::{header, HeaderValue, Request, Response, StatusCode},
@@ -136,6 +136,17 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         chat_edge::Verdict::Cowork => chat_edge::COWORK_PATH,
         chat_edge::Verdict::Refuse(status, text) => return reply::json_text(status, text, true),
     };
+    // Per-chat model choice (`perChatModel`, chat_model.rs): a turn's `routing` / `model` are checked
+    // here, before any path answers, so an invalid one is a 400 whoever would have prepared the turn.
+    // Off, the fields are not read at all.
+    let chat_choice = if target == TURN_PATH && app.config.per_chat_model {
+        match chat_model::from_bytes(&bytes) {
+            Ok(choice) => choice,
+            Err(chat_model::Invalid) => return chat_model::invalid_response(),
+        }
+    } else {
+        chat_model::Choice::Inherit
+    };
     // Track R7 leftover (council p1, noevia#2671): with core saying the front owns Code, the Cowork
     // start is the front's own Code service's (code_routes.rs `cowork`); otherwise it goes to Core,
     // which refuses it (409) since it runs no Code tasks.
@@ -239,6 +250,20 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     // (`chat_admission`, `chat_edge`, `code_routes::cowork`, `chat_prepare_native`) serve in
     // Node-free boot without needing `NOEVIA_PROJECT_STORE_TOKEN`, while still failing closed 502
     // whenever a turn defers to Node.
+    // A turn that would go to Node, which ignores a model choice, is refused only where the choice
+    // would have changed the answer (a manual model that is served; Auto in a project whose own
+    // routing is not auto). Any other turn is relayed as one with no choice (chat_model.rs).
+    if chat_choice.is_set()
+        && crate::chat_prepare_native::choice_changes_result(
+            app,
+            &authn.user.id,
+            &bytes,
+            &chat_choice,
+        )
+        .await
+    {
+        return chat_model::deferred_response(&chat_choice);
+    }
     if app.config.front_only {
         // sbstndalton/noevia#3310: do not burn the user's chat allowance when the turn 502s.
         chat_edge::refund(app, &authn.user.id, charged.window);

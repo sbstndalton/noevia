@@ -28,6 +28,7 @@ pub mod chat_decision_native;
 pub mod chat_edge;
 pub mod chat_framing_native;
 pub mod chat_grants;
+pub mod chat_model;
 // Track R14: core's toolbox chat facts built here (NOEVIA_RUST_CHAT_FACTS); part of the MCP discovery.
 #[cfg(feature = "rust-storage-reads")]
 pub mod chat_facts_native;

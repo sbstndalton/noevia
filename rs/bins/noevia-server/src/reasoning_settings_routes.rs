@@ -210,8 +210,10 @@ async fn get(
             return unavailable();
         };
         let effort = read::resolve_effort(project.as_ref(), &global);
+        // A project on Auto holds no manual pick: the model its picker left behind is not read.
         let model = project
             .as_ref()
+            .filter(|p| p.get("routing").as_str() != Some("auto"))
             .map(|p| p.get("model"))
             .filter(|v| v.truthy())
             .cloned()
