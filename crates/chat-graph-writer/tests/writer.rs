@@ -8,8 +8,10 @@ use std::path::Path;
 const T0: i64 = 1_794_968_700_000; // 2026-11-18T02:25:00Z
 const DAY: i64 = 86_400_000;
 
+/// A message whose id is its text (tests that edit a message set the id themselves).
 fn msg(role: &str, text: &str) -> ChatMessage {
     ChatMessage {
+        id: text.into(),
         role: role.into(),
         text: text.into(),
     }
@@ -86,8 +88,10 @@ fn writes_chat_page_with_properties_links_and_journal() {
     assert!(!page.contains("c1"), "the chat id is never written");
     let expected = format!(
         "title:: Tomato watering\ntype:: chat\n{hash_line}\nproject:: [[Garden plan]]\ntags:: [[tomatoes]], [[Soil]]\ncreated:: 2026-11-18T02:25:00Z\nupdated:: 2026-11-18T02:26:00Z\n\n\
-- **user**: How often?\n  noevia-owned:: m-0\n\
-- **assistant**: Twice a week.\n  noevia-owned:: m-1\n  More in July.\n"
+- **user**: How often?\n  noevia-owned:: {k0}\n\
+- **assistant**: Twice a week.\n  noevia-owned:: {k1}\n  More in July.\n",
+        k0 = message_key("How often?"),
+        k1 = message_key("Twice a week.\nMore in July."),
     );
     assert_eq!(page, expected);
 
@@ -114,9 +118,11 @@ fn round_trip_update_appends_new_messages_only() {
     c.updated_ms += 1000;
     assert_eq!(w.write_chat(&c).unwrap().page, Written::Updated);
     let second = read(tmp.path(), "pages/Round trip.md");
-    assert!(second.contains(
-        "- **user**: one\n  noevia-owned:: m-0\n- **assistant**: two\n  noevia-owned:: m-1\n"
-    ));
+    assert!(second.contains(&format!(
+        "- **user**: one\n  noevia-owned:: {}\n- **assistant**: two\n  noevia-owned:: {}\n",
+        message_key("one"),
+        message_key("two")
+    )));
     assert_eq!(first.lines().count() + 2, second.lines().count());
 }
 
@@ -138,14 +144,17 @@ fn user_blocks_and_their_order_survive_every_update() {
         .replace("type:: chat\n", "type:: chat\nmood:: curious\n")
         .replace("\n- **user**: q1", "\n- my note at the top\n- **user**: q1")
         .replace(
-            "  noevia-owned:: m-0\n",
-            "  noevia-owned:: m-0\n\t- my child under q1\n\t\t- grandchild\n- my note between\n",
+            &format!("  noevia-owned:: {}\n", message_key("q1")),
+            &format!(
+                "  noevia-owned:: {}\n\t- my child under q1\n\t\t- grandchild\n- my note between\n",
+                message_key("q1")
+            ),
         )
         + "- my closing note\n\t- with a child\n";
     fs::write(&path, &edited).unwrap();
 
     // Noevia updates: new answer text, one more message, new title time.
-    c.messages[1] = msg("assistant", "a1 (revised)");
+    c.messages[1].text = "a1 (revised)".into();
     c.messages.push(msg("user", "q2"));
     c.updated_ms += 5000;
     assert_eq!(w.write_chat(&c).unwrap().page, Written::Updated);
@@ -167,8 +176,15 @@ fn user_blocks_and_their_order_survive_every_update() {
             .unwrap_or_else(|| panic!("lost {l:?} in\n{after}"));
         pos += at + l.len();
     }
-    assert!(after.contains("- **user**: q1\n  noevia-owned:: m-0\n\t- my child under q1\n"));
-    assert!(after.contains("- **assistant**: a1 (revised)\n  noevia-owned:: m-1\n- **user**: q2\n  noevia-owned:: m-2\n- my closing note"));
+    assert!(after.contains(&format!(
+        "- **user**: q1\n  noevia-owned:: {}\n\t- my child under q1\n",
+        message_key("q1")
+    )));
+    assert!(after.contains(&format!(
+        "- **assistant**: a1 (revised)\n  noevia-owned:: {}\n- **user**: q2\n  noevia-owned:: {}\n- my closing note",
+        message_key("a1"),
+        message_key("q2")
+    )));
     assert!(!after.contains("- **assistant**: a1\n"));
 
     // A further identical write is a no-op, and the user lines are still all there.
@@ -183,14 +199,20 @@ fn a_block_the_user_disowned_is_never_touched() {
     w.write_chat(&c).unwrap();
     let path = tmp.path().join("pages/Disown.md");
     let edited = read(tmp.path(), "pages/Disown.md").replace(
-        "- **user**: keep me as I wrote\n  noevia-owned:: m-0\n",
+        &format!(
+            "- **user**: keep me as I wrote\n  noevia-owned:: {}\n",
+            message_key("keep me as I wrote")
+        ),
         "- **user**: keep me, edited by me\n",
     );
     fs::write(&path, &edited).unwrap();
     w.write_chat(&c).unwrap();
     let after = read(tmp.path(), "pages/Disown.md");
     assert!(after.contains("- **user**: keep me, edited by me\n"));
-    assert!(after.contains("- **user**: keep me as I wrote\n  noevia-owned:: m-0\n"));
+    assert!(after.contains(&format!(
+        "- **user**: keep me as I wrote\n  noevia-owned:: {}\n",
+        message_key("keep me as I wrote")
+    )));
 }
 
 #[test]
@@ -381,7 +403,7 @@ fn hostile_titles_stay_inside_pages() {
         w.write_chat(&chat(t, t, vec![msg("user", "x")])).unwrap();
     }
     let top = files(tmp.path());
-    assert_eq!(top, vec!["journals".to_string(), "pages".to_string()]);
+    assert_eq!(top, vec![".noevia-graph.lock", "journals", "pages"]);
     for f in files(&tmp.path().join("pages")) {
         assert!(f.ends_with(".md") && !f.starts_with('.'), "{f}");
     }
@@ -506,4 +528,278 @@ fn errors_carry_no_names_or_paths() {
     assert!(!e.contains('/'));
     let io = GraphError::Io(std::io::ErrorKind::PermissionDenied).to_string();
     assert!(io.starts_with("graph write failed"));
+}
+
+fn with_id(id: &str, role: &str, text: &str) -> ChatMessage {
+    ChatMessage {
+        id: id.into(),
+        role: role.into(),
+        text: text.into(),
+    }
+}
+
+#[test]
+fn outliner_block_properties_and_user_text_survive_updates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = GraphWriter::open(tmp.path()).unwrap();
+    let mut c = chat(
+        "c1",
+        "Props",
+        vec![with_id("1", "user", "q1"), with_id("2", "assistant", "a1")],
+    );
+    w.write_chat(&c).unwrap();
+    let (k1, k2) = (message_key("1"), message_key("2"));
+    let id_line = "  id:: 6571f0aa-1111-4222-8333-944445555666\n";
+    // The outliner adds an id:: (block reference) and collapsed::; the user types a loose
+    // column-0 line and a child.
+    let edited = read(tmp.path(), "pages/Props.md")
+        .replace(
+            &format!("  noevia-owned:: {k1}\n"),
+            &format!("  noevia-owned:: {k1}\n{id_line}"),
+        )
+        .replace(
+            &format!("  noevia-owned:: {k2}\n"),
+            &format!("  noevia-owned:: {k2}\n  collapsed:: true\nloose line of mine\n\t- child\n"),
+        );
+    fs::write(tmp.path().join("pages/Props.md"), &edited).unwrap();
+
+    c.messages[0].text = "q1 edited upstream".into();
+    c.messages[1].text = "a1 v2\nsecond line".into();
+    c.updated_ms += 1;
+    assert_eq!(w.write_chat(&c).unwrap().page, Written::Updated);
+    let after = read(tmp.path(), "pages/Props.md");
+    assert!(
+        after.contains(&format!(
+            "- **user**: q1 edited upstream\n  noevia-owned:: {k1}\n{id_line}- **assistant**: a1 v2\n  noevia-owned:: {k2}\n  collapsed:: true\n  second line\nloose line of mine\n\t- child\n"
+        )),
+        "{after}"
+    );
+    assert_eq!(w.write_chat(&c).unwrap().page, Written::Unchanged);
+
+    // Journal blocks keep their id:: too, also when the link is rewritten (rename).
+    let jp = tmp.path().join("journals/2026_11_18.md");
+    let j = read(tmp.path(), "journals/2026_11_18.md");
+    let j = j.replacen(
+        "  noevia-owned:: c-",
+        &format!("{id_line}  noevia-owned:: c-"),
+        1,
+    );
+    fs::write(&jp, &j).unwrap();
+    c.title = "Props renamed".into();
+    w.write_chat(&c).unwrap();
+    let j = read(tmp.path(), "journals/2026_11_18.md");
+    assert!(
+        j.starts_with("- [[Props renamed]]\n  noevia-owned:: c-"),
+        "{j}"
+    );
+    assert_eq!(j.matches(id_line).count(), 1, "{j}");
+    assert_eq!(j.lines().count(), 3);
+}
+
+#[test]
+fn deleting_or_regenerating_a_message_keeps_notes_on_the_right_message() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = GraphWriter::open(tmp.path()).unwrap();
+    let mut c = chat(
+        "c1",
+        "Notes",
+        vec![
+            with_id("1", "user", "first question"),
+            with_id("2", "assistant", "answer"),
+            with_id("3", "user", "follow-up"),
+        ],
+    );
+    w.write_chat(&c).unwrap();
+    let (k2, k3) = (message_key("2"), message_key("3"));
+    let edited = read(tmp.path(), "pages/Notes.md")
+        .replace(
+            &format!("  noevia-owned:: {k2}\n"),
+            &format!("  noevia-owned:: {k2}\n\t- note on answer\n"),
+        )
+        .replace(
+            &format!("  noevia-owned:: {k3}\n"),
+            &format!("  noevia-owned:: {k3}\n\t- note on follow-up\n"),
+        );
+    fs::write(tmp.path().join("pages/Notes.md"), &edited).unwrap();
+
+    // Delete the first message: every note stays under its own message.
+    c.messages.remove(0);
+    w.write_chat(&c).unwrap();
+    let after = read(tmp.path(), "pages/Notes.md");
+    assert!(!after.contains("first question"));
+    assert!(after.contains(&format!(
+        "- **assistant**: answer\n  noevia-owned:: {k2}\n\t- note on answer\n- **user**: follow-up\n  noevia-owned:: {k3}\n\t- note on follow-up\n"
+    )), "{after}");
+
+    // Regenerate the answer (new id): the note stays with the old answer, now the user's; the
+    // new answer has no note under it.
+    c.messages[0] = with_id("2b", "assistant", "better answer");
+    w.write_chat(&c).unwrap();
+    let after = read(tmp.path(), "pages/Notes.md");
+    assert!(after.contains(&format!(
+        "- **assistant**: answer\n\t- note on answer\n- **assistant**: better answer\n  noevia-owned:: {}\n- **user**: follow-up\n  noevia-owned:: {k3}\n\t- note on follow-up\n",
+        message_key("2b")
+    )), "{after}");
+    assert!(!after.contains(&k2));
+}
+
+#[test]
+fn duplicate_or_missing_message_ids_still_give_unique_blocks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = GraphWriter::open(tmp.path()).unwrap();
+    let c = chat(
+        "c1",
+        "Dups",
+        vec![
+            with_id("x", "user", "one"),
+            with_id("x", "user", "two"),
+            with_id("", "user", "three"),
+        ],
+    );
+    w.write_chat(&c).unwrap();
+    let page = read(tmp.path(), "pages/Dups.md");
+    let kx = message_key("x");
+    assert!(page.contains(&format!("  noevia-owned:: {kx}\n")));
+    assert!(page.contains(&format!("  noevia-owned:: {kx}-2\n")));
+    assert!(page.contains("  noevia-owned:: m-2\n"));
+    assert_eq!(page.matches("noevia-owned::").count(), 3);
+}
+
+#[test]
+fn concurrent_writers_lose_no_journal_links_and_never_share_a_page() {
+    for round in 0..4 {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let handles: Vec<_> = (0..10)
+            .map(|i| {
+                let root = root.clone();
+                std::thread::spawn(move || {
+                    let w = GraphWriter::open(&root).unwrap();
+                    // Two of them race for the same new title.
+                    let title = if i < 2 {
+                        "Same".to_string()
+                    } else {
+                        format!("Chat {i}")
+                    };
+                    w.write_chat(&chat(&format!("c{i}"), &title, vec![msg("user", "hi")]))
+                        .unwrap()
+                })
+            })
+            .collect();
+        let outs: Vec<ChatOutcome> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let j = read(&root, "journals/2026_11_18.md");
+        for o in &outs {
+            assert_eq!(
+                j.matches(&format!("[[{}]]\n", o.page_name)).count(),
+                1,
+                "round {round}: {j}"
+            );
+        }
+        assert_eq!(j.matches("noevia-owned:: c-").count(), 10, "round {round}");
+        let mut names: Vec<&str> = outs.iter().map(|o| o.page_name.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 10, "round {round}: {names:?}");
+        let pages = files(&root.join("pages"));
+        assert_eq!(pages.len(), 10, "round {round}: {pages:?}");
+        assert!(pages.iter().all(|f| !f.starts_with('.')));
+    }
+}
+
+#[test]
+fn own_page_grown_past_the_read_cap_is_refused_not_duplicated() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = GraphWriter::open(tmp.path()).unwrap();
+    let c = chat("c1", "Huge", vec![msg("user", "x")]);
+    w.write_chat(&c).unwrap();
+    let path = tmp.path().join("pages/Huge.md");
+    let grown = read(tmp.path(), "pages/Huge.md")
+        + &format!(
+            "- {}\n",
+            "u".repeat(usize::try_from(MAX_EXISTING_BYTES).unwrap())
+        );
+    fs::write(&path, &grown).unwrap();
+    assert_eq!(w.write_chat(&c), Err(GraphError::PageTooLarge));
+    assert_eq!(w.chat_page_name("c1", "Huge").unwrap(), "Huge");
+    assert_eq!(
+        files(&tmp.path().join("pages")),
+        vec!["Huge.md".to_string()]
+    );
+    assert_eq!(fs::metadata(&path).unwrap().len(), grown.len() as u64);
+}
+
+#[test]
+fn renamed_chat_without_previous_title_is_found_by_its_id_property() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = GraphWriter::open(tmp.path()).unwrap();
+    let mut c = chat("c1", "Old name", vec![msg("user", "x")]);
+    w.write_chat(&c).unwrap();
+    let p = tmp.path().join("pages/Old name.md");
+    fs::write(&p, read(tmp.path(), "pages/Old name.md") + "- my note\n").unwrap();
+    c.title = "New name".into();
+    assert!(c.previous_title.is_none());
+    let out = w.write_chat(&c).unwrap();
+    assert_eq!(out.page_name, "New name");
+    assert_eq!(
+        files(&tmp.path().join("pages")),
+        vec!["New name.md".to_string()]
+    );
+    let page = read(tmp.path(), "pages/New name.md");
+    assert!(page.starts_with("title:: New name\n") && page.ends_with("- my note\n"));
+    let j = read(tmp.path(), "journals/2026_11_18.md");
+    assert!(j.contains("[[New name]]") && !j.contains("[[Old name]]"));
+
+    // A project page renamed the same way.
+    let mut p = Project {
+        id: "p9".into(),
+        name: "Plan A".into(),
+        created_ms: T0,
+        updated_ms: T0,
+        chats: vec![],
+    };
+    w.write_project(&p).unwrap();
+    p.name = "Plan B".into();
+    w.write_project(&p).unwrap();
+    let pages = files(&tmp.path().join("pages"));
+    assert!(pages.contains(&"Plan B.md".to_string()) && !pages.contains(&"Plan A.md".to_string()));
+}
+
+#[test]
+fn case_only_title_differences_are_one_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = GraphWriter::open(tmp.path()).unwrap();
+    let mut c = chat("c1", "Foo", vec![msg("user", "x")]);
+    w.write_chat(&c).unwrap();
+    c.title = "foo".into();
+    let out = w.write_chat(&c).unwrap();
+    assert_eq!(out.page_name, "foo");
+    assert_eq!(files(&tmp.path().join("pages")), vec!["Foo.md".to_string()]);
+    assert!(read(tmp.path(), "pages/Foo.md").starts_with("title:: foo\n"));
+
+    // Another chat titled "FOO" must not share it: it gets a suffixed name.
+    let other = w.write_chat(&chat("c2", "FOO", vec![])).unwrap();
+    assert!(other.page_name.starts_with("FOO ("), "{}", other.page_name);
+
+    // A user page "bar" is not taken over by a chat titled "Bar".
+    fs::write(tmp.path().join("pages/bar.md"), "- mine\n").unwrap();
+    let b = w.write_chat(&chat("c3", "Bar", vec![])).unwrap();
+    assert!(b.page_name.starts_with("Bar ("));
+    assert_eq!(read(tmp.path(), "pages/bar.md"), "- mine\n");
+}
+
+#[test]
+fn crlf_pages_stay_crlf() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = GraphWriter::open(tmp.path()).unwrap();
+    let mut c = chat("c1", "Windows", vec![msg("user", "x")]);
+    w.write_chat(&c).unwrap();
+    let path = tmp.path().join("pages/Windows.md");
+    let crlf = read(tmp.path(), "pages/Windows.md").replace('\n', "\r\n") + "- my note\r\n";
+    fs::write(&path, &crlf).unwrap();
+    c.messages.push(msg("assistant", "y"));
+    w.write_chat(&c).unwrap();
+    let after = read(tmp.path(), "pages/Windows.md");
+    assert!(after.contains("**assistant**: y\r\n"));
+    assert!(after.ends_with("- my note\r\n"));
+    assert_eq!(after.matches('\n').count(), after.matches("\r\n").count());
 }
