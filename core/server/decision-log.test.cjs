@@ -177,3 +177,9 @@ test('#2776: the rotation bound counts the bytes a line writes, not its UTF-16 l
   }
   assert.ok(fs.existsSync(`${file}.1`), 'rotated');
 });
+
+test('#2777: a line that holds JSON null is skipped by summarize, like a line that is not JSON', () => {
+  const s = summarize(['null', JSON.stringify({ kind: 'route', selected: 'fast', margin: 0.5, fellBack: null }), '5', '"x"']);
+  assert.equal(s.route.n, 1);
+  assert.deepEqual(s.route.selected, { fast: 1 });
+});
