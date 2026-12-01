@@ -6,8 +6,8 @@
 // cannot break the chat. Pure, no React.
 import type { RouteFallback } from './types';
 
-/** The roles a person can give a model to, as the server names them. */
-export const FALLBACK_ROLES = ['fast', 'smart', 'code', 'creative', 'vision'] as const;
+/** The roles a person can give a model to, as the server names them, plus `chat` (#223): the model one chat holds, which the server replaces with Auto when it is gone. */
+export const FALLBACK_ROLES = ['fast', 'smart', 'code', 'creative', 'vision', 'chat'] as const;
 export type FallbackRole = (typeof FALLBACK_ROLES)[number];
 export const isFallbackRole = (id: unknown): id is FallbackRole => typeof id === 'string' && (FALLBACK_ROLES as readonly string[]).includes(id);
 

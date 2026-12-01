@@ -402,5 +402,7 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   assert.match(read('surfaces', 'Projects.tsx'), /queueProjectChat\(\{ chatId: id, projectId: project\.id, text \}\)/);
   // The open chat's own project wins; a chat that has no row yet is filed where it was started (looked up for the chat open now).
   assert.match(read('surfaces', 'Chat.tsx'), /const started = peekProjectChat\(chatId\);/);
-  assert.match(read('surfaces', 'Chat.tsx'), /useChat\(chatId, row, !!sub && !started, row \? row\.projectId \?\? null : started\?\.projectId \?\? freshHere\?\.projectId \?\? null\)/);
+  // #223: the chat's home is worked out once and handed to useChat (and to the model choice, which only a free chat holds).
+  assert.match(read('surfaces', 'Chat.tsx'), /const chatHome = row \? row\.projectId \?\? null : started\?\.projectId \?\? freshHere\?\.projectId \?\? null;/);
+  assert.match(read('surfaces', 'Chat.tsx'), /useChat\(chatId, row, !!sub && !started, chatHome, /);
 });

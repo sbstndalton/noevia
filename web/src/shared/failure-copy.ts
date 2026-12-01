@@ -26,6 +26,19 @@ const GATE_FAILURES: Record<string, MessageKey> = {
   engine_unavailable: 'chat.failure.engineUnavailable',
   engine_busy: 'chat.failure.engineBusy',
   gate_busy: 'chat.failure.engineBusy',
+  // #223: the chat's own model choice was refused (noevia-rs chat_model.rs / chat_prepare_native.rs): worded here in the interface language.
+  chat_model_deferred: 'chat.failure.modelDeferred',
+  chat_model_invalid: 'chat.failure.modelInvalid',
+  chat_model_refused: 'chat.failure.modelRefused',
+  // The Node side's two refusals (noevia#3548): the model is not served here / it is an embedding or reranker model.
+  chat_model_unavailable: 'chat.failure.modelUnavailable',
+  chat_model_not_chat: 'chat.failure.modelNotChat',
+};
+
+/** Whether a failed request was the server refusing this chat's own model choice: the card then offers to go back to Auto / the project default. */
+export const isChatModelRefusal = (err: unknown): boolean => {
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === 'chat_model_deferred' || code === 'chat_model_invalid' || code === 'chat_model_refused' || code === 'chat_model_unavailable' || code === 'chat_model_not_chat';
 };
 
 /** The sentence to show for a failed request. `say` is the interface translator. `partialShown` is true

@@ -9,10 +9,12 @@ import { t, type V2Key } from '../i18n';
 // translated words: the server's `why` code picks one of them (an unknown code gets the general one), and the only text that comes from the server is a
 // model name, shown as a name and never read for meaning. The role names are the ones Settings uses (settings.engine.role.*). Pure, no React.
 
-const roleName = (role: RouteFallback['role']): string => t(`settings.engine.role.${role}` as V2Key);
+const roleName = (role: RouteFallback['role']): string => (role === 'chat' ? t('chat.model.sectionThisChat') : t(`settings.engine.role.${role}` as V2Key));
 
 /** One replaced role as a sentence: "The Smart role used B because A is no longer installed." */
 export function fallbackSentence(f: RouteFallback): string {
+  // #223: the chat's own model is gone: it is not one of Settings' roles, so it has its own words.
+  if (f.role === 'chat') { const p = { now: modelDisplayName(f.now), was: modelDisplayName(f.was) }; return f.why === 'model_gone' ? t('chat.route.fallback.chatModelGone', p) : t('chat.route.fallback.chatGeneral', p); }
   const params = { role: roleName(f.role), now: modelDisplayName(f.now), was: modelDisplayName(f.was) };
   return f.why === 'model_gone' ? t('chat.route.fallback.modelGone', params) : t('chat.route.fallback.general', params);
 }

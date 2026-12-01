@@ -20,7 +20,7 @@ export interface RoutingDecision {
 }
 
 /** #3505: one Automatic role that answered with another model because its saved model is gone. `why` is the server's stable code ('model_gone'), '' when it sent none. */
-export interface RouteFallback { role: 'fast' | 'smart' | 'code' | 'creative' | 'vision'; was: string; now: string; why: string }
+export interface RouteFallback { role: 'fast' | 'smart' | 'code' | 'creative' | 'vision' | 'chat'; was: string; now: string; why: string }
 
 /** #778: where a reply was sent and why (codes only). */
 export type RouteName = 'local' | 'cloud';
@@ -65,8 +65,8 @@ export interface Message {
    *  text that had streamed in before the failure (shown as incomplete); absent on older error replies,
    *  where `content` is the sentence itself. */
   failure?: string;
-  /** #3505: a button the failure card offers beside Retry: 'auto-roles' opens Settings where the Automatic roles are chosen. */
-  failureAction?: 'auto-roles';
+  /** #3505: a button the failure card offers beside Retry: 'auto-roles' opens Settings where the Automatic roles are chosen; 'chat-model' (#223) takes this chat's own model choice away. */
+  failureAction?: 'auto-roles' | 'chat-model';
   warning?: string;
   /** Toolboxes the router picked for this reply, shown as "Using: …". */
   toolScope?: string;
@@ -355,6 +355,10 @@ export interface ChatMeta {
   forceLocal?: boolean;
   /** #778: the person chose "Send to cloud" and "remember for this chat". */
   allowCloud?: boolean;
+  /** #223: the model choice made for this chat alone, mirroring a project's `routing` and `model`. `routing: 'manual'` names `model`;
+   *  `routing: 'auto'` is true Auto. Absent means the chat follows its project (or the account default). `null` clears a stored value on a save. */
+  routing?: 'auto' | 'manual' | null;
+  model?: string | null;
 }
 
 export type ChatKind = 'search' | 'action' | 'idea' | 'question' | 'code';

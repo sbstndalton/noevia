@@ -914,6 +914,8 @@ export const SV_SE_SETTINGS: SettingsCatalogue = {
   'features.item.engineView.description': "Lägger till en Live-del på Motor-sidan som visar hur motorn och varje maskin mår just nu. Den läser bara och ändrar ingenting. Av tills du slår på den.",
   'features.item.enginePlacementApply.label': "Flytta modeller (Motorvy)",
   'features.item.enginePlacementApply.description': "Låter administratörer ändra var en modell körs, i Motorvyn. Ändringen sparas i modellens inställningar. Kräver att Motorvyn är påslagen. Av tills du slår på den.",
+  'features.item.perChatModel.label': "Modell per chatt",
+  'features.item.perChatModel.description': "Låter dig välja en modell, eller Auto, för en enskild chatt, även fria chattar. Valet sparas med chatten. När funktionen är avstängd följer en fri chatt din standardroutning.",
   // #1638: Settings → Inference machines
   "settings.section.machines": "Inferensmaskiner",
   "settings.keywords.machines": "maskiner maskin pi raspberry rock lan tailscale fjärr värd embedding reranker beslut",

@@ -38,7 +38,7 @@ export function messageFromEntry(h: HistoryEntry, id: string): Message {
     ...(h.role === 'assistant' && storedPause(h) ? { paused: storedPause(h) } : {}),
     ...(storedInterrupted(h) ? { interrupted: true } : {}),
     ...(h.role === 'assistant' && h.stopped === true ? { stopped: true } : {}),
-    ...(storedFailure(h) ? { error: true, failure: storedFailure(h), ...(h.failureAction === 'auto-roles' ? { failureAction: 'auto-roles' as const } : {}) } : {}),
+    ...(storedFailure(h) ? { error: true, failure: storedFailure(h), ...((h.failureAction === 'auto-roles' || h.failureAction === 'chat-model') ? { failureAction: h.failureAction as 'auto-roles' | 'chat-model' } : {}) } : {}),
     ...(h.role === 'user' && h.answers !== undefined ? { answers: h.answers, answer: h.answer } : {}),
     ...(h.role === 'user' && h.branches !== undefined ? { branches: h.branches, branch: h.branch } : {}),
   };
@@ -64,7 +64,7 @@ function entryOf(m: Message): HistoryEntry {
     interrupted: interruptedFlag(m),
     stopped: m.role === 'assistant' && m.stopped === true ? true : undefined,
     failure: m.role === 'assistant' && m.error === true ? m.failure : undefined,
-    ...(m.role === 'assistant' && m.error === true && m.failureAction === 'auto-roles' ? { failureAction: m.failureAction } : {}),
+    ...(m.role === 'assistant' && m.error === true && (m.failureAction === 'auto-roles' || m.failureAction === 'chat-model') ? { failureAction: m.failureAction } : {}),
     ...(m.role === 'user' && m.answers !== undefined ? { answers: m.answers, answer: m.answer } : {}),
     ...(m.role === 'user' && m.branches !== undefined ? { branches: m.branches, branch: m.branch } : {}),
   };

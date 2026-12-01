@@ -914,6 +914,8 @@ export const IT_IT_SETTINGS: SettingsCatalogue = {
   'features.item.engineView.description': "Aggiunge una sezione In diretta alla pagina Motore che mostra come stanno andando in questo momento il motore e ogni macchina. Legge soltanto e non modifica nulla. Disattivata finché non la attivi.",
   'features.item.enginePlacementApply.label': "Sposta i modelli (Vista del motore)",
   'features.item.enginePlacementApply.description': "Permette agli amministratori di cambiare dove gira un modello, nella Vista del motore. La modifica viene salvata nelle impostazioni del modello. Richiede che la Vista del motore sia attiva. Disattivata finché non la attivi.",
+  'features.item.perChatModel.label': "Modello per chat",
+  'features.item.perChatModel.description': "Permette di scegliere un modello, o Auto, per una sola chat, comprese le chat libere. La scelta viene salvata con la chat. Se è disattivata, una chat libera usa il tuo instradamento predefinito.",
   // #1638: Settings → Inference machines
   "settings.section.machines": "Macchine di inferenza",
   "settings.keywords.machines": "macchine macchina pi raspberry rock lan tailscale remoto host embedding reranker decisione",

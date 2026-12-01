@@ -17,10 +17,17 @@ const request = (port, method, p, { cookie, body } = {}) => new Promise((resolve
   r.on('error', reject); r.end(data);
 });
 
+/** A port the system says is free right now (a random pick from a fixed range could collide with another test file running at the same time, which made this file fail only in the full parallel run). */
+const freePort = () => new Promise((resolve, reject) => {
+  const probe = require('node:net').createServer();
+  probe.once('error', reject);
+  probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); });
+});
+
 /** Starts the stub in this process (the hermetic network only lets a test talk to servers it started itself) with `env`, signs in as `user` and returns { port, cookie, stop }.
  *  The variant is read when the stub loads, so each call loads its own copy. */
 async function stub(env, user = { username: 'qa-v2', password: 'qa-v2-password' }) {
-  const port = 32000 + Math.floor(Math.random() * 900);
+  const port = await freePort();
   const dist = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-stub-dist-'));
   const wanted = { QA_ENGINE_VIEW: '1', QA_DIST: dist, ...env };
   const saved = Object.fromEntries(Object.keys(wanted).map((k) => [k, process.env[k]]));

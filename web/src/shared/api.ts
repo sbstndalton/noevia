@@ -781,6 +781,8 @@ export async function* streamChat(
     turnImageIds?: string[];
     /** #272: one exact reviewed Skill version for this message, as `skill_<id>@<sha256>`. */
     skill?: SkillPin;
+    /** #223: the model choice made for this chat (`routing` 'manual' with its `model`, or 'auto'). Sent only when the chat holds one, so a server that predates it sees the body it always did. */
+    routing?: 'auto' | 'manual'; model?: string;
     /** #682: this turn re-runs the last one (text-free outcome record). */
     resend?: import('./regenerate').ResendOutcome },
   signal?: AbortSignal,
@@ -893,6 +895,8 @@ export async function* streamChat(
     // A coded refusal keeps its code (#2232: `diaryUnavailable`); the Diary exchange is a write, so a timeout is not "nothing saved".
     // #3505: the 409 `auto_roles_stale` also keeps its status and the gone roles, so the chat can say which ones in the interface language.
     if (code) throw Object.assign(new Error(message), { code, write: !!body.files }, code === 'auto_roles_stale' ? { status: res.status, missing } : {});
+    // #223: the server also refuses a chat that holds a model which cannot answer a chat with a bare 409 (no code): when the request carried a model choice, say so.
+    if (res.status === 409 && body.routing) throw Object.assign(new Error(message), { code: 'chat_model_refused', status: 409 });
     throw new Error(message || (res.status === 524
       ? (body.spaceId === 'diary' ? 'The connection timed out. Your diary entry may still be saving; check the saved diary before sending again.' : 'The model connection timed out. Try compacting this chat or check the backend.')
       : `Chat request failed (${res.status}). Please check the connection.`));

@@ -6,7 +6,7 @@ import { cn } from '../lib/utils';
 import { Button } from './ui/button';
 import { Textarea } from './ui/textarea';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './ui/dropdown-menu';
-import { ModelPicker } from './ModelPicker';
+import { ModelPicker, type ChatModelProp } from './ModelPicker';
 import type { Project } from '../../shared/types';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
 import '../i18n/common';
@@ -47,6 +47,8 @@ interface Props {
   busy?: boolean;
   /** The open chat's project: the model picker saves to it (free chats follow the routing default). */
   project?: Project | null;
+  /** #223: a free chat's own model choice (the `perChatModel` feature is on). Without it a free chat follows the routing default and its list is read-only. */
+  chatModel?: ChatModelProp;
   /** C28: pin one skill to the next message (a project chat with reviewed skills). Without options nothing shows. */
   skillPin?: { options: SkillPinOption[]; value: string; onChange: (value: string) => void };
   /** C11: offer the tool list (extra toolsets for the next message). `projectId` is the open chat's project. Without it nothing shows and nothing is asked. */
@@ -57,7 +59,7 @@ interface Props {
 }
 
 /** C2 composer: 14px box, chip row underneath, quiet model text, G4 round send. No stub voice button (NEON §2 cut list). */
-export function Composer({ placeholder, onSend, topBar, chips, inline, showModel = true, showWebSearch = true, streaming = false, onStop, busy = false, project = null, attachments, draftKey, skillPin, tools, className }: Props) {
+export function Composer({ placeholder, onSend, topBar, chips, inline, showModel = true, showWebSearch = true, streaming = false, onStop, busy = false, project = null, chatModel, attachments, draftKey, skillPin, tools, className }: Props) {
   const t = useT();
   const { text, setText, clear: clearText } = useDraft(draftKey);
   const [web, setWeb] = usePref('webSearch', false);
@@ -176,7 +178,7 @@ export function Composer({ placeholder, onSend, topBar, chips, inline, showModel
           {chips}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-          {showModel && <ModelPicker project={project} />}
+          {showModel && <ModelPicker project={project} chatModel={chatModel} />}
           {streaming ? (
             <Button variant="secondary" size="round" aria-label={t('chat.composer.stop')} onClick={onStop}>
               <Square className="fill-current" strokeWidth={2} />

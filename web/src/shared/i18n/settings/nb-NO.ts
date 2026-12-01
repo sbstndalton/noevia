@@ -914,6 +914,8 @@ export const NB_NO_SETTINGS: SettingsCatalogue = {
   'features.item.engineView.description': "Legger til en Live-del på Motor-siden som viser hvordan motoren og hver maskin har det akkurat nå. Den bare leser og endrer ingenting. Av til du slår den på.",
   'features.item.enginePlacementApply.label': "Flytt modeller (Motorvisning)",
   'features.item.enginePlacementApply.description': "Lar administratorer endre hvor en modell kjører, i Motorvisning. Endringen lagres i modellens innstillinger. Krever at Motorvisning er slått på. Av til du slår den på.",
+  'features.item.perChatModel.label': "Modell per chat",
+  'features.item.perChatModel.description': "Lar folk velge en modell, eller Auto, for én enkelt chat, også for frie chatter. Valget lagres sammen med chatten. Når funksjonen er av, bruker en fri chat standardrutingen din.",
   // #1638: Settings → Inference machines
   "settings.section.machines": "Inferensmaskiner",
   "settings.keywords.machines": "maskiner maskin pi raspberry rock lan tailscale ekstern vert embedding reranker beslutning",

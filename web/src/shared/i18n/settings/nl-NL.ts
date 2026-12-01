@@ -914,6 +914,8 @@ export const NL_NL_SETTINGS: SettingsCatalogue = {
   'features.item.engineView.description': "Voegt een Live-onderdeel toe aan de Engine-pagina dat laat zien hoe het op dit moment met de engine en elke machine gaat. Het leest alleen en wijzigt niets. Uit totdat je het aanzet.",
   'features.item.enginePlacementApply.label': "Modellen verplaatsen (Engine-weergave)",
   'features.item.enginePlacementApply.description': "Laat beheerders in de Engine-weergave aanpassen waar een model draait. De wijziging wordt opgeslagen in de instellingen van het model. Vereist dat de Engine-weergave aan staat. Uit totdat je het aanzet.",
+  'features.item.perChatModel.label': "Model per chat",
+  'features.item.perChatModel.description': "Laat je een model, of Auto, kiezen voor één chat, ook voor losse chats. De keuze wordt bij de chat bewaard. Als dit uit staat, volgt een losse chat je standaardroutering.",
   // #1638: Settings → Inference machines
   "settings.section.machines": "Inferentiemachines",
   "settings.keywords.machines": "machines machine pi raspberry rock lan tailscale extern host embedding reranker beslissing",

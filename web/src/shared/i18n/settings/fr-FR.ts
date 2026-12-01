@@ -914,6 +914,8 @@ export const FR_FR_SETTINGS: SettingsCatalogue = {
   'features.item.engineView.description': "Ajoute une section En direct à la page Moteur qui montre l’état du moteur et de chaque machine à l’instant. Elle ne fait que lire et ne modifie rien. Désactivée tant que vous ne l’activez pas.",
   'features.item.enginePlacementApply.label': "Déplacer les modèles (Vue du moteur)",
   'features.item.enginePlacementApply.description': "Permet aux administrateurs de changer l’endroit où un modèle s’exécute, dans la Vue du moteur. Le changement est enregistré dans les réglages du modèle. Nécessite que la Vue du moteur soit activée. Désactivée tant que vous ne l’activez pas.",
+  'features.item.perChatModel.label': "Modèle par discussion",
+  'features.item.perChatModel.description': "Permet de choisir un modèle, ou Auto, pour une seule discussion, y compris une discussion libre. Le choix est enregistré avec la discussion. Lorsque cette option est désactivée, une discussion libre suit votre routage par défaut.",
   // #1638: Settings → Inference machines
   "settings.section.machines": "Machines d’inférence",
   "settings.keywords.machines": "machines machine pi raspberry rock lan tailscale distant hôte embedding reranker décision",

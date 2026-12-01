@@ -62,6 +62,15 @@ async function projectPicker(d) {
   await d.click(chip(d));
   await d.settle(250);
 }
+async function chatScreen(d) {
+  await fresh(d);
+  (await d.ssr('/src/v2/data/chat-draft.ts')).resetDraftClaim();
+  const { ChatSurface } = await d.ssr('/src/v2/surfaces/Chat.tsx');
+  const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+  await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ChatSurface)));
+  await d.settle(300);
+}
+
 test('the rule: only an exact false hides a row; absent and non-boolean flags hide nothing', async () => {
   const m = await server.ssrLoadModule('/src/shared/model-kind.ts');
   assert.equal(m.isListableChatRow({}), true);
@@ -120,6 +129,23 @@ test('the project picker\'s Auto saves routing auto and clears the stale model',
     await d.settle(300);
     const put = d.requests.filter((r) => /\/api\/projects\/p1\/config$/.test(r.url) && r.method === 'POST').pop();
     assert.deepEqual(put.body, { routing: 'auto', model: null });
+  });
+});
+
+test('the per-chat list (flag on) hides the same rows, and a chat holding a hidden model still shows its name', async () => {
+  const w = world({ free: [{ id: 'c1', title: 'Dinners', updatedAt: 5, createdAt: 1 }, { id: 'c2', title: 'Old', updatedAt: 4, createdAt: 1, routing: 'manual', model: 'Synthetic-Both-False' }] });
+  await withDom(server, { hash: '#/chat/c1', handler: w.handler }, async (d) => {
+    await chatScreen(d);
+    await d.click(chip(d)); await d.settle(250);
+    const items = d.qa('[data-slot="popover-content"] [role="menuitemradio"]').map((r) => r.querySelector('span span').textContent.trim());
+    assert.deepEqual(items, ['Auto', ...LISTED]);
+  });
+  await withDom(server, { hash: '#/chat/c2', handler: w.handler }, async (d) => {
+    await chatScreen(d);
+    assert.equal(chip(d).getAttribute('aria-label'), 'Model Synthetic-Both-False');
+    await d.click(chip(d)); await d.settle(250);
+    const items = d.qa('[data-slot="popover-content"] [role="menuitemradio"]');
+    assert.deepEqual(items.map((r) => r.getAttribute('aria-checked')), ['false', 'false', 'false', 'false', 'false'], 'nothing marked; Auto can be chosen again');
   });
 });
 

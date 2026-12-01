@@ -10,7 +10,7 @@ import { declinedNames, editBase, modelHistory, rerunBase } from '../../shared/a
 import { deriveChatTitle, titleAfterSend, adoptGeneratedTitle } from '../../shared/chat-title';
 import { STOPPED_SENDER, CODE_TASK_SENDER } from '../../shared/chat-labels';
 import { WIRE_CODE_TASK_MODE } from '../../shared/legacy-wire-names';
-import { codeTaskStartFailure, failedReply, failureCopy } from '../../shared/failure-copy';
+import { codeTaskStartFailure, failedReply, failureCopy, isChatModelRefusal } from '../../shared/failure-copy';
 import { startFailureText } from '../lib/task-start-failure';
 import { t as sharedT } from '../../shared/i18n';
 import '../i18n/chat';
@@ -29,6 +29,7 @@ import {
   type VariantSource,
 } from '../../shared/transcript-variants';
 import type { ChatMeta, HistoryEntry, Message, ReplyPause, ToolCallView } from '../../shared/types';
+import { metaFields, requestFields, type ChatModelChoice } from '../lib/chat-model-choice';
 import { useOpenApprovals } from './open-approvals';
 import { markChatStreaming } from './streaming-state';
 import type { ChatRow } from './workspace';
@@ -52,7 +53,8 @@ if (typeof window !== 'undefined') window.addEventListener('pagehide', () => { p
 /** The pin a sent message carried, in the shape `send` takes. */
 const pinOf = (m: Message): { skill?: SkillPin } => { const pin = storablePin(m.skill); return pin ? { skill: pin as SkillPin } : {}; };
 
-export function useChat(chatId: string, chat: ChatRow | null, existing: boolean, projectId: string | null) {
+/** `modelChoice` (#223) is the model chosen for this chat (a free chat, `perChatModel` on): every turn sends it and the chat's saved record keeps it. Null sends and saves nothing. */
+export function useChat(chatId: string, chat: ChatRow | null, existing: boolean, projectId: string | null, modelChoice: ChatModelChoice | null = null) {
   const { upsertChat, patchChat } = useWorkspace();
   const home = chat?.projectId ?? projectId;
   const [messages, setMessagesState] = useState<Message[]>([]);
@@ -70,6 +72,8 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
   const loadedFor = useRef<string | null>(null);
   const chatRef = useRef(chat);
   chatRef.current = chat;
+  const choiceRef = useRef(modelChoice);
+  choiceRef.current = modelChoice;
   // The background source sync waits while a reply is coming in (use-source-sync.ts).
   useEffect(() => { markChatStreaming(chatId, streaming); return () => markChatStreaming(chatId, false); }, [chatId, streaming]);
 
@@ -150,13 +154,15 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     persist(chatId, [...before, userMsg]);
     const sentAt = Date.now();
     const prior = ref.current;
+    // #223: the chat's own model choice, read now so a pick made while an earlier turn streams applies from this turn.
+    const modelPick = choiceRef.current;
     const controller = new AbortController();
     abort.current = controller;
     streamingReply.current = replyId;
     setStreaming(true);
     await upsertChat(home, chatId, (meta) => meta
-      ? { ...meta, title: titleAfterSend(meta.title, prior, base, text), preview: text.slice(0, 200), updatedAt: sentAt }
-      : { id: chatId, title: deriveChatTitle(text), preview: text.slice(0, 200), updatedAt: sentAt, createdAt: sentAt }).catch(() => undefined);
+      ? { ...meta, ...(modelPick ? metaFields(modelPick, meta) : {}), title: titleAfterSend(meta.title, prior, base, text), preview: text.slice(0, 200), updatedAt: sentAt }
+      : { id: chatId, title: deriveChatTitle(text), preview: text.slice(0, 200), updatedAt: sentAt, createdAt: sentAt, ...(modelPick ? metaFields(modelPick, undefined) : {}) }).catch(() => undefined);
 
     const startedAt = Date.now();
     let acc = '';
@@ -183,6 +189,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
       for await (const ev of streamChat({ spaceId: home || 'free', message: text, history, projectId: home, chatId, mode: 'chat', turnImageIds: sentImages,
         ...(turnToolboxes.length ? { turnToolboxes } : {}),
         ...(turn.skill ? { skill: turn.skill } : {}),
+        ...requestFields(modelPick),
         ...(turn.resend ? { resend: turn.resend } : {}) }, controller.signal)) {
         if (settled && ev.type !== 'title') continue;
         // #778: where this reply was served (this device or the cloud) and why. Its own check, since the same event also names the model.
@@ -281,7 +288,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
         } else {
           // #3505: the 409 `auto_roles_stale` (every Automatic role names a model that is gone) is worded here, in the interface language, with a way to the roles.
           const stale = staleRolesOf(err);
-          patchReply(replyId, (m) => (stale ? failedReply(m, staleRolesSentence(stale.missing), 'auto-roles') : failedReply(m, failureCopy(err, sharedT, Boolean(m.content.trim())))));
+          patchReply(replyId, (m) => (stale ? failedReply(m, staleRolesSentence(stale.missing), 'auto-roles') : failedReply(m, failureCopy(err, sharedT, Boolean(m.content.trim())), isChatModelRefusal(err) && choiceRef.current ? 'chat-model' : undefined)));
           notifyIfAway(t('chat.notify.failedTitle'), t('chat.notify.failedBody'), `reply-${chatId}`, 'replyFinished');
         }
       }
