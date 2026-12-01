@@ -115,7 +115,7 @@ async fn budget_figure(
     )>,
 ) -> Option<JValue> {
     if let Some((crate::inference_budget::Mode::Native, reader)) = source {
-        return Some(reader.get_async().await?.to_json());
+        return reader.get_json_async().await;
     }
     let facts = node_facts_via(research, &json!({ "want": "budget" }), BUDGET_DEADLINE).await;
     let figure = facts.as_ref().map(|f| f.get("budget").clone());
