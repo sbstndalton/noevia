@@ -353,21 +353,19 @@ function createAuth({ dataDir, publicOrigin, rpId, legacyToken = '', legacyCompa
   }
 
   // 2026-12-01 rename, phase 1: the front sets noevia_session/noevia_csrf beside cowork_session/cowork_csrf, always
-  // together and with the same values. The session is the non-empty new cookie, else the old one; the CSRF cookie is
-  // noevia_csrf when present, else cowork_csrf, and both present with different values never validates (no mixing).
-  function sessionCookie(cookies) {
-    return cookies.noevia_session || cookies.cowork_session;
+  // together and with the same values. Each non-empty session cookie is tried in turn (new name first), and the CSRF
+  // header may match either CSRF cookie as long as it hashes to the session's own CSRF hash: a stale new cookie left by
+  // a rollback to a release that set only the old one never hides a live old one (review of #3525, same kind of bug).
+  function sessionCookies(cookies) {
+    return [...new Set([cookies.noevia_session, cookies.cowork_session].filter(Boolean))];
   }
-  function csrfCookie(cookies) {
-    const fresh = cookies.noevia_csrf, old = cookies.cowork_csrf;
-    if (fresh !== undefined && old !== undefined && fresh !== old) return '';
-    return (fresh !== undefined ? fresh : old) || '';
+  function csrfCookies(cookies) {
+    return [cookies.noevia_csrf, cookies.cowork_csrf].filter((v) => v !== undefined && v !== '');
   }
 
   function authenticate(req) {
-    const raw = sessionCookie(parseCookies(req));
     const now = Date.now();
-    if (raw) {
+    for (const raw of sessionCookies(parseCookies(req))) {
       const row = db.prepare(`SELECT s.*,u.id AS id,u.username,u.display_name,u.role,u.disabled_at,u.credential_epoch
         FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id_hash=?`).get(digest(raw));
       // The Rust front owns sessions (M3): the gate is read-only. The front moved last_seen_at and
@@ -390,8 +388,7 @@ function createAuth({ dataDir, publicOrigin, rpId, legacyToken = '', legacyCompa
   function csrfValid(req, authn) {
     if (!authn || authn.legacy) return !!authn;
     const value = String(req.headers['x-csrf-token'] || '');
-    const cookie = csrfCookie(parseCookies(req));
-    return value && value === cookie && digest(value) === authn.session.csrf_hash;
+    return Boolean(value) && csrfCookies(parseCookies(req)).includes(value) && digest(value) === authn.session.csrf_hash;
   }
 
   function originValid(req) {

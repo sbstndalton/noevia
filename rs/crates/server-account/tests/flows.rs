@@ -523,19 +523,39 @@ fn session_cookies_are_set_rotated_and_cleared_together_with_one_value() {
             T0 + 3,
         );
         assert_eq!(s, 200, "a write with the CSRF token passes");
-        // An old cookie never pairs with a different new one: the same write is refused.
+        // A stale new cookie beside the live old pair (a rollback to a release that set only the
+        // old names, then forward again) never hides it: the write passes with the live token,
+        // and the stale value is refused as a token (it is not this session's).
         let mut mixed = b.clone();
         mixed.names = Names::Old;
-        mixed.extra = Some("noevia_csrf=not-the-token".into());
+        mixed.extra = Some("noevia_session=stale-session; noevia_csrf=not-the-token".into());
+        let (s, v, _) = call(&w, &mut mixed.clone(), "GET", "/api/auth/session", "", T0 + 3);
+        assert_eq!(s, 200, "a stale new session cookie does not sign the browser out");
+        assert_eq!(
+            v["csrfToken"].as_str(),
+            rotated.get("cowork_csrf").map(String::as_str),
+            "the session view hands out this session's own CSRF token"
+        );
         let (s, _, _) = call(
             &w,
-            &mut mixed,
+            &mut mixed.clone(),
             "PATCH",
             "/api/profile",
             r#"{"displayName":"Owner"}"#,
             T0 + 3,
         );
-        assert_eq!(s, 403, "mixed CSRF cookies are refused");
+        assert_eq!(s, 200, "a stale new CSRF cookie does not refuse the live pair");
+        let mut forged = mixed.clone();
+        forged.csrf = Some("not-the-token".into());
+        let (s, _, _) = call(
+            &w,
+            &mut forged,
+            "PATCH",
+            "/api/profile",
+            r#"{"displayName":"Owner"}"#,
+            T0 + 3,
+        );
+        assert_eq!(s, 403, "a token that is not the session's is refused");
         let mut missing = b.clone();
         missing.csrf = None;
         let (s, _, _) = call(
