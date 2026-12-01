@@ -1,7 +1,7 @@
 [package]
 name = "chat-graph-writer"
 version = "0.1.0"
-description = "Writes a user's chats, projects and daily journals into a per-user outliner graph folder (plain-markdown page/journal file format) without ever overwriting blocks the user wrote: tenant-rooted paths, safe names, atomic writes, bounded pages"
+description = "Writes a user's chats, projects and daily journals into a per-user outliner graph folder (plain-markdown page/journal file format) without ever overwriting blocks the user wrote: tenant-rooted paths, safe names, atomic writes, bounded pages; and reads linked pages, backlinks and today's journal back as bounded, read-only chat context"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

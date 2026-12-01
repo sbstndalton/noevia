@@ -803,3 +803,109 @@ fn crlf_pages_stay_crlf() {
     assert!(after.ends_with("- my note\r\n"));
     assert_eq!(after.matches('\n').count(), after.matches("\r\n").count());
 }
+
+// ---- residuals from the review of the hardening change (noevia#3488) ----
+
+#[cfg(unix)]
+#[test]
+fn a_publish_whose_cleanup_left_two_names_is_recovered_on_open() {
+    // A write whose temp name could not be removed after the hard link left the page under two
+    // names: every read refuses a hard-linked file, so the page was taken for lost and a duplicate
+    // was written. Opening the graph removes the leftover temp name at any age.
+    let tmp = tempfile::tempdir().unwrap();
+    let w = GraphWriter::open(tmp.path()).unwrap();
+    let mut c = chat("c1", "Recovered", vec![msg("user", "x")]);
+    w.write_chat(&c).unwrap();
+    let page = tmp.path().join("pages/Recovered.md");
+    let leftover = tmp.path().join("pages/.noevia-tmp-1-00000000-0.md.part");
+    fs::hard_link(&page, &leftover).unwrap();
+    assert_eq!(w.resolve("pages/Recovered.md"), Err(GraphError::PathEscape));
+
+    let w = GraphWriter::open(tmp.path()).unwrap();
+    assert!(!leftover.exists());
+    c.messages.push(msg("assistant", "y"));
+    let out = w.write_chat(&c).unwrap();
+    assert_eq!(out.page, Written::Updated);
+    assert_eq!(
+        files(&tmp.path().join("pages")),
+        vec!["Recovered.md".to_string()]
+    );
+    assert!(read(tmp.path(), "pages/Recovered.md").contains("**assistant**: y"));
+}
+
+#[cfg(unix)]
+#[test]
+fn one_unreadable_page_does_not_block_new_chats() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let w = GraphWriter::open(tmp.path()).unwrap();
+    fs::create_dir_all(tmp.path().join("pages")).unwrap();
+    let locked = tmp.path().join("pages/Locked note.md");
+    fs::write(&locked, "- mine\n").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let readable = fs::read(&locked).is_ok(); // true when the tests run as root
+    let out = w.write_chat(&chat("c1", "First chat", vec![msg("user", "hi")]));
+    // A chat that wants the unreadable page's name is told apart from it, too.
+    let same = w.write_chat(&chat("c2", "locked note", vec![msg("user", "hi")]));
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
+    let out = out.unwrap();
+    assert_eq!(out.page, Written::Created);
+    assert!(read(tmp.path(), "pages/First chat.md").contains("**user**: hi"));
+    let same = same.unwrap();
+    if !readable {
+        assert!(
+            same.page_name.starts_with("locked note ("),
+            "{}",
+            same.page_name
+        );
+    }
+    assert_eq!(read(tmp.path(), "pages/Locked note.md"), "- mine\n");
+}
+
+#[test]
+fn the_rename_scan_reads_a_bounded_number_of_pages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = GraphWriter::open(tmp.path()).unwrap();
+    let mut old = chat("late", "Zebra old", vec![msg("user", "x")]);
+    w.write_chat(&old).unwrap();
+    fs::create_dir_all(tmp.path().join("pages")).unwrap();
+    for i in 0..MAX_LOCATE_SCAN + 5 {
+        fs::write(tmp.path().join(format!("pages/A{i:05}.md")), "- filler\n").unwrap();
+    }
+    // The renamed page sorts after the cap: with no `previous_title` it is not found and the
+    // chat gets a new page (the cost of the scan is bounded, see MAX_LOCATE_SCAN).
+    old.title = "Zebra new".into();
+    let out = w.write_chat(&old).unwrap();
+    assert_eq!(out.page, Written::Created);
+    assert!(tmp.path().join("pages/Zebra old.md").exists());
+    assert!(tmp.path().join("pages/Zebra new.md").exists());
+    // With the previous title it is found without the scan and renamed.
+    let mut again = chat("late2", "Yak old", vec![msg("user", "x")]);
+    w.write_chat(&again).unwrap();
+    again.title = "Yak new".into();
+    again.previous_title = Some("Yak old".into());
+    let out = w.write_chat(&again).unwrap();
+    assert_eq!(out.page, Written::Updated);
+    assert!(!tmp.path().join("pages/Yak old.md").exists());
+    assert!(tmp.path().join("pages/Yak new.md").exists());
+}
+
+#[test]
+fn the_rename_scan_finds_a_page_within_the_cap_by_a_small_head() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = GraphWriter::open(tmp.path()).unwrap();
+    let mut c = chat("c1", "Old name", vec![msg("user", "x")]);
+    w.write_chat(&c).unwrap();
+    for i in 0..50 {
+        fs::write(tmp.path().join(format!("pages/B{i:03}.md")), "- filler\n").unwrap();
+    }
+    // The user adds much text; the properties stay in the first lines.
+    let p = tmp.path().join("pages/Old name.md");
+    let big = read(tmp.path(), "pages/Old name.md") + &"- note line\n".repeat(2000);
+    fs::write(&p, big).unwrap();
+    c.title = "New name".into();
+    let out = w.write_chat(&c).unwrap();
+    assert_eq!(out.page, Written::Updated);
+    assert!(tmp.path().join("pages/New name.md").exists());
+    assert!(!p.exists());
+}

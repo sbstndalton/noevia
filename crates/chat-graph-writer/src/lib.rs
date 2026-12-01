@@ -1,6 +1,8 @@
 //! Writes one user's chats, projects and daily journals into their outliner graph folder, in the
 //! plain-markdown page/journal file format (file format only: no outliner code, server or sync
-//! service), without ever overwriting what the user wrote there (noevia#3488, slice 1).
+//! service), without ever overwriting what the user wrote there (noevia#3488, slice 1), and
+//! reads linked pages, backlinks and today's journal back as bounded chat context (slice 2, see
+//! [`reader`]).
 //!
 //! # Layout
 //!
@@ -51,7 +53,13 @@
 //! recognised (one too large to update is refused, never duplicated). Names are compared
 //! case-insensitively, as the outliner does (`Foo` and `foo` are one page). When the page is not
 //! under any name the current title gives, it is looked up by that property (the previous title
-//! first, then every page) and renamed.
+//! first, then the other pages) and renamed. That scan is bounded: at most [`MAX_LOCATE_SCAN`]
+//! pages, the first [`SCAN_HEAD_BYTES`] of each (4 MiB at most, once per first write of a chat
+//! or project); a renamed page past the cap without a `previous_title` is not found and the
+//! object gets a new page. A page Noevia is not permitted to read is treated as not Noevia's, and
+//! the write goes on; any other read failure (the file was replaced under the read, a temporary
+//! I/O error) fails the write ([`GraphError::Conflict`] or [`GraphError::Io`]) so the caller
+//! starts it again, rather than risk a second page for the same id.
 //!
 //! # Safety and bounds
 //!
@@ -61,7 +69,11 @@
 //! - Names: see [`names`]; a name held by another page gets a stable hash suffix.
 //! - Atomic writes: temp file in the same folder, fsync, rename, folder fsync. A failed write
 //!   leaves the previous file intact and removes its temp file; temp files left by a crash are
-//!   removed on [`GraphWriter::open`] once older than [`fs::STALE_TEMP_AGE`]. An unchanged page
+//!   removed on [`GraphWriter::open`] once older than [`fs::STALE_TEMP_AGE`], and a temp name
+//!   that is also a published page's second name (the cleanup after a hard link failed) at any
+//!   age. A new file is published by hard link; when the temp name cannot be removed afterwards
+//!   (retried), the new link is taken back, so a page is never left under two names (which every
+//!   read refuses) and never written twice. An unchanged page
 //!   is not rewritten; a rewritten one keeps its permission bits, line endings (CRLF) and
 //!   byte-order mark. Files are opened without following symlinks (see [`fs`]).
 //! - Size: a message is cut at [`MAX_MESSAGE_BYTES`]; Noevia's blocks on a page stop at
@@ -76,7 +88,10 @@
 mod date;
 mod doc;
 pub mod fs;
+#[cfg(test)]
+mod locate_tests;
 pub mod names;
+pub mod reader;
 mod text;
 
 use std::collections::{HashMap, HashSet};
@@ -85,6 +100,10 @@ use std::path::Path;
 pub use date::journal_stem;
 pub use doc::OWNED_PROP;
 pub use fs::MAX_EXISTING_BYTES;
+pub use reader::{
+    ContextPage, GraphContext, GraphReader, ReadLimits, Relation, Target, DEFAULT_MAX_PAGES,
+    DEFAULT_MAX_PAGE_BYTES, DEFAULT_MAX_TOTAL_BYTES,
+};
 pub use text::MAX_MESSAGE_BYTES;
 
 /// The switch: the writer runs only when this is exactly `1`. Default off.
@@ -96,8 +115,19 @@ pub const MAX_TOPICS: usize = 16;
 pub const MAX_TOPIC_CHARS: usize = 64;
 /// Attempts at one file when another program keeps changing it.
 pub const MAX_ATTEMPTS: usize = 3;
-/// Bytes read from the head of a page to recognise its owner.
+/// Bytes read from the head of a page to recognise its owner (the pages whose name the object's
+/// title gives).
 const HEAD_BYTES: usize = 16 * 1024;
+/// When an object's page is not under any name its title gives, the writer looks for it by its
+/// `noevia-chat::` / `noevia-project::` property among the other pages. That scan reads at most
+/// this many pages (in file-name order, case-insensitive), the first [`SCAN_HEAD_BYTES`] of each:
+/// at most `MAX_LOCATE_SCAN * SCAN_HEAD_BYTES` = 4 MiB, once per first write of a chat or project
+/// (a page already known by name, or by `previous_title`, is found without the scan). A renamed
+/// page that lies past the cap and has no `previous_title` is not found, and the renamed object
+/// gets a new page; the property sits in the first lines Noevia writes, so a small head is enough.
+pub const MAX_LOCATE_SCAN: usize = 1000;
+/// Bytes read from the head of each page in that scan.
+pub const SCAN_HEAD_BYTES: usize = 4 * 1024;
 /// Room kept for the omission marker block.
 const OMIT_RESERVE: usize = 128;
 const OMITTED_KEY: &str = "omitted";
@@ -308,12 +338,30 @@ impl GraphWriter {
         self.root.resolve(rel)
     }
 
-    /// Whether `pages/<stem>.md` is the page of the object with id hash `hash`, judged by its
-    /// head only (any size). A file Noevia may not touch is not.
-    fn is_ours(&self, kind: Kind, stem: &str, hash: &str) -> Result<bool, GraphError> {
-        let head = match self.root.read_head(&format!("pages/{stem}.md"), HEAD_BYTES) {
+    /// Whether `pages/<stem>.md` is the page of the object with id hash `hash`, judged by the
+    /// first `head_bytes` of it (any file size). A file Noevia may not touch is not, and neither
+    /// is one it is not permitted to read: the page then simply is not found there, and the
+    /// write goes on. Any other read failure (a concurrent replace, [`GraphError::Conflict`], or
+    /// another I/O error) is returned, never read as "not ours".
+    fn is_ours(
+        &self,
+        kind: Kind,
+        stem: &str,
+        hash: &str,
+        head_bytes: usize,
+    ) -> Result<bool, GraphError> {
+        let head = match self.root.read_head(&format!("pages/{stem}.md"), head_bytes) {
             Ok(Some(h)) => h,
-            Ok(None) | Err(GraphError::PathEscape | GraphError::NotAFile) => return Ok(false),
+            Ok(None)
+            | Err(
+                GraphError::PathEscape
+                | GraphError::NotAFile
+                | GraphError::Io(std::io::ErrorKind::PermissionDenied),
+            ) => return Ok(false),
+            // A conflict (the file was replaced under the read: an editor's atomic save) and any
+            // other I/O error (a temporary EMFILE, a disk error) say nothing about whose page it
+            // is: guessing "not ours" would write a second page with the same id. The write
+            // fails and the caller starts it again.
             Err(e) => return Err(e),
         };
         if !head.contains(hash) {
@@ -345,7 +393,7 @@ impl GraphWriter {
                 }
                 Some(holders) => {
                     for h in holders {
-                        if checked.insert(h.clone()) && self.is_ours(kind, h, &hash)? {
+                        if checked.insert(h.clone()) && self.is_ours(kind, h, &hash, HEAD_BYTES)? {
                             return Ok(Located {
                                 name,
                                 stem: h.clone(),
@@ -364,8 +412,27 @@ impl GraphWriter {
             .filter_map(|(_, s)| listing.get(&s.to_lowercase()))
             .flatten()
             .collect();
-        for h in hinted.into_iter().chain(listing.values().flatten()) {
-            if checked.insert(h.clone()) && self.is_ours(kind, h, &hash)? {
+        // The hinted pages are read in full head size; the rest of the graph is scanned with the
+        // small head and the cap ([`MAX_LOCATE_SCAN`]).
+        for h in &hinted {
+            if checked.insert((*h).clone()) && self.is_ours(kind, h, &hash, HEAD_BYTES)? {
+                return Ok(Located {
+                    name,
+                    stem,
+                    rename_from: Some((*h).clone()),
+                });
+            }
+        }
+        let mut scanned = 0usize;
+        for h in listing.values().flatten() {
+            if scanned >= MAX_LOCATE_SCAN {
+                break;
+            }
+            if !checked.insert(h.clone()) {
+                continue;
+            }
+            scanned += 1;
+            if self.is_ours(kind, h, &hash, SCAN_HEAD_BYTES)? {
                 return Ok(Located {
                     name,
                     stem,
