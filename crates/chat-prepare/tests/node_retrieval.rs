@@ -34,7 +34,7 @@ const PINNED: [(&str, &str); 6] = [
     ),
     (
         "server/rust-chat-native.cjs",
-        "09244154c9fa1a58e43fd414cd4a08a1057b63edf8694ca697a36d16282fffdf",
+        "f50731d2aaacab5e6a68fa6ba5aedaa45598b50ddebb4b6e149d1bcf9bc803b0",
     ),
     (
         "server/multimodal-rag.cjs",
