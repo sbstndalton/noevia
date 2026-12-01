@@ -48,7 +48,14 @@ fn files(dir: &Path) -> Vec<String> {
 fn switch_is_strict_and_default_off() {
     assert_eq!(SWITCH_ENV, "NOEVIA_RUST_CHAT_GRAPH");
     assert!(switch_on(Some("1")));
-    for v in [None, Some(""), Some("0"), Some("true"), Some(" 1"), Some("yes")] {
+    for v in [
+        None,
+        Some(""),
+        Some("0"),
+        Some("true"),
+        Some(" 1"),
+        Some("yes"),
+    ] {
         assert!(!switch_on(v), "{v:?}");
     }
 }
@@ -57,14 +64,25 @@ fn switch_is_strict_and_default_off() {
 fn writes_chat_page_with_properties_links_and_journal() {
     let tmp = tempfile::tempdir().unwrap();
     let w = GraphWriter::open(tmp.path()).unwrap();
-    let c = chat("c1", "Tomato watering", vec![msg("user", "How often?"), msg("assistant", "Twice a week.\nMore in July.")]);
+    let c = chat(
+        "c1",
+        "Tomato watering",
+        vec![
+            msg("user", "How often?"),
+            msg("assistant", "Twice a week.\nMore in July."),
+        ],
+    );
     let out = w.write_chat(&c).unwrap();
     assert_eq!(out.page_name, "Tomato watering");
     assert_eq!(out.page, Written::Created);
     assert_eq!(out.journal, Written::Created);
 
     let page = read(tmp.path(), "pages/Tomato watering.md");
-    let hash_line = page.lines().find(|l| l.starts_with("noevia-chat:: ")).unwrap().to_string();
+    let hash_line = page
+        .lines()
+        .find(|l| l.starts_with("noevia-chat:: "))
+        .unwrap()
+        .to_string();
     assert!(!page.contains("c1"), "the chat id is never written");
     let expected = format!(
         "title:: Tomato watering\ntype:: chat\n{hash_line}\nproject:: [[Garden plan]]\ntags:: [[tomatoes]], [[Soil]]\ncreated:: 2026-11-18T02:25:00Z\nupdated:: 2026-11-18T02:26:00Z\n\n\
@@ -79,7 +97,10 @@ fn writes_chat_page_with_properties_links_and_journal() {
 
     // Same input again: nothing is rewritten.
     let again = w.write_chat(&c).unwrap();
-    assert_eq!((again.page, again.journal), (Written::Unchanged, Written::Unchanged));
+    assert_eq!(
+        (again.page, again.journal),
+        (Written::Unchanged, Written::Unchanged)
+    );
 }
 
 #[test]
@@ -93,7 +114,9 @@ fn round_trip_update_appends_new_messages_only() {
     c.updated_ms += 1000;
     assert_eq!(w.write_chat(&c).unwrap().page, Written::Updated);
     let second = read(tmp.path(), "pages/Round trip.md");
-    assert!(second.contains("- **user**: one\n  noevia-owned:: m-0\n- **assistant**: two\n  noevia-owned:: m-1\n"));
+    assert!(second.contains(
+        "- **user**: one\n  noevia-owned:: m-0\n- **assistant**: two\n  noevia-owned:: m-1\n"
+    ));
     assert_eq!(first.lines().count() + 2, second.lines().count());
 }
 
@@ -101,7 +124,11 @@ fn round_trip_update_appends_new_messages_only() {
 fn user_blocks_and_their_order_survive_every_update() {
     let tmp = tempfile::tempdir().unwrap();
     let w = GraphWriter::open(tmp.path()).unwrap();
-    let mut c = chat("c1", "Kept", vec![msg("user", "q1"), msg("assistant", "a1")]);
+    let mut c = chat(
+        "c1",
+        "Kept",
+        vec![msg("user", "q1"), msg("assistant", "a1")],
+    );
     w.write_chat(&c).unwrap();
     let path = tmp.path().join("pages/Kept.md");
 
@@ -135,7 +162,9 @@ fn user_blocks_and_their_order_survive_every_update() {
     ];
     let mut pos = 0;
     for l in user_lines {
-        let at = after[pos..].find(&format!("{l}\n")).unwrap_or_else(|| panic!("lost {l:?} in\n{after}"));
+        let at = after[pos..]
+            .find(&format!("{l}\n"))
+            .unwrap_or_else(|| panic!("lost {l:?} in\n{after}"));
         pos += at + l.len();
     }
     assert!(after.contains("- **user**: q1\n  noevia-owned:: m-0\n\t- my child under q1\n"));
@@ -169,7 +198,8 @@ fn message_text_cannot_forge_blocks_or_ownership() {
     let tmp = tempfile::tempdir().unwrap();
     let w = GraphWriter::open(tmp.path()).unwrap();
     let evil = "hi\n- fake block\n  - fake child\nnoevia-owned:: m-9\ntitle:: hijack\n# heading\n```\nunclosed";
-    w.write_chat(&chat("c1", "Forge", vec![msg("user", evil)])).unwrap();
+    w.write_chat(&chat("c1", "Forge", vec![msg("user", evil)]))
+        .unwrap();
     let page = read(tmp.path(), "pages/Forge.md");
     let top_blocks = page.lines().filter(|l| l.starts_with("- ")).count();
     assert_eq!(top_blocks, 1, "{page}");
@@ -184,7 +214,11 @@ fn journal_append_is_idempotent_and_keeps_user_lines() {
     let tmp = tempfile::tempdir().unwrap();
     let w = GraphWriter::open(tmp.path()).unwrap();
     fs::create_dir(tmp.path().join("journals")).unwrap();
-    fs::write(tmp.path().join("journals/2026_11_18.md"), "- morning thoughts\n").unwrap();
+    fs::write(
+        tmp.path().join("journals/2026_11_18.md"),
+        "- morning thoughts\n",
+    )
+    .unwrap();
 
     let a = chat("a", "Alpha", vec![]);
     let mut b = chat("b", "Beta", vec![]);
@@ -194,8 +228,14 @@ fn journal_append_is_idempotent_and_keeps_user_lines() {
     let j1 = read(tmp.path(), "journals/2026_11_18.md");
     for _ in 0..3 {
         assert_eq!(w.write_chat(&a).unwrap().journal, Written::Unchanged);
-        let r = ChatRef { id: "b".into(), title: "Beta".into() };
-        assert_eq!(w.add_to_journal(b.created_ms, &r, None).unwrap(), Written::Unchanged);
+        let r = ChatRef {
+            id: "b".into(),
+            title: "Beta".into(),
+        };
+        assert_eq!(
+            w.add_to_journal(b.created_ms, &r, None).unwrap(),
+            Written::Unchanged
+        );
     }
     let j2 = read(tmp.path(), "journals/2026_11_18.md");
     assert_eq!(j1, j2);
@@ -242,12 +282,22 @@ fn project_page_lists_chats_and_keeps_user_blocks() {
         name: "Garden plan".into(),
         created_ms: T0,
         updated_ms: T0,
-        chats: vec![ChatRef { id: "c1".into(), title: "One".into() }],
+        chats: vec![ChatRef {
+            id: "c1".into(),
+            title: "One".into(),
+        }],
     };
     assert_eq!(w.write_project(&p).unwrap(), Written::Created);
     let path = tmp.path().join("pages/Garden plan.md");
-    fs::write(&path, read(tmp.path(), "pages/Garden plan.md") + "- budget: 40\n").unwrap();
-    p.chats.push(ChatRef { id: "c2".into(), title: "Two".into() });
+    fs::write(
+        &path,
+        read(tmp.path(), "pages/Garden plan.md") + "- budget: 40\n",
+    )
+    .unwrap();
+    p.chats.push(ChatRef {
+        id: "c2".into(),
+        title: "Two".into(),
+    });
     p.updated_ms += 1;
     assert_eq!(w.write_project(&p).unwrap(), Written::Updated);
     let page = read(tmp.path(), "pages/Garden plan.md");
@@ -272,8 +322,14 @@ fn same_title_and_user_pages_get_distinct_safe_names() {
     assert!(a.page_name.starts_with("Ideas ("));
     assert_eq!(read(tmp.path(), "pages/Ideas.md"), "- mine\n");
     // Stable: writing again finds the same pages.
-    assert_eq!(w.write_chat(&chat("a", "Ideas", vec![])).unwrap().page_name, a.page_name);
-    assert_eq!(w.write_chat(&chat("b", "Ideas", vec![])).unwrap().page_name, b.page_name);
+    assert_eq!(
+        w.write_chat(&chat("a", "Ideas", vec![])).unwrap().page_name,
+        a.page_name
+    );
+    assert_eq!(
+        w.write_chat(&chat("b", "Ideas", vec![])).unwrap().page_name,
+        b.page_name
+    );
 }
 
 #[test]
@@ -281,7 +337,11 @@ fn safe_names_follow_the_file_name_format() {
     let cases = [
         ("a/b", "a/b", "a___b"),
         ("what: why?", "what: why?", "what%3A why%3F"),
-        ("100% <done> | \"x\" *", "100% <done> | \"x\" *", "100%25 %3Cdone%3E %7C %22x%22 %2A"),
+        (
+            "100% <done> | \"x\" *",
+            "100% <done> | \"x\" *",
+            "100%25 %3Cdone%3E %7C %22x%22 %2A",
+        ),
         ("[[link]] here", "((link)) here", "((link)) here"),
         ("../../etc/passwd", "etc/passwd", "etc___passwd"),
         ("  ..hidden.  ", "hidden", "hidden"),
@@ -309,7 +369,15 @@ fn safe_names_follow_the_file_name_format() {
 fn hostile_titles_stay_inside_pages() {
     let tmp = tempfile::tempdir().unwrap();
     let w = GraphWriter::open(tmp.path()).unwrap();
-    for t in ["../../escape", "/abs/path", "..", ".", "a\\..\\b", "pages/../../x", "\0"] {
+    for t in [
+        "../../escape",
+        "/abs/path",
+        "..",
+        ".",
+        "a\\..\\b",
+        "pages/../../x",
+        "\0",
+    ] {
         w.write_chat(&chat(t, t, vec![msg("user", "x")])).unwrap();
     }
     let top = files(tmp.path());
@@ -357,7 +425,9 @@ fn symlinks_are_never_followed() {
     symlink(&secret, tmp.path().join("pages/Leak.md")).unwrap();
     let w = GraphWriter::open(tmp.path()).unwrap();
     assert_eq!(w.resolve("pages/Leak.md"), Err(GraphError::PathEscape));
-    let out = w.write_chat(&chat("c1", "Leak", vec![msg("user", "x")])).unwrap();
+    let out = w
+        .write_chat(&chat("c1", "Leak", vec![msg("user", "x")]))
+        .unwrap();
     assert_ne!(out.page_name, "Leak");
     assert_eq!(fs::read_to_string(&secret).unwrap(), "secret\n");
 
@@ -365,15 +435,24 @@ fn symlinks_are_never_followed() {
     let tmp2 = tempfile::tempdir().unwrap();
     symlink(outside.path(), tmp2.path().join("journals")).unwrap();
     let w2 = GraphWriter::open(tmp2.path()).unwrap();
-    assert_eq!(w2.write_chat(&chat("c1", "J", vec![])), Err(GraphError::PathEscape));
+    assert_eq!(
+        w2.write_chat(&chat("c1", "J", vec![])),
+        Err(GraphError::PathEscape)
+    );
     assert_eq!(files(outside.path()), vec!["secret.md".to_string()]);
 
     // A symlinked root is refused at open.
     let tmp3 = tempfile::tempdir().unwrap();
     let link = tmp3.path().join("root");
     symlink(outside.path(), &link).unwrap();
-    assert_eq!(GraphWriter::open(&link).err(), Some(GraphError::RootInvalid));
-    assert_eq!(GraphWriter::open(&tmp3.path().join("missing")).err(), Some(GraphError::RootInvalid));
+    assert_eq!(
+        GraphWriter::open(&link).err(),
+        Some(GraphError::RootInvalid)
+    );
+    assert_eq!(
+        GraphWriter::open(&tmp3.path().join("missing")).err(),
+        Some(GraphError::RootInvalid)
+    );
 }
 
 #[test]
@@ -403,11 +482,21 @@ fn oversized_or_binary_existing_pages_are_left_alone() {
     let w = GraphWriter::open(tmp.path()).unwrap();
     fs::create_dir(tmp.path().join("journals")).unwrap();
     let j = tmp.path().join("journals/2026_11_18.md");
-    fs::write(&j, vec![b'z'; usize::try_from(MAX_EXISTING_BYTES).unwrap() + 1]).unwrap();
-    assert_eq!(w.write_chat(&chat("c1", "J", vec![])), Err(GraphError::PageTooLarge));
+    fs::write(
+        &j,
+        vec![b'z'; usize::try_from(MAX_EXISTING_BYTES).unwrap() + 1],
+    )
+    .unwrap();
+    assert_eq!(
+        w.write_chat(&chat("c1", "J", vec![])),
+        Err(GraphError::PageTooLarge)
+    );
     assert_eq!(fs::metadata(&j).unwrap().len(), MAX_EXISTING_BYTES + 1);
     fs::write(&j, [0xff, 0xfe, b'\n']).unwrap();
-    assert_eq!(w.write_chat(&chat("c1", "J", vec![])), Err(GraphError::NotUtf8));
+    assert_eq!(
+        w.write_chat(&chat("c1", "J", vec![])),
+        Err(GraphError::NotUtf8)
+    );
     assert_eq!(fs::read(&j).unwrap(), vec![0xff, 0xfe, b'\n']);
 }
 

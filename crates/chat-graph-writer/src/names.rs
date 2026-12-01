@@ -64,7 +64,12 @@ pub fn clean(raw: &str) -> String {
 }
 
 fn reserved(name: &str) -> bool {
-    let first = name.split('.').next().unwrap_or("").trim_end().to_ascii_lowercase();
+    let first = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_lowercase();
     if matches!(first.as_str(), "con" | "prn" | "aux" | "nul") {
         return true;
     }
@@ -136,8 +141,10 @@ pub fn valid_stem(stem: &str) -> bool {
         && !stem.contains("..")
         && !stem.ends_with([' ', '.'])
         && !stem.chars().any(|c| {
-            matches!(c, '/' | '\\' | '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-                || c.is_control()
+            matches!(
+                c,
+                '/' | '\\' | '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+            ) || c.is_control()
                 || is_hidden_format(c)
         })
 }

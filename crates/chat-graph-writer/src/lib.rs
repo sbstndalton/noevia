@@ -220,7 +220,12 @@ impl GraphWriter {
     }
 
     /// `(name, stem, exists)` of the page that is (or will be) the page of `id`.
-    fn locate(&self, kind: Kind, id: &str, raw: &str) -> Result<(String, String, bool), GraphError> {
+    fn locate(
+        &self,
+        kind: Kind,
+        id: &str,
+        raw: &str,
+    ) -> Result<(String, String, bool), GraphError> {
         let hash = names::hash_hex(id);
         let mut first_free: Option<(String, String)> = None;
         self.root.folder(fs::Folder::Pages)?;
@@ -410,7 +415,10 @@ impl GraphWriter {
             }
         }
         if omitted > 0 {
-            kept.push((OMITTED_KEY.to_string(), text::omitted_block(OMITTED_KEY, omitted)));
+            kept.push((
+                OMITTED_KEY.to_string(),
+                text::omitted_block(OMITTED_KEY, omitted),
+            ));
         }
         let merged = doc::merge(&d, &kept);
         let new = doc::render(&merged);

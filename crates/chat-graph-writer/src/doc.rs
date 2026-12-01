@@ -81,7 +81,11 @@ pub(crate) fn parse(text: &str) -> Doc {
 
 pub(crate) fn render(doc: &Doc) -> String {
     let mut out = String::new();
-    for l in doc.pre.iter().chain(doc.blocks.iter().flat_map(|b| b.lines.iter())) {
+    for l in doc
+        .pre
+        .iter()
+        .chain(doc.blocks.iter().flat_map(|b| b.lines.iter()))
+    {
         out.push_str(l);
         out.push('\n');
     }
@@ -135,9 +139,7 @@ impl Block {
             .iter()
             .enumerate()
             .filter(|(i, l)| {
-                *i == 0
-                    || *i >= end
-                    || !matches!(property(l.trim()), Some((OWNED_PROP, _)))
+                *i == 0 || *i >= end || !matches!(property(l.trim()), Some((OWNED_PROP, _)))
             })
             .map(|(_, l)| l.clone())
             .collect();
@@ -335,7 +337,15 @@ mod tests {
         let d = parse(
             "- u0\n- A\n  noevia-owned:: a\n- u1\n- B\n  noevia-owned:: b\n  - user child\n- u2\n- C\n  noevia-owned:: c\n",
         );
-        let m = merge(&d, &[item("a", "A2"), item("x", "X"), item("b", "B2"), item("y", "Y")]);
+        let m = merge(
+            &d,
+            &[
+                item("a", "A2"),
+                item("x", "X"),
+                item("b", "B2"),
+                item("y", "Y"),
+            ],
+        );
         assert_eq!(
             render(&m),
             "- u0\n- A2\n  noevia-owned:: a\n- X\n  noevia-owned:: x\n- u1\n- B2\n  noevia-owned:: b\n  - user child\n- Y\n  noevia-owned:: y\n- u2\n"
@@ -353,20 +363,37 @@ mod tests {
     fn new_items_go_to_the_end_when_nothing_is_owned_yet() {
         let d = parse("title:: X\n\n- my note\n");
         let m = merge(&d, &[item("a", "A")]);
-        assert_eq!(render(&m), "title:: X\n\n- my note\n- A\n  noevia-owned:: a\n");
+        assert_eq!(
+            render(&m),
+            "title:: X\n\n- my note\n- A\n  noevia-owned:: a\n"
+        );
     }
 
     #[test]
     fn set_props_replaces_owned_keys_in_place_and_keeps_the_rest() {
-        let pre: Vec<String> = ["title:: Old", "mine:: keep", "tags:: [[t]]", "tags:: dup", "", "free text"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        let pre: Vec<String> = [
+            "title:: Old",
+            "mine:: keep",
+            "tags:: [[t]]",
+            "tags:: dup",
+            "",
+            "free text",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         let out = set_props(
             &pre,
-            &[("title", "New".into()), ("tags", String::new()), ("type", "chat".into())],
+            &[
+                ("title", "New".into()),
+                ("tags", String::new()),
+                ("type", "chat".into()),
+            ],
         );
-        assert_eq!(out, vec!["title:: New", "mine:: keep", "type:: chat", "", "free text"]);
+        assert_eq!(
+            out,
+            vec!["title:: New", "mine:: keep", "type:: chat", "", "free text"]
+        );
         let fresh = set_props(&[], &[("type", "chat".into())]);
         assert_eq!(fresh, vec!["type:: chat", ""]);
     }

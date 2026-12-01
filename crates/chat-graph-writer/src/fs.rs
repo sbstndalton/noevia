@@ -284,7 +284,10 @@ mod tests {
         let other = outside.path().join("secret.md");
         fs::write(&other, b"secret\n").unwrap();
         if fs::hard_link(&other, tmp.path().join("pages/H.md")).is_ok() && cfg!(unix) {
-            assert_eq!(root.write("pages/H.md", b"y\n"), Err(GraphError::PathEscape));
+            assert_eq!(
+                root.write("pages/H.md", b"y\n"),
+                Err(GraphError::PathEscape)
+            );
             assert_eq!(fs::read(&other).unwrap(), b"secret\n");
         }
     }
