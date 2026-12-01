@@ -2362,3 +2362,62 @@ async fn a_tenant_recovery_cannot_run_here_stays_with_the_child() {
         .unwrap()
     );
 }
+
+/// noevia#2377: an entry the journal quarantines was never written, so the request that enqueued it
+/// gets an error, not `Ok(true)` (which became a 200 edit or a 202 "queued" append). The row stays
+/// `applied` so replay still skips it.
+#[test]
+fn a_quarantined_entry_is_an_error_not_a_save() {
+    let writers = noevia_diary::write::Writers::default();
+    writers
+        .with_lock(UID, quarantined_entry_is_an_error)
+        .unwrap();
+}
+
+fn quarantined_entry_is_an_error(held: &noevia_diary::write::WriteGuard<'_>) {
+    use noevia_diary::{corpus::Layout, recovery::State, write, writes};
+    let dir = tempfile::tempdir().unwrap();
+    managed_tenant(dir.path(), &[]);
+    let t = tenant_root(dir.path());
+    let state = std::sync::Mutex::new(State::default());
+    let reader = noevia_diary::managed::backup_store(&t, UID).unwrap();
+    let layout = Layout {
+        daily: true,
+        monthly_prefix: String::new(),
+        entries_prefix: "Entries".into(),
+        index_file: "INDEX.md".into(),
+        month_file_template: "{year}-{month02}.md".into(),
+        index_enabled: false,
+    };
+    let ctx = || writes::Ctx {
+        recovery: &state,
+        reader: &reader,
+        store: write::Store::new(&t.join("managed-diary.db")),
+        journal: write::Journal::open(&t.join("managed-index.db"), held).unwrap(),
+        layout: &layout,
+        batch_dirty: false,
+    };
+    // 1. Nothing else pending: the apply itself fails for good.
+    let c = ctx();
+    let id = c.journal.enqueue("exchange", "{}").unwrap();
+    let err = writes::apply_entry(&c, &id, || {
+        Err(write::WriteFailure::Permanent("The entry no longer exists".into()))
+    })
+    .expect_err("a quarantined entry is not a save");
+    assert!(err.is_quarantined(), "{}", err.message());
+    assert!(c.journal.is_applied(&id).unwrap(), "replay still skips the row");
+    assert!(c.journal.is_quarantined(&id).unwrap());
+    assert!(!c.journal.is_saved(&id).unwrap());
+    // 2. An older row is pending: recovery applies both, and quarantines this one (malformed payload).
+    let older = c.journal.enqueue("exchange", "{}").unwrap();
+    let id = c.journal.enqueue("exchange", "{}").unwrap();
+    assert!(!c.journal.is_applied(&older).unwrap());
+    let err = writes::apply_entry(&c, &id, || Ok(()))
+        .expect_err("quarantined while the older rows replayed");
+    assert!(err.is_quarantined(), "{}", err.message());
+    assert!(!c.journal.is_saved(&id).unwrap());
+    // 3. A normal save is still a save.
+    let id = c.journal.enqueue("exchange", "{}").unwrap();
+    assert!(writes::apply_entry(&c, &id, || Ok(())).unwrap());
+    assert!(c.journal.is_saved(&id).unwrap());
+}

@@ -55,6 +55,19 @@ function readBaseline(stateFile) {
   return null;
 }
 
+// noevia#2216: a lock that looked stale is taken over by renaming it to a name of this writer's own
+// (atomic: it moves whatever is there) and judging it again. Still stale: deleted. Fresh: another
+// writer took it over and made its own in the moment since it was seen, so it is put back (`link`
+// fails rather than replace a lock made meanwhile). Deleting by path could remove that fresh lock.
+function takeOver(lock, staleMs) {
+  const claimed = `${lock}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+  try { fs.renameSync(lock, claimed); } catch { return; } // gone already: another writer took it over
+  let stale = false;
+  try { stale = Date.now() - fs.statSync(claimed).mtimeMs > staleMs; } catch { /* gone */ }
+  if (!stale) { try { fs.linkSync(claimed, lock); } catch { /* a newer lock exists: leave it alone */ } }
+  try { fs.unlinkSync(claimed); } catch { /* gone */ }
+}
+
 async function writeLocked(stateFile, text, { staleMs = LOCK_STALE_MS, waitMs = LOCK_WAIT_MS } = {}) {
   const lock = `${stateFile}.lock`;
   const started = Date.now();
@@ -65,7 +78,7 @@ async function writeLocked(stateFile, text, { staleMs = LOCK_STALE_MS, waitMs = 
       if (e?.code !== 'EEXIST') throw e;
       let age = 0;
       try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { continue; }
-      if (age > staleMs) { try { fs.unlinkSync(lock); } catch { /* another writer took it over */ } continue; }
+      if (age > staleMs) { takeOver(lock, staleMs); continue; }
       if (Date.now() - started > waitMs) throw e;
       await pause(20);
     }
@@ -166,7 +179,10 @@ function createReloadGuard({ stateFile = null, check = (req) => require('./dav-p
 // the baseline needs a front with the rust-preset-baseline capability.
 const PRESET_BASELINE_BRIDGE = 'noevia-preset-baseline-bridge/1';
 const NODE_BOOT = crypto.randomUUID();
-const BRIDGE_TIMEOUT_MS = 5000;
+// noevia#2340: longer than the front's worst answer for one write (its lock wait, LOCK_WAIT_MS, plus
+// the 1 s reply margin in noevia-rs model_maint/reload.rs `reply_within`: 6 s), so a busy lock is
+// answered "not saved" by the front, not logged here as "did not reach the front".
+const BRIDGE_TIMEOUT_MS = 7000;
 const BRIDGE_PROTOCOL = 1;
 const SESSION_TRIES = 3;
 const ORIGIN = /^[a-z0-9_-]{1,64}$/;
@@ -309,4 +325,4 @@ function createBridgeReloadGuard({ client, legacy = () => createReloadGuard(), l
   return guard;
 }
 
-module.exports = { createReloadGuard, createBridgeReloadGuard, engineView, liveIds, LIVE, LOCK_STALE_MS, BRIDGE_TIMEOUT_MS, NODE_BOOT, PRESET_BASELINE_BRIDGE };
+module.exports = { createReloadGuard, createBridgeReloadGuard, engineView, liveIds, LIVE, LOCK_STALE_MS, LOCK_WAIT_MS, BRIDGE_TIMEOUT_MS, NODE_BOOT, PRESET_BASELINE_BRIDGE };

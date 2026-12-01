@@ -278,7 +278,11 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
   }
   async function downloads() {
     tracker.connect();
-    const response=await rawModels();
+    // noevia#2394: a router that refuses the connection is "unavailable" (502), the answer the route
+    // already gives for a non-2xx; only a listing that is not a list is a fault (the throw below).
+    let response;
+    try { response=await rawModels(); }
+    catch { return {ok:false,status:502,body:{error:'Download status unavailable'}}; }
     if(!response.ok)return response;
     if(!Array.isArray(response.body?.data))throw Error('Invalid router download listing');
     return {...response,body:{jobs:tracker.snapshot(response.body.data)}};

@@ -265,6 +265,26 @@ test('#796: a scan that resolves after clear() cannot bring a deleted model back
   assert.equal(f.service.modelScanCache.get('models').body, 'direct');
 });
 
+test('#2386: installedFacts does not return a scan that a clear overtook', async () => {
+  let release, reached;
+  const inFlight = new Promise((resolve) => { reached = resolve; });
+  const pending = new Promise((resolve) => { release = resolve; });
+  const f = fixture({ env: { MODEL_LOADER_URL: 'http://loader:9000' }, fetchJson: async (url) => {
+    if (!String(url).endsWith('/api/v1/models')) return { ok: true, status: 200, body: {} };
+    reached(); await pending;
+    return { ok: true, status: 200, body: { models: [{ modelId: 'deleted-model', sections: [], bytes: 1, shape: null }] } };
+  } });
+  const facts = f.service.installedFacts({ ids: [], scan: true });
+  await inFlight;
+  f.service.modelScanCache.clear(); // the delete route clears the cache while the scan is in flight
+  release();
+  assert.equal((await facts).scan, null, 'the pre-delete scan is not returned');
+  assert.equal(f.service.modelScanCache.get('models'), undefined);
+  // A scan that nothing overtook is returned as before.
+  const g = fixture({ env: { MODEL_LOADER_URL: 'http://loader:9000' }, fetchJson: async () => ({ ok: true, status: 200, body: { models: [{ modelId: 'kept-model', sections: [], bytes: 1, shape: null }] } }) });
+  assert.deepEqual((await g.service.installedFacts({ ids: [], scan: true })).scan.map((r) => r.modelId), ['kept-model']);
+});
+
 test('#796 F2: a folder scan read before a delete cannot be written back after it', async () => {
   let release, reached;
   const inFlight = new Promise((resolve) => { reached = resolve; });

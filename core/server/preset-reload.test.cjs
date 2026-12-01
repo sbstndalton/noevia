@@ -357,6 +357,29 @@ test('#2210: a write that cannot take the lock is reported and the baseline is u
   assert.equal(guard.known(), true, 'a later write that succeeds restores it');
 });
 
+test('#2216: a takeover of a stale lock never removes a lock another writer made in the meantime', async (t) => {
+  const stateFile = path.join(tmp(t), 'state.json'), lock = `${stateFile}.lock`;
+  const logs = [];
+  const guard = createReloadGuard({ stateFile, check: fakeCheck, log: (m) => logs.push(m), lock: { waitMs: 100 } });
+  await guard.record(BASE, rows([]), BASE);
+  fs.writeFileSync(lock, 'dead-writer');
+  const old = new Date(Date.now() - LOCK_STALE_MS - 5000);
+  fs.utimesSync(lock, old, old);
+  // This writer has seen the lock stale; before it takes over, another writer takes it over and makes a live one.
+  const realStat = fs.statSync;
+  let swapped = false;
+  t.mock.method(fs, 'statSync', (...args) => {
+    const seen = realStat(...args);
+    if (!swapped && args[0] === lock) { swapped = true; fs.unlinkSync(lock); fs.writeFileSync(lock, 'live-writer'); }
+    return seen;
+  });
+  await guard.forget();
+  assert.equal(swapped, true);
+  assert.equal(fs.readFileSync(lock, 'utf8'), 'live-writer', 'the live writer\'s lock is still there');
+  assert.match(logs.join('\n'), /could not save the preset reload baseline/, 'this write waited out the live lock instead of overwriting it');
+  assert.deepEqual(fs.readdirSync(path.dirname(stateFile)).sort(), ['state.json', 'state.json.lock']);
+});
+
 test('#2210: a writer does not remove a lock another writer has taken over', async (t) => {
   const stateFile = path.join(tmp(t), 'state.json');
   const lock = `${stateFile}.lock`;

@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createReloadGuard, createBridgeReloadGuard, engineView, BRIDGE_TIMEOUT_MS } = require('./preset-reload.cjs');
+const { createReloadGuard, createBridgeReloadGuard, engineView, BRIDGE_TIMEOUT_MS, LOCK_WAIT_MS } = require('./preset-reload.cjs');
 const { createFakePresetBaseline } = require('./preset-baseline-fixture.cjs');
 const { createLlamaCppManager } = require('./llamacpp-manager.cjs');
 const { createClient } = require('./project-store-client.cjs');
@@ -153,7 +153,7 @@ test('a failed invalidate, verdict or router-text reads as unknown and never thr
   assert.ok(logs.some((m) => /invalidate did not reach the front/.test(m)));
 });
 
-test('the store client sends the bridge ops to the internal listener with the secret and a 5 s deadline', async () => {
+test('the store client sends the bridge ops to the internal listener with the secret and a 7 s deadline', async () => {
   const seen = [];
   const fetchImpl = async (url, opts) => { seen.push({ url, opts }); return new Response(JSON.stringify({ epoch: 'e', protocol: 1 }), { status: 200, headers: { 'content-type': 'application/json' } }); };
   const client = createClient({ port: 4321, token: 'x'.repeat(32), fetchImpl });
@@ -161,7 +161,10 @@ test('the store client sends the bridge ops to the internal listener with the se
   assert.deepEqual(answer, { status: 200, body: { epoch: 'e', protocol: 1 } });
   assert.equal(seen[0].url, 'http://127.0.0.1:4321/v1/preset-baseline/session');
   assert.equal(seen[0].opts.headers['x-noevia-store-token'], 'x'.repeat(32));
-  assert.equal(BRIDGE_TIMEOUT_MS, 5000);
+  assert.equal(BRIDGE_TIMEOUT_MS, 7000);
+  // noevia#2340: the front may answer one write after its lock wait plus a 1 s margin (6 s); Node's
+  // deadline must outlast that or it logs a false "did not reach the front" and skips a re-read.
+  assert.ok(BRIDGE_TIMEOUT_MS > LOCK_WAIT_MS + 1000, 'the bridge deadline outlasts the front\'s worst reply for one write');
   await assert.rejects(client.presetBaseline('write', {}), /not a preset baseline op/);
 });
 

@@ -167,7 +167,9 @@ function createModelService({ fetchJson, env, modelManager, currentWorkspace, ro
       const fresh = await fetchJson(`${env.MODEL_LOADER_URL.replace(/\/+$/, '')}/api/v1/models`, { method: 'GET', headers: { 'Content-Type': 'application/json', ...(env.MODEL_LOADER_TOKEN ? { 'X-Model-Loader-Token': env.MODEL_LOADER_TOKEN } : {}) } }, 8000).catch(() => null);
       if (fresh?.ok && fresh.body && typeof fresh.body === 'object') {
         modelScanCache.set('models', { at: Date.now(), body: fresh.body }, generation);
-        files = fresh.body.models;
+        // #2386: a clear that landed while this scan ran also decides what is returned, not only what
+        // is cached; the old rows may describe files that no longer exist.
+        files = modelScanCache.generation() === generation ? fresh.body.models : null;
       }
     }
     return Array.isArray(files) && files.length ? files : null;

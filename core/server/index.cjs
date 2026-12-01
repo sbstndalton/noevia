@@ -1616,7 +1616,7 @@ if (require.main === module) {
     // A GGUF that appears in the models folder becomes usable without anyone opening a page.
     folderSync?.start();
   });
-  })().catch(() => { console.error('[startup] readiness or initialisation failed'); process.exitCode = 1; });
+  })().catch((error) => { console.error(`[startup] readiness or initialisation failed: ${require('./startup-failure.cjs').describeStartupFailure(error)}`); process.exitCode = 1; });
 }
 
 module.exports = { readyFeatures, handleRequest, chatListHolder, sanitizeChats, MCP_SERVERS, toolboxOffered, prefill, TOOL_PREFILL_TARGET_MS, isWriteTool, chatWideApproved, resolveTools, allToolboxes, mcpCredentialOriginAllowed, toolTokenBudgetFor, MCP_TOOLBOX_MANIFEST, estimateToolTokens, toolCapFor, sanitizeToolboxes, executeToolCall, TOOLBOXES, classifierVerdict, heuristicWantsSmart, heuristicWantsCode, CLASSIFIER_MAX_TOKENS, recordUsage, recordToolUse, readUsage, usageDayKey, USAGE_RETENTION_DAYS };

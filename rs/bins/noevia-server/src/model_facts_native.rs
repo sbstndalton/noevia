@@ -361,6 +361,18 @@ fn project_scan_entry(entry: &JValue) -> JValue {
 
 /// Native equivalent of `POST /internal/models/facts {want:'installed', ids, scan, firstLoaded}`
 /// (`rust-model-facts.cjs` + `models.cjs` `installedFacts`).
+/// A fresh folder scan, unless the scan cache was cleared while it ran (a delete or a preset write
+/// bumps the generation, #796): then the rows may describe files that are gone, so there is no scan
+/// (noevia#2386; Core's `folderScanFiles` does the same).
+async fn fenced_fresh_scan(
+    cache: &crate::model_manager_scan::ScanCache,
+    scan: impl std::future::Future<Output = Option<Vec<JValue>>>,
+) -> Option<Vec<JValue>> {
+    let generation = cache.generation();
+    let items = scan.await?;
+    (cache.generation() == generation).then_some(items)
+}
+
 pub(crate) async fn installed_facts(app: &App, ids: &[String], need_scan: bool) -> Option<JValue> {
     let sidecars = sidecar_names(app)?;
     let mut sidecar_loaded = HashSet::new();
@@ -390,11 +402,17 @@ pub(crate) async fn installed_facts(app: &App, ids: &[String], need_scan: bool) 
             let files = match cached {
                 Some(items) => Some(items),
                 None if app.config.model_manager_scan.configured() => {
-                    tokio::time::timeout(SCAN_WAIT, app.config.model_manager_scan.fresh_scan())
-                        .await
-                        .ok()
-                        .flatten()
-                        .filter(|items| !items.is_empty())
+                    tokio::time::timeout(
+                        SCAN_WAIT,
+                        fenced_fresh_scan(
+                            &app.model_scan_cache,
+                            app.config.model_manager_scan.fresh_scan(),
+                        ),
+                    )
+                    .await
+                    .ok()
+                    .flatten()
+                    .filter(|items| !items.is_empty())
                 }
                 None => None,
             };
@@ -427,6 +445,23 @@ pub(crate) async fn installed_facts(app: &App, ids: &[String], need_scan: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_scan_that_a_cache_clear_overtook_is_not_returned() {
+        // noevia#2386: the clear lands while the scan is in flight.
+        let cache = crate::model_manager_scan::ScanCache::default();
+        let rows = || Some(vec![JValue::Str("deleted-model".into())]);
+        let overtaken = fenced_fresh_scan(&cache, async {
+            cache.clear();
+            rows()
+        })
+        .await;
+        assert_eq!(overtaken, None);
+        // Nothing overtook it: returned as before.
+        assert_eq!(fenced_fresh_scan(&cache, async { rows() }).await, rows());
+        // A failed scan stays a failed scan.
+        assert_eq!(fenced_fresh_scan(&cache, async { None }).await, None);
+    }
 
     #[test]
     fn parse_switch_is_strict_and_never_echoes_bad_values() {

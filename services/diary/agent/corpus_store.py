@@ -474,6 +474,9 @@ class CorpusStore:
                 {"month": self.month_filename(day), "label": self.month_label(day)},
             ))
         self._apply_own(own)
+        if self.journal.is_quarantined(exchange_jid):
+            # noevia#2377: set aside, never written; "applied" would have let the route say "queued".
+            raise CorpusError("The entry could not be saved and was set aside")
         if self._corpus_write_impl == "rust" and not self.journal.is_applied(exchange_jid):
             raise native_write.NativeWriteUnavailable(
                 "Diary exchange is pending; the save outcome is uncertain until journal replay"
@@ -575,6 +578,9 @@ class CorpusStore:
             payload["month"] = month
         jid = self.journal.enqueue("exchange_edit", payload)
         self.apply_pending()
+        if self.journal.is_quarantined(jid):
+            # noevia#2377: the edit was set aside (its block vanished or is malformed); nothing was written.
+            raise CorpusError("The entry cannot be edited safely: malformed or missing block")
         if not self.journal.is_applied(jid):
             raise CorpusError("Correction is queued but could not be saved yet. It will retry when storage is available.")
         path, day = found

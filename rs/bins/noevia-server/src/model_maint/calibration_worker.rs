@@ -375,6 +375,16 @@ fn status_of(m: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
+/// A router row whose load has failed for good: `status.failed` is truthy, or the status value
+/// itself is `failed` (noevia#2432: the value was not recognised, so the worker polled a failed
+/// load for the whole load limit).
+fn load_failed(m: &Value) -> bool {
+    m.get("status")
+        .and_then(|s| s.get("failed"))
+        .is_some_and(truthy)
+        || status_of(m) == Some("failed")
+}
+
 pub(super) fn id_of(m: &Value) -> Option<&str> {
     m.get("id").and_then(Value::as_str)
 }
@@ -1548,13 +1558,7 @@ impl Worker {
             match row {
                 Some(r) if status_of(r) == Some("loaded") => return true,
                 None => return false,
-                Some(r)
-                    if r.get("status")
-                        .and_then(|s| s.get("failed"))
-                        .is_some_and(truthy) =>
-                {
-                    return false
-                }
+                Some(r) if load_failed(r) => return false,
                 Some(r) if status_of(r) == Some("unloaded") => return false,
                 _ => {}
             }
@@ -1917,12 +1921,7 @@ impl Worker {
                         Some("load"),
                     ))
                 }
-                Some(r)
-                    if r.get("status")
-                        .and_then(|s| s.get("failed"))
-                        .is_some_and(truthy)
-                        || status_of(r) == Some("unloaded") =>
-                {
+                Some(r) if load_failed(r) || status_of(r) == Some("unloaded") => {
                     return Ok((
                         "failed",
                         Some("The model failed to load at this size.".into()),

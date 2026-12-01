@@ -340,6 +340,16 @@ impl Shared {
 
     /// Tickets past their deadline count as a forget (origin `expired`).
     fn sweep(&self, st: &mut State) {
+        self.sweep_with(st, |note| {
+            // Ignores a failed write: `eprintln!` would panic on a closed stderr.
+            let _ = writeln!(std::io::stderr(), "{note}");
+        });
+    }
+
+    /// [`Self::sweep`] with its log line given. The tombstone is queued BEFORE the line is logged
+    /// (noevia#2339): a logger that panics or fails can no longer skip the write, which would leave
+    /// the old on-disk baseline trusted after its ticket was dropped (fail open).
+    fn sweep_with(&self, st: &mut State, log: impl Fn(&str)) {
         let now = Instant::now();
         let expired: Vec<String> = st
             .open
@@ -349,10 +359,8 @@ impl Shared {
             .collect();
         for k in expired {
             st.open.remove(&k);
-            eprintln!(
-                "[models] a preset reload did not settle in time; the reload baseline is treated as unknown"
-            );
             self.push(st, TOMBSTONE.into(), Who::rust(ORIGIN_EXPIRED), None, None);
+            log("[models] a preset reload did not settle in time; the reload baseline is treated as unknown");
         }
     }
 
@@ -363,6 +371,8 @@ impl Shared {
     /// How long a waiter waits for its write: every write queued up to and including its own, plus
     /// the one (or a heal try) in progress, at the lock wait each, and a margin. Past that it counts
     /// as not saved, so a stuck writer can never hold a caller (or the maintenance hold) forever.
+    /// For one write that is the lock wait plus the second: 6 s with the production lock wait. Core's
+    /// bridge deadline (`BRIDGE_TIMEOUT_MS`, 7 s) is chosen to outlast it (noevia#2340).
     fn reply_within(&self, st: &State) -> Duration {
         let writes = u32::try_from(st.queue.len())
             .unwrap_or(u32::MAX)
@@ -1109,6 +1119,17 @@ impl Drop for Lock {
 static LOCK_SERIAL: AtomicU64 = AtomicU64::new(0);
 
 fn take_lock(file: &Path, wait: Duration) -> std::io::Result<Lock> {
+    take_lock_with(file, wait, LOCK_STALE, |_| {})
+}
+
+/// [`take_lock`] with the stale age and a hook that runs between "this lock is stale" and the
+/// takeover, which is where another writer's own takeover and fresh lock can land (tests use it).
+fn take_lock_with(
+    file: &Path,
+    wait: Duration,
+    stale_after: Duration,
+    before_takeover: impl Fn(&Path),
+) -> std::io::Result<Lock> {
     let path = lock_path(file);
     let started = Instant::now();
     loop {
@@ -1132,9 +1153,10 @@ fn take_lock(file: &Path, wait: Duration) -> std::io::Result<Lock> {
                     .and_then(|m| m.modified())
                     .ok()
                     .and_then(|t| t.elapsed().ok())
-                    .is_some_and(|age| age > LOCK_STALE);
+                    .is_some_and(|age| age > stale_after);
                 if stale {
-                    let _ = std::fs::remove_file(&path);
+                    before_takeover(&path);
+                    take_over(&path, stale_after);
                     continue;
                 }
                 if started.elapsed() > wait {
@@ -1145,6 +1167,32 @@ fn take_lock(file: &Path, wait: Duration) -> std::io::Result<Lock> {
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Takes over a lock that looked stale (noevia#2216). Deleting it by path could remove a lock
+/// another writer made in the moment since it was seen, so the file is first renamed to a name of
+/// this writer's own (atomic: it moves whatever is there) and judged again: still stale, it is
+/// deleted; fresh, it was a live writer's, and it is put back (`link` fails rather than replace a
+/// lock made in the meantime).
+fn take_over(path: &Path, stale_after: Duration) {
+    let claimed = PathBuf::from(format!(
+        "{}.stale.{}.{}",
+        path.display(),
+        std::process::id(),
+        LOCK_SERIAL.fetch_add(1, Ordering::Relaxed)
+    ));
+    if std::fs::rename(path, &claimed).is_err() {
+        return; // gone already: another writer took it over
+    }
+    let stale = std::fs::metadata(&claimed)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age > stale_after);
+    if !stale {
+        let _ = std::fs::hard_link(&claimed, path);
+    }
+    let _ = std::fs::remove_file(&claimed);
 }
 
 /// Atomic replace of `file` with `bytes` (0600) while holding its lock file.
@@ -1974,6 +2022,74 @@ mod tests {
         assert!(g.settle(&t.ticket, record_of(&rows)).unwrap().saved);
         assert_eq!(disk(&file), "{}");
         assert!(!g.known());
+    }
+
+    #[test]
+    fn a_failing_log_line_cannot_skip_the_expiry_tombstone() {
+        // noevia#2339: the tombstone is queued before the log line, so a panicking logger leaves
+        // the ticket gone AND the write queued (it used to leave the old baseline trusted).
+        let d = tempfile::tempdir().unwrap();
+        let (g, file) = fast(d.path(), 0);
+        let rows = vec![row("A", "loaded", "p")];
+        assert!(g.record(Some(BASE), &rows, Some(BASE)));
+        let _ticket = g.begin("node");
+        let before = gen_of(&g);
+        {
+            let mut st = g.shared.lock();
+            for t in st.open.values_mut() {
+                t.deadline = Instant::now() - Duration::from_millis(1);
+            }
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                g.shared.sweep_with(&mut st, |_| panic!("stderr closed"));
+            }));
+            assert!(caught.is_err());
+            assert!(st.open.is_empty());
+        }
+        assert_eq!(gen_of(&g), before + 1, "the tombstone was not queued");
+        wait_for("the expiry tombstone", || disk(&file) == "{}");
+        assert!(!g.known());
+    }
+
+    #[test]
+    fn a_stale_takeover_never_removes_a_lock_another_writer_just_made() {
+        // noevia#2216: two writers see the same stale lock; the first takes it over and makes a
+        // fresh one; the second must not delete that fresh lock.
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("native-preset-reload-x.json");
+        let lock = lock_path(&file);
+        std::fs::write(&lock, "dead").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&lock)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+            .unwrap();
+        let err = take_lock_with(&file, Duration::from_millis(100), LOCK_STALE, |p| {
+            // The other writer's takeover and fresh lock land after this one decided "stale".
+            std::fs::remove_file(p).unwrap();
+            std::fs::write(p, "live-writer").unwrap();
+        })
+        .err()
+        .expect("the live writer's lock must be respected");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&lock).unwrap(), "live-writer");
+        // A lock that is still stale at takeover is removed and taken.
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::write(&lock, "dead").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&lock)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+            .unwrap();
+        drop(take_lock(&file, Duration::from_millis(100)).unwrap());
+        assert!(!lock_path(&file).exists());
+        let leftovers: Vec<_> = std::fs::read_dir(d.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".stale."))
+            .collect();
+        assert!(leftovers.is_empty(), "claimed lock files left behind");
     }
 
     #[test]

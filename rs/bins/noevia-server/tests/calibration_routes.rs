@@ -80,6 +80,23 @@ async fn settled(f: &Front) -> Value {
 /// under a fresh hold, which keeps admission closed and rewrites the job after the status is
 /// terminal: a different contract (calibration_worker's owed-recovery tests), and the race this
 /// test used to lose.
+/// noevia#2432: a load the router reports as `status.value == "failed"` ends the step at once. The
+/// fixture answers `failed` for every load over 16,384 tokens and its model's native context is
+/// 32,768, so the first ladder size fails; the worker used to keep polling that status for the
+/// whole 10-minute load limit, and this run never settled inside the helper's 30 seconds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_load_the_router_reports_as_failed_fails_the_step_at_once() {
+    let (_d, f, _up, e) = rig().await;
+    assert_eq!(write(f.addr, "POST", PATH, ADMIN, ASK).await.0, 202);
+    let job = settled(&f).await;
+    assert_eq!(job["status"], "failed", "{job}");
+    let steps = job["steps"].as_array().unwrap();
+    assert!(!steps.is_empty(), "{job}");
+    assert_eq!(steps[0]["status"], "failed", "{job}");
+    assert_eq!(steps[0]["cause"], "load", "{job}");
+    assert!(e.count("POST /models/load") >= 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn finished_status_has_a_final_saved_record_and_admits_the_next_start() {
     let (d, f, _up, e) = rig().await;

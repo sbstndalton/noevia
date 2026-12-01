@@ -62,6 +62,7 @@ unicode-normalization = { version = "0.1", optional = true }
 bytes = "1"
 chrono = { version = "=0.4.45", default-features = false, features = ["std"], optional = true }
 http-body-util = "0.1"
+toml = "0.9"
 hyper = { version = "1", features = ["http1", "client"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
