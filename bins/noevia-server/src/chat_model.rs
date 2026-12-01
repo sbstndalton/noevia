@@ -18,12 +18,14 @@
 //!
 //! With the flag off none of this is read: the fields are ignored exactly as before.
 //!
-//! A turn that would go to Node (a defer, or an account the native executor does not run) cannot
-//! honour the fields. It is refused with [`DEFERRED_CODE`] ([`deferred_response`]) only when the
-//! choice would change the answer: a manual model that is still served, or Auto in a project whose
-//! own routing is not auto (`chat_prepare_native::choice_changes_result`). Any other turn (no
-//! choice, Auto where the project is Auto too or in a free chat, a model that is gone) is relayed
-//! to Node as if it carried no choice, which answers the same.
+//! A turn that goes to Node (a native-prepare defer, or an account the native executor does not run)
+//! carries the choice with it: the body is relayed as read (it already holds `routing` / `model`), and
+//! a relayed turn to `/internal/chat/turn` also carries the header [`CHOICE_HEADER`]`: 1`, which tells
+//! Node (core `rust-chat-turn.cjs` `relayedChoice`) to read those two fields for this turn with the same
+//! meaning as here: the chat's choice outranks the project's. Node answers a model it cannot serve
+//! itself (409 `chat_model_unavailable` / `chat_model_not_chat`) and an invalid field (400
+//! [`INVALID_CODE`], already answered here first). The header is set only with the flag on, and any
+//! copy a client sends is removed, so with the flag off Node reads nothing: today's behaviour.
 
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
@@ -33,8 +35,11 @@ use crate::reply;
 
 /// The fixed machine code of a 400 for an invalid `routing` / `model`.
 pub const INVALID_CODE: &str = "chat_model_invalid";
-/// The fixed machine code of the refusal for a turn that Node would answer.
-pub const DEFERRED_CODE: &str = "chat_model_deferred";
+/// The request header that tells Node to honour a relayed turn's `routing` / `model` (core
+/// `rust-chat-turn.cjs`). Only this front sets it; a client's copy is removed.
+pub const CHOICE_HEADER: &str = "x-noevia-chat-choice";
+/// Its value.
+pub const CHOICE_HEADER_VALUE: &str = "1";
 /// The longest `model`, in UTF-16 units (the same bound a saved chat holds).
 pub const MODEL_MAX_UNITS: usize = server_projects::chats::CHAT_MODEL_MAX;
 /// The 400's text.
@@ -50,13 +55,6 @@ pub enum Choice {
     Auto,
     /// This model (checked and loaded like a project's manual model).
     Manual(String),
-}
-
-impl Choice {
-    /// A turn that carries a choice (anything but [`Choice::Inherit`]).
-    pub fn is_set(&self) -> bool {
-        !matches!(self, Choice::Inherit)
-    }
 }
 
 /// The body's choice is not valid.
@@ -97,11 +95,11 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Choice, Invalid> {
     }
 }
 
-/// Whether the web is told the feature exists: the switch is on AND the native chat prepare answers
-/// turns (`NOEVIA_RUST_CHAT_PREPARE`). Without the native prepare every turn that carries a choice is
-/// refused, so the web must not show the choice at all.
-pub fn flag_live(switch: bool, native_prepare: bool) -> bool {
-    switch && native_prepare
+/// Whether the web is told the feature exists: the switch is on. Node honours a choice on every turn
+/// it answers (see the header above), so the native chat prepare (`NOEVIA_RUST_CHAT_PREPARE`) is not a
+/// condition any more.
+pub fn flag_live(switch: bool) -> bool {
+    switch
 }
 
 /// The `perChatModel` flag in `GET /api/features`: with the switch on, `flags.perChatModel` is
@@ -148,24 +146,6 @@ fn coded(status: StatusCode, error: &str, code: &str) -> Response<Body> {
 /// 400 `{ error, code: "chat_model_invalid" }`.
 pub fn invalid_response() -> Response<Body> {
     coded(StatusCode::BAD_REQUEST, INVALID_TEXT, INVALID_CODE)
-}
-
-/// The refusal's text: which choice was refused and why, and what to do instead (never "choose Auto"
-/// for a choice that was Auto).
-pub fn deferred_text(choice: &Choice) -> String {
-    match choice {
-        Choice::Manual(model) => format!(
-            "This message cannot be answered with the model chosen for this chat ({model}): this kind of message is handled by a part of the app that does not take a model chosen for one chat yet. Clear the model choice for this chat to use the project's or the account's setting, or try again later."
-        ),
-        Choice::Auto => "This message cannot be answered with Auto chosen for this chat: its project uses a model of its own, and this kind of message is handled by a part of the app that cannot override the project's setting yet. Clear the choice for this chat to use the project's model, or try again later.".to_owned(),
-        Choice::Inherit => "This message cannot be answered right now. Try again later.".to_owned(),
-    }
-}
-
-/// 409 `{ error, code: "chat_model_deferred" }`: the turn would go to Node, which ignores the choice,
-/// and the choice would have changed the answer.
-pub fn deferred_response(choice: &Choice) -> Response<Body> {
-    coded(StatusCode::CONFLICT, &deferred_text(choice), DEFERRED_CODE)
 }
 
 #[cfg(test)]
@@ -279,50 +259,23 @@ mod tests {
     }
 
     #[test]
-    fn the_refusals_carry_a_fixed_code() {
+    fn the_invalid_refusal_carries_a_fixed_code() {
         assert_eq!(invalid_response().status(), StatusCode::BAD_REQUEST);
-        assert_eq!(
-            deferred_response(&Choice::Auto).status(),
-            StatusCode::CONFLICT
-        );
     }
 
     #[test]
-    fn the_flag_needs_the_switch_and_native_prepare() {
+    fn the_flag_needs_only_the_switch() {
         let base = features_reply(200);
-        for (switch, prepare, shown) in [
-            (true, true, true),
-            (true, false, false),
-            (false, true, false),
-            (false, false, false),
-        ] {
-            let out = with_flag(
-                flag_live(switch, prepare),
-                "GET",
-                "/api/features",
-                base.clone(),
-            );
+        for (switch, shown) in [(true, true), (false, false)] {
+            let out = with_flag(flag_live(switch), "GET", "/api/features", base.clone());
             assert_eq!(
                 out.body.contains(r#""perChatModel":true"#),
                 shown,
-                "switch {switch} prepare {prepare}"
+                "{switch}"
             );
             if !shown {
                 assert_eq!(out, base, "absent means byte for byte today's reply");
             }
-        }
-    }
-
-    #[test]
-    fn the_deferred_text_names_the_refused_choice_and_never_says_choose_auto() {
-        let manual = deferred_text(&Choice::Manual("alt-model".into()));
-        assert!(manual.contains("alt-model"), "{manual}");
-        let auto = deferred_text(&Choice::Auto);
-        assert!(auto.contains("Auto chosen for this chat"), "{auto}");
-        assert!(auto.contains("project"), "{auto}");
-        for text in [&manual, &auto] {
-            assert!(!text.contains("Choose Auto"), "{text}");
-            assert!(!text.contains("choose Auto"), "{text}");
         }
     }
 }
