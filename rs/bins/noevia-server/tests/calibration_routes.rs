@@ -87,7 +87,10 @@ async fn a_load_the_router_reports_as_failed_fails_the_step_at_once() {
         seen = v["job"].clone();
         step = seen["steps"]
             .as_array()
-            .and_then(|all| all.iter().find(|s| s["kind"] == "load" && s["ctx"] == 32768))
+            .and_then(|all| {
+                all.iter()
+                    .find(|s| s["kind"] == "load" && s["ctx"] == 32768)
+            })
             .cloned()
             .unwrap_or(Value::Null);
         if step["status"] == "failed" {
@@ -95,7 +98,10 @@ async fn a_load_the_router_reports_as_failed_fails_the_step_at_once() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert_eq!(step["status"], "failed", "the 32,768 step never failed: {seen}");
+    assert_eq!(
+        step["status"], "failed",
+        "the 32,768 step never failed: {seen}"
+    );
     assert_eq!(step["cause"], "load", "{step}");
     assert!(e.count("POST /models/load") >= 1);
     let (s, _) = write(f.addr, "POST", "/api/models/calibration/cancel", ADMIN, "").await;
