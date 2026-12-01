@@ -259,7 +259,10 @@ fn intended_difference(id: &str, expected: &Value) -> Value {
     if id != "GET /api/providers member" {
         return body;
     }
-    if let Some(rows) = body.pointer_mut("/json/providers").and_then(Value::as_array_mut) {
+    if let Some(rows) = body
+        .pointer_mut("/json/providers")
+        .and_then(Value::as_array_mut)
+    {
         for row in rows.iter_mut() {
             if row["id"] == "default" || row["shared"] == true {
                 if let Some(fields) = row.as_object_mut() {

@@ -1926,7 +1926,10 @@ async fn a_member_listing_never_shows_the_engine_or_a_shared_endpoint() {
     );
     let (status, member) = call(f.addr, "GET", "/api/providers", MEMBER, "").await;
     assert_eq!(status, 200, "{member}");
-    assert!(find(&member, "default").get("baseUrl").is_none(), "{member}");
+    assert!(
+        find(&member, "default").get("baseUrl").is_none(),
+        "{member}"
+    );
     assert!(find(&member, "team").get("baseUrl").is_none(), "{member}");
     assert!(!member.to_string().contains("10.0.0.5"), "{member}");
     assert!(!member.to_string().contains("127.0.0.1:9"), "{member}");
