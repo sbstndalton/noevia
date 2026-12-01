@@ -100,6 +100,8 @@ pub fn fair_shares(needs: &[usize], budget: i64) -> Vec<usize> {
 /// `attachments` the attachment names (the non-text ones are left out, as Node's filter does);
 /// `chunk_chars` and `max_chunks` the options (`None`: `undefined`). `Err` where Node throws:
 /// a history entry whose `role` `String()` refuses.
+// One argument per field of routerInput({...}, {...}), as Node takes them.
+#[allow(clippy::too_many_arguments)]
 pub fn router_input(
     message: &str,
     system: &str,
