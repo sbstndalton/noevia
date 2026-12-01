@@ -2064,13 +2064,13 @@ mod tests {
             .unwrap()
             .set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
             .unwrap();
-        let err = take_lock_with(&file, Duration::from_millis(100), LOCK_STALE, |p| {
+        let Err(err) = take_lock_with(&file, Duration::from_millis(100), LOCK_STALE, |p| {
             // The other writer's takeover and fresh lock land after this one decided "stale".
             std::fs::remove_file(p).unwrap();
             std::fs::write(p, "live-writer").unwrap();
-        })
-        .err()
-        .expect("the live writer's lock must be respected");
+        }) else {
+            panic!("the live writer's lock must be respected");
+        };
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read_to_string(&lock).unwrap(), "live-writer");
         // A lock that is still stale at takeover is removed and taken.
