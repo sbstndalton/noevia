@@ -430,6 +430,20 @@ mod linux {
         }
     }
 
+    /// The trap itself: a connection made at any point is seen (rs#270). Without it the "never asked"
+    /// assertions would pass whatever the code did.
+    #[cfg(all(feature = "native-backends", feature = "native-downloads"))]
+    #[tokio::test]
+    #[should_panic(expected = "late connection")]
+    async fn the_trap_records_a_connection_made_at_any_time() {
+        let (trap, base) = Trap::start().await;
+        let addr = base.trim_start_matches("http://").to_owned();
+        tokio::spawn(async move {
+            let _ = tokio::net::TcpStream::connect(addr).await;
+        });
+        trap.assert_untouched("late connection").await;
+    }
+
     #[cfg(all(feature = "native-backends", feature = "native-downloads"))]
     #[tokio::test]
     async fn native_live_fields_replace_the_private_calls() {
