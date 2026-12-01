@@ -696,7 +696,11 @@ async fn a_nextcloud_box_is_offered_only_while_the_accounts_own_connection_is_us
     assert_eq!(st, 200, "{body}");
     assert_eq!(
         state(&body),
-        ("unavailable".into(), Some("connect".into()), "unavailable".into())
+        (
+            "unavailable".into(),
+            Some("connect".into()),
+            "unavailable".into()
+        )
     );
     assert_eq!(boxes(&body)["nextcloud-notes"]["active"], false);
     // A connection at a declared origin: offered.
