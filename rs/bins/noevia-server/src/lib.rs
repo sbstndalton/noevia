@@ -975,10 +975,12 @@ impl App {
             routing_mode: Arc::new(tokio::sync::Semaphore::new(4)),
             routing_default: Arc::new(tokio::sync::Semaphore::new(4)),
             export: Arc::new(tokio::sync::Semaphore::new(1)),
-            stats: config
-                .rust_stats
-                .as_ref()
-                .map(|engine| Arc::new(stats_routes::StatsLayer::new(Arc::clone(engine)))),
+            stats: config.rust_stats.as_ref().map(|engine| {
+                Arc::new(stats_routes::StatsLayer::new(Arc::clone(engine)).with_host(
+                    config.model_manager_scan.clone(),
+                    config.engine_containers.clone(),
+                ))
+            }),
             routing_files,
             extraction: tokio::runtime::Handle::try_current()
                 .ok()
