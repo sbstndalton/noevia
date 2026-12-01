@@ -20,15 +20,31 @@
 //! refuses it signed out, and owning it would add a second contract for no caller.
 //!
 //! The engine address is configuration (config.rs); nothing from the request reaches it.
+//!
+//! Host figures (sbstndalton/noevia#3417): the llama.cpp router reports no CPU, GPU or memory use,
+//! so for that kind `cpuPercent`, `gpuPercent`, `vramGb` and `memoryGb` come from the model
+//! manager's backend sampler (`MODEL_LOADER_URL` `GET /api/v1/backends`, the read the budget watch
+//! already makes), restricted to the main engine containers ([`host_from_backends`]). That read is
+//! bounded ([`HOST_TIMEOUT`]) and shared for [`HOST_TTL`], so the polls of every open page cost the
+//! model manager one read per [`HOST_TTL`]; without a model manager, or when it does not answer in
+//! time, the four fields are `null` as before.
 use crate::{identity, reply, App};
 use axum::{
     body::Body,
     http::{Method, Request, Response, StatusCode},
     response::IntoResponse,
 };
+use js_json::JValue;
+use server_stats::compose::Host;
 use server_stats::{Engine, Reply, SharedRead, STATS_TTL};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Semaphore;
+
+/// How long one model manager reading of the host figures is shared.
+pub const HOST_TTL: Duration = Duration::from_secs(10);
+/// The longest an answer waits for the host figures (the engine read runs alongside).
+pub const HOST_TIMEOUT: Duration = Duration::from_millis(1500);
 
 const ROUTE: &str = "/api/stats";
 
@@ -46,6 +62,86 @@ pub struct StatsLayer {
     invalidation_gate: Arc<Semaphore>,
     /// How many times the shared answer was dropped (tests read it through [`Self::drops`]).
     drops: std::sync::atomic::AtomicU64,
+    /// Where the llama.cpp kind's host figures come from (sbstndalton/noevia#3417).
+    host: Option<Arc<HostSource>>,
+}
+
+/// The model manager and which of its backends are the main engine.
+struct HostSource {
+    loader: crate::model_manager_scan::Loader,
+    containers: Vec<String>,
+    read: SharedRead<Host>,
+}
+
+impl HostSource {
+    async fn read(self: Arc<Self>) -> Host {
+        let me = Arc::clone(&self);
+        self.read
+            .get(move || async move {
+                match tokio::time::timeout(HOST_TIMEOUT, me.loader.backends()).await {
+                    Ok(Some(backends)) => host_from_backends(&backends, &me.containers),
+                    _ => Host::default(),
+                }
+            })
+            .await
+            .unwrap_or_default()
+    }
+}
+
+fn finite(v: &JValue) -> Option<f64> {
+    v.as_num().filter(|n| n.is_finite())
+}
+
+/// The host figures from a model manager `/api/v1/backends` list (sbstndalton/noevia#3417). Only the
+/// main engine's backends count: the ones `INFERENCE_ENGINE_CONTAINER` names, else the `llama`
+/// container naming rule (the budget watch's `is_engine_container`), and only those whose sample
+/// succeeded (`stats.ok`). CPU percent and memory are the containers' own (summed over them); GPU
+/// busy percent and GPU memory (VRAM plus the shared GTT an integrated GPU loads models into) are
+/// device-wide readings that every container on the device repeats, so the largest is taken, and
+/// only from a GPU sample the manager marks `measured`. A figure nothing reported stays `None`.
+pub fn host_from_backends(backends: &[JValue], containers: &[String]) -> Host {
+    let mut host = Host::default();
+    let add = |slot: &mut Option<f64>, v: Option<f64>| {
+        if let Some(v) = v {
+            *slot = Some(slot.unwrap_or(0.0) + v);
+        }
+    };
+    let max = |slot: &mut Option<f64>, v: Option<f64>| {
+        if let Some(v) = v {
+            *slot = Some(slot.map_or(v, |s| s.max(v)));
+        }
+    };
+    for b in backends {
+        let name = b.get("name").as_str().unwrap_or_default();
+        let stats = b.get("stats");
+        if name.is_empty()
+            || stats.get("ok").as_bool() != Some(true)
+            || !crate::model_maint::budget_watch::is_engine_container(name, containers)
+        {
+            continue;
+        }
+        let container = stats.get("container");
+        add(&mut host.cpu_percent, finite(container.get("cpu_pct")));
+        add(&mut host.memory_gb, finite(container.get("mem_used_gb")));
+        let gpu = stats.get("gpu");
+        if gpu.get("measured").as_bool() == Some(true) {
+            max(&mut host.gpu_percent, finite(gpu.get("util_pct")));
+            let vram = finite(gpu.get("vram_used_gb"));
+            let shared = finite(gpu.get("shared_used_gb"));
+            let used = match (vram, shared) {
+                (None, None) => None,
+                (v, s) => Some(v.unwrap_or(0.0) + s.unwrap_or(0.0)),
+            };
+            max(&mut host.vram_gb, used);
+        }
+    }
+    let round2 = |v: Option<f64>| v.map(|n| (n * 100.0).round() / 100.0);
+    Host {
+        cpu_percent: round2(host.cpu_percent),
+        gpu_percent: round2(host.gpu_percent),
+        vram_gb: round2(host.vram_gb),
+        memory_gb: round2(host.memory_gb),
+    }
 }
 
 impl StatsLayer {
@@ -56,14 +152,45 @@ impl StatsLayer {
             gate: Arc::new(Semaphore::new(GATE_PERMITS)),
             invalidation_gate: Arc::new(Semaphore::new(INVALIDATION_PERMITS)),
             drops: std::sync::atomic::AtomicU64::new(0),
+            host: None,
         }
+    }
+
+    /// The llama.cpp kind's host figures come from this model manager (none configured: they stay
+    /// `null`), from the backends `containers` names (empty: the naming rule).
+    #[must_use]
+    pub fn with_host(
+        mut self,
+        loader: crate::model_manager_scan::Loader,
+        containers: Vec<String>,
+    ) -> Self {
+        self.host = loader.configured().then(|| {
+            Arc::new(HostSource {
+                loader,
+                containers,
+                read: SharedRead::new(HOST_TTL),
+            })
+        });
+        self
     }
 
     /// The shared answer (or a fresh one when there is none in flight or still fresh).
     pub async fn answer(&self) -> Option<Arc<Reply>> {
         let engine = Arc::clone(&self.engine);
+        let host = self.host.clone();
         self.read
-            .get(move || async move { Arc::new(engine.read().await) })
+            .get(move || async move {
+                Arc::new(
+                    engine
+                        .read_with_host(async move {
+                            match host {
+                                Some(h) => h.read().await,
+                                None => Host::default(),
+                            }
+                        })
+                        .await,
+                )
+            })
             .await
     }
 
@@ -194,5 +321,75 @@ impl Invalidation {
         if passed {
             self.stats.clear();
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use js_json::wtf16;
+
+    fn backends(text: &str) -> Vec<JValue> {
+        match wtf16::parse(text).unwrap() {
+            JValue::Arr(items) => items,
+            _ => panic!("not an array"),
+        }
+    }
+
+    /// sbstndalton/noevia#3417: the engine containers' figures, from a synthetic backends list.
+    #[test]
+    fn host_figures_come_from_the_engine_backends_only() {
+        let list = backends(
+            r#"[
+            {"name":"syn-llama-1","stats":{"ok":true,"gpu":{"measured":true,"util_pct":37,"vram_used_gb":0.5,"shared_used_gb":11.25},"container":{"cpu_pct":140.5,"mem_used_gb":3.5}}},
+            {"name":"syn-llama-2","stats":{"ok":true,"gpu":{"measured":true,"util_pct":12,"vram_used_gb":0.5,"shared_used_gb":11.25},"container":{"cpu_pct":2,"mem_used_gb":0.25}}},
+            {"name":"syn-embed-1","stats":{"ok":true,"gpu":{"measured":true,"util_pct":99,"vram_used_gb":40},"container":{"cpu_pct":300,"mem_used_gb":30}}},
+            {"name":"syn-llama-3","stats":{"ok":false,"error":"x","gpu":null,"container":null}},
+            {"stats":{"ok":true,"container":{"cpu_pct":1000}}}
+        ]"#,
+        );
+        let host = host_from_backends(&list, &[]);
+        assert_eq!(
+            host,
+            Host {
+                cpu_percent: Some(142.5),
+                gpu_percent: Some(37.0),
+                vram_gb: Some(11.75),
+                memory_gb: Some(3.75),
+            }
+        );
+        // A configured name list replaces the naming rule.
+        let only = host_from_backends(&list, &["syn-llama-2".to_owned()]);
+        assert_eq!(only.cpu_percent, Some(2.0));
+        assert_eq!(only.memory_gb, Some(0.25));
+    }
+
+    #[test]
+    fn an_unmeasured_gpu_and_missing_figures_stay_null() {
+        // The manager marks a GPU it could not read (no sysfs profile) measured:false with zeros.
+        let list = backends(
+            r#"[{"name":"llama","stats":{"ok":true,"gpu":{"measured":false,"util_pct":0,"vram_used_gb":0},"container":{"cpu_pct":5.5,"mem_used_gb":"3"}}}]"#,
+        );
+        assert_eq!(
+            host_from_backends(&list, &[]),
+            Host {
+                cpu_percent: Some(5.5),
+                gpu_percent: None,
+                vram_gb: None,
+                memory_gb: None,
+            }
+        );
+        assert_eq!(host_from_backends(&[], &[]), Host::default());
+        assert_eq!(
+            host_from_backends(
+                &backends(
+                    r#"[{"name":"cowork-model-loader-1","stats":{"ok":true,"container":{"cpu_pct":9}}}]"#
+                ),
+                &[]
+            ),
+            Host::default(),
+            "only engine containers count"
+        );
     }
 }
