@@ -194,8 +194,9 @@ if (process.env.LEMONADE_API_KEY && !process.env.INFERENCE_API_KEY) console.warn
 const DEFAULT_PROVIDER_CAPABILITIES = require('./providers.cjs').engineCapabilities(MODEL_MANAGER_KIND);
 // Set once the chat vault mirror exists (below); until then there is nothing to nudge.
 let projectsChangedElsewhere = () => {};
-const workspaceStore = createWorkspaceStore(DATA_DIR, { id: DEFAULT_PROVIDER_ID, label: DEFAULT_PROVIDER_LABEL, baseUrl: INFERENCE_BASE, apiKey: INFERENCE_KEY, shared: true,
-  ...(DEFAULT_PROVIDER_CAPABILITIES ? { capabilities: DEFAULT_PROVIDER_CAPABILITIES } : {}) }, secretStore, { projectStore: PROJECT_STORE,
+const DEFAULT_PROVIDER_ROW = { id: DEFAULT_PROVIDER_ID, label: DEFAULT_PROVIDER_LABEL, baseUrl: INFERENCE_BASE, apiKey: INFERENCE_KEY, shared: true,
+  ...(DEFAULT_PROVIDER_CAPABILITIES ? { capabilities: DEFAULT_PROVIDER_CAPABILITIES } : {}) };
+const workspaceStore = createWorkspaceStore(DATA_DIR, DEFAULT_PROVIDER_ROW, secretStore, { projectStore: PROJECT_STORE,
   // The front seals a plaintext provider key itself (rust-provider-key-seal; off by default).
   frontKeySeal: process.env.NOEVIA_RUST_PROVIDER_KEY_SEAL === '1',
   // #1264: each store save is counted against the request that caused it (holdForStoreSaves).
@@ -443,6 +444,10 @@ const PROVIDERS = arrayProxy('providers');
 // The provider registry: lookup and request headers (providers.cjs). The files are the Rust front's.
 const providerRegistry = require('./providers.cjs').createProviderRegistry({ PROVIDERS, DEFAULT_PROVIDER_ID });
 const { getProvider, providerHeaders } = providerRegistry;
+// #2899: the default row without a workspace. The workspace store puts this row first and drops any shared or account row
+// with its id (workspace.cjs loadShared/mergeProviders), so getProvider(DEFAULT_PROVIDER_ID) is always this row. The chat
+// brain builder runs from the front's loopback call, outside any request scope, where the workspace-bound registry throws.
+const engineRegistry = require('./providers.cjs').createProviderRegistry({ PROVIDERS: [{ ...DEFAULT_PROVIDER_ROW }], DEFAULT_PROVIDER_ID });
 
 const FREE_CHATS = arrayProxy('freeChats');
 
@@ -918,7 +923,7 @@ const chatBrains = chatBrainLib.createBrainRunner({
   builder: chatBrainLib.createBrainBuilder({
     enabled: () => features.enabled('framingReasoner') && features.enabled('chatFraming'),
     model: () => framingSettings.get().framingReasonerModel,
-    complete: require('./framing-reasoner.cjs').createEngineCompletion({ getProvider, providerHeaders, providerId: DEFAULT_PROVIDER_ID, fetch: (...a) => fetch(...a) }),
+    complete: require('./framing-reasoner.cjs').createEngineCompletion({ getProvider: engineRegistry.getProvider, providerHeaders: engineRegistry.providerHeaders, providerId: DEFAULT_PROVIDER_ID, fetch: (...a) => fetch(...a) }),
     admit: async (model, { answerModel, answerIsLocal }) => require('./framing-reasoner.cjs').admitReasoner({ model, answerModel, answerIsLocal,
       keep: await require('./rerank-settings.cjs').withSettings(() => require('./llamacpp-manager.cjs').keepAlongside()), loadRefusal: typeof modelManager.loadRefusal === 'function' ? modelManager.loadRefusal : null }),
     loadedModel: () => lastLoadedModel(),
