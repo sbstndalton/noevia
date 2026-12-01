@@ -474,6 +474,27 @@ printf '%s\n' "  // kinds: require('./rust-project-storage.cjs').CORE_KINDS," > 
 reset
 run STUB_FEATURES="$BASE_FEATURES rust-project-storage" >/dev/null 2>"$work/err"; rc=$?
 check "a direct storage require only in a comment is no split (native front refused)" '[ $rc -eq 2 ] && grep -q "project storage write ownership mismatch" "$work/err" && [ ! -s "$work/log" ]'
+# #2436: the boot-time check reads the code as the release assembler does: a require inside a string or a block comment that
+# starts mid-line is no require, so such a Core does not pair with a native front.
+for storage_fake in 'const keep = /* require('"'"'./rust-project-storage.cjs'"'"') */ 1;' 'const note = "require('"'"'./rust-project-storage.cjs'"'"')";' 'const note = `require('"'"'./rust-project-storage.cjs'"'"')`;' "const x = 1; // require('./rust-project-storage.cjs')"; do
+  printf '%s\n' "$storage_fake" > "$work/server/index.cjs"
+  reset
+  run STUB_FEATURES="$BASE_FEATURES rust-project-storage" >/dev/null 2>"$work/err"; rc=$?
+  check "a storage require that is only text (${storage_fake:0:34}...) is no split (native front refused)" '[ $rc -eq 2 ] && grep -q "project storage write ownership mismatch" "$work/err" && [ ! -s "$work/log" ]'
+  reset; touch "$work/die-front"
+  run >/dev/null 2>"$work/err"; rc=$?
+  check "a storage require that is only text (${storage_fake:0:34}...) leaves an old pair that still starts" '[ $rc -eq 3 ] && grep -q "^front " "$work/log" && grep -q "^node " "$work/log"'
+done
+printf '%s\n' "const real = /* before */ require('./rust-project-storage.cjs'); // after" > "$work/server/index.cjs"
+reset; touch "$work/die-front"
+run STUB_FEATURES="$BASE_FEATURES rust-project-storage" >/dev/null 2>"$work/err"; rc=$?
+check "a real storage require with comments around it pairs with the native front" '[ $rc -eq 3 ] && grep -q "^front " "$work/log" && grep -q "^node " "$work/log"'
+printf '%s\n' "const broken = require('./rust-project-storage.cjs'" "const s = \`unterminated" > "$work/server/index.cjs"
+reset
+run >/dev/null 2>"$work/err"; rc=$?
+check "an index.cjs the tokenizer cannot read refuses before launch (never an old pair by accident)" '[ $rc -eq 2 ] && grep -q "project storage write ownership" "$work/err" && [ ! -s "$work/log" ]'
+# The strict require reader is one function in two places: release assembly and this entrypoint.
+check "core_requires in build/web-supervisor.sh is the release assembler's" '[ -n "$(sed -n "/^core_requires() {/,/^}/p" "$sup")" ] && [ "$(sed -n "/^core_requires() {/,/^}/p" "$sup")" = "$(sed -n "/^core_requires() {/,/^}/p" "$here/assemble-release.sh")" ]'
 rm -f "$work/server/index.cjs"
 # Project file delete ownership (sbstndalton/noevia#2191 round 3) must agree in both directions.
 printf '%s\n' "  if (require('./rust-project-files.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;" > "$work/server/index.cjs"
