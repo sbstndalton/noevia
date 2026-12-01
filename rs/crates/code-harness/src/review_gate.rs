@@ -43,7 +43,7 @@ use code_pipeline::driver::{Deadline, Session, Signal};
 use code_pipeline::review::{review_pin_code, REVIEW_ACTION, REVIEW_CANCELLED_BEFORE};
 use code_pipeline::review::{review_timeout_reason, DEFAULT_DEADLINE_MS};
 use code_pipeline::sessions::{review_in_session, verdict_value};
-use code_pipeline::{Finding, RoleFail, Verdict};
+use code_pipeline::{Finding, RoleFail, Verdict, MAX_FINDINGS};
 use js_json::{to_js_string, wtf16, JValue};
 use std::sync::Arc;
 
@@ -412,14 +412,7 @@ impl Gate<'_> {
         let outcome = match outcome {
             Ok((mut verdict, corrected)) => {
                 if let Some(message) = unverified_run(asked, commands, failed, self.capabilities) {
-                    verdict.findings.push(Finding {
-                        severity: "major",
-                        file: None,
-                        message: message.encode_utf16().collect(),
-                    });
-                    if verdict.verdict == "approve" {
-                        verdict.verdict = "request_changes";
-                    }
+                    add_unverified_finding(&mut verdict, &message);
                     (self.log)(vec![
                         ("event", s("code.review_unverified_run")),
                         ("commands", JValue::Num(commands as f64)),
@@ -518,5 +511,91 @@ impl Gate<'_> {
             ]),
         );
         Ok(JValue::Obj(out))
+    }
+}
+
+/// Adds the "not verified by running it" finding and turns `approve` into `request_changes`.
+/// A verdict holds at most `MAX_FINDINGS` findings (a stored review with more does not read back),
+/// so when the reviewer already returned that many, the least severe one (the last of the lowest
+/// severity) makes room for this one.
+fn add_unverified_finding(verdict: &mut Verdict, message: &str) {
+    if verdict.findings.len() >= MAX_FINDINGS {
+        let rank = |s: &str| match s {
+            "blocker" => 0,
+            "major" => 1,
+            "minor" => 2,
+            _ => 3,
+        };
+        // `max_by_key` keeps the last of equal keys: the last of the least severe findings.
+        if let Some(worst) = verdict
+            .findings
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, f)| rank(f.severity))
+            .map(|(i, _)| i)
+        {
+            verdict.findings.remove(worst);
+        }
+        verdict.findings.truncate(MAX_FINDINGS - 1);
+    }
+    verdict.findings.push(Finding {
+        severity: "major",
+        file: None,
+        message: message.encode_utf16().collect(),
+    });
+    if verdict.verdict == "approve" {
+        verdict.verdict = "request_changes";
+    }
+}
+
+#[cfg(test)]
+mod unverified_tests {
+    use super::*;
+
+    fn finding(severity: &'static str, m: &str) -> Finding {
+        Finding {
+            severity,
+            file: None,
+            message: m.encode_utf16().collect(),
+        }
+    }
+
+    #[test]
+    fn a_full_verdict_stays_within_the_limit_and_drops_the_least_severe_finding() {
+        let mut findings: Vec<Finding> = (0..MAX_FINDINGS - 1)
+            .map(|i| finding("major", &format!("m{i}")))
+            .collect();
+        findings.insert(3, finding("note", "the note"));
+        let mut verdict = Verdict {
+            verdict: "approve",
+            summary: "ok".encode_utf16().collect(),
+            findings,
+        };
+        assert_eq!(verdict.findings.len(), MAX_FINDINGS);
+        add_unverified_finding(&mut verdict, "not verified by running it");
+        assert_eq!(verdict.findings.len(), MAX_FINDINGS);
+        assert_eq!(verdict.verdict, "request_changes");
+        let texts: Vec<String> = verdict
+            .findings
+            .iter()
+            .map(|f| String::from_utf16_lossy(&f.message))
+            .collect();
+        assert!(!texts.iter().any(|t| t == "the note"), "{texts:?}");
+        assert_eq!(
+            texts.last().map(String::as_str),
+            Some("not verified by running it")
+        );
+    }
+
+    #[test]
+    fn a_short_verdict_keeps_every_finding() {
+        let mut verdict = Verdict {
+            verdict: "approve",
+            summary: Vec::new(),
+            findings: vec![finding("minor", "a")],
+        };
+        add_unverified_finding(&mut verdict, "x");
+        assert_eq!(verdict.findings.len(), 2);
+        assert_eq!(verdict.verdict, "request_changes");
     }
 }
