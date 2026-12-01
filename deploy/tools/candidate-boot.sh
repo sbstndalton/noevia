@@ -31,10 +31,11 @@ case "$front" in
   *) echo "candidate-boot: CANDIDATE_FRONT must be rust" >&2; exit 2 ;;
 esac
 wait_s="${CANDIDATE_WAIT_SECONDS:-120}"
-if [[ ! "$wait_s" =~ ^[0-9]+$ ]]; then
+if [[ ! "$wait_s" =~ ^[0-9]{1,6}$ ]]; then
   echo "candidate-boot: CANDIDATE_WAIT_SECONDS must be a whole number of seconds" >&2
   exit 2
 fi
+wait_s=$((10#$wait_s)) # decimal: a leading zero is not octal (#2926)
 
 egress_image="${CANDIDATE_EGRESS_IMAGE:-}"
 if [ -z "$egress_image" ] && [ "${CANDIDATE_EGRESS:-}" != off ]; then

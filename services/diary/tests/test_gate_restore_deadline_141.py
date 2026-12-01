@@ -282,3 +282,43 @@ def test_a_cut_restore_blocks_the_area_and_never_scores_as_pass(serve, monkeypat
     # B: judging every answer row "pass" still cannot turn the area into a pass.
     (area.dir / "answers.jsonl").write_text(json.dumps({"id": "semantic:Q1#0"}) + "\n")
     assert score.area_status(result, area.dir, {"semantic:Q1#0": {"verdict": "pass"}}) == "blocked"
+
+
+# ---------------- services#161: behaviour with module defaults only; timing in restore.jsonl ----------------
+
+def test_a_full_restore_against_a_hanging_server_ends_at_the_module_default_deadline(serve, monkeypatch):
+    """Only the module constants are patched (small): no deadline keyword, no new names. A regression shows as a
+    behaviour failure (the restore overruns or reports ok), never as a missing-name error."""
+    monkeypatch.setattr(g, "RESTORE_WRITE_DEADLINE_S", 0.6)
+    monkeypatch.setattr(g, "SETTLE_TIMEOUT_S", 0.6)
+    c = serve(Diary(_dirty(2), mode="hang"), client_timeout=5.0)
+    t0 = time.monotonic()
+    report = harness.restore_baseline(c, "u", {"files": BASE, "chunks": None}, {}, None)
+    assert time.monotonic() - t0 < 0.6 + 0.6 + 2 * SLACK
+    assert report["ok"] is False and report["matches"] is False
+
+
+def test_the_restore_report_records_elapsed_time_and_call_count(serve):
+    d = Diary({**_dirty(2), "Notes/new.md": "x"}, put_delay=0.1, delete_delay=0.1)
+    report = g.restore(serve(d), "u", BASE, deadline_s=5.0)
+    assert report["ok"] is True
+    assert 0.2 <= report["elapsed_s"] < 5.0  # two PUTs and one delete took at least 0.3 s of server time
+    # listing (1) + stat and delete of the new file (2) + a read of every baseline file (5) + two PUTs (2)
+    assert report["calls"] == 10
+
+
+def test_a_cut_restore_still_records_its_timing(serve):
+    report = g.restore(serve(Diary(_dirty(1), put_delay=4.0)), "u", BASE, deadline_s=0.5)
+    assert report["deadline_hit"] is True and report["calls"] >= 2
+    assert 0.4 <= report["elapsed_s"] < 0.5 + SLACK
+
+
+def test_the_restore_row_in_restore_jsonl_carries_elapsed_s_and_calls(serve, monkeypatch):
+    monkeypatch.setattr(harness, "ask", lambda *a, **k: {"status": 200, "answer": "a", "ms": 1, "decision": None,
+                                                         "xid": None, "trace": None})
+    logged = []
+    q = {"id": "Q1", "clock": "2030-03-07T12:00:00Z"}
+    stop = harness.run_turns(serve(Diary(_dirty(1))), "u", q, [(q["id"], q)], {}, None, {}, {"files": BASE, "chunks": None},
+                             lambda *a: None, logged.append)
+    assert stop is None
+    assert logged[0]["calls"] >= 1 and isinstance(logged[0]["elapsed_s"], float)

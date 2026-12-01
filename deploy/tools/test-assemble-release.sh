@@ -6105,6 +6105,13 @@ check "auto-roles write: a native front refuses the old writer" 'refused "auto-r
 cp "$work/feature-lib.saved" "$rz/bins/noevia-server/src/lib.rs"
 close_try roles-write-old-old
 check "auto-roles write: historic old/old still assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+# #2428: with no write marker on either side (and no read capability), a routes.toml that gives PUT /api/auto-roles
+# to Rust against a Node-owned Core is still refused: Core would keep writing roles that the front answers.
+for roles_methods in 'methods = ["GET", "PUT"]' 'methods = ["PUT"]' ''; do
+  close_methods="$roles_methods"
+  close_try roles-write-old-old-put
+  check "auto-roles write: old/old with a routes.toml that gives PUT to Rust is refused (${roles_methods:-all methods})" 'refused "auto-roles write ownership pairing"'
+done
 close_methods='methods = ["GET", "PUT"]'
 for malformed in absent unknown duplicate comment template invalid; do
   for front in old new; do

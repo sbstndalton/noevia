@@ -2945,14 +2945,47 @@ auto_roles_rs_owner() {
       }
       code += c; i++;
     }
-    // No decoded literal (ordinary, raw or byte) mentions auto-roles: this guard has nothing
-    // to prove, so other capability guards report their own FEATURES shapes. A split marker
-    // still cannot hand PUT to Rust: get_only_pair then requires GET-only ownership.
-    if (!strs.some(s => s.v.includes("auto-roles"))) out("none");
+    // No decoded literal (ordinary, raw or byte) names the write marker (or a variant of it,
+    // "rust-auto-roles-..."): this guard has nothing to prove, so other capability guards report
+    // their own FEATURES shapes. The read capability "rust-auto-roles" alone is not the marker
+    // (#2428): a file with it and a byte, raw or concat lease marker is left to the lease
+    // guard to refuse. A split marker still cannot hand PUT to Rust: the check after the pairing refuses
+    // a routes.toml that gives PUT to Rust without the writer pair, and get_only_pair requires
+    // GET-only ownership.
+    if (!strs.some(s => s.v.includes("rust-auto-roles-"))) out("none");
     const head = /pub\s+const\s+FEATURES\s*:\s*&\s*\[\s*&\s*str\s*\]\s*=\s*&\s*\[/g;
     const decls = [...code.matchAll(head)];
     if (decls.length > 1) out("invalid");
     if (!decls.length) out("none");
+    // #2816 (as discovery_rs_version, Row J review P2): the declaration itself must be unconditional and at the crate root of lib.rs:
+    // no attribute of its own (cfg or any other), not inside a module, function, block or macro body
+    // (depth 0), and no crate-level cfg attribute. A scope that cannot be proven this way is invalid.
+    if (/#!\s*\[\s*cfg/.test(code)) out("invalid"); // cfg and cfg_attr at crate level
+    const before = code.slice(0, decls[0].index);
+    let scope = 0;
+    for (const ch of before) {
+      if (ch === "(" || ch === "[" || ch === "{") scope++;
+      else if (ch === ")" || ch === "]" || ch === "}") scope--;
+    }
+    if (scope !== 0) out("invalid");
+    let lead = before.slice(Math.max(before.lastIndexOf(";"), before.lastIndexOf("}")) + 1).trim();
+    // Delta review P3: crate inner attributes (#![...], balanced, never cfg/cfg_attr, refused above)
+    // apply to the crate, not to the declaration, so they may precede it. An outer #[...] may not.
+    while (lead.startsWith("#")) {
+      const bang = lead.slice(1).trimStart();
+      if (!bang.startsWith("!")) out("invalid");
+      const open = bang.slice(1).trimStart();
+      if (!open.startsWith("[")) out("invalid");
+      let d = 0, end = -1;
+      for (let j = 0; j < open.length; j++) {
+        if (open[j] === "[" || open[j] === "(" || open[j] === "{") d++;
+        else if (open[j] === "]" || open[j] === ")" || open[j] === "}") { d--; if (d === 0) { end = j; break; } }
+      }
+      if (end < 0) out("invalid");
+      if (/^\[\s*cfg/.test(open)) out("invalid");
+      lead = open.slice(end + 1).trim();
+    }
+    if (lead !== "") out("invalid");
     const body = code.slice(decls[0].index + decls[0][0].length);
     // Split the array at depth-0 commas, balancing (), [] and {} so attributes and nested
     // expressions stay inside their element.
@@ -3043,6 +3076,20 @@ get_only_pair() {
 }
 get_only_pair rust-health.cjs rust-health "health check" /api/health
 get_only_pair rust-auto-roles.cjs rust-auto-roles "auto-roles read" /api/auto-roles
+# #2428: without the writer pair (Core keeps the roles writer), routes.toml must not give PUT /api/auto-roles to
+# Rust, whatever the read capability says: the read pair above compares the route only when the capability is
+# there, so with no capability (or no write marker) a Rust-owned PUT would otherwise go unseen.
+if [ "$auto_roles_write_owner" != rust ] && [ -f "$tree/rs/contracts/http/routes.toml" ]; then
+  ar_put_table="$(routes_toml "$tree/rs/contracts/http/routes.toml" 2>/dev/null)" || ar_put_table=""
+  if awk -F'\t' '
+    $1 == "/api/auto-roles" && $2 == "rust" {
+      if ($4 == "-") hit = 1
+      n = split($4, m, /[^A-Z]+/); for (i = 1; i <= n; i++) if (m[i] == "PUT") hit = 1
+    }
+    END { exit(hit ? 0 : 1) }' <<<"$ar_put_table"; then
+    die "auto-roles write ownership pairing: routes.toml gives PUT /api/auto-roles to Rust but Core still carries the roles writer"
+  fi
+fi
 get_only_pair rust-workspace.cjs rust-workspace "workspace list" /api/workspace
 # The chat search (#1450) and one chat's Markdown download (#1471), each its own pair of Core refusal
 # (server/rust-chat-search.cjs, rust-chat-export.cjs) and front capability, exactly the GET Rust's. A paired
