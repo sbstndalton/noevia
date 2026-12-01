@@ -692,7 +692,9 @@ async fn load_full_catalogue(app: &Arc<App>) -> Option<FullCatalogue> {
         boxes,
         writes,
         oauth_ids,
-        nextcloud_origins: handle.map(|h| h.nextcloud_origins.clone()).unwrap_or_default(),
+        nextcloud_origins: handle
+            .map(|h| h.nextcloud_origins.clone())
+            .unwrap_or_default(),
     })
 }
 
@@ -2997,7 +2999,11 @@ mod toolbox_ready_tests {
     #[test]
     fn a_box_on_an_oauth_server_is_not_ready_without_a_sign_in_rule_pass() {
         let oauth = vec!["files-oauth".to_string()];
-        assert!(!toolbox_ready(&tb("mcp", Some("files-oauth")), &oauth, true));
+        assert!(!toolbox_ready(
+            &tb("mcp", Some("files-oauth")),
+            &oauth,
+            true
+        ));
         assert!(toolbox_ready(&tb("builtin", None), &oauth, false));
     }
 }

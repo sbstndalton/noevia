@@ -18,7 +18,10 @@ fn function(name: &str) -> JValue {
             JValue::obj([
                 ("name", JValue::from(name)),
                 ("description", JValue::from("Synthetic tool.")),
-                ("parameters", JValue::obj([("type", JValue::from("object"))])),
+                (
+                    "parameters",
+                    JValue::obj([("type", JValue::from("object"))]),
+                ),
             ]),
         ),
     ])
