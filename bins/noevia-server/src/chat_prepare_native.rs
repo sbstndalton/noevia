@@ -175,6 +175,9 @@ pub struct CatalogueRow {
     pub loaded: bool,
     /// The router reports the model failed to load (#3505: never a stand-in for a gone role).
     pub failed: bool,
+    /// The folder scan holds no file for this preset (core `missingFile`): it serves nothing, so a
+    /// chat that named it falls back to Auto like one that named an unserved model.
+    pub missing_file: bool,
     pub long_variant: Option<String>,
     pub long_loaded: bool,
 }
@@ -202,6 +205,9 @@ impl EngineCatalogue {
                     ];
                     if r.failed && !r.loaded {
                         fields.push(("failed".to_string(), JValue::Bool(true)));
+                    }
+                    if r.missing_file {
+                        fields.push(("missingFile".to_string(), JValue::Bool(true)));
                     }
                     if let Some(lv) = &r.long_variant {
                         fields.push(("longVariant".to_string(), JValue::Str(lv.clone())));
@@ -233,7 +239,16 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
         return None;
     }
     let listing = sizing.listing().await;
-    crate::model_state_routes::data_rows(&listing)?;
+    let raw_rows = crate::model_state_routes::data_rows(&listing)?;
+    // `missingFile` needs the model manager's folder scan and the sidecar model names. Without a
+    // loader, a scan, a data dir or readable sidecar settings nothing is reported missing (as before).
+    let scan = crate::model_state_routes::native_folder_scan(app, raw_rows).await;
+    let sidecars = match (&scan, app.config.data_dir.as_deref()) {
+        (Some(_), Some(dir)) => crate::auto_roles_routes::sidecar_names_native(app, dir).ok(),
+        _ => None,
+    };
+    let scan = scan.filter(|_| sidecars.is_some());
+    let sidecars = sidecars.unwrap_or_default();
     let cat = tokio::task::spawn_blocking(move || {
         let raw = crate::model_state_routes::data_rows(&listing)?;
         let rows: Vec<_> = raw
@@ -243,6 +258,7 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
         let presets = sizing
             .presets_path()
             .and_then(|p| crate::model_sizing::read_presets(p).ok());
+        let section_roles = crate::model_kind::roles_beside(sizing.presets_path());
         let pairs = crate::model_state_routes::long_pairs(raw, presets.as_ref());
         let long_of: HashSet<&str> = pairs.iter().map(|(l, _)| l.as_str()).collect();
         let long_for: HashMap<&str, &str> = pairs
@@ -276,8 +292,16 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
             let long_loaded = long_variant
                 .as_deref()
                 .is_some_and(|lv| router_loaded.contains(lv));
+            let missing_file = crate::model_state_routes::row_missing_file(
+                row,
+                &id,
+                scan.as_deref(),
+                &section_roles,
+                &sidecars,
+            );
             out.push(CatalogueRow {
                 failed: crate::model_state_routes::router_failed(row),
+                missing_file,
                 name: id,
                 labels,
                 loaded,
@@ -2804,12 +2828,18 @@ fn non_chat_model_refusal(
     {
         return None;
     }
-    Some(json_error(
-        StatusCode::CONFLICT,
-        &format!(
-            "{model} is an embedding, reranking or routing model and cannot answer chat messages — pick a chat model in the model popup."
+    // Same body shape as core's 409 `{ error, code }` (the Node path and #3553 carry the code).
+    let body = wtf16::stringify(&JValue::obj([
+        (
+            "error",
+            JValue::Str(format!(
+                "{model} is an embedding, reranking or routing model and cannot answer chat messages — pick a chat model in the model popup."
+            )),
         ),
-    ))
+        ("code", JValue::from(chat_model::NOT_CHAT_CODE)),
+    ]))
+    .unwrap_or_else(|| "{\"error\":\"Request failed\"}".to_owned());
+    Some(reply::json_text(StatusCode::CONFLICT, body, true))
 }
 
 /// What [`substitute_gone_roles`] found.

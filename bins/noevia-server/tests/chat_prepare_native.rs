@@ -3035,7 +3035,10 @@ async fn per_chat_model_with_a_missing_file_falls_back_to_auto_with_a_note() {
         true,
         true,
         true,
-        &[(PER_CHAT_FLAG.0, PER_CHAT_FLAG.1), ("MODEL_LOADER_URL", url.as_str())],
+        &[
+            (PER_CHAT_FLAG.0, PER_CHAT_FLAG.1),
+            ("MODEL_LOADER_URL", url.as_str()),
+        ],
     )
     .await;
     {
@@ -3081,7 +3084,13 @@ async fn the_not_a_chat_model_409_carries_its_code() {
     assert_eq!(st, 409, "{body}");
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["code"], "chat_model_not_chat", "{body}");
-    assert!(v["error"].as_str().unwrap().starts_with("nomic-embed-text is an embedding"), "{body}");
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("nomic-embed-text is an embedding"),
+        "{body}"
+    );
     std::fs::write(
         on.user_dir.join(server_projects::store::PROJECTS_FILE),
         r#"{"projects":[{"id":"pe","name":"E","routing":"manual","model":"nomic-embed-text","files":[]}]}"#,
