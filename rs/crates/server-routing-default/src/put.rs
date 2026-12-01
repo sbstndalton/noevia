@@ -161,7 +161,7 @@ fn units(s: &str) -> Vec<String> {
 pub struct NotAProject;
 
 /// core's `diaryExtras.internalProject`: the Diary's extras project, a chat's attachments project and a
-/// coworker's backing project. They are never listed to the person.
+/// specialist's backing project. They are never listed to the person.
 fn internal_project(project: &JValue) -> bool {
     project.get("id").as_str().is_some_and(|id| {
         id == "cowork-diary-extras"

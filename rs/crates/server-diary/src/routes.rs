@@ -814,7 +814,7 @@ impl Diary {
                 "/api/diary/file"
             };
             (self.log)(&format!(
-                "[diary] forwarding X-Cowork-Storage-Retry: 1 ({method} {shown}, user {})",
+                "[diary] forwarding an explicit storage retry ({method} {shown}, user {})",
                 ctx.identity.user.id
             ));
         }
