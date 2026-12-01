@@ -521,7 +521,8 @@ function createChatGptOAuth({ db, broker, signal = () => '', fetchImpl = (...arg
       if (r.headers.get('x-noevia-provider-message') === '1') return r;
       if (!r.ok || !r.body) {
         const text = (await readCappedText(r, 64 * 1024).catch(() => ({ text: '' }))).text;
-        return errorResponse(r.status || 502, upstreamMessage(text, r.status));
+        // #2714: a Response cannot carry a body with a null-body status, so those answer 502.
+        return errorResponse([204, 205, 304].includes(r.status) ? 502 : r.status || 502, upstreamMessage(text, r.status));
       }
       if (wantsStream) {
         const parts = chatParts(r.body);
