@@ -470,10 +470,7 @@ async fn the_list_joins_drive_with_nextcloud_from_the_storage_connection_the_ori
         (n["state"].clone(), n["account"].clone()),
         (json!("error"), json!("bea"))
     );
-    assert!(n["message"]
-        .as_str()
-        .unwrap()
-        .contains("allowed list"));
+    assert!(n["message"].as_str().unwrap().contains("allowed list"));
     // A credential no key opens, a local connection and a connection without a user name are not connected.
     storage(
         &db,
