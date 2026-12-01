@@ -38,7 +38,7 @@ pub const STALE_TEMP_AGE: Duration = Duration::from_secs(3600);
 pub const LOCK_FILE: &str = ".noevia-graph.lock";
 
 /// The two graph sub-folders the writer touches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Folder {
     Pages,
     Journals,
@@ -156,7 +156,8 @@ impl Root {
         Ok(GraphLock { _file: f })
     }
 
-    /// Remove temp files of crashed writes (older than [`STALE_TEMP_AGE`]). Best effort: a
+    /// Remove temp files of crashed writes (older than [`STALE_TEMP_AGE`], or at any age when
+    /// hard-linked to a published page). Best effort: a
     /// missing or unusable folder is skipped, and nothing but such temp files is touched.
     pub fn clean_stale_temps(&self) {
         let now = SystemTime::now();
@@ -181,7 +182,9 @@ impl Root {
                     .ok()
                     .and_then(|t| now.duration_since(t).ok())
                     .is_some_and(|age| age > STALE_TEMP_AGE);
-                if m.is_file() && stale {
+                // A temp file with a second name is a publish whose cleanup failed: the other
+                // name is the real page, and every read refuses it while the temp name stays.
+                if m.is_file() && (stale || hard_linked(&m)) {
                     let _ = fs::remove_file(&p);
                 }
             }
@@ -191,11 +194,22 @@ impl Root {
     /// The sub-folder, created when missing; refused when it is a symlink, not a directory, or
     /// resolves outside the root.
     pub fn folder(&self, f: Folder) -> Result<PathBuf, GraphError> {
+        self.folder_in(f, true)?.ok_or(GraphError::NotADirectory)
+    }
+
+    /// The sub-folder, never created: `None` when it does not exist (same refusals as
+    /// [`Root::folder`]). The read-only reader uses this, so a read never writes.
+    pub(crate) fn folder_existing(&self, f: Folder) -> Result<Option<PathBuf>, GraphError> {
+        self.folder_in(f, false)
+    }
+
+    fn folder_in(&self, f: Folder, create: bool) -> Result<Option<PathBuf>, GraphError> {
         let p = self.root.join(f.as_str());
         match fs::symlink_metadata(&p) {
             Ok(m) if m.file_type().is_symlink() => return Err(GraphError::PathEscape),
             Ok(m) if !m.is_dir() => return Err(GraphError::NotADirectory),
             Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !create => return Ok(None),
             Err(e) if e.kind() == io::ErrorKind::NotFound => match fs::create_dir(&p) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -204,7 +218,7 @@ impl Root {
             Err(e) => return Err(io_err(&e)),
         }
         self.check_inside(&p)?;
-        Ok(p)
+        Ok(Some(p))
     }
 
     fn check_inside(&self, dir: &Path) -> Result<(), GraphError> {
@@ -226,6 +240,19 @@ impl Root {
     pub fn resolve(&self, rel: &str) -> Result<PathBuf, GraphError> {
         let (folder, stem) = parse_rel(rel)?;
         let dir = self.folder(folder)?;
+        Self::checked_file(&dir, stem)
+    }
+
+    /// [`Root::resolve`] that never creates the folder: `None` when it does not exist.
+    pub(crate) fn resolve_existing(&self, rel: &str) -> Result<Option<PathBuf>, GraphError> {
+        let (folder, stem) = parse_rel(rel)?;
+        match self.folder_existing(folder)? {
+            Some(dir) => Self::checked_file(&dir, stem).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    fn checked_file(dir: &Path, stem: &str) -> Result<PathBuf, GraphError> {
         let p = dir.join(format!("{stem}.md"));
         match fs::symlink_metadata(&p) {
             Ok(m) if m.file_type().is_symlink() => Err(GraphError::PathEscape),
@@ -289,6 +316,64 @@ impl Root {
             buf.truncate(keep);
         }
         Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+    }
+
+    /// The first `max` bytes of the file as strict UTF-8 (cut after the last whole line when
+    /// the file is longer), without ever creating a folder; `None` when the file or its folder
+    /// is absent. A file over `max_file` bytes is refused ([`GraphError::PageTooLarge`]) and a
+    /// file that is not UTF-8 too ([`GraphError::NotUtf8`]). Used by the read-only reader.
+    pub(crate) fn read_prefix(
+        &self,
+        rel: &str,
+        max: usize,
+        max_file: u64,
+    ) -> Result<Option<Prefix>, GraphError> {
+        let Some(p) = self.resolve_existing(rel)? else {
+            return Ok(None);
+        };
+        let Some((f, m)) = self.open_existing(&p)? else {
+            return Ok(None);
+        };
+        if m.len() > max_file {
+            return Err(GraphError::PageTooLarge);
+        }
+        let mut buf = Vec::with_capacity(max.min(64 * 1024));
+        f.take(max as u64)
+            .read_to_end(&mut buf)
+            .map_err(|e| io_err(&e))?;
+        if m.len() > buf.len() as u64 {
+            let keep = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+            buf.truncate(keep);
+        }
+        let text = String::from_utf8(buf).map_err(|_| GraphError::NotUtf8)?;
+        Ok(Some(Prefix { text }))
+    }
+
+    /// Like [`Root::stems`] for a reader: never creates the folder (missing: empty), and skips
+    /// an entry it cannot list instead of failing.
+    pub(crate) fn stems_existing(
+        &self,
+        f: Folder,
+    ) -> Result<BTreeMap<String, Vec<String>>, GraphError> {
+        let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let Some(dir) = self.folder_existing(f)? else {
+            return Ok(out);
+        };
+        for e in fs::read_dir(&dir).map_err(|e| io_err(&e))?.flatten() {
+            let name = e.file_name();
+            let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".md")) else {
+                continue;
+            };
+            if names::valid_stem(stem) {
+                out.entry(stem.to_lowercase())
+                    .or_default()
+                    .push(stem.to_string());
+            }
+        }
+        for v in out.values_mut() {
+            v.sort();
+        }
+        Ok(out)
     }
 
     /// Every `*.md` stem in the folder (temp and invalid names skipped; any file type, so a
@@ -379,7 +464,7 @@ impl Root {
         })();
         match result {
             Ok(Placed::Moved) => {}
-            Ok(Placed::Linked) => fs::remove_file(&tmp).map_err(|e| io_err(&e))?,
+            Ok(Placed::Linked) => finish_link(&tmp, &target, &|p| fs::remove_file(p))?,
             Err(e) => {
                 let _ = fs::remove_file(&tmp);
                 return Err(e);
@@ -397,13 +482,19 @@ impl Root {
             return Err(GraphError::Conflict);
         }
         match link_new(&src, &dst) {
-            Ok(Placed::Linked) => fs::remove_file(&src).map_err(|e| io_err(&e))?,
+            Ok(Placed::Linked) => finish_link(&src, &dst, &|p| fs::remove_file(p))?,
             Ok(Placed::Moved) => {}
             Err(GraphError::Conflict) => return Err(GraphError::NameTaken),
             Err(e) => return Err(e),
         }
         sync_dir(dst.parent().ok_or(GraphError::PathEscape)?)
     }
+}
+
+/// The start of a file, for a reader.
+#[derive(Debug)]
+pub(crate) struct Prefix {
+    pub text: String,
 }
 
 /// How [`link_new`] placed the file.
@@ -435,6 +526,37 @@ fn link_new(src: &Path, dst: &Path) -> Result<Placed, GraphError> {
         }
         Err(e) => Err(io_err(&e)),
     }
+}
+
+/// Attempts at removing the source name after a hard link.
+const UNLINK_ATTEMPTS: usize = 3;
+
+/// Finish a [`link_new`] that returned [`Placed::Linked`]: remove the source name (`remove`,
+/// retried; an already missing source counts as removed). The file must not be left under two
+/// names, because every read refuses a hard-linked file and the page would be taken for lost
+/// (and written again as a duplicate). So when the source cannot be removed, the destination
+/// link (ours, checked by device and inode) is removed again, which leaves the source as it was
+/// and the destination absent, and the error is returned; a temp name left that way is removed
+/// on the next [`Root::clean_stale_temps`].
+fn finish_link(
+    src: &Path,
+    dst: &Path,
+    remove: &dyn Fn(&Path) -> io::Result<()>,
+) -> Result<(), GraphError> {
+    let mut last = None;
+    for _ in 0..UNLINK_ATTEMPTS {
+        match remove(src) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+    }
+    if let (Ok(a), Ok(b)) = (fs::symlink_metadata(src), fs::symlink_metadata(dst)) {
+        if same_file(&a, &b) {
+            let _ = fs::remove_file(dst);
+        }
+    }
+    Err(last.map_or(GraphError::Io(io::ErrorKind::Other), |e| io_err(&e)))
 }
 
 fn read_bounded(f: File) -> Result<String, GraphError> {
@@ -666,6 +788,87 @@ mod tests {
         put(&root, "pages/M.md", b"2\n").unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o640);
+    }
+
+    #[test]
+    fn a_source_name_that_cannot_be_removed_is_retried_then_rolled_back() {
+        use std::cell::Cell;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = Root::open(tmp.path()).unwrap();
+        root.folder(Folder::Pages).unwrap();
+        let src = tmp.path().join("pages/src.tmp");
+        let dst = tmp.path().join("pages/A.md");
+        fs::write(&src, b"page\n").unwrap();
+
+        // The first removals fail, a later one works: the page ends under one name.
+        fs::hard_link(&src, &dst).unwrap();
+        let calls = Cell::new(0);
+        let flaky = |p: &Path| {
+            calls.set(calls.get() + 1);
+            if calls.get() < UNLINK_ATTEMPTS {
+                Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            } else {
+                fs::remove_file(p)
+            }
+        };
+        finish_link(&src, &dst, &flaky).unwrap();
+        assert_eq!(calls.get(), UNLINK_ATTEMPTS);
+        assert!(!src.exists());
+        assert_eq!(root.read("pages/A.md").unwrap().as_deref(), Some("page\n"));
+        fs::remove_file(&dst).unwrap();
+
+        // Every removal fails: the destination link is taken back, nothing stays under two names.
+        fs::write(&src, b"page\n").unwrap();
+        fs::hard_link(&src, &dst).unwrap();
+        let broken = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        assert_eq!(
+            finish_link(&src, &dst, &broken),
+            Err(GraphError::Io(io::ErrorKind::PermissionDenied))
+        );
+        assert!(!dst.exists());
+        assert_eq!(fs::read(&src).unwrap(), b"page\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(fs::metadata(&src).unwrap().nlink(), 1);
+        }
+
+        // A destination that is another file (replaced meanwhile) is left alone.
+        fs::hard_link(&src, &dst).unwrap();
+        fs::remove_file(&dst).unwrap();
+        fs::write(&dst, b"someone else's\n").unwrap();
+        assert!(finish_link(&src, &dst, &broken).is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"someone else's\n");
+
+        // A source that is already gone counts as removed.
+        let gone = |_: &Path| Err(io::Error::from(io::ErrorKind::NotFound));
+        finish_link(&src, &dst, &gone).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hard_linked_temp_file_is_removed_on_open_at_any_age() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = Root::open(tmp.path()).unwrap();
+        put(&root, "pages/A.md", b"a\n").unwrap();
+        let temp = tmp
+            .path()
+            .join(format!("pages/{TEMP_MARK}9-0-0{TEMP_SUFFIX}"));
+        fs::hard_link(tmp.path().join("pages/A.md"), &temp).unwrap();
+        assert_eq!(root.read("pages/A.md"), Err(GraphError::PathEscape));
+        // A fresh temp file with one name (a write in progress) is kept.
+        let fresh = tmp
+            .path()
+            .join(format!("pages/{TEMP_MARK}8-0-0{TEMP_SUFFIX}"));
+        fs::write(&fresh, b"x").unwrap();
+        root.clean_stale_temps();
+        assert!(!temp.exists() && fresh.exists());
+        assert_eq!(
+            fs::metadata(tmp.path().join("pages/A.md")).unwrap().nlink(),
+            1
+        );
+        assert_eq!(root.read("pages/A.md").unwrap().as_deref(), Some("a\n"));
     }
 
     #[test]

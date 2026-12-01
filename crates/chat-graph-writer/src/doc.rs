@@ -164,7 +164,7 @@ impl Block {
 
     /// The lines of an owned block's own text that survive a replacement, as
     /// `(block properties, column-0 text)`.
-    fn kept_lines(&self) -> (Vec<&String>, Vec<&String>) {
+    pub(crate) fn kept_lines(&self) -> (Vec<&String>, Vec<&String>) {
         let mut props = Vec::new();
         let mut text = Vec::new();
         for i in 1..self.child_start() {
@@ -182,7 +182,7 @@ impl Block {
     }
 
     /// The owned block's own text as Noevia wrote it (kept lines left out).
-    fn noevia_text(&self) -> String {
+    pub(crate) fn noevia_text(&self) -> String {
         let mut text = String::new();
         for (i, l) in self.own_lines().iter().enumerate() {
             if !self.is_kept_line(i) {
@@ -194,7 +194,7 @@ impl Block {
     }
 
     /// Child-block lines (always user-written).
-    fn children(&self) -> &[String] {
+    pub(crate) fn children(&self) -> &[String] {
         self.lines.get(self.child_start()..).unwrap_or(&[])
     }
 
