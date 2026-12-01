@@ -350,6 +350,36 @@ pub(crate) fn native_labels(row: &Value) -> Vec<&'static str> {
     labels
 }
 
+/// Architectures (the GGUF `general.architecture` the folder scan reports as `shape.arch`) that
+/// cannot answer a chat: draft/speculative models, control vectors and encoder-only embedders.
+/// Decided by architecture alone, never by a model's name (noevia-web#228).
+fn arch_cannot_chat(arch: &str) -> bool {
+    let a = arch.trim().to_ascii_lowercase();
+    a.starts_with("dflash") || a == "controlvector" || a.ends_with("bert") || a == "t5encoder"
+}
+
+/// `chatCapable` of an installed row: not a system model, not an embedding or reranking model by
+/// its labels, and not a draft/control/encoder architecture. Reads flags and architecture only.
+pub(crate) fn chat_capable(system: bool, labels: &[&str], arch: Option<&str>) -> bool {
+    !system
+        && !labels
+            .iter()
+            .any(|l| *l == "embeddings" || *l == "reranking")
+        && !arch.is_some_and(arch_cannot_chat)
+}
+
+/// `servable` of an installed row: its file is present, it is not marked failed and no service
+/// reserves it (a sidecar's model, the system/decision model, or one served elsewhere).
+pub(crate) fn servable(
+    failed: bool,
+    missing: bool,
+    elsewhere: bool,
+    sidecar: bool,
+    system: bool,
+) -> bool {
+    !failed && !missing && !elsewhere && !sidecar && !system
+}
+
 pub(crate) fn labels_json(labels: &[&str]) -> JValue {
     JValue::Arr(
         labels
@@ -683,6 +713,7 @@ async fn installed_list_with(
                     meta_number(row, "size").map_or(JValue::Null, |s| JValue::Num(round1(s / 1e9)))
                 }
             };
+            let arch = file.and_then(|f| f.get("shape").get("arch").as_str().map(str::to_owned));
             let shape = file
                 .map(|f| f.get("shape"))
                 .filter(|s| s.truthy())
@@ -718,7 +749,8 @@ async fn installed_list_with(
             );
             put("suggested", JValue::Bool(false));
             put("status", JValue::Str(status));
-            put("failed", JValue::Bool(!up && (router_failed || missing)));
+            let failed = !up && (router_failed || missing);
+            put("failed", JValue::Bool(failed));
             put("missingFile", JValue::Bool(missing));
             put("servedElsewhere", JValue::Bool(elsewhere));
             put(
@@ -729,6 +761,15 @@ async fn installed_list_with(
             put(
                 "source",
                 string_at(row, "source").map_or(JValue::Null, JValue::Str),
+            );
+            // Additive (noevia-web#228): the web hides a row when either is false.
+            put(
+                "chatCapable",
+                JValue::Bool(chat_capable(system, &native_labels(row), arch.as_deref())),
+            );
+            put(
+                "servable",
+                JValue::Bool(servable(failed, missing, elsewhere, sidecar, system)),
             );
             Some(JValue::Obj(out))
         })
