@@ -221,6 +221,7 @@ fn the_router_reads_what_node_s_router_input_gives_it() {
         let got = router_input(
             input.get("message").as_str().unwrap_or_default(),
             input.get("system").as_str().unwrap_or_default(),
+            input.get("files").as_str().unwrap_or_default(),
             input.get("history"),
             attachments,
             option(o, "chunkChars"),

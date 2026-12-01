@@ -243,6 +243,26 @@ for (let i = 0; i < 160; i++) {
   route(input, pick(OPTIONS));
 }
 
+// #3547: the attached-file text (`files`, user content) and the app's own system text over the chunk: the system text
+// never makes the input incomplete, user content over the chunk still does.
+route({ message: 'QA hi', system: textOf(5000) });
+route({ message: 'QA hi', system: 'y'.repeat(5000), history: [{ role: 'user', content: 'QA earlier' }], attachments: ['qa.pdf'] });
+route({ message: 'x'.repeat(880), system: 'y'.repeat(3000) });
+route({ message: 'x'.repeat(1200), system: 'y'.repeat(3000) });
+route({ message: 'QA', files: textOf(300) });
+route({ message: 'QA', files: 'f'.repeat(1200), system: 'QA system' });
+route({ message: 'QA', files: 'f'.repeat(400), system: 'y'.repeat(3000) });
+route({ message: 'QA', files: 'f'.repeat(400), system: 'y'.repeat(3000) }, { maxChunks: 2 });
+route({ message: '', system: '', files: 'f'.repeat(50) });
+route({ message: 'QA', files: '   ', system: 'QA system' });
+route({ message: 'QA', history: [{ role: 'user', content: 'h'.repeat(1200) }], system: 'y'.repeat(3000) });
+route({ message: 'QA', attachments: Array.from({ length: 80 }, (_, k) => `qa-file-${k}.md`), system: 'y'.repeat(3000) });
+for (let i = 0; i < 80; i++) {
+  const input = { message: textOf(pick([0, 5, 100, 600, 999, 1500])), system: textOf(pick([0, 10, 700, 1200, 4000])), files: textOf(pick([0, 0, 20, 300, 900, 1500])),
+    history: Array.from({ length: pick([0, 1, 3, 8]) }, entry), attachments: Array.from({ length: int(0, 3) }, () => pick(['qa.pdf', '', 'QA notes 😀.md', 7])) };
+  route(input, pick(OPTIONS));
+}
+
 // ── chunkCharsFor ───────────────────────────────────────────────────────────────────────────
 const chunkCharsFor = [];
 for (const limit of [undefined, null, 0, 199, 199.99, 200, 200.9, 517.5, 999.9, 1000, 1000.5, 4000, -5, 1e300]) {
