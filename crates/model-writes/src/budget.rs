@@ -1,6 +1,6 @@
 //! `PUT /api/models/inference-budget` (`routes/models.cjs`, `inference-budget.cjs`): an
-//! administrator saves the inference memory budget, from 2 GiB to the host's RAM less 4 GiB, in
-//! steps of 0.1. The caller writes the settings row and the audit record when [`Put::save`] says
+//! administrator saves the inference memory budget, from 2 GiB up (no cap from this host's RAM:
+//! the models may run on another machine; owner 2026-12-01), in steps of 0.1. The caller writes the settings row and the audit record when [`Put::save`] says
 //! so. Core enforces the saved figure only if it reads the row on every use (noevia-core
 //! `inference-budget.cjs` from track R11 on); an older core reads it once at its start and keeps
 //! enforcing the figure it read, so the caller's switch must be paired with such a core.
@@ -16,8 +16,8 @@ pub const KEY: &str = "inference:memory-budget";
 pub const AUDIT: &str = "inference.budget";
 const DEFAULT_BUDGET_GIB: f64 = 16.0;
 const MIN_BUDGET_GIB: f64 = 2.0;
-const HOST_HEADROOM_GIB: f64 = 4.0;
-const FALLBACK_MAX_GIB: f64 = 1024.0;
+/// The upper bound: a sanity limit only, not the host's RAM (owner 2026-12-01: no forced RAM limit).
+const MAX_BUDGET_GIB: f64 = 1_000_000.0;
 const KIB_PER_GIB: f64 = 1_048_576.0;
 
 /// JavaScript's `\s`.
@@ -67,16 +67,12 @@ pub struct Range {
     pub host_ram_gib: Option<f64>,
 }
 
-/// `range()` for the host's RAM (`hostRamGib`): a host that names no memory (or 0 GiB) gets the
-/// wide fallback bound.
+/// `range()`: the host's RAM is reported (`hostRamGib`) but no longer bounds the setting; the
+/// models may run on another machine with more memory.
 pub fn range(host_ram_gib: Option<f64>) -> Range {
-    let max_gib = match host_ram_gib {
-        Some(h) if h != 0.0 && !h.is_nan() => MIN_BUDGET_GIB.max((h - HOST_HEADROOM_GIB).floor()),
-        _ => FALLBACK_MAX_GIB,
-    };
     Range {
         min_gib: MIN_BUDGET_GIB,
-        max_gib,
+        max_gib: MAX_BUDGET_GIB,
         host_ram_gib,
     }
 }
