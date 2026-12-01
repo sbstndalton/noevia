@@ -167,6 +167,7 @@ if [ "$rust_supervisor" = 1 ]; then
       echo "web-supervisor: UI_PORT '$port' leaves no room for the legacy port UI_PORT+1000" >&2
       exit 2
     fi
+    port=$((10#$port)) # decimal, as the check read it: a leading zero is not octal (#2690)
     # The front still names a legacy upstream (its config requires one); nothing listens there, so a
     # route it does not own answers 502 instead of reaching a Node.
     legacy=$((port + 1000))
@@ -802,6 +803,7 @@ if ! [[ "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 64535 ]; th
   echo "web-supervisor: UI_PORT '$port' leaves no room for the legacy port UI_PORT+1000" >&2
   exit 2
 fi
+port=$((10#$port)) # decimal, as the check read it: a leading zero is not octal (#2690)
 legacy=$((port + 1000))
 
 # The project store (sbstndalton/noevia#1264): permanent. Node writes projects.json and

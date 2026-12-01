@@ -320,6 +320,14 @@ for v in "" 0 1; do
   run UI_PORT=8021 NOEVIA_RUST_PROJECT_STORE="$v" NOEVIA_PROJECT_STORE_TOKEN=inherited-secret-0123456789abcdef0123456789 NOEVIA_PROJECT_STORE_PORT=1 NOEVIA_RUST_PROJECT_STORE_CONFIRMED=1 >/dev/null 2>&1
   check "store (retired switch '$v'): both get UI_PORT+2000 and a fresh 64-character secret, never the inherited one or a confirmation" 'grep -q "^node SSTORE= SPORT=10021 STOKLEN=64$" "$work/log" && grep -q "^front SSTORE= SPORT=10021 STOKLEN=64$" "$work/log"'
 done
+# #2690: a UI_PORT written with a leading zero is a decimal number (bash arithmetic would read it as octal):
+# 0100 is port 100 (store port 2100, not 2064) and 08021 is port 8021 (not "value too great for base").
+for p in 0100:2100:1100 08021:10021:9021; do
+  want_store="${p#*:}"; want_store="${want_store%%:*}"; want_legacy="${p##*:}"; p="${p%%:*}"
+  reset; touch "$work/die-front"
+  run UI_PORT="$p" >/dev/null 2>"$work/err"
+  check "UI_PORT=$p is read as decimal: store port $want_store, legacy port $want_legacy" 'grep -q "^node SSTORE= SPORT=$want_store STOKLEN=64$" "$work/log" && grep -q "^node UI_HOST=127.0.0.1 UI_PORT=$want_legacy " "$work/log"'
+done
 # The start id (#1071): one fresh 32-hex id per start, the same for both processes, never inherited.
 start_of() { sed -n "s/^$1 START=//p" "$work/log"; }
 reset; touch "$work/die-front"
