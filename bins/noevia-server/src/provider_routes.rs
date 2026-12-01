@@ -398,7 +398,9 @@ fn is_shared(row: &ViewRow) -> bool {
 ///
 /// noevia#3480: the engine's row and a shared row point at addresses the operator set (the
 /// inference endpoint, a provider's host). Only an administrator sees where those point; a member
-/// gets the row without its `baseUrl`. A member's own row keeps it.
+/// gets the row with an empty `baseUrl`: the key stays, because the web parses every listing row
+/// and rejects one without a string `baseUrl` (Integrations -> AI services would not load for any
+/// member), and a member cannot edit those rows anyway. A member's own row keeps its address.
 fn list_row(row: &ViewRow, dep: &Deployment, connection: &str, admin: bool) -> JValue {
     let raw = &row.raw;
     let is_default = has_string_id(raw, &dep.id);
@@ -409,7 +411,7 @@ fn list_row(row: &ViewRow, dep: &Deployment, connection: &str, admin: bool) -> J
         (
             "baseUrl".into(),
             if redact_base {
-                JValue::Undefined
+                JValue::Str(String::new())
             } else {
                 raw.get("baseUrl").clone()
             },
