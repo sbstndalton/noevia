@@ -31,6 +31,7 @@ fn ms02() -> EngineHost {
         gpus: Some(vec![gpu("card0", 16303.0), gpu("card1", 16303.0)]),
         ram_total_gib: Some(61.5),
         ram_available_gib: Some(44.0),
+        docker_read: true,
         engine_limit_gib: Some(40.0),
         other_services_gib: Some(10.5),
     }
@@ -67,12 +68,13 @@ fn the_engine_limit_and_the_free_machine_each_cap_the_ram_part() {
     // A limit above the machine's share does not add memory that is not there.
     host.engine_limit_gib = Some(100.0);
     assert_eq!(figure(&host).unwrap().gib, 74.8);
-    // Other services unknown count as none; the limit still binds.
+    // Other services unknown is unknown, never 0 (85.3 would be 13.5 GiB more than the engine's
+    // 40 GiB container can hold): no figure.
     let mut host = ms02();
     host.other_services_gib = None;
-    assert_eq!(figure(&host).unwrap().gib, 71.8);
+    assert!(figure(&host).is_none());
     host.engine_limit_gib = None;
-    assert_eq!(figure(&host).unwrap().gib, 85.3);
+    assert!(figure(&host).is_none());
     // More services than the machine can hold leave only the VRAM, never less.
     let mut host = ms02();
     host.other_services_gib = Some(90.0);
@@ -89,10 +91,16 @@ fn a_ram_only_box_is_its_ram_and_an_unknown_box_is_none() {
         gpus: Some(Vec::new()),
         ram_total_gib: Some(61.5),
         ram_available_gib: None,
+        docker_read: true,
         engine_limit_gib: None,
         other_services_gib: Some(10.5),
     };
     assert_eq!(figure(&ram_only).unwrap().gib, 43.0);
+    // Docker not read (GPUs and RAM known): the limit and the sum of other services are unknown,
+    // not "no limit" and 0 (the 85.3 of a machine whose Docker could not be read): no figure.
+    let mut host = ms02();
+    host.docker_read = false;
+    assert!(figure(&host).is_none());
     // The GPU list not reported, the RAM total not reported, or nothing: no figure.
     let mut host = ms02();
     host.gpus = None;
@@ -117,12 +125,12 @@ fn the_auto_object_has_the_planned_shape() {
         text,
         r#"{"gib":71.8,"vramGib":31.8,"ramTotalGib":61.5,"reserveGib":8,"otherServicesGib":10.5,"engineLimitGib":40,"gpus":[{"id":"card0","vramGib":15.9,"source":"env"},{"id":"card1","vramGib":15.9,"source":"env"}],"machine":"local","measuredAt":1000}"#
     );
+    // Read, and the engine has no limit: the limit is null in the answer.
     let mut host = ms02();
     host.engine_limit_gib = None;
-    host.other_services_gib = None;
     let json = figure(&host).unwrap().to_json();
     assert!(matches!(json.get("engineLimitGib"), JValue::Null));
-    assert!(matches!(json.get("otherServicesGib"), JValue::Null));
+    assert_eq!(json.get("otherServicesGib").as_num(), Some(10.5));
 }
 
 #[test]

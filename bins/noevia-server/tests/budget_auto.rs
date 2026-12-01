@@ -211,33 +211,50 @@ async fn spawn_front(
     (addr, tx, task)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Loader {
+    /// Answers the host (with the token).
+    Up,
+    /// Answers 500.
+    Down,
+    /// Answers, but its Docker reads failed: GPUs and RAM only, no `docker_read`.
+    DockerUnread,
+}
+
 /// MS02 as measured 2026-12-01 (the model manager's `GET /api/v1/host`).
-fn ms02_host() -> String {
-    json!({
+fn ms02_host(loader: Loader) -> String {
+    let mut body = json!({
         "current": {"ts": 1.0, "cpu_pct": 1.0, "mem_used_gb": 17.5, "mem_total_gb": 61.5, "mem_available_gb": 44.0},
         "history": [],
         "gpus": [
             {"id": "card0", "pci": "0000:04:00.0", "vram_total_mib": 16303, "source": "env"},
             {"id": "card1", "pci": "0000:08:00.0", "vram_total_mib": 16303, "source": "env"}
         ],
+        "docker_read": true,
         "engine_mem_limit_gb": 40.0,
         "other_services_gb": 10.5
-    })
-    .to_string()
+    });
+    if loader == Loader::DockerUnread {
+        let o = body.as_object_mut().unwrap();
+        o.remove("docker_read");
+        o.remove("engine_mem_limit_gb");
+        o.remove("other_services_gb");
+    }
+    body.to_string()
 }
 
 struct Machine {
     db: Connection,
     addr: SocketAddr,
     host_hits: Arc<AtomicUsize>,
+    loader_port: u16,
     stop: Vec<oneshot::Sender<()>>,
     task: tokio::task::JoinHandle<()>,
     _dir: tempfile::TempDir,
 }
 
-/// One front over a stub engine machine. `loader_up`: the stub answers the host (with the token);
-/// otherwise it answers 500.
-async fn machine(auto: Option<&str>, loader_up: bool) -> Machine {
+/// One front over a stub engine machine (see [`Loader`]).
+async fn machine(auto: Option<&str>, loader: Loader) -> Machine {
     let (engine_port, _, _, stop_engine) = spawn_stub(|req| {
         if req.starts_with("GET /models ") {
             (200, r#"{"data":[]}"#.to_owned())
@@ -253,10 +270,10 @@ async fn machine(auto: Option<&str>, loader_up: bool) -> Machine {
         let has_token = req
             .to_ascii_lowercase()
             .contains(&format!("x-model-loader-token: {LOADER_TOKEN}"));
-        match (loader_up, has_token) {
-            (true, true) => (200, ms02_host()),
-            (true, false) => (401, r#"{"detail":"unauthorized"}"#.to_owned()),
-            (false, _) => (500, "{}".to_owned()),
+        match (loader, has_token) {
+            (Loader::Down, _) => (500, "{}".to_owned()),
+            (_, true) => (200, ms02_host(loader)),
+            (_, false) => (401, r#"{"detail":"unauthorized"}"#.to_owned()),
         }
     })
     .await;
@@ -285,6 +302,7 @@ async fn machine(auto: Option<&str>, loader_up: bool) -> Machine {
         db,
         addr,
         host_hits,
+        loader_port,
         stop: vec![stop_engine, stop_loader, stop_node, stop_front],
         task,
         _dir: dir,
@@ -332,7 +350,7 @@ const OLD_FIELDS: [&str; 7] = [
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn off_keeps_todays_answer_and_never_asks_the_machine() {
     for auto in [None, Some("0"), Some("off")] {
-        let m = machine(auto, true).await;
+        let m = machine(auto, Loader::Up).await;
         let got = m.get().await;
         let keys: Vec<&str> = got
             .as_object()
@@ -367,13 +385,22 @@ async fn off_keeps_todays_answer_and_never_asks_the_machine() {
             0,
             "{auto:?}: the machine is never asked"
         );
+        // Control: the counter is real, a direct ask of the stub is counted.
+        let direct = format!("127.0.0.1:{}", m.loader_port).parse().unwrap();
+        let (st, _, _) = http_call(direct, "GET", "/api/v1/host", "", false, "").await;
+        assert_eq!(st, 401);
+        assert_eq!(
+            m.host_hits.load(Ordering::SeqCst),
+            1,
+            "{auto:?}: the counter counts"
+        );
         m.stop().await;
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shadow_shows_the_auto_figure_and_enforces_nothing() {
-    let m = machine(Some("shadow"), true).await;
+    let m = machine(Some("shadow"), Loader::Up).await;
     let got = m.get().await;
     // Enforced: the deployment's 10, as today.
     assert_eq!(
@@ -412,10 +439,16 @@ async fn shadow_shows_the_auto_figure_and_enforces_nothing() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn on_enforces_auto_an_admin_number_wins_and_automatic_hands_it_back() {
-    let m = machine(Some("1"), true).await;
-    // Not an administrator: refused before any figure.
+    let m = machine(Some("1"), Loader::Up).await;
+    // Not an administrator: refused before any figure, and the machine is not asked for it.
     let (st, _, _) = http_call(m.addr, "GET", BUDGET, MEMBER, false, "").await;
     assert_eq!(st, 403);
+    let (st, _, _) = http_call(m.addr, "PUT", BUDGET, MEMBER, true, r#"{"mode":"auto"}"#).await;
+    assert_eq!(st, 403, "a member cannot hand the figure to Automatic");
+    let (st, _, _) = http_call(m.addr, "PUT", BUDGET, ADMIN, false, r#"{"mode":"auto"}"#).await;
+    assert_eq!(st, 403, "no CSRF token, no change");
+    assert_eq!(m.row(), None);
+    assert_eq!(m.host_hits.load(Ordering::SeqCst), 0);
     // No row: Auto is enforced.
     let got = m.get().await;
     assert_eq!(got["budgetGib"].as_f64(), Some(71.8));
@@ -482,7 +515,7 @@ async fn on_enforces_auto_an_admin_number_wins_and_automatic_hands_it_back() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn on_never_goes_infinite_when_the_machine_is_unreadable() {
-    let m = machine(Some("1"), false).await;
+    let m = machine(Some("1"), Loader::Down).await;
     let got = m.get().await;
     // Never read: the deployment's figure (10), not the web host's RAM and not unlimited.
     assert_eq!(
@@ -516,4 +549,17 @@ async fn a_bad_switch_refuses_startup_without_echoing_it() {
     let text = err.to_string();
     assert!(text.contains("NOEVIA_RUST_BUDGET_AUTO"), "{text}");
     assert!(!text.contains("secret-val"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn on_with_docker_unread_is_not_auto_and_never_the_raw_sum() {
+    let m = machine(Some("1"), Loader::DockerUnread).await;
+    let got = m.get().await;
+    // GPUs and RAM were reported, Docker was not: 85.3 would be 13.5 GiB past the engine's limit.
+    assert_eq!(
+        (got["budgetGib"].as_f64(), got["mode"].as_str()),
+        (Some(10.0), Some("deployment"))
+    );
+    assert!(got["auto"].is_null());
+    m.stop().await;
 }

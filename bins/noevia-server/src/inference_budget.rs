@@ -158,6 +158,9 @@ pub struct Reader {
     /// The engine machine's facts (the model manager); `None`: Auto cannot be computed.
     host: Option<Box<dyn HostFacts>>,
     auto: Mutex<AutoState>,
+    /// One read of the machine at a time: callers that arrive during it wait for it and share its
+    /// result instead of each sending their own (no fan-out of 2 s stalls when the loader hangs).
+    auto_flight: tokio::sync::Mutex<()>,
 }
 
 /// The engine machine's facts: the model manager's `GET /api/v1/host`.
@@ -177,6 +180,10 @@ struct AutoState {
     logged: Option<String>,
 }
 
+/// A re-measured Auto figure replaces the published one only when it moved by at least this much
+/// (GiB): the figure is a budget change that clears the memory watchdog's fences, so jitter of a
+/// tenth of a GiB must not count as one (the plan's 0.5 GiB hysteresis).
+const AUTO_STEP_GIB: f64 = 0.5;
 /// A good Auto reading is kept this long before the host is asked again.
 const AUTO_FRESH: Duration = Duration::from_secs(60);
 /// After a failed reading, the next attempt waits this long.
@@ -207,6 +214,7 @@ impl Reader {
             reserve_gib: budget_auto::DEFAULT_RESERVE_GIB,
             host: None,
             auto: Mutex::new(AutoState::default()),
+            auto_flight: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -246,15 +254,12 @@ impl Reader {
         else {
             return;
         };
-        let due = match self.auto.lock() {
-            Ok(state) => match state.asked {
-                None => true,
-                Some((at, true)) => at.elapsed() >= AUTO_FRESH,
-                Some((at, false)) => at.elapsed() >= AUTO_RETRY,
-            },
-            Err(_) => false,
-        };
-        if !due {
+        if !self.auto_due() {
+            return;
+        }
+        // Single flight: whoever gets here second waits for the first read, then finds it fresh.
+        let _flight = self.auto_flight.lock().await;
+        if !self.auto_due() {
             return;
         }
         let facts = tokio::time::timeout(AUTO_DEADLINE, host.read())
@@ -268,8 +273,26 @@ impl Reader {
         if let Ok(mut state) = self.auto.lock() {
             state.asked = Some((Instant::now(), figure.is_some()));
             if let Some(f) = figure {
-                state.last = Some(f);
+                match state.last.as_mut() {
+                    // Jitter: the published figure stands (only its measuring time moves).
+                    Some(old) if (f.gib - old.gib).abs() < AUTO_STEP_GIB => {
+                        old.measured_at_ms = f.measured_at_ms;
+                    }
+                    _ => state.last = Some(f),
+                }
             }
+        }
+    }
+
+    /// The last answer is missing or old (60 s, 10 s after a failure).
+    fn auto_due(&self) -> bool {
+        match self.auto.lock() {
+            Ok(state) => match state.asked {
+                None => true,
+                Some((at, true)) => at.elapsed() >= AUTO_FRESH,
+                Some((at, false)) => at.elapsed() >= AUTO_RETRY,
+            },
+            Err(_) => false,
         }
     }
 
@@ -475,6 +498,8 @@ pub fn host_from_json(v: &serde_json::Value) -> Option<EngineHost> {
         gpus,
         ram_total_gib: num(current.and_then(|c| c.get("mem_total_gb"))).filter(|n| *n > 0.0),
         ram_available_gib: num(current.and_then(|c| c.get("mem_available_gb"))),
+        // Absent or false: the manager could not read Docker, so an absent limit is unknown, not "no limit".
+        docker_read: obj.get("docker_read").and_then(serde_json::Value::as_bool) == Some(true),
         engine_limit_gib: num(obj.get("engine_mem_limit_gb")).filter(|n| *n > 0.0),
         other_services_gib: num(obj.get("other_services_gb")),
     })
@@ -785,6 +810,7 @@ mod tests {
                 {"id": "card0", "pci": "0000:04:00.0", "vram_total_mib": 16303, "source": "env"},
                 {"id": "card1", "pci": "0000:08:00.0", "vram_total_mib": 16303, "source": "env"}
             ],
+            "docker_read": true,
             "engine_mem_limit_gb": 40.0,
             "other_services_gb": 10.5
         })
@@ -852,6 +878,7 @@ mod tests {
         assert_eq!(host.ram_available_gib, Some(44.0));
         assert_eq!(host.engine_limit_gib, Some(40.0));
         assert_eq!(host.other_services_gib, Some(10.5));
+        assert!(host.docker_read);
         let gpus = host.gpus.as_ref().unwrap();
         assert_eq!(gpus.len(), 2);
         assert_eq!(
@@ -863,8 +890,13 @@ mod tests {
         let old = host_from_json(&serde_json::json!({"current": {"mem_total_gb": 29.7, "mem_available_gb": 20.0}, "history": []}))
             .unwrap();
         assert_eq!(
-            (old.gpus, old.engine_limit_gib, old.other_services_gib),
-            (None, None, None)
+            (
+                old.gpus,
+                old.engine_limit_gib,
+                old.other_services_gib,
+                old.docker_read
+            ),
+            (None, None, None, false)
         );
         // An unlimited engine container (null) and a card without a size.
         let host = host_from_json(&serde_json::json!({
@@ -998,6 +1030,111 @@ mod tests {
             Some((Instant::now() - AUTO_RETRY - Duration::from_secs(1), false));
         futures_block(r.get_async());
         assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    /// MS02 with no engine limit: the other services' memory moves the figure (74.8 at 10.5 GiB).
+    fn drifting(others_gib: f64) -> EngineHost {
+        let mut host = ms02();
+        host.engine_limit_gib = None;
+        host.other_services_gib = Some(others_gib);
+        host
+    }
+
+    fn expire(r: &Reader) {
+        r.auto.lock().unwrap().asked = None;
+    }
+
+    #[test]
+    fn a_small_drift_is_not_a_budget_change_and_a_real_one_is() {
+        let answers = vec![
+            Some(drifting(10.5)),
+            Some(drifting(10.6)),
+            Some(drifting(10.9)),
+            Some(drifting(11.5)),
+        ];
+        let (r, _a, logs, _d) = auto_reader(Switch::On, Stored::Missing, answers);
+        assert_eq!(futures_block(r.budget_gib()), Some(74.8));
+        // 74.7 and 74.4 are inside the 0.5 GiB step: the same figure, so no fence is cleared.
+        for _ in 0..2 {
+            expire(&r);
+            assert_eq!(futures_block(r.budget_gib()), Some(74.8));
+        }
+        assert_eq!(logs.lock().unwrap().len(), 1, "{:?}", logs.lock().unwrap());
+        // A move of a full step is a change (and compares against the published figure, not the
+        // last measured one, so slow drift cannot creep past the step unseen).
+        expire(&r);
+        assert_eq!(futures_block(r.budget_gib()), Some(73.8));
+        assert_eq!(logs.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn unreadable_docker_facts_give_no_auto_not_the_raw_sum() {
+        // GPUs and RAM are known, Docker was not read: 85.3 would be 13.5 GiB past the engine's limit.
+        let mut host = ms02();
+        host.docker_read = false;
+        host.engine_limit_gib = None;
+        host.other_services_gib = None;
+        let (r, _a, _l, _d) = auto_reader(Switch::On, Stored::Missing, vec![Some(host.clone())]);
+        let json = futures_block(r.get_json_async()).unwrap();
+        assert_eq!(num(&json, "budgetGib"), Some(16.0));
+        assert!(matches!(json.get("mode"), JValue::Str(s) if s == "deployment"));
+        assert!(json.get("auto").as_num().is_none() && matches!(json.get("auto"), JValue::Null));
+        // The last good Automatic row's number is what a read that fails keeps.
+        let (r, _a, _l, _d) = auto_reader(
+            Switch::On,
+            text(r#"{"mode":"auto","budgetGib":71.8}"#),
+            vec![Some(host)],
+        );
+        assert_eq!(futures_block(r.budget_gib()), Some(71.8));
+    }
+
+    #[test]
+    fn switching_from_on_to_off_with_an_automatic_row_reads_its_number_as_today_would() {
+        // The row an administrator's "Automatic" saved: `{"mode":"auto","budgetGib":71.8}`.
+        let row = r#"{"mode":"auto","budgetGib":71.8}"#;
+        let (r, asked, _l, _d) = auto_reader(Switch::Off, text(row), vec![Some(ms02())]);
+        let json = futures_block(r.get_json_async()).unwrap();
+        // Off is today's bytes: the row's number is a saved number (the APPLY rollback restores
+        // the row that was there before Automatic was chosen).
+        assert_eq!(num(&json, "budgetGib"), Some(71.8));
+        assert!(matches!(json.get("source"), JValue::Str(s) if s == "admin"));
+        assert!(matches!(json.get("mode"), JValue::Undefined));
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        // Shadow reads it the same way and shows Auto beside it.
+        let (r, _a, _l, _d) = auto_reader(Switch::Shadow, text(row), vec![Some(ms02())]);
+        let json = futures_block(r.get_json_async()).unwrap();
+        assert_eq!(num(&json, "budgetGib"), Some(71.8));
+        assert!(matches!(json.get("mode"), JValue::Str(s) if s == "admin"));
+    }
+
+    /// A host whose read takes a while, counting its reads.
+    struct Slow(Arc<AtomicUsize>);
+    impl HostFacts for Slow {
+        fn read(&self) -> Pin<Box<dyn Future<Output = Option<EngineHost>> + Send + '_>> {
+            Box::pin(async move {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                Some(ms02())
+            })
+        }
+    }
+
+    #[test]
+    fn concurrent_callers_share_one_read_of_the_machine() {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let (r, _l, _d) = reader(vec![Stored::Missing], None, HOST_64);
+        let r = Arc::new(r.with_auto(Switch::On, 8.0, Some(Box::new(Slow(Arc::clone(&reads))))));
+        futures_block(async {
+            let mut all = Vec::new();
+            for _ in 0..8 {
+                let r = Arc::clone(&r);
+                all.push(tokio::spawn(async move { r.budget_gib().await }));
+            }
+            for one in all {
+                assert_eq!(one.await.unwrap(), Some(71.8));
+            }
+        });
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
     }
 
     #[test]
