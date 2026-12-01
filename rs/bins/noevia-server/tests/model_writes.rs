@@ -334,7 +334,15 @@ async fn the_front_saves_the_budget_row_and_its_audit() {
     )
     .await;
     assert_eq!((status, body), (202, json!({"relayed": true})));
-    let relayed = seen.lock().unwrap().last().cloned().unwrap();
+    // The relayed PUT is followed by core's second drop of its reads (#2795), so it is not the last request.
+    let relayed = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|r| r.starts_with("PUT "))
+        .cloned()
+        .unwrap();
     assert!(
         relayed.starts_with("PUT /api/models/inference-budget "),
         "{relayed}"
