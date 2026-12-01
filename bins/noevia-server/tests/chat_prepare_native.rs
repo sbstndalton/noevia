@@ -824,9 +824,16 @@ async fn the_model_decider_never_puts_a_gone_model_back() {
         f.engine.chat_requests.lock().unwrap().clear();
         let payload = serde_json::json!({"chatId": format!("qa-3505-d{n}"), "message": message, "history": []});
         let (st, body) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &payload.to_string()).await;
+        // First, the model assertion: the engine serves only SERVED, so a decider that puts the gone
+        // model back is refused there and the turn ends as a 502. Name the model before the status.
+        let reqs = f.engine.chat_requests.lock().unwrap().clone();
+        let asked: Vec<&str> = reqs.iter().filter_map(|r| r["model"].as_str()).collect();
+        assert!(
+            !asked.contains(&GONE),
+            "turn {n}: the engine was asked for the gone model: {asked:?} (status {st}, {body})"
+        );
         assert_eq!(st, 200, "{body}");
         assert!(body.contains("model_gone"), "{body}");
-        let reqs = f.engine.chat_requests.lock().unwrap().clone();
         let streamed = reqs
             .iter()
             .find(|r| r.get("stream").and_then(|s| s.as_bool()) == Some(true))

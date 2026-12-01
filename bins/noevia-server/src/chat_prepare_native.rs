@@ -2076,11 +2076,10 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
                         let sub = substitute_gone_roles(app, &fresh, &cat_jvalue).await;
                         // A substitution that cannot be computed (or no served chat model) never
                         // lets the raw roles reach the move: the turn goes to core instead.
-                        let (fresh, effective) =
-                            match tool_move_roles(sub, &mut fallbacks) {
-                                Ok(r) => r,
-                                Err(reason) => return Outcome::Defer(reason),
-                            };
+                        let (fresh, effective) = match tool_move_roles(sub, &mut fallbacks) {
+                            Ok(r) => r,
+                            Err(reason) => return Outcome::Defer(reason),
+                        };
                         if effective.is_some() {
                             frame_roles = effective;
                         }

@@ -102,8 +102,7 @@ async fn served_roles(app: &Arc<App>, saved: JValue) -> JValue {
     if !saved.get("code").truthy() && !saved.get("smart").truthy() {
         return saved;
     }
-    let Some(catalogue) = crate::chat_prepare_native::served_catalogue_and_loaded(app).await
-    else {
+    let Some(catalogue) = crate::chat_prepare_native::served_catalogue_and_loaded(app).await else {
         return saved;
     };
     match crate::chat_prepare_native::substitute_gone_roles(app, &saved, &catalogue.as_jvalue())
