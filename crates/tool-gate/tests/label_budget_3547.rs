@@ -20,11 +20,11 @@ use tool_gate::{options, Boxes, Limits, Offered, Opt, Tool, Work};
 const TARGET_LABEL_CHARS: f64 = 40.0;
 
 /// The production limits for a compact-wording backend: maxOptions 25, maxLabelChars 120, and
-/// maxChoiceChars 360 less the compact question's excess over the standard one (33).
+/// maxChoiceChars 360 less the compact question's excess over the standard one (40, core's `budgetLimits`).
 const PROD: Limits = Limits {
     max_options: 25.0,
     max_label: 120.0,
-    max_choice: 327.0,
+    max_choice: 320.0,
 };
 
 fn work() -> Work {
@@ -162,7 +162,7 @@ const PROBES: [(&str, &[&str], &[&str], &str); 3] = [
     ),
     (
         "find my QA budget spreadsheet in my Google Drive",
-        &["drive"],
+        &[],
         &["google drive", "documents"],
         "drive_search_files",
     ),
@@ -205,7 +205,25 @@ fn the_preferred_box_comes_first_and_survives_the_cap() {
     assert!(ids.contains(&"web_search".to_string()), "{ids:?}");
     let (_, opts) = shaped(&["drive"], PROD);
     let ids: Vec<String> = opts.iter().map(|o| text(&o.id)).collect();
-    assert!(ids.contains(&"drive_search_files".to_string()), "{ids:?}");
+    assert_eq!(ids[0], "drive_search_files", "{ids:?}");
+}
+
+#[test]
+fn a_capped_list_keeps_a_tool_of_each_box_before_a_second_of_any() {
+    // No frame preference: the search, diary and drive boxes each keep their first tool; the `url` box (the
+    // rules decide a message with a URL before Stage 2) and a second tool of any box come after.
+    let (_, opts) = shaped(&[], PROD);
+    let ids: Vec<String> = opts.iter().map(|o| text(&o.id)).collect();
+    assert_eq!(
+        ids,
+        [
+            "tavily_search",
+            "diary_read_month",
+            "drive_search_files",
+            "none"
+        ],
+        "{ids:?}"
+    );
 }
 
 #[test]
@@ -267,7 +285,7 @@ fn a_small_max_label_is_the_target() {
     let limits = Limits {
         max_options: 25.0,
         max_label: 30.0,
-        max_choice: 327.0,
+        max_choice: 320.0,
     };
     let (_, opts) = shaped(&["search"], limits);
     assert!(opts.len() >= 2, "{opts:?}");

@@ -982,18 +982,54 @@ pub fn options(
     let budget = limits.max_choice - question_chars as f64 - none_chars;
     let first = (limits.max_options.min(MAX_OPTIONS as f64) - 1.0).max(0.0);
     let all: Vec<&Tool> = slice_to_tools(&ordered, first);
+    // When the label target caps the list, which tools stay: the preferred boxes' tools first, then one tool of each
+    // box before a second of any (so a diary or drive tool is not crowded out by three search tools), then the rest in
+    // rank order. The `url` box counts one tool later: a URL in the message is decided by the rules before Stage 2
+    // is asked. The kept tools are listed in their rank order, as an uncapped list is.
+    let url_kind = units("url");
+    work.charge(
+        all.len()
+            .saturating_mul(boxes.len().saturating_add(known.len()).saturating_add(8)),
+    )?;
+    let mut seen_in_box = vec![0usize; boxes.len().saturating_add(1)];
+    let mut keys: Vec<(u8, usize, usize)> = Vec::with_capacity(all.len());
+    for (i, t) in all.iter().enumerate() {
+        let preferred_tool = preferred.contains(&Some(t.name.as_slice()));
+        let b = boxes
+            .iter()
+            .position(|(_, names)| {
+                names
+                    .iter()
+                    .any(|n| n.as_deref() == Some(t.name.as_slice()))
+            })
+            .unwrap_or(boxes.len());
+        let nth = seen_in_box.get(b).copied().unwrap_or(0);
+        if let Some(c) = seen_in_box.get_mut(b) {
+            *c += 1;
+        }
+        let is_url = boxes.get(b).is_some_and(|(kind, _)| *kind == url_kind);
+        let key = if preferred_tool {
+            (0, 0, i)
+        } else if b == boxes.len() {
+            (1, usize::MAX, i)
+        } else {
+            (1, nth + usize::from(is_url), i)
+        };
+        keys.push(key);
+    }
+    let mut by_priority: Vec<usize> = (0..all.len()).collect();
+    by_priority.sort_by_key(|&i| keys.get(i).copied().unwrap_or((2, 0, i)));
     // First the readable target (capped at `maxLabelChars`); only when not even one tool can get it, the old
     // floor, so a tiny budget still offers what it can.
     let target = TARGET_LABEL_CHARS
         .min(limits.max_label)
         .max(MIN_LABEL_CHARS);
     for floor in [target, MIN_LABEL_CHARS] {
-        let mut tools = all.clone();
-        loop {
-            work.charge(tools.len())?;
-            if tools.is_empty() {
-                break;
-            }
+        for k in (1..=all.len()).rev() {
+            work.charge(k)?;
+            let mut kept: Vec<usize> = by_priority.iter().take(k).copied().collect();
+            kept.sort_unstable();
+            let tools: Vec<&Tool> = kept.iter().filter_map(|&i| all.get(i).copied()).collect();
             let id_chars: f64 = tools.iter().map(|t| (t.name.len() + 2) as f64).sum();
             let per = limits
                 .max_label
@@ -1015,7 +1051,6 @@ pub fn options(
                 });
                 return Ok((trimmed, opts));
             }
-            tools.pop();
         }
     }
     Ok((read.len(), Vec::new()))
